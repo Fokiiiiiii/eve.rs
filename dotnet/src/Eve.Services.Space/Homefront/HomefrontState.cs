@@ -1,0 +1,56 @@
+namespace Eve.Services.Space.Homefront;
+
+/// <summary>The pilot whose fleet an operation belongs to: the first through its gate.</summary>
+public sealed record HomefrontClaim(long CharacterId, long ClaimedAtMs);
+
+/// <summary>What a pilot did in an operation. A pilot who did enough is paid when it is completed.</summary>
+public sealed class HomefrontWork
+{
+    public double Damage { get; set; }
+    public double Repair { get; set; }
+
+    /// <summary>When the pilot had done enough, in the operation's time.</summary>
+    public long? QualifiedAtMs { get; set; }
+}
+
+/// <summary>A place for one hostile: the ship that has it, or when the next one comes (in the operation's time).</summary>
+public sealed class HomefrontShip
+{
+    public string Role { get; set; } = "";
+    public long ShipId { get; set; }
+    public long DueMs { get; set; }
+}
+
+/// <summary>What was paid at the completion.</summary>
+public sealed record HomefrontPayout(long Each, IReadOnlyList<long> Pilots);
+
+/// <summary>The state of one operation, kept as the data of its content instance.</summary>
+public sealed class HomefrontState
+{
+    public long DungeonId { get; set; }
+    public int SolarSystemId { get; set; }
+    public double[] Origin { get; set; } = [0, 0, 0];
+
+    /// <summary>The place of the operation in the population: when it ends another one of its dungeon takes it.</summary>
+    public int Slot { get; set; }
+
+    /// <summary>When the first pilot was in the operation room (null: nobody has come, and nothing runs).</summary>
+    public long? StartedMs { get; set; }
+
+    /// <summary>The operation's own time. It stands still while the host is down.</summary>
+    public long ElapsedMs { get; set; }
+    public long LastTickMs { get; set; }
+    public long? EmptySinceMs { get; set; }
+    public HomefrontClaim? Claim { get; set; }
+    public List<HomefrontShip> Ships { get; set; } = [];
+    public int AttackerWaves { get; set; }
+    public Dictionary<long, HomefrontWork> Work { get; set; } = [];
+
+    public int Rock { get; set; }
+    public long RockId { get; set; }
+    public long RockUnits { get; set; }
+
+    /// <summary>What came of it (null while it runs): <see cref="HomefrontRules.Done"/>, or why it failed.</summary>
+    public string? Outcome { get; set; }
+    public HomefrontPayout? Payout { get; set; }
+}

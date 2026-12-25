@@ -1,0 +1,521 @@
+using System.Collections.Concurrent;
+using Eve.Content;
+using Eve.Dungeons;
+using Eve.Events;
+using Eve.Marshal;
+using Eve.Npc;
+using Eve.Scheduler;
+using Eve.Services.Space.Sites;
+using Eve.Services.Space.Waves;
+using Eve.Universe;
+using Npgsql;
+
+namespace Eve.Services.Space.Homefront;
+
+/// <summary>What a pilot is paid for a completed operation. The key makes a second payment of the same operation no payment.</summary>
+public sealed record HomefrontPayment(long InstanceId, long CharacterId, long Amount, long CorporationId, int SolarSystemId, string Reason, long AtMs)
+{
+    public string OperationKey => $"homefront:{InstanceId}:{CharacterId}";
+}
+
+/// <summary>
+/// The Homefront operations: keeps them in space, runs the one a pilot is in, and pays the pilots who completed it. An operation is an instance of the content runtime owned by its
+/// system, and its whole state is the instance's data, so a restart goes on where the operation was. A pilot in the operation room starts it; the tick job moves its time on, brings
+/// its hostiles and decides what came of it, and the kills and the mining are facts of the event bus.
+/// </summary>
+public sealed class HomefrontDirector
+{
+    public const string Kind = "homefront";
+    public const string TickJob = "homefront.tick";
+    public const string PopulationJob = "homefront.population";
+    public const string KillSubscriber = "homefront.kills";
+    public const string MiningSubscriber = "homefront.mining";
+    public const string EndSubscriber = "homefront.ended";
+
+    public static readonly TimeSpan Tick = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan Refill = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long an operation nobody starts stays (the reference's).</summary>
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(60);
+
+    /// <summary>How many operations of a family are in space, shared evenly by its empires (the reference's setting; retail has 77).</summary>
+    public const int SitesPerFamily = 8;
+
+    private readonly NpgsqlDataSource _source;
+    private readonly ContentRuntime _content;
+    private readonly DurableScheduler _scheduler;
+    private readonly EventBus _bus;
+    private readonly HomefrontCatalog _catalog;
+    private readonly IReadOnlyDictionary<long, Dungeon> _dungeons;
+    private readonly SolarSystemCatalog _systems;
+    private readonly ISiteAnchors _anchors;
+    private readonly NpcSelector _npcs;
+    private readonly IDungeonNpcSpawner _spawner;
+    private readonly IHomefrontSpace _space;
+    private readonly Action<string>? _log;
+
+    private readonly ConcurrentDictionary<long, byte> _busy = new();
+    private readonly ConcurrentDictionary<long, Inside> _inside = new();
+
+    /// <summary>The room of an operation a pilot was told to be in.</summary>
+    private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius);
+
+    public HomefrontDirector(NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, EventBus bus, HomefrontCatalog catalog, DungeonCatalog dungeons,
+        SolarSystemCatalog systems, ISiteAnchors anchors, NpcSelector npcs, IDungeonNpcSpawner spawner, IHomefrontSpace space, Action<string>? log = null)
+    {
+        (_source, _content, _scheduler, _bus, _catalog, _systems, _anchors, _npcs, _spawner, _space, _log) =
+            (source, content, scheduler, bus, catalog, systems, anchors, npcs, spawner, space, log);
+        _dungeons = catalog.Operations.Where(operation => HomefrontRules.Playable.Contains(operation.Family))
+            .ToDictionary(operation => operation.DungeonId, operation => dungeons.GetDungeon(operation.DungeonId) is DungeonFound found
+                ? found.Dungeon : throw new InvalidOperationException($"the dungeon {operation.DungeonId} of a Homefront operation is not in the catalogue"));
+    }
+
+    /// <summary>The radius of each gate type (see <see cref="DungeonWaveDirector.GateRadii"/>).</summary>
+    public IReadOnlyDictionary<long, double> GateRadii { get; set; } = new Dictionary<long, double>();
+
+    /// <summary>Pays a pilot in the transaction of the completion. The answer tells the wallet's owner, after the commit.</summary>
+    public required Func<NpgsqlConnection, NpgsqlTransaction, HomefrontPayment, CancellationToken, Task<Action?>> PayAsync { get; init; }
+
+    /// <summary>The fleet a pilot is in, or null.</summary>
+    public Func<long, CancellationToken, Task<long?>> FleetOfAsync { get; init; } = (_, _) => Task.FromResult<long?>(null);
+
+    /// <summary>Whether the pilot's safety forbids an act that makes a suspect.</summary>
+    public Func<long, CancellationToken, Task<bool>> ForbidsSuspectActAsync { get; init; } = (_, _) => Task.FromResult(false);
+
+    /// <summary>Makes the pilot a suspect.</summary>
+    public Func<long, int, CancellationToken, Task> FlagSuspectAsync { get; init; } = (_, _, _) => Task.CompletedTask;
+
+    /// <summary>Call it once at start-up, before <see cref="ContentRuntime.AttachAsync"/>.</summary>
+    public async Task AttachAsync(CancellationToken cancellationToken = default)
+    {
+        foreach (var dungeonId in _dungeons.Keys)
+        {
+            // the director says itself when the objective is done: what it is differs by family
+            _content.Define(new ContentDefinition(Kind, DefinitionOf(dungeonId), [new ObjectiveDef("operation", "manual")]) { DurationMs = (long)Lifetime.TotalMilliseconds });
+        }
+        _scheduler.Register(TickJob, (_, token) => TickAsync(token));
+        _scheduler.Register(PopulationJob, FillAsync);
+        _bus.Subscribe(KillSubscriber, [ShipKillmailEvent.Topic], OnShipDestroyedAsync);
+        _bus.Subscribe(MiningSubscriber, [Eve.Ships.OreMinedEvent.Topic], OnOreMinedAsync);
+        _bus.Subscribe(EndSubscriber, [.. new[] { "completed", "failed", "expired", "abandoned" }.Select(outcome => $"content.{Kind}.{outcome}")], OnEndedAsync);
+        await _scheduler.EnsureRecurringAsync(TickJob, "tick", Tick, cancellationToken: cancellationToken);
+        await _scheduler.EnsureRecurringAsync(PopulationJob, "fill", Refill, cancellationToken: cancellationToken);
+    }
+
+    private static string DefinitionOf(long dungeonId) => $"{Kind}.{dungeonId}";
+
+    // ── in space ─────────────────────────────────────────────────────────────
+
+    /// <summary>The operations of a system (0: of every system).</summary>
+    public async Task<IReadOnlyList<(long InstanceId, HomefrontState State)>> ActiveAsync(long solarSystemId, CancellationToken cancellationToken = default) =>
+        [.. (solarSystemId > 0 ? await _content.ActiveOfAsync(Kind, solarSystemId, cancellationToken) : await _content.ActiveByKindAsync(Kind, cancellationToken))
+            .Where(instance => instance.ExpiresMs is not { } expires || expires > _scheduler.Now).Select(instance => (instance.Id, instance.Data<HomefrontState>()!))];
+
+    /// <summary>The rooms and gates of the operations, for the space that places them.</summary>
+    public async Task<IReadOnlyList<DungeonPocket>> PocketsAsync(CancellationToken cancellationToken = default) =>
+        [.. (await ActiveAsync(0, cancellationToken)).Where(site => _dungeons.ContainsKey(site.State.DungeonId)).Select(site => new DungeonPocket(site.InstanceId,
+            site.State.SolarSystemId, site.State.Origin, LayoutOf(site.State), HomefrontCatalog.ArchetypeId, 0, site.State.DungeonId))];
+
+    private DungeonLayout LayoutOf(HomefrontState state) => DungeonRoomLayout.Build(_dungeons[state.DungeonId], state.Origin, GateRadii);
+
+    /// <summary>Every room of an operation is open from the start (null: the instance is not an operation).</summary>
+    public async Task<IReadOnlySet<string>?> OpenRoomsAsync(long instanceId, CancellationToken cancellationToken) =>
+        await _content.GetAsync(instanceId, cancellationToken) is { Kind: Kind, State: "active" } instance && instance.Data<HomefrontState>() is { } state
+            && _dungeons.TryGetValue(state.DungeonId, out var dungeon) ? dungeon.Rooms.Select(room => room.Key).ToHashSet(StringComparer.Ordinal) : null;
+
+    /// <summary>Starts an operation for each place of the population that has none.</summary>
+    private async Task FillAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        var active = (await _content.ActiveByKindReadOnlyAsync(context.Connection, context.Transaction, Kind, cancellationToken)).Select(instance => instance.Data<HomefrontState>()!).ToList();
+        var taken = active.Select(state => (state.DungeonId, state.Slot)).ToHashSet();
+        var used = active.Select(state => state.SolarSystemId).ToHashSet();
+        foreach (var family in _dungeons.Keys.Select(id => _catalog.Of(id)!).GroupBy(operation => operation.Family))
+        {
+            var layouts = family.OrderBy(operation => operation.DungeonId).ToList();
+            for (var site = 0; site < SitesPerFamily; site++)
+            {
+                var operation = layouts[site % layouts.Count];
+                var slot = site / layouts.Count;
+                if (taken.Contains((operation.DungeonId, slot)))
+                    continue;
+                var candidates = _systems.Systems.Where(system => !used.Contains(system.Id)
+                    && HomefrontCatalog.EmpireOf(system.Security, system.FactionId) == operation.EmpireFactionId).ToList();
+                if (candidates.Count == 0)
+                    continue;
+                var seed = $"{Kind}:{operation.DungeonId}:{slot}:{context.NowMs}";
+                var system = candidates[(int)(SiteSeed.Hash(seed) % (uint)candidates.Count)];
+                var (_, origin) = SitePlacement.Place(await _anchors.OfAsync(system.Id, cancellationToken), seed);
+                await _content.StartAsync(context.Connection, context.Transaction, DefinitionOf(operation.DungeonId), system.Id,
+                    new HomefrontState { DungeonId = operation.DungeonId, SolarSystemId = system.Id, Origin = origin, Slot = slot }, $"{operation.DungeonId}:{slot}", cancellationToken: cancellationToken);
+                used.Add(system.Id);
+            }
+        }
+    }
+
+    // ── the gate ─────────────────────────────────────────────────────────────
+
+    /// <summary>Why the pilot may not go through the gate of an operation, or null. An operation is its first pilot's fleet's; in Exordium nobody else may enter.</summary>
+    public async Task<string?> RefusalAsync(long instanceId, long characterId, CancellationToken cancellationToken)
+    {
+        if (await _content.GetAsync(instanceId, cancellationToken) is not { Kind: Kind, State: "active" } instance || instance.Data<HomefrontState>() is not { } state
+            || !await IsOutsiderAsync(state, characterId, cancellationToken))
+            return null;
+        if (RegionOf(state.SolarSystemId) == HomefrontCatalog.ExordiumRegionId)
+            return "Another fleet is running this Homefront operation.";
+        return await ForbidsSuspectActAsync(characterId, cancellationToken)
+            ? "Another fleet is running this Homefront operation. Your safety setting does not allow you to become a suspect by entering it." : null;
+    }
+
+    /// <summary>The pilot went through the gate: the first one takes the operation, and one of another fleet becomes a suspect.</summary>
+    public async Task EnteredAsync(long instanceId, long characterId, CancellationToken cancellationToken)
+    {
+        HomefrontState state;
+        await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
+        await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+        {
+            if (await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { Kind: Kind, State: "active" } instance)
+                return;
+            state = instance.Data<HomefrontState>()!;
+            if (state.Claim is null)
+            {
+                state.Claim = new HomefrontClaim(characterId, _scheduler.Now);
+                await _content.UpdateDataAsync(connection, transaction, instanceId, state, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+        }
+        if (await IsOutsiderAsync(state, characterId, cancellationToken))
+            await FlagSuspectAsync(characterId, state.SolarSystemId, cancellationToken);
+    }
+
+    private async Task<bool> IsOutsiderAsync(HomefrontState state, long characterId, CancellationToken cancellationToken) =>
+        state.Claim is { } claim && claim.CharacterId != characterId
+        && (await FleetOfAsync(claim.CharacterId, cancellationToken) is not { } fleet || await FleetOfAsync(characterId, cancellationToken) != fleet);
+
+    private int RegionOf(int solarSystemId) => _systems.Systems.FirstOrDefault(system => system.Id == solarSystemId)?.RegionId ?? 0;
+
+    /// <summary>The claim when its pilot has left: a pilot of the same fleet who is there takes it over, else the one with the lowest id, else nobody.</summary>
+    private async Task<HomefrontClaim?> ClaimOfAsync(HomefrontState state, IReadOnlyList<HomefrontPilot> pilots, IReadOnlyList<long> present, CancellationToken cancellationToken)
+    {
+        if (state.Claim is { } claim && (present.Contains(claim.CharacterId) || pilots.Any(pilot => pilot.CharacterId == claim.CharacterId && pilot.Position is null)))
+            return claim;
+        var fleet = state.Claim is { } left ? await FleetOfAsync(left.CharacterId, cancellationToken) : null;
+        long? successor = null;
+        foreach (var pilot in present.Order())
+        {
+            successor ??= pilot;
+            if (fleet is not null && await FleetOfAsync(pilot, cancellationToken) == fleet)
+            {
+                successor = pilot;
+                break;
+            }
+        }
+        return successor is { } taker ? new HomefrontClaim(taker, _scheduler.Now) : null;
+    }
+
+    // ── running ──────────────────────────────────────────────────────────────
+
+    private async Task TickAsync(CancellationToken cancellationToken)
+    {
+        var active = await ActiveAsync(0, cancellationToken);
+        var pilotsOf = new Dictionary<int, IReadOnlyList<HomefrontPilot>>();
+        foreach (var system in active.Select(site => site.State.SolarSystemId).Concat(_inside.Values.Select(inside => inside.SolarSystemId)).Distinct())
+        {
+            pilotsOf[system] = _spawner.HasPilotsInSystem(system) ? await _space.PilotsAsync(system, cancellationToken) : [];
+        }
+        var inside = new HashSet<long>();
+        foreach (var (instanceId, seen) in active)
+        {
+            var pilots = pilotsOf[seen.SolarSystemId];
+            if (!_dungeons.ContainsKey(seen.DungeonId) || (pilots.Count == 0 && seen.StartedMs is null && seen.Claim is null))
+                continue;
+            try
+            {
+                if (await AdvanceAsync(instanceId, pilots, cancellationToken) is { Outcome: null } state)
+                    TellRooms(instanceId, state, pilots, inside);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _log?.Invoke($"Homefront operation {instanceId}: {error.Message}");
+            }
+        }
+        foreach (var (characterId, room) in _inside)
+        {
+            var pilot = pilotsOf.GetValueOrDefault(room.SolarSystemId)?.FirstOrDefault(pilot => pilot.CharacterId == characterId);
+            if (inside.Contains(characterId) || (pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
+                continue;
+            _inside.TryRemove(characterId, out _);
+            if (pilot is not null)
+                _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(room.DungeonId));
+        }
+    }
+
+    /// <summary>Tells the pilots which room of the operation they have come to, and those in the operation room how the operation stands.</summary>
+    private void TellRooms(long instanceId, HomefrontState state, IReadOnlyList<HomefrontPilot> pilots, HashSet<long> inside)
+    {
+        var operation = _catalog.Of(state.DungeonId)!;
+        var layout = LayoutOf(state);
+        var values = HomefrontValues.Of(state, operation, _scheduler.Now);
+        foreach (var pilot in pilots.Where(pilot => pilot.Position is not null))
+        {
+            if (layout.Rooms.FirstOrDefault(room => IsWithin(pilot.Position!, room.Anchor, operation.PocketRadius)) is not { } room)
+                continue;
+            inside.Add(pilot.CharacterId);
+            var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius);
+            var before = _inside.GetValueOrDefault(pilot.CharacterId);
+            _inside[pilot.CharacterId] = now;
+            if (before?.InstanceId != instanceId || before.RoomId != now.RoomId)
+            {
+                if (before is not null && before.InstanceId != instanceId)
+                    _space.Tell(pilot.CharacterId, "OnExitingDungeon", "shipid", new PyInt(before.DungeonId));
+                _space.Tell(pilot.CharacterId, "OnEnteringDungeonRoom", "shipid", new PyInt(now.DungeonId), new PyInt(now.RoomId),
+                    new PyTuple([.. now.Center.Select(value => (PyValue)new PyReal(value))]), new PyInt(instanceId), values);
+            }
+            else if (room.Key == operation.RoomKey)
+            {
+                _space.Tell(pilot.CharacterId, "OnDungeonValues", "charid", new PyInt(now.DungeonId), values);
+            }
+        }
+    }
+
+    /// <summary>The dungeon, room, instance and values of the operation the pilot is in, as the client asks for it at a login (null: in none).</summary>
+    public async Task<PyValue?> CurrentAsync(long characterId, CancellationToken cancellationToken)
+    {
+        if (!_inside.TryGetValue(characterId, out var room) || await _content.GetAsync(room.InstanceId, cancellationToken) is not { State: "active" } instance)
+            return null;
+        var state = instance.Data<HomefrontState>()!;
+        return Py.Tuple(new PyInt(room.DungeonId), new PyInt(room.RoomId), new PyInt(room.InstanceId),
+            HomefrontValues.Of(state, _catalog.Of(state.DungeonId)!, _scheduler.Now));
+    }
+
+    private static bool IsWithin(double[] position, double[] center, double radius)
+    {
+        var (x, y, z) = (position[0] - center[0], position[1] - center[1], position[2] - center[2]);
+        return x * x + y * y + z * z <= radius * radius;
+    }
+
+    /// <summary>Moves one operation on. The answer is its state (with its outcome when this ended it), or null when it was over already or another call is at it.</summary>
+    private async Task<HomefrontState?> AdvanceAsync(long instanceId, IReadOnlyList<HomefrontPilot> pilots, CancellationToken cancellationToken)
+    {
+        if (!_busy.TryAdd(instanceId, 0))
+            return null;
+        try
+        {
+            var afterCommit = new List<Action>();
+            HomefrontState state;
+            await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
+            await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+            {
+                if (await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { Kind: Kind, State: "active" } instance)
+                    return null;
+                state = instance.Data<HomefrontState>()!;
+                var operation = _catalog.Of(state.DungeonId)!;
+                var center = LayoutOf(state).Room(operation.RoomKey)!.Anchor;
+                var room = pilots.Where(pilot => pilot.Position is { } at && IsWithin(at, center, operation.PocketRadius)).ToList();
+                long[] present = [.. room.Where(pilot => pilot.InShip).Select(pilot => pilot.CharacterId)];
+                var claim = state.Claim;
+                state.Claim = await ClaimOfAsync(state, pilots, present, cancellationToken);
+                if (state.StartedMs is null)
+                {
+                    if (present.Length == 0 && state.Claim == claim)
+                        return state;
+                    if (present.Length > 0)
+                        HomefrontRules.Start(state, operation, _scheduler.Now, instanceId);
+                    // the operation's own time decides from here on
+                    await _content.UpdateDataAndDeadlineAsync(connection, transaction, instanceId, state, present.Length > 0 ? null : instance.ExpiresMs, cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                }
+                else
+                {
+                    HomefrontRules.Advance(state, _scheduler.Now, present.Length > 0);
+                    await ForgetLostShipsAsync(connection, transaction, state, pilots.Count > 0, cancellationToken);
+                    var outcome = state.Outcome = HomefrontRules.OutcomeOf(state, operation);
+                    if (outcome == HomefrontRules.Done)
+                        afterCommit.AddRange(await PayAllAsync(connection, transaction, instanceId, state, operation, present, cancellationToken));
+                    await _content.UpdateDataAsync(connection, transaction, instanceId, state, cancellationToken);
+                    if (outcome == HomefrontRules.Done)
+                        await _content.CompleteAsync(connection, transaction, instanceId, outcome, cancellationToken);
+                    else if (outcome is not null)
+                        await _content.FailAsync(connection, transaction, instanceId, outcome, cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                    if (outcome is not null)
+                    {
+                        _bus.Wake();
+                        afterCommit.ForEach(announce => announce());
+                        TellEnd(state, operation, room);
+                        return state;
+                    }
+                }
+            }
+            if (state.StartedMs is not null && pilots.Count > 0)
+                await PopulateAsync(instanceId, state, cancellationToken);
+            return state;
+        }
+        finally
+        {
+            _busy.TryRemove(instanceId, out _);
+        }
+    }
+
+    /// <summary>A hostile the scene no longer has (it was made anew, or the host was restarted) comes again. A kill that is not settled yet is not lost.</summary>
+    private async Task ForgetLostShipsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, bool hasScene, CancellationToken cancellationToken)
+    {
+        var lost = hasScene ? state.Ships.Where(ship => ship.ShipId != 0 && !_spawner.IsNpcTracked(state.SolarSystemId, ship.ShipId)).ToList() : [];
+        if (lost.Count == 0
+            || await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
+            || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, ShipKillmailEvent.Topic, long.MaxValue, cancellationToken))
+            return;
+        foreach (var ship in lost)
+            (ship.ShipId, ship.DueMs) = (0, state.ElapsedMs);
+    }
+
+    /// <summary>Brings what the operation lacks in space: its rock and the hostiles that are due.</summary>
+    private async Task PopulateAsync(long instanceId, HomefrontState state, CancellationToken cancellationToken)
+    {
+        var operation = _catalog.Of(state.DungeonId)!;
+        var center = LayoutOf(state).Room(operation.RoomKey)!.Anchor;
+        if (operation.Rocks.Count > 0 && state.RockId == 0)
+        {
+            var rock = operation.Rocks[state.Rock];
+            state.RockId = await _space.PlaceRockAsync(state.SolarSystemId, instanceId, rock.TypeId, rock.Quantity, At(center, rock.Offset));
+            await UpdateAsync(instanceId, current => current.RockId = state.RockId, cancellationToken);
+        }
+        foreach (var role in operation.Roles)
+        {
+            var due = state.Ships.Count(ship => IsDue(ship, role.Role, state.ElapsedMs));
+            if (due > 0)
+                await SpawnAsync(instanceId, state, role, due, center, cancellationToken);
+        }
+    }
+
+    private static bool IsDue(HomefrontShip ship, string role, long elapsedMs) => ship.Role == role && ship.ShipId == 0 && ship.DueMs <= elapsedMs;
+
+    private static double[] At(double[] center, double[] offset) => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]];
+
+    private async Task SpawnAsync(long instanceId, HomefrontState state, HomefrontRole role, int count, double[] origin, CancellationToken cancellationToken)
+    {
+        // each hostile is picked from the profiles of its role with equal chance
+        var picked = Enumerable.Range(0, count).Select(_ => role.Profiles[Random.Shared.Next(role.Profiles.Count)]).GroupBy(profile => profile).Select(group => $"{group.Key}*{group.Count()}");
+        var (selection, refusal) = WaveComposition.Resolve(_npcs, "=" + string.Join(',', picked));
+        if (selection is null)
+        {
+            _log?.Invoke($"Homefront operation {instanceId}: {refusal}");
+            return;
+        }
+        // the ids are kept before the ships are in space, so a kill always finds its ship
+        var made = await _spawner.SpawnAsync(state.SolarSystemId, origin, selection, count, cancellationToken, async (shipIds, token) =>
+        {
+            var kept = false;
+            await UpdateAsync(instanceId, current =>
+            {
+                var places = current.Ships.Where(ship => IsDue(ship, role.Role, current.ElapsedMs)).Take(shipIds.Count).ToList();
+                if (!(kept = places.Count == shipIds.Count))
+                    return;
+                for (var index = 0; index < places.Count; index++)
+                    places[index].ShipId = shipIds[index];
+            }, token);
+            return kept;
+        });
+        if (made.Error is not null && !made.SceneUnavailable)
+            _log?.Invoke($"Homefront operation {instanceId}: {made.Error}");
+    }
+
+    private async Task UpdateAsync(long instanceId, Action<HomefrontState> change, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { State: "active" } instance)
+            return;
+        var state = instance.Data<HomefrontState>()!;
+        change(state);
+        await _content.UpdateDataAsync(connection, transaction, instanceId, state, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<Action>> PayAllAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, HomefrontState state,
+        HomefrontOperation operation, IReadOnlyList<long> present, CancellationToken cancellationToken)
+    {
+        var pilots = HomefrontRules.Recipients(state, operation, present);
+        var table = _catalog.RewardOf(operation, RegionOf(state.SolarSystemId));
+        state.Payout = new HomefrontPayout(table.Each(pilots.Count), pilots);
+        var announcements = new List<Action>();
+        if (state.Payout.Each <= 0)
+            return announcements;
+        foreach (var pilot in pilots.Order())
+        {
+            if (await PayAsync(connection, transaction, new HomefrontPayment(instanceId, pilot, state.Payout.Each, table.CorporationId, state.SolarSystemId,
+                    $"Homefront {operation.Family.Replace('_', ' ')}", _scheduler.Now), cancellationToken) is { } announce)
+                announcements.Add(announce);
+        }
+        return announcements;
+    }
+
+    private void TellEnd(HomefrontState state, HomefrontOperation operation, IReadOnlyList<HomefrontPilot> room)
+    {
+        var values = HomefrontValues.Of(state, operation, _scheduler.Now);
+        foreach (var pilot in room)
+        {
+            _space.Tell(pilot.CharacterId, "OnDungeonValues", "charid", new PyInt(operation.DungeonId), values);
+            if (state.Outcome == HomefrontRules.Done)
+                _space.Tell(pilot.CharacterId, "OnDungeonCompleted", "charid", new PyInt(operation.DungeonId));
+            _space.Tell(pilot.CharacterId, "OnIncomingTransmission", "shipid", HomefrontValues.Transmission(state, operation, pilot.CharacterId), PyBool.False);
+        }
+    }
+
+    // ── the facts ────────────────────────────────────────────────────────────
+
+    /// <summary>Changes the operation of the system the predicate names, in the transaction of the fact, and looks at it at once after the commit when that may have ended it.</summary>
+    private async Task ApplyAsync(EventContext context, int solarSystemId, Func<HomefrontState, bool> isOf, Func<HomefrontState, HomefrontOperation, bool> change, CancellationToken cancellationToken)
+    {
+        foreach (var (instanceId, seen) in await ActiveAsync(solarSystemId, cancellationToken))
+        {
+            if (!isOf(seen))
+                continue;
+            if (await _content.GetForUpdateAsync(context.Connection, context.Transaction, instanceId, cancellationToken) is not { State: "active" } instance)
+                return;
+            var state = instance.Data<HomefrontState>()!;
+            var operation = _catalog.Of(state.DungeonId)!;
+            if (!change(state, operation))
+                return;
+            await _content.UpdateDataAsync(context.Connection, context.Transaction, instanceId, state, cancellationToken);
+            if (HomefrontRules.OutcomeOf(state, operation) is not null)
+                context.AfterCommit(async token => await AdvanceAsync(instanceId, await _space.PilotsAsync(solarSystemId, token), token));
+            return;
+        }
+    }
+
+    private Task OnShipDestroyedAsync(EventContext context, CancellationToken cancellationToken)
+    {
+        var death = context.Event.Payload<ShipKillmailEvent>()!;
+        return ApplyAsync(context, death.SolarSystemId, state => state.Ships.Any(ship => ship.ShipId == death.ShipId),
+            (state, operation) => HomefrontRules.Destroyed(state, operation, death.ShipId,
+                death.Attackers.Where(attacker => attacker.CharacterId is > 0).Select(attacker => (attacker.CharacterId!.Value, attacker.DamageDone))), cancellationToken);
+    }
+
+    private Task OnOreMinedAsync(EventContext context, CancellationToken cancellationToken)
+    {
+        var mined = context.Event.Payload<Eve.Ships.OreMinedEvent>()!;
+        return mined.AsteroidId <= 0 ? Task.CompletedTask : ApplyAsync(context, mined.SolarSystemId, state => state.RockId == mined.AsteroidId, (state, _) =>
+        {
+            HomefrontRules.Mined(state, mined.CharacterId, mined.AsteroidRemaining);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <summary>An operation is over, however it ended: its hostiles and its rock go, and another operation takes its place.</summary>
+    private async Task OnEndedAsync(EventContext context, CancellationToken cancellationToken)
+    {
+        var instanceId = context.Event.Json().GetProperty("instanceId").GetInt64();
+        if (await _content.GetInTransactionAsync(context.Connection, context.Transaction, instanceId, cancellationToken) is not { } instance)
+            return;
+        var state = instance.Data<HomefrontState>()!;
+        await _space.RemoveRockAsync(context.Connection, context.Transaction, state.SolarSystemId, instanceId);
+        await _scheduler.ScheduleAsync(context.Connection, context.Transaction, new JobSpec(PopulationJob, _scheduler.Now) { Key = "refill" }, cancellationToken);
+        context.AfterCommit(_ =>
+        {
+            _spawner.Remove([.. state.Ships.Where(ship => ship.ShipId != 0).Select(ship => ship.ShipId)]);
+            _scheduler.Wake();
+            return Task.CompletedTask;
+        });
+    }
+}

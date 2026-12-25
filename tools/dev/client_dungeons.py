@@ -48,21 +48,52 @@ def resource(client, name):
     return os.path.abspath(os.path.join(client, "ResFiles", path))
 
 
-def read(client, wanted=None):
-    """The dungeons by id: every one, or those of `wanted`. A process can do this once (it starts the client's Python)."""
+REWARDS_READER = r'''
+import sys
+sys.path[:] = [%(bin)r]
+import groupRewardsLoader
+tables = groupRewardsLoader.load(%(file)r)
+out = open(%(out)r, 'wb')
+for key in sorted(int(key) for key in tables.keys()):
+    if key not in %(wanted)r:
+        continue
+    table = tables[key]
+    # the rows of one reward type, each a number of players and what every one of them gets
+    rows = [(int(part.rewardType), [(int(row.playerCount), int(row.quantity)) for row in part.entries]) for part in table.tables]
+    out.write(repr({'id': key, 'corporation': int(table.rewardingNpcCorporationID), 'rewards': rows}) + '\n')
+out.close()
+'''
+
+_python = None
+
+
+def _run(client, reader, file, wanted):
+    """The rows a reader writes. The client's Python is started once in a process and kept."""
+    global _python
     binaries = os.path.abspath(os.path.join(client, "tq", "bin64"))
-    os.add_dll_directory(binaries)
-    python = ctypes.CDLL(os.path.join(binaries, "python27.dll"))
-    ctypes.c_int.in_dll(python, "Py_NoSiteFlag").value = 1
-    ctypes.c_int.in_dll(python, "Py_IgnoreEnvironmentFlag").value = 1
-    python.Py_Initialize()
+    if _python is None:
+        os.add_dll_directory(binaries)
+        _python = ctypes.CDLL(os.path.join(binaries, "python27.dll"))
+        ctypes.c_int.in_dll(_python, "Py_NoSiteFlag").value = 1
+        ctypes.c_int.in_dll(_python, "Py_IgnoreEnvironmentFlag").value = 1
+        _python.Py_Initialize()
     with tempfile.TemporaryDirectory() as scratch:
-        out = os.path.join(scratch, "dungeons.txt")
-        code = READER % {"bin": binaries, "file": resource(client, "res:/staticdata/dungeons.fsdbinary"), "wanted": None if wanted is None else sorted(wanted), "out": out}
-        if python.PyRun_SimpleString(code.encode("utf-8")) != 0:
-            raise SystemExit("the client's loader could not read the dungeons")
+        out = os.path.join(scratch, "rows.txt")
+        code = reader % {"bin": binaries, "file": resource(client, file), "wanted": None if wanted is None else sorted(wanted), "out": out}
+        if _python.PyRun_SimpleString(code.encode("utf-8")) != 0:
+            raise SystemExit(f"the client's loader could not read {file}")
         with open(out, encoding="utf-8") as handle:
             return {row["id"]: row for row in (ast.literal_eval(re.sub(r"(?<=\d)L\b", "", line)) for line in handle)}
+
+
+def read(client, wanted=None):
+    """The dungeons by id: every one, or those of `wanted`."""
+    return _run(client, READER, "res:/staticdata/dungeons.fsdbinary", wanted)
+
+
+def reward_tables(client, wanted):
+    """The group reward tables of `wanted` by id: the corporation that pays, and (reward type, [(player count, quantity)]) rows."""
+    return _run(client, REWARDS_READER, "res:/staticdata/grouprewards.fsdbinary", wanted)
 
 
 class _Plain(pickle.Unpickler):

@@ -28,7 +28,8 @@ public sealed record MiningNumbers(double YieldM3, double WasteVolumeMultiplier,
 public sealed record OreMinedEvent(
     long CharacterId, int CorporationId, int SolarSystemId, long ShipId, int ShipTypeId, long MinerId, int MinerTypeId, MiningSource Source,
     int OreTypeId, string YieldKind, long Quantity, long QuantityWasted, long QuantityCritical,
-    long MoonExtractionId = 0, long MoonStructureId = 0, long MoonId = 0, long MoonOwnerCorporationId = 0)
+    long MoonExtractionId = 0, long MoonStructureId = 0, long MoonId = 0, long MoonOwnerCorporationId = 0,
+    long AsteroidId = 0, long AsteroidRemaining = 0)
 {
     public const string Topic = "mining.ore_mined";
 }
@@ -545,7 +546,8 @@ private sealed record ShipHoldRule(
             await events.PublishInTransactionAsync(connection, transaction, OreMinedEvent.Topic, new OreMinedEvent(
                 characterId, corporationId, solarSystemId, shipId, snapshot.Ship.TypeId, minerId, kind == MiningSource.Module ? miner.TypeId : 0, kind,
                 yieldTypeId, yieldKind, mined.TransferredQuantity, mined.WastedQuantity, mined.CriticalQuantity,
-                moonField?.MoonExtractionId ?? 0, moonField?.MoonStructureId ?? 0, moonField?.MoonId ?? 0, moonField?.MoonOwnerCorporationId ?? 0),
+                moonField?.MoonExtractionId ?? 0, moonField?.MoonStructureId ?? 0, moonField?.MoonId ?? 0, moonField?.MoonOwnerCorporationId ?? 0,
+                asteroidId, remaining),
                 $"char:{characterId}", cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);

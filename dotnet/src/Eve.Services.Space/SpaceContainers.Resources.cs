@@ -98,13 +98,19 @@ public sealed partial class SpaceContainers
         }
     }
 
-    private async Task PlaceSiteResourceAsync(int solarSystemId, long siteId, int typeId, long quantity, double[] position)
+    /// <summary>The one rock of a site: the one it has already, or a new one. 0 when its type has no static data.</summary>
+    public async Task<long> EnsureSiteRockAsync(int solarSystemId, long siteId, int typeId, long quantity, double[] position) =>
+        (await _spaceItems.InSystemAsync(solarSystemId)).FirstOrDefault(item => item.LauncherId == siteId) is { } placed
+            ? placed.ItemId
+            : await PlaceSiteResourceAsync(solarSystemId, siteId, typeId, quantity, position);
+
+    private async Task<long> PlaceSiteResourceAsync(int solarSystemId, long siteId, int typeId, long quantity, double[] position)
     {
         await _statics.EnsureTypesAsync([typeId]);
         if (_statics.Type(typeId) is not { } type)
         {
             _log?.Invoke($"site {siteId}: the resource type {typeId} has no static data and is not placed");
-            return;
+            return 0;
         }
         var radiusId = _statics.AttributeId("radius");
         var radius = radiusId is { } id ? type.Attributes.GetValueOrDefault(id, 25d) : 25d;
@@ -119,5 +125,6 @@ public sealed partial class SpaceContainers
                 solarSystemId, created.Item.Id, type.TypeId, type.GroupId, type.CategoryId, type.Name ?? "Asteroid", type.GraphicId,
                 created.SpaceItem.Position, created.SpaceItem.Direction, created.SpaceItem.Radius, created.Item.Quantity));
         }
+        return created.Item.Id;
     }
 }

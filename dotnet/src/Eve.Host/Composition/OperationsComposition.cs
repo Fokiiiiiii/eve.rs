@@ -49,8 +49,7 @@ internal sealed partial class CharacterServicesComposition
             },
             ReadGameStoreTableAsync,
             now,
-            activeComplexes: (system, token) => fwComplexAnomalies?.ReadAsync(system, token)
-                ?? Task.FromResult<IReadOnlyList<JsonObject>>([]),
+            activeComplexes: ReadGatedSitesAsync,
             activeIncursions: async token => incursionDirector is { } directorOfIncursions
                 ? await directorOfIncursions.ReadActiveAsync(token)
                 : Array.Empty<JsonObject>());
@@ -61,7 +60,7 @@ internal sealed partial class CharacterServicesComposition
             now,
             includeClientEditorData: true,
             countSharedAnomalies: foundations.Content.CountSharedAnomaliesAsync,
-            readFwSites: token => fwComplexAnomalies?.ReadAsync(0, token) ?? Task.FromResult<IReadOnlyList<JsonObject>>([]));
+            readFwSites: token => ReadGatedSitesAsync(0, token));
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
             ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,
@@ -94,6 +93,8 @@ internal sealed partial class CharacterServicesComposition
             .ReadCurrentDungeonForCharacterAsync(session, cancellationToken).ConfigureAwait(false);
         if (abyssalDungeon is not null)
             return abyssalDungeon;
+        if (homefront is not null && await homefront.CurrentAsync(characterId, cancellationToken).ConfigureAwait(false) is { } operation)
+            return operation;
         var shipId = spaceSessions.ShipIdOf(session);
         if (shipId is not > 0)
             return null;

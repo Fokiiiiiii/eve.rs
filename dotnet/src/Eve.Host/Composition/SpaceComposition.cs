@@ -53,6 +53,8 @@ internal sealed partial class CharacterServicesComposition
             // the resources of the gas and ore sites (their clouds and rocks) are put back in the scene for the pilot who came
             if (spaceContainers is { } resources && cosmicSites is { } sitesOfResources)
                 await resources.RestoreSiteResourcesAsync(solarSystemId, [.. (await sitesOfResources.ActiveAsync(solarSystemId)).Select(site => site.InstanceId)]);
+            if (spaceContainers is { } rocks && homefront is { } operations)
+                await rocks.RestoreSiteResourcesAsync(solarSystemId, [.. (await operations.ActiveAsync(solarSystemId)).Select(site => site.InstanceId)]);
             // a pilot in the system brings its sites' first waves (a scene is made for the pilot; a wave already in it is not made twice)
             if (siteNpcs is { } npcs)
                 await npcs.SpawnForSystemAsync(solarSystemId);
@@ -658,6 +660,7 @@ internal sealed partial class CharacterServicesComposition
                 .Where(row => row.Doc.TryGetProperty("radius", out _)).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
+            await StartHomefrontAsync(spaceSessions, spaceContainers!, siteAnchors, dungeonWaves.GateRadii, npcAuthority);
             var dedSites = templates.All.Where(site => site.Rating is not null).ToLookup(site => (long)site.DungeonId);
             npcWrecks.PlaceOf = async (system, ship, token) =>
             {
@@ -683,9 +686,9 @@ internal sealed partial class CharacterServicesComposition
                 return [.. (await sde.ReadAsync("types", hulls.Keys)).Select(row => hulls[row.Key] is var hull ? (hull.Name, ShipClassOf(hull.TypeId, hull.GroupId, ships, row.Doc)) : default)];
             });
             // the acceleration gates of the dungeon rooms (keeper.ActivateAccelerationGate): a pilot walks the gate of its room into the room it leads to
-            accelerationGates = new Eve.Services.Space.Gates.SpaceAccelerationGates(dungeonWaves.ActivePocketsAsync,
+            accelerationGates = new Eve.Services.Space.Gates.SpaceAccelerationGates(GatedPocketsAsync,
                 spaceSessions.SolarSystemOf,
-                dungeonWaves.ClearedRoomKeysAsync,
+                ClearedRoomsAsync,
                 async (session, token) =>
                 {
                     if (spaceSessions.ShipTypeIdOf(session) is not { } typeId)
@@ -701,7 +704,10 @@ internal sealed partial class CharacterServicesComposition
                 async (listId, token) => (await sde.ReadAsync("typeLists", [listId], token)).SingleOrDefault() is { } list ? Eve.Sde.SdeTypeList.Of(list.Doc) : null,
                 async (session, token) => session.CharacterId is { } pilot && spaceSessions.ShipIdOf(session) is { } shipId
                     ? [.. (await ships.FittedModulesAsync(pilot, shipId, token)).Select(module => dogma.Type(module.TypeId)!).Select(type => (type.TypeId, type.GroupId, type.CategoryId))]
-                    : []);
+                    : [])
+            {
+                RefusalAsync = homefront!.RefusalAsync, EnteredAsync = homefront.EnteredAsync,
+            };
             // the CONCORD Rogue Analysis Beacon (CRAB, D-L1 and D-S1): deployed from the hold, linked, scanned, expired by its own record kind
             await Eve.Services.Space.Beacons.AnalysisBeaconDirector.MigrateAsync(source, spaceSchema);
             var beacons = new Eve.Services.Space.Beacons.AnalysisBeaconDirector(
@@ -754,10 +760,10 @@ internal sealed partial class CharacterServicesComposition
             foundations.Scheduler.Register("space.containers.sweep", (_, token) => containers.SweepAsync(token));
             await foundations.Scheduler.EnsureRecurringAsync("space.containers.sweep", "sweep", TimeSpan.FromSeconds(30));
             // the pockets of the running dungeons follow the dungeons: placed when one runs, taken out when it does not (every ten seconds)
-            if (dungeonWavesDirector is { } pocketDirector)
+            if (dungeonWavesDirector is not null)
             {
                 foundations.Scheduler.Register("space.deadspace.pockets", async (_, token) =>
-                    await spaceContainers.ReconcileDeadspacePocketsAsync(await pocketDirector.ActivePocketsAsync(token), token));
+                    await spaceContainers.ReconcileDeadspacePocketsAsync(await GatedPocketsAsync(token), token));
                 await foundations.Scheduler.EnsureRecurringAsync("space.deadspace.pockets", "reconcile", TimeSpan.FromSeconds(10));
             }
             Console.Error.WriteLine($"eve-host: the space simulation is expected at {socket}");

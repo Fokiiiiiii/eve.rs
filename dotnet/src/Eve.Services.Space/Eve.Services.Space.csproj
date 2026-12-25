@@ -45,5 +45,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Beacons/Data/*.json" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Homefront/Data/homefront.json" LogicalName="homefront.json" />
   </ItemGroup>
 </Project>

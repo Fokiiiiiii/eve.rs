@@ -3943,7 +3943,7 @@ first step to its last with the walk test, the walk offers the server's path, an
 | 56 | Angel Sound | 14 (8 kill, 6 talk) | 14 of 14, two runs (before the grace rule) | on |
 | 128 | Fractured Legacy | 3 (3 kill) | 3 of 3, two runs (before the grace rule) | on |
 | 64, 67 to 77 | Pilot Certification Course (12 schools) | 4 each (3 kill, 1 courier) | 4 of 4 each, one run each (arc 72 after the dock retry) | on |
-| 132 | Visions of Greatness | 8 (4 kill with missing sites) | not walked: the server never offers the kill steps | off |
+| 132 | Visions of Greatness | 8 (4 kill, 4 talk) | the kill sites and the supplies exist since 2026-12-26 (`EpicArcGiftTests`); not walked in the client | see "Visions of Greatness and the items agents hand over" |
 
 Earlier results that the rules above replaced are kept in X8. Status: decided; the list is the record.
 
@@ -6755,3 +6755,18 @@ The QA picker sends an optional starting system as the tenth creation argument (
 - **Operations.** The site has the client's two rooms and its gate, without the scenery. The client does not say which ships are in it: the four waves are the reference's. The site is made at the first warp of the den's owner, one astronomical unit from the ship, and ends with the operation; the ships of the first wave come at once, in the room behind the gate. A fleet follows by fleet warp.
 - **Not built.** The theft of reagents from a skyhook in space, and the workforce that a den takes from the sovereignty hub of the system.
 - **Not checked in the client.** The whole section, at the time of writing.
+
+## Visions of Greatness and the items agents hand over (EveJS 261223.2, 2026-12-26)
+
+- **Items of an accepted mission.** `initialAgentGiftTypeID` of the client's mission data is handed over in the transaction of the accept: into the hangar of the agent's station, or into the cargo hold when the agent is in space. A career agent gives a blueprint as one copy with the quantity as its runs. A pilot who quits keeps the items, and accepting a new offer gives them again, as in the reference.
+- **Contents of the supply crates.** The client does not say what the four crates of the arc hold (types 93640 to 93643). The frigate and its loose modules are what the reference recorded.
+- **Kill sites.** The rooms and gates are the client's, the waves the reference's. Ships that the static data makes immune are left out of the waves, except the Federation screen, which the spawner lets take damage.
+- **Not checked in the client.** The whole section, at the time of writing.
+
+## Homefront operations (EveJS 261223.2, 2026-12-26)
+
+- **What is built.** The "Metaliminal Meteoroid" operation of the four empires: eight sites at a time (two of each empire), each in its own high-security system of the empire (or of Exordium), listed as an anomaly, with the client's two rooms and its gate. A place that is free is filled within a minute. The rooms of the other families are in the catalogue, but those operations are never put into space because their objectives are not implemented.
+- **Course.** It starts with the first pilot in the operation room and lasts 20 minutes. The rock is one of the five the client's room may have. A hostile that is destroyed is replaced after 30 seconds, and a site that nobody is in fails after 60 seconds; both times are eve.rs's choices, because no source gives them. The time the Host was down does not count.
+- **Payment.** When the rock is mined out, the pilots who mined it or did 1,000 damage to destroyed hostiles, and who are in the room and not in a capsule, are paid by the client's `groupRewards` table of the number of paid pilots, ten at most, the first to qualify first. Exordium has its own, lower table. Loyalty points and standings are not paid.
+- **Whose operation it is.** The first pilot through the gate takes it for the fleet. In Exordium nobody else may enter. Elsewhere a pilot of another fleet becomes a suspect by entering, and is refused when the safety is set to full.
+- **Tests.** `HomefrontDirectorTests` (the space and the wallet are fakes). Not checked in the client at the time of writing.

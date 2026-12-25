@@ -304,10 +304,7 @@ internal sealed partial class CharacterServicesComposition
         if (spaceContainers is { } containers)
         {
             fwComplexAnomalies = new(source, factionWarfareStore, foundations.Content, fwDungeons,
-                dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync, now,
-                async token => (await dungeonReadModel.ReadEditorCatalogAsync(token)).Dungeons
-                    .Where(dungeon => dungeon.DungeonNameId is > 0)
-                    .ToDictionary(dungeon => dungeon.DungeonId, dungeon => dungeon.DungeonNameId!.Value));
+                dungeonWavesDirector.GateRadii, containers.PlaceAccelerationGateAsync, now, DungeonNameIdsAsync);
             dungeonWavesDirector.ClearedSharedSitesAsync = fwComplexAnomalies.ClearedOpenSitesAsync;
         }
         var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content, fwSpace, foundations.Events,

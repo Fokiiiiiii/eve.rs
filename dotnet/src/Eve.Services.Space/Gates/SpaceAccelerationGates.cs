@@ -33,6 +33,12 @@ public sealed class SpaceAccelerationGates(
 {
     private const int ShipCategory = 6;
 
+    /// <summary>Why a pilot may not go into an instance that is another pilot's (the text the client shows), or null.</summary>
+    public Func<long, long, CancellationToken, Task<string?>>? RefusalAsync { get; init; }
+
+    /// <summary>A pilot went through a gate of an instance.</summary>
+    public Func<long, long, CancellationToken, Task>? EnteredAsync { get; init; }
+
     /// <summary>The ship groups no gate without a list of its own takes, with their names (the client's <c>ACCELERATION_GATE_BLACKLISTED_GROUPS</c>).</summary>
     public static readonly IReadOnlyDictionary<int, string> BlacklistedGroups = new Dictionary<int, string>
     {
@@ -91,9 +97,13 @@ public sealed class SpaceAccelerationGates(
         }
         if (layout.Room(gate.DestinationRoomKey) is not { } room)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+        if (session.CharacterId is { } visitor && RefusalAsync is not null && await RefusalAsync(where.InstanceId, visitor, cancellationToken) is { } refusal)
+            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(refusal)));
         var reply = await transit(session, gateId, room.EntryPoint, cancellationToken);
         if (!reply.Accepted)
             throw Refused(reply.Reason);
+        if (session.CharacterId is { } pilot && EnteredAsync is not null)
+            await EnteredAsync(where.InstanceId, pilot, cancellationToken);
         await recordRoom(where.InstanceId, room.Key, room.RoomId ?? 0, cancellationToken);
         return PyNone.Instance;
     }

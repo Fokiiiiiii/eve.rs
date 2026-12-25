@@ -67,7 +67,8 @@ public partial class HostServerTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
-                var complexId = await store.InsertComplexAsync(connection, transaction, solarSystemId, ComplexSize.Scout, now - 300_000);
+                var complexId = await store.InsertComplexAsync(connection, transaction, solarSystemId, FwComplexVariants.ByDungeon.Values.First(variant => variant is { CaptureSeconds: 300, VictoryPoints: 50 } && variant.FactionId == factionId),
+                    now - 300_000);
                 await store.SetComplexInstanceAsync(connection, transaction, complexId, FactionWarfareTickerSites.ComplexInstanceId);
                 await store.SetComplexProgressAsync(connection, transaction, complexId, 300_000, now);
                 var battlefieldId = await store.InsertBattlefieldAsync(connection, transaction, solarSystemId, factionId, now);
@@ -241,10 +242,19 @@ public partial class HostServerTests
 
         public const long ComplexInstanceId = 5_100_001;
 
-        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long complexId,
+        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId,
             CancellationToken cancellationToken) => throw new NotSupportedException("the Host stats regression starts no complex site");
 
-        public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => Task.FromResult(instanceId == ComplexInstanceId);
+        public Task<long> SpawnGuardAsync(long solarSystemId, long instanceId, FwComplexVariant variant, long factionId, int slot, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("no pilot is in the system");
+
+        public Task<IReadOnlySet<long>> LostGuardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, IReadOnlyList<long> shipIds,
+            CancellationToken cancellationToken) => throw new NotSupportedException("the complex has no guards");
+
+        public Task<bool> GuardAtPointAsync(long solarSystemId, long instanceId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken) =>
+            throw new NotSupportedException("the complex has no guards");
+
+        public void RemoveGuards(IReadOnlyList<long> shipIds) => Assert.Empty(shipIds);
 
         public bool PilotsIn(long solarSystemId) => false;
 
@@ -270,7 +280,7 @@ public partial class HostServerTests
     {
         public static NoopFwRewards Instance { get; } = new();
 
-        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reason, string reference,
             CancellationToken cancellationToken) => Task.FromResult(new LoyaltyMemberCredit(amount, 0, []));
     }
 }

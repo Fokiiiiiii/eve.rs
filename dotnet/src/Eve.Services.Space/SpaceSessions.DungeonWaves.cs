@@ -59,7 +59,7 @@ public sealed partial class SpaceSessions
     public IReadOnlyList<ClientSession> SessionsInSystem(int solarSystemId) =>
         _pilots.Values.Where(pilot => pilot.SolarSystemId == solarSystemId).Select(pilot => pilot.Session).ToArray();
 
-    internal bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>
+    public bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>
         (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId) || _pendingNpcKills.ContainsKey(shipId);
 
     /// <summary>

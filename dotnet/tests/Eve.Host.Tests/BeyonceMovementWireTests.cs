@@ -111,7 +111,7 @@ public partial class HostServerTests
 
     [PgFact]
     public Task A_listed_faction_warfare_complex_without_a_gate_warps_to_its_site() =>
-        CheckFactionWarfareWarpAsync(ComplexSize.Large, gated: false);
+        CheckFactionWarfareWarpAsync(ComplexSize.Open, gated: false);
 
     [PgFact]
     public Task A_live_battlefield_is_listed_in_the_battlefield_rpc_and_keeps_its_gate_after_clearance() =>
@@ -127,8 +127,9 @@ public partial class HostServerTests
         var system = (int)FwWarzones.SystemsOf(FwWarzones.CaldariGallente)[0];
         var map = (await rig.Sde.ReadAsync("mapSolarSystems", [system])).Single().Doc;
         var catalog = DungeonCatalog.LoadEmbedded();
-        long archetype = size is { } complexSize ? FwComplexes.SpecOf(complexSize).ArchetypeId : FwBattlefields.SiteArchetypeId;
-        var templates = catalog.Dungeons.Where(dungeon => dungeon.ArchetypeID == archetype).ToArray();
+        var templates = catalog.Dungeons.Where(dungeon => size is { } complexSize
+            ? FwComplexVariants.ByDungeon.TryGetValue(dungeon.DungeonID, out var variant) && variant.Size == complexSize
+            : dungeon.ArchetypeID == FwBattlefields.SiteArchetypeId).ToArray();
         var radii = templates.SelectMany(dungeon => dungeon.Gates).Select(gate => gate.TypeID)
             .OfType<long>().Distinct().ToDictionary(typeId => typeId, _ => 10_000d);
         double[] origin = [0, 0, 1_000_000_000];
@@ -136,7 +137,7 @@ public partial class HostServerTests
             .First(entry => gated ? entry.Layout.Gates.Count > 0 : entry.Dungeon.Gates.Count == 0);
         var gate = candidate.Layout.Gates.FirstOrDefault();
         var expectedPosition = gate?.Position ?? origin;
-        var capturePoint = FwComplexSites.CapturePointPosition(candidate.Layout, origin);
+        var capturePoint = FwComplexSites.CapturePointPosition(candidate.Dungeon.DungeonID, candidate.Layout, origin);
         var arrival = gate is null ? origin : candidate.Layout.Room(gate.DestinationRoomKey)!.EntryPoint;
         var outside = new WarpCoordinates(system, capturePoint[0] + FwComplexSites.CaptureRadiusMeters + 1, capturePoint[1], capturePoint[2]);
         Assert.False(FwComplexSites.WithinRange(outside, capturePoint, FwComplexSites.CaptureRadiusMeters));
@@ -157,9 +158,9 @@ public partial class HostServerTests
                 await store.SeedSystemsAsync(connection, transaction, [new FwSystem(system, FwWarzones.CaldariGallente, FwFactions.CaldariState, 0, 0, rig.Now)]);
                 instance = (await content.StartAsync(connection, transaction, definition, 0,
                     new DungeonInstanceData(candidate.Dungeon.DungeonID, system, origin, []))).Id;
-                if (size is { } selectedSize)
+                if (size is not null)
                 {
-                    site = await store.InsertComplexAsync(connection, transaction, system, selectedSize, rig.Now);
+                    site = await store.InsertComplexAsync(connection, transaction, system, FwComplexVariants.ByDungeon[candidate.Dungeon.DungeonID], rig.Now);
                     await store.SetComplexInstanceAsync(connection, transaction, site, instance);
                 }
                 else

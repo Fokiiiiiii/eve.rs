@@ -15,7 +15,8 @@ import time
 
 GATE_ID_BASE = 8_000_000_000_000_000  # SpaceContainers.AccelerationGateIdBase (the id of the acceleration gate of slot 0)
 ID_SLOTS_PER_INSTANCE = 256  # SpaceContainers.IdSlotsPerInstance
-SCOUT = 1  # ComplexSize.Scout (the smallest complex: one room, one acceleration gate)
+SCOUT = 1  # ComplexSize.Scout (the smallest complex: two rooms, one acceleration gate)
+BASIC_SCOUTS = (14043, 14044, 14045, 14046)  # the Scout BSC-1 of each faction: 300 s, 50 victory points; they come in front line systems
 # the two warzones' factions (FwWarzones.cs): the occupier of a system fights the other faction of its warzone
 WARZONE_FACTIONS = {1: (500003, 500002), 2: (500001, 500004)}  # Amarr, Minmatar / Caldari, Gallente
 
@@ -38,9 +39,9 @@ def enemy_of(warzone: int, occupier: int) -> int:
     return next(faction for faction in WARZONE_FACTIONS[warzone] if faction != occupier)
 
 def systems_with_open_scout() -> list[int]:
-    """The systems that have an open scout complex (the complexes are spawned by the tick after the start; a site starts with a pilot in the system)."""
+    """The systems that have an open basic scout complex (the complexes are spawned by the tick after the start; a site starts with a pilot in the system)."""
     return [int(value) for value in psql(f"SELECT DISTINCT solar_system_id FROM {fw('fw_complexes')} "
-                                         f"WHERE size = {SCOUT} AND closed_ms IS NULL").split()]
+                                         f"WHERE dungeon_id IN {BASIC_SCOUTS} AND closed_ms IS NULL").split()]
 
 def open_scout(system: int) -> int:
     """The open scout complex of a system: its complex id."""

@@ -425,6 +425,21 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task A_dungeon_that_is_captured_has_no_waves_stays_active_and_leaves_its_gate_open()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        const long amarrScoutBasic = 14043;
+
+        var start = await rig.Director.StartForSystemAsync(SystemId, Origin, amarrScoutBasic, "factionwarfare:test", DungeonWaveDirector.Lifetime);
+        Assert.True(start.Started, start.Refusal);
+        await rig.RunDueAndDeliverAsync();
+
+        Assert.Empty(rig.Spawner.Batches);
+        Assert.Single(await rig.Content.ActiveByKindAsync(DungeonWaveDirector.Kind));
+        Assert.Equal(2, (await rig.Director.ClearedRoomKeysAsync(start.InstanceId!.Value)).Count);
+    }
+
+    [PgFact]
     public async Task A_system_owned_wave_waits_until_a_pilot_loads_its_scene()
     {
         await using var rig = await WaveRig.CreateAsync();

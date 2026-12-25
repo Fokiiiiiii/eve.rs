@@ -22,6 +22,8 @@ use crate::pochven_population::{
 pub const BELT_RAT: &str = "belt rat";
 /// The behavior assigned to invulnerable Empire sentry guns.
 pub const EMPIRE_SENTRY: &str = "empire sentry";
+/// The behavior of a militia's guard of a factional warfare complex: a rat that also fights NPCs, and spares its own militia (`Sensor::militia`).
+pub const MILITIA_GUARD: &str = "militia guard";
 pub(crate) const CONCORD_RESPONSE: &str = "concord response";
 
 /// The tag of the proximity sensor of a rat: what the rat's combat behavior listens to.
@@ -66,6 +68,23 @@ pub(super) fn create_concord_response_behavior_tree(offender: i64) -> BehaviorTr
         )
         .add(Node::class("WaitAction").named("Do nothing"))
         .into_tree()
+}
+
+/// A militia's guard: a rat with entities in its sensor's reports. Whom it spares is told by its sensor, not by its tree.
+pub fn create_militia_guard_behavior_tree() -> BehaviorTree {
+    fighter(
+        "Militia guard",
+        Combat {
+            orbit_velocity: Value::Int(ORBIT_VELOCITY),
+            proximity_sensor_tags: Value::Tuple(vec![Value::Str(RAT_TAG.to_string())]),
+            included_categories: fighting_categories(),
+            ..Combat::default()
+        },
+    )
+}
+
+fn fighting_categories() -> Value {
+    Value::List([CATEGORY_SHIP, CATEGORY_DRONE, CATEGORY_ENTITY, CATEGORY_FIGHTER].map(Value::Int).to_vec())
 }
 
 /// Empire sentries acquire a ship only after a local illegal offense, security-status loss, or criminal-flag activation.
@@ -121,12 +140,7 @@ pub fn create_pochven_behavior_tree(stationary: bool, owners: &Owners) -> Behavi
                 DEFAULT_COMBAT_ATTACK_RANGE
             }),
             proximity_sensor_tags: Value::Tuple(vec![Value::Str(POCHVEN_NPC_TAG.to_string())]),
-            included_categories: Value::List(vec![
-                Value::Int(CATEGORY_SHIP),
-                Value::Int(CATEGORY_DRONE),
-                Value::Int(CATEGORY_ENTITY),
-                Value::Int(CATEGORY_FIGHTER),
-            ]),
+            included_categories: fighting_categories(),
             ..Combat::default()
         },
     )

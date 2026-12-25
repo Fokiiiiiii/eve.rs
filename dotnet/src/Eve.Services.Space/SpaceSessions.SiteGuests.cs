@@ -35,6 +35,32 @@ public sealed partial class SpaceSessions
         return false;
     }
 
+    /// <summary>The tree of a militia's guard (the simulation's <c>MILITIA_GUARD</c>): it fights the other militia, its guards included, and pilots of none.</summary>
+    public const string MilitiaGuardBehavior = "militia guard";
+
+    /// <summary>Makes one guard of a militia about a kilometre from a point of the system, and returns its ship (0 when it could not be made).</summary>
+    public async Task<long> SpawnMilitiaGuardAsync(
+        int solarSystemId, double[] position, string profileId, long factionId, long corporationId, CancellationToken cancellationToken)
+    {
+        if (Npcs?.Authority.Profile(profileId) is not { } profile)
+        {
+            _log?.Invoke($"the guard profile '{profileId}' is not in the NPC authority");
+            return 0;
+        }
+        await EnsureNpcTypesAsync([profile.ShipTypeId], cancellationToken);
+        var ships = new List<long>();
+        try
+        {
+            await SpawnGroupAsync([profile with { FactionId = (int)factionId, CorporationId = corporationId }], new SpawnAnchor(solarSystemId, 0, position, 1_000, 0),
+                cancellationToken, shipIds: ships, behavior: MilitiaGuardBehavior);
+        }
+        catch (MachoWrappedException error)
+        {
+            _log?.Invoke($"a guard could not be made in system {solarSystemId}: {error.Message}");
+        }
+        return ships.FirstOrDefault();
+    }
+
     /// <summary>NPCs of one profile at a site's place that do not count for the site's waves; returns their ids.</summary>
     internal async Task<IReadOnlyList<long>> SpawnSiteGuestsAsync(
         int solarSystemId, double[] position, string profileId, int count, bool stationary, CancellationToken cancellationToken)

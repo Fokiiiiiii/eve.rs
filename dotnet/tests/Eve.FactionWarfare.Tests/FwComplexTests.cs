@@ -4,17 +4,57 @@ namespace Eve.FactionWarfare.Tests;
 
 public sealed class FwComplexRulesTests
 {
+    private static FwComplexVariant Named(string name) => FwComplexVariants.ByDungeon.Values.Single(variant => variant.Name == name);
+
     [Fact]
-    public void Sizes_match_the_wiki_rank_size_table()
+    public void Each_faction_has_nineteen_complexes_in_six_sizes_with_guards_of_both_militias()
     {
-        Assert.Equal(300, FwComplexes.SpecOf(ComplexSize.Scout).CaptureSeconds);
-        Assert.Equal(600, FwComplexes.SpecOf(ComplexSize.Small).CaptureSeconds);
-        Assert.Equal(900, FwComplexes.SpecOf(ComplexSize.Medium).CaptureSeconds);
-        Assert.Equal(900, FwComplexes.SpecOf(ComplexSize.Large).CaptureSeconds);
-        Assert.Equal(1, FwComplexes.SpecOf(ComplexSize.Scout).MaxHullSize);
-        Assert.Equal(5, FwComplexes.SpecOf(ComplexSize.Large).MaxHullSize);
-        Assert.Equal(50, FwComplexes.SpecOf(ComplexSize.Scout).VictoryPoints);
-        Assert.Equal(250, FwComplexes.SpecOf(ComplexSize.Large).VictoryPoints);
+        Assert.Equal(76, FwComplexVariants.ByDungeon.Count);
+        foreach (var faction in FwFactions.Occupiers)
+        {
+            var own = FwComplexVariants.ByDungeon.Values.Where(variant => variant.FactionId == faction).ToArray();
+            Assert.Equal([4, 6, 4, 3, 1, 1], FwComplexes.Sizes.Select(size => own.Count(variant => variant.Size == size)));
+            Assert.All(own, variant => Assert.Equal(new[] { faction, FwFactions.OccupationEnemyOf(faction) }.Order(), variant.Guards.Select(guard => guard.FactionId).Order()));
+        }
+        var open = Named("Amarr Open Complex");
+        Assert.Equal((9666L, 900, 5, 30_000L, 350L), (open.DungeonId, open.CaptureSeconds, open.Capacity, open.LoyaltyPoints, open.VictoryPoints));
+    }
+
+    [Fact]
+    public void A_slot_gets_a_complex_of_its_holder_that_comes_in_the_state_of_the_system()
+    {
+        string[] Drawn(ComplexSize size, string? state) => [.. Enumerable.Range(0, 60)
+            .Select(seed => FwComplexVariants.Choose(size, FwFactions.AmarrEmpire, state, seed).Name).Distinct().Order(StringComparer.Ordinal)];
+
+        Assert.Equal(["Amarr Scout NVY-1"], Drawn(ComplexSize.Scout, "BL"));
+        Assert.Equal(["Amarr Scout ADV-1", "Amarr Scout NVY-1", "Amarr Scout NVY-2"], Drawn(ComplexSize.Scout, "SL"));
+        Assert.Contains("Amarr Scout BSC-1", Drawn(ComplexSize.Scout, "FL"));
+        Assert.Equal(["Amarr Moderate NVY-3"], Drawn(ComplexSize.Moderate, "BL"));   // the only one of its size
+        Assert.DoesNotContain("Amarr Small AF-1", Drawn(ComplexSize.Small, null));    // it requires a front or a second line
+    }
+
+    [Fact]
+    public void Winners_are_paid_in_full_up_to_the_capacity_and_by_the_state_of_the_system()
+    {
+        var open = Named("Amarr Open Complex");
+        Assert.Equal(45_000, open.LoyaltyEach(true, 0, "FL", 5));
+        Assert.Equal(30_000, open.LoyaltyEach(true, 0, "SL", 1));
+        Assert.Equal(300, open.LoyaltyEach(true, 0, "BL", 1));
+        Assert.Equal(15_000, open.LoyaltyEach(true, 0, "SL", 10));
+        Assert.Equal(0, open.LoyaltyEach(false, 0, "FL", 1));
+        Assert.Equal(45_000, open.LoyaltyEach(false, 1, "FL", 1));
+        Assert.Equal(0, open.LoyaltyEach(true, 0, "FL", 0));
+    }
+
+    [Fact]
+    public void A_guard_and_a_complex_come_back_after_the_times_of_the_complex()
+    {
+        var basic = Named("Amarr Scout BSC-1");
+        Assert.Equal(180_000, basic.GuardMs(FwFactions.AmarrEmpire, FwFactions.AmarrEmpire));
+        Assert.Equal(90_000, basic.GuardMs(FwFactions.MinmatarRepublic, FwFactions.AmarrEmpire));
+        Assert.Equal(600_000, basic.ReplacementMs("BL"));
+        var large = Named("Amarr Large NVY-1");
+        Assert.Equal((1_200_000L, 2_400_000L, 3_600_000L, 2_400_000L), (large.ReplacementMs("FL"), large.ReplacementMs("SL"), large.ReplacementMs("BL"), large.ReplacementMs(null)));
     }
 
     [Fact]
@@ -32,11 +72,10 @@ public sealed class FwComplexRulesTests
     [Fact]
     public void A_complex_resolves_at_its_capture_time_on_either_side()
     {
-        var scout = FwComplexes.SpecOf(ComplexSize.Scout);
-        Assert.Null(FwComplexes.Resolved(299_999, scout));
-        Assert.True(FwComplexes.Resolved(300_000, scout));
-        Assert.Null(FwComplexes.Resolved(-299_999, scout));
-        Assert.False(FwComplexes.Resolved(-300_000, scout));
+        Assert.Null(FwComplexes.Resolved(299_999, 300));
+        Assert.True(FwComplexes.Resolved(300_000, 300));
+        Assert.Null(FwComplexes.Resolved(-299_999, 300));
+        Assert.False(FwComplexes.Resolved(-300_000, 300));
     }
 }
 
@@ -82,7 +121,7 @@ public sealed class FwComplexTickerTests
     }
 
     [PgFact]
-    public async Task Defenders_capture_subtracts_the_points_and_the_complex_respawns_after_thirty_minutes()
+    public async Task Defenders_capture_subtracts_the_points_and_the_complex_respawns_after_ten_minutes()
     {
         await using var rig = await FwRig.CreateAsync();
         await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire);
@@ -91,14 +130,14 @@ public sealed class FwComplexTickerTests
         Assert.False(scout.AttackersWon);
         Assert.Equal(0, scout.AttackerPoints);
 
-        // the scout complex of the system is not back before thirty minutes after its capture
+        // the scout complex of the system is not back before ten minutes after its capture
         long closedAt = rig.Now;
-        var none = await TicksAsync(rig, 179, []);
+        var none = await TicksAsync(rig, 59, []);
         Assert.Empty(none);
         Assert.True(await OpenSizeAsync(rig, SystemId, ComplexSize.Scout) is null);
         await TicksAsync(rig, 1, []);
         Assert.NotNull(await OpenSizeAsync(rig, SystemId, ComplexSize.Scout));
-        Assert.True(rig.Now - closedAt >= (long)FwComplexes.Respawn.TotalMilliseconds);
+        Assert.True(rig.Now - closedAt >= 600_000);
     }
 
     [PgFact]
@@ -132,7 +171,7 @@ public sealed class FwComplexTickerTests
 
         await TickWithAsync(rig, sites, 1);
         Assert.Null(await OpenSizeAsync(rig, SystemId, ComplexSize.Scout));
-        rig.Now += (long)FwComplexes.Respawn.TotalMilliseconds;
+        rig.Now += 600_000;
         await TickWithAsync(rig, sites, 1);
         Assert.NotEqual(opened.InstanceId, (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!.InstanceId);
     }
@@ -201,7 +240,95 @@ public sealed class FwComplexTickerTests
             var resolved = await FwComplexTicker.TickAsync(rig.Store, sites, connection, transaction, rig.Now, CancellationToken.None,
                 (state, _) => { states.Add(state); return Task.CompletedTask; });
             await transaction.CommitAsync();
+            await MakeScoutsBasicAsync(rig);
             return (resolved, Assert.Single(states, s => s.SolarSystemId == SystemId && s.Size == ComplexSize.Scout));
+        }
+    }
+
+    /// <summary>The basic scout complex (300 s, 50 points) in every scout slot, whichever was drawn.</summary>
+    private static async Task MakeScoutsBasicAsync(FwRig rig)
+    {
+        await using var command = rig.Source.CreateCommand($"UPDATE {rig.Store.Schema}.fw_complexes SET dungeon_id = 14043 WHERE size = 1 AND closed_ms IS NULL");
+        await command.ExecuteNonQueryAsync();
+    }
+
+    [PgFact]
+    public async Task A_guard_that_is_killed_comes_back_five_times_and_a_lost_one_at_once()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire);
+        var sites = new FakeSites([]);
+        await TickWithAsync(rig, sites, 1);
+        var scout = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
+        async Task<FwGuard> GuardAsync(long faction, int slot)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            return (await rig.Store.GuardsAsync(connection, null))[scout.ComplexId].Single(guard => guard.FactionId == faction && guard.Slot == slot);
+        }
+        async Task<bool> KillAsync(long ship)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var counted = await rig.Store.GuardKilledAsync(connection, transaction, ship, rig.Now);
+            await transaction.CommitAsync();
+            return counted;
+        }
+
+        var first = await GuardAsync(FwFactions.MinmatarRepublic, 1);
+        Assert.NotEqual(0, first.ShipId);
+        Assert.NotEqual(first.ShipId, (await GuardAsync(FwFactions.AmarrEmpire, 1)).ShipId);
+        sites.Lost.Add(first.ShipId);
+        await TickWithAsync(rig, sites, 1);
+        var restored = await GuardAsync(FwFactions.MinmatarRepublic, 1);
+        Assert.NotEqual(first.ShipId, restored.ShipId);
+        Assert.Equal(0, restored.Deaths);
+        Assert.False(await KillAsync(first.ShipId));
+
+        // the guards of the side that does not hold the system are back after 90 s
+        for (int death = 1; death <= 5; death++)
+        {
+            Assert.True(await KillAsync((await GuardAsync(FwFactions.MinmatarRepublic, 1)).ShipId));
+            await TickWithAsync(rig, sites, 8);
+            Assert.Equal((0L, death), ((await GuardAsync(FwFactions.MinmatarRepublic, 1)).ShipId, (await GuardAsync(FwFactions.MinmatarRepublic, 1)).Deaths));
+            await TickWithAsync(rig, sites, 1);
+            Assert.Equal(death < 5, (await GuardAsync(FwFactions.MinmatarRepublic, 1)).ShipId != 0);
+        }
+    }
+
+    [PgFact]
+    public async Task Winners_get_the_loyalty_points_of_their_militia_and_the_guards_go()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, FwFactions.AmarrEmpire);
+        var sites = new FakeSites([FwFactions.MinmatarRepublic, FwFactions.MinmatarRepublic]);
+        await TickWithAsync(rig, sites, 30);
+        var scout = (await OpenSizeAsync(rig, SystemId, ComplexSize.Scout))!;
+        rig.Now += 10_000;
+        var rewards = new Rewards();
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        var ships = (await rig.Store.GuardsAsync(connection, null))[scout.ComplexId].Select(guard => guard.ShipId).ToArray();
+        Assert.Equal(4, ships.Length);
+        await using var transaction = await connection.BeginTransactionAsync();
+        var resolved = await FwComplexTicker.TickAsync(rig.Store, sites, connection, transaction, rig.Now, CancellationToken.None, rewards: rewards);
+        await transaction.CommitAsync();
+
+        // one enemy of the whole warzone holds no system, so no state is known: 100 percent of 7,500, for one pilot's worth, shared by two
+        Assert.Equal(3_750, Assert.Single(resolved, r => r.ComplexId == scout.ComplexId).LoyaltyEach);
+        Assert.Equal([(1000L, 1000182L, 3_750L, "factionwarfare_complex"), (1001L, 1000182L, 3_750L, "factionwarfare_complex")],
+            rewards.Paid.Where(paid => paid.Reference.StartsWith($"factionwarfare:complex:{scout.ComplexId}:", StringComparison.Ordinal)).Select(paid => paid.Credit));
+        Assert.Subset(sites.Removed, ships.ToHashSet());
+        Assert.Empty((await rig.Store.GuardsAsync(connection, null))[scout.ComplexId]);
+    }
+
+    private sealed class Rewards : IFwRewards
+    {
+        public List<((long Character, long Issuer, long Amount, string Reason) Credit, string Reference)> Paid { get; } = [];
+
+        public Task<Eve.Wallet.LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount,
+            string reason, string reference, CancellationToken cancellationToken)
+        {
+            Paid.Add(((characterId, issuerCorpId, amount, reason), reference));
+            return Task.FromResult(new Eve.Wallet.LoyaltyMemberCredit(amount, 0, []));
         }
     }
 
@@ -214,6 +341,7 @@ public sealed class FwComplexTickerTests
             await using var transaction = await connection.BeginTransactionAsync();
             await FwComplexTicker.TickAsync(rig.Store, sites, connection, transaction, rig.Now, CancellationToken.None);
             await transaction.CommitAsync();
+            await MakeScoutsBasicAsync(rig);
         }
     }
 
@@ -229,11 +357,12 @@ public sealed class FwComplexTickerTests
             await using var transaction = await connection.BeginTransactionAsync();
             resolved.AddRange(await FwComplexTicker.TickAsync(rig.Store, sites, connection, transaction, rig.Now, CancellationToken.None));
             await transaction.CommitAsync();
+            await MakeScoutsBasicAsync(rig);
         }
         return resolved;
     }
 
-    /// <summary>The sites of the test: each complex's site is its complex id, the defenders are cleared, and the pilots are the given factions.</summary>
+    /// <summary>The sites of the test: each complex's site is its complex id, its guards are away from the point when cleared, and the pilots are the given factions.</summary>
     private sealed class FakeSites(long[] factions) : IFwComplexSites
     {
         public HashSet<long> EndedSites { get; } = [];
@@ -254,12 +383,20 @@ public sealed class FwComplexTickerTests
         public Task<long> StartBattlefieldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long battlefieldId,
             CancellationToken cancellationToken) => throw new NotSupportedException("the complex tests start no battlefield site");
 
-        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long complexId, CancellationToken cancellationToken)
+        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId, CancellationToken cancellationToken)
         {
             Starts++;
             return Task.FromResult(complexId + 1_000_000);
         }
-        public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => Task.FromResult(Cleared);
+        private long _ship = 9_000_000;
+        public HashSet<long> Lost { get; } = [];
+        public HashSet<long> Removed { get; } = [];
+        public Task<long> SpawnGuardAsync(long solarSystemId, long instanceId, FwComplexVariant variant, long factionId, int slot, CancellationToken cancellationToken) =>
+            Task.FromResult(++_ship);
+        public Task<IReadOnlySet<long>> LostGuardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, IReadOnlyList<long> shipIds,
+            CancellationToken cancellationToken) => Task.FromResult<IReadOnlySet<long>>(Lost);
+        public Task<bool> GuardAtPointAsync(long solarSystemId, long instanceId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken) => Task.FromResult(!Cleared);
+        public void RemoveGuards(IReadOnlyList<long> shipIds) => Removed.UnionWith(shipIds);
         public Task<ILookup<long,FwComplexPilot>> PilotsInsideAsync(long solarSystemId, IReadOnlyList<long> instances, CancellationToken cancellationToken) =>
             Task.FromResult(instances.SelectMany(instance => Factions.Select((faction, index) => (instance,pilot: new FwComplexPilot(1000 + index, faction))))
                 .Where(entry => entry.pilot.CharacterId != FilteredPilotId).ToLookup(entry => entry.instance,entry => entry.pilot));

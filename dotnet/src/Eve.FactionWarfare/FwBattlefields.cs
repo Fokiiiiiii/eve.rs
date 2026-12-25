@@ -123,11 +123,11 @@ public sealed record FwBattlefieldState(long BattlefieldId, long SolarSystemId, 
 public sealed record FwBattlefieldWon(long BattlefieldId, long SolarSystemId, long ScoreboardId, long WinnerId, long VictoryPoints, long AttackerPoints,
     int LpRecipients, long PreviousAttackerPoints = 0, long AttackerId = 0, long OccupierId = 0);
 
-/// <summary>Pays the loyalty points of a battlefield in the caller's transaction (the host credits them through the loyalty store, with the corporation tax).</summary>
+/// <summary>Pays the loyalty points of a battlefield or a complex in the caller's transaction (the host credits them through the loyalty store, with the corporation tax).</summary>
 public interface IFwRewards
 {
-    Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
-        CancellationToken cancellationToken);
+    Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reason,
+        string reference, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -236,7 +236,7 @@ public static class FwBattlefieldTicker
             foreach (long characterId in recipients)
             {
                 var credit = await rewards.CreditLpAsync(connection, transaction, characterId, FwFactions.MilitiaCorporationOf(winner), FwBattlefields.LpEach,
-                    $"factionwarfare:battlefield:{id}:{characterId}", cancellationToken);
+                    "factionwarfare_battlefield", $"factionwarfare:battlefield:{id}:{characterId}", cancellationToken);
                 loyaltyChanges.AddRange(credit.Changes);
             }
             long share = winners.Count == 0 ? 0 : Math.Abs(victoryPoints) / winners.Count;

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use eve_destiny::Vec3;
 
-use super::POCHVEN_NPC;
 use super::rat_tests::{rat_identity, rat_spec};
+use super::{MILITIA_GUARD, POCHVEN_NPC};
 use crate::health::Vitals;
 use crate::npc::NpcPlace;
 use crate::scene::tests::{NOON, STATION};
@@ -173,4 +173,36 @@ fn an_npc_does_not_attack_an_npc_of_its_own_faction_in_pochven() {
 fn factions_do_not_attack_each_other_outside_pochven() {
     let (before, after) = fight(10_000_001, ROGUE_DRONE_CORPORATION);
     assert_eq!(before, after);
+}
+
+/// A Caldari guard of a complex 8 km from an NPC of a war faction, run for 120 s; gives the target's points before and after.
+fn guard_fight(target_faction: i32) -> (f64, f64) {
+    let mut scene = Scene::new(system_in(10_000_001));
+    let mut guard = npc(1_000_180, ATTACKER_SHIP);
+    guard.war_faction_id = 500_001;
+    let mut other = npc(1_000_181, TARGET_SHIP);
+    other.war_faction_id = target_faction;
+    let place = |x: f64| NpcPlace::at_rest(Vec3::new(BOX_CENTRE + x, BOX_CENTRE, BOX_CENTRE));
+    let (session, _) = scene
+        .spawn_npc_with_behavior(guard, attacker_identity(), place(0.0), MILITIA_GUARD, NOON)
+        .expect("the guard's tree is given");
+    let (target, _) = scene.spawn_npc(other, NpcIdentity::default(), place(8_000.0), NOON);
+    let before = points(&scene, target, NOON);
+    let mut now = NOON;
+    while now <= NOON + 120 * TICKS_PER_SECOND {
+        scene.poll(now);
+        now += TICKS_PER_SECOND / 4;
+    }
+    assert_eq!(scene.brains().expect("brains").faults(session), []);
+    (before, points(&scene, target, now))
+}
+
+#[test]
+fn a_militia_guard_fights_the_other_side_only() {
+    let (before, after) = guard_fight(500_004);
+    assert!(after < before, "the enemy's guard was not hit: {before} -> {after}");
+    let (before, after) = guard_fight(500_001);
+    assert_eq!(before, after, "a guard of its own side was hit");
+    let (before, after) = guard_fight(0);
+    assert_eq!(before, after, "an NPC of no side was hit");
 }

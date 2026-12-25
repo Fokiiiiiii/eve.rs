@@ -118,8 +118,15 @@ public sealed record WavePlanAnswer(WavePlan? Plan, string? Refusal)
 
 public static class WavePlanner
 {
+    /// <summary>The completion mode of a dungeon without waves whose feature ends it (a factional warfare complex: its capture point does).</summary>
+    public const string CaptureCompletion = "capture";
+
     public static WavePlanAnswer Plan(Dungeon dungeon, WaveRules rules)
     {
+        if (dungeon.Waves.Count == 0 && dungeon.CompletionMode == CaptureCompletion)
+        {
+            return new WavePlanAnswer(new WavePlan(dungeon.DungeonID, []), null);
+        }
         if (dungeon.Waves.Count == 0)
         {
             return Refuse(dungeon.DungeonID, "the owner data has no NPC waves for this dungeon");

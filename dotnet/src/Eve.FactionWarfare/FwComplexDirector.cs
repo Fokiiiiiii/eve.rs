@@ -18,6 +18,10 @@ public sealed class FwComplexDirector
     /// <summary>A battlefield won in a tick (the host notifies its system).</summary>
     public const string BattlefieldWonTopic = "factionwarfare.battlefield_won";
 
+    /// <summary>Counts the deaths of the complexes' guards.</summary>
+    public const string GuardKillSubscriber = "factionwarfare.guard-kills";
+    public const string NpcKilledTopic = "npc.killed";
+
     private readonly FwStore _store;
     private readonly DurableScheduler _scheduler;
     private readonly EventBus _bus;
@@ -31,23 +35,29 @@ public sealed class FwComplexDirector
         (_store, _scheduler, _bus, _sites, _rewards, _loyalty) = (store, scheduler, bus, sites, rewards, loyalty);
     }
 
-    /// <summary>Registers the tick job and schedules it. Call it before the scheduler starts.</summary>
+    /// <summary>Registers the tick job and the guards' subscriber, and schedules the tick. Call it before the scheduler and the event bus start.</summary>
     public async Task AttachAsync()
     {
         _scheduler.Register(TickJob, (context, token) => TickAsync(context, token));
+        _bus.Subscribe(GuardKillSubscriber, [NpcKilledTopic], async (context, token) =>
+        {
+            if (context.Event.Json().TryGetProperty("shipId", out var ship) && ship.TryGetInt64(out long shipId))
+                await _store.GuardKilledAsync(context.Connection, context.Transaction, shipId, context.Event.OccurredMs, token);
+        });
         await _scheduler.EnsureRecurringAsync(TickJob, "tick", FwComplexes.Tick);
     }
 
     private async Task TickAsync(JobContext context, CancellationToken cancellationToken)
     {
+        var credited = new List<LoyaltyPointChange>();
         var resolved = await FwComplexTicker.TickAsync(_store, _sites, context.Connection, context.Transaction, context.NowMs, cancellationToken,
             (state, token) => _bus.PublishInTransactionAsync(context.Connection, context.Transaction, CaptureStateTopic, state,
-                $"{state.ComplexId}:{context.NowMs}", token), ReadWarzoneNeighborsAsync);
+                $"{state.ComplexId}:{context.NowMs}", token), ReadWarzoneNeighborsAsync, _rewards, credited);
         foreach (var resolution in resolved)
             await _bus.PublishInTransactionAsync(context.Connection, context.Transaction, ResolvedTopic, resolution, resolution.ComplexId.ToString(), cancellationToken);
         var (states, wins, loyaltyChanges) = await FwBattlefieldTicker.TickAsync(
             _store, _sites, _rewards, context.Connection, context.Transaction, context.NowMs, cancellationToken);
-        foreach (var change in loyaltyChanges)
+        foreach (var change in credited.Concat(loyaltyChanges))
             context.AfterCommit(_ =>
             {
                 _loyalty.AnnounceCommitted(change);

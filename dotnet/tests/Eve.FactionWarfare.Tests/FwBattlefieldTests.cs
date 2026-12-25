@@ -226,10 +226,16 @@ public sealed class FwBattlefieldTickerTests
         public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
             Task.FromResult(solarSystemId == ActiveSystem ? Pilots : (IReadOnlyList<FwComplexPilot>)[]);
 
-        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long complexId, CancellationToken cancellationToken) =>
+        public Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId, CancellationToken cancellationToken) =>
             throw new NotSupportedException("the battlefield tests start no complex site");
 
-        public Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<long> SpawnGuardAsync(long solarSystemId, long instanceId, FwComplexVariant variant, long factionId, int slot, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+        public Task<IReadOnlySet<long>> LostGuardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, IReadOnlyList<long> shipIds,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> GuardAtPointAsync(long solarSystemId, long instanceId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+        public void RemoveGuards(IReadOnlyList<long> shipIds) => throw new NotSupportedException();
 
         public bool PilotsIn(long solarSystemId) => solarSystemId == ActiveSystem && Pilots.Count > 0;
 
@@ -258,7 +264,7 @@ public sealed class FwBattlefieldTickerTests
     {
         public List<(long CharacterId, long Issuer, long Amount, string Reference)> Credits { get; } = [];
 
-        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+        public Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reason, string reference,
             CancellationToken cancellationToken)
         {
             Credits.Add((characterId, issuerCorpId, amount, reference));

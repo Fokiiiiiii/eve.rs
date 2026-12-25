@@ -16,8 +16,8 @@ public sealed class DungeonCatalogTests
     {
         var manifest = Catalog.Manifest;
         Assert.Equal(3405148, manifest.SdeBuild);
-        Assert.Equal(4653 + 56, Catalog.Dungeons.Count());   // and the cosmic sites with rooms
-        Assert.Equal(manifest.Counts["dungeonTemplates"] + 56, Catalog.Dungeons.Count());
+        Assert.Equal(4653 + 56 + 16, Catalog.Dungeons.Count());   // and the cosmic sites with rooms, and the factional warfare complexes the authority lacks
+        Assert.Equal(manifest.Counts["dungeonTemplates"] + 56 + 16, Catalog.Dungeons.Count());
         Assert.Equal(manifest.Counts["killMissionBindings"], Catalog.MissionBindings.Count());
         Assert.Equal(manifest.Counts["missionDungeonIDs"], Catalog.OfficialMissionDungeonIDs.Count());
         Assert.Equal(13, Catalog.GoldenSecurityMissions.Count());
@@ -60,7 +60,26 @@ public sealed class DungeonCatalogTests
         Assert.Equal([(531632L, 459)], Found(47).Gates.Where(gate => gate.TypeLists.Ships is not null).Select(gate => (gate.FromObjectID!.Value, gate.TypeLists.Ships!.Value)));
         // a factional warfare gate also bars warp core stabilizers (list 984)
         Assert.All(Found(9596).Gates, gate => Assert.Equal((511, 984), gate.TypeLists));
-        Assert.Equal(1272, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+        Assert.Equal(1272 + 16, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+    }
+
+    [Fact]
+    public void A_factional_warfare_complex_has_a_gate_into_its_capture_room_and_no_waves()
+    {
+        var complexes = Catalog.Dungeons.Where(dungeon => dungeon.CompletionMode == WavePlanner.CaptureCompletion).ToList();
+        Assert.Equal(76, complexes.Count);
+        Assert.Equal([9665L, 9666, 9667, 9668], complexes.Where(dungeon => dungeon.Gates.Count == 0).Select(dungeon => dungeon.DungeonID).Order());
+        Assert.All(complexes, dungeon =>
+        {
+            Assert.Empty(WavePlanner.Plan(dungeon, WaveRules.LoadEmbedded()).Plan!.Waves);
+            Assert.Equal(dungeon.Gates.Count + 1, dungeon.Rooms.Count);
+            foreach (var gate in dungeon.Gates)
+            {
+                Assert.Equal(dungeon.EntryRoomKey, gate.SourceRoomKey);
+                Assert.Equal(dungeon.Rooms.Single(room => !room.Entry).Key, gate.DestinationRoomKey);
+                Assert.NotNull(gate.TypeLists.Ships);
+            }
+        });
     }
 
     [Fact]
@@ -183,7 +202,7 @@ public sealed class DungeonCatalogTests
     {
         var nameOnly = Catalog.Dungeons.SelectMany(d => d.Props).Where(p => p.TypeID is null).ToList();
         var typed = Catalog.Dungeons.SelectMany(d => d.Props).Where(p => p.TypeID is not null).ToList();
-        Assert.Equal(14453 - 9, nameOnly.Count); // less those of the three operations of the mercenary dens, which the client's rooms replace
+        Assert.Equal(14453 - 9 - 128, nameOnly.Count); // less those of the three operations of the mercenary dens and of the factional warfare complexes, which the client's rooms replace
         Assert.Equal(931, typed.Count);
         Assert.All(nameOnly, prop => Assert.NotEmpty(prop.TypeNameCandidates));
     }
@@ -192,12 +211,12 @@ public sealed class DungeonCatalogTests
     public void Content_totals_match_the_extracted_catalog()
     {
         var dungeons = Catalog.Dungeons.ToList();
-        Assert.Equal(3302, dungeons.Sum(d => d.Gates.Count));   // a gate the client gives no room is left out
-        Assert.Equal(8698, dungeons.Sum(d => d.Waves.Count)); // with the missions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
+        Assert.Equal(3302 + 16, dungeons.Sum(d => d.Gates.Count));   // a gate the client gives no room is left out
+        Assert.Equal(8698 - 100, dungeons.Sum(d => d.Waves.Count)); // less the generic pirates of the factional warfare complexes, with the missions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
         Assert.Equal(1161, dungeons.Sum(d => d.MiningLocks.Count));
         Assert.Equal(287, dungeons.Sum(d => d.Containers.Count));
         Assert.Equal(17, dungeons.Sum(d => d.Hazards.Count));
-        Assert.Equal(5219 - 3, dungeons.Sum(d => d.LootProfiles.Count));
+        Assert.Equal(5219 - 3 - 76, dungeons.Sum(d => d.LootProfiles.Count));
     }
 
     [Fact]

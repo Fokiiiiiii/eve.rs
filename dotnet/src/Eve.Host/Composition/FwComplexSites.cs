@@ -1,5 +1,6 @@
 using Eve.Content;
 using Eve.Dungeons;
+using Eve.Events;
 using Eve.FactionWarfare;
 using Eve.Services.Space.Waves;
 using Eve.Services;
@@ -9,40 +10,30 @@ using Npgsql;
 namespace Eve.Host;
 
 /// <summary>
-/// The dungeon sites of the factional warfare complexes on the space runtime. A complex's site is a dungeon of its size's SDE archetype (the first
-/// startable template is picked by the complex id), started for the complex; its NPC defenders are its waves, and the site is completed when they are all
-
+/// The dungeon sites of the factional warfare complexes on the space runtime. A complex's site is the client's dungeon of its variant, started for the complex; it
+/// has no waves (its guards are the complex's own), and its end is the complex's.
 /// </summary>
 internal sealed class FwComplexSites(
     DungeonWaveDirector sites,
     DungeonCatalog catalog,
     ContentRuntime content,
+    SpaceSessions space,
+    EventBus events,
     Func<int, IReadOnlyList<ClientSession>> sessionsInSystem,
     Func<ClientSession, CancellationToken, Task<WarpCoordinates?>> positionOf,
     Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter,
     Func<ClientSession, bool> canCapture) : IFwComplexSites
 {
-    /// <summary>The site templates of each complex size: the dungeons of its archetype that can start (ids in order).</summary>
-    public IReadOnlyDictionary<ComplexSize, IReadOnlyList<long>> Templates { get; } = FwComplexes.Specs.ToDictionary(
-        spec => spec.Size,
-        spec => (IReadOnlyList<long>)catalog.Dungeons
-            .Where(dungeon => dungeon.ArchetypeID == spec.ArchetypeId && dungeon.Waves.Count > 0 && sites.StartRefusalOf(dungeon.DungeonID) is null)
-            .Select(dungeon => dungeon.DungeonID).OrderBy(id => id).ToList());
-
-    public async Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long complexId,
+    public async Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId,
         CancellationToken cancellationToken)
     {
-        var templates = Templates[size];
-        if (templates.Count == 0)
-            throw new InvalidOperationException($"the owner data has no {size} complex site");
-        long dungeon = templates[(int)(complexId % templates.Count)];
         // the site sits outside its system's star (the star is at the origin: a site at its centre puts its pilots inside the star's collision)
         var origin = await SiteOriginAsync(connection, transaction, solarSystemId, cancellationToken);
         // Separate the rooms of different complex sizes by more than a dungeon's layout.
-        origin[0] -= (int)size * 10_000_000d;
-        var start = await sites.StartForSystemAsync((int)solarSystemId, origin, dungeon, $"factionwarfare:{complexId}", FwComplexes.Lifetime,
+        origin[0] -= (int)variant.Size * 10_000_000d;
+        var start = await sites.StartForSystemAsync((int)solarSystemId, origin, variant.DungeonId, $"factionwarfare:{complexId}", FwComplexes.Lifetime,
             connection, transaction, cancellationToken);
-        return start.InstanceId ?? throw new InvalidOperationException($"complex {complexId} ({size}, dungeon {dungeon}): {start.Refusal}");
+        return start.InstanceId ?? throw new InvalidOperationException($"complex {complexId} ({variant.Name}, dungeon {variant.DungeonId}): {start.Refusal}");
     }
 
     /// <summary>The battlefield sites: the gated dungeons of the battlefield archetype that can start (ids in order).</summary>
@@ -82,17 +73,54 @@ internal sealed class FwComplexSites(
             || catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
             return null;
 
-        return CapturePointPosition(DungeonRoomLayout.Build(found.Dungeon, data.Origin, sites.GateRadii), data.Origin);
+        return CapturePointPosition(data.DungeonID, DungeonRoomLayout.Build(found.Dungeon, data.Origin, sites.GateRadii), data.Origin);
     }
 
-    internal static double[] CapturePointPosition(DungeonLayout layout, double[] origin)
+    /// <summary>Where the capture point stands: at its place in the room behind the entrance's gate, or in the only room of an open complex.</summary>
+    internal static double[] CapturePointPosition(long dungeonId, DungeonLayout layout, double[] origin)
     {
         var entrance = layout.Gates.FirstOrDefault(gate => layout.Room(gate.SourceRoomKey)?.Index == 0);
-        return entrance is not null ? layout.Room(entrance.DestinationRoomKey)!.Anchor : origin;
+        var room = entrance is not null ? layout.Room(entrance.DestinationRoomKey)!.Anchor : origin;
+        return FwComplexVariants.ByDungeon.TryGetValue(dungeonId, out var variant) ? [.. room.Zip(variant.CapturePoint, (at, offset) => at + offset)] : room;
     }
 
-    public async Task<bool> DefendersClearedAsync(long instanceId, CancellationToken cancellationToken) =>
-        await content.GetAsync(instanceId, cancellationToken) is { State: "completed" };
+    /// <summary>How far to its militia's side of the capture point a guard comes, and how far apart the guards of one militia are.</summary>
+    private const double GuardSideMeters = 12_000;
+    private const double GuardSpacingMeters = 3_000;
+
+    public async Task<long> SpawnGuardAsync(long solarSystemId, long instanceId, FwComplexVariant variant, long factionId, int slot, CancellationToken cancellationToken)
+    {
+        if (await CapturePointPositionAsync(instanceId, cancellationToken) is not { } point)
+            return 0;
+        point[0] += variant.Guards[0].FactionId == factionId ? GuardSideMeters : -GuardSideMeters;
+        point[2] += slot * GuardSpacingMeters;
+        return await space.SpawnMilitiaGuardAsync((int)solarSystemId, point, variant.Guards.Single(kind => kind.FactionId == factionId).ProfileId, factionId,
+            FwFactions.MilitiaCorporationOf(factionId), cancellationToken);
+    }
+
+    public async Task<IReadOnlySet<long>> LostGuardsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, IReadOnlyList<long> shipIds,
+        CancellationToken cancellationToken)
+    {
+        var gone = shipIds.Where(shipId => !space.IsDungeonNpcTracked((int)solarSystemId, shipId)).ToHashSet();
+        // a guard whose death is still to be counted is not lost: the kill empties its place
+        return gone.Count == 0
+            || await events.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
+            || await events.HasUnprocessedAsync(connection, transaction, FwComplexDirector.GuardKillSubscriber, FwComplexDirector.NpcKilledTopic, long.MaxValue, cancellationToken)
+            ? new HashSet<long>() : gone;
+    }
+
+    public async Task<bool> GuardAtPointAsync(long solarSystemId, long instanceId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken)
+    {
+        if (sessionsInSystem((int)solarSystemId).FirstOrDefault() is not { } session || await CapturePointPositionAsync(instanceId, cancellationToken) is not { } point)
+            return false;
+        foreach (var shipId in shipIds)
+            if (space.IsDungeonNpcTracked((int)solarSystemId, shipId) && await space.PositionOfAsync(session, shipId, cancellationToken) is { } where
+                && WithinRange(where, point, CaptureRadiusMeters))
+                return true;
+        return false;
+    }
+
+    public void RemoveGuards(IReadOnlyList<long> shipIds) => space.RemoveDungeonNpcs(shipIds);
 
     public async Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken)

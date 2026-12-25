@@ -358,8 +358,8 @@ public sealed partial class SpaceSessions
     private Pilot? FinalBlowPilot(long shipId) =>
         shipId > 0 ? _pilots.FirstOrDefault(pair => pair.Value.ShipId == shipId).Value : null;
 
-    internal const string NpcDeathTopic = "space.npc.destroyed";
-    internal const string NpcDeathSubscriber = "space.npc.settle-death";
+    public const string NpcDeathTopic = "space.npc.destroyed";
+    public const string NpcDeathSubscriber = "space.npc.settle-death";
     private const string PochvenWreckDeathTopic = "space.npc.pochven-wreck-death";
     private const int LiminalDamavikTypeId = 52182;
     private const int TriglavianSurveyDatabaseTypeId = 48121;

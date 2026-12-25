@@ -393,7 +393,7 @@ public sealed partial class FwStore
     {
         await using var command = Sql.Command(connection, transaction, Q(
             """
-            SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id
+            SELECT complex_id, solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, instance_id, dungeon_id
             FROM {schema}.fw_complexes
             WHERE closed_ms IS NULL AND ($1 = 0 OR solar_system_id = $1) AND ($2 = 0 OR instance_id = $2)
             ORDER BY solar_system_id, size
@@ -401,29 +401,72 @@ public sealed partial class FwStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var rows = new List<FwComplex>();
         while (await reader.ReadAsync(cancellationToken))
-            rows.Add(new FwComplex(reader.GetInt64(0), reader.GetInt64(1), (ComplexSize)reader.GetInt16(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), (reader.IsDBNull(6) ? 0 : reader.GetInt64(6))));
+            rows.Add(new FwComplex(reader.GetInt64(0), reader.GetInt64(1), (ComplexSize)reader.GetInt16(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.IsDBNull(6) ? 0 : reader.GetInt64(6), reader.GetInt64(7)));
         return rows;
     }
 
-    /// <summary>The closing time of the last captured complex of each system and size (only the sizes that were captured).</summary>
-    public async Task<IReadOnlyDictionary<(long SolarSystemId, ComplexSize Size), long>> LastClosedBySystemAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
-        CancellationToken cancellationToken = default)
+    /// <summary>The closing time and the dungeon of the last ended complex of each system and size (only the sizes that had one).</summary>
+    public async Task<IReadOnlyDictionary<(long SolarSystemId, ComplexSize Size), (long ClosedMs, long DungeonId)>> LastClosedBySystemAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken = default)
     {
         await using var command = Sql.Command(connection, transaction, Q(
-            "SELECT solar_system_id, size, MAX(closed_ms) FROM {schema}.fw_complexes WHERE closed_ms IS NOT NULL GROUP BY solar_system_id, size"));
+            """
+            SELECT DISTINCT ON (solar_system_id, size) solar_system_id, size, closed_ms, dungeon_id
+            FROM {schema}.fw_complexes WHERE closed_ms IS NOT NULL ORDER BY solar_system_id, size, closed_ms DESC
+            """));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var result = new Dictionary<(long, ComplexSize), long>();
+        var result = new Dictionary<(long, ComplexSize), (long, long)>();
         while (await reader.ReadAsync(cancellationToken))
-            result[(reader.GetInt64(0), (ComplexSize)reader.GetInt16(1))] = reader.GetInt64(2);
+            result[(reader.GetInt64(0), (ComplexSize)reader.GetInt16(1))] = (reader.GetInt64(2), reader.GetInt64(3));
         return result;
     }
 
-    /// <summary>Opens a complex of a size in a system (its timer starts at zero) and returns its id.</summary>
-    public async Task<long> InsertComplexAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, ComplexSize size, long nowMs,
+    /// <summary>Opens a complex in a system (its timer starts at zero) and returns its id.</summary>
+    public async Task<long> InsertComplexAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long nowMs,
         CancellationToken cancellationToken = default) =>
         (long)(await Sql.ScalarAsync(connection, transaction, Q(
-            "INSERT INTO {schema}.fw_complexes (solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms) VALUES ($1, $2, 0, $3, $3) RETURNING complex_id"),
-            cancellationToken, solarSystemId, (short)size, nowMs))!;
+            "INSERT INTO {schema}.fw_complexes (solar_system_id, size, progress_ms, progress_updated_ms, spawned_ms, dungeon_id) VALUES ($1, $2, 0, $3, $3, $4) RETURNING complex_id"),
+            cancellationToken, solarSystemId, (short)variant.Size, nowMs, variant.DungeonId))!;
+
+    /// <summary>The guards of the open complexes, by complex.</summary>
+    public async Task<ILookup<long, FwGuard>> GuardsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, CancellationToken cancellationToken = default)
+    {
+        await using var command = Sql.Command(connection, transaction, Q("SELECT complex_id, faction_id, slot, ship_id, deaths, back_ms FROM {schema}.fw_complex_guards"));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new List<FwGuard>();
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(new FwGuard(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt64(3), reader.GetInt32(4), reader.GetInt64(5)));
+        return rows.ToLookup(guard => guard.ComplexId);
+    }
+
+    /// <summary>Records the ship that stands in a guard's place.</summary>
+    public Task SetGuardShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, FwGuard guard, CancellationToken cancellationToken = default) =>
+        Sql.ExecuteAsync(connection, transaction, Q(
+            """
+            INSERT INTO {schema}.fw_complex_guards (complex_id, faction_id, slot, ship_id) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (complex_id, faction_id, slot) DO UPDATE SET ship_id = EXCLUDED.ship_id
+            """), cancellationToken, guard.ComplexId, guard.FactionId, guard.Slot, guard.ShipId);
+
+    /// <summary>A ship was destroyed: when it was a guard, its death is counted and its place stays empty for the time its complex gives. Answers whether it was one.</summary>
+    public async Task<bool> GuardKilledAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId, long nowMs, CancellationToken cancellationToken = default)
+    {
+        long complexId, factionId, dungeonId, occupierId;
+        await using (var command = Sql.Command(connection, transaction, Q(
+            """
+            SELECT g.complex_id, g.faction_id, c.dungeon_id, s.occupier_id FROM {schema}.fw_complex_guards g
+            JOIN {schema}.fw_complexes c USING (complex_id) JOIN {schema}.fw_systems s USING (solar_system_id) WHERE g.ship_id = $1 AND g.ship_id <> 0
+            """), shipId))
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            if (!await reader.ReadAsync(cancellationToken))
+                return false;
+            (complexId, factionId, dungeonId, occupierId) = (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+        }
+        long backMs = nowMs + (FwComplexVariants.ByDungeon.GetValueOrDefault(dungeonId)?.GuardMs(factionId, occupierId) ?? 0);
+        return await Sql.ExecuteAsync(connection, transaction, Q(
+            "UPDATE {schema}.fw_complex_guards SET ship_id = 0, deaths = deaths + 1, back_ms = $3 WHERE complex_id = $1 AND ship_id = $2"),
+            cancellationToken, complexId, shipId, backMs) > 0;
+    }
 
     /// <summary>Records the dungeon site of a complex.</summary>
     public Task SetComplexInstanceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long complexId, long instanceId, CancellationToken cancellationToken = default) =>
@@ -435,10 +478,13 @@ public sealed partial class FwStore
         Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET progress_ms = $2, progress_updated_ms = $3 WHERE complex_id = $1 AND closed_ms IS NULL"),
             cancellationToken, complexId, progressMs, nowMs);
 
-    /// <summary>Closes a complex (captured by either side).</summary>
-    public Task CloseComplexAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long complexId, long nowMs, CancellationToken cancellationToken = default) =>
-        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET closed_ms = $2, progress_ms = 0 WHERE complex_id = $1 AND closed_ms IS NULL"),
+    /// <summary>Closes a complex (captured by either side); it has no guards any more.</summary>
+    public async Task CloseComplexAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long complexId, long nowMs, CancellationToken cancellationToken = default)
+    {
+        await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.fw_complex_guards WHERE complex_id = $1"), cancellationToken, complexId);
+        await Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.fw_complexes SET closed_ms = $2, progress_ms = 0 WHERE complex_id = $1 AND closed_ms IS NULL"),
             cancellationToken, complexId, nowMs);
+    }
 
     /// <summary>Adds a signed amount of victory points within the system's score limits; returns the new total.</summary>
     public async Task<long> AddAttackerPointsSignedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, long points, long nowMs,

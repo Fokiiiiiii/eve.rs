@@ -10,6 +10,7 @@
     <EmbeddedResource Include="Migrations/*.sql" />
     <!-- The client's Faction Warfare warzone map (warzonespositiondata), shared with Eve.Insurgency: warzone id -> solar systems. -->
     <EmbeddedResource Include="../Eve.Insurgency/Data/warzone-systems.json" LogicalName="fw-warzone-systems.json" />
+    <EmbeddedResource Include="Data/complexes.json" LogicalName="fw-complexes.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Eve.FactionWarfare.Tests" />

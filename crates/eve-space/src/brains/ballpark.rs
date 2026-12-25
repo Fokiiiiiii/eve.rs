@@ -167,23 +167,33 @@ impl SceneWorld<'_> {
 
     pub(crate) fn ships_in_sensor_range(&self, item_id: i64) -> BTreeSet<i64> {
         let Some(sensor) = self.state.sensors.get(&item_id) else { return BTreeSet::new() };
-        self.proximity
+        let mut seen = self
+            .proximity
             .borrow_mut()
             .get_or_insert_with(|| ProximityView::new(self))
             .seen(item_id, sensor.detection_range)
-            .clone()
+            .clone();
+        if sensor.militia != 0 {
+            seen.retain(|&ship| self.is_against(sensor.militia, ship));
+        }
+        seen
+    }
+
+    /// Whether a ship is one a militia's guard fights: another side's, or a player's of no side.
+    fn is_against(&self, militia: i32, ship_id: i64) -> bool {
+        self.session_of(ship_id).and_then(|session| self.scene.pilots.get(&session)).is_some_and(|pilot| {
+            let side = pilot.ship.spec.war_faction_id;
+            side != militia && (side != 0 || pilot.ship.npc.is_none())
+        })
     }
 
     fn sensor_of(&self, item_id: i64) -> Option<ProximitySensor> {
-        let range = self.state.sensors.get(&item_id)?.detection_range;
+        self.state.sensors.get(&item_id)?;
+        let ball_ids_in_range = self.ships_in_sensor_range(item_id).into_iter().collect();
         let mut snapshot = self.proximity.borrow_mut();
         let view = snapshot.get_or_insert_with(|| ProximityView::new(self));
         let position = *view.origins.get(&item_id)?;
-        Some(ProximitySensor {
-            item_id,
-            bubble_id: bubble_of(position),
-            ball_ids_in_range: view.seen(item_id, range).iter().copied().collect(),
-        })
+        Some(ProximitySensor { item_id, bubble_id: bubble_of(position), ball_ids_in_range })
     }
 
     /// The ids of every ball of the scene: the ships, then the bodies.
@@ -518,7 +528,7 @@ impl Ballpark for SceneWorld<'_> {
     ) -> Option<ProximitySensor> {
         self.state.sensors.insert(
             item_id,
-            Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new() },
+            Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new(), militia: 0 },
         );
         self.invalidate_proximity();
         self.sensor_of(item_id)

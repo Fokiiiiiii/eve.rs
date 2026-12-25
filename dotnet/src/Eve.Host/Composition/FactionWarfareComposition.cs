@@ -295,7 +295,7 @@ internal sealed partial class CharacterServicesComposition
                 NotifyOccupationAfterCapture(characterSessions, transition.Current.SolarSystemId, systems, neighbors);
             });
 
-        if (dungeonWavesDirector is null)
+        if (dungeonWavesDirector is null || spaceSessions is not { } fwSpace)
         {
             Console.Error.WriteLine("eve-host: factional warfare complexes need the space runtime; none are started");
             return;
@@ -310,8 +310,8 @@ internal sealed partial class CharacterServicesComposition
                     .ToDictionary(dungeon => dungeon.DungeonId, dungeon => dungeon.DungeonNameId!.Value));
             dungeonWavesDirector.ClearedSharedSitesAsync = fwComplexAnomalies.ClearedOpenSitesAsync;
         }
-        var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content,
-            system => spaceSessions?.SessionsInSystem(system) ?? [],
+        var sites = new FwComplexSites(dungeonWavesDirector, fwDungeons, foundations.Content, fwSpace, foundations.Events,
+            fwSpace.SessionsInSystem,
             (session, cancellationToken) => spaceSessions is { } space && space.ShipIdOf(session) is > 0 and var ship
                 ? space.PositionOfAsync(session, ship, cancellationToken)
                 : Task.FromResult<WarpCoordinates?>(null),
@@ -443,16 +443,16 @@ internal sealed partial class CharacterServicesComposition
     }
 
     /// <summary>
-    /// The loyalty points of a battlefield win, credited in the ticking transaction through the loyalty store: the member's corporation takes its tax
+    /// The loyalty points of a battlefield or a complex won, credited in the ticking transaction through the loyalty store: the member's corporation takes its tax
     /// (the insurgency payout's rule), and the winning side's militia is the issuer.
     /// </summary>
     private sealed class FwLoyaltyRewards(Func<LoyaltyPointStore> loyalty, Func<long, CancellationToken, ValueTask<(long CorporationId, decimal TaxRate)>> termsOf) : IFwRewards
     {
-        public async Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reference,
+        public async Task<LoyaltyMemberCredit> CreditLpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long issuerCorpId, long amount, string reason, string reference,
             CancellationToken cancellationToken)
         {
             var (corporationId, taxRate) = await termsOf(characterId, cancellationToken);
-            return await loyalty().CreditMemberAsync(connection, transaction, characterId, corporationId, taxRate, issuerCorpId, amount, "factionwarfare_battlefield", reference,
+            return await loyalty().CreditMemberAsync(connection, transaction, characterId, corporationId, taxRate, issuerCorpId, amount, reason, reference,
                 cancellationToken);
         }
     }

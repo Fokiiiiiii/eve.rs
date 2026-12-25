@@ -10,13 +10,11 @@ A rock is an object of a type of the asteroid category. For such an object the c
 that reading with the deposits of wormhole-site-templates.json, which came from another source.
 """
 
-import ast
-import ctypes
 import json
 import os
-import re
 import sys
-import tempfile
+
+import client_dungeons
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "..", "dotnet", "src", "Eve.Services.Space", "Sites", "Data")
@@ -32,52 +30,14 @@ DEPOSITS = [
     1557, 1556, 12986,  # Mercoxit: average, large, enormous
 ]
 
-READER = r'''
-import sys
-sys.path[:] = [%(bin)r]
-import dungeonsLoader
-dungeons = dungeonsLoader.load(%(file)r)
-def number(value):
-    return None if value is None else int(value)
-found = []
-for key in %(wanted)r:
-    dungeon = dungeons[key]
-    objects = []
-    for room in dungeon.rooms.keys():
-        inside = dungeon.rooms[room].objects
-        for object in inside.keys():
-            object = inside[object]
-            if hasattr(object, 'radius') and object.radius is not None:
-                objects.append((int(object.objectID), int(object.typeID), float(object.radius), [float(object.position[i]) for i in range(3)]))
-    found.append((key, int(dungeon.difficulty), int(dungeon.archetypeID), number(getattr(dungeon, 'factionID', None)), int(dungeon.dungeonNameID),
-        number(getattr(dungeon, 'entryTypeID', None)), sorted(objects)))
-out = open(%(out)r, 'wb')
-out.write(repr(found))
-out.close()
-'''
-
-
 def rows(sde, table):
     with open(os.path.join(sde, table + ".jsonl"), encoding="utf-8") as handle:
         return {row["_key"]: row for row in map(json.loads, handle)}
 
 
 def read_dungeons(client, wanted):
-    with open(os.path.join(client, "tq", "resfileindex.txt"), encoding="utf-8") as handle:
-        path = next(line.split(",")[1] for line in handle if line.lower().startswith("res:/staticdata/dungeons.fsdbinary,"))
-    binaries = os.path.abspath(os.path.join(client, "tq", "bin64"))
-    os.add_dll_directory(binaries)
-    python = ctypes.CDLL(os.path.join(binaries, "python27.dll"))
-    ctypes.c_int.in_dll(python, "Py_NoSiteFlag").value = 1
-    ctypes.c_int.in_dll(python, "Py_IgnoreEnvironmentFlag").value = 1
-    python.Py_Initialize()
-    with tempfile.TemporaryDirectory() as scratch:
-        out = os.path.join(scratch, "dungeons.txt")
-        code = READER % {"bin": binaries, "file": os.path.abspath(os.path.join(client, "ResFiles", path)), "wanted": wanted, "out": out}
-        if python.PyRun_SimpleString(code.encode("utf-8")) != 0:
-            raise SystemExit("the client's loader could not read the dungeons")
-        with open(out, encoding="utf-8") as handle:
-            return ast.literal_eval(re.sub(r"(?<=\d)L\b", "", handle.read()))
+    return {key: (key, dungeon["difficulty"], dungeon["archetype"], dungeon["faction"], dungeon["name"], dungeon["entryType"],
+        sorted(entry for _, objects in dungeon["rooms"] for entry in objects if entry[2] is not None)) for key, dungeon in client_dungeons.read(client, wanted).items()}
 
 
 def template_of(dungeon, names, types, groups):
@@ -101,7 +61,7 @@ def main():
     if "--check" in sys.argv:
         with open(os.path.join(DATA, "wormhole-site-templates.json"), encoding="utf-8") as handle:
             known = [site for site in json.load(handle)["templates"] if site.get("rocks")]
-    dungeons = {dungeon[0]: dungeon for dungeon in read_dungeons(client, DEPOSITS + [site["dungeonId"] for site in known])}
+    dungeons = read_dungeons(client, DEPOSITS + [site["dungeonId"] for site in known])
     for site in known:
         mine = template_of(dungeons[site["dungeonId"]], names, types, groups)["rocks"]
         same = sorted((r["typeId"], r["quantity"]) for r in mine) == sorted((r["typeId"], r["quantity"]) for r in site["rocks"])

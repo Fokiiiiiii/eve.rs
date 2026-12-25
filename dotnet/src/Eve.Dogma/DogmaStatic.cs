@@ -238,19 +238,7 @@ public sealed class DogmaStatic
         {
             return false;
         }
-        static bool Names(System.Text.Json.JsonElement list, string property, int id) =>
-            id > 0 && list.TryGetProperty(property, out var values) && values.ValueKind == System.Text.Json.JsonValueKind.Array
-            && values.EnumerateArray().Any(value => value.TryGetInt32(out var candidate) && candidate == id);
-        foreach (var list in await _sde.ReadAsync("typeLists", [(long)listId], cancellationToken))
-        {
-            var included = Names(list.Doc, "includedTypeIDs", typeId) || Names(list.Doc, "includedGroupIDs", type.GroupId) || Names(list.Doc, "includedCategoryIDs", type.CategoryId);
-            var excluded = Names(list.Doc, "excludedTypeIDs", typeId) || Names(list.Doc, "excludedGroupIDs", type.GroupId) || Names(list.Doc, "excludedCategoryIDs", type.CategoryId);
-            if (included && !excluded)
-            {
-                return true;
-            }
-        }
-        return false;
+        return (await _sde.ReadAsync("typeLists", [(long)listId], cancellationToken)).Any(list => SdeTypeList.Of(list.Doc).Names(typeId, type.GroupId, type.CategoryId));
     }
 
     /// <summary>The type a source type compresses into (the SDE's <c>compressibleTypes</c>: ore, ice, gas and moon ore), or null when the type cannot be compressed.</summary>

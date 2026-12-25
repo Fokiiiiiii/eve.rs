@@ -10,7 +10,8 @@ public sealed record CatalogManifest(
     [property: JsonPropertyName("layoutProfilesFile")] string LayoutProfilesFile,
     [property: JsonPropertyName("knownGapsFile")] string KnownGapsFile,
     [property: JsonPropertyName("counts")] IReadOnlyDictionary<string, long> Counts,
-    [property: JsonPropertyName("validation")] IReadOnlyDictionary<string, long> Validation);
+    [property: JsonPropertyName("validation")] IReadOnlyDictionary<string, long> Validation,
+    [property: JsonPropertyName("gateRestrictionsFile")] string? GateRestrictionsFile = null);
 
 public sealed record DungeonFile(
     [property: JsonPropertyName("schema")] string Schema,
@@ -84,6 +85,10 @@ public sealed record DungeonGate(
     [property: JsonPropertyName("destinationRoomKey")] string? DestinationRoomKey,
     [property: JsonPropertyName("allowedRaces")] IReadOnlyList<long> AllowedRaces)
 {
+    /// <summary>The type list of the ships the gate takes, and of the types a ship must not have fitted (the client's dungeon data).</summary>
+    [JsonIgnore]
+    public (int? Ships, int? Fitted) TypeLists { get; init; }
+
     [JsonIgnore]
     public string? SourceRoomKey { get; init; }
 

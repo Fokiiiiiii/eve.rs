@@ -1,6 +1,7 @@
 using Eve.Dungeons;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Sde;
 using Eve.Services.Space.Waves;
 using Eve.Space;
 
@@ -16,8 +17,8 @@ public sealed record ShipClass(int GroupId, int RaceId)
 
 /// <summary>
 /// pilot in a dungeon site walks the acceleration gate of one of its rooms and comes out in the room the gate leads to. The checks are the reference's, in its
-/// order: the gate is one of the pilot's running dungeon, the ship may use it (the race list of the gate, else the blacklisted ship groups), and the simulation
-/// checks the reach and the warp.
+/// order: the gate is one of the pilot's running dungeon, the ship may use it (the ships and races the client's data names for the gate, else every ship
+/// but the blacklisted groups), it has nothing fitted that the gate bars, and the simulation checks the reach and the warp.
 /// </summary>
 public sealed class SpaceAccelerationGates(
     Func<CancellationToken, Task<IReadOnlyList<DungeonPocket>>> activePockets,
@@ -26,14 +27,22 @@ public sealed class SpaceAccelerationGates(
     Func<ClientSession, CancellationToken, Task<ShipClass?>> shipClassOf,
     Func<ClientSession, long, double[], CancellationToken, Task<CommandReply>> transit,
     Func<long, string, long, CancellationToken, Task> recordRoom,
-    Func<CancellationToken, Task<IReadOnlyList<(string Name, ShipClass Ship)>>>? publishedHulls = null)
+    Func<CancellationToken, Task<IReadOnlyList<(string Name, ShipClass Ship)>>>? publishedHulls = null,
+    Func<int, CancellationToken, Task<SdeTypeList?>>? typeListOf = null,
+    Func<ClientSession, CancellationToken, Task<IReadOnlyList<(int TypeId, int GroupId, int CategoryId)>>>? fittedTypesOf = null)
 {
+    private const int ShipCategory = 6;
 
-    public static readonly IReadOnlySet<int> BlacklistedGroups = new HashSet<int> { 29, 30, 485, 513, 547, 659, 883, 902, 1538, 4594, 5120 };
+    /// <summary>The ship groups no gate without a list of its own takes, with their names (the client's <c>ACCELERATION_GATE_BLACKLISTED_GROUPS</c>).</summary>
+    public static readonly IReadOnlyDictionary<int, string> BlacklistedGroups = new Dictionary<int, string>
+    {
+        [29] = "Capsule", [30] = "Titan", [485] = "Dreadnought", [513] = "Freighter", [547] = "Carrier", [659] = "Supercarrier", [883] = "Capital Industrial Ship",
+        [902] = "Jump Freighter", [1538] = "Force Auxiliary", [4594] = "Lancer Dreadnought", [5120] = "Command Carrier",
+    };
 
     /// <summary>Whether an SDE ship type is allowed by a battlefield gate (T1 or empire faction hull only).</summary>
     public static bool IsBattlefieldAllowed(int categoryId, int? metaGroupId, long? factionId) =>
-        categoryId == 6 && (metaGroupId is null or 1 ||
+        categoryId == ShipCategory && (metaGroupId is null or 1 ||
             (metaGroupId == 4 && factionId is { } faction && Eve.FactionWarfare.FwFactions.IsOccupier(faction)));
 
     /// <summary>The instance and the gate's place in its dungeon's list, for a gate id of the host (null when the id is not one of a gate).</summary>
@@ -61,14 +70,24 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (pocket.ArchetypeId == 68 && !MayEnterBattlefield(ship))
             throw await ShipCannotWarpAsync(ship, MayEnterBattlefield, cancellationToken);
-        if (gate.AllowedRaces.Count > 0)
+        var ships = await TypeListAsync(gate.TypeLists.Ships, cancellationToken);
+        if (ships is not null || gate.AllowedRaces.Count > 0)
         {
-            if (!gate.AllowedRaces.Contains(ship.RaceId))
-                throw await ShipCannotWarpAsync(ship, hull => gate.AllowedRaces.Contains(hull.RaceId), cancellationToken);
+            // as the client reads the two fields: a ship without a race is of every race
+            bool Takes(ShipClass hull) => ships?.Names(hull.TypeId, hull.GroupId, ShipCategory) != false
+                && (gate.AllowedRaces.Count == 0 || hull.RaceId == 0 || gate.AllowedRaces.Contains(hull.RaceId));
+            if (!Takes(ship))
+                throw await ShipCannotWarpAsync(ship, Takes, cancellationToken);
         }
-        else if (BlacklistedGroups.Contains(ship.GroupId))
+        else if (BlacklistedGroups.ContainsKey(ship.GroupId))
         {
-            throw MachoErrors.ThrowUserError("DunBlacklistCannotWarp");
+            throw MachoErrors.ThrowUserError("DunBlacklistCannotWarp", ("ship", new PyInt(ship.TypeId)), ("list", new PyWString(string.Join(", ", BlacklistedGroups.Values))));
+        }
+        if (fittedTypesOf is not null && await TypeListAsync(gate.TypeLists.Fitted, cancellationToken) is { } barred
+            && (await fittedTypesOf(session, cancellationToken)).Any(type => barred.Names(type.TypeId, type.GroupId, type.CategoryId)))
+        {
+            // the client has no message of its own for this; the list has a text that says it
+            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(barred.Description ?? "This site blocks certain types from being fitted to your ship.")));
         }
         if (layout.Room(gate.DestinationRoomKey) is not { } room)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
@@ -79,7 +98,10 @@ public sealed class SpaceAccelerationGates(
         return PyNone.Instance;
     }
 
-    private static bool MayEnterBattlefield(ShipClass ship) => ship.BattlefieldAllowed && !BlacklistedGroups.Contains(ship.GroupId);
+    private static bool MayEnterBattlefield(ShipClass ship) => ship.BattlefieldAllowed && !BlacklistedGroups.ContainsKey(ship.GroupId);
+
+    private Task<SdeTypeList?> TypeListAsync(int? listId, CancellationToken cancellationToken) =>
+        listId is { } id && typeListOf is not null ? typeListOf(id, cancellationToken) : Task.FromResult<SdeTypeList?>(null);
 
     /// <summary>The refusal of a hull. The client's text names the ship and lists the hulls the gate takes, so both are arguments of the message.</summary>
     private async Task<MachoWrappedException> ShipCannotWarpAsync(ShipClass ship, Func<ShipClass, bool> allowed, CancellationToken cancellationToken)

@@ -1,5 +1,6 @@
 using Eve.Dungeons;
 using Eve.Marshal;
+using Eve.Sde;
 using Eve.Services;
 using Eve.Services.Space.Gates;
 using Eve.Services.Space.Waves;
@@ -37,6 +38,9 @@ public sealed class AccelerationGateTests
         public ClientSession Session { get; } = new(new Sink());
         public SpaceAccelerationGates Gates { get; private set; } = null!;
 
+        public Dictionary<int, SdeTypeList> TypeLists { get; } = [];
+        public List<(int TypeId, int GroupId, int CategoryId)> Fitted { get; } = [];
+
         public void Build(DungeonLayout? layout = null, long? archetypeId = null, int pocketSystem = SolarSystem)
         {
             var pockets = new List<DungeonPocket> { new(Instance, pocketSystem, Origin, layout ?? LayoutOf(Dungeon283), archetypeId) };
@@ -59,7 +63,9 @@ public sealed class AccelerationGateTests
                 [
                     ("Slasher", new ShipClass(25, 2) { BattlefieldAllowed = true }), ("Atron", new ShipClass(25, 8) { BattlefieldAllowed = true }),
                     ("Capsule", new ShipClass(29, 4) { BattlefieldAllowed = true }), ("Vengeance", new ShipClass(324, 4)),
-                ]));
+                ]),
+                (list, _) => Task.FromResult(TypeLists.GetValueOrDefault(list)),
+                (_, _) => Task.FromResult<IReadOnlyList<(int, int, int)>>(Fitted));
         }
     }
 
@@ -130,6 +136,7 @@ public sealed class AccelerationGateTests
         capsule.Build();
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => capsule.Gates.ActivateAsync(capsule.Session, gateId, CancellationToken.None));
         Assert.Equal("DunBlacklistCannotWarp", UserError(refused).Name);
+        Assert.StartsWith("Capsule, Titan, ", Assert.IsType<PyWString>(UserError(refused).Values["list"]).Value);
         Assert.Empty(capsule.Transits);
 
     }
@@ -196,6 +203,37 @@ public sealed class AccelerationGateTests
         listed.Build(raced);
         await listed.Gates.ActivateAsync(listed.Session, gateId, CancellationToken.None);
         Assert.Single(listed.Transits);
+    }
+
+    [Fact]
+    public async Task A_gate_with_a_ship_list_takes_the_ships_of_the_list_only_and_none_with_a_barred_module()
+    {
+        static SdeTypeList List(string json) => SdeTypeList.Of(System.Text.Json.JsonDocument.Parse(json).RootElement);
+        var room = new RoomPlacement(0, "room:entry", null, Origin, DungeonRoomLayout.EntryPointOf(Origin, Origin));
+        var listed = new DungeonLayout([room], [new GatePlacement(0, "gate:1", DungeonRoomLayout.AccelerationGateTypeId, "room:entry", "room:entry", [], 12_706, Origin) { TypeLists = (511, 984) }]);
+        var gateId = SpaceContainers.AccelerationGateDeployableId(Instance, 0);
+        Rig Of(ShipClass ship)
+        {
+            var rig = new Rig(ship, new CommandReply(true, 0, null));
+            rig.TypeLists[511] = List("""{"includedGroupIDs":[25,29],"excludedTypeIDs":[670]}""");
+            rig.TypeLists[984] = List("""{"includedGroupIDs":[315],"displayDescription":{"en":"No warp core stabilizers."}}""");
+            rig.Build(listed);
+            return rig;
+        }
+
+        var cruiser = Of(new ShipClass(26, 1));
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => cruiser.Gates.ActivateAsync(cruiser.Session, gateId, CancellationToken.None));
+        Assert.Equal("DunShipCannotWarp", UserError(refused).Name);
+        Assert.Equal(new PyWString("Atron, Capsule, Slasher"), UserError(refused).Values["whitelist"]);
+
+        var frigate = Of(new ShipClass(25, 1));
+        await frigate.Gates.ActivateAsync(frigate.Session, gateId, CancellationToken.None);
+        Assert.Single(frigate.Transits);
+
+        frigate.Fitted.Add((10998, 315, 7));
+        var stabilized = await Assert.ThrowsAsync<MachoWrappedException>(() => frigate.Gates.ActivateAsync(frigate.Session, gateId, CancellationToken.None));
+        Assert.Equal(("CustomInfo", new PyWString("No warp core stabilizers.")), (UserError(stabilized).Name, UserError(stabilized).Values["info"]));
+        Assert.Single(frigate.Transits);
     }
 
     [Fact]

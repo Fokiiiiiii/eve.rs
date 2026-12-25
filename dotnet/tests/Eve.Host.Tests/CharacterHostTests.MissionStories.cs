@@ -14,6 +14,39 @@ public sealed partial class CharacterHostTests
     private const long StoryAgent = 3008418;
 
     [PgFact]
+    public async Task The_agent_window_learns_which_ships_the_gates_of_a_site_take()
+    {
+        const int rifter = 587, raven = 638, capsule = 670;
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var session = new ClientSession { CharacterId = await rig.CreateCharacterAsync(), UserId = 1, Sink = new RecordingPacketSink() };
+        var agents = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("agentMgr"));
+
+        // the last gate of Pith Merchant Depot takes frigates and destroyers
+        var special = await RestrictionsAsync(43);
+        Assert.Contains(rifter, special.Allowed);
+        Assert.Contains(raven, special.Restricted);
+        Assert.True(special.NonDefault);
+
+        // a gate without a list of its own takes every ship but the capitals and the capsule
+        var normal = await RestrictionsAsync(43, 596411);
+        Assert.Contains(raven, normal.Allowed);
+        Assert.Contains(capsule, normal.Restricted);
+        Assert.False(normal.NonDefault);
+
+        // a site without a gate has none
+        Assert.IsType<PyNone>(await AskAsync(1));
+
+        Task<PyValue> AskAsync(params long[] arguments) => CallAsync(agents, "GetDungeonShipRestrictions", session, [.. arguments.Select(argument => (PyValue)new PyLong(argument))]);
+
+        async Task<(long[] Allowed, long[] Restricted, bool NonDefault)> RestrictionsAsync(params long[] arguments)
+        {
+            var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(await AskAsync(arguments)).Args).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+            long[] Types(string name) => [.. Assert.IsType<PyList>(fields[name]).Items.Select(item => ((PyInt)item).Value)];
+            return (Types("allowedShipTypes"), Types("restrictedShipTypes"), fields["nonDefaultShipRestrictions"] is PyBool { Value: true });
+        }
+    }
+
+    [PgFact]
     public async Task An_agent_goes_on_with_the_story_it_began_and_a_declined_part_ends_it()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

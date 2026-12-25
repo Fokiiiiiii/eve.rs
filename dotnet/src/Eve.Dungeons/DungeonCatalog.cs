@@ -77,6 +77,11 @@ public sealed class DungeonCatalog
         Expect(layoutProfiles.Schema, LayoutProfilesSchema, manifest.LayoutProfilesFile);
         catalog.ApplyLayoutProfiles(layoutProfiles.Profiles, manifest.LayoutProfilesFile);
 
+        if (manifest.GateRestrictionsFile is { } restrictions)
+        {
+            catalog.ApplyGateRestrictions(new DungeonGateRestrictions(Read<GateRestrictionsFile>(open, restrictions)));
+        }
+
         MissionFile missions = Read<MissionFile>(open, manifest.MissionFile);
         Expect(missions.Schema, MissionSchema, manifest.MissionFile);
         foreach (MissionBinding binding in missions.KillMissionDungeons)
@@ -170,6 +175,23 @@ public sealed class DungeonCatalog
                     ? gate with { SourceRoomKey = scene.SourceRoomKey, PositionOffset = scene.PositionOffset }
                     : gate)],
             };
+        }
+    }
+
+    private void ApplyGateRestrictions(DungeonGateRestrictions restrictions)
+    {
+        foreach (Dungeon dungeon in _dungeons.Values.ToList())
+        {
+            var access = restrictions.Of(dungeon.DungeonID).ToDictionary(gate => gate.ObjectID);
+            if (dungeon.Gates.Any(gate => access.ContainsKey(gate.FromObjectID ?? 0)))
+            {
+                _dungeons[dungeon.DungeonID] = dungeon with
+                {
+                    Gates = [.. dungeon.Gates.Select(gate => access.TryGetValue(gate.FromObjectID ?? 0, out DungeonGateAccess? taken)
+                        ? gate with { TypeLists = (taken.Ships, taken.Fitted), AllowedRaces = taken.Races ?? [] }
+                        : gate)],
+                };
+            }
         }
     }
 

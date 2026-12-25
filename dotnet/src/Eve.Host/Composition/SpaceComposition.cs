@@ -686,7 +686,11 @@ internal sealed partial class CharacterServicesComposition
                         ? ShipClassOf(typeId, type.GroupId, type.CategoryId, row.Doc) : null;
                 },
                 (session, gateId, point, token) => spaceSessions.AccelerationGateTransitAsync(session, gateId, point, token),
-                WriteCurrentRoomAsync, _ => publishedHulls.Value);
+                WriteCurrentRoomAsync, _ => publishedHulls.Value,
+                async (listId, token) => (await sde.ReadAsync("typeLists", [listId], token)).SingleOrDefault() is { } list ? Eve.Sde.SdeTypeList.Of(list.Doc) : null,
+                async (session, token) => session.CharacterId is { } pilot && spaceSessions.ShipIdOf(session) is { } shipId
+                    ? [.. (await ships.FittedModulesAsync(pilot, shipId, token)).Select(module => dogma.Type(module.TypeId)!).Select(type => (type.TypeId, type.GroupId, type.CategoryId))]
+                    : []);
             // the CONCORD Rogue Analysis Beacon (CRAB, D-L1 and D-S1): deployed from the hold, linked, scanned, expired by its own record kind
             await Eve.Services.Space.Beacons.AnalysisBeaconDirector.MigrateAsync(source, spaceSchema);
             var beacons = new Eve.Services.Space.Beacons.AnalysisBeaconDirector(

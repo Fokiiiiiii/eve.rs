@@ -52,6 +52,18 @@ public sealed class DungeonCatalogTests
     }
 
     [Fact]
+    public void A_gate_carries_the_ship_lists_the_client_has_for_it()
+    {
+        static Dungeon Found(long id) => Assert.IsType<DungeonFound>(Catalog.GetDungeon(id)).Dungeon;
+
+        // the last gate takes the ships of list 459, the others every ship
+        Assert.Equal([(531632L, 459)], Found(47).Gates.Where(gate => gate.TypeLists.Ships is not null).Select(gate => (gate.FromObjectID!.Value, gate.TypeLists.Ships!.Value)));
+        // a factional warfare gate also bars warp core stabilizers (list 984)
+        Assert.All(Found(9596).Gates, gate => Assert.Equal((511, 984), gate.TypeLists));
+        Assert.Equal(1190, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+    }
+
+    [Fact]
     public void Unknown_dungeon_id_is_reported_with_a_reason()
     {
         var answer = Assert.IsType<DungeonNotInCatalog>(Catalog.GetDungeon(999999999));
@@ -193,7 +205,7 @@ public sealed class DungeonCatalogTests
     {
         var assembly = typeof(DungeonCatalog).Assembly;
         JsonElement manifest = ReadRaw(assembly, "manifest.json");
-        AssertFields(manifest, "manifest", "schema", "sdeBuild", "dungeonFiles", "missionFile", "layoutProfilesFile", "knownGapsFile", "counts", "validation");
+        AssertFields(manifest, "manifest", "schema", "sdeBuild", "dungeonFiles", "missionFile", "layoutProfilesFile", "knownGapsFile", "gateRestrictionsFile", "counts", "validation");
 
         foreach (JsonElement file in manifest.GetProperty("dungeonFiles").EnumerateArray())
         {

@@ -407,6 +407,7 @@ def main(argv):
         "missionFile": "missions.json",
         "layoutProfilesFile": "layout-profiles.json",
         "knownGapsFile": "known-gaps.json",
+        "gateRestrictionsFile": "gate-restrictions.json",  # extract-gate-restrictions.py writes it
         "counts": {
             "dungeonTemplates": len(records),
             "fromAuthority": len(records) - pack_added,

@@ -433,95 +433,44 @@ internal sealed partial class CharacterServicesComposition
     private bool AtMissionConversationLocation(long characterId, AgentMissionAgentData agent, bool atStation) =>
         agent.IsInSpace ? agent.SolarSystemId is { } system && spaceSessions?.IsPilotInSystem(characterId, (int)system) == true : atStation;
 
+    private readonly Lazy<Eve.Dungeons.DungeonGateRestrictions> gateRestrictions = new(Eve.Dungeons.DungeonGateRestrictions.LoadEmbedded);
+
     private async ValueTask<Eve.Marshal.PyValue?> ReadDungeonShipRestrictionsAsync(
         long dungeonId, long? gateId, CancellationToken cancellationToken)
     {
-        var dungeonRows = await sde.ReadAsync("dungeons", [dungeonId], cancellationToken);
-        if (dungeonRows.Count == 0) return null;
-        var dungeon = dungeonRows[0];
-        if (dungeon.Doc.ValueKind != System.Text.Json.JsonValueKind.Object ||
-            !dungeon.Doc.TryGetProperty("connections", out var connections) ||
-            connections.ValueKind != System.Text.Json.JsonValueKind.Array || connections.GetArrayLength() == 0)
-            return null;
+        // the client's own dungeon data has the gates; the official static data leaves them out
+        var gates = gateRestrictions.Value.Of(dungeonId);
+        if (gates.Count == 0) return null;
 
         static int Int(System.Text.Json.JsonElement row, string name) =>
             row.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.Number &&
             value.TryGetInt32(out var number) ? number : 0;
-        static HashSet<int> Ids(System.Text.Json.JsonElement row, string name) =>
-            row.TryGetProperty(name, out var values) && values.ValueKind == System.Text.Json.JsonValueKind.Array
-                ? values.EnumerateArray().Where(value => value.TryGetInt32(out _)).Select(value => value.GetInt32()).ToHashSet()
-                : [];
-        static bool Includes(System.Text.Json.JsonElement list, string name, int id) => Ids(list, name).Contains(id);
 
-        var selected = connections.EnumerateArray()
-            .Where(row => gateId is null || Int(row, "fromObjectID") == gateId.Value)
-            .ToArray();
-        var listIds = selected.Select(row => Int(row, "allowedShipsList")).Where(id => id > 0).Distinct().Select(id => (long)id).ToArray();
-        var typeLists = (await sde.ReadAsync("typeLists", listIds, cancellationToken)).ToDictionary(row => (int)row.Key);
-        var groupRows = await sde.ReadAsync("groups", cancellationToken: cancellationToken);
-        var categoryByGroup = groupRows.ToDictionary(row => checked((int)row.Key), row => Int(row.Doc, "categoryID"));
-        var ships = (await sde.ReadAsync("types", cancellationToken: cancellationToken))
-            .Where(row => categoryByGroup.GetValueOrDefault(Int(row.Doc, "groupID")) == SavedFittingRules.CategoryShip &&
-                row.Doc.TryGetProperty("published", out var published) && published.ValueKind == System.Text.Json.JsonValueKind.True)
+        var restricted = gates.Where(gate => (gateId is null || gate.ObjectID == gateId) && (gate.Ships is not null || gate.Races is { Count: > 0 })).ToArray();
+        var typeLists = (await sde.ReadAsync("typeLists", restricted.Select(gate => gate.Ships).OfType<int>().Distinct().Select(id => (long)id).ToArray(), cancellationToken))
+            .ToDictionary(row => (int)row.Key, row => SdeTypeList.Of(row.Doc));
+        var shipGroups = (await sde.ReadByFieldAsync("groups", "categoryID", [SavedFittingRules.CategoryShip], cancellationToken)).Select(row => row.Key).ToArray();
+        var ships = (await sde.ReadByFieldAsync("types", "groupID", shipGroups, cancellationToken))
+            .Where(row => row.Doc.TryGetProperty("published", out var published) && published.ValueKind == System.Text.Json.JsonValueKind.True)
             .OrderBy(row => row.Key)
             .ToArray();
-        var shipsById = ships.ToDictionary(row => checked((int)row.Key));
-        var whitelist = shipsById.Keys.ToHashSet();
-        var nonDefault = false;
-        foreach (var connection in selected)
-        {
-            var allowedList = Int(connection, "allowedShipsList");
-            var races = Ids(connection, "allowedShipRaces");
-            if (allowedList <= 0 && races.Count == 0) continue;
-            nonDefault = true;
-            System.Text.Json.JsonElement list = default;
-            if (allowedList > 0)
-            {
-                if (!typeLists.TryGetValue(allowedList, out var typeListRow))
-                {
-                    whitelist.Clear();
-                    continue;
-                }
-                list = typeListRow.Doc;
-            }
-            whitelist.RemoveWhere(typeId =>
-            {
-                var ship = shipsById[typeId];
-                var groupId = Int(ship.Doc, "groupID");
-                var raceId = Int(ship.Doc, "raceID");
-                if (races.Count > 0 && !races.Contains(raceId)) return true;
-                if (allowedList <= 0) return false;
-                var included = Includes(list, "includedTypeIDs", typeId) ||
-                    Includes(list, "includedGroupIDs", groupId) ||
-                    Includes(list, "includedCategoryIDs", SavedFittingRules.CategoryShip);
-                var excluded = Includes(list, "excludedTypeIDs", typeId) ||
-                    Includes(list, "excludedGroupIDs", groupId) ||
-                    Includes(list, "excludedCategoryIDs", SavedFittingRules.CategoryShip);
-                return !included || excluded;
-            });
-        }
-
-        if (!nonDefault)
-        {
-            var barredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                "Capsule", "Titan", "Dreadnought", "Freighter", "Carrier", "Supercarrier",
-                "Capital Industrial Ship", "Jump Freighter", "Force Auxiliary", "Lancer Dreadnought", "Command Carrier",
-            };
-            var barredGroups = groupRows
-                .Where(row => row.Doc.TryGetProperty("name", out var name) &&
-                    barredNames.Contains(SdeReader.English(name)))
-                .Select(row => checked((int)row.Key)).ToHashSet();
-            whitelist.RemoveWhere(typeId => barredGroups.Contains(Int(shipsById[typeId].Doc, "groupID")));
-        }
+        var nonDefault = restricted.Length > 0;
+        bool Takes(Eve.Dungeons.DungeonGateAccess gate, SdeRow ship) =>
+            (gate.Ships is not { } list || typeLists.GetValueOrDefault(list)?.Names(checked((int)ship.Key), Int(ship.Doc, "groupID"), SavedFittingRules.CategoryShip) == true)
+            && (gate.Races is not { Count: > 0 } races || Int(ship.Doc, "raceID") == 0 || races.Contains(Int(ship.Doc, "raceID")));
+        var whitelist = ships
+            .Where(ship => nonDefault
+                ? restricted.All(gate => Takes(gate, ship))
+                : !Eve.Services.Space.Gates.SpaceAccelerationGates.BlacklistedGroups.ContainsKey(Int(ship.Doc, "groupID")))
+            .Select(ship => checked((int)ship.Key)).ToHashSet();
 
         static KeyValuePair<Eve.Marshal.PyValue, Eve.Marshal.PyValue> Field(string name, Eve.Marshal.PyValue value) =>
             new(new Eve.Marshal.PyStr(name), value);
         var allowed = ships.Where(row => whitelist.Contains(checked((int)row.Key))).Select(row => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(row.Key));
-        var restricted = ships.Where(row => !whitelist.Contains(checked((int)row.Key))).Select(row => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(row.Key));
+        var barred = ships.Where(row => !whitelist.Contains(checked((int)row.Key))).Select(row => (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(row.Key));
         return Py.KeyVal([
             Field("allowedShipTypes", new Eve.Marshal.PyList([.. allowed])),
-            Field("restrictedShipTypes", new Eve.Marshal.PyList([.. restricted])),
+            Field("restrictedShipTypes", new Eve.Marshal.PyList([.. barred])),
             Field("nonDefaultShipRestrictions", nonDefault ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False),
         ]);
     }

@@ -305,10 +305,16 @@ public sealed class IndustryCostIndexTests
         await MarketStore.MigrateAsync(source, schema);
         var store = new IndustryCostIndexStore(source, schema);
         var clock = 1_790_000_000_000L;
-        var handler = new FakeEsi(_ => Json(Systems));
+        var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new FakeEsi(async (_, token) =>
+        {
+            await firstRead.Task.WaitAsync(token); // the refresh runs beside the read that starts it, and must not be done before it
+            return Json(Systems);
+        });
         await using var cache = new IndustryCostIndexCache(store, new EsiIndustrySystems(Client(handler), EsiIndustrySystems.DefaultBase), () => clock);
 
         Assert.Null(await cache.GetAsync(30000142, 1));
+        firstRead.SetResult();
         await cache.WaitForRefreshAsync();
         Assert.Equal(0.0321, await cache.GetAsync(30000142, 1));
         Assert.Equal(1, handler.Calls);

@@ -640,6 +640,7 @@ public class PlayerDeathTests
         var system = (int)session.GetInt("solarsystemid")!.Value;
         rig.Sim.Say(new SimDestroyed((ulong)session.SessionId, capsule, 0, Place, Facing, 47, killerSession.GetInt("shipid")!.Value, null));
         await Rig.UntilAsync(() => pods.Count == 1);
+        await rig.Space.QuiesceAsync(); // the loss is raised before the last notifications of the death are sent
 
         var loss = Assert.Single(pods);
         Assert.Equal((c.CharacterId, capsule, system, ShipLossCause.Player, killer.CharacterId),

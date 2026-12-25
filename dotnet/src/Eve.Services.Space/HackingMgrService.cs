@@ -349,6 +349,10 @@ public sealed class HackingMgrService : IService
         }
     }
 
+    /// <summary>The type of the container an analyzer is aimed at, for the refusal that names it; 0 when there is none.</summary>
+    public async ValueTask<int> TargetTypeAsync(long characterId, long targetId, CancellationToken cancellationToken) =>
+        (await site.FindAsync(characterId, targetId, cancellationToken))?.TypeId ?? 0;
+
     /// <summary>Whether a fitted analyzer may start on the container now: the reason it may not, or null.</summary>
     public async ValueTask<string?> AnalyzerRefusalAsync(ClientSession session, long characterId, long targetId, AnalyzerValues values, CancellationToken cancellationToken)
     {

@@ -493,8 +493,22 @@ public sealed partial class SpaceSessions
             if (string.Equals(effectName, AnalyzerEffectName, StringComparison.OrdinalIgnoreCase) && HackingService is { } analyzerService)
             {
                 analyzerChecks = analyzerService;
-                if (await analyzerService.AnalyzerRefusalAsync(session, characterId, targetId, AnalyzerValuesOf(snapshot, moduleId, made.ModuleType), cancellationToken) is { } analyzerRefusal)
-                    return ModuleResult.Refusal(analyzerRefusal, made.ModuleType, made.ModuleName);
+                var values = AnalyzerValuesOf(snapshot, moduleId, made.ModuleType);
+                if (await analyzerService.AnalyzerRefusalAsync(session, characterId, targetId, values, cancellationToken) is { } analyzerRefusal)
+                {
+                    var refused = ModuleResult.Refusal(analyzerRefusal, made.ModuleType, made.ModuleName);
+                    // told with the same values as a refusal of the simulation; the distance is measured again, as the check answers only its reason
+                    return analyzerRefusal == "TARGET_OUT_OF_RANGE"
+                        ? refused with
+                        {
+                            TargetType = await analyzerService.TargetTypeAsync(characterId, targetId, cancellationToken),
+                            ShipType = snapshot.Ship.TypeId,
+                            DesiredRange = values.MaxRange,
+                            ActualDistance = await SurfaceDistanceToItemAsync(session, targetId, cancellationToken) ?? 0,
+                            EffectName = effectName,
+                        }
+                        : refused;
+                }
                 analyzerReservationPending = true;
             }
             // the module is marked active while its start is pending: a start the simulation parks for the host (a fuel ask, a P.A.N.I.C.'s grant) asks the host

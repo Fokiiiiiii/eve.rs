@@ -529,6 +529,13 @@ public sealed class HackingMgrServiceTests
         var rangeRefusal = await rig.Space.ActivateAsync(session, analyzer.Id, SpaceSessions.AnalyzerEffectName,
             containerId, 1, CancellationToken.None);
         Assert.Equal("TARGET_OUT_OF_RANGE", rangeRefusal?.Reason);
+        // the client's TargetNotWithinRangeGeneric is told with the module's reach, the container, the ship and the distance
+        var fitting = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        Assert.Equal(17, rangeRefusal!.TargetType);
+        Assert.Equal(fitting.Ship.TypeId, rangeRefusal.ShipType);
+        Assert.Equal(fitting.World.Get(analyzer.Id, 54), rangeRefusal.DesiredRange);
+        Assert.Equal(await rig.Space.SurfaceDistanceToItemAsync(session, containerId, CancellationToken.None), rangeRefusal.ActualDistance);
+        Assert.True(rangeRefusal.ActualDistance > rangeRefusal.DesiredRange + 1);
         Assert.Equal(0, await ActiveReservationsAsync(sites, containerId));
         Assert.Equal(0, (await sites.Store.GetAsync(containerId))!.Failures);
 

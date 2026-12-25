@@ -48,7 +48,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         {
             return null;
         }
-        return new HackableTarget(record.ContainerId, record.SolarSystemId, record.Difficulty, record.Relic);
+        return new HackableTarget(record.ContainerId, record.SolarSystemId, record.Difficulty, record.Relic, record.TypeId);
     }
 
     public ValueTask<bool> TryReserveAsync(HackableTarget target, Guid reservationId, long characterId, long sessionId, CancellationToken cancellationToken) =>

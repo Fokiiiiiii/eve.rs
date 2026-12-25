@@ -1,0 +1,172 @@
+{
+ "profiles": [
+  {
+   "id": "parity_wormhole_escalation_37472_upgraded_avenger",
+   "name": "Upgraded Avenger",
+   "aliases": [
+    "upgraded avenger"
+   ],
+   "entityType": "npc",
+   "shipTypeID": 37472,
+   "corporationID": 0,
+   "allianceID": 0,
+   "factionID": 500021,
+   "loadoutID": "wormhole_escalation_loadout",
+   "lootTableID": "loot_wormhole_escalation_upgraded_avenger",
+   "shipNameTemplate": "Upgraded Avenger",
+   "securityStatus": 0,
+   "bounty": 0,
+   "spawnDistanceMeters": 20000
+  },
+  {
+   "id": "parity_wormhole_escalation_86498_drifter_recon_battleship",
+   "name": "Drifter Recon Battleship",
+   "aliases": [
+    "wormhole escalation drifter recon battleship"
+   ],
+   "entityType": "npc",
+   "shipTypeID": 86498,
+   "corporationID": 0,
+   "allianceID": 0,
+   "factionID": 500024,
+   "loadoutID": "wormhole_escalation_loadout",
+   "lootTableID": "loot_wormhole_escalation_drifter_recon",
+   "shipNameTemplate": "Drifter Recon Battleship",
+   "securityStatus": 0,
+   "bounty": 0,
+   "spawnDistanceMeters": 20000
+  },
+  {
+   "id": "parity_wormhole_escalation_37473_drifter_response_battleship",
+   "name": "Drifter Response Battleship",
+   "aliases": [
+    "wormhole escalation drifter response battleship"
+   ],
+   "entityType": "npc",
+   "shipTypeID": 37473,
+   "corporationID": 0,
+   "allianceID": 0,
+   "factionID": 500024,
+   "loadoutID": "wormhole_escalation_loadout",
+   "lootTableID": "loot_wormhole_escalation_drifter_response",
+   "shipNameTemplate": "Drifter Response Battleship",
+   "securityStatus": 0,
+   "bounty": 0,
+   "spawnDistanceMeters": 20000
+  },
+  {
+   "id": "wormhole_transmission_relay",
+   "name": "Decloaked Transmission Relay",
+   "aliases": [],
+   "entityType": "npc",
+   "shipTypeID": 41589,
+   "corporationID": 0,
+   "allianceID": 0,
+   "factionID": 500021,
+   "loadoutID": "wormhole_escalation_loadout",
+   "lootTableID": "",
+   "shipNameTemplate": "Decloaked Transmission Relay",
+   "securityStatus": 0,
+   "bounty": 0,
+   "spawnDistanceMeters": 5000
+  }
+ ],
+ "loadouts": [
+  {
+   "id": "wormhole_escalation_loadout",
+   "name": "Native attributes of the hull",
+   "modules": [],
+   "charges": []
+  }
+ ],
+ "pools": [],
+ "lootTables": [
+  {
+   "id": "loot_wormhole_escalation_upgraded_avenger",
+   "mode": "rule",
+   "minEntries": 0,
+   "maxEntries": 0,
+   "selectors": [],
+   "guaranteedEntries": [
+    {
+     "typeID": 30747,
+     "name": "Sleeper Drone AI Nexus",
+     "quantity": 6
+    },
+    {
+     "typeID": 30746,
+     "name": "Ancient Coordinates Database",
+     "quantity": 8
+    },
+    {
+     "typeID": 30745,
+     "name": "Sleeper Data Library",
+     "quantity": 12
+    },
+    {
+     "typeID": 30744,
+     "name": "Neural Network Analyzer",
+     "quantity": 10
+    }
+   ]
+  },
+  {
+   "id": "loot_wormhole_escalation_drifter_recon",
+   "mode": "rule",
+   "minEntries": 0,
+   "maxEntries": 0,
+   "selectors": [],
+   "guaranteedEntries": [
+    {
+     "typeID": 30747,
+     "name": "Sleeper Drone AI Nexus",
+     "quantity": 12
+    },
+    {
+     "typeID": 30746,
+     "name": "Ancient Coordinates Database",
+     "quantity": 16
+    },
+    {
+     "typeID": 30745,
+     "name": "Sleeper Data Library",
+     "quantity": 24
+    },
+    {
+     "typeID": 30744,
+     "name": "Neural Network Analyzer",
+     "quantity": 20
+    }
+   ]
+  },
+  {
+   "id": "loot_wormhole_escalation_drifter_response",
+   "mode": "rule",
+   "minEntries": 0,
+   "maxEntries": 0,
+   "selectors": [],
+   "guaranteedEntries": [
+    {
+     "typeID": 30747,
+     "name": "Sleeper Drone AI Nexus",
+     "quantity": 40
+    },
+    {
+     "typeID": 30746,
+     "name": "Ancient Coordinates Database",
+     "quantity": 40
+    },
+    {
+     "typeID": 30745,
+     "name": "Sleeper Data Library",
+     "quantity": 60
+    },
+    {
+     "typeID": 30744,
+     "name": "Neural Network Analyzer",
+     "quantity": 50
+    }
+   ]
+  }
+ ]
+}

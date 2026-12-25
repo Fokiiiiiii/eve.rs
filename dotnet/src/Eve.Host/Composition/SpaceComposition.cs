@@ -732,6 +732,11 @@ internal sealed partial class CharacterServicesComposition
                 var waves = new Eve.Services.Space.Sites.SiteNpcs(sitesOfWaves, foundations.Content, spaceSessions);
                 siteNpcs = waves;
                 waves.Register(foundations.Events);
+                var escalations = new Eve.Services.Space.Sites.SiteEscalations(source, sitesOfWaves, foundations.Content, spaceSessions,
+                    Eve.Services.Space.Sites.SiteEscalationRules.Load());
+                escalations.Register(foundations.Events);
+                foundations.Scheduler.Register(Eve.Services.Space.Sites.SiteEscalations.SubscriberName, (_, token) => escalations.WatchCapitalsAsync(token));
+                await foundations.Scheduler.EnsureRecurringAsync(Eve.Services.Space.Sites.SiteEscalations.SubscriberName, "watch", Eve.Services.Space.Sites.SiteEscalations.Watch);
             }
             probeScans.Register();
             spaceSessions.ProbeScans = probeScans;

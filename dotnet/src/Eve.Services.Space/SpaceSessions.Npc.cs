@@ -962,6 +962,7 @@ public sealed partial class SpaceSessions
     {
         if (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId && npc.Abyssal is null)
             _npcShips.TryRemove(shipId, out _);
+        _firstAttacks.TryRemove(shipId, out _);
         if (_spawned.TryGetValue(shipId, out var hull) && hull.SolarSystemId == solarSystemId)
             _spawned.TryRemove(shipId, out _);
     }

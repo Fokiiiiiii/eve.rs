@@ -186,11 +186,13 @@ public sealed partial class NpcAuthority
 
     private static readonly Lazy<NpcAuthority> Embedded = new(() =>
     {
-        using var stream = typeof(NpcAuthority).Assembly.GetManifestResourceStream("npc_authority.json")
-            ?? throw new InvalidOperationException("npc_authority.json is not in the assembly");
-        using var capitalStream = typeof(NpcAuthority).Assembly.GetManifestResourceStream("capital_npc_authority.json")
-            ?? throw new InvalidOperationException("capital_npc_authority.json is not in the assembly");
-        return FromJson(stream).Merge(FromJson(capitalStream));
+        return Read("npc_authority.json").Merge(Read("capital_npc_authority.json")).Merge(Read("wormhole_escalation_npc_authority.json"));
+
+        static NpcAuthority Read(string name)
+        {
+            using var stream = typeof(NpcAuthority).Assembly.GetManifestResourceStream(name) ?? throw new InvalidOperationException($"{name} is not in the assembly");
+            return FromJson(stream);
+        }
     });
 
     public static NpcAuthority Load() => Embedded.Value;

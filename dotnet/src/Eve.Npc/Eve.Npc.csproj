@@ -8,6 +8,7 @@
   <ItemGroup>
     <EmbeddedResource Include="Data/npc_authority.json" LogicalName="npc_authority.json" />
     <EmbeddedResource Include="Data/capital_npc_authority.json" LogicalName="capital_npc_authority.json" />
+    <EmbeddedResource Include="Data/wormhole_escalation_npc_authority.json" LogicalName="wormhole_escalation_npc_authority.json" />
     <EmbeddedResource Include="Migrations/*.sql" />
   </ItemGroup>
   <ItemGroup>

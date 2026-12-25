@@ -342,7 +342,7 @@ public sealed class NpcSelectorTests
     {
         var authority = NpcAuthority.Load();
 
-        Assert.Equal(5638, authority.Profiles.Count);
+        Assert.Equal(5642, authority.Profiles.Count);
         Assert.NotNull(authority.Profile("generic_hostile"));
         Assert.Equal(23245, authority.Profile("generic_hostile")!.ShipTypeId);
         Assert.Equal("dreadnought", authority.Profile("capital_guristas_dreadnought")!.CapitalClassId);

@@ -1273,8 +1273,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private void RecordNpcCombatTimer(SimNotify notify, Pilot pilot)
     {
-        if (notify.Name != "OnDamageMessage" || RecordNpcTimerAsync is not { } recordNpcTimer
-            || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty))
+        if (notify.Name != "OnDamageMessage" || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty))
         {
             return;
         }
@@ -1321,6 +1320,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         var source = Number("source");
         var target = Number("target");
         var playerFiredAtNpc = attackType == "me" && target is { } npcTarget && _npcShips.ContainsKey(npcTarget);
+        if (playerFiredAtNpc)
+            NoteAttackOn(target!.Value);
+        if (RecordNpcTimerAsync is not { } recordNpcTimer)
+            return;
         var npcFiredAtPlayer = attackType == "otherPlayerWeapons"
             && target == pilot.ShipId && source is { } npcSource && _npcShips.ContainsKey(npcSource);
         if (playerFiredAtNpc || npcFiredAtPlayer)
@@ -1508,6 +1511,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                         break;
                     }
                     ForgetLockedTarget(destroyed.ShipId);
+                    NoteAttackOn(destroyed.ShipId);
                     var finalBlow = FinalBlowPilot(destroyed.KillerShipId);
                     Background(async () =>
                     {
@@ -1780,6 +1784,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (npc.Abyssal is null)
                 _npcShips.TryRemove(shipId, out _);
         _spawned.Clear();
+        _firstAttacks.Clear();
         _warping.Clear();
         foreach (var pilot in _pilots.Values)
             pilot.EffectCycles.Clear();

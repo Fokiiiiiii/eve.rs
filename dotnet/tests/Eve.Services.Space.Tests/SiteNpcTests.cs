@@ -138,6 +138,68 @@ public sealed class SiteNpcTests
         Assert.Equal(2, fourthWave.Count(spawn => spawn.Ship.TypeId == 30199));
     }
 
+    [PgTheory]
+    [InlineData(true, 37473)]
+    [InlineData(false, 86498)]
+    public async Task A_capital_escalates_a_site_once_and_the_relay_brings_the_drifter_that_fits(bool capitalStays, int drifter)
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var site = await host.StartCoreCitadelAsync(system);
+        // the test's own ship stands for the capital
+        var escalations = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space,
+            SiteEscalationRules.Load() with { ShipGroups = [rig.Statics.Type(rig.Space.ShipTypeIdOf(session)!.Value)!.GroupId] });
+        escalations.Register(rig.Bus!);
+        await rig.Bus!.PumpAsync();
+        SimSpawn[] Of(int typeId) => [.. rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => spawn.Ship.TypeId == typeId)];
+
+        rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 150_000, site.Position[1], site.Position[2]];
+        await escalations.WatchCapitalsAsync();
+        Assert.Empty(Of(37472));
+
+        rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 50_000, site.Position[1], site.Position[2]];
+        await host.Waves.SpawnForSystemAsync(system);
+        await escalations.WatchCapitalsAsync();
+        await escalations.WatchCapitalsAsync();
+        Assert.Equal(4, Of(37472).Length);
+
+        // the ships of the escalation do not count for the first wave
+        rig.Sim.Say(Destroyed(Of(37472)[0], character.ShipId));
+        var waves = host.Templates.ById(site.TemplateId)!.Waves;
+        var seen = 0;
+        foreach (var amount in waves.Select(wave => wave.Amount))
+        {
+            SimSpawn[] Sleepers() => [.. SiteSpawns(rig, [site]).Where(spawn => spawn.Ship.TypeId is not (37472 or 41589))];
+            await WaitForAsync(rig, () => Task.FromResult(Sleepers().Length == seen + amount));
+            Assert.Empty(Of(41589));
+            foreach (var spawn in Sleepers().Skip(seen))
+                rig.Sim.Say(Destroyed(spawn, character.ShipId));
+            seen += amount;
+        }
+        await WaitForAsync(rig, () => Task.FromResult(Of(41589).Length == 1));
+
+        if (!capitalStays)
+            rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 150_000, site.Position[1], site.Position[2]];
+        rig.Sim.Say(Destroyed(Of(41589)[0], character.ShipId));
+        await WaitForAsync(rig, () => Task.FromResult(Of(drifter).Length == 1));
+        Assert.Empty(Of(drifter == 37473 ? 86498 : 37473));
+    }
+
+    [Fact]
+    public void Every_site_that_escalates_is_known_and_its_ships_leave_their_loot()
+    {
+        var rules = SiteEscalationRules.Load();
+        var sites = SiteTemplates.Load();
+        Assert.Equal(16, rules.CapitalNpcs.Count);
+        Assert.All(rules.CapitalNpcs.Keys, id => Assert.NotNull(sites.ById(id)));
+        var npcs = NpcAuthority.Load();
+        Assert.NotNull(npcs.Profile(rules.RelayProfile));
+        Assert.All([rules.CapitalProfile, rules.DrifterProfile, rules.ResponseProfile], id =>
+            Assert.Equal(4, npcs.LootTable(npcs.Profile(id)!.LootTableId)!.GuaranteedEntries!.Count));
+    }
+
     [PgFact]
     public async Task A_kill_of_a_site_npc_counts_for_its_wave_and_the_next_wave_is_made_at_the_site()
     {

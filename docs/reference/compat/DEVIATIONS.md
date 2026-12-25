@@ -6727,3 +6727,9 @@ The QA picker sends an optional starting system as the tenth creation argument (
 - **Unclaimed milestones** are paid by themselves when their month is over, or after 30 days. Those of the Omega row wait until the pilot has Omega; the reference drops them.
 - **Counting.** Mining, salvage, dead NPCs and manufacturing jobs are counted from the durable events, so each counts once. Loyalty points, jumps and scanned signatures are counted as they happen: one that falls into a crash of the Host is lost. EverMarks do not count as loyalty points.
 - **Wire form.** The ids of the goals are derived from the pilot, the period and the goal, and fields that are zero are left out, as protobuf reads them the same.
+
+## Escalations of high-class wormhole sites (EveJS 261223.2, 2026-12-25)
+
+- **What escalates.** The first capital ship within 100 km of a C5 or C6 combat site brings one group of Sleepers, once per site; the numbers and the ships are the reference's (`tools/dev/extract-wormhole-escalations.py`). After the last wave a relay appears, and the first attack on it brings a Drifter: the stronger one when the capital came before the second wave and is still there. CCP publishes neither the range nor the numbers.
+- **Outside the site's instance.** The ships of an escalation and the relay count for no wave, so a site is done without them, and they stay in space when it is done.
+- **After a restart.** That a site escalated is stored with the site, so it does not escalate twice. The relay is not: a Host that restarts between the last wave and the attack on the relay does not bring it back.

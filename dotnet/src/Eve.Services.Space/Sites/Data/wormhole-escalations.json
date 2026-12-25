@@ -1,0 +1,34 @@
+{
+ "shipGroups": [
+  30,
+  485,
+  547,
+  659,
+  1538,
+  4594
+ ],
+ "rangeMeters": 100000,
+ "capitalProfile": "parity_wormhole_escalation_37472_upgraded_avenger",
+ "relayType": 41589,
+ "relayProfile": "wormhole_transmission_relay",
+ "drifterProfile": "parity_wormhole_escalation_86498_drifter_recon_battleship",
+ "responseProfile": "parity_wormhole_escalation_37473_drifter_response_battleship",
+ "capitalNpcs": {
+  "wormhole-3704": 4,
+  "wormhole-3706": 4,
+  "wormhole-3716": 3,
+  "wormhole-3717": 3,
+  "wormhole-3722": 3,
+  "wormhole-3723": 4,
+  "wormhole-3727": 4,
+  "wormhole-3728": 3,
+  "wormhole-3729": 3,
+  "wormhole-3732": 3,
+  "wormhole-3741": 4,
+  "wormhole-3747": 4,
+  "wormhole-3802": 4,
+  "wormhole-3803": 3,
+  "wormhole-3812": 3,
+  "wormhole-3819": 4
+ }
+}

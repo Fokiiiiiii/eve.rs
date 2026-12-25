@@ -29,6 +29,7 @@
     <EmbeddedResource Include="Sites/Data/site-templates.json" LogicalName="site-templates.json" />
     <EmbeddedResource Include="Sites/Data/kspace-site-templates.json" LogicalName="kspace-site-templates.json" />
     <EmbeddedResource Include="Sites/Data/wormhole-site-templates.json" LogicalName="wormhole-site-templates.json" />
+    <EmbeddedResource Include="Sites/Data/wormhole-escalations.json" LogicalName="wormhole-escalations.json" />
     <EmbeddedResource Include="Sites/Data/sov-ore-site-templates.json" LogicalName="sov-ore-site-templates.json" />
     <EmbeddedResource Include="clientPvpFilaments.json" LogicalName="clientPvpFilaments.json" />
     <EmbeddedResource Include="Migrations/*.sql" />

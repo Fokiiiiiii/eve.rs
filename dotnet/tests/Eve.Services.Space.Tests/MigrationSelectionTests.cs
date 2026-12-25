@@ -15,7 +15,7 @@ public sealed class MigrationSelectionTests
         var configSchema = $"migration_config_{Guid.NewGuid():N}";
 
         Assert.Equal(
-            new[] { "0001_site_containers", "0002_container_looted", "0003_site_container_hack_attempts" },
+            new[] { "0001_site_containers", "0002_container_looted", "0003_site_container_hack_attempts", "0004_site_container_template" },
             SiteContainerStore.MigrationSet().Select(migration => migration.Name).Order(StringComparer.Ordinal));
         Assert.Equal(
             new[] { "0001_global_config" },
@@ -29,7 +29,7 @@ public sealed class MigrationSelectionTests
                 $"INSERT INTO {siteSchema}.previously_deployed_table VALUES (42)");
 
             Assert.Equal(
-                new[] { "0001_site_containers", "0002_container_looted", "0003_site_container_hack_attempts" },
+                new[] { "0001_site_containers", "0002_container_looted", "0003_site_container_hack_attempts", "0004_site_container_template" },
                 await SiteContainerStore.MigrateAsync(source, siteSchema));
             Assert.Equal(
                 new[] { "0001_global_config" },

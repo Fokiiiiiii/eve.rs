@@ -6,7 +6,8 @@
   "dungeons-02.json",
   "dungeons-sites.json",
   "dungeons-missions.json",
-  "dungeons-warfare.json"
+  "dungeons-warfare.json",
+  "dungeons-incursions.json"
  ],
  "missionFile": "missions.json",
  "layoutProfilesFile": "layout-profiles.json",

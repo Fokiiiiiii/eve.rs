@@ -10,7 +10,10 @@ namespace Eve.Services.Space.Tests;
 /// </summary>
 internal static class PlainDungeons
 {
-    public static DungeonCatalog Load() => DungeonCatalog.Load(name =>
+    public static DungeonCatalog Load() => Without("dungeons-missions.json");
+
+    /// <summary>The catalogue without one of its files: the dungeons that file replaces are as the earlier files give them.</summary>
+    public static DungeonCatalog Without(string left) => DungeonCatalog.Load(name =>
     {
         var stream = typeof(DungeonCatalog).Assembly.GetManifestResourceStream(name)!;
         if (name != "manifest.json")
@@ -19,7 +22,7 @@ internal static class PlainDungeons
         {
             var manifest = JsonNode.Parse(stream)!;
             var files = manifest["dungeonFiles"]!.AsArray();
-            files.Remove(files.Single(file => file!.GetValue<string>() == "dungeons-missions.json"));
+            files.Remove(files.Single(file => file!.GetValue<string>() == left));
             return new MemoryStream(Encoding.UTF8.GetBytes(manifest.ToJsonString()));
         }
     });

@@ -212,7 +212,7 @@ public sealed class DungeonCatalogTests
     {
         var dungeons = Catalog.Dungeons.ToList();
         Assert.Equal(3302 + 16, dungeons.Sum(d => d.Gates.Count));   // a gate the client gives no room is left out
-        Assert.Equal(8698 - 100, dungeons.Sum(d => d.Waves.Count)); // less the generic pirates of the factional warfare complexes, with the missions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
+        Assert.Equal(8718 - 100, dungeons.Sum(d => d.Waves.Count)); // less the generic pirates of the factional warfare complexes, with the missions, the incursions and the cosmic sites with rooms, and the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
         Assert.Equal(1161, dungeons.Sum(d => d.MiningLocks.Count));
         Assert.Equal(287, dungeons.Sum(d => d.Containers.Count));
         Assert.Equal(17, dungeons.Sum(d => d.Hazards.Count));

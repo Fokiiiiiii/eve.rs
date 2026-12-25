@@ -484,7 +484,7 @@ public sealed class IncursionDirector
             var dungeon = dungeons[Pick(dungeons.Count)];
             var origin = SiteOrigin(celestialEdges![system], role == IncursionSiteRole.Staging ? index : 0);
             var start = await _sites.StartForSystemAsync(system, origin, dungeon, $"incursion:{due.IncursionId}:site:{index}", IncursionRules.MaximumLifetime,
-                context.Connection, context.Transaction, cancellationToken);
+                context.Connection, context.Transaction, cancellationToken, startedBy: $"incursion:{due.IncursionId}");
             if (start.InstanceId is not { } instance)
             {
                 throw new InvalidOperationException($"incursion {due.IncursionId} {IncursionRules.NameOf(role)} site {index} (dungeon {dungeon}): {start.Refusal}");
@@ -512,7 +512,7 @@ public sealed class IncursionDirector
         var finalEdges = await _celestialEdges(context.Connection, context.Transaction, [headquarters], cancellationToken);
         var mothershipOrigin = SiteOrigin(finalEdges[headquarters], 1);
         var mothership = await _sites.StartForSystemAsync(headquarters, mothershipOrigin, mothershipDungeon, $"incursion:{due.IncursionId}:mothership",
-            IncursionRules.MaximumLifetime, context.Connection, context.Transaction, cancellationToken);
+            IncursionRules.MaximumLifetime, context.Connection, context.Transaction, cancellationToken, startedBy: $"incursion:{due.IncursionId}");
         if (mothership.InstanceId is not { } mothershipInstance)
         {
             throw new InvalidOperationException($"incursion {due.IncursionId} mothership: {mothership.Refusal}");

@@ -51,8 +51,11 @@ public sealed class WavePlannerTests
         var plan = WavePlanner.Plan(Official(dungeonId), Rules).Plan!;
 
         Assert.Collection(plan.Waves,
-            escorts => Assert.Equal((WaveTrigger.OnLoad, 8, "sanshas_deadspace_pve"),
-                (escorts.Trigger, escorts.Amount, escorts.SpawnQuery)),
+            escorts =>
+            {
+                Assert.Equal((WaveTrigger.OnLoad, 37), (escorts.Trigger, escorts.Amount));
+                Assert.DoesNotContain(bossProfile, escorts.SpawnQuery);
+            },
             boss => Assert.Equal((WaveTrigger.WaveCleared, 1, bossProfile),
                 (boss.Trigger, boss.Amount, boss.SpawnQuery)));
     }

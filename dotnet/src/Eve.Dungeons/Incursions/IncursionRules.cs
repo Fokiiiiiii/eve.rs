@@ -73,6 +73,7 @@ public static class IncursionRules
 
     public static long MothershipDungeonId(IncursionBand band) => band == IncursionBand.LowSec ? 5201 : 5158;
 
+    /// <summary>The mothership of a final encounter: the last wave of its dungeon is she alone (<c>dungeons-incursions.json</c>).</summary>
     public static string? MothershipProfile(long dungeonId) => dungeonId switch
     {
         5158 => "parity_incursion_sansha_2192_the_kundalini_manifest",

@@ -100,7 +100,7 @@ public sealed class IncursionDirectorTests
 
         Assert.Equal(sites.Count, rig.Spawner.Batches.Count);
 
-        Assert.Contains(rig.Spawner.Batches, batch => batch.Query == "Sansha PVE Deadspace Hostiles");
+        Assert.All(rig.Spawner.Batches, batch => Assert.All(batch.Profiles, profile => Assert.StartsWith("parity_incursion_sansha_", profile)));
     }
 
     [PgFact]
@@ -446,6 +446,91 @@ public sealed class IncursionDirectorTests
         Assert.Single(await rig.SitesOfAsync(tale), site => site.Role == "mothership");
     }
 
+    [PgFact]
+    public async Task Each_wave_of_a_site_comes_in_its_room_and_its_gates_open_as_the_rooms_are_cleared_across_a_restart()
+    {
+        await using var rig = await IncursionRig.CreateAsync(unit: 0.0);
+        await rig.RunDueAsync();
+        long tale = (await rig.ReadActiveAsync()).First(row => rig.BandOf(row) == IncursionBand.NullSec)["taleID"]!.GetValue<long>();
+        var headquarters = (await rig.SitesOfAsync(tale)).Single(site => site.Role == "headquarters").Instance;
+        var pocket = Assert.Single(await rig.Waves.ActivePocketsAsync(), pocket => pocket.InstanceId == headquarters);
+        var dungeon = Assert.IsType<DungeonFound>(DungeonCatalog.LoadEmbedded().GetDungeon(pocket.DungeonId)).Dungeon;
+        Assert.Equal(5114, pocket.DungeonId);
+        Assert.Equal((4, 3, 5), (pocket.Layout!.Rooms.Count, pocket.Layout.Gates.Count, dungeon.Waves.Count));
+
+        foreach (var wave in dungeon.Waves)
+        {
+            var room = pocket.Layout.Room(wave.RoomKey!)!;
+            var anchor = room.Anchor;
+            Assert.NotEqual(0, room.Index);
+            Assert.Equal(wave.Amount, Assert.Single(rig.Spawner.Batches, batch => batch.System == pocket.SolarSystemId && batch.Query == wave.SpawnQuery && batch.Origin.SequenceEqual(anchor)).Amount);
+            var cleared = await rig.Waves.ClearedRoomKeysAsync(headquarters);
+            Assert.Contains(dungeon.EntryRoomKey!, cleared);
+            Assert.DoesNotContain(wave.RoomKey!, cleared);
+            // the gate into the room of the wave is open: the room it stands in is cleared
+            Assert.Contains(Assert.Single(pocket.Layout.Gates, gate => gate.DestinationRoomKey == wave.RoomKey).ClearanceRoomKey!, cleared);
+
+            await rig.RestartAsync();
+            var objective = Assert.Single(await rig.Content.ObjectivesOfAsync(headquarters), objective => objective.State == "active");
+            await rig.ProgressAsync(headquarters, objective.Id, objective.Target);
+        }
+
+        Assert.Equal("completed", (await rig.Content.GetAsync(headquarters))!.State);
+        int total = (await rig.SitesOfAsync(tale)).Count;
+        Assert.Equal(1.0 / total, (await rig.ReadActiveAsync()).Single(row => row["taleID"]!.GetValue<long>() == tale)["influence"]!.GetValue<double>(), 9);
+    }
+
+    [PgFact]
+    public async Task Every_site_of_an_incursion_can_start_and_each_of_its_rooms_can_be_entered()
+    {
+        await using var rig = await IncursionRig.CreateAsync();
+        var catalog = DungeonCatalog.LoadEmbedded();
+        foreach (var id in AllSiteTemplates().Concat([5158L, 5201L]))
+        {
+            Assert.Null(rig.Waves.StartRefusalOf(id));
+            var dungeon = Assert.IsType<DungeonFound>(catalog.GetDungeon(id)).Dungeon;
+            var layout = DungeonRoomLayout.Build(dungeon, [0, 0, 0], rig.Waves.GateRadii);
+            Assert.Equal(dungeon.Gates.Count, layout.Gates.Count);
+            // walk the site as its waves come: a wave is only reached through gates whose room is cleared by the waves before it
+            var entered = new HashSet<string> { layout.Rooms[0].Key };
+            for (var done = 0; done <= dungeon.Waves.Count; done++)
+            {
+                var ahead = dungeon.Waves.Skip(done).Select(wave => wave.RoomKey).ToHashSet();
+                for (var i = 0; i < layout.Gates.Count; i++)
+                    entered.UnionWith(layout.Gates.Where(gate => entered.Contains(gate.SourceRoomKey) && !ahead.Contains(gate.ClearanceRoomKey)).Select(gate => gate.DestinationRoomKey));
+                if (done < dungeon.Waves.Count)
+                    Assert.True(entered.Contains(dungeon.Waves[done].RoomKey!), $"dungeon {id}: wave {done + 1} waits in {dungeon.Waves[done].RoomKey}, which is still closed");
+            }
+            Assert.Equal(layout.Rooms.Count, entered.Count);
+        }
+    }
+
+    [PgFact]
+    public async Task A_site_started_before_its_rooms_were_known_goes_on_and_counts()
+    {
+        await using var rig = await IncursionRig.CreateAsync(unit: 0.0, catalog: PlainDungeons.Without("dungeons-incursions.json"));
+        await rig.RunDueAsync();
+        long tale = (await rig.ReadActiveAsync()).First(row => rig.BandOf(row) == IncursionBand.NullSec)["taleID"]!.GetValue<long>();
+        var sites = await rig.SitesOfAsync(tale);
+        var (_, headquarters, system) = sites.Single(site => site.Role == "headquarters");
+        var origin = (await rig.Content.GetAsync(headquarters))!.Data<DungeonInstanceData>()!.Origin;
+        Assert.Equal(7, Assert.Single(rig.Spawner.Batches, batch => batch.System == system && batch.Origin.SequenceEqual(origin)).Amount);
+
+        rig.Catalog = DungeonCatalog.LoadEmbedded();
+        await rig.RestartAsync();
+        foreach (var site in sites)
+            await rig.CompleteAsync(site.Instance);
+
+        Assert.Equal([7, 8, 9, 10, 11], rig.Spawner.Batches.Where(batch => batch.System == system && batch.Origin.SequenceEqual(origin)).Select(batch => batch.Amount));
+        // the mothership starts with the rooms: she comes once, alone, in the room behind the gate, when her escorts are gone
+        var mothership = (await rig.SitesOfAsync(tale)).Single(site => site.Role == "mothership").Instance;
+        var layout = Assert.Single(await rig.Waves.ActivePocketsAsync(), pocket => pocket.InstanceId == mothership).Layout!;
+        await rig.CompleteAsync(mothership);
+        Assert.Equal([37, 1], rig.Spawner.Batches.Where(batch => batch.System == system && batch.Origin.SequenceEqual(layout.Rooms[1].Anchor)).Select(batch => batch.Amount));
+        Assert.Single(rig.Spawner.Batches, batch => batch.Profiles.Contains(IncursionRules.MothershipProfile(5158)!));
+        Assert.Equal("mothership_defeated", await rig.EndReasonAsync(tale));
+    }
+
     private static ServiceCall WireCall(string method) => new() { Method = method, Args = [], Session = new ClientSession(new DiscardingSink()) };
 
     private static IncursionAnomalyService MapService(IncursionRig rig)
@@ -535,8 +620,9 @@ public sealed class IncursionDirectorTests
         private readonly Random _random = new(7);
         private long _now = Start;
 
-        private IncursionRig(NpgsqlDataSource source, string[] schemas, double unit, bool isolateNullSystem)
+        private IncursionRig(NpgsqlDataSource source, string[] schemas, double unit, bool isolateNullSystem, DungeonCatalog? catalog)
         {
+            Catalog = catalog ?? DungeonCatalog.LoadEmbedded();
             _source = source;
             _schemas = schemas;
             RandomUnit = unit;
@@ -551,6 +637,8 @@ public sealed class IncursionDirectorTests
 
         public FakeSpawner Spawner { get; }
         public double RandomUnit { get; set; }
+        /// <summary>The dungeons the runtime reads from its next start on.</summary>
+        public DungeonCatalog Catalog { get; set; }
         public SolarSystemCatalog Systems { get; }
         public DurableScheduler Scheduler { get; private set; }
         public EventBus Bus { get; private set; }
@@ -558,7 +646,7 @@ public sealed class IncursionDirectorTests
         public DungeonWaveDirector Waves { get; private set; } = null!;
         public IncursionDirector Director { get; private set; }
 
-        public static async Task<IncursionRig> CreateAsync(double unit = 0.5, bool isolateNullSystem = false)
+        public static async Task<IncursionRig> CreateAsync(double unit = 0.5, bool isolateNullSystem = false, DungeonCatalog? catalog = null)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -569,14 +657,17 @@ public sealed class IncursionDirectorTests
             await ContentRuntime.MigrateAsync(source, schemas[2]);
             await DungeonWaveDirector.MigrateAsync(source, schemas[3]);
             await IncursionDirector.MigrateAsync(source, schemas[4]);
-            var rig = new IncursionRig(source, schemas, unit, isolateNullSystem);
+            var rig = new IncursionRig(source, schemas, unit, isolateNullSystem, catalog);
             await rig.AttachAsync();
             return rig;
         }
 
         private IncursionDirector NewDirector()
         {
-            Waves = new DungeonWaveDirector(_source, Content, Scheduler, Bus, DungeonCatalog.LoadEmbedded(), WaveRules.LoadEmbedded(), new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3]);
+            Waves = new DungeonWaveDirector(_source, Content, Scheduler, Bus, Catalog, WaveRules.LoadEmbedded(), new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3])
+            {
+                GateRadii = new Dictionary<long, double> { [DungeonRoomLayout.AccelerationGateTypeId] = 12_706 },
+            };
             return new IncursionDirector(_source, Content, Scheduler, Waves, Bus, Systems, Stargates(Systems, _isolateNullSystem), _schemas[4],
                 (_, _, systems, _) => Task.FromResult<IReadOnlyDictionary<int, double>>(systems.ToDictionary(system => system, _ => CelestialEdge)),
                 () => RandomUnit < 0 ? _random.NextDouble() : RandomUnit);
@@ -738,7 +829,7 @@ public sealed class IncursionDirectorTests
         private readonly object _gate = new();
         private long _next = 4_300_000_000_000_000;
 
-        public List<(int Amount, string Query, IReadOnlyList<long> Ships)> Batches { get; } = [];
+        public List<(int Amount, string Query, IReadOnlyList<long> Ships, int System, double[] Origin, IReadOnlyList<string> Profiles)> Batches { get; } = [];
 
         public List<long> Removed { get; } = [];
 
@@ -752,7 +843,7 @@ public sealed class IncursionDirectorTests
                 return new([], null);
             lock (_gate)
             {
-                Batches.Add((amount, selection.Name, ships));
+                Batches.Add((amount, selection.Name, ships, solarSystemId, origin, [.. selection.Candidates.Select(profile => profile.Id)]));
             }
             return new(ships, null);
         }

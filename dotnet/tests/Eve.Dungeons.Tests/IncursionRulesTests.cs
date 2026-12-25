@@ -64,7 +64,7 @@ public sealed class IncursionRulesTests
             Assert.Equal(60, found.Dungeon.ArchetypeID);
             var answer = WavePlanner.Plan(found.Dungeon, rules);
             Assert.True(answer.Plan is not null, $"dungeon {id}: {answer.Refusal}");
-            Assert.All(answer.Plan!.Waves, wave => Assert.Equal("sanshas_deadspace_pve", wave.SpawnQuery));
+            Assert.All(answer.Plan!.Waves, wave => Assert.StartsWith("=parity_incursion_sansha_", wave.SpawnQuery));
         }
     }
 

@@ -2942,6 +2942,29 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task A_warp_refused_by_a_bubble_names_the_source_and_the_range_to_leave()
+    {
+        var (rig, _, session) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE") { TargetType = 12198, DesiredRange = 4999.2, ActualDistance = 100 };
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdWarpToStuffAutopilot", oid, new PyLong(40491233)));
+
+        Assert.Equal(
+            MachoErrors.UserError("WarpDisrupted", ("range", new PyInt(5000)), ("object", Py.Tuple(new PyInt(4), new PyInt(12198)))).Payload,
+            error.Error.Payload);
+
+        // a refusal that does not say what holds the ship is told as a plain notice, for the client's text cannot be filled in
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE");
+        error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdWarpToStuffAutopilot", oid, new PyLong(40491233)));
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+    }
+
+    [PgFact]
     public async Task A_warp_is_given_to_the_simulation_with_the_range_the_client_asked_for_and_ends_the_protection()
     {
         var (rig, _, session) = await DockedAsync();

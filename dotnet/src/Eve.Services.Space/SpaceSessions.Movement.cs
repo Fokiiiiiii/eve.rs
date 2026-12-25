@@ -338,7 +338,13 @@ public sealed partial class SpaceSessions
         // the reference's errors for a bubble (the user error WarpDisrupted) and for a cloak that holds the ship (the notice of its text)
         if (reply.Reason == "WARP_DISRUPTED_BY_BUBBLE")
         {
-            throw MachoErrors.ThrowUserError("WarpDisrupted");
+            // the client's text names both: "get {range} meters from {object} to warp"
+            if (reply is not { DesiredRange: > 0, TargetType: > 0 })
+                throw Notify("You are inside a warp disruption field. Move outside the field before warping.");
+            const int typeIdKind = 4; // UE_TYPEID of the client's eveexceptions/const.py
+            throw MachoErrors.ThrowUserError(
+                "WarpDisrupted",
+                ("range", new PyInt((int)Math.Ceiling(reply.DesiredRange))), ("object", Py.Tuple(new PyInt(typeIdKind), new PyInt(reply.TargetType))));
         }
         if (reply.Reason == "WARP_BLOCKED_BY_CLOAK")
         {

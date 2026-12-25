@@ -97,7 +97,9 @@ fn accepted(out: &[Out]) -> bool {
 }
 
 fn refused_with(out: &[Out], reason: &str) -> bool {
-    out.iter().any(|o| matches!(o, Out::Refused { reason: r, .. } if *r == reason))
+    out.iter().any(|o| {
+        matches!(o, Out::Refused { reason: r, .. } | Out::TargetRefused { reason: r, .. } if *r == reason)
+    })
 }
 
 #[test]
@@ -107,6 +109,12 @@ fn a_bubble_holds_the_ships_in_its_range_and_lets_the_others_warp() {
     assert!(accepted(&started), "{started:?}");
     let held = warp(&mut scene, B, t + SECOND);
     assert!(refused_with(&held, "WARP_DISRUPTED_BY_BUBBLE"), "{held:?}");
+    // the pilot is told what holds the ship and how far from it the field reaches
+    assert!(
+        held.iter()
+            .any(|o| matches!(o, Out::TargetRefused { desired_range, .. } if *desired_range == 16_000.0)),
+        "{held:?}"
+    );
     // a ship beyond the field's range is not in it
     place(&mut scene, B, eve_destiny::Vec3::new(40_000.0, 0.0, 0.0));
     let free = warp(&mut scene, B, t + 2 * SECOND);

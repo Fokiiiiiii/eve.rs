@@ -1320,7 +1320,9 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
 
         var selfItem = await trade.CallAsync(BoundCall(actorSession, "GetSelfInvItem", 2, tradeObject));
 
-        Assert.Equal(new PyInt(1529), KeyValField(selfItem, "typeID"));
+        // the client's typeTradeSession, not the type of the station or structure the trade is in
+        Assert.Equal(new PyInt(53), KeyValField(selfItem, "typeID"));
+        Assert.Equal(new PyInt(95), KeyValField(selfItem, "groupID"));
         Assert.Equal(new PyLong(structureId), KeyValField(selfItem, "locationID"));
     }
 

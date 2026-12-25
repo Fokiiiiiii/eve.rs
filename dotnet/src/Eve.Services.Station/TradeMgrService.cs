@@ -13,11 +13,13 @@ namespace Eve.Services.Station;
 /// change the trade through <see cref="TradeAuthority"/>, then tell the two pilots what changed (after the commit).
 /// </summary>
 [Service("trademgr")]
-public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAuthority? trades = null, ItemTypeCatalog? types = null, StationCatalog? stations = null, Func<long>? nowUnixMs = null) : IBoundObjectReleaseHandler
+public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAuthority? trades = null, ItemTypeCatalog? types = null, Func<long>? nowUnixMs = null) : IBoundObjectReleaseHandler
 {
     private const string MonikerName = "carbon.common.script.net.moniker.Moniker";
     internal const int MaxTradeBulkItems = 256;
-    private const int VirtualTradeItemTypeId = 1529;
+    /// <summary>The client's typeTradeSession: it knows by this type that an item lies in a trade (menucheckers/itemCheckers.py, IsInTradeSession).</summary>
+    private const int TradeSessionTypeId = 53;
+    private const int TradeSessionGroupId = 95;
 
     /// <summary>The header of the trade's list row, in the client's order (the client reads <c>tradeContainerID</c>, <c>traders</c>, <c>money</c> and <c>items</c>).</summary>
     private static readonly string[] ListHeader = ["tradeContainerID", "traders", "state", "money", "items"];
@@ -147,10 +149,10 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     public async ValueTask<PyValue> GetSelfInvItem(ServiceCall call)
     {
         var view = await BoundViewAsync(call).ConfigureAwait(false);
-        var stationType = stations?.Get(view.LocationId)?.TypeId ?? VirtualTradeItemTypeId;
         return Py.KeyVal(
             ("itemID", InventoryWire.Id(view.TradeId)),
-            ("typeID", new PyInt(stationType)),
+            ("typeID", new PyInt(TradeSessionTypeId)),
+            ("groupID", new PyInt(TradeSessionGroupId)),
             ("ownerID", InventoryWire.Id(CharacterOf(call.Session))),
             ("locationID", InventoryWire.Id(view.LocationId)),
             ("flagID", new PyInt(ItemFlags.Hangar)),

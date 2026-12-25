@@ -30,7 +30,7 @@ impl Scene {
         }
         // The gate launches the ship directly into warp, including on short room transfers.
         let warp = self.begin_warp_with(session, code, None, destination, 0.0, now, true);
-        if warp.iter().any(|out| matches!(out, Out::Refused { .. })) {
+        if warp.iter().any(|out| matches!(out, Out::Refused { .. } | Out::TargetRefused { .. })) {
             return warp;
         }
         let mut out = self.stop_all_modules(session, now);

@@ -40,7 +40,7 @@ internal sealed partial class CharacterServicesComposition
     private Eve.Services.Station.TradeMgrService? tradeMgrService;
 
     private Eve.Services.Station.TradeMgrService TradeMgrService =>
-        tradeMgrService ??= new Eve.Services.Station.TradeMgrService(characterSessions, tradeAuthority, itemTypes, stations, now);
+        tradeMgrService ??= new Eve.Services.Station.TradeMgrService(characterSessions, tradeAuthority, itemTypes, now);
 
     /// <summary>Stations, trade, development indices and eject.</summary>
     private IReadOnlyList<IService> StationRpc() =>

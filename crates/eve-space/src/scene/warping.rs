@@ -104,8 +104,16 @@ impl Scene {
             return refused("WARP_DISTANCE_TOO_CLOSE");
         }
         let immune = self.warp_immune(session);
-        if !immune && self.warp_disrupted_at(ship.position, now) {
-            return refused("WARP_DISRUPTED_BY_BUBBLE");
+        if !immune && let Some((source_type, reach, away)) = self.warp_bubble_over(ship.position, now) {
+            // the client says how far from what the ship has to be
+            return vec![Out::TargetRefused {
+                session,
+                command: code,
+                reason: "WARP_DISRUPTED_BY_BUBBLE",
+                target_type: source_type,
+                desired_range: reach,
+                actual_distance: away,
+            }];
         }
         if self.cloak_blocks_warp(session) {
             return refused("WARP_BLOCKED_BY_CLOAK");

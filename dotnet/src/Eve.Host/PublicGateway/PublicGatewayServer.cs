@@ -104,12 +104,18 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
         builder.WebHost.UseKestrelCore();
-        builder.WebHost.ConfigureKestrel(options => options.Listen(address, port, listen =>
+        builder.WebHost.ConfigureKestrel(options =>
         {
-            listen.Protocols = protocols;
-            if (certificate is not null)
-                listen.UseHttps(certificate);
-        }));
+            // The client's request and notice streams stay open and are silent most of the time. The default minimum rate of a request body
+            // resets such a stream after five seconds, and the notices sent until the client opens it again are lost.
+            options.Limits.MinRequestBodyDataRate = null;
+            options.Listen(address, port, listen =>
+            {
+                listen.Protocols = protocols;
+                if (certificate is not null)
+                    listen.UseHttps(certificate);
+            });
+        });
         var app = builder.Build();
         app.Run(route);
         try

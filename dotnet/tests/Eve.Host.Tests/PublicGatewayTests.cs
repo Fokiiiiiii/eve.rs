@@ -1365,6 +1365,59 @@ public sealed class PublicGatewayTests
         Assert.Contains("eve_public.test.MissingRequest", logs.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>A request body as the game client sends it on its streams: the first frame, and then the body stays open without a byte.</summary>
+    private sealed class OpenBody(byte[] first, CancellationToken closed) : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            await stream.WriteAsync(first);
+            await stream.FlushAsync();
+            await Task.Delay(Timeout.Infinite, closed).ContinueWith(_ => { }, TaskScheduler.Default);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task A_silent_notice_stream_is_not_reset()
+    {
+        const long character = 1001;
+        var identified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notices = new NoticeHub();
+        var authority = new GatewayAuthority((id, _) =>
+        {
+            identified.TrySetResult();
+            return Task.FromResult<long?>(id == character ? 1 : null);
+        }, () => DateTimeOffset.UtcNow);
+        await using var server = await PublicGatewayServer.StartAsync(
+            IPAddress.Loopback, 0, new PublicGatewayRoutes(new Dictionary<string, GatewayHandler>(), notices, authority));
+        using var closed = new CancellationTokenSource();
+        using var http = new HttpClient(new SocketsHttpHandler());
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{server.Port}/eve_public.gateway.Notices/Consume")
+        {
+            Content = new OpenBody(GatewayEnvelope.Frame(RequestFrame("eve_public.gateway.Notices.Consume", character, [])), closed.Token),
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/grpc+proto");
+        request.Headers.TryAddWithoutValidation("authorization", "Bearer " + GatewayTokens.Issue(1, null, DateTimeOffset.UtcNow));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        using var stream = await response.Content.ReadAsStreamAsync();
+        await identified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // longer than the grace period of the server's default minimum body rate (5 s), which its timer checks once a second
+        await Task.Delay(TimeSpan.FromSeconds(8));
+
+        Assert.True(notices.Publish("eve_public.test.Notice", [], character));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.NotEmpty(await ReadFrameAsync(stream, deadline.Token));
+        await closed.CancelAsync();
+    }
+
     [PgFact]
     public async Task Title_equip_grant_and_revoke_notifications_reach_the_authenticated_notice_stream()
     {

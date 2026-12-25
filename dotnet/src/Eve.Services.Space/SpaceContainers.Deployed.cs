@@ -109,16 +109,15 @@ public sealed partial class SpaceContainers
                 }
                 if (record.Kind == AccelerationGateKind)
                 {
-                    // the body of a running dungeon's gate goes back in its room's space; the reconciling job keeps the record while the dungeon runs
-                    await GiveBodyAsync(record.DeployableId, true, () =>
-                        _sim.PlaceAccelerationGateAsync(new SimPlaceAccelerationGate(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius)));
+                    // Always given: the reconciling job may have sent it before the system had a scene, and the simulation drops it then. A gate it has is not
+                    // placed twice, and the job keeps the record while the dungeon runs.
+                    await _sim.PlaceAccelerationGateAsync(new SimPlaceAccelerationGate(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius));
                     continue;
                 }
                 if (record.Kind == DeadspacePocketKind)
                 {
-                    // the body of a running dungeon's pocket goes back in the scene at its origin; the reconciling job keeps the record while the dungeon runs
-                    await GiveBodyAsync(record.DeployableId, true, () =>
-                        _sim.PlaceDeadspacePocketAsync(new SimPlaceDeadspacePocket(record.DeployableId, record.SolarSystemId, record.Name, record.Position, record.Radius)));
+                    // always given, for the reason of the gate above
+                    await _sim.PlaceDeadspacePocketAsync(new SimPlaceDeadspacePocket(record.DeployableId, record.SolarSystemId, record.Name, record.Position, record.Radius));
                     continue;
                 }
                 if (record.Kind is ControlTowerKind or StarbaseModuleKind)

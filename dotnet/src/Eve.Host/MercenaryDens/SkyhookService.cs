@@ -113,9 +113,8 @@ public sealed class SkyhookService
             if (changed.Before.Online)
                 continue;
             _world.Sim.SetSlimField(id, "component_activate", Activation(changed.After));
-            var arguments = Py.Tuple(new PyLong(id), new PyLong(changed.After.PlanetId));
             foreach (var session in _world.Space.SessionsInSystem(changed.After.SolarSystemId))
-                session.SendNotification("OnSkyhookFirstActivation", "clientID", arguments);
+                session.SendNotification("OnSkyhookFirstActivation", "clientID", new PyLong(id), new PyLong(changed.After.PlanetId));
             await NotifyAsync(changed.After, NoticeOnline, $"online:{id}", []);
         }
     }

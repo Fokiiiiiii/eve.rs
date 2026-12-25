@@ -96,7 +96,7 @@ public class AccelerationGateContainersTests
             rig.Containers.ReconcileDeadspacePocketsAsync([pocket]),
             rig.Containers.RestoreDeployedAsync(System));
 
-        var gate = Assert.Single(rig.Sim.Heard.OfType<SimPlaceAccelerationGate>(), body => body.DeployableId == gateId);
+        var gate = rig.Sim.Heard.OfType<SimPlaceAccelerationGate>().First(body => body.DeployableId == gateId);
         Assert.Equal(DungeonRoomLayout.AccelerationGateTypeId, gate.TypeId);
         Assert.Equal(366, gate.GroupId);
         Assert.Equal(layout.Gates[0].Position, gate.Position.ToArray());
@@ -105,8 +105,12 @@ public class AccelerationGateContainersTests
 
         rig.Sim.Heard.Clear();
         await rig.Containers.ReconcileDeadspacePocketsAsync([pocket]);
-        await rig.Containers.RestoreDeployedAsync(System);
         Assert.Empty(rig.Sim.Heard);
+
+        // the simulation drops a body for a system without a scene, so a ship that comes into the system has the bodies given again
+        await rig.Containers.RestoreDeployedAsync(System);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceAccelerationGate>(), body => body.DeployableId == gateId);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceDeadspacePocket>(), body => body.DeployableId == roomPocket);
 
         rig.Sim.LoseLink();
         rig.Sim.IsConnected = true;

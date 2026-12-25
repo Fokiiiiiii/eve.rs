@@ -545,6 +545,10 @@ impl Scene {
     }
 
     fn sees_deployable(&self, observer: SessionId, presence: Presence, deployable: &Deployable) -> bool {
+        // these are records of the scene and have no client ball
+        if matches!(deployable.role, Role::DeadspacePocket | Role::JumpBridge { .. }) {
+            return false;
+        }
         can_see(presence, Presence { position: deployable.position, warping: false })
             || (deployable.role == Role::AccelerationGate
                 && self.pilots.get(&observer).is_some_and(|pilot| {

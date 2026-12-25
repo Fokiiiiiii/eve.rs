@@ -1523,6 +1523,8 @@ fn a_deadspace_pocket_is_in_the_scene_in_no_client_ball_and_stops_no_field() {
     assert!(out.is_empty(), "a pocket is in no client ball: {out:?}");
     assert_eq!(scene.deployables[&990_000_000_400].role, Role::DeadspacePocket);
     assert!(scene.place_deadspace_pocket(pocket(system, a), t).is_empty());
+    let told = scene.reconcile_deployables(t);
+    assert!(told.is_empty(), "a pilot within a pocket is not told of it: {told:?}");
 
     let lit = scene.activate(A, module(MODULE, field(21_094), 20_000.0), t);
     assert!(accepted(&lit), "a deadspace pocket stops no field: {lit:?}");

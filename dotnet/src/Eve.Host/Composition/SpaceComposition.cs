@@ -231,13 +231,6 @@ internal sealed partial class CharacterServicesComposition
             }
             var miningLedger = new MiningLedgerRecorder(spaceSchema);
             foundations.Events.Subscribe("mining.ledger", [Eve.Ships.OreMinedEvent.Topic, Eve.Ships.MoonMiningObserverEvent.Topic], (context, token) => miningLedger.RecordAsync(context, token));
-            // the daily goals of mining and salvage: content defined before the foundations attach, advanced by one subscriber (DailyGoalRecorder)
-            var dailyGoals = new DailyGoalRecorder(foundations.Content, foundations.Scheduler);
-            foreach (var definition in DailyGoalRecorder.Definitions)
-            {
-                foundations.Content.Define(definition);
-            }
-
             // the containers of the sites: their rows are kept in the sites schema. The type of a container is the static data's type of its name in the
             // container groups (306 Spawn, 314, 1207 Scatter); a name the static data does not have falls back to the lowest type id of the kind's group
             var siteContainers = new Eve.Services.Space.SiteContainerStore(source);
@@ -272,7 +265,6 @@ internal sealed partial class CharacterServicesComposition
             cosmicSites.NewContainerAsync = (connection, transaction, typeId, system) =>
                 items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(typeId, 0, system, Eve.Ships.CharacterShips.InSpaceFlag, 1, true));
             cosmicSites.ContainerType = (name, relic) => containerTypes.TryGetValue(name, out var found) ? found : relic ? fallbackRelic : fallbackData;
-            foundations.Events.Subscribe(DailyGoalRecorder.SubscriberName, [Eve.Ships.OreMinedEvent.Topic, Eve.Ships.SalvageWreckedEvent.Topic], (context, token) => dailyGoals.RecordAsync(context, token));
             var npcWrecks = new NpcWrecks(npcAuthority, () => NpcLoot.LoadAsync(sde), ships);
             spaceSessions = new SpaceSessions(sim, ships, dogma, stations, solarSystems, now, message => Console.Error.WriteLine($"eve-host: space: {message}"), localTimers: foundations.LocalTimers, spaceItems: spaceItemStore) { RookieShipOfRace = race => catalog.Race(race)?.ShipTypeId, Npcs = new NpcSelector(npcAuthority), NpcWrecks = npcWrecks, BeltRats = new BeltRats(npcAuthority, BeltRatConfig.FromEnvironment(Environment.GetEnvironmentVariable), type => NpcHull.HasHitPoints(dogma.Type(type)), type => dogma.Type(type) is { } hull ? NpcDropper.HullClassOf(dogma.GroupName(hull.GroupId)) : null), AutoReloadUsers = AutoReloadUserIds(Env("EVE_AUTO_RELOAD_ACCOUNTS", "")), WarpAcceptedAsync = (characterId, token) => AchievementTracker.RecordWarpAsync(characterId, now(), token) };
             WireKillRightCallbacks();
@@ -646,6 +638,8 @@ internal sealed partial class CharacterServicesComposition
             scanBookmarkSites = scanSites;
             var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), foundations.Scheduler, probes, now,
                 sites: scanSites);
+            // a signature counts once in a period, however often it is scanned
+            probeScans.SignatureResolved = (character, system, signature) => _ = dailyGoals.RecordAsync(character, DailyGoals.GoalActivity.ScanSignature, uniqueKey: $"{system}:{signature}");
             // a system a pilot comes to has its sites (a restart or a system nobody has scanned yet)
             // a gas or ore site places its cloud or rocks in the scene of its system through the containers
             if (cosmicSites is { } placingSites)

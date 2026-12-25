@@ -1,111 +1,167 @@
-using Eve.Content;
+using System.Text.Json;
 using Eve.Events;
+using Eve.Host.DailyGoals;
+using Eve.Host.PublicGateway;
+using Eve.Inventory;
+using Eve.Marshal;
+using Eve.Sde;
+using Eve.Services;
 using Eve.Ships;
-using Eve.Scheduler;
-using Npgsql;
+using Eve.Skills;
+using Eve.Wallet;
 
 namespace Eve.Host.Tests;
 
-/// <summary>The daily goals of mining and salvage: one goal of each kind per pilot per period, advanced by the facts of the cycles and the wrecks.</summary>
+/// <summary>The daily goals and the monthly reward track: what a day offers, what counts, and that each reward is paid once.</summary>
 public sealed class DailyGoalTests
 {
-    private const long DayMs = 86_400_000;
+    private const int Tritanium = 34;
 
-    private static OreMinedEvent Ore(long characterId, long quantity, string yieldKind = "ore") => new(
-        characterId, 98000001, 30000142, 9000001, 11019, 9000002, 3651, MiningSource.Module, 1230, yieldKind, quantity, 0, 0);
-
-    private static SalvageWreckedEvent Wreck(long characterId) => new(
-        characterId, 30000142, 9000001, 9000002, MiningSource.Module, 9000003, 1, 2, 0);
-
-    private static long At(int day, int hour) => new DateTimeOffset(2026, 10, day, hour, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+    private static long At(int day, int hour) => new DateTimeOffset(2026, 12, day, hour, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
 
     [Fact]
-    public void A_period_runs_from_one_downtime_to_the_next()
+    public void A_period_runs_from_one_downtime_to_the_next_and_a_month_from_its_first_downtime()
     {
-        // before 11:00 UTC the period is the one that began yesterday; from 11:00 UTC it is the one that begins today
-        Assert.Equal((At(8, 11), At(9, 11)), DailyGoalRecorder.PeriodAt(At(9, 10) + 59 * 60_000));
-        Assert.Equal((At(9, 11), At(9, 11) + DayMs), DailyGoalRecorder.PeriodAt(At(9, 11)));
+        Assert.Equal((At(8, 11), At(9, 11)), DailyGoalCatalog.PeriodAt(At(9, 11) - 1));
+        Assert.Equal((At(9, 11), At(10, 11)), DailyGoalCatalog.PeriodAt(At(9, 11)));
+
+        // the morning of the first still belongs to the last period of November
+        var november = new DateTimeOffset(2026, 11, 1, 11, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        var january = new DateTimeOffset(2027, 1, 1, 11, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        Assert.Equal((november, At(1, 11)), DailyGoalCatalog.MonthAt(At(1, 11) - 1));
+        Assert.Equal((At(1, 11), january), DailyGoalCatalog.MonthAt(At(1, 11)));
+    }
+
+    [Theory]
+    [InlineData(1798110000000, "manufacture_item")]
+    [InlineData(1798196400000, "mine_ore")]
+    [InlineData(1798282800000, "manufacture_item")]
+    [InlineData(1798369200000, "mine_ore")]
+    public void A_day_offers_one_goal_of_each_career_and_the_jumps_as_the_reference_draws_them(long periodMs, string industrialist) =>
+        Assert.Equal(["scan_signatures", industrialist, "destroy_noncapsuleers", "earn_lp", "complete_jumps"], DailyGoalCatalog.GoalsOf(periodMs).Select(goal => goal.Key));
+
+    [Fact]
+    public void An_item_takes_the_place_of_a_milestones_reward_and_a_wrong_setting_is_refused()
+    {
+        var milestone = Assert.Single(DailyGoalCatalog.FromSetting("""{"alpha_6":{"typeID":34,"quantity":7}}""").Milestones, milestone => milestone.Key == "alpha_6");
+        Assert.Equal(new GoalReward(ItemTypeId: Tritanium, ItemQuantity: 7), milestone.Reward);
+        Assert.All(DailyGoalCatalog.FromSetting("").Milestones, plain => Assert.Equal(0, plain.Reward.ItemTypeId));
+        foreach (var wrong in new[] { "{", "[]", """{"alpha_7":{"typeID":34,"quantity":7}}""", """{"alpha_6":{"typeID":34}}""", """{"alpha_6":{"typeID":34,"quantity":0}}""" })
+            Assert.Throws<InvalidOperationException>(() => DailyGoalCatalog.FromSetting(wrong));
+    }
+
+    [Fact]
+    public void Ore_counts_by_the_unit_and_ice_not_at_all()
+    {
+        static DomainEvent Fact(string kind) => new(1, OreMinedEvent.Topic, null, JsonSerializer.Serialize(new OreMinedEvent(
+            1001, 98000001, 30000142, 9000001, 11019, 9000002, 3651, MiningSource.Module, 1230, kind, 1500, 0, 0), new JsonSerializerOptions(JsonSerializerDefaults.Web)), At(9, 12));
+        Assert.Equal((1001L, GoalActivity.MineOre, 1500L), DailyGoalEvents.CountOf(Fact("ore")));
+        Assert.Null(DailyGoalEvents.CountOf(Fact("ice")));
     }
 
     [PgFact]
-    public async Task Ore_and_wrecks_advance_one_goal_each_per_period_and_a_finished_goal_is_not_started_again()
+    public async Task Two_goals_of_a_day_count_towards_the_month_and_every_reward_is_paid_once()
     {
-        var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL");
-        Assert.False(string.IsNullOrWhiteSpace(connectionString));
-        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(connectionString!));
-        var suffix = Guid.NewGuid().ToString("N")[..12];
-        var schedulerSchema = "dg_sched_" + suffix;
-        var eventsSchema = "dg_events_" + suffix;
-        var contentSchema = "dg_content_" + suffix;
-        try
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var (nowMs, omega) = (At(9, 12), false);
+        var loyalty = new LoyaltyPointStore(rig.Source, rig.WalletSchema);
+        var wallets = new PgWalletStore(rig.Source, rig.WalletSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
         {
-            var now = At(9, 12);
-            await DurableScheduler.MigrateAsync(source, schedulerSchema);
-            await EventBus.MigrateAsync(source, eventsSchema);
-            await ContentRuntime.MigrateAsync(source, contentSchema);
-            var scheduler = new DurableScheduler(source, () => now, null, schedulerSchema);
-            var bus = new EventBus(source, scheduler, null, eventsSchema);
-            var content = new ContentRuntime(source, scheduler, bus, contentSchema);
-            foreach (var definition in DailyGoalRecorder.Definitions)
-            {
-                content.Define(definition);
-            }
-            var recorder = new DailyGoalRecorder(content, scheduler);
-            bus.Subscribe(DailyGoalRecorder.SubscriberName, [OreMinedEvent.Topic, SalvageWreckedEvent.Topic],
-                (context, token) => recorder.RecordAsync(context, token));
-            await bus.PumpAsync();
-
-            async Task PublishAsync<T>(string topic, T fact)
-            {
-                await using var connection = await source.OpenConnectionAsync();
-                await using var transaction = await connection.BeginTransactionAsync();
-                await bus.PublishAsync(connection, transaction, topic, fact, "daily-goal-test");
-                await transaction.CommitAsync();
-                bus.Wake();
-                await bus.PumpAsync();
-            }
-
-            // ore counts, ice does not (EVE.js counts ore only)
-            await PublishAsync(OreMinedEvent.Topic, Ore(1001, 1500));
-            await PublishAsync(OreMinedEvent.Topic, Ore(1001, 500, "ice"));
-            var goal = Assert.Single(await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1001));
-            Assert.Equal(DailyGoalRecorder.MineOre, goal.Definition);
-            var objective = Assert.Single(await content.ObjectivesOfAsync(goal.Id));
-            Assert.Equal((DailyGoalRecorder.MineOreTarget, 1500d, "active"), (objective.Target, objective.Progress, objective.State));
-
-            // the goal is capped at its target and completes; a later cycle of the same period starts nothing
-            await PublishAsync(OreMinedEvent.Topic, Ore(1001, 600));
-            Assert.Equal("completed", (await content.GetAsync(goal.Id))!.State);
-            await PublishAsync(OreMinedEvent.Topic, Ore(1001, 300));
-            Assert.Empty(await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1001));
-
-            // wrecks count one each, toward their own goal
-            for (var wreck = 0; wreck < 4; wreck++)
-            {
-                await PublishAsync(SalvageWreckedEvent.Topic, Wreck(1001));
-            }
-            var salvage = Assert.Single(await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1001));
-            Assert.Equal((DailyGoalRecorder.SalvageWrecks, 4d), (salvage.Definition, (await content.ObjectivesOfAsync(salvage.Id))[0].Progress));
-            await PublishAsync(SalvageWreckedEvent.Topic, Wreck(1001));
-            Assert.Empty(await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1001));
-
-            // the next period (after 11:00 UTC the next day) starts a new mining goal, and another pilot's goal is its own
-            now = At(10, 12);
-            await PublishAsync(OreMinedEvent.Topic, Ore(1001, 40));
-            await PublishAsync(OreMinedEvent.Topic, Ore(1002, 25));
-            var next = await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1001);
-            Assert.Equal((1, 40d), (next.Count, (await content.ObjectivesOfAsync(next[0].Id))[0].Progress));
-            Assert.NotEqual(goal.Id, next[0].Id);
-            var other = Assert.Single(await content.ActiveOfAsync(DailyGoalRecorder.Kind, 1002));
-            Assert.Equal(25d, (await content.ObjectivesOfAsync(other.Id))[0].Progress);
+            await new WalletTransactions(rig.Source, rig.WalletSchema).EnsureAsync(connection, transaction, character);
+            await transaction.CommitAsync();
         }
-        finally
+        var skills = new PgSkillStore(rig.Source, rig.SkillsSchema);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var told = new List<(GoalNotice Notice, Guid Id, long Progress)>();
+        var goals = new DailyGoalService(rig.Source, rig.CharactersSchema, DailyGoalCatalog.FromSetting("""{"alpha_3":{"typeID":34,"quantity":1000}}"""), () => nowMs,
+            rig.Characters, new WalletTransactions(rig.Source, rig.WalletSchema), loyalty, skills, items, new ItemTypeCatalog(new SdeReader(rig.Source)), rig.Sessions, _ => omega, _ => { })
         {
-            foreach (var schema in new[] { schedulerSchema, eventsSchema, contentSchema })
-            {
-                await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
-                await command.ExecuteNonQueryAsync();
-            }
+            Notify = (_, notice, id, progress) => told.Add((notice, id, progress)),
+        };
+
+        async Task<decimal> IskAsync() => (await wallets.GetAsync(character))?.Isk ?? 0;
+        async Task<long> EvermarksAsync() =>
+            (await loyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, character))).FirstOrDefault(row => row.IssuerCorpId == DailyGoalCatalog.EvermarkIssuer)?.Amount ?? 0;
+        async Task<GoalState> GoalAsync(string key) => (await goals.GoalsAsync(character)).Single(goal => goal.Template.Key == key);
+        async Task<MilestoneState> MilestoneAsync(string key) => (await goals.MilestonesAsync(character)).Single(state => state.Milestone.Key == key);
+        async Task<long> TritaniumAsync()
+        {
+            await using var command = rig.Source.CreateCommand($"SELECT COALESCE(sum(quantity), 0)::bigint FROM {rig.InventorySchema}.items WHERE owner_id = $1 AND type_id = 34 AND location_id = $2");
+            command.Parameters.Add(new() { Value = character });
+            command.Parameters.Add(new() { Value = rig.Station });
+            return (long)(await command.ExecuteScalarAsync())!;
         }
+
+        // an unfinished goal pays nothing; a signature that was scanned before does not count again
+        await goals.RecordAsync(character, GoalActivity.Jump);
+        await goals.RecordAsync(character, GoalActivity.ScanSignature, 1, "a");
+        await goals.RecordAsync(character, GoalActivity.ScanSignature, 1, "a");
+        Assert.Equal((1L, 1L), ((await GoalAsync("complete_jumps")).Progress, (await GoalAsync("scan_signatures")).Progress));
+        var iskBefore = await IskAsync();
+        Assert.Equal(GoalAnswer.NotFound, await goals.RedeemAsync(character, (await GoalAsync("complete_jumps")).Id, true));
+
+        // the third jump finishes the goal; more than the target is not counted
+        await goals.RecordAsync(character, GoalActivity.Jump, 5);
+        var jumps = await GoalAsync("complete_jumps");
+        Assert.Equal((3L, true, false), (jumps.Progress, jumps.Completed, jumps.Redeemed));
+        Assert.Equal((GoalNotice.Completed, jumps.Id, 3L), told.Single(entry => entry.Notice == GoalNotice.Completed));
+        Assert.Equal(1, (await GoalAsync("daily_completion_bonus")).Progress);
+        Assert.Equal(GoalAnswer.Done, await goals.RedeemAsync(character, jumps.Id, true));
+        Assert.Equal(GoalAnswer.Done, await goals.RedeemAsync(character, jumps.Id, true));
+        Assert.Equal((iskBefore + 500_000m, 500L), (await IskAsync(), await EvermarksAsync()));
+
+        // a goal can be finished for EverMarks, not with too few of them
+        var signatures = await GoalAsync("scan_signatures");
+        Assert.Equal(GoalAnswer.Refused, await goals.PayForCompletionAsync(character, signatures.Id));
+        await loyalty.ApplyAndCommitAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, character), DailyGoalCatalog.EvermarkIssuer, 2500, "test", "test");
+        Assert.Equal(GoalAnswer.Done, await goals.PayForCompletionAsync(character, signatures.Id));
+        Assert.Equal((500L, true), (await EvermarksAsync(), (await GoalAsync("scan_signatures")).Paid));
+
+        // the bonus of the day: free skill points, and a day of the month
+        var pointsBefore = await skills.FreeSkillPointsAsync(character);
+        Assert.Equal(GoalAnswer.Done, await goals.RedeemAsync(character, (await GoalAsync("daily_completion_bonus")).Id, true));
+        Assert.Equal(pointsBefore + 10_000, await skills.FreeSkillPointsAsync(character));
+        Assert.Equal((1L, false), ((await MilestoneAsync("alpha_3")).Progress, (await MilestoneAsync("alpha_3")).Earned));
+
+        // two more days, the second of them claimed by nobody
+        for (var day = 10; day <= 11; day++)
+        {
+            nowMs = At(day, 12);
+            Assert.Equal(0, (await GoalAsync("complete_jumps")).Progress);
+            await goals.RecordAsync(character, GoalActivity.Jump, 3);
+            await goals.RecordAsync(character, GoalActivity.EarnLoyaltyPoints, 50);
+        }
+        var milestone = await MilestoneAsync("alpha_3");
+        Assert.Equal((3L, true, false), (milestone.Progress, milestone.Earned, milestone.Claimed));
+
+        // the item goes where the pilot is docked: nowhere in space, once in the station
+        Assert.Equal(GoalAnswer.Refused, await goals.RedeemAsync(character, milestone.Id, true));
+        var session = new ClientSession { CharacterId = character };
+        session.Set("stationid", new PyInt(rig.Station));
+        rig.Sessions.Enter(character, session);
+        Assert.Equal(GoalAnswer.Done, await goals.RedeemAsync(character, milestone.Id, true));
+        Assert.Equal(GoalAnswer.Done, await goals.RedeemAsync(character, milestone.Id, true));
+        Assert.Equal(1000, await TritaniumAsync());
+
+        // the Omega row waits for Omega, and pays by itself once the month is over
+        var isk = await IskAsync();
+        Assert.Equal(GoalAnswer.NotFound, await goals.RedeemAsync(character, (await MilestoneAsync("omega_3")).Id, true));
+        nowMs = new DateTimeOffset(2027, 1, 2, 12, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        await goals.MilestonesAsync(character);
+        Assert.Equal(isk, await IskAsync());
+        omega = true;
+        Assert.Equal(0, (await MilestoneAsync("alpha_3")).Progress);
+        await goals.MilestonesAsync(character);
+        Assert.Equal(isk + 2_000_000m, await IskAsync());
+    }
+
+    [Fact]
+    public void The_gateway_answers_the_calls_of_the_goals_window()
+    {
+        string[] calls = ["GetAllCurrent", "GetAllWithRewards", "GetAllCompletedWithEntitlements", "Get", "Redeem", "RedeemAll", "PayForCompletion"];
+        Assert.Equal(calls.Select(call => $"eve_public.dailygoal.api.{call}Request").Order(), DailyGoalGateway.Handlers(null!).Keys.Order());
     }
 }

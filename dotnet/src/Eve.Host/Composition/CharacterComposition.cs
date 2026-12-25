@@ -247,6 +247,21 @@ internal sealed partial class CharacterServicesComposition
         lpStorePurchases = new Eve.Services.Wallet.LpStorePurchases(source, walletSchema, economyWallets, loyaltyPoints, items,
             (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache, progress: ProjectDiscoveryTutorials);
         loyaltyAnnouncer = new LoyaltyPointAnnouncer(loyaltyPoints, characterSessions);
+        dailyGoals = new DailyGoals.DailyGoalService(source, characterSchema, DailyGoals.DailyGoalCatalog.FromSetting(Env("EVE_DAILY_GOAL_MONTHLY_ITEM_REWARDS", "")), now, characters,
+            economyWallets, loyaltyPoints, skills, items, itemTypes, characterSessions, account => omega.Resolve(new PyInt(account)).HasLicense,
+            message => Console.Error.WriteLine($"eve-host: {message}"))
+        {
+            Notify = (character, notice, goal, progress) => PublicGateway.DailyGoalGateway.Publish(notices, character, notice, goal, progress),
+        };
+        DailyGoals.DailyGoalEvents.Subscribe(dailyGoals, foundations.Events, loyaltyPoints);
+        TellNewDay();
+        // the clients read their goals again when the day of the goals changes
+        void TellNewDay() => foundations.LocalTimers.Set("daily-goals.new-day", TimeSpan.FromMilliseconds(DailyGoals.DailyGoalCatalog.PeriodAt(now()).UntilMs - now()), async () =>
+        {
+            TellNewDay();
+            foreach (var character in characterSessions.CharacterIds())
+                await PublicGateway.DailyGoalGateway.PublishNewDayAsync(notices, dailyGoals, character);
+        });
         insuranceReadModel = new PersistenceInsuranceReadModel(source, mailStore, itemTypes);
         var insuranceNotices = new InsuranceContractNotifications(foundations.Scheduler);
         insuranceWriteModel = new PersistenceInsuranceWriteModel(
@@ -415,7 +430,10 @@ internal sealed partial class CharacterServicesComposition
             characterEntryHooks.Add(spaceSessions);
         mapTelemetry = new MapTelemetry(mailCache, now, message => Console.Error.WriteLine($"eve-host: {message}"));
         if (spaceSessions is not null)
+        {
             spaceSessions.StargateTraversed += mapTelemetry.RecordJump;
+            spaceSessions.StargateTraversed += (character, _, _) => _ = dailyGoals.RecordAsync(character, DailyGoals.GoalActivity.Jump);
+        }
         characterEntryHooks.Add(mapTelemetry);
         characterEntryHooks.Add(new SkillsLoginHook(training, skillCatalog, characterSessions, announcer, now));
         characterEntryHooks.Add(MilestoneManager);

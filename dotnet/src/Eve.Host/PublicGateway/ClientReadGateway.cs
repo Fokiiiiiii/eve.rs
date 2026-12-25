@@ -9,8 +9,6 @@ internal static class ClientReadGateway
 {
     private const string CampaignGetAllRequest = "eve_public.campaign.api.GetAllRequest";
     private const string CampaignGetAllResponse = "eve_public.campaign.api.GetAllResponse";
-    private const string DailyGoalGetAllWithRewardsRequest = "eve_public.dailygoal.api.GetAllWithRewardsRequest";
-    private const string DailyGoalGetAllWithRewardsResponse = "eve_public.dailygoal.api.GetAllWithRewardsResponse";
     private const string StructurePaintworkGetAllRequest = "eve_public.cosmetic.structure.paintwork.api.GetAllInSolarSystemRequest";
     private const string StructurePaintworkGetAllResponse = "eve_public.cosmetic.structure.paintwork.api.GetAllInSolarSystemResponse";
     private const string StructurePaintworkGetRequest = "eve_public.cosmetic.structure.paintwork.api.GetRequest";
@@ -23,7 +21,6 @@ internal static class ClientReadGateway
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
             [CampaignGetAllRequest] = (_, _) => Empty(CampaignGetAllResponse),
-            [DailyGoalGetAllWithRewardsRequest] = CharacterEmpty(DailyGoalGetAllWithRewardsResponse),
             [StructurePaintworkGetAllRequest] = CharacterEmpty(StructurePaintworkGetAllResponse),
             [StructurePaintworkGetRequest] = (request, _) => Task.FromResult(request.CharacterId is null
                 ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
@@ -43,8 +40,6 @@ internal static class ClientReadGateway
                 new GatewayAnswer(404, "character score not found", "eve_public.achievement.showcase.api.GetCharacterScoreResponse", [])),
         };
 
-        // Daily activity progress is recorded separately; no client goals or claimable rewards are published yet.
-        AddReads("eve_public.dailygoal.api.", ["GetAllCurrent"], ["Get"]);
         AddReads("eve_public.corporationgoal.api.",
             ["GetActive", "GetInactive", "GetContributorSummariesForGoal"], ["GetMyContributorSummaryForGoal"]);
         AddReads("eve_public.goal.api.", ["GetCapacity"], ["Get"]);

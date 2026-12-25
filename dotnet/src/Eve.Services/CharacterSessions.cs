@@ -71,6 +71,9 @@ public sealed class CharacterSessions
             .Select(pair => (pair.Key, pair.Value))
             .ToArray();
 
+    /// <summary>The characters that are being played now.</summary>
+    public IReadOnlyList<long> CharacterIds() => [.. Snapshot().Select(pair => pair.CharacterId)];
+
     /// <summary>The session that plays the character now, or null.</summary>
     public ClientSession? Of(long characterId) =>
         _byCharacter.TryGetValue(characterId, out var session) && !session.IsClosed && session.CharacterId == characterId ? session : null;

@@ -209,11 +209,13 @@ internal static class HostComposition
             var gatewayOmegaAccounts = new AccountOmegaStore(directory);
             Eve.FactionWarfare.FwService? factionWarfare = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
+            DailyGoals.DailyGoalService? dailyGoals = null;
             (characterServices, space, simulation, crimewatch, calendarStore, calendarAudience, calendarCspaBilling, gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications, contractBrokerFeeAdjustment, hasContractManagerRole, canManageCalendarGroupEvent, readCurrentCalendarGroups, readDynamicBounty, canTakeCorporateWalletDivision) = await CharacterServicesComposition.CharacterServicesAsync(source, directory, online, clock, foundations, legacy.Store, legacy.Owner, legacy.Cache,
                 options.NewCharacterExperienceMode, gatewayOmegaAccounts, connected, notices, hooks => characterEntryHooks = hooks,
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
                 receiveFactionWarfare: service => factionWarfare = service,
                 receiveSovHubGateway: service => sovHubGateway = service,
+                receiveDailyGoals: service => dailyGoals = service,
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
@@ -254,6 +256,8 @@ internal static class HostComposition
             var warfare = factionWarfare ?? throw new InvalidOperationException("The public gateway needs the faction warfare service.");
             gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadTerrainScoresAsync);
             foreach (var (name, handler) in (sovHubGateway ?? throw new InvalidOperationException("The public gateway needs the sovereignty hub service.")).Handlers())
+                gateway[name] = handler;
+            foreach (var (name, handler) in PublicGateway.DailyGoalGateway.Handlers(dailyGoals ?? throw new InvalidOperationException("The public gateway needs the daily goals.")))
                 gateway[name] = handler;
             await Eve.Host.Persistence.PersistenceTournamentStore.MigrateAsync(source);
             await Eve.Host.Persistence.PersistenceTournamentArenas.MigrateAsync(source);

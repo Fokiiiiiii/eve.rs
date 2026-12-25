@@ -62,6 +62,9 @@ public sealed class SpaceProbeScans
     private readonly Func<long> _nowUnixMs;
     private readonly Random _random;
 
+    /// <summary>A pilot scanned a cosmic signature down to 100%: the character, the system and the signature's target id.</summary>
+    public Action<long, int, long>? SignatureResolved { get; set; }
+
     public SpaceProbeScans(
         SpaceSessions space, ISimulation sim, DogmaStatic statics, PgProbeStore store, DurableScheduler scheduler,
         SpaceProbes probes, Func<long> nowUnixMs, ICosmicSiteSource? sites = null, Random? random = null)
@@ -418,6 +421,10 @@ public sealed class SpaceProbeScans
         }
         _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
             signatures.Select(site => site.TargetId).ToHashSet());
+        foreach (var found in outcome.Results.Where(result => result.Perfect && signatures.Any(site => site.IsSignature && site.TargetId == result.Id)))
+        {
+            SignatureResolved?.Invoke(request.CharacterId, request.SolarSystemId, found.Id);
+        }
         session.SendNotification(
             "OnSystemScanStopped", "charid",
             new PyList(probeIds),

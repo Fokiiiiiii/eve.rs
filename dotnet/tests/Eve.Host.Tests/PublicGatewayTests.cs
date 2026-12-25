@@ -363,8 +363,6 @@ public sealed class PublicGatewayTests
         var page = Message(1, Varint(1, 25));
         (string Method, byte[] Payload, uint Status)[] reads =
         [
-            ("eve_public.dailygoal.api.GetAllCurrent", [], 200),
-            ("eve_public.dailygoal.api.Get", id, 404),
             ("eve_public.corporationgoal.api.GetActive", page, 200),
             ("eve_public.corporationgoal.api.GetInactive", [], 200),
             ("eve_public.corporationgoal.api.GetContributorSummariesForGoal", id, 200),

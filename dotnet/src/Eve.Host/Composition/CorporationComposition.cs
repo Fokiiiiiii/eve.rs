@@ -210,7 +210,7 @@ internal sealed partial class CharacterServicesComposition
         await allianceSovereigntyTransferWorker.RegisterAsync();
         var maintenance = new Eve.Services.Corporations.AllianceMaintenanceBillWorker(
             corporations, officeStore, foundations.Scheduler, now);
-        maintenance.NextDowntimeAtMs = at => DailyGoalRecorder.PeriodAt(at).UntilMs;
+        maintenance.NextDowntimeAtMs = at => DailyGoals.DailyGoalCatalog.PeriodAt(at).UntilMs;
         maintenance.CharacterSessions = characterSessions;
         maintenance.InheritAllianceWarsForClosureAsync = warInheritance.InheritForAllianceClosureAsync;
         maintenance.EndAllianceWarsAtClosureAsync = warInheritance.EndAllianceWarsAsync;

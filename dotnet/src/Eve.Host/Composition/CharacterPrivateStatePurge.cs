@@ -33,6 +33,9 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
         // The account-scoped login milestone remains available to the account's other characters.
         // Skill plans and their dependent requirements/milestones/active selection belong to the character.
         $"DELETE FROM {skillsSchema}.skill_plans WHERE character_id = $1",
+        $"DELETE FROM {charactersSchema}.daily_goal_progress WHERE character_id = $1",
+        $"DELETE FROM {charactersSchema}.monthly_goal_days WHERE character_id = $1",
+        $"DELETE FROM {charactersSchema}.monthly_goal_rewards WHERE character_id = $1",
         // Achievement children reference their tracker header without cascade.
         $"DELETE FROM {charactersSchema}.achievement_completions WHERE character_id = $1",
         $"DELETE FROM {charactersSchema}.achievement_event_counts WHERE character_id = $1",

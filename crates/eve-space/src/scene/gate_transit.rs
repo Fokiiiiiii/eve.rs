@@ -110,6 +110,40 @@ mod tests {
     }
 
     #[test]
+    fn the_gate_and_the_pocket_of_an_ended_dungeon_leave_space() {
+        let (mut scene, ship) = scene_with_gate(1_000.0);
+        let pocket = GATE + 1;
+        scene.place_deadspace_pocket(
+            DisruptorPlacement {
+                deployable_id: pocket,
+                solar_system_id: scene.solar_system_id(),
+                name: "Deadspace Pocket".to_string(),
+                type_id: 0,
+                group_id: 0,
+                position: [ship.x, ship.y, ship.z],
+                radius: 0.0,
+                range: 0.0,
+                active: true,
+                owner_id: 0,
+                corporation_id: 0,
+                alliance_id: 0,
+                ship_id: 0,
+            },
+            NOON,
+        );
+
+        let gone = scene.remove_field(GATE, NOON + TICKS_PER_SECOND);
+        assert!(
+            gone.iter().any(|out| action_names(out).iter().any(|name| name == "RemoveBalls")),
+            "the pilots are told: {gone:?}"
+        );
+        scene.remove_field(pocket, NOON + TICKS_PER_SECOND);
+        assert!(!scene.deployables.contains_key(&GATE) && !scene.deployables.contains_key(&pocket));
+        // the next dungeon at the same place has a gate of its own
+        assert!(!place_gate(&mut scene, GATE + 256, Vec3::new(ship.x + 1_000.0, ship.y, ship.z)).is_empty());
+    }
+
+    #[test]
     fn a_warp_to_a_placed_gate_starts_and_is_not_refused_as_a_missing_target() {
         // the pilot warps to its room's gate (CmdWarpToStuff): the gate is a deployable ball, so the warp finds it and starts
         // 200 km: a warp that ends nearer than the 150 km minimum is refused as too close (warp.rs MINIMUM_WARP_DISTANCE)

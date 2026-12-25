@@ -101,6 +101,34 @@ pub enum Role {
     AnalysisBeacon { state: AnalysisBeaconState },
 }
 
+impl Role {
+    /// Whether the simulation ends the deployable itself, or by a message of its kind (a probe's recall, a force field's removal). The host takes
+    /// every other one out of space when it drops its record of it. A new role is named here: a gate that was not stayed in space for good.
+    fn ends_in_the_simulation(&self) -> bool {
+        match self {
+            Self::WarpSource { .. }
+            | Self::Bomb { .. }
+            | Self::ScanProbe
+            | Self::ForceField { .. }
+            | Self::JumpBridge { .. }
+            | Self::Beacon => true,
+            Self::CynoField
+            | Self::SiteContainer
+            | Self::SiteBeacon
+            | Self::MobileWarpSource { .. }
+            | Self::CynoInhibitor { .. }
+            | Self::CynoBeacon { .. }
+            | Self::MobileObservatory { .. }
+            | Self::ControlTower { .. }
+            | Self::DeadspacePocket
+            | Self::AccelerationGate
+            | Self::CapturePoint
+            | Self::BattlefieldScoreboard
+            | Self::AnalysisBeacon { .. } => false,
+        }
+    }
+}
+
 /// The beacon of a lance (EVE.js `MODULAR_EFFECT_BEACON_TYPE_ID` 41233, group 1704, radius 250): a transient "Modular Effect Beacon" container.
 pub const LANCE_BEACON: (i32, i32) = (41_233, 1_704);
 pub const LANCE_BEACON_RADIUS: f64 = 250.0;
@@ -1158,11 +1186,10 @@ impl Scene {
         apart.is_finite().then_some(apart.max(0.0))
     }
 
-    /// The host takes a restored site container, cynosural field or mobile warp disruptor out of space: it is removed and those who see it
-    /// are told it is gone. Anything else, or a deployable not in space, is left alone.
+    /// The host takes a deployable it keeps a record of out of space: it is removed and those who see it are told it is gone. One whose end is
+    /// the simulation's own (`Role::ends_in_the_simulation`), or a deployable not in space, is left alone.
     pub(crate) fn remove_field(&mut self, deployable_id: i64, at: i64) -> Vec<Out> {
-        if !matches!(self.deployables.get(&deployable_id), Some(d) if matches!(d.role, Role::SiteContainer | Role::SiteBeacon | Role::CynoField | Role::MobileWarpSource { .. } | Role::CynoInhibitor { .. } | Role::CynoBeacon { .. }))
-        {
+        if self.deployables.get(&deployable_id).is_none_or(|d| d.role.ends_in_the_simulation()) {
             return Vec::new();
         }
         let Some(deployable) = self.deployables.remove(&deployable_id) else { return Vec::new() };

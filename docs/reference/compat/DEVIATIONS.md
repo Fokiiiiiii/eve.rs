@@ -4990,24 +4990,22 @@ donation sections it marks outdated. Design: `docs/project/FW_DESIGN.md`.
   direct/corporation/alliance state. Crimewatch resolves those owners before its legal war check. Client consumers include
   `fwEnlistmentSvc.py:51-80`, `modularHangarBehaviours.py:158`, and the 59 `session.warfactionid` references recorded in
   `/home/user/reports/audit-eve-relations-r10.md`.
-- **Complexes: sizes, capture times, hull limits and victory points** (`FwComplexes`, `FwComplexTicker`, `FwComplexDirector`, migration 0003).
-  Source: the wiki's "Complex types" table (Rank/Size: Scout 10 min, frigates and smaller; Small 10 min, destroyers and smaller; Medium 15 min,
-  cruisers and smaller; Large 15 min, battleships and smaller) and its "Victory points" table. The SDE archetypes of the complexes are 33 (Scout),
-  34 (Small), 35 (Medium), 36 (Large) (client titles 660881 to 660887). The wiki names several variants per size (BSC, NVY, ADV, ELT); eve.rs uses
-  one per size: Scout BSC (300 s, 50 VP, the wiki's "5 min for basic plexes"), Small NVY (600 s, 50 VP), Large NVY (900 s, 250 VP).
-  Medium: the wiki's table has no Medium victory-point value; project rule 150 VP (between Small NVY and Large NVY), 900 s from the table.
-  Hull limits (frigate 1, destroyer 2, cruiser 3, battleship 5) are stored and enforced by the battlefield acceleration gate; eligible ship classes and Navy hulls are checked at transit.
-  Respawn: 30 minutes after a complex of a size is captured in its system (wiki, "about 30 minutes"). Advanced, Frontline and Command Operations
-  names of the task brief are the wiki's ADV/ELT/BSC variants, not separate sizes; the SDE archetype 68 (Factional Warfare Battlefield) is the
-  battlefield's gated site (see "Battlefield: project rules" below); the archetype 67 (Factional Warfare Objectives) is not built.
-- **Complexes: capture timer and presence (project rule).** Each complex is a dungeon site of its size's SDE archetype (33 to 36; the first startable
-  template by complex id), started at the system origin with lifetime 24 h (shortcut: the wiki gives no site lifetime). Its NPC defenders are its waves;
-  the timer advances only once the site is completed (all defenders destroyed; the wiki: the defending NPC must be killed first). Presence is the pilots
-  within 30 km of the site's point (wiki: the capture radius; the server's current-dungeon read knows only mission dungeons, so it is not used). One tick every 10 s (job
-  `factionwarfare.complexes.tick`). A side alone inside advances the timer by the tick (attackers up, occupier down); both or neither pause it (wiki).
-  The step is capped at one tick. The timers are additive and signed (wiki). Enemy NPCs outside the site do not pause the timer (not modelled).
-  Entry: the complex's gate, when the template has rooms, is the acceleration gate of `DungeonRoomLayout`; a single-room site needs none (EVE:
-  the wiki's acceleration gate of a complex is not reproduced by a room layout).
+- **Complexes: variants** (`FwComplexVariants`, `Data/complexes.json`, `dungeons-warfare.json`, migration 0012; 2026-12-25). The 76 complexes have the client's rooms,
+  gate and capture point; their rules come from the complex pack of the reference (EveJS 261223.2). Each occupied system has one complex of each of six sizes (Scout, Small,
+  Medium, Large, Moderate, Open), drawn from the occupier's variants, preferably those of the system's state (front line, second line, rear guard). Without a match, any variant
+  of the size that requires no state is drawn. Capture time, capacity, victory points and loyalty points are the variant's. The pack marks the Scout ADV loyalty and victory
+  points and the Medium victory points as estimates. The next complex of a size opens 10 to 60 minutes after the last one ended, by the last variant and the system's state when
+  the tick checks, not when it was captured. An open complex keeps its variant when the system changes hands.
+- **Complexes: guards.** Two to four guards of each militia stand about 12 km either side of the capture point, within about 1 km of the authored places. They come when a pilot
+  is in the system. A destroyed guard returns after 90 to 240 s and is gone after its fifth death; one lost with its scene returns with no death counted. Guards attack the other
+  militia and neutral pilots, and spare their own side and NPCs or drones that have no militia. Their kills count for their militia's faction.
+- **Complexes: capture timer.** The timer runs for the militia that is alone within 30 km of the capture point, while no guard of the other militia is within 30 km of it (one tick
+  every 10 s, job `factionwarfare.complexes.tick`; attackers up, occupier down, at most one tick a step). The guards need not all be destroyed. Cloaking near the point is not
+  prevented, but a cloaked pilot does not capture. The site ends at once on capture, not when its pilots leave; one that is never captured ends after 24 h.
+- **Complexes: loyalty points.** Each winner at the point gets the variant's loyalty points from the militia's corporation: 150 percent on the front line, 100 percent in the second
+  line, 1 percent in the rear guard. More winners than the capacity share a full complex's total. Defenders of a system with no attacker points get nothing.
+- **Complexes: not built.** The Gallente election's data depots and Rampant Drone Fabricators (the client has only their objects; layout, waves, loot and schedule in the reference
+  are authored, and there is no election campaign here), and Small Interceptor-1 (14069 to 14072), for which the reference has no rules.
 - **Battlefield: project rules (built; the objective, archetype 67, is not built).** Live: `tests/test_fw_battlefield_walk.py` (eve_p4, MITM capture)
   takes a battlefield by its gate, checks the centre contest and both side points' faction holders, then wins it by holding the centre (FW_DESIGN "Battlefields"). The walk uses the staff-only `/tr me pos` QA tool to place pilots at the SDE-derived 80 km side points because ordinary movement from the room's entry would take roughly 70 s each way. The battlefield's site is a gated room of the SDE archetype 68
   (one of the nine battlefield templates of the owner catalog, chosen by the battlefield id); it starts with the first pilot in the system, as a complex's
@@ -5028,7 +5026,7 @@ donation sections it marks outdated. Design: `docs/project/FW_DESIGN.md`.
 - **Complexes: scan visibility.** An open complex is listed in the system's anomaly overlay (`map`, `scanMgr` and `taleMgr` GetAnomalies path) with the
   `CosmicAnomalyInfo` fields of EveJS `buildAnomalySiteInfo` (siteID and instanceID = the site's instance, dungeonID, archetypeID, difficulty, targetID =
   the first gate of its layout or empty, position at the origin). The position is not the complex's real place (no SDE coordinates).
-- **Complexes: victory points.** A capture by the attackers adds the size's victory points to the system's attacker points; a capture by the
+- **Complexes: victory points.** A capture by the attackers adds the variant's victory points to the system's attacker points; a capture by the
   defenders subtracts them (never below 0; wiki: the defenders' capture subtracts). The capture by the attackers notifies the pilots in the system
   with `OnFacWarDungeonCompleted(true, attackerFaction)`, the defenders' capture with `(false, occupier)` (client `fwWarzoneSvc.py`), and the
   victory point state (`OnVictoryPointStateUpdated`, client `fwVictoryPointSvc.py`) with the attacker points against the 75,000 threshold.
@@ -5037,25 +5035,19 @@ donation sections it marks outdated. Design: `docs/project/FW_DESIGN.md`.
    Per-pilot credit (project rule): the winning side's pilots inside the complex when its timer ends (the same presence as the timer) split the
    complex's victory points evenly, rounded down, and each row is added to `fw_pilot_daily` in the tick's transaction (`GetStats_Character` reads it).
    A defenders' capture credits the defending pilots the same way. The wiki gives the points to the complex, not to a pilot; the split is ours.
-   Not built: the LP share of a complex (the wiki text read gives no complex LP amount, so no LP is paid) and the corporation rows for complex
-   points (`fw_corporation_daily` is not written by the capture).
-- **Complexes: tests.** `FwComplexRulesTests` (3, pure), `FwComplexTickerTests` (3, eve_p4: capture by the attackers after 31 ticks with the
-  victory points, the pilot split of the points on the stats rows, capture by the defenders with the subtraction floor at 0 and the respawn after 30 minutes).
-
-
-- **Complexes: live capture walk (2026-10-17; rerun 2026-10-20).** `tools/headless-client/tests/test_fw_capture_walk.py` passed on the eve_p4 lane through tools/mitm; the rerun passed on eve_p3 using tools/dev/run-eve-live.sh without MITM: the pilot
+- **Complexes: tests.** `FwComplexTests`, `DungeonCatalogTests`, `DungeonWaveTests`, `BeyonceMovementWireTests`, and the Rust test `a_militia_guard_fights_the_other_side_only`.
+- **Complexes: live capture walk (2026-10-17; rerun 2026-10-20; both before the variants and guards of 2026-12-25).** `tools/headless-client/tests/test_fw_capture_walk.py` passed on the eve_p4 lane through tools/mitm; the rerun passed on eve_p3 using tools/dev/run-eve-live.sh without MITM: the pilot
   undocks, flies four gates to the nearest occupied system with an open scout complex, enlists in the occupier's enemy, warps to the complex gate, takes it,
   clears the three waves with the QA Smartbomb, and the capture timer completes; `OnFacWarDungeonCompleted (True, enemy)` is sent. Not checked: the EVE.js
   reference run (EveJS has no FW), the graphical client, and the per-pilot victory points.
 - **Complexes: site origin outside the star.** The system origin is the star's centre (SDE mapStars radius 298,500,000 m in the walked system). A site
   there put its pilots inside the star's collision, which pushed the ship back to the surface. A site now starts 1e9 m outside the star's surface on the
   system axis (`FwComplexSites.SiteOriginAsync`). Shortcut: the planets are not checked against the origin; upgrade if a site lands near a planet.
-- **Complexes: presence and the complex gate measure from the site's origin** (the dungeon instance's origin), not the system origin.
 - **Complexes: a site starts with the first pilot in its system.** A site started with no pilot has no scene for its NPC waves: the spawn is refused
   (`NO_SCENE`) and the wave fails the whole instance (the probe found every complex `failed`). The tick starts a complex's site once a pilot is in the system;
   until then the complex is open without a site (no scan row, no gate).
-- **Complexes: the current dungeon of a complex pilot** is the open complex inside its capture radius (the lowest instance). Shortcut: all complexes of a
-  system share one origin, so the pilot is inside all of them.
+- **Complexes: the current dungeon of a complex pilot** is the open complex inside its capture radius (the lowest instance). The complexes of a
+  system are 10,000 km apart by size.
 - **Acceleration gates: the entry gate is open.** The gate into the entry room of a site is not locked by the room's waves (the layout numbers its source as
   the entry room, which would lock it forever).
 - **Acceleration gates: a warp to a gate ends at the ship's range from the gate's centre.** The gate's radius (12,706 m) is its reach for a transit, not a stop.

@@ -150,7 +150,7 @@ public sealed class ShipSkinrDispatchTests
             Apply(104, 22, firstParty: 8); // Not in the observer's ballpark.
 
             var gateway = new ShipSkinrSequencingGateway(
-                source, skinr, null!, null!, new Dictionary<string, int>(), null!, "inventory",
+                source, skinr, null!, null!, new Dictionary<string, int>(), null!, schema,
                 null!, null!, new NoticeHub(), new CharacterSessions(), cache,
                 visibleShips: (_, _) => Task.FromResult<IReadOnlyList<long>>([101, 102, 103]));
             var answer = await gateway.Handlers()[Ship + "GetAllInBubbleRequest"](Request([]), CancellationToken.None);
@@ -159,6 +159,25 @@ public sealed class ShipSkinrDispatchTests
             Assert.Equal(new ulong[] { 101, 102 }, states.Select(state => Scalar(Message(state.Bytes, 2), 1)));
             Assert.Equal(7UL, Scalar(Message(Message(Message(states[0].Bytes, 3), 1), 1), 1));
             Assert.Equal(layout.ToArray(), Message(Message(Message(states[1].Bytes, 3), 2), 2).ToArray());
+
+            // a ship without a skin has a state of its own; only a ship that does not exist has none
+            await using var ship = source.CreateCommand($"CREATE TABLE {schema}.items (id bigint, owner_id bigint); INSERT INTO {schema}.items VALUES (103, 23)");
+            await ship.ExecuteNonQueryAsync();
+            Task<GatewayAnswer> StateOf(long id)
+            {
+                var identifier = new ProtoWriter();
+                identifier.Uint(1, (ulong)id);
+                var request = new ProtoWriter();
+                request.Message(1, identifier.ToArray());
+                return gateway.Handlers()[Ship + "GetRequest"](Request(request.ToArray()), CancellationToken.None);
+            }
+            var bare = await StateOf(103);
+            Assert.Equal(200u, bare.StatusCode);
+            var state = Message(bare.Payload, 1);
+            Assert.Equal(23UL, Scalar(Message(state, 1), 1));
+            Assert.Equal(103UL, Scalar(Message(state, 2), 1));
+            Assert.Equal(1UL, Scalar(Message(state, 3), 3));
+            Assert.Equal(404u, (await StateOf(105)).StatusCode);
         }
         finally
         {

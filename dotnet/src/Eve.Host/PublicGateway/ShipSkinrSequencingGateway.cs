@@ -142,7 +142,9 @@ internal sealed class ShipSkinrSequencingGateway(
         if (shipId <= 0) return Error(400, "INVALID_SHIP_IDENTIFIER", responseType);
         if (cosmetics is null) return Error(503, "SKIN_COSMETICS_UNAVAILABLE", responseType);
         if (ReadAppliedSkin(cosmetics, shipId) is not { } skin)
-            return Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
+            return await ShipOwnerAsync(shipId, cancellationToken) is { } owner
+                ? Success(responseType, EncodeShipSkinState(shipId, owner, 0, null, null)) // a ship without a skin has the state "no skin"
+                : Error(404, "SHIP_SKIN_STATE_NOT_FOUND", responseType);
         SkinDesign? design = null;
         if (!string.IsNullOrEmpty(skin.Hex))
         {
@@ -150,6 +152,13 @@ internal sealed class ShipSkinrSequencingGateway(
             if (design is null) return Error(404, "SKIN_DESIGN_NOT_FOUND", responseType);
         }
         return Success(responseType, EncodeShipSkinState(shipId, skin.Character, skin.FirstParty, skin.Hex, design?.Layout));
+    }
+
+    private async Task<long?> ShipOwnerAsync(long shipId, CancellationToken cancellationToken)
+    {
+        await using var command = source.CreateCommand($"SELECT owner_id FROM {_inventorySchema}.items WHERE id = $1");
+        command.Parameters.AddWithValue(shipId);
+        return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
     private sealed record AppliedShipSkin(long Ship, long Character, long FirstParty, string? Hex);

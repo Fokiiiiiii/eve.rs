@@ -4,7 +4,13 @@ use eve_marshal::{Descriptor, PackedColumn, PackedRow, Value, dbtype};
 use crate::security;
 use crate::ship::{DroneLink, NpcIdentity, Ship, ShipSpec};
 use crate::wire::{filetime, id, int, list, optional_id, real, text, tuple, word};
-use crate::world::{Body, BodyKind, Detail, SolarSystem};
+use crate::world::{
+    ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, BodyKind, Detail, HULL_VULNERABLE, MERCENARY_DEN_GROUP,
+    SKYHOOK_GROUP, SolarSystem, StructureStatus,
+};
+
+/// The dynamic fields the client's components read from a structure's slim item.
+const STRUCTURE_SLIM_FIELDS: [&str; 2] = ["component_activate", "component_reinforce"];
 
 type Entries = Vec<(&'static str, Value)>;
 
@@ -168,10 +174,18 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
         modules,
         closest_moon_id,
         jump_bridge_destination,
+        slim_fields,
     } = &body.detail
     else {
         return;
     };
+    if body.group_id == MERCENARY_DEN_GROUP {
+        // a deployable: it has an owner and the fields of its components, none of a structure
+        entries.push(("corpID", id(*corporation_id)));
+        entries.push(("allianceID", optional_id(*alliance_id)));
+        push_slim_fields(slim_fields, entries);
+        return;
+    }
     if *planet_id > 0 {
         // a customs office: an orbital of its planet, at the level the client's office window reads (the spaceport model)
         entries.push(("planetID", id(*planet_id)));
@@ -196,11 +210,45 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     entries.push(("timer", timer));
     entries.push(("unanchoring", status.unanchoring.map_or(Value::None, filetime)));
     entries.push(("repairing", status.repairing.map_or(Value::None, Value::Bool)));
+    if body.group_id == SKYHOOK_GROUP {
+        skyhook_fields(status, entries);
+    }
+    push_slim_fields(slim_fields, entries);
     if body.group_id == 1_406 {
         entries.push(("closestMoonID", optional_id(*closest_moon_id)));
     }
     if body.group_id == 1_408 {
         entries.push(("targetSolarsystemID", optional_id(i64::from(*jump_bridge_destination))));
+    }
+}
+
+/// The fields a skyhook's bracket reads: its state, its timer while the reinforcement runs, and what is left of its layers when that is known to be less
+/// than all of them.
+fn skyhook_fields(status: &StructureStatus, entries: &mut Entries) {
+    entries.push(("skyhook_state", int(i64::from(status.state))));
+    if let Some((start, end, paused)) = status.timer {
+        entries.push((
+            "skyhook_timer",
+            tuple([filetime(start), filetime(end), paused.map_or(Value::None, filetime)]),
+        ));
+    }
+    let left = match status.state {
+        ARMOR_REINFORCE | ARMOR_VULNERABLE => Some([0.0, 1.0, 1.0]),
+        HULL_VULNERABLE => Some([0.0, 0.0, 1.0]),
+        _ => None,
+    };
+    entries.push(("skyhook_damage", left.map_or(Value::None, |layers| tuple(layers.map(Value::Real)))));
+}
+
+/// The fields the host set on a structure. A name the client does not read from a structure is not sent.
+fn push_slim_fields(
+    fields: &std::collections::BTreeMap<String, crate::link::SlimValue>,
+    entries: &mut Entries,
+) {
+    for name in STRUCTURE_SLIM_FIELDS {
+        if let Some(value) = fields.get(name) {
+            entries.push((name, crate::deployable::slim_value(value)));
+        }
     }
 }
 

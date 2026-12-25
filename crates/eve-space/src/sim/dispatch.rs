@@ -2198,6 +2198,11 @@ impl Sim {
                         self.scenes.values_mut().find(|scene| scene.wormhole_index(item_id).is_some())
                 {
                     scene.set_wormhole_slim_field(item_id, name, value, now)
+                } else if recipient.is_none()
+                    && let Some(scene) =
+                        self.scenes.values_mut().find(|scene| scene.structure_index(item_id).is_some())
+                {
+                    scene.set_structure_slim_field(item_id, name, value, now)
                 } else {
                     self.scenes
                         .values_mut()

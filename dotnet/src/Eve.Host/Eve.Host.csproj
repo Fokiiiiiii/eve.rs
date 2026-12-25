@@ -67,6 +67,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Eve.Host.Tests" />
+    <InternalsVisibleTo Include="Eve.Services.Space.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Sentry" />

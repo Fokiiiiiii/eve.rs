@@ -12,6 +12,8 @@ A site has a `pool`, the part of a system's sites it is drawn for:
   combat, drones, ore      anomalies
   relic, data, gas         signatures that hold no NPCs
   ghost, booster, ded      signatures with NPCs; booster and ded sites may have rooms behind acceleration gates (`gated`)
+
+The tactical operations of the mercenary dens are written with the rooms: they replace the catalogue's entries, which have one room and no known NPCs.
 """
 
 import glob
@@ -29,6 +31,8 @@ OUT = os.path.join(DOTNET, "Eve.Services.Space", "Sites", "Data", "kspace-site-t
 ROOMS = os.path.join(DOTNET, "Eve.Dungeons", "Data", "catalog", "v1", "dungeons-sites.json")
 AUTHORITY = os.path.join(DOTNET, "Eve.Npc", "Data", "npc_authority.json")
 
+HULL = 9
+ACCELERATION_GATE = 17831
 ASTEROIDS, HARVESTABLE_CLOUD = 25, 711
 SCATTER_CONTAINER, SPAWN_CONTAINER = 1207, 306
 ARCHAEOLOGY, HACKING = 13278, 21718
@@ -52,6 +56,14 @@ EXPLORATION = {
     "Crumbling": ("relic", ["highsec"]), "Decayed": ("relic", ["lowsec"]), "Ruined": ("relic", ["nullsec"]),
     "Local": ("data", ["highsec"]), "Regional": ("data", ["lowsec"]), "Central": ("data", ["nullsec"]),
 }
+# the tactical operations of the mercenary dens: a scout, a wing, a heavy ship and a commander each. The client says where the rooms are, but not who is in them:
+# the ships are the ones the reference gives them, in its four waves
+OPERATIONS = {
+    12367: [86448, 86450, 86451, 86454],
+    12368: [86477, 86479, 86482, 86703],
+    12369: [86459, 86458, 86461, 86462],
+}
+OPERATION_WAVES = [[0, 1], [0, 1, 2], [0, 1, 1, 2], [3]]
 GHOST_BANDS = {"lesser": ["highsec"], "standard": ["lowsec"], "improved": ["nullsec"], "superior": []}
 
 
@@ -82,10 +94,12 @@ def gas_places(folder):
 class Npcs:
     """The profiles of the NPC table by pool, hull and rank: a wave of the packs names a profile, or only the hull of a ship."""
 
-    def __init__(self, types, groups):
+    def __init__(self, types, groups, hulls):
         with open(AUTHORITY, encoding="utf-8") as handle:
             table = json.load(handle)
         self.profiles = {profile["id"]: profile for profile in table["profiles"]}
+        # an NPC whose type has no hull cannot be shot: the host refuses the whole wave it is in
+        self.whole = {profile["id"] for profile in table["profiles"] if profile["shipTypeID"] in hulls}
         self.pools = {pool["id"]: [entry[0] for entry in pool["entries"]] for pool in table["pools"]}
         self.of_type = {}
         for profile in table["profiles"]:
@@ -99,11 +113,11 @@ class Npcs:
 
     def choose(self, query, hull, commander, seed):
         pool = query.replace("_standard", "")
-        found = [profile for profile in self.pools[pool] if self.rank(profile) == (hull, commander)]
+        found = [profile for profile in self.pools[pool] if profile in self.whole and self.rank(profile) == (hull, commander)]
         if commander and not found:
             # the pools leave the commanders out: any of the same faction
             faction = self.profiles[self.pools[pool][0]]["factionID"]
-            found = [key for key, profile in self.profiles.items() if profile["factionID"] == faction and self.rank(key) == (hull, True)]
+            found = [key for key, profile in self.profiles.items() if key in self.whole and profile["factionID"] == faction and self.rank(key) == (hull, True)]
         if not found:
             self.missing[(pool, hull, commander)] = self.missing.get((pool, hull, commander), 0) + 1
             return None
@@ -124,6 +138,8 @@ class Npcs:
                     counts[self.of_type[gun]] = counts.get(self.of_type[gun], 0) + 1
                 continue
             profile = entry.get("profileID") or self.choose(query, entry.get("hullClass"), bool(entry.get("commander")), seed + index // 3)
+            if profile in self.profiles and profile not in self.whole:
+                profile = self.choose(query, *self.rank(profile), seed + index // 3)
             if profile not in self.profiles:
                 return {"query": query.replace("_standard", ""), "amount": amount}
             counts[profile] = counts.get(profile, 0) + 1
@@ -135,8 +151,10 @@ class Npcs:
 def main():
     client, sde, packs = sys.argv[1:4]
     types, groups = rows(sde, "types"), rows(sde, "groups")
-    skills = {key: next((int(a["value"]) for a in row["dogmaAttributes"] if a["attributeID"] == 182), 0) for key, row in rows(sde, "typeDogma").items() if "dogmaAttributes" in row}
-    dungeons, texts, npcs = client_dungeons.read(client), client_dungeons.texts(client), Npcs(types, groups)
+    dogma = rows(sde, "typeDogma")
+    hulls = {key for key, row in dogma.items() if any(a["attributeID"] == HULL and a["value"] > 0 for a in row.get("dogmaAttributes", []))}
+    skills = {key: next((int(a["value"]) for a in row["dogmaAttributes"] if a["attributeID"] == 182), 0) for key, row in dogma.items() if "dogmaAttributes" in row}
+    dungeons, texts, npcs = client_dungeons.read(client), client_dungeons.texts(client), Npcs(types, groups, hulls)
     sites = []
 
     def objects_of(dungeon):
@@ -261,12 +279,23 @@ def main():
             site("ded", key, template["securityBands"], pirates=template["factionKey"], waves=waves_of(template, with_rooms(template)), rating=template["dedRating"],
                 rooms_of=with_rooms(template))
 
+    for key, ships in OPERATIONS.items():
+        room_of = {entry[0]: room for room, objects in dungeons[key]["rooms"] for entry in objects}
+        gate = next(entry[0] for entry in objects_of(dungeons[key]) if entry[1] == ACCELERATION_GATE)
+        behind = next(f"room:{room}" for room, _ in dungeons[key]["rooms"] if room != room_of[gate])
+        found = []
+        for wave in OPERATION_WAVES:
+            counts = [{"profileId": npcs.of_type[ships[ship]], "count": wave.count(ship)} for ship in sorted(set(wave))]
+            found.append((behind, {"amount": len(wave), "profileCounts": counts}))
+        gates = [{"id": gate, "policy": {"destinationRoomKey": behind}}]
+        catalogue.append(dungeon_of(key, {"siteSceneProfile": {"gateProfiles": gates}}, room_of, found))
+
     sites.sort(key=lambda row: (row["pool"], row["dungeonId"]))
     with open(OUT, "w", encoding="utf-8", newline="\n") as handle:
         handle.write('{"templates": [\n' + ",\n".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in sites) + "\n]}\n")
     with open(ROOMS, "w", encoding="utf-8", newline="\n") as handle:
         lines = lambda index: ",\n".join(json.dumps(pair[index], ensure_ascii=False, separators=(",", ":")) for pair in sorted(catalogue, key=lambda pair: pair[0]["dungeonID"]))
-        handle.write('{"schema": "eve.dungeon-catalog.dungeon.v1", "dungeons": [\n' + lines(0) + '\n], "layoutProfiles": [\n' + lines(1) + "\n]}\n")
+        handle.write('{"schema": "eve.dungeon-catalog.dungeon.v1", "replaces": ' + json.dumps(sorted(OPERATIONS)) + ', "dungeons": [\n' + lines(0) + '\n], "layoutProfiles": [\n' + lines(1) + "\n]}\n")
     for pool, found in itertools.groupby(sites, key=lambda row: row["pool"]):
         found = list(found)
         exact = [wave for row in found for wave in list(row["waves"]) + row.get("response", [])]

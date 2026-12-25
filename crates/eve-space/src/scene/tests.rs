@@ -4048,6 +4048,83 @@ fn a_customs_office_is_an_orbital_of_its_planet_with_the_planet_and_level_in_its
     assert_eq!(field("groupID"), Some(crate::wire::int(1_025)));
 }
 
+fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crate::link::StructurePlacement {
+    let mut placement = structure_placement(scene, NOON);
+    placement.group_id = group_id;
+    placement.type_id = type_id;
+    placement.planet_id = 40_486_618;
+    placement.status = crate::world::StructureStatus { state: 210, ..Default::default() };
+    placement.limits.per_second = [5.0e6; 3];
+    placement
+}
+
+fn structure_field(scene: &Scene, name: &str) -> Option<Value> {
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    crate::slim::body_entries(&scene.system, body).into_iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+}
+
+#[test]
+fn a_skyhook_is_reinforced_when_its_shield_is_empty_and_can_be_shot_afterwards() {
+    let mut scene = scene();
+    let placement = reinforced_once_placement(&scene, 4_736, 81_080);
+    scene.place_structure(placement, NOON);
+    assert_eq!(structure_field(&scene, "categoryID"), Some(crate::wire::int(46)));
+    assert_eq!(structure_field(&scene, "skyhook_state"), Some(crate::wire::int(210)));
+
+    let told = scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON);
+    assert!(
+        matches!(told[..], [Out::StructureDamaged { depleted: Some(crate::health::Layer::Shield), .. }]),
+        "{told:?}"
+    );
+    let left = scene.structure_health[&STRUCTURE].state_at(NOON);
+    assert_eq!((left.shield, left.armor, left.structure), (0.0, 1.0, 1.0), "the armor took nothing");
+    assert!(scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
+
+    let timer = Some((NOON, NOON + 10 * SECOND, None));
+    let reinforced = crate::world::StructureStatus { state: 211, timer, ..Default::default() };
+    scene.bind(SESSION, NOON + SECOND);
+    scene.set_structure_state(STRUCTURE, reinforced, NOON + SECOND);
+    assert!(structure_field(&scene, "skyhook_timer").is_some());
+
+    let open = crate::world::StructureStatus { state: 212, ..Default::default() };
+    scene.set_structure_state(STRUCTURE, open, NOON + 11 * SECOND);
+    assert!(structure_field(&scene, "skyhook_timer").is_none());
+    let told = scene.damage_structure(STRUCTURE, [500_000.0, 0.0, 0.0, 0.0], NOON + 12 * SECOND);
+    assert!(
+        told.iter().any(|out| matches!(
+            out,
+            Out::StructureDamaged { depleted: Some(crate::health::Layer::Structure), .. }
+        )),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_mercenary_den_is_a_deployable_with_its_component_fields_and_reports_its_shield_once_a_second() {
+    use crate::link::SlimValue;
+    let mut scene = scene();
+    let placement = reinforced_once_placement(&scene, 4_810, 85_230);
+    scene.place_structure(placement, NOON);
+    assert_eq!(structure_field(&scene, "categoryID"), Some(crate::wire::int(22)));
+    assert_eq!(structure_field(&scene, "state"), None, "a den has no structure state");
+
+    scene.bind(SESSION, NOON);
+    let active = SlimValue::Tuple(vec![SlimValue::Bool(true), SlimValue::None]);
+    let told = scene.set_structure_slim_field(STRUCTURE, "component_activate".into(), active.clone(), NOON);
+    assert_eq!(action_names(&told[0]), ["OnSlimItemChange"]);
+    assert!(structure_field(&scene, "component_activate").is_some());
+    assert!(scene.set_structure_slim_field(STRUCTURE, "component_activate".into(), active, NOON).is_empty());
+
+    let hit = |scene: &mut Scene, at| scene.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], at, 7).0;
+    let told = hit(&mut scene, NOON);
+    let [Out::StructureDamaged { depleted: None, attack: Some(attack), .. }] = &told[..] else {
+        panic!("{told:?}")
+    };
+    assert!((attack.shield - 0.9).abs() < 1e-3 && attack.aggressor_id == 7);
+    assert!(hit(&mut scene, NOON + SECOND / 2).is_empty(), "a second has one report");
+    assert_eq!(hit(&mut scene, NOON + SECOND).len(), 1);
+}
+
 #[test]
 fn a_pilot_who_comes_in_gets_structures_placed_while_it_was_away_in_set_state() {
     let baseline = scene().bind(SESSION, NOON);

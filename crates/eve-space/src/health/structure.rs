@@ -3,6 +3,7 @@
 //! repair-pause damage (SDE 3354-3356) is reported, so the host can pause that layer's repair.
 use super::{Applied, Condition, Damage, DamageState, Health, Layer, Layers, Vitals};
 use crate::scene::TICKS_PER_SECOND;
+use crate::world::{ARMOR_REINFORCE, ARMOR_VULNERABLE, HULL_VULNERABLE, SHIELD_VULNERABLE};
 
 /// What each layer (shield, armor, hull) takes in one second at most, and the damage a second must reach on a layer before its repair pauses.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,18 +62,23 @@ impl StructureHealth {
     pub(crate) fn set_layer(&mut self, state: i32, now: i64) {
         let mut condition = Condition::FULL;
         match state {
-            2 | 101 | 102 | 113..=116 => {
+            2 | 101 | 102 | 113..=116 | HULL_VULNERABLE => {
                 condition.shield_charge = 0.0;
                 condition.armor_damage = 1.0;
             }
-            111 | 112 => condition.shield_charge = 0.0,
-            110 => {}
+            111 | 112 | ARMOR_REINFORCE | ARMOR_VULNERABLE => condition.shield_charge = 0.0,
+            110 | SHIELD_VULNERABLE => {}
             _ => return,
         }
         self.health.condition = condition;
         self.health.at = now;
         self.health.recharge_s =
             if condition.shield_charge == 0.0 { 0.0 } else { self.health.tau_ms * 0.005 };
+    }
+
+    /// Whether a hit has already landed in the second of `now`.
+    pub(crate) fn hit_this_second(&self, now: i64) -> bool {
+        self.second == now.div_euclid(TICKS_PER_SECOND) && self.taken.iter().any(|taken| *taken > 0.0)
     }
 
     /// What the client is told of the structure's health (as for a ship).

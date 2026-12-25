@@ -39,6 +39,9 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
 {
     /// <summary>The cosmic site whose rooms the dungeon is (its content instance), or null.</summary>
     public long? SiteId { get; init; }
+
+    /// <summary>What started the dungeon, for the feature that waits for its end, or null.</summary>
+    public string? StartedBy { get; init; }
 }
 
 /// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
@@ -286,23 +289,24 @@ public sealed class DungeonWaveDirector
     /// <summary>
     /// <see cref="StartForSystemAsync(int, double[], long, string, TimeSpan, CancellationToken)"/> in the caller's transaction (a feature's job starts its sites in the same
     /// commit as its own rows, and holds no second connection while it does). The rooms of a cosmic site (<paramref name="siteId"/>) hold their own waves: each comes
-    /// at the anchor of its room.
+    /// at the anchor of its room; so do the waves of a dungeon with <paramref name="startedBy"/>, which its end carries (<see cref="DungeonInstanceData.StartedBy"/>).
     /// </summary>
     public async Task<DungeonStart> StartForSystemAsync(int solarSystemId, double[] origin, long dungeonID, string uniqueKey, TimeSpan lifetime, NpgsqlConnection connection,
-        NpgsqlTransaction transaction, CancellationToken cancellationToken = default, long? siteId = null)
+        NpgsqlTransaction transaction, CancellationToken cancellationToken = default, long? siteId = null, string? startedBy = null)
     {
         if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
         {
             return Refused(refusal);
         }
         var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
-        if (siteId is not null && _catalog.GetDungeon(dungeonID) is DungeonFound { Dungeon: var dungeon })
+        if ((siteId is not null || startedBy is not null) && _catalog.GetDungeon(dungeonID) is DungeonFound { Dungeon: var dungeon })
         {
             var anchors = RoomAnchorsOf(dungeonID, origin);
             var roomOf = dungeon.Waves.Where(wave => wave is { WaveIndex: not null, RoomKey: not null }).ToDictionary(wave => wave.WaveIndex!.Value, wave => wave.RoomKey!);
             data = data with
             {
                 SiteId = siteId,
+                StartedBy = startedBy,
                 Waves = [.. data.Waves.Select(wave => roomOf.TryGetValue(wave.WaveIndex, out var room) && anchors.TryGetValue(room, out var anchor) ? wave with { Origin = anchor } : wave)],
             };
         }

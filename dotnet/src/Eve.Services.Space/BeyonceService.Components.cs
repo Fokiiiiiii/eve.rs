@@ -9,9 +9,12 @@ public sealed partial class BeyonceService
     /// <summary>The link of a CRAB, from a client's component call (<c>InitiateLink</c> and <c>InitiateLinkQuick</c> are one link in EVE.js); set by the composition.</summary>
     public Func<ClientSession, long, Task>? InitiateBeaconLink { get; set; }
 
+    /// <summary>A call of the <c>mercenaryDen</c> component: the den, the method and its arguments; set by the composition.</summary>
+    public Func<ClientSession, long, string, IReadOnlyList<PyValue>, CancellationToken, Task<PyValue>>? CallMercenaryDen { get; set; }
+
     /// <summary>
     /// <c>CallComponentFromClient(itemID, componentName, methodName)</c> (eve-logic <c>remoteBallpark.CallComponentFromClient</c>): the host currently serves
-    /// the link of a CRAB; component calls without a host provider return None.
+    /// the link of a CRAB and the extraction of a mercenary den; component calls without a host provider return None.
     /// </summary>
     [Method("CallComponentFromClient")]
     public async ValueTask<PyValue> CallComponentFromClient(ServiceCall call)
@@ -24,6 +27,10 @@ public sealed partial class BeyonceService
         if (component == "linkWithShip" && method is "InitiateLink" or "InitiateLinkQuick" && InitiateBeaconLink is { } link)
         {
             await link(call.Session, (long)itemId);
+        }
+        if (component == "mercenaryDen" && CallMercenaryDen is { } den)
+        {
+            return await den(call.Session, (long)itemId, method, [.. Enumerable.Range(3, 2).Select(call.Arg)], call.Cancellation);
         }
         return None;
     }

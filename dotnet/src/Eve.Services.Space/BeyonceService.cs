@@ -28,6 +28,30 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         _ => null,
     };
 
+    /// <summary>
+    /// The activity of a <c>DungeonInstanceIdentifier</c> of the mode "external activity": an object whose state holds the mode and, as its value, a <c>uuid.UUID</c>,
+    /// whose own state is one whole number. Null for anything else.
+    /// </summary>
+    internal static Guid? ExternalActivity(PyValue value)
+    {
+        if (State(value, "evedungeons.common.instance_identifier.DungeonInstanceIdentifier") is not { } identifier
+            || JsSemantics.PlainText(identifier.GetValueOrDefault("_mode") ?? PyNone.Instance) != "_MODE_EXTERNAL_ACTIVITY"
+            || State(identifier.GetValueOrDefault("_value"), "uuid.UUID")?.GetValueOrDefault("int") is not { } whole)
+            return null;
+        System.Numerics.BigInteger? number = whole switch { PyInt small => small.Value, PyLong large => large.Value, PyBigInteger wide => wide.Value, _ => null };
+        if (number is not { Sign: >= 0 } id || id.GetByteCount(isUnsigned: true) > 16)
+            return null;
+        var bytes = new byte[16];
+        var digits = id.ToByteArray(isUnsigned: true, isBigEndian: true);
+        digits.CopyTo(bytes, 16 - digits.Length);
+        return new Guid(bytes, bigEndian: true);
+
+        static Dictionary<string, PyValue>? State(PyValue? value, string className) =>
+            value is PyObjectEx { Kind: ObjectExKind.Ex2, Header: PyTuple { Items: [PyTuple { Items: [PyToken token] }, PyDict state] } } && token.Value == className
+                ? state.Entries.Where(entry => entry.Key is PyStr or PyBytes).ToDictionary(entry => JsSemantics.PlainText(entry.Key)!, entry => entry.Value)
+                : null;
+    }
+
     /// <summary>Resolves an active bookmark the caller may use. The host supplies the access-checked lookup.</summary>
     public Func<ServiceCall, long, CancellationToken, Task<BookmarkWarpTarget?>>? BookmarkTargetForCharacter { get; set; }
 
@@ -39,6 +63,12 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
     /// <summary>Resolves an active universe site instance to its current-system warp point.</summary>
     public Func<long, int, CancellationToken, Task<WarpCoordinates?>>? EpicInstanceForSystem { get; set; }
+
+    /// <summary>Whether a character has a mercenary den by that id in the system.</summary>
+    public Func<long, long, int, bool>? OwnsMercenaryDen { get; set; }
+
+    /// <summary>Where the site of an activity of the public gateway is, for its owner in the system of the activity; it is made when nobody has warped there yet.</summary>
+    public Func<ClientSession, Guid, int, CancellationToken, Task<WarpCoordinates?>>? ExternalActivitySite { get; set; }
 
     /// <summary>Resolves a published anomaly by its overlay item ID or its scanner code in the pilot's system.</summary>
     public Func<int, long, string?, CancellationToken, Task<WarpCoordinates?>>? AnomalyWarpForSystem { get; set; }
@@ -505,7 +535,8 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         if (space.IsInAbyssalRun(call.Session))
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(SpaceSessions.AbyssalWarpBlockedMessage)));
         var type = JsSemantics.PlainText(call.Arg(0));
-        if (type is not ("item" or "bookmark" or "char" or "position" or "coords" or "scan" or "launch" or "epinstance" or "moonMiningPoint"))
+        var activity = type == "externalDungeon" ? ExternalActivity(call.Arg(1)) : null;
+        if (activity is null && type is not ("item" or "bookmark" or "char" or "position" or "coords" or "scan" or "launch" or "epinstance" or "moonMiningPoint" or "mercenaryDen"))
         {
             throw WarpRefusal();
         }
@@ -514,7 +545,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         var coordinate = coordinateSubject ? Coordinates(call.Arg(1)) : null;
 
         var scanCode = type == "scan" ? JsSemantics.StringValue(call.Arg(1)) : null;
-        var requestedTarget = coordinateSubject || scanCode is not null ? null : Number(call.Arg(1));
+        var requestedTarget = coordinateSubject || scanCode is not null || activity is not null ? null : Number(call.Arg(1));
         if (coordinateSubject)
         {
             if (coordinate is not { } parsedPoint
@@ -532,11 +563,11 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 throw WarpRefusal();
             }
         }
-        else if (requestedTarget is not { } targetNumber
+        else if (activity is null && (requestedTarget is not { } targetNumber
             || !double.IsFinite(targetNumber)
             || targetNumber <= 0
             || targetNumber > long.MaxValue
-            || targetNumber != Math.Truncate(targetNumber))
+            || targetNumber != Math.Truncate(targetNumber)))
         {
             throw WarpRefusal();
         }
@@ -607,6 +638,23 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 throw WarpRefusal();
             }
             coordinate = launch;
+        }
+        else if (activity is { } activityId)
+        {
+            if (callerSystem is not { } activitySystem || ExternalActivitySite is null
+                || await ExternalActivitySite(call.Session, activityId, activitySystem, call.Cancellation) is not { } place)
+            {
+                throw WarpRefusal();
+            }
+            coordinate = place;
+        }
+        else if (type == "mercenaryDen")
+        {
+            // the den itself is the target; its window offers the warp to its owner only
+            if (callerSystem is not { } denSystem || OwnsMercenaryDen?.Invoke(characterId, targetId, denSystem) != true)
+            {
+                throw WarpRefusal();
+            }
         }
         else if (type is "epinstance" or "moonMiningPoint")
         {

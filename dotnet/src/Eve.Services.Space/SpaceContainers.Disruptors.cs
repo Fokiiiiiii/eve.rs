@@ -44,6 +44,8 @@ public sealed partial class SpaceContainers
     /// <summary>The group of the Mobile Observatory (SDE 4107; its type is 58904).</summary>
     private const int MobileObservatoryGroup = 4107;
 
+    private const int OrbitalSkyhookGroup = 4736, MercenaryDenGroup = 4810;
+
     /// <summary>The group of the player control towers (SDE 365; the Amarr Control Tower is 12235).</summary>
     private const int ControlTowerGroup = 365;
 
@@ -152,6 +154,8 @@ public sealed partial class SpaceContainers
         {
             return null;
         }
+        if (type.GroupId is OrbitalSkyhookGroup or MercenaryDenGroup)
+            return LaunchOrbital is { } launchOrbital ? await launchOrbital(session, itemId, item.TypeId, type.GroupId, cancellationToken) : throw Unavailable();
         var starbaseModule = type.CategoryId == StarbaseCategoryId && type.GroupId != ControlTowerGroup && type.EffectIds.Contains(AnchorDropForStructuresEffectId);
         if (type.GroupId is not (MobileWarpDisruptorGroup or MobileCynoInhibitorGroup or MobileCynoBeaconGroup or MobileObservatoryGroup or ControlTowerGroup or AnalysisBeaconRules.Group) && !starbaseModule)
             return null;

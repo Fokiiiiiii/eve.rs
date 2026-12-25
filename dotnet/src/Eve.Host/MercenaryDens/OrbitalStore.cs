@@ -1,0 +1,101 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Eve.Data;
+using Npgsql;
+
+namespace Eve.Host.MercenaryDens;
+
+/// <summary>Something a pilot deployed that the store keeps by its item.</summary>
+public interface IDeployedOrbital
+{
+    long ItemId { get; }
+    int SolarSystemId { get; }
+}
+
+/// <summary>
+/// The skyhooks or the mercenary dens: all of them in memory, each written through to its row of the sovereignty schema. A change runs alone (<see cref="ChangeAsync"/>), and what is
+/// in memory changes only when the row is committed.
+/// </summary>
+public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, string table) where T : class, IDeployedOrbital
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly ConcurrentDictionary<long, T> _all = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public IReadOnlyCollection<T> All => [.. _all.Values];
+
+    public T? Get(long itemId) => _all.GetValueOrDefault(itemId);
+
+    public async Task LoadAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Sql.In(schema, $"SELECT data FROM {{schema}}.{table}"));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var row = JsonSerializer.Deserialize<T>(reader.GetString(0), Json) ?? throw new InvalidOperationException($"an empty row in {table}");
+            _all[row.ItemId] = row;
+        }
+    }
+
+    public async Task AddAsync(T row, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await Sql.ExecuteAsync(connection, null, Sql.In(schema, $"INSERT INTO {{schema}}.{table} (item_id, solar_system_id, data) VALUES ($1, $2, $3::jsonb)"),
+                cancellationToken, row.ItemId, row.SolarSystemId, JsonSerializer.Serialize(row, Json));
+            _all[row.ItemId] = row;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Changes a row, with what else belongs to the change in the same transaction (<paramref name="with"/>; false there undoes it). Answers the row before and after, or null when there
+    /// is no such row or nothing was changed.
+    /// </summary>
+    public async Task<(T Before, T After)?> ChangeAsync(
+        long itemId, Func<T, T> change, Func<NpgsqlConnection, NpgsqlTransaction, T, Task<bool>>? with = null, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (Get(itemId) is not { } before || change(before) is not { } after || (ReferenceEquals(after, before) && with is null))
+                return null;
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await Sql.ExecuteAsync(connection, transaction, Sql.In(schema, $"UPDATE {{schema}}.{table} SET data = $2::jsonb WHERE item_id = $1"),
+                cancellationToken, itemId, JsonSerializer.Serialize(after, Json));
+            if (with is not null && !await with(connection, transaction, after))
+                return null;
+            await transaction.CommitAsync(cancellationToken);
+            _all[itemId] = after;
+            return (before, after);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> RemoveAsync(long itemId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (Get(itemId) is null)
+                return false;
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await Sql.ExecuteAsync(connection, null, Sql.In(schema, $"DELETE FROM {{schema}}.{table} WHERE item_id = $1"), cancellationToken, itemId);
+            return _all.TryRemove(itemId, out _);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+}

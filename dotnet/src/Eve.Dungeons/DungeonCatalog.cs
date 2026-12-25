@@ -64,6 +64,13 @@ public sealed class DungeonCatalog
         {
             DungeonFile content = Read<DungeonFile>(open, file);
             Expect(content.Schema, DungeonSchema, file);
+            foreach (long replaced in content.Replaces)
+            {
+                if (!catalog._dungeons.Remove(replaced) || content.Dungeons.All(dungeon => dungeon.DungeonID != replaced))
+                {
+                    throw new InvalidDataException($"{file} replaces dungeon {replaced}, which is not in the catalog or not in the file");
+                }
+            }
             foreach (Dungeon dungeon in content.Dungeons)
             {
                 if (dungeon.DungeonID <= 0 || !catalog._dungeons.TryAdd(dungeon.DungeonID, dungeon))

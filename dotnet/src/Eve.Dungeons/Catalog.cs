@@ -20,6 +20,10 @@ public sealed record DungeonFile(
     /// <summary>The layout profiles of the file's own dungeons (the cosmic sites with rooms); the other files have theirs in the file of the manifest.</summary>
     [JsonPropertyName("layoutProfiles")]
     public IReadOnlyList<DungeonLayoutProfile> LayoutProfiles { get; init; } = [];
+
+    /// <summary>The dungeons of the file that take the place of an entry of an earlier file.</summary>
+    [JsonPropertyName("replaces")]
+    public IReadOnlyList<long> Replaces { get; init; } = [];
 }
 
 public sealed record Dungeon(

@@ -269,6 +269,7 @@ internal sealed partial class CharacterServicesComposition
                     FormationSkillLevels = skills.LevelsForCharactersAsync,
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
                     InitiateBeaconLink = AnalysisBeaconLink,
+                    CallMercenaryDen = CallDenComponentAsync,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
                     AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
                     AnomalyEntranceForSystem = (system, site, code, token) => fwComplexAnomalies?.ResolveAsync(system, site, code, token)
@@ -277,6 +278,9 @@ internal sealed partial class CharacterServicesComposition
                         ? (systemId, siteId, token) => scanContainers.RestoreSiteContainersAsync(systemId, siteId, token)
                         : null,
                     MoonMiningPointForSystem = (moonId, systemId, token) => ResolveMoonMiningPointForSystemAsync(sde, moonId, systemId, token),
+                    OwnsMercenaryDen = (character, den, system) => mercenaryDens?.Of(character, den)?.SolarSystemId == system,
+                    ExternalActivitySite = (session, activity, system, token) => mercenaryOperations?.SiteAsync(session, activity, system, token)
+                        ?? Task.FromResult<WarpCoordinates?>(null),
                     EpicInstanceForSystem = async (instanceId, systemId, token) =>
                     {
                         if (cosmicSites is not { } sites)

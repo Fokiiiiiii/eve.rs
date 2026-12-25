@@ -183,7 +183,7 @@ public sealed class DungeonCatalogTests
     {
         var nameOnly = Catalog.Dungeons.SelectMany(d => d.Props).Where(p => p.TypeID is null).ToList();
         var typed = Catalog.Dungeons.SelectMany(d => d.Props).Where(p => p.TypeID is not null).ToList();
-        Assert.Equal(14453, nameOnly.Count);
+        Assert.Equal(14453 - 9, nameOnly.Count); // less those of the three operations of the mercenary dens, which the client's rooms replace
         Assert.Equal(931, typed.Count);
         Assert.All(nameOnly, prop => Assert.NotEmpty(prop.TypeNameCandidates));
     }
@@ -193,11 +193,11 @@ public sealed class DungeonCatalogTests
     {
         var dungeons = Catalog.Dungeons.ToList();
         Assert.Equal(3049 + 285, dungeons.Sum(d => d.Gates.Count));
-        Assert.Equal(7085 + 223, dungeons.Sum(d => d.Waves.Count)); // the cosmic sites with rooms, + the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
+        Assert.Equal(7085 + 223 + 9, dungeons.Sum(d => d.Waves.Count)); // the cosmic sites with rooms, + the derived on-load waves of dungeons 3533 (DEVIATIONS X7) and 3957 (X8)
         Assert.Equal(1161, dungeons.Sum(d => d.MiningLocks.Count));
         Assert.Equal(287, dungeons.Sum(d => d.Containers.Count));
         Assert.Equal(17, dungeons.Sum(d => d.Hazards.Count));
-        Assert.Equal(5219, dungeons.Sum(d => d.LootProfiles.Count));
+        Assert.Equal(5219 - 3, dungeons.Sum(d => d.LootProfiles.Count));
     }
 
     [Fact]
@@ -210,7 +210,7 @@ public sealed class DungeonCatalogTests
         foreach (JsonElement file in manifest.GetProperty("dungeonFiles").EnumerateArray())
         {
             JsonElement content = ReadRaw(assembly, file.GetString()!);
-            AssertFields(content, "dungeon file", "schema", "dungeons", "layoutProfiles");
+            AssertFields(content, "dungeon file", "schema", "replaces", "dungeons", "layoutProfiles");
             foreach (JsonElement dungeon in content.GetProperty("dungeons").EnumerateArray())
             {
                 AssertFields(dungeon, "dungeon", "dungeonID", "archetypeID", "difficulty", "siteFamily", "siteKind", "entryObjectTypeID", "entryRoomKey",

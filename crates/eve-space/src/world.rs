@@ -35,6 +35,23 @@ pub enum BodyKind {
 pub const STRUCTURE_CATEGORY: i32 = 65;
 /// SDE build 3396210 typeDogma marks capital-sized hulls with this attribute.
 const ATTRIBUTE_IS_CAPITAL_SIZE: i64 = 1785;
+/// The category of a deployable (`categoryID` 22 in the client).
+pub const DEPLOYABLE_CATEGORY: i32 = 22;
+/// The group of the orbital skyhook (SDE 4736): an orbital of its planet.
+pub const SKYHOOK_GROUP: i32 = 4_736;
+/// The group of the mercenary den (SDE 4810): a deployable that is shot and reinforced like a structure.
+pub const MERCENARY_DEN_GROUP: i32 = 4_810;
+/// The states of a body that is reinforced once, when its shield is first empty (the client's `orbitalSkyhook/const.py`): the shield can be shot, the armor
+/// timer runs and nothing can be shot, the armor can be shot, the hull can be shot. Any other state (it is being built) cannot be shot.
+pub const SHIELD_VULNERABLE: i32 = 210;
+pub const ARMOR_REINFORCE: i32 = 211;
+pub const ARMOR_VULNERABLE: i32 = 212;
+pub const HULL_VULNERABLE: i32 = 214;
+
+/// Whether a group is reinforced once, by the states above.
+pub const fn reinforced_once(group_id: i32) -> bool {
+    matches!(group_id, SKYHOOK_GROUP | MERCENARY_DEN_GROUP)
+}
 /// The category of an orbital (a customs office of a planet, categoryOrbital 46 in the client's constants).
 pub const ORBITAL_CATEGORY: i32 = 46;
 
@@ -67,6 +84,8 @@ pub enum Detail {
         /// The moon the Standup Moon Drill aims at, zero when no refinery profile exists.
         closest_moon_id: i64,
         jump_bridge_destination: i32,
+        /// The dynamic slim-item fields the host set (`SetSlimField`), by name.
+        slim_fields: std::collections::BTreeMap<String, crate::link::SlimValue>,
     },
     Stargate {
         destination_system: i32,

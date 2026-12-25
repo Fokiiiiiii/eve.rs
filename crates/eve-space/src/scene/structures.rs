@@ -5,10 +5,14 @@ use std::sync::Arc;
 use eve_destiny::Vec3;
 
 use super::{Out, Scene, SessionId};
-use crate::health::{Damage, StructureHealth};
+use crate::health::{Damage, Layer, StructureHealth};
 use crate::link::{StructureAttack, StructurePlacement};
 use crate::payload;
-use crate::world::{Body, BodyKind, Detail, ORBITAL_CATEGORY, STRUCTURE_CATEGORY, StructureStatus};
+use crate::world::{
+    ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, BodyKind, DEPLOYABLE_CATEGORY, Detail, HULL_VULNERABLE,
+    MERCENARY_DEN_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, STRUCTURE_CATEGORY, StructureStatus,
+    reinforced_once,
+};
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
 const FW_CONTROL_BUNKER_VULNERABLE_STATE: i32 = 110;
@@ -204,7 +208,9 @@ impl Scene {
         }
         let mut health =
             StructureHealth::new(placement.vitals, placement.shield_recharge_ms, placement.limits, now);
-        if placement.planet_id == 0 && placement.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID {
+        if reinforced_once(placement.group_id)
+            || (placement.planet_id == 0 && placement.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID)
+        {
             health.set_layer(placement.status.state, now);
         }
         let [x, y, z] = placement.position;
@@ -212,7 +218,13 @@ impl Scene {
             id: placement.structure_id,
             type_id: placement.type_id,
             group_id: placement.group_id,
-            category_id: if placement.planet_id > 0 { ORBITAL_CATEGORY } else { STRUCTURE_CATEGORY },
+            category_id: if placement.group_id == MERCENARY_DEN_GROUP {
+                DEPLOYABLE_CATEGORY
+            } else if placement.planet_id > 0 {
+                ORBITAL_CATEGORY
+            } else {
+                STRUCTURE_CATEGORY
+            },
             owner_id: placement.owner_id,
             name: placement.name,
             kind: BodyKind::Structure,
@@ -227,6 +239,7 @@ impl Scene {
                 modules: placement.modules,
                 closest_moon_id: placement.closest_moon_id,
                 jump_bridge_destination: placement.jump_bridge_destination,
+                slim_fields: std::collections::BTreeMap::new(),
             },
         };
         let stamp = self.next_stamp(now);
@@ -283,10 +296,15 @@ impl Scene {
         let body = &self.system.bodies[index];
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
-            && body.category_id == STRUCTURE_CATEGORY
-            && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
-            && (previous.state != status.state
-                || (status.state == 110 && previous.timer.is_some() && status.timer.is_none()))
+            && (if reinforced_once(body.group_id) {
+                previous.state != status.state
+                    && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
+            } else {
+                body.category_id == STRUCTURE_CATEGORY
+                    && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
+                    && (previous.state != status.state
+                        || (status.state == 110 && previous.timer.is_some() && status.timer.is_none()))
+            })
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
             let before = health.state_at(at);
@@ -308,6 +326,33 @@ impl Scene {
             out.extend(self.announce_damage_state(&subject, at));
         }
         out
+    }
+
+    /// The host sets a dynamic slim-item field of a structure (`SetSlimField`). A value already set is not told again.
+    pub(crate) fn set_structure_slim_field(
+        &mut self,
+        structure_id: i64,
+        name: String,
+        value: crate::link::SlimValue,
+        at: i64,
+    ) -> Vec<Out> {
+        let Some(index) = self.structure_index(structure_id) else { return Vec::new() };
+        let Detail::Structure { slim_fields, .. } = &self.system.bodies[index].detail else {
+            return Vec::new();
+        };
+        if slim_fields.get(&name) == Some(&value) {
+            return Vec::new();
+        }
+        let stamp = self.next_stamp(at);
+        let system = Arc::make_mut(&mut self.system);
+        if let Detail::Structure { slim_fields, .. } = &mut system.bodies[index].detail {
+            slim_fields.insert(name, value);
+        }
+        let change = payload::structure_slim_change(stamp, system, index);
+        self.structure_audience()
+            .into_iter()
+            .map(|session| Self::update(session, vec![change.clone()]))
+            .collect()
     }
 
     /// The host refreshes the fitted module tuples and refinery target moon on the slim item.
@@ -364,23 +409,48 @@ impl Scene {
         {
             return (Vec::new(), None);
         }
+        let reinforced_state = match &body.detail {
+            Detail::Structure { status, .. } if reinforced_once(body.group_id) => Some(status.state),
+            _ => None,
+        };
+        if reinforced_state
+            .is_some_and(|state| !matches!(state, SHIELD_VULNERABLE | ARMOR_VULNERABLE | HULL_VULNERABLE))
+        {
+            return (Vec::new(), None);
+        }
         let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
         let attack_state = match &body.detail {
             Detail::Structure { status, .. }
-                if body.category_id == STRUCTURE_CATEGORY && aggressor_id > 0 =>
+                if (body.category_id == STRUCTURE_CATEGORY || reinforced_state.is_some())
+                    && aggressor_id > 0 =>
             {
                 Some(status.state)
             }
             _ => None,
         };
         let before = attack_state.map(|_| health.state_at(now));
-        let Some(hit) = health.apply(now, raw) else { return (Vec::new(), None) };
+        // the host limits the notices itself, and has to know that it is shot and what is left: one report a second
+        let first_of_second = !health.hit_this_second(now);
+        let Some(mut hit) = health.apply(now, raw) else { return (Vec::new(), None) };
+        if reinforced_state == Some(SHIELD_VULNERABLE) && hit.emptied.contains(&Layer::Shield) {
+            // the hit that empties the shield starts the reinforcement and does nothing to the armor and the hull
+            health.set_layer(ARMOR_REINFORCE, now);
+            hit.emptied = vec![Layer::Shield];
+            hit.taken.armor = 0.0;
+            hit.taken.structure = 0.0;
+            let system = Arc::make_mut(&mut self.system);
+            if let Detail::Structure { status, .. } = &mut system.bodies[index].detail {
+                // no further hit lands before the host answers with the timer
+                status.state = ARMOR_REINFORCE;
+            }
+        }
         let applied = Some(hit.taken.shield + hit.taken.armor + hit.taken.structure);
         if hit.emptied.is_empty() {
             let attack = attack_state.zip(before).and_then(|(state, before)| {
                 let after = health.state_at(now);
                 // Only the active layer counts. The shield starts a repair window below 95%.
                 let starts_attack = match state {
+                    _ if reinforced_state.is_some() => first_of_second,
                     110 => before.shield >= 0.95 && after.shield < 0.95 && hit.taken.shield > 0.0,
                     112 => before.armor >= 1.0 && hit.taken.armor > 0.0,
                     102 | 114..=116 => before.structure >= 1.0 && hit.taken.structure > 0.0,

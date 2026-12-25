@@ -256,7 +256,7 @@ fn slim_item(deployable: &Deployable, category: i32) -> Value {
 }
 
 /// A dynamic slim-item field's value as the client reads it.
-fn slim_value(value: &SlimValue) -> Value {
+pub(crate) fn slim_value(value: &SlimValue) -> Value {
     match value {
         SlimValue::None => Value::None,
         SlimValue::Int(number) => id(*number),

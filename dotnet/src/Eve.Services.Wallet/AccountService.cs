@@ -170,6 +170,9 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
             // "Planetary Import/Export Tax: {o1} imported to / exported from {arg1}"; the owner corporation sees the payer first.
             [96] = JournalOwnerOrderRule.CounterpartyFirstForCorporationWallet,
             [97] = JournalOwnerOrderRule.CounterpartyFirstForCorporationWallet,
+            // "{name1} rewarded {name2} for services performed", "Corporation tax on {name} rewards"
+            [99] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            [103] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
             [117] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
             // "Fee paid by {o1} for use of {o2} reprocessing facility"
             [127] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,

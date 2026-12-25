@@ -108,7 +108,22 @@ public sealed class EmptyLoginRewardCallbacks : ILoginRewardCallbacks
         SeasonalLoginCampaignClaimRequest request, CancellationToken cancellationToken = default) => ValueTask.FromResult(false);
 }
 
-public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, long>>>? pendingLoyaltyPoints = null) : IService
+/// <summary>A row of the loyalty point log of the incursions, with the client's numbers: the event (<c>appLogConst</c>), the kind of site and the reason of a refusal.</summary>
+public sealed record RewardLpLogEntry(long DateMs, long TaleId, int SolarSystemId, int RewardId, int NameMessageId, int EventTypeId)
+{
+    public string DungeonName { get; init; } = "";
+    public int Pilots { get; init; }
+    public int? Refusal { get; init; }
+    public int? RefusalData { get; init; }
+    public long Stored { get; init; }
+    public long Paid { get; init; }
+}
+
+/// <param name="pendingLoyaltyPoints">The points that each of the asked pools keeps for a character.</param>
+/// <param name="loyaltyPointLog">The loyalty point log of a character, the newest row first.</param>
+public sealed class RewardsService(
+    Func<long, IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, long>>>? pendingLoyaltyPoints = null,
+    Func<long, CancellationToken, Task<IReadOnlyList<RewardLpLogEntry>>>? loyaltyPointLog = null) : IService
 {
     private const int LoyaltyPointsRewardType = 1;
 
@@ -121,16 +136,41 @@ public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, 
     public ValueTask<PyValue> CallAsync(ServiceCall call) => call.Method switch
     {
         "GetDelayedRewardsByGroupIDs" => DelayedRewardsAsync(call),
-        "GetRewardLPLogs" => ValueTask.FromResult<PyValue>(new PyList([])),
+        "GetRewardLPLogs" => LoyaltyPointLogAsync(call),
         _ => ValueTask.FromResult<PyValue>(PyNone.Instance),
     };
+
+    /// <summary><c>GetRewardLPLogs()</c>: the rows of the incursion log of the wallet and the journal (<c>lpIncursionsPanel.UpdateIncursionLPLog</c>).</summary>
+    private async ValueTask<PyValue> LoyaltyPointLogAsync(ServiceCall call)
+    {
+        if (loyaltyPointLog is null || call.Session.CharacterId is not { } characterId)
+        {
+            return new PyList([]);
+        }
+        static PyValue Optional(int? value) => value is { } number ? new PyInt(number) : PyNone.Instance;
+        var rows = await loyaltyPointLog(characterId, call.Cancellation);
+        return new PyList(rows.Select(row => Py.KeyVal(
+            ("date", new PyLong(DateTimeOffset.FromUnixTimeMilliseconds(row.DateMs).ToFileTime())),
+            ("taleID", Py.Number(row.TaleId)),
+            ("solarSystemID", new PyInt(row.SolarSystemId)),
+            ("rewardID", new PyInt(row.RewardId)),
+            // the client takes an int for a message id and anything else for a label
+            ("rewardMessageKey", new PyInt(row.NameMessageId)),
+            ("dungeonName", new PyStr(row.DungeonName)),
+            ("eventTypeID", new PyInt(row.EventTypeId)),
+            ("numberOfPlayers", new PyInt(row.Pilots)),
+            ("disqualifierType", Optional(row.Refusal)),
+            ("disqualifierData", Optional(row.RefusalData)),
+            ("lpAmountAddedToPool", Py.Number(row.Stored)),
+            ("lpAmountPayedOut", Py.Number(row.Paid)))).ToArray());
+    }
 
     /// <summary>
     /// <c>GetDelayedRewardsByGroupIDs(groupIDs)</c>: the typed delayed-reward rows for each group with points to show.
     /// </summary>
     private async ValueTask<PyValue> DelayedRewardsAsync(ServiceCall call)
     {
-        if (pendingLoyaltyPoints is null)
+        if (pendingLoyaltyPoints is null || call.Session.CharacterId is not { } characterId)
         {
             return new PyDict([]);
         }
@@ -150,7 +190,7 @@ public sealed class RewardsService(Func<IReadOnlyList<long>, CancellationToken, 
         {
             return new PyDict([]);
         }
-        var pending = await pendingLoyaltyPoints(groupIds, call.Cancellation);
+        var pending = await pendingLoyaltyPoints(characterId, groupIds, call.Cancellation);
         return new PyDict(pending.Where(group => group.Value > 0).Select(group => new KeyValuePair<PyValue, PyValue>(
             Py.Number(group.Key),
             new PyList([Py.KeyVal(("rewardTypeID", new PyInt(LoyaltyPointsRewardType)), ("rewardQuantity", Py.Number(group.Value)))]))).ToArray());

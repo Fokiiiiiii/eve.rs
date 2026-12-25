@@ -344,7 +344,10 @@ public sealed partial class SpaceSessions
         var profile = npc.Profile ?? throw new InvalidOperationException("A non-Abyssal NPC has no catalog profile.");
         var kill = new NpcKill(killer?.CharacterId ?? 0, npc.TypeId, profile, npc.SolarSystemId, destroyed.ShipId);
         var now = NpcDeathTime(destroyed);
-        var death = new NpcDeath(kill, npc.SiteId, destroyed, now, attackers, damageTaken);
+        var death = new NpcDeath(kill, npc.SiteId, destroyed, now, attackers, damageTaken)
+        {
+            OnGrid = NpcDeathSettlingAsync is null ? null : GridPilots(destroyed.OnGridCharacterIds, npc.SolarSystemId),
+        };
         async Task<NpcDeath> CaptureSharersAsync(CancellationToken token) =>
             profile.Bounty > 0 && profile.BountyPayoutMultiplier > 0
                 ? death with { BountySharers = await NpcBountySharersAsync(kill.FinalBlowCharacterId, destroyed, token) }
@@ -364,9 +367,33 @@ public sealed partial class SpaceSessions
     private const int LiminalDamavikTypeId = 52182;
     private const int TriglavianSurveyDatabaseTypeId = 48121;
     private sealed record NpcDeath(NpcKill Kill, long SiteId, SimDestroyed Destroyed, long OccurredAtMs,
-        IReadOnlyList<ShipKillmailAttacker> Attackers, double DamageTaken, long[]? BountySharers = null);
+        IReadOnlyList<ShipKillmailAttacker> Attackers, double DamageTaken, long[]? BountySharers = null)
+    {
+        public IReadOnlyList<NpcGridPilot>? OnGrid { get; init; }
+    }
     private sealed record PochvenWreckDeath(SimDestroyed Destroyed, long KillerCharacterId,
         IReadOnlyList<ShipKillmailAttacker> Attackers, double DamageTaken);
+
+    /// <summary>
+    /// A death of a profiled NPC while it is settled, before it is announced as <c>npc.killed</c>: a feature that pays for a part in it writes what it needs in the same transaction.
+    /// </summary>
+    public Func<EventContext, SettledNpcDeath, CancellationToken, Task>? NpcDeathSettlingAsync { get; set; }
+
+    /// <summary>The last remote assistance a pilot started for another one: whom, where and when. It counts as long as the damage of the killmails does.</summary>
+    private readonly ConcurrentDictionary<long, (long Aided, int SolarSystemId, long AtMs)> _lastAid = new();
+
+    private IReadOnlyList<NpcGridPilot> GridPilots(IReadOnlyList<long>? characterIds, int solarSystemId)
+    {
+        var now = _nowUnixMs();
+        var fileTime = FileTimeNow();
+        var onGrid = (characterIds ?? []).ToHashSet();
+        return onGrid.Count == 0 ? [] : _pilots.Values.Where(pilot => onGrid.Contains(pilot.CharacterId)).DistinctBy(pilot => pilot.CharacterId)
+            .Select(pilot => new NpcGridPilot(pilot.CharacterId,
+                pilot.TypeId == CharacterShips.CapsuleTypeId || _statics.Type(pilot.TypeId)?.GroupId == CapsuleGroup,
+                IsCloaked(pilot, fileTime),
+                _lastAid.TryGetValue(pilot.CharacterId, out var aid) && aid.SolarSystemId == solarSystemId && now - aid.AtMs <= KillmailDamageLedgerTtlMs ? aid.Aided : 0))
+            .ToList();
+    }
 
     private long NpcDeathTime(SimDestroyed destroyed) =>
         destroyed.OccurredAtFiletime > 0
@@ -444,6 +471,9 @@ public sealed partial class SpaceSessions
             new ShipKillmailEvent(null, profile.CorporationId, profile.AllianceId, profile.FactionId, kill.ShipId, kill.NpcTypeId,
                 kill.SolarSystemId, death.OccurredAtMs, death.DamageTaken, death.Destroyed.KillerShipId, death.Attackers, items, bounty),
             $"ship:{kill.ShipId}", token);
+        if (NpcDeathSettlingAsync is { } settling)
+            await settling(context, new SettledNpcDeath(kill.ShipId, kill.SolarSystemId, death.OccurredAtMs, death.Destroyed.KillerShipId > 0, death.Attackers,
+                death.OnGrid ?? []), token);
         await context.PublishAsync("npc.killed", new { characterId = kill.FinalBlowCharacterId, typeId = kill.NpcTypeId,
             profile = profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = death.SiteId == 0 ? (long?)null : death.SiteId,
             bounty = profile.Bounty },

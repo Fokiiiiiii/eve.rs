@@ -22,8 +22,9 @@ public sealed class RewardsServiceTests
     [Fact]
     public async Task Delayed_rewards_include_the_lp_type_and_omit_empty_groups()
     {
-        var service = new RewardsService((groups, _) =>
+        var service = new RewardsService((characterId, groups, _) =>
         {
+            Assert.Equal(456, characterId);
             Assert.Equal([8L, 9L], groups);
             return Task.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long> { [8] = 400, [9] = 0 });
         });
@@ -33,6 +34,28 @@ public sealed class RewardsServiceTests
         var expected = new PyDict([new(new PyInt(8),
             new PyList([Py.KeyVal(("rewardTypeID", new PyInt(1)), ("rewardQuantity", new PyInt(400)))]))]);
         Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(reply));
+    }
+
+    [Fact]
+    public async Task The_loyalty_point_log_has_the_fields_the_incursion_panel_reads()
+    {
+        var service = new RewardsService(loyaltyPointLog: (characterId, _) =>
+        {
+            Assert.Equal(456, characterId);
+            return Task.FromResult<IReadOnlyList<RewardLpLogEntry>>(
+            [
+                new(Now.ToUnixTimeMilliseconds(), 7, 30_000_142, 1, 545502, 312) { DungeonName = "Nation Mining Colony", Pilots = 10, Stored = 1_400 },
+                new(Now.ToUnixTimeMilliseconds(), 7, 30_000_142, 1, 545502, 315) { DungeonName = "Nation Mining Colony", Pilots = 10, Refusal = 2, RefusalData = 29 },
+            ]);
+        });
+
+        var reply = await service.CallAsync(Call("GetRewardLPLogs"));
+
+        PyValue Row(int eventType, PyValue refusal, PyValue data, int stored) => Py.KeyVal(
+            ("date", new PyLong(Time(Now))), ("taleID", new PyInt(7)), ("solarSystemID", new PyInt(30_000_142)), ("rewardID", new PyInt(1)),
+            ("rewardMessageKey", new PyInt(545502)), ("dungeonName", new PyStr("Nation Mining Colony")), ("eventTypeID", new PyInt(eventType)), ("numberOfPlayers", new PyInt(10)),
+            ("disqualifierType", refusal), ("disqualifierData", data), ("lpAmountAddedToPool", new PyInt(stored)), ("lpAmountPayedOut", new PyInt(0)));
+        Assert.Equal(MarshalCodec.Encode(new PyList([Row(312, PyNone.Instance, PyNone.Instance, 1_400), Row(315, new PyInt(2), new PyInt(29), 0)])), MarshalCodec.Encode(reply));
     }
 
     [Theory]

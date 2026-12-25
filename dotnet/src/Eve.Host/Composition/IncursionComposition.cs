@@ -1,10 +1,43 @@
+using System.Text.Json.Nodes;
 using Eve.Data;
+using Eve.Events;
+using Eve.Services.Space.Incursions;
 using Npgsql;
 
 namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    /// <summary>The payout of the incursion sites on the wallets, the loyalty points, the fleets and the corporations of the host.</summary>
+    private IncursionRewards IncursionPayout(string spaceSchema) =>
+        new(source, spaceSchema, economyWallets, loyaltyPoints)
+        {
+            FleetsOf = (connection, transaction, characterIds, token) => fleetStore.FleetIdsAsync(connection, transaction, characterIds, token),
+            TaxTermsOf = async (characterId, token) =>
+            {
+                var member = await corporations.MemberAsync(characterId, token);
+                var corporation = member is null ? null : await corporations.GetAsync(member.CorporationId, token);
+                return corporation is null
+                    ? new IncursionTaxTerms(0, false, 0, 0)
+                    : new IncursionTaxTerms(corporation.Id, corporation.IsNpc, corporation.TaxRate, corporation.IsNpc ? 0 : corporation.LoyaltyPointTaxRate);
+            },
+            NotifyFreedAsync = NotifyConstellationFreedAsync,
+        };
+
+    /// <summary>"Liberation of ... complete" from CONCORD (<c>notificationTypeIncursionCompletedMsg</c>, <c>ParamIncursionCompletedNotification</c>), with the first ten pilots.</summary>
+    private async Task NotifyConstellationFreedAsync(EventContext context, long incursionId, int solarSystemId, IReadOnlyList<long> pilots, IReadOnlyList<IncursionHonour> honours,
+        CancellationToken cancellationToken)
+    {
+        const int incursionCompleted = 91, miscellaneous = 4;
+        if (notificationMailbox is { } mailbox)
+            await mailbox.WriteNotificationsAsync(Eve.Wallet.LoyaltyPointStore.ConcordIssuerId, incursionCompleted, miscellaneous, pilots, $"incursion-freed:{incursionId}",
+                new JsonObject
+                {
+                    ["solarSystemID"] = solarSystemId,
+                    ["topTen"] = new JsonArray([.. honours.Select(honour => (JsonNode)new JsonArray(honour.CharacterId, honour.LoyaltyPoints))]),
+                }, cancellationToken, context);
+    }
+
     /// <summary>The top of each system's collidable celestial bodies on the Y axis, using the simulation's SDE coordinates.</summary>
     private static async Task<IReadOnlyDictionary<int, double>> ReadIncursionCelestialEdgesAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyList<int> systems, CancellationToken cancellationToken)

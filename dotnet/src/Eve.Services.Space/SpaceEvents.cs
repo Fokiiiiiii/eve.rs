@@ -53,6 +53,14 @@ public sealed record ShipKillmailAttacker(
     long SourceShipId, int ShipTypeId, int WeaponTypeId, double DamageDone,
     double? SecurityStatus, long LastHitOrder, long? WarFactionId = null);
 
+/// <summary>A pilot on the grid of a destroyed NPC, as the pilot was then.</summary>
+/// <param name="AidedCharacterId">The pilot this one gave remote assistance to last, or 0.</param>
+public sealed record NpcGridPilot(long CharacterId, bool Capsule, bool Cloaked, long AidedCharacterId);
+
+/// <summary>A destroyed NPC with those who hurt it and those who were there.</summary>
+public sealed record SettledNpcDeath(long ShipId, int SolarSystemId, long OccurredAtMs, bool HasKiller, IReadOnlyList<ShipKillmailAttacker> Attackers,
+    IReadOnlyList<NpcGridPilot> OnGrid);
+
 /// <summary>The durable input captured at a ship's destruction boundary.</summary>
 /// <param name="VictimWarFactionId">The victim's effective war faction at destruction; null for an older event without this snapshot.</param>
 public sealed record ShipKillmailEvent(

@@ -42,12 +42,13 @@ public partial class HostServerTests
     public async Task Delayed_incursion_rewards_return_the_rows_consumed_by_the_journal_through_host_dispatch()
     {
         IReadOnlyList<long> requested = [];
-        var service = new RewardsService((groupIds, _) =>
+        var service = new RewardsService((characterId, groupIds, _) =>
         {
+            Assert.Equal(90_000_001, characterId);
             requested = groupIds;
             return Task.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long> { [9001] = 250_000 });
         });
-        Start(configure: registry => registry.Register(service));
+        Start(configure: registry => registry.Register(service), sessionOpened: session => session.CharacterId = 90_000_001);
         var (front, open) = await OpenFrontAsync();
 
         var rewards = Assert.IsType<PyDict>(await HostRpcAsync(

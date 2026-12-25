@@ -277,6 +277,10 @@ public sealed class DungeonWaveDirector
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
     }
 
+    /// <summary>The dungeon instance an NPC's ship came in a wave of, in the caller's transaction, or null. Its kill ends that: after <c>npc.killed</c> there is none.</summary>
+    public async Task<long?> InstanceOfShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId, CancellationToken cancellationToken = default) =>
+        await Sql.ScalarAsync(connection, transaction, Q("SELECT instance_id FROM {schema}.dungeon_wave_npcs WHERE ship_id = $1"), cancellationToken, shipId) as long?;
+
     /// <summary>The dungeon an NPC's ship came in a wave of, or null.</summary>
     public async Task<long?> DungeonOfShipAsync(long shipId, CancellationToken cancellationToken = default)
     {

@@ -720,7 +720,7 @@ internal sealed partial class CharacterServicesComposition
             await Eve.Services.Space.Incursions.IncursionDirector.MigrateAsync(source, spaceSchema);
             stargateGraph = await Eve.Universe.StargateGraph.LoadAsync(sde);
             var incursions = new Eve.Services.Space.Incursions.IncursionDirector(source, foundations.Content, foundations.Scheduler, dungeonWaves, foundations.Events, solarSystems,
-                stargateGraph, spaceSchema, ReadIncursionCelestialEdgesAsync);
+                stargateGraph, spaceSchema, ReadIncursionCelestialEdgesAsync) { Rewards = IncursionPayout(spaceSchema) };
             await incursions.AttachAsync();
             incursionDirector = incursions;
             var incursionNotices = new IncursionNotices(characterSessions, incursions.ReadActiveAsync,
@@ -728,6 +728,7 @@ internal sealed partial class CharacterServicesComposition
             characterEntryHooks.Add(incursionNotices);
             incursions.NotifyChangedAsync = incursionNotices.OnChangedAsync;
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
+            spaceSessions.NpcDeathSettlingAsync = incursions.OnNpcDeathAsync;
             if (cosmicSites is { } sitesOfWaves)
             {
                 // the NPC waves of the sites: a kill of a site's NPC is counted by the content runtime; the next wave starts when one is done

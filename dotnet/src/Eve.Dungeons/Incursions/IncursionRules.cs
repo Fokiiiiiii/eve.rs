@@ -41,9 +41,6 @@ public static class IncursionRules
     public const int VanguardSceneType = 3;
     public const int StagingSceneType = 4;
 
-    /// <summary>The reward group of a staging incursion (the client's <c>REWARD_SCOUT</c>, the reward table of the scout sites).</summary>
-    public const long StagingRewardGroupId = 8;
-
     public const long AggressorFactionId = 500019;
 
     public const long TemplateClassId = 2;

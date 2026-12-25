@@ -164,6 +164,36 @@ public class ProjectedHostTests
         Assert.Equal([6, 73, 54], effect.OnChanges.Select(c => c.AttributeId));
     }
 
+    [PgFact]
+    public async Task An_npc_death_names_the_pilot_whom_a_repairer_on_the_grid_was_helping()
+    {
+        var (rig, session, character, module) = await ReadyAsync(RemoteArmorRepairer);
+        await using var _ = rig;
+        rig.Space.Events = rig.Events;
+        var shooter = await rig.NewCharacterAsync("Repaired shooter", 2);
+        var shooterSession = await WeaponHostTests.InSpaceAsync(rig, shooter, 2);
+        var shooterShip = shooterSession.GetInt("shipid")!.Value;
+        var settled = new List<SettledNpcDeath>();
+        rig.Space.NpcDeathSettlingAsync = (_, death, _) =>
+        {
+            settled.Add(death);
+            return Task.CompletedTask;
+        };
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, module, "shipModuleRemoteArmorRepairer", shooterShip, 1000, CancellationToken.None));
+        Assert.Null((await rig.Space.SpawnNpcsAsync(shooterSession, "Blood Visionary", 1, CancellationToken.None)).Error);
+        var npc = rig.Sim.Heard.OfType<SimSpawn>().Last().Ship;
+
+        rig.Sim.Say(new SimDestroyed(1UL << 62, npc.ShipId, 0, [0, 0, 0], [1, 0, 0], 47, shooterShip, ShipTypeId: npc.TypeId, SimulationOwned: false)
+        {
+            OnGridCharacterIds = [character.CharacterId, shooter.CharacterId],
+        });
+        await rig.Space.QuiesceAsync();
+        await rig.Events.PumpAsync();
+
+        Assert.Equal([new(character.CharacterId, false, false, shooter.CharacterId), new(shooter.CharacterId, false, false, 0)],
+            Assert.Single(settled).OnGrid.OrderByDescending(pilot => pilot.AidedCharacterId));
+    }
+
       [PgFact]
       public async Task Remote_armor_repair_of_a_suspect_requires_partial_safety_and_records_after_activation()
       {

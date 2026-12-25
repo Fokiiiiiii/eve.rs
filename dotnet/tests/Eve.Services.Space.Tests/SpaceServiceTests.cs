@@ -3225,6 +3225,10 @@ public class SpaceServiceTests
             await Join(optOutMember, wingOne, squadTwo, Eve.Services.Space.FleetStore.Member);
             await Join(otherWingMember, wingTwo, squadThree, Eve.Services.Space.FleetStore.Member);
             await Join(dockedMember, wingOne, squadOne, Eve.Services.Space.FleetStore.Member);
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+                Assert.Equal(new Dictionary<long, long> { [squadMember.CharacterId] = fleetId },
+                    await store.FleetIdsAsync(connection, transaction, [squadMember.CharacterId, long.MaxValue], CancellationToken.None));
             Assert.NotNull(await store.SetMemberOptionsAsync(fleetId, optOutMember.CharacterId, acceptsFleetWarp: false));
             Assert.False((await store.SnapshotAsync(fleetId))!.Members
                 .Single(member => member.CharacterId == optOutMember.CharacterId).AcceptsFleetWarp);

@@ -57,6 +57,31 @@ public class NpcBountyHostTests
     }
 
     [PgFact]
+    public async Task A_death_is_settled_with_the_pilots_on_its_grid_before_it_is_announced()
+    {
+        var (rig, killer, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var settled = new List<SettledNpcDeath>();
+        rig.Space.Events = rig.Events;
+        rig.Space.NpcDeathSettlingAsync = (context, death, _) =>
+        {
+            Assert.NotNull(context.Transaction);
+            settled.Add(death);
+            return Task.CompletedTask;
+        };
+        var spawn = await SpawnAsync(rig, session, "Blood Visionary");
+
+        rig.Sim.Say(Destroyed(spawn, killer.ShipId) with { OnGridCharacterIds = [killer.CharacterId, 999] });
+        await rig.Space.QuiesceAsync();
+        await rig.Events.PumpAsync();
+
+        var death = Assert.Single(settled);
+        Assert.Equal((spawn.Ship.ShipId, true), (death.ShipId, death.HasKiller));
+        // a pilot the host does not know in space is not there
+        Assert.Equal(new NpcGridPilot(killer.CharacterId, false, false, 0), Assert.Single(death.OnGrid));
+    }
+
+    [PgFact]
     public async Task Bounty_shares_go_only_to_fleet_members_on_the_npc_grid_and_a_replayed_kill_does_not_pay_again()
     {
         var (rig, killer, session) = await InSpaceAsync();

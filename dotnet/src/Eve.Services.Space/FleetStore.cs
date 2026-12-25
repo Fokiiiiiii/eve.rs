@@ -629,6 +629,19 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         return members;
     }
 
+    /// <summary>The fleet of each of the characters that is in one, in the caller's transaction.</summary>
+    public async Task<IReadOnlyDictionary<long, long>> FleetIdsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, IReadOnlyCollection<long> characterIds,
+        CancellationToken cancellationToken)
+    {
+        await using var command = Command(connection, transaction,
+            $"SELECT character_id, fleet_id FROM {_schema}.fleet_members WHERE character_id = ANY($1)", characterIds.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var fleets = new Dictionary<long, long>();
+        while (await reader.ReadAsync(cancellationToken))
+            fleets[reader.GetInt64(0)] = reader.GetInt64(1);
+        return fleets;
+    }
+
     public async Task<IReadOnlyList<long>> BountySharersAsync(long hunterId, CancellationToken cancellationToken)
     {
         var members = await MembersOfCharacterAsync(hunterId, cancellationToken);

@@ -89,9 +89,11 @@ internal sealed partial class CharacterServicesComposition
 
     private IReadOnlyList<IService> RewardRpc() =>
     [
-            new RewardsService(async (groupIds, token) => incursionDirector is { } directorOfIncursions
-                ? await directorOfIncursions.PendingLoyaltyPointsAsync(groupIds, token)
-                : new Dictionary<long, long>()),
+            new RewardsService(
+                async (characterId, poolIds, token) => incursionDirector?.Rewards is { } rewards
+                    ? await rewards.PendingAsync(characterId, poolIds, token)
+                    : new Dictionary<long, long>(),
+                async (characterId, token) => incursionDirector?.Rewards is { } rewards ? await rewards.LogOfAsync(characterId, token) : []),
             new Eve.Services.Core.LoginCampaignMgrService(storeRuntime),
             new Eve.Services.Core.SeasonalLoginCampaignMgrService(storeRuntime),
             new StoreOffersService(

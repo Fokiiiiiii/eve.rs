@@ -12,6 +12,7 @@ using Eve.Scheduler;
 using Eve.Services.Space.Incursions;
 using Eve.Services.Space.Waves;
 using Eve.Universe;
+using Eve.Wallet;
 using Npgsql;
 using System.Text.Json.Nodes;
 
@@ -21,7 +22,7 @@ namespace Eve.Services.Space.Tests;
 /// The Sansha incursions on the durable runtime (B-L1, B-S1): the capacity of each band, the phases in time, the respawn window, the staging sites as dungeons of the wave
 /// runtime, a restart over the same records, and the rows the map and the rewards read. The clock is the test's and the NPCs are the test's fake spawner's.
 /// </summary>
-public sealed class IncursionDirectorTests
+public sealed partial class IncursionDirectorTests
 {
     private const long Start = 1_700_000_000_000;
     private static readonly TimeSpan Mobilized = TimeSpan.FromHours(48);
@@ -78,7 +79,7 @@ public sealed class IncursionDirectorTests
         {
             Assert.Equal((long)IncursionRules.StateEstablished, row["state"]!.GetValue<long>());
             Assert.Equal(0.0, row["influence"]!.GetValue<double>());
-            Assert.Equal(IncursionRules.StagingRewardGroupId, row["rewardGroupID"]!.GetValue<long>());
+            Assert.Equal(row["taleID"]!.GetValue<long>(), row["rewardGroupID"]!.GetValue<long>());
             var band = rig.BandOf(row);
             Assert.All(row["incursedSystems"]!.AsArray(), system =>
                 Assert.Equal(band, IncursionRules.BandOf(rig.Systems.Get((int)system!.GetValue<long>())!.Security)));
@@ -252,22 +253,6 @@ public sealed class IncursionDirectorTests
     }
 
     [PgFact]
-    public async Task A_pending_loyalty_point_answer_names_the_groups_of_the_live_incursions_and_none_after_they_are_gone()
-    {
-        await using var rig = await IncursionRig.CreateAsync();
-        await rig.RunDueAsync();
-
-        var live = await rig.Director.PendingLoyaltyPointsAsync([IncursionRules.StagingRewardGroupId, 99]);
-        var group = Assert.Single(live);
-        Assert.Equal(IncursionRules.StagingRewardGroupId, group.Key);
-        Assert.Equal(0, group.Value);
-
-        rig.Advance(Mobilized + Established + Withdrawing);
-        await rig.RunDueAsync();
-        Assert.Empty(await rig.Director.PendingLoyaltyPointsAsync([IncursionRules.StagingRewardGroupId]));
-    }
-
-    [PgFact]
     public async Task The_map_reports_the_live_incursions_through_the_host_read_model_and_nothing_once_they_are_gone()
     {
         await using var rig = await IncursionRig.CreateAsync();
@@ -280,7 +265,7 @@ public sealed class IncursionDirectorTests
         {
             var fields = FieldsOf(item);
             Assert.Equal((long)IncursionRules.StateEstablished, Int(fields["state"]));
-            Assert.Equal(IncursionRules.StagingRewardGroupId, Int(fields["rewardGroupID"]));
+            Assert.Equal(Int(fields["taleID"]), Int(fields["rewardGroupID"]));
         });
         var rowset = Assert.IsType<PyObject>(await map.CallAsync(WireCall("GetSystemsInIncursions")));
         var lines = Assert.IsType<PyList>(FieldsOf(rowset)["lines"]).Items;
@@ -416,7 +401,6 @@ public sealed class IncursionDirectorTests
         Assert.DoesNotContain(await rig.ReadActiveAsync(), r => r["taleID"]!.GetValue<long>() == tale);
         Assert.Equal("mothership_defeated", await rig.EndReasonAsync(tale));
         // no loyalty point is owed: CCP pays by fleet damage and gives no amount, so the pending value stays zero
-        Assert.Equal(0L, await rig.CountLivePendingLpAsync());
 
         // the band's next incursion comes 12 to 36 hours later, as after any end
         rig.Advance(TimeSpan.FromHours(36) + TimeSpan.FromMinutes(1));
@@ -612,7 +596,7 @@ public sealed class IncursionDirectorTests
     }
 
     /// <summary>The incursion runtime over its own schemas, the director attached, a clock the test moves; a restart makes new runtime objects over the same records.</summary>
-    private sealed class IncursionRig : IAsyncDisposable
+    private sealed partial class IncursionRig : IAsyncDisposable
     {
         private readonly NpgsqlDataSource _source;
         private readonly string[] _schemas;
@@ -651,12 +635,13 @@ public sealed class IncursionDirectorTests
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
             var id = Guid.NewGuid().ToString("N")[..12];
-            string[] schemas = ["inc_sch_" + id, "inc_evt_" + id, "inc_cnt_" + id, "inc_wav_" + id, "inc_inc_" + id];
+            string[] schemas = ["inc_sch_" + id, "inc_evt_" + id, "inc_cnt_" + id, "inc_wav_" + id, "inc_inc_" + id, "inc_wal_" + id];
             await DurableScheduler.MigrateAsync(source, schemas[0]);
             await EventBus.MigrateAsync(source, schemas[1]);
             await ContentRuntime.MigrateAsync(source, schemas[2]);
             await DungeonWaveDirector.MigrateAsync(source, schemas[3]);
             await IncursionDirector.MigrateAsync(source, schemas[4]);
+            await PgWalletStore.MigrateAsync(source, schemas[5]);
             var rig = new IncursionRig(source, schemas, unit, isolateNullSystem, catalog);
             await rig.AttachAsync();
             return rig;
@@ -670,12 +655,13 @@ public sealed class IncursionDirectorTests
             };
             return new IncursionDirector(_source, Content, Scheduler, Waves, Bus, Systems, Stargates(Systems, _isolateNullSystem), _schemas[4],
                 (_, _, systems, _) => Task.FromResult<IReadOnlyDictionary<int, double>>(systems.ToDictionary(system => system, _ => CelestialEdge)),
-                () => RandomUnit < 0 ? _random.NextDouble() : RandomUnit);
+                () => RandomUnit < 0 ? _random.NextDouble() : RandomUnit) { Rewards = NewRewards() };
         }
 
         private async Task AttachAsync()
         {
             await Waves.AttachAsync();
+            SubscribeDeaths();
             await Director.AttachAsync();
             await Content.AttachAsync();
             await Bus.PumpAsync();
@@ -761,9 +747,6 @@ public sealed class IncursionDirectorTests
             var result = await command.ExecuteScalarAsync();
             return result is DBNull ? null : Assert.IsType<string>(result);
         }
-
-        /// <summary>The loyalty points the live incursions still owe (the director's pending value; it stays zero until the payout has a source).</summary>
-        public async Task<long> CountLivePendingLpAsync() => (await Director.PendingLoyaltyPointsAsync([IncursionRules.StagingRewardGroupId])).Values.Sum();
 
         public async Task ProgressAsync(long instanceId, string objectiveId, double amount)
         {

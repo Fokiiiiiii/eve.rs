@@ -583,6 +583,7 @@ public sealed partial class SpaceSessions
                 EndInvulnerability(pilot, keepsJumpCloak: snapshot.World.Get(moduleId, ModuleAttributes.CanActivateInGateCloak) > 0);
             if (assistanceRequest is { } remoteRequest && recordAssistance is { } recordRemoteAssistance)
             {
+                _lastAid[characterId] = (remoteRequest.Target, pilot.SolarSystemId, _nowUnixMs());
                 try
                 {
                     await recordRemoteAssistance(remoteRequest, cancellationToken);

@@ -259,6 +259,8 @@ internal static class HostComposition
             gateway[PublicGateway.FactionActivityGateway.RequestType] = PublicGateway.FactionActivityGateway.ReadScores(warfare.ReadTerrainScoresAsync);
             foreach (var (name, handler) in (sovHubGateway ?? throw new InvalidOperationException("The public gateway needs the sovereignty hub service.")).Handlers())
                 gateway[name] = handler;
+            foreach (var (name, handler) in (await PublicGateway.SovResourceGateway.LoadAsync(sde)).Handlers())
+                gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.DailyGoalGateway.Handlers(dailyGoals ?? throw new InvalidOperationException("The public gateway needs the daily goals.")))
                 gateway[name] = handler;
             if (mercenaryDens is not null)

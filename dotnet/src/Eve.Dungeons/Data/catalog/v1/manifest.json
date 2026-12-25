@@ -4,7 +4,8 @@
  "dungeonFiles": [
   "dungeons-01.json",
   "dungeons-02.json",
-  "dungeons-sites.json"
+  "dungeons-sites.json",
+  "dungeons-missions.json"
  ],
  "missionFile": "missions.json",
  "layoutProfilesFile": "layout-profiles.json",

@@ -2893,12 +2893,30 @@ client's use of mission data: eve-logic `evemissions/client/data.py`, `eve/clien
 - Waves whose trigger the runtime does not implement (room, gate, hack, entity kill, object, visible countdown) refuse the dungeon. Counted over
   the 1,460 kill-mission dungeons of the owner data (a re-implementation of the planner's checks, not a run of it): 1,404 plan; 56 do not
   (on_room_active 6, timer without delay 3, no waves 38, numbering 2, no template 7). The first two kinds are the A-W2 and later cut.
-- A dungeon's lifetime is 30 minutes: a host choice, not an official value.
+- A dungeon's lifetime is 30 minutes: a host choice, not an official value. The pocket of an agent mission lasts until its mission expires (7 days when it has no expiry).
 - The pilot-leaving check is a 10-second sweep over the pilots in space, because the space sessions announce no event for a pilot leaving a
   system; a dungeon ends at most 10 seconds after the pilot leaves.
 - NPCs taken out of space (abandoned or ended dungeons) are destroyed by the simulation, which explodes them and leaves an empty wreck; no
   npc.killed is announced for them, so they are not counted as kills or paid bounties.
 - A wave's spawn that the simulation shortens fails the dungeon with the count; the NPCs made are taken out.
+
+## Rooms and waves of the agent missions (2026-12-25)
+
+- **Data.** `dungeons-missions.json` (written by `tools/dev/extract-mission-dungeons.py`) replaces 964 dungeons of the catalogue: the security missions of levels 1 to 5,
+  the career agents and the two epic arcs of the content packs. Rooms, gates, gate positions and object types are the client's; the ships of a room and the room a gate leads
+  to are facts of the packs (EveJS 261223.2). Before, 2,481 dungeons asked for ships of no faction (`npc_deadspace_hostiles`) in one room.
+- **Each wave comes in its room** (`DungeonWaveDirector.InRooms`), and the gate out of a room opens when the waves of the room are done. A room no gate leads to is left out.
+- **Every trigger is "the waves before it are done".** The packs also start waves when a ship is attacked, a room is entered, a pilot comes near, an ore is mined or a time is over:
+  the wave runtime has no such trigger.
+- **At most 12 sentry guns a wave.** One dungeon of the client (5654) has 356, and a wave is done only when all of it is destroyed.
+- **Structures to destroy** are part of a wave when the NPC table has a profile for their type; 17 of them have none and are left out.
+- **Not replaced:** the dungeons with a recorded layout (`layout-profiles.json`), and seven career and epic dungeons whose packs name no ship the NPC table knows.
+
+## Resources of planets and stars (2026-12-25)
+
+- `eve_public.sovereignty.resource` is answered from the static data (`planetResources`): `GetAllDefinitions` and `GetDefinitionsVersion` for the planets,
+  `GetAllConfigurations` for the stars. The version is the build of the static data (its major number). The secured share of a reagent is derived from the two capacities (50 %).
+- `/tr me <item>` gives the ship a direction: without one the simulation refused every celestial as a destination.
 
 ## NPC entity EWAR (2026-10-21)
 
@@ -5266,6 +5284,7 @@ as reference. The client's `bookmarkSvc.py` (`OnSharedBookmarksFolderUpdated`, `
 - **Room and gate placement is a rule, not data.** The owner data has no coordinates. Anchors use EveJS's distances, gates sit 22 km from their room, entry points 15 km out away from the site; EveJS hashes its offsets, this layout spaces them evenly. Consistent across restarts.
 - **Gate radius from the SDE** (17831: 12 706 m; 35776 large gate: 14 000 m), read at startup from the `types` table.
 - **Gates typed 35776 (large gate, race 4 in the SDE) are placed** with their SDE radius, as 17831 gates are.
+- **Every type of the gate group (366) with a radius is placed**: the ancient gates (12273) of 25 rated complexes, 24706 and the Spatial Rift 23828 among them.
 - **Ship limits: the lists of the client's dungeon data** (`Eve.Dungeons/Data/catalog/v1/gate-restrictions.json`, written by `tools/dev/extract-gate-restrictions.py`). 1,349 gates name the ships they take (`allowedShipsList`, a type list of the static data; `allowedShipRaces`), and 103 bar ships with a warp core stabilizer fitted (`disallowedFittedTypesList`, list 984: the factional warfare and insurgency sites). The official static data has no gates, so `agentMgr.GetDungeonShipRestrictions` answered None for every site before; it now reads the same file by the rules of the client's `evedungeons/client/util.py`. The client has no message for a barred module: the refusal is a `CustomInfo` with the list's own text. EveJS keeps that field in its content but does not enforce it.
 - **Room locks: a gate out of a room is locked until the room's waves are done** (objectives `wave{n}` of the site run). The refusal is EveJS's "The acceleration gate is locked." The gate's slim item does not carry a lock state yet (the client UI shows the refusal, not a locked gate).
 - **Room state is written** to the game store (`dungeonRuntimeState`, `currentRoomID` and `currentRoomKey`) when a transit is accepted. A room without a catalog room id is stored as 0; the pilot's entry on arrival is not tracked separately.

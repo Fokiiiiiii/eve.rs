@@ -25,18 +25,18 @@ public sealed class WavePlannerTests
 
         Assert.True(answer.Planned, answer.Refusal);
         var waves = answer.Plan!.Waves;
-        Assert.Equal([7, 8, 9, 10], waves.Select(wave => wave.Amount).ToArray());
+        Assert.Equal([30, 2, 3, 5, 3], waves.Select(wave => wave.Amount).ToArray());
         Assert.Equal(WaveTrigger.Timer, waves[0].Trigger);
         Assert.Equal(240, waves[0].DelaySeconds);
         Assert.StartsWith("rule: https://wiki.eveuniversity.org/Breeding_Facility", waves[0].TriggerSource);
-        Assert.Equal([WaveTrigger.WaveCleared, WaveTrigger.WaveCleared, WaveTrigger.WaveCleared], waves.Skip(1).Select(wave => wave.Trigger).ToArray());
-        Assert.All(waves, wave => Assert.Equal("npc_deadspace_hostiles", wave.SpawnQuery));
+        Assert.Equal([WaveTrigger.WaveCleared, WaveTrigger.WaveCleared, WaveTrigger.WaveCleared, WaveTrigger.WaveCleared], waves.Skip(1).Select(wave => wave.Trigger).ToArray());
+        Assert.All(waves, wave => Assert.StartsWith("=", wave.SpawnQuery));
     }
 
     [Fact]
     public void A_dungeon_whose_owner_data_has_one_wave_on_load_plans_that_wave_alone_with_its_count()
     {
-        var answer = WavePlanner.Plan(Official(2173), Rules);
+        var answer = WavePlanner.Plan(Official(502), Rules);
 
         Assert.True(answer.Planned, answer.Refusal);
         var wave = Assert.Single(answer.Plan!.Waves);

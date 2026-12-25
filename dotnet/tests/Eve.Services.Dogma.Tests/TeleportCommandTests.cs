@@ -213,6 +213,17 @@ public sealed class TeleportCommandTests
     }
 
     [Fact]
+    public async Task Tr_to_an_item_alone_has_a_direction_which_the_simulation_needs()
+    {
+        var relocation = WithJita();
+        relocation.Items[99] = new GmDestination(30000142, "Jita", [10, 20, 30]);
+        await new TeleportCommands(relocation).TrAsync(Rig.Session(1001, id: 5), "me 99", default);
+        var destination = Assert.Single(relocation.Moves).Destination;
+        Assert.Equal([10d, 20d, 30d], destination.Position!);
+        Assert.Contains(destination.Direction!, axis => axis != 0);
+    }
+
+    [Fact]
     public async Task Tr_without_a_destination_gives_the_usage()
     {
         var relocation = WithJita();

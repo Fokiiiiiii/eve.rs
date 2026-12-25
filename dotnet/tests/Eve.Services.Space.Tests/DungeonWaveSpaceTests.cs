@@ -262,7 +262,7 @@ public sealed class DungeonWaveSpaceTests
             var scheduler = new DurableScheduler(rig.Source, () => rig.Now, null, schemas[0]);
             var content = new ContentRuntime(rig.Source, scheduler, rig.Bus!, schemas[1]);
             var director = new DungeonWaveDirector(
-                rig.Source, content, scheduler, rig.Bus!, DungeonCatalog.LoadEmbedded(), WaveRules.LoadEmbedded(), new NpcSelector(NpcAuthority.Load()),
+                rig.Source, content, scheduler, rig.Bus!, PlainDungeons.Load(), WaveRules.LoadEmbedded(), new NpcSelector(NpcAuthority.Load()),
                 new SpaceDungeonNpcs(rig.Space), schemas[2]);
             await director.AttachAsync();
             await content.AttachAsync();

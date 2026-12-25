@@ -853,6 +853,9 @@ internal sealed partial class CharacterServicesComposition
         await runtime.OnDungeonOutcomeAsync(outcome, owner, definitionElement.GetString()!, instanceId, token, missionKey, legacyStartedAt);
     }
 
+    /// <summary>How long the pocket of a mission without an expiry lasts.</summary>
+    private static readonly TimeSpan MissionPocketLifetime = TimeSpan.FromDays(7);
+
     /// <summary>
     /// Starts the mission dungeon in front of the pilot: the origin is the pilot's position offset by <see cref="MissionDungeonOffsetMetres"/> along x.
     /// A pilot without a known position is refused by name.
@@ -870,7 +873,9 @@ internal sealed partial class CharacterServicesComposition
         var start = await dungeonWavesDirector.StartAsync(characterId, solarSystemId, origin, dungeonId, cancellationToken, mission.MissionKey,
             missionDungeons?.IsFetchMission(mission.Content.MissionId) == false
                 ? (connection, transaction, id, token) => agentMissionStore.BindDungeonAsync(connection, transaction, mission, id, token)
-                : null);
+                : null,
+            // the pocket lasts as long as its mission: the end of the pocket's time fails the mission
+            mission.ExpiresAt is { } expires && expires.ToUnixTimeMilliseconds() - now() is > 0 and var left ? TimeSpan.FromMilliseconds(left) : MissionPocketLifetime);
         return start.Started ? null : start.Refusal ?? "the dungeon did not start";
     }
 

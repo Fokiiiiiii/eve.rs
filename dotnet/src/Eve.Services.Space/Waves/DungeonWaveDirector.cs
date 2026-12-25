@@ -178,7 +178,7 @@ public sealed class DungeonWaveDirector
     /// authority, refuses the whole dungeon, and nothing is started), then the instance is made in one transaction.
     /// </summary>
     public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
-        string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null)
+        string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null)
     {
         if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
         {
@@ -191,10 +191,11 @@ public sealed class DungeonWaveDirector
         {
             return Refused("the pilot is not in space in this system");
         }
-        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!) with { MissionKey = missionKey };
+        var data = InRooms(InstanceOf(dungeonID, solarSystemId, origin, plan!)) with { MissionKey = missionKey };
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, $"dungeon:{characterId}:{dungeonID}", cancellationToken: cancellationToken);
+        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, $"dungeon:{characterId}:{dungeonID}",
+            (long)(lifetime ?? Lifetime).TotalMilliseconds, cancellationToken);
         if (started.Created && bindMission is not null && !await bindMission(connection, transaction, started.Id, cancellationToken))
             return Refused("the mission no longer needs a dungeon");
         await transaction.CommitAsync(cancellationToken);
@@ -299,19 +300,29 @@ public sealed class DungeonWaveDirector
             return Refused(refusal);
         }
         var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
-        if ((siteId is not null || startedBy is not null) && _catalog.GetDungeon(dungeonID) is DungeonFound { Dungeon: var dungeon })
+        if (siteId is not null || startedBy is not null)
         {
-            var anchors = RoomAnchorsOf(dungeonID, origin);
-            var roomOf = dungeon.Waves.Where(wave => wave is { WaveIndex: not null, RoomKey: not null }).ToDictionary(wave => wave.WaveIndex!.Value, wave => wave.RoomKey!);
-            data = data with
-            {
-                SiteId = siteId,
-                StartedBy = startedBy,
-                Waves = [.. data.Waves.Select(wave => roomOf.TryGetValue(wave.WaveIndex, out var room) && anchors.TryGetValue(room, out var anchor) ? wave with { Origin = anchor } : wave)],
-            };
+            data = InRooms(data) with { SiteId = siteId, StartedBy = startedBy };
         }
         StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), NoPilotOwner, data, uniqueKey, (long)lifetime.TotalMilliseconds, cancellationToken);
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
+    }
+
+    /// <summary>The waves at the anchors of their rooms. A room no placed gate leads to cannot be entered: its waves come at the dungeon's origin.</summary>
+    private DungeonInstanceData InRooms(DungeonInstanceData data)
+    {
+        if (_catalog.GetDungeon(data.DungeonID) is not DungeonFound { Dungeon: var dungeon })
+        {
+            return data;
+        }
+        var layout = Eve.Dungeons.DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii);
+        var led = layout.Gates.Select(gate => gate.DestinationRoomKey).ToHashSet(StringComparer.Ordinal);
+        var anchors = layout.Rooms.Where(room => room.Index == 0 || led.Contains(room.Key)).ToDictionary(room => room.Key, room => room.Anchor, StringComparer.Ordinal);
+        var roomOf = dungeon.Waves.Where(wave => wave is { WaveIndex: not null, RoomKey: not null }).ToDictionary(wave => wave.WaveIndex!.Value, wave => wave.RoomKey!);
+        return data with
+        {
+            Waves = [.. data.Waves.Select(wave => roomOf.TryGetValue(wave.WaveIndex, out var room) && anchors.TryGetValue(room, out var anchor) ? wave with { Origin = anchor } : wave)],
+        };
     }
 
     /// <summary>The waves of a dungeon, checked against the planner and the NPC authority: the plan, or why there is none (nothing starts then).</summary>

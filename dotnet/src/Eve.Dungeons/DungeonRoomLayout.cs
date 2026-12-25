@@ -34,6 +34,9 @@ public static class DungeonRoomLayout
     /// <summary>The acceleration gate type (the client's gate, group 366, radius from the SDE). A gate whose type has no radius in the SDE is not placed.</summary>
     public const long AccelerationGateTypeId = 17_831;
 
+    /// <summary>The group of every gate between the rooms of a dungeon.</summary>
+    public const long AccelerationGateGroupId = 366;
+
     public const double RoomBaseDistanceMeters = 1_000_000;
 
     public const double RoomDistanceStepMeters = 400_000;

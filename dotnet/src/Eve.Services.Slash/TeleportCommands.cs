@@ -192,8 +192,9 @@ public sealed class TeleportCommands(
             return station;
         if (await relocation.FindPilotAsync(token, cancellationToken) is { Session: { } other })
             return await relocation.PlaceOfAsync(other, cancellationToken);
-        if (long.TryParse(token, out id))
-            return await relocation.ItemPlaceAsync(session, id, cancellationToken);
+        // a place in space needs a direction (the ship's nose): the simulation refuses one without
+        if (long.TryParse(token, out id) && await relocation.ItemPlaceAsync(session, id, cancellationToken) is { } item)
+            return item.Position is { } at ? Point(item, at) : item;
         return null;
     }
 

@@ -653,7 +653,9 @@ internal sealed partial class CharacterServicesComposition
                 Eve.Dungeons.DungeonCatalog.LoadEmbedded(), Eve.Dungeons.WaveRules.LoadEmbedded(), new NpcSelector(npcAuthority),
                 new Eve.Services.Space.SpaceDungeonNpcs(spaceSessions), spaceSchema, message => Console.Error.WriteLine($"eve-host: space: {message}"));
 
-            dungeonWaves.GateRadii = (await sde.ReadAsync("types", [17831L, 35776L])).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
+            // every type of the gate group (ancient gates, rifts): a gate whose type is not here is not placed, and the rooms behind it cannot be entered
+            dungeonWaves.GateRadii = (await sde.ReadByFieldAsync("types", "groupID", [Eve.Dungeons.DungeonRoomLayout.AccelerationGateGroupId]))
+                .Where(row => row.Doc.TryGetProperty("radius", out _)).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
             var dedSites = templates.All.Where(site => site.Rating is not null).ToLookup(site => (long)site.DungeonId);

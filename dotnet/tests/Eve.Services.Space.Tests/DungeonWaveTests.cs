@@ -64,7 +64,7 @@ public sealed class DungeonWaveTests
     private const int SystemId = 30_000_001;
     private const long Pilot = 1001;
     private static readonly double[] Origin = [0, 0, 0];
-    private static readonly Lazy<DungeonCatalog> Catalog = new(DungeonCatalog.LoadEmbedded);
+    private static readonly Lazy<DungeonCatalog> Catalog = new(PlainDungeons.Load);
     private static readonly Lazy<WaveRules> Rules = new(WaveRules.LoadEmbedded);
 
     [PgFact]
@@ -127,6 +127,47 @@ public sealed class DungeonWaveTests
         }
         await rig.RunDueAndDeliverAsync();
         Assert.DoesNotContain(await rig.Sites.ActiveAsync(SystemId), running => running.InstanceId == site.InstanceId);
+    }
+
+    [PgFact]
+    public async Task A_mission_with_rooms_holds_each_wave_in_its_room_and_lasts_as_long_as_its_mission()
+    {
+        var catalog = DungeonCatalog.LoadEmbedded();
+        await using var rig = await WaveRig.CreateAsync(catalog: catalog);
+        // "The Guristas Spies", level 1: the ships of its second room wait behind the gate
+        var dungeon = Assert.IsType<DungeonFound>(catalog.GetDungeon(213)).Dungeon;
+        Assert.Equal(2, dungeon.Rooms.Count);
+        Assert.Equal(dungeon.EntryRoomKey, Assert.Single(dungeon.Rooms, room => room.Entry).Key);
+
+        var start = await rig.Director.StartAsync(Pilot, SystemId, Origin, 213, missionKey: "1:1", lifetime: TimeSpan.FromDays(7));
+        Assert.True(start.Started, start.Refusal);
+        rig.Advance(TimeSpan.FromHours(3));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Completions);
+
+        var layout = Assert.Single(await rig.Director.ActivePocketsAsync()).Layout!;
+        for (var wave = 0; wave < dungeon.Waves.Count; wave++)
+        {
+            Assert.Equal(wave + 1, rig.Spawner.Batches.Count);
+            Assert.Equal(layout.Room(dungeon.Waves[wave].RoomKey!)!.Anchor, rig.Spawner.Origins[wave]);
+            await rig.KillAsync(rig.Spawner.Batches[wave].Ships);
+        }
+        Assert.Equal(["content.dungeon.completed"], rig.Completions.Select(completion => completion.Topic));
+        Assert.Contains(rig.Spawner.Origins, origin => !origin.SequenceEqual(Origin));
+    }
+
+    [PgFact]
+    public async Task Every_mission_dungeon_of_the_packs_can_start()
+    {
+        var catalog = DungeonCatalog.LoadEmbedded();
+        await using var rig = await WaveRig.CreateAsync(catalog: catalog);
+        var exact = catalog.Dungeons.Where(dungeon => dungeon.Waves.Count > 0 && dungeon.Waves.All(wave => wave.SpawnQuery?.StartsWith('=') == true)).ToArray();
+
+        Assert.True(exact.Length >= 964, $"{exact.Length} dungeons with exact waves");
+        Assert.Empty(exact.Select(dungeon => rig.Director.StartRefusalOf(dungeon.DungeonID)).OfType<string>());
+        // a room is only listed when a gate leads to it, and every such gate is of a type that is placed
+        Assert.All(exact, dungeon => Assert.All(dungeon.Gates, gate => Assert.True(rig.Director.GateRadii.ContainsKey(gate.TypeID!.Value), $"{dungeon.DungeonID}: gate type {gate.TypeID}")));
+        Assert.All(exact, dungeon => Assert.All(dungeon.Rooms, room => Assert.True(room.Entry || dungeon.Gates.Any(gate => gate.DestinationRoomKey == room.Key))));
     }
 
     [PgFact]
@@ -601,8 +642,11 @@ public sealed class DungeonWaveTests
         private readonly List<Completion> _completions = [];
         private long _now = 1_700_000_000_000;
 
-        private WaveRig(NpgsqlDataSource source, string[] schemas)
+        private readonly DungeonCatalog _catalog;
+
+        private WaveRig(NpgsqlDataSource source, string[] schemas, DungeonCatalog catalog)
         {
+            _catalog = catalog;
             Source = source;
             _schemas = schemas;
             Spawner = new FakeSpawner();
@@ -632,7 +676,7 @@ public sealed class DungeonWaveTests
 
         private SiteTemplate? SiteTemplate { get; init; }
 
-        public static async Task<WaveRig> CreateAsync(SiteTemplate? site = null)
+        public static async Task<WaveRig> CreateAsync(SiteTemplate? site = null, DungeonCatalog? catalog = null)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -642,14 +686,14 @@ public sealed class DungeonWaveTests
             await EventBus.MigrateAsync(source, schemas[1]);
             await ContentRuntime.MigrateAsync(source, schemas[2]);
             await DungeonWaveDirector.MigrateAsync(source, schemas[3]);
-            var rig = new WaveRig(source, schemas) { SiteTemplate = site };
+            var rig = new WaveRig(source, schemas, catalog ?? Catalog.Value) { SiteTemplate = site };
             await rig.AttachAsync();
             return rig;
         }
 
         private DungeonWaveDirector NewDirector() =>
-            new(Source, Content, Scheduler, Bus, Catalog.Value, Rules.Value, new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3],
-                clock: () => DateTimeOffset.FromUnixTimeMilliseconds(_now));
+            new(Source, Content, Scheduler, Bus, _catalog, Rules.Value, new NpcSelector(NpcAuthority.Load()), Spawner, _schemas[3],
+                clock: () => DateTimeOffset.FromUnixTimeMilliseconds(_now)) { GateRadii = new Dictionary<long, double> { [17831] = 12_706, [12273] = 12_706, [24706] = 12_706, [23828] = 14_000, [35776] = 14_000 } };
 
         /// <summary>A system whose only sites are those of one template with rooms.</summary>
         public CosmicSiteDirector NewSites(SiteTemplate template) => new(Source, Content, Scheduler, new SiteTemplates([template]), new StarAnchor(),

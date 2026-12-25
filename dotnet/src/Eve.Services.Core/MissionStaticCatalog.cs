@@ -120,7 +120,11 @@ public sealed class MissionStaticCatalog
                 _stepByMission.TryAdd(step.MissionId, step);
             }
         }
+        Chains = new MissionChains(_missions.Values, id => levels.Answer(id).Level, _arcByMission.ContainsKey);
     }
+
+    /// <summary>The basic missions whose names make them parts of one story.</summary>
+    public MissionChains Chains { get; }
 
     /// <summary>The loaded build number; null when no mission build is loaded.</summary>
     public long? Build { get; }

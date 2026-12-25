@@ -100,6 +100,24 @@ public class AgentMissionStoreTests
     }
 
     [PgFact]
+    public async Task The_last_outcome_with_an_agent_is_its_own_and_an_open_offer_does_not_hide_it()
+    {
+        await using var rig = await Rig.Create();
+        Assert.Null(await rig.Store.ReadLastOutcomeAsync(Character, Agent));
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:o1");
+        await rig.Store.AcceptAsync(Character, Agent, Rig.Start + Hour, "accept:o1");
+        Assert.Null(await rig.Store.ReadLastOutcomeAsync(Character, Agent));
+        await rig.Store.CompleteAsync(Character, Agent, Rig.Start + Hour * 2, "complete:o1");
+        await rig.Store.OfferAsync(Character, Agent, Courier with { MissionId = Courier.MissionId + 1 }, Rig.Start + Hour * 3, "offer:o2");
+
+        Assert.Equal((Courier.MissionId, AgentMissionState.Completed), await rig.Store.ReadLastOutcomeAsync(Character, Agent));
+        Assert.Null(await rig.Store.ReadLastOutcomeAsync(Character, Agent + 1));
+
+        await rig.Store.DeclineAsync(Character, Agent, Rig.Start + Hour * 4, "decline:o2");
+        Assert.Equal((Courier.MissionId + 1, AgentMissionState.Declined), await rig.Store.ReadLastOutcomeAsync(Character, Agent));
+    }
+
+    [PgFact]
     public async Task A_failed_mission_comes_back_from_the_journal_with_its_time()
     {
         await using var rig = await Rig.Create();

@@ -41,6 +41,7 @@ public static class BasicKillOffers
             if (catalog.MissionAvailability(mission.MissionId).ArcId is not null) continue;
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
             if (!canStartDungeon(dungeonId)) continue;
+            if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
             best = best is null || mission.MissionId < best ? mission.MissionId : best;
         }
         return best;
@@ -65,6 +66,7 @@ public static class BasicKillOffers
             if (catalog.MissionAvailability(mission.MissionId).ArcId is not null) continue;
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
             if (!canStartDungeon(dungeonId)) continue;
+            if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
             best = best is null || mission.MissionId < best ? mission.MissionId : best;
         }
         return best;
@@ -75,8 +77,10 @@ public static class BasicKillOffers
 
     /// (241 of the 1155 courier records carry one, levels 1 to 4); a level the destination rule does not state gets no offer.
     /// </summary>
-    public static long? PickCourier(MissionStaticCatalog catalog, AgentMissionAgentData agent, IReadOnlyDictionary<long, DateTimeOffset> completedAt, DateTimeOffset now)
+    public static long? PickCourier(MissionStaticCatalog catalog, AgentMissionAgentData agent, IReadOnlyDictionary<long, DateTimeOffset> completedAt, DateTimeOffset now,
+        Func<long, bool>? canStart = null)
     {
+        var canStartDungeon = canStart ?? (_ => true);
         if (!catalog.IsLoaded || agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent || agent.MissionKind != "courier") return null;
         if (MissionCourierRules.JumpRange(agent.Level) is null) return null;
 
@@ -87,8 +91,29 @@ public static class BasicKillOffers
             if (catalog.Level(mission.MissionId).Level is not { } level || level != agent.Level) continue;
             if (catalog.MissionAvailability(mission.MissionId).ArcId is not null) continue;
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
+            if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
             best = best is null || mission.MissionId < best ? mission.MissionId : best;
         }
         return best;
     }
+
+    /// <summary>
+    /// The next part of the story whose last part the pilot has just completed for this agent (<see cref="MissionChains"/>): an agent goes on with it before anything
+    /// else, whether the part is a fight or a courier job. Null when the mission had no next part or none of its versions can be offered. A part the pilot declined,
+    /// failed or quit ends the story, so the caller asks only when the last mission with the agent was completed.
+    /// </summary>
+    public static long? PickNextPart(MissionStaticCatalog catalog, AgentMissionAgentData agent, long completedMissionId, Func<long, bool> canStartDungeon)
+    {
+        if (!catalog.IsLoaded || agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent) return null;
+        if (catalog.Level(completedMissionId).Level is not { } level || level != agent.Level) return null;
+        foreach (var next in catalog.Chains.Next(completedMissionId))
+        {
+            if (catalog.Mission(next)?.Courier is not null && MissionCourierRules.JumpRange(agent.Level) is null) continue;
+            if (CanBeOffered(catalog, next, canStartDungeon)) return next;
+        }
+        return null;
+    }
+
+    private static bool CanBeOffered(MissionStaticCatalog catalog, long missionId, Func<long, bool> canStartDungeon) =>
+        catalog.Mission(missionId) is { } mission && (mission.Kill?.DungeonId is { } dungeonId ? canStartDungeon(dungeonId) : mission.Courier is not null);
 }

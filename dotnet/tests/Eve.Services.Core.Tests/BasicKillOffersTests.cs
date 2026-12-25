@@ -73,6 +73,47 @@ public class BasicKillOffersTests
         Assert.Equal(891, BasicKillOffers.Pick(Catalog, Agent(4), NoneDone, Now, AllStart));
     }
 
+    private static SdeRow Part(long id, string name, bool courier = false, long? faction = null) => new(id, JsonDocument.Parse(
+        "{\"_key\": " + id + ", \"name\": {\"en\": \"" + name + "\"}, \"nameID\": " + (id + 100000) + (faction is null ? "" : ", \"factionID\": " + faction) +
+        (courier ? ", \"courierMission\": {\"objectiveTypeID\": 34, \"objectiveQuantity\": 1}}" : ", \"killMission\": {\"dungeonID\": " + id + ", \"objectiveQuantity\": 0}}")).RootElement.Clone());
+
+    /// <summary>A story of three parts with a courier job in the middle, made of missions the committed tags call level 4 (the later the part, the lower the ID), and a mission of its own.</summary>
+    private static MissionStaticCatalog Story(long? firstFaction = null, long? secondFaction = null) => MissionStaticCatalog.FromRows(3405148,
+        [Part(891, "A Tale - The End (3 of 3)"), Part(892, "A Tale \u2013 Under Way (2 of 3)", courier: true, faction: secondFaction),
+            Part(899, "A Tale - The Start (1 of 3)", faction: firstFaction), Kill(1376, 2189)], []);
+
+    [Fact]
+    public void An_agent_begins_a_story_with_its_first_part_and_goes_on_part_by_part()
+    {
+        var story = Story();
+        Assert.Equal(899, BasicKillOffers.Pick(story, Agent(4), NoneDone, Now, AllStart));
+        Assert.Null(BasicKillOffers.PickCourier(story, Agent(4, division: 22, kind: "courier"), NoneDone, Now, AllStart));
+        Assert.Equal(892, BasicKillOffers.PickNextPart(story, Agent(4), 899, AllStart));
+        Assert.Equal(891, BasicKillOffers.PickNextPart(story, Agent(4), 892, AllStart));
+        Assert.Null(BasicKillOffers.PickNextPart(story, Agent(4), 891, AllStart));
+        Assert.Null(BasicKillOffers.PickNextPart(story, Agent(4), 1376, AllStart));
+        Assert.Null(BasicKillOffers.PickNextPart(story, Agent(3), 899, AllStart));
+        Assert.Null(BasicKillOffers.PickNextPart(story, Agent(4), 892, dungeon => dungeon != 891));
+    }
+
+    [Fact]
+    public void A_later_part_is_offered_on_its_own_when_no_part_leads_to_it()
+    {
+        // the site of the first part cannot be flown: the courier part begins the story, and the last part stays behind it
+        Assert.Equal(1376, BasicKillOffers.Pick(Story(), Agent(4), NoneDone, Now, dungeon => dungeon != 899));
+        Assert.Equal(892, BasicKillOffers.PickCourier(Story(), Agent(4, division: 22, kind: "courier"), NoneDone, Now, dungeon => dungeon != 899));
+        var tail = MissionStaticCatalog.FromRows(3405148, [Part(891, "A Tale - The End (3 of 3)"), Kill(1376, 2189)], []);
+        Assert.Equal(891, BasicKillOffers.Pick(tail, Agent(4), NoneDone, Now, AllStart));
+    }
+
+    [Fact]
+    public void Parts_of_different_factions_are_not_one_story()
+    {
+        Assert.Empty(Story(500001, 500002).Chains.Next(899));
+        Assert.Equal([892L], Story(500001, 500001).Chains.Next(899));
+        Assert.Equal([892L], Story(500001).Chains.Next(899));
+    }
+
     [Fact]
     public void Only_basic_security_agents_offer_these_missions()
     {

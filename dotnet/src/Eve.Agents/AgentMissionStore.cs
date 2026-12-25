@@ -148,6 +148,20 @@ public sealed class AgentMissionStore
     public Task<IReadOnlyList<(long MissionId, DateTimeOffset At)>> ReadFailedAsync(long characterId, CancellationToken cancellationToken = default) =>
         ReadJournalAsync(characterId, [(int)AgentMissionState.Failed, (int)AgentMissionState.Quit], cancellationToken);
 
+    /// <summary>How the character's last mission with an agent ended (completed, failed, declined or quit), from the journal; null when none has. An offer that ran out is no end.</summary>
+    public async Task<(long MissionId, AgentMissionState State)?> ReadLastOutcomeAsync(long characterId, long agentId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT mission_id, to_state FROM {_schema}.journal
+            WHERE character_id = $1 AND agent_id = $2 AND to_state = ANY($3) AND from_state <> to_state ORDER BY id DESC LIMIT 1
+            """);
+        command.Parameters.Add(new() { Value = characterId });
+        command.Parameters.Add(new() { Value = agentId });
+        command.Parameters.Add(new() { Value = new[] { (int)AgentMissionState.Completed, (int)AgentMissionState.Failed, (int)AgentMissionState.Declined, (int)AgentMissionState.Quit } });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? (reader.GetInt64(0), (AgentMissionState)reader.GetInt16(1)) : null;
+    }
+
     private async Task<IReadOnlyList<(long MissionId, DateTimeOffset At)>> ReadJournalAsync(long characterId, int[] toStates, CancellationToken cancellationToken)
     {
         if (characterId <= 0) return [];

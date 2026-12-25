@@ -1285,18 +1285,24 @@ internal sealed partial class CharacterServicesComposition
         var failed = await agentMissionStore.ReadFailedAsync(characterId, ct);
         var now = DateTimeOffset.UtcNow;
         var completedAt = completed.GroupBy(item => item.MissionId).ToDictionary(group => group.Key, group => group.Max(item => item.CompletedAt));
+        bool CanStart(long dungeon) => dungeonWavesDirector?.StartRefusalOf(dungeon) is null;
+        var last = await agentMissionStore.ReadLastOutcomeAsync(characterId, agent.AgentId, ct);
+        var nextPart = last is { State: Eve.Agents.AgentMissionState.Completed } done
+            ? Eve.Services.Core.BasicKillOffers.PickNextPart(agentMissionStatic, agent, done.MissionId, CanStart)
+            : null;
         if ((Eve.Services.Core.EpicArcOffers.Pick(agentMissionStatic, agent.AgentId, completed, now, failed) ??
-                Eve.Services.Core.BasicKillOffers.Pick(agentMissionStatic, agent, completedAt, now,
-                    dungeon => dungeonWavesDirector?.StartRefusalOf(dungeon) is null) ??
-                Eve.Services.Core.BasicKillOffers.PickCourier(agentMissionStatic, agent, completedAt, now) ??
-                Eve.Services.Core.BasicKillOffers.PickMining(agentMissionStatic, agent, completedAt, now,
-                    dungeon => dungeonWavesDirector?.StartRefusalOf(dungeon) is null, IsMiningMission)) is not { } missionId ||
+                nextPart ??
+                Eve.Services.Core.BasicKillOffers.Pick(agentMissionStatic, agent, completedAt, now, CanStart) ??
+                Eve.Services.Core.BasicKillOffers.PickCourier(agentMissionStatic, agent, completedAt, now, CanStart) ??
+                Eve.Services.Core.BasicKillOffers.PickMining(agentMissionStatic, agent, completedAt, now, CanStart, IsMiningMission)) is not { } missionId ||
             agentMissionStatic.Mission(missionId) is not { } mission)
             return null;
 
         if (agentMissionStatic.IsEpicArcStep(missionId))
             mission = agentMissionStatic.SelectedBranch(mission, await agentMissionStore.ReadAsync(characterId, agent.AgentId, ct));
-        return new Eve.Agents.AgentMissionContent(mission.MissionId, mission.NameId, mission.NameEn, agent.MissionKind,
+        // a story of a security agent may hold a courier part, and the other way round: that part is what it is, not what its agent usually gives
+        var kind = missionId != nextPart || agent.MissionKind == "mining" ? agent.MissionKind : mission.Courier is null ? "encounter" : "courier";
+        return new Eve.Agents.AgentMissionContent(mission.MissionId, mission.NameId, mission.NameEn, kind,
             agent.ImportantMission, mission.ExpirationMinutes);
     }
 }

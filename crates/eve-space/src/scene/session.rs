@@ -297,13 +297,18 @@ impl Scene {
     /// The client bound the system's ballpark: it is told the time, and given the ships in view (its own among them, in the order they came into
     /// the scene) and then everything around them.
     pub fn bind(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let fresh_undock = self.pilots.get(&session).is_some_and(|pilot| !pilot.jumped_in && !pilot.bound);
+        // Nothing may be told to this session ahead of its SetState: the client drops a SetState that follows another update of its stamp.
+        if let Some(pilot) = self.pilots.get_mut(&session) {
+            pilot.bound = false;
+        }
+        self.forget_deployables_of(session);
         // Populate static sentries before the initial state of a freshly entered system is built.
         let mut told = self.populate_empire_sentries(now);
         if !self.pilots.contains_key(&session) {
             told.extend(self.bind_controlled_structure(session, now));
             return told;
         }
-        let fresh_undock = self.pilots.get(&session).is_some_and(|pilot| !pilot.jumped_in && !pilot.bound);
         self.settle_all(now);
         self.take_in_view(session);
         self.snapshot_asteroid_view(session);
@@ -457,6 +462,7 @@ impl Scene {
 
     /// The client asked for the state again (`UpdateStateRequest`): every ball as it is now.
     pub fn update_state(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        self.forget_deployables_of(session);
         if !self.pilots.contains_key(&session) {
             return self.update_controlled_structure_state(session, now);
         }

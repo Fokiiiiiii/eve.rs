@@ -1206,6 +1206,81 @@ fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal
 }
 
 #[test]
+fn a_pilot_moved_to_a_system_with_a_site_beacon_gets_its_set_state_first_and_the_beacon_at_every_visit() {
+    let mut other = (*system()).clone();
+    other.id = SYSTEM + 1;
+    let mut sim = Sim::new(Arc::new(Universe::with_systems([big_station(), other])));
+    let Message::Enter(initial) = enter(SESSION, STATION, SYSTEM) else { panic!("enter fixture") };
+    let ship_id = initial.ship.ship_id;
+    sim.handle(Message::Enter(initial), NOON).unwrap();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    // another pilot keeps the other system's scene, and so the beacon, while this one is away
+    let mut resident = spec();
+    resident.ship_id += 1_000;
+    resident.character_id += 1_000;
+    resident.owner_id += 1_000;
+    let Message::Enter(mut stay) = enter(SESSION + 1, STATION, SYSTEM + 1) else { panic!("enter fixture") };
+    (stay.ship, stay.how, stay.station_id) = (resident, How::InSpace, 0);
+    (stay.position, stay.direction) = (Some([9.0e11, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
+    sim.handle(Message::Enter(stay), NOON).unwrap();
+    let beacon = crate::link::DeployedPlacement {
+        solar_system_id: SYSTEM + 1,
+        deployable_id: 7_000_000_000_000_001,
+        name: "Override Transfer Array".to_string(),
+        type_id: 10_645,
+        group_id: 310,
+        position: [4.0e12, 0.0, 0.0],
+        radius: 1.0,
+        owner_id: 500_019,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 600_000.0,
+    };
+    sim.handle(Message::Deployed(Box::new(beacon)), NOON).unwrap();
+    let names = |out: &[Message]| -> Vec<String> {
+        out.iter()
+            .filter(|m| matches!(m, Message::Notify { session_id: SESSION, name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let second = crate::scene::TICKS_PER_SECOND;
+    let mut at = NOON;
+    for visit in 1..=4 {
+        let (from, to) = if visit % 2 == 1 { (SYSTEM, SYSTEM + 1) } else { (SYSTEM + 1, SYSTEM) };
+        at += 10 * second;
+        let mut before = sim
+            .handle(
+                Message::MovePublicParticipant {
+                    request_id: visit,
+                    operation_id: format!("00000000-0000-0000-0000-{visit:012}"),
+                    session_id: SESSION,
+                    ship_id,
+                    source: SceneKey::solar_system(from),
+                    destination: SceneKey::solar_system(to),
+                    use_anchor: false,
+                    position: [1.0e9, 2.0e9, 3.0e9],
+                    direction: [1.0, 0.0, 0.0],
+                },
+                at,
+            )
+            .unwrap();
+        assert!(matches!(before.first(), Some(Message::MovePublicParticipantReply { outcome: Ok(()), .. })));
+        before.extend(sim.poll(at + second / 4));
+        assert_eq!(names(&before), Vec::<String>::new(), "visit {visit}: an update came ahead of the bind");
+        let bound = sim.handle(Message::Bind { session_id: SESSION }, at + second / 2).unwrap();
+        assert_eq!(names(&bound).first().map(String::as_str), Some("SetState"), "visit {visit}");
+        if to == SYSTEM + 1 {
+            let polled = names(&sim.poll(at + second));
+            assert!(polled.iter().any(|name| name == "AddBalls2"), "visit {visit}: no beacon in {polled:?}");
+            let again = names(&sim.poll(at + 2 * second));
+            assert!(!again.iter().any(|name| name == "AddBalls2"), "visit {visit}: the beacon came twice");
+        }
+    }
+}
+
+#[test]
 fn a_site_beacon_is_held_by_a_pilot_anywhere_in_the_system_until_the_host_takes_it_out() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

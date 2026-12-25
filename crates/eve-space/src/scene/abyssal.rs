@@ -384,14 +384,21 @@ impl Scene {
         pilot.sees_asteroids.clear();
         pilot.login_visuals_sent = false;
         pilot.entered = destination.next_entry();
+        // Without a kept ballpark the client builds a new one when its session changes: anything told before that bind's
+        // SetState at the same stamp makes the client throw the SetState away (michelle.py FlushState, RealFlushState).
+        pilot.bound = kept_ballpark;
         destination.pilots.insert(session, pilot);
         destination.boxes.clear();
-        destination.take_in_view(session);
+        if kept_ballpark {
+            destination.take_in_view(session);
+        }
         told.extend(destination.announce_arrival(session, now));
         if let Some(departing_balls) = departing_balls {
             told.push(destination.abyssal_room_update(session, departing_balls, now));
         }
-        told.extend(destination.abyssal_environment_fx(session, None, now, true));
+        if kept_ballpark {
+            told.extend(destination.abyssal_environment_fx(session, None, now, true));
+        }
         Ok(told)
     }
 

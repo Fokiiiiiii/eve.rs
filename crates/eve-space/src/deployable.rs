@@ -594,6 +594,13 @@ impl Scene {
         out
     }
 
+    /// A SetState empties the client's ballpark and carries no deployable, so the session holds none until it is sent them again.
+    pub(crate) fn forget_deployables_of(&mut self, session: SessionId) {
+        for deployable in self.deployables.values_mut() {
+            deployable.watchers.remove(&session);
+        }
+    }
+
     /// Brings each bound pilot's view into line with the deployables it can see: a pilot that moved into a deployable's box is sent it, and a pilot that moved
     /// out of it is told it is gone (the watchers of a deployable are the pilots that hold it, as the wrecks' and asteroids' views are kept).
     pub(crate) fn reconcile_deployables(&mut self, now: i64) -> Vec<Out> {

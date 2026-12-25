@@ -34,8 +34,18 @@ public sealed class PacketDispatcher
         _nowUnixMs = nowUnixMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
-    /// <summary>Called with a problem worth logging (a failed handler, an unroutable call).</summary>
+    /// <summary>Called with a problem worth logging (a failed handler, an unroutable call; an unroutable name is told once).</summary>
     public Action<string, Exception?>? OnProblem { get; set; }
+
+    // a client chooses these names, so no more than this many are kept
+    private const int MaxUnroutableNames = 1_000;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _unroutable = new(StringComparer.Ordinal);
+
+    private void ReportUnroutable(string problem)
+    {
+        if (OnProblem is { } report && problem.Length <= 200 && _unroutable.Count < MaxUnroutableNames && _unroutable.TryAdd(problem, 0))
+            report(problem, null);
+    }
 
     /// <summary>Translates expected refusals from game domains owned by the host.</summary>
     public Func<Exception, MachoError?>? MapDomainException { get; init; }
@@ -169,6 +179,7 @@ public sealed class PacketDispatcher
             }
             if (traceRpc)
                 Console.Error.WriteLine($"[rpc-trace] unhandled session={session.SessionId} service={serviceName} method={call.Method} reason=service-not-registered");
+            ReportUnroutable($"unknown service {serviceName} (method {call.Method})");
             // The V24.01 server's answer to an unknown service: ServiceNotFound, wrapped (machoNetTransport.SessionCall).
             SendError(packet, MachoErrors.Wrapped(ServiceNotFoundClass, [new PyStr(serviceName)]), session, serviceName);
             return true;
@@ -183,6 +194,7 @@ public sealed class PacketDispatcher
                 FailStrictly(packet, session, service.Name, call, "unknown method", $"{service.Name}.{call.Method}");
                 return true;
             }
+            ReportUnroutable($"unknown method {service.Name}.{call.Method}");
             // The V24.01 server's answer to a method it does not export: the AttributeError of getattr, wrapped
             // (ObjectCallGPCS.ObjectCall, then ExceptionWrapper.CallUp).
             SendError(packet, MachoErrors.Wrapped(AttributeErrorClass,

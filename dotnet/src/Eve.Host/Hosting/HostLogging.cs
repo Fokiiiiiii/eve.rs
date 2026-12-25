@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Host;
@@ -47,6 +48,7 @@ internal static class HostLogging
             {
                 options.Dsn = sentryDsn;
                 options.Environment = Env("SENTRY_ENVIRONMENT", "development");
+                options.Release = $"eve-rs@{typeof(HostLogging).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}";
                 options.SendDefaultPii = false;
             });
     }

@@ -753,7 +753,9 @@ internal static class HostComposition
         {
             Console.Error.WriteLine($"eve-host: {message}{(error is null ? "" : ": " + error.Message)}");
             if (error is not null)
-                SentrySdk.CaptureException(error);
+                SentrySdk.CaptureException(error, scope => scope.SetExtra("problem", message));
+            else
+                SentrySdk.CaptureMessage(message, SentryLevel.Warning);
         };
         var milestone = characterEntryHooks?.OfType<MilestoneMgrService>().FirstOrDefault();
         server = new HostServer(

@@ -390,6 +390,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         else if (!routes.Handlers.TryGetValue(request.TypeName, out var handler))
         {
             Console.Error.WriteLine($"eve-host: public gateway unregistered request {request.TypeName}");
+            Sentry.SentrySdk.CaptureMessage($"public gateway unregistered request {request.TypeName}", Sentry.SentryLevel.Warning);
             answer = new GatewayAnswer(404, $"no public gateway answer for {request.TypeName}", "", []);
         }
         else

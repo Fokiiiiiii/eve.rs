@@ -38,7 +38,14 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             || JsSemantics.PlainText(identifier.GetValueOrDefault("_mode") ?? PyNone.Instance) != "_MODE_EXTERNAL_ACTIVITY"
             || State(identifier.GetValueOrDefault("_value"), "uuid.UUID")?.GetValueOrDefault("int") is not { } whole)
             return null;
-        System.Numerics.BigInteger? number = whole switch { PyInt small => small.Value, PyLong large => large.Value, PyBigInteger wide => wide.Value, _ => null };
+        System.Numerics.BigInteger? number = whole switch
+        {
+            PyInt small => small.Value,
+            PyLong large => large.Value,
+            PyBigInteger wide => wide.Value,
+            PyBigUnsigned wide => new(wide.Bytes, isUnsigned: true), // what the decoder makes of a positive number this large, little-endian
+            _ => null,
+        };
         if (number is not { Sign: >= 0 } id || id.GetByteCount(isUnsigned: true) > 16)
             return null;
         var bytes = new byte[16];

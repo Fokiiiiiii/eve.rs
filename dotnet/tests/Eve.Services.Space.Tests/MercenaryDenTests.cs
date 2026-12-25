@@ -131,6 +131,14 @@ public sealed class MercenaryDenTests
         Assert.Null(BeyonceService.ExternalActivity(new PyInt(7)));
     }
 
+    [Fact]
+    public void The_operation_of_the_real_clients_bytes_is_read()
+    {
+        // what the client's own marshaller writes for DungeonInstanceIdentifier.create_external_activity_instance_id: its names are buffers
+        var bytes = Convert.FromHexString("7E00000000232C25024065766564756E67656F6E732E636F6D6D6F6E2E696E7374616E63655F6964656E7469666965722E44756E67656F6E496E7374616E63654964656E7469666965721602232C250209757569642E5555494416012F10C9E59119FC0BA2BE264916901CCAD0101303696E742D2D13065F76616C756513175F4D4F44455F45585445524E414C5F414354495649545913055F6D6F64652D2D");
+        Assert.Equal(Guid.Parse("10d0ca1c-9016-4926-bea2-0bfc1991e5c9"), BeyonceService.ExternalActivity(MarshalCodec.DecodeInbound(bytes)));
+    }
+
     [PgFact]
     public async Task A_skyhook_and_a_den_live_from_the_hold_to_the_wreck()
     {

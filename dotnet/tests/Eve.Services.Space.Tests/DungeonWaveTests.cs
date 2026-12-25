@@ -208,6 +208,18 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task The_sites_take_the_end_of_a_dungeon_that_belongs_to_no_site()
+    {
+        await using var rig = await WaveRig.CreateAsync(SiteTemplates.Load().All.First(site => site.Gated && site.Pool == "ded"));
+        await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173);
+        await rig.RunDueAndDeliverAsync();
+        await rig.KillAsync(Assert.Single(rig.Spawner.Batches).Ships);
+
+        Assert.Equal(["content.dungeon.completed"], rig.Completions.Select(completion => completion.Topic));
+        Assert.Empty(rig.BusLog);
+    }
+
+    [PgFact]
     public async Task A_kill_count_wave_is_cleared_by_its_last_npc_once_and_a_repeated_or_foreign_kill_counts_nothing()
     {
         await using var rig = await WaveRig.CreateAsync();
@@ -668,13 +680,16 @@ public sealed class DungeonWaveTests
             _schemas = schemas;
             Spawner = new FakeSpawner();
             Scheduler = new DurableScheduler(source, () => _now, null, schemas[0]);
-            Bus = new EventBus(source, Scheduler, null, schemas[1]);
+            Bus = new EventBus(source, Scheduler, null, schemas[1], BusLog.Enqueue);
             Content = new ContentRuntime(source, Scheduler, Bus, schemas[2]);
             Director = NewDirector();
         }
 
         public NpgsqlDataSource Source { get; }
         public FakeSpawner Spawner { get; }
+
+        /// <summary>What the bus says: a subscriber that threw is only told of here.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> BusLog { get; } = new();
         public DurableScheduler Scheduler { get; private set; }
         public EventBus Bus { get; private set; }
         public ContentRuntime Content { get; private set; }

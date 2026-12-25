@@ -142,7 +142,7 @@ public sealed class CosmicSiteDirector
             await FillAsync(job.Connection, job.Transaction, job.Payload<SpawnDue>()!.SolarSystemId));
         events.Subscribe(RoomsSubscriber, ["content.dungeon.completed", "content.dungeon.failed"], async (context, token) =>
         {
-            if (context.Event.Json().TryGetProperty("data", out var dungeon) && dungeon.TryGetProperty("siteId", out var id) && id.TryGetInt64(out var site)
+            if (context.Event.Json().TryGetProperty("data", out var dungeon) && dungeon.TryGetProperty("siteId", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var site)
                 && dungeon.TryGetProperty("solarSystemId", out var system))
             {
                 if (context.Event.Topic == "content.dungeon.completed")

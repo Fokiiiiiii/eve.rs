@@ -400,7 +400,7 @@ internal sealed partial class CharacterServicesComposition
                 {
                     if (publicQaSlashService is null)
                         return null;
-                    return await publicQaSlashService.PublicQaSlashCmd(new ServiceCall
+                    return await publicQaSlashService.SlashCmd(new ServiceCall
                     {
                         Method = "SlashCmd",
                         Args = request.Arguments,

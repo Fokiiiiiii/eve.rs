@@ -136,20 +136,16 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
     [Method("ReportSlashCommandUsage")]
     public ValueTask<PyValue> ReportSlashCommandUsage(ServiceCall call) => ValueTask.FromResult<PyValue>(PyNone.Instance);
 
-    /// <summary><c>SlashCmd(command)</c>: runs the command; <c>/</c> returns the V24 command catalog as a UserError.</summary>
-    [Method("SlashCmd")]
-    public ValueTask<PyValue> SlashCmd(ServiceCall call) => DispatchAsync(call, publicQa: false);
-
-    public ValueTask<PyValue> PublicQaSlashCmd(ServiceCall call) => DispatchAsync(call, publicQa: true);
-
     private static bool IsBlueprintGrant(string argument) =>
         argument.Length > 0 && char.IsAsciiDigit(argument[0]);
 
-    private async ValueTask<PyValue> DispatchAsync(ServiceCall call, bool publicQa)
+    /// <summary><c>SlashCmd(command)</c>: runs the command; <c>/</c> returns the V24 command catalog as a UserError.</summary>
+    [Method("SlashCmd")]
+    public async ValueTask<PyValue> SlashCmd(ServiceCall call)
     {
         var legacy = hasLegacyAccess?.Invoke(call.Session) == true;
         var text = (JsSemantics.StringValue(call.Arg(0)) ?? "").Trim();
-        if (text == "/" && !publicQa)
+        if (text == "/")
         {
             if (!legacy && !GameMasterRoles.Has(call.Session, Staff | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers))
                 return new PyStr(NotGameMaster);
@@ -160,8 +156,6 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         var space = text.IndexOfAny([' ', '\t']);
         var name = "/" + (space < 0 ? text : text[..space]).TrimStart('/').ToLowerInvariant();
         var argument = space < 0 ? "" : text[(space + 1)..].Trim();
-        if (publicQa && name != "/giveitem")
-            return PyNone.Instance;
         if (!_commands.TryGetValue(name, out var command))
             return legacy || GameMasterRoles.Has(call.Session, Staff | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers)
                 ? new PyStr($"Unknown command: {text}. Use /help.")

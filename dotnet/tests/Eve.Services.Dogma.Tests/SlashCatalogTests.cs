@@ -173,10 +173,6 @@ public class SlashCatalogTests
         Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/giveitem", ordinaryQa));
         ordinaryQa.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
         Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/example", ordinaryQa));
-        Assert.Same(PyNone.Instance, await service.PublicQaSlashCmd(new ServiceCall
-        {
-            Method = "SlashCmd", Session = legacy, Args = [new PyStr("/dmg")],
-        }));
     }
 
     [Fact]

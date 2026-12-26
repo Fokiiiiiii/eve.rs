@@ -345,6 +345,8 @@ public sealed class OperatorTests
             IService service = new Eve.Services.Core.PetitionerService(petitions.InvokeAsync);
             Task<PyValue> Call(ClientSession pilot, string method, params PyValue[] args) =>
                 service.CallAsync(new ServiceCall { Method = method, Session = pilot, Args = args }).AsTask();
+            var groups = Assert.IsType<PyDict>(Assert.IsType<PyList>(await Call(owner, "GetCategoryHierarchicalInfo")).Items[0]);
+            Assert.Equal(new PyStr("en-us"), Assert.IsType<PyTuple>(Assert.Single(groups.Entries).Value).Items[1]);
             await Call(owner, "CreatePetition", new PyStr("subject"), new PyStr("body"), new PyInt(1));
 
             var id = new PyInt(1);

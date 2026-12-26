@@ -20,9 +20,10 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         {
             case "IsZendeskEnabled" or "IsZendeskSwapEnabled": return PyBool.False;
             case "GetCategoryHierarchicalInfo":
+                // The window shows the entries of its own language, else those of LOCALE_SHORT_ENGLISH (petitionWindow.py).
                 return new PyList([
-                    new PyDict([new(new PyInt(1), new PyTuple([new PyStr("Support"), new PyStr("en")]))]),
-                    new PyDict([new(new PyInt(1), new PyDict([new(new PyInt(1), new PyTuple([new PyStr("General"), new PyStr("en")]))]))]),
+                    new PyDict([new(new PyInt(1), new PyTuple([new PyStr("Support"), new PyStr("en-us")]))]),
+                    new PyDict([new(new PyInt(1), new PyDict([new(new PyInt(1), new PyTuple([new PyStr("General"), new PyStr("en-us")]))]))]),
                     new PyDict([new(new PyInt(1), new PyStr("Describe your request."))]), new PyDict([])]);
             case "GetCategories":
                 return new PyList([Py.KeyVal(("categoryID", new PyInt(1)), ("displayName", new PyStr("General")))]);

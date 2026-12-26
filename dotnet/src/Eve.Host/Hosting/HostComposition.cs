@@ -838,9 +838,13 @@ internal static class HostComposition
         };
         dispatcher.OnProblem = (message, error) =>
         {
-            Console.Error.WriteLine($"eve-host: {message}{(error is null ? "" : ": " + error.Message)}");
+            HostLogging.Plain.WriteLine($"eve-host: {message}{(error is null ? "" : ": " + error.Message)}");
             if (error is not null)
-                SentrySdk.CaptureException(error, scope => scope.SetExtra("problem", message));
+                SentrySdk.CaptureException(error, scope =>
+                {
+                    scope.SetExtra("problem", message);
+                    scope.SetTag("rpc", message.Split(':')[0]);
+                });
             else
                 SentrySdk.CaptureMessage(message, SentryLevel.Warning);
         };

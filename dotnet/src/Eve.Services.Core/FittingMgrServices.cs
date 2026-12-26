@@ -34,6 +34,11 @@ public interface IFittingHost
 public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host, Func<long> nowUnixMs)
 {
     private const string Community = "CustomNotify";
+    private const long CommunityCorporation = 1000282; // appConst.COMMUNITY_FITTING_CORP
+
+    public async ValueTask<IReadOnlyDictionary<long, PyValue>> ReadCommunityAsync(ClientSession session, CancellationToken cancellationToken) =>
+        (await store.ListAsync(FittingOwnerScope.Corporation, CommunityCorporation, cancellationToken))
+            .ToDictionary(fitting => fitting.FittingId, FittingKeyVal);
 
     public async ValueTask<PyValue> GetFittings(ServiceCall call, FittingOwnerScope scope)
     {
@@ -214,6 +219,8 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
 
     private async ValueTask MutateAccessAsync(ServiceCall call, long owner, FittingOwnerScope scope)
     {
+        if (scope == FittingOwnerScope.Corporation && owner == CommunityCorporation)
+            throw Refusal("COMMUNITY_FITTINGS_READ_ONLY");
         await AccessAsync(call, owner, scope);
         if (scope == FittingOwnerScope.Character)
         {

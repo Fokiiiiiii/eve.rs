@@ -26,6 +26,8 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
     /// <summary>"{name1} rewarded {name2} for services performed." (<c>refRewardManager</c>) and "Corporation tax on {name} rewards" (<c>refCorporationTaxRewards</c>).</summary>
     public const int RewardRefType = 99, CorporationTaxRefType = 103;
 
+    public ClientGroupRewards? GroupRewards { get; init; }
+
     /// <summary>The rows of the client's loyalty point log (<c>appLogConst.eventRewardLPStoredInPool</c>, <c>LPPoolPayedOut</c>, <c>LPPoolLost</c>, <c>Disqualified</c>).</summary>
     private const int StoredEvent = 312, PaidEvent = 313, LostEvent = 314, DisqualifiedEvent = 315;
 
@@ -126,7 +128,9 @@ public sealed class IncursionRewards(NpgsqlDataSource source, string schema, Wal
         var decisions = IncursionRewardRules.Decide(parts, crew);
         var group = IncursionRewardRules.GroupOf(role);
         var pilots = decisions.Count(decision => decision.Refusal is null);
-        var (isk, lp) = group.AmountOf(band, pilots);
+        var fallback = group.AmountOf(band, pilots);
+        var isk = GroupRewards?.ImmediateIsk(group.Id, band, pilots) ?? fallback.Isk;
+        var lp = GroupRewards?.DelayedLp(group.Id, band, pilots) ?? fallback.Lp;
         var announce = new List<Action>();
         foreach (var (characterId, refused) in decisions)
         {

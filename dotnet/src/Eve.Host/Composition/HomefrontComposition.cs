@@ -40,11 +40,13 @@ internal sealed partial class CharacterServicesComposition
             new NpcSelector(npcAuthority), new SpaceDungeonNpcs(space), new HomefrontSpace(space, containers, characterSessions, () => abyssalCatalog),
             message => Console.Error.WriteLine($"eve-host: {message}"))
         {
+            GroupRewards = groupRewards,
             GateRadii = gateRadii,
             PayAsync = async (connection, transaction, payment, token) =>
             {
                 var settlement = await economyWallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(payment.CharacterId), payment.Amount,
-                    payment.CorporationId, GroupRewardRefType, payment.Reason, payment.AtMs, payment.OperationKey, HomefrontDirector.Kind, token,
+                    payment.CorporationId, GroupRewardRefType, "DESC: " + System.Text.Json.JsonSerializer.Serialize(payment.Reason),
+                    payment.AtMs, payment.OperationKey, HomefrontDirector.Kind, token,
                     referenceId: payment.SolarSystemId);
                 return () => economyWallets.AnnounceSettlements(settlement);
             },

@@ -27,6 +27,7 @@ public sealed record HomefrontPayment(long InstanceId, long CharacterId, long Am
 public sealed class HomefrontDirector
 {
     public const string Kind = "homefront";
+    public ClientGroupRewards? GroupRewards { get; init; }
     public const string TickJob = "homefront.tick";
     public const string PopulationJob = "homefront.population";
     public const string KillSubscriber = "homefront.kills";
@@ -719,7 +720,7 @@ public sealed class HomefrontDirector
         await transaction.CommitAsync(cancellationToken);
     }
 
-    private async Task<IReadOnlyList<Action>> PayAllAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, HomefrontState state,
+    internal async Task<IReadOnlyList<Action>> PayAllAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, HomefrontState state,
         HomefrontOperation operation, IReadOnlyList<long> present, CancellationToken cancellationToken)
     {
         var pilots = HomefrontRules.Recipients(state, operation, present);
@@ -727,7 +728,8 @@ public sealed class HomefrontDirector
         var table = _catalog.RewardOf(operation, region, EmpireOf(state));
         if (operation.Family == HomefrontRules.ArtifactRecovery)
             table = _catalog.WaveReward(table.CorporationId, state.Wave);
-        var each = table.Each(pilots.Count);
+        var each = GroupRewards?.ImmediateIsk(table.Id, Eve.Dungeons.Incursions.IncursionBand.HighSec, pilots.Count)
+            ?? table.Each(pilots.Count);
         state.Payout = new HomefrontPayout(state.Wave > 0 && region == HomefrontCatalog.ExordiumRegionId ? each / 2 : each, pilots);
         var announcements = new List<Action>();
         if (state.Payout.Each <= 0)

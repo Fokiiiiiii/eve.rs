@@ -14,8 +14,12 @@ public static class ClientMissionTemplates
     public const string TradeTemplate = "agent.missionTemplatizedContent_StorylineTradeMission";
     public const string MiningTemplate = "agent.missionTemplatizedContent_BasicMiningMission";
 
-    public static IReadOnlyDictionary<long, string> Parse(Stream gzipped)
+    public static IReadOnlyDictionary<long, string> Parse(Stream gzipped) => Parse(gzipped, out _);
+
+    public static IReadOnlyDictionary<long, string> Parse(Stream gzipped, out IReadOnlyDictionary<long, long> fixedRewards)
     {
+        var points = new Dictionary<long, long>();
+        fixedRewards = points;
         var templates = new Dictionary<long, string>();
         using var reader = new StreamReader(new GZipStream(gzipped, CompressionMode.Decompress));
         string? line;
@@ -25,8 +29,15 @@ public static class ClientMissionTemplates
             {
                 using var document = JsonDocument.Parse(line);
                 var root = document.RootElement;
-                if (root.TryGetProperty("_key", out var key) && key.TryGetInt64(out var missionId) &&
-                    root.TryGetProperty("contentTemplate", out var template) && template.ValueKind == JsonValueKind.String)
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("_key", out var key) ||
+                    key.ValueKind != JsonValueKind.Number || !key.TryGetInt64(out var missionId)) continue;
+
+                // The reference mission runtime uses the larger positive fixed award, even for otherwise exempt missions.
+                long Amount(string field) => root.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number &&
+                    value.TryGetInt64(out var amount) ? amount : 0;
+                var reward = Math.Max(Amount("fixedLpRewardAlpha"), Amount("fixedLpRewardOmega"));
+                if (reward > 0) points[missionId] = reward;
+                if (root.TryGetProperty("contentTemplate", out var template) && template.ValueKind == JsonValueKind.String)
                     templates[missionId] = template.GetString()!;
             }
             catch (JsonException)
@@ -181,7 +192,8 @@ public sealed class MissionDungeonRuntime(
     Func<long, string, CancellationToken, Task<int>>? divisionConnectionsLevelOf = null,
     Func<int, decimal?>? systemSecurityOf = null,
     ApproximateMissionRewardConfiguration? missionRewardConfiguration = null,
-    Func<long, CancellationToken, Task<int>>? negotiationLevelOf = null)
+    Func<long, CancellationToken, Task<int>>? negotiationLevelOf = null,
+    IReadOnlyDictionary<long, long>? fixedLoyaltyPoints = null)
 {
     /// <summary>The ISK type ID (EVE item type 29 "ISK" in the SDE reward records).</summary>
     public const long IskTypeId = 29;
@@ -453,9 +465,9 @@ public sealed class MissionDungeonRuntime(
 
         var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic,
             level, AgentMissionStandingRules.OrdinaryFaction(place?.AgentTypeId ?? 0, record.Content.Important, place?.FactionId));
-        var lp = 0L;
         var issuerCorporationId = place?.CorporationId ?? 0;
-        if (place is not null && !record.Content.Important && issuerCorporationId > 0)
+        var lp = issuerCorporationId > 0 ? fixedLoyaltyPoints?.GetValueOrDefault(record.Content.MissionId) ?? 0 : 0;
+        if (lp == 0 && place is not null && !record.Content.Important && issuerCorporationId > 0)
         {
             var missionLevel = catalog.Level(record.Content.MissionId).Level;
             if (missionLevel is null && place.AgentLevel is >= 1 and <= 5) missionLevel = (int)place.AgentLevel.Value;

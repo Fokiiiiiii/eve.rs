@@ -10,6 +10,7 @@ using Eve.Sde;
 using Eve.Services.Space;
 using Eve.Space;
 using Eve.Structures;
+using Eve.Wallet;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -45,6 +46,9 @@ public sealed class FactionWarfareProducerHostTests
 
         var valid = Kill(validVictim, warzone, attacker, 7_100_001, finalBlowLastOrder: 2, otherShip: otherShip, assistantLastOrder: 100);
         await rig.PublishAndPumpAsync(valid);
+        await rig.PublishAndPumpAsync(valid);
+        Assert.Equal(new LoyaltyPointBalance(FwFactions.MilitiaCorporationOf(AttackerFaction), 1000),
+            Assert.Single(await rig.Loyalty.ReadAsync(new(LoyaltyHolderKind.Character, attacker))));
         await rig.PublishAndPumpAsync(Kill(friendlyVictim, warzone, attacker, 7_100_003, 3));
         await rig.PublishAndPumpAsync(Kill(outsideVictim, 30_000_142, attacker, 7_100_004, 4));
         await rig.PublishAndPumpAsync(Kill(null, warzone, attacker, 7_100_005, 5));
@@ -198,6 +202,12 @@ public sealed class FactionWarfareProducerHostTests
         private readonly string _schedulerSchema = schedulerSchema;
         private readonly string _eventSchema = eventSchema;
 
+        public LoyaltyPointStore Loyalty { get; } = new(source, fwSchema + "_wallet");
+
+        private void Subscribe(EventBus events) =>
+            new FactionWarfareKillProducer(Store, Characters, Loyalty, (_, _) => ValueTask.FromResult((0L, 0m)),
+                () => null, (_, _) => Task.FromResult(1000)).Subscribe(events);
+
         public static async Task<ProducerRig> CreateAsync()
         {
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -214,8 +224,9 @@ public sealed class FactionWarfareProducerHostTests
             var events = new EventBus(source, scheduler, schema: eventsSchema);
             var store = new FwStore(source, fw);
             var characters = new PgCharacterStore(source, charactersSchema);
-            new FactionWarfareKillProducer(store, characters).Subscribe(events);
+            await PgWalletStore.MigrateAsync(source, fw + "_wallet");
             var rig = new ProducerRig(source, fw, charactersSchema, schedulerSchema, eventsSchema, scheduler, events, store, characters);
+            rig.Subscribe(events);
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -262,7 +273,7 @@ public sealed class FactionWarfareProducerHostTests
         {
             await using var restartedScheduler = new DurableScheduler(Source, () => Now, schema: _schedulerSchema);
             var restartedEvents = new EventBus(Source, restartedScheduler, schema: _eventSchema);
-            new FactionWarfareKillProducer(Store, Characters).Subscribe(restartedEvents);
+            Subscribe(restartedEvents);
             Assert.Equal(0, (await restartedEvents.PumpAsync()).Delivered);
         }
 
@@ -270,7 +281,7 @@ public sealed class FactionWarfareProducerHostTests
         {
             await Scheduler.DisposeAsync();
             await using var connection = await Source.OpenConnectionAsync();
-            foreach (var schema in new[] { _fwSchema, _characterSchema, _schedulerSchema, _eventSchema })
+            foreach (var schema in new[] { _fwSchema, _fwSchema + "_wallet", _characterSchema, _schedulerSchema, _eventSchema })
                 await Sql.ExecuteAsync(connection, null, $"DROP SCHEMA {schema} CASCADE", CancellationToken.None);
             await Source.DisposeAsync();
         }

@@ -1,17 +1,22 @@
 using System.Text.Json.Nodes;
 using Eve.Data;
 using Eve.Events;
+using Eve.Services.Space;
 using Eve.Services.Space.Incursions;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private readonly ClientGroupRewards groupRewards = ClientGroupRewards.Load(Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable));
+
     /// <summary>The payout of the incursion sites on the wallets, the loyalty points, the fleets and the corporations of the host.</summary>
     private IncursionRewards IncursionPayout(string spaceSchema) =>
         new(source, spaceSchema, economyWallets, loyaltyPoints)
         {
+            GroupRewards = groupRewards,
             FleetsOf = (connection, transaction, characterIds, token) => fleetStore.FleetIdsAsync(connection, transaction, characterIds, token),
             TaxTermsOf = async (characterId, token) =>
             {

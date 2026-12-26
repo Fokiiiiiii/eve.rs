@@ -17,6 +17,33 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Community_browser_reads_only_the_public_corporation_and_returns_cached_fitting_rows()
+    {
+        const long community = 1000282;
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var session = new ClientSession { CharacterId = await rig.CreateCharacterAsync() };
+        var fittings = new PgSavedFittingStore(rig.Source, rig.FittingSchema);
+        var draft = new FittingDraft(601, "Community fit", "Training", [new FittingItem(2046, 11, 1)]);
+        var saved = await fittings.SaveManyAsync(FittingOwnerScope.Corporation, community, [draft], 10, 1);
+        Assert.NotNull(saved);
+        var id = Assert.Single(saved);
+        await fittings.SaveManyAsync(FittingOwnerScope.Corporation, community + 1, [draft], 10, 1);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("corpFittingMgr"));
+        var cached = Assert.IsType<PyObject>(await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "GetCommunityFittings", Args = [],
+        }));
+        var args = Assert.IsType<PyTuple>(cached.Args);
+        var entry = Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PySubStream>(args.Items[1]).Decoded).Entries);
+        Assert.Equal(id, Assert.IsType<PyLong>(entry.Key).Value);
+        var row = Assert.IsType<PyDict>(Assert.IsType<PyObject>(entry.Value).Args);
+        var fields = row.Entries.ToDictionary(pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
+        Assert.Equal(community, Assert.IsType<PyLong>(fields["ownerID"]).Value);
+        Assert.Equal(draft.Name, Assert.IsType<PyStr>(fields["name"]).Value);
+        Assert.Single(Assert.IsType<PyList>(fields["fitData"]).Items);
+    }
+
+    [PgFact]
     public async Task Corporation_fitting_save_uses_current_director_and_title_roles()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();

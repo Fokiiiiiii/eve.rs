@@ -577,7 +577,7 @@ internal sealed partial class CharacterServicesComposition
                 await transaction.CommitAsync(token);
                 return level;
             }, systemId => solarSystems.Get(systemId) is { } system ? (decimal)system.Security : null,
-            negotiationLevelOf: NegotiationLevelAsync);
+            negotiationLevelOf: NegotiationLevelAsync, fixedLoyaltyPoints: fixedMissionLp);
         var runtime = missionDungeons;
         dungeonWavesDirector.MissionKeysStillNeeded = runtime.MissionKeysStillNeededAsync;
         await agentMissionStore.ReplayLegacyCargoGrantsAsync(runtime.OnAcceptedAsync);
@@ -603,7 +603,8 @@ internal sealed partial class CharacterServicesComposition
     private JsonObject clientEpicArcJournalMaps = ClientMissionMessages.EpicArcJournalMaps(
         new Dictionary<long, IReadOnlyDictionary<string, long>>());
 
-    /// <summary>The client content template of each mission (see ClientMissionTemplates).</summary>
+    /// <summary>The fixed LP and content templates read together from the client's mission records.</summary>
+    private IReadOnlyDictionary<long, long> fixedMissionLp = new Dictionary<long, long>();
     private IReadOnlyDictionary<long, string> clientMissionTemplates = new Dictionary<long, string>();
 
     /// <summary>The storyline offer counter of the agents schema (set with the mission store).</summary>
@@ -626,7 +627,7 @@ internal sealed partial class CharacterServicesComposition
     {
         var directory = Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable);
         var (messages, skipped) = ClientMissionMessages.Parse(ClientMissionMessages.Open(directory));
-        clientMissionTemplates = ClientMissionTemplates.Parse(ClientMissionMessages.Open(directory));
+        clientMissionTemplates = ClientMissionTemplates.Parse(ClientMissionMessages.Open(directory), out fixedMissionLp);
         var missionIds = new List<long>();
         var keys = new List<string>();
         var ids = new List<long>();
@@ -722,7 +723,9 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task<long> MissionLoyaltyPointsAsync(long characterId, long agentId, Eve.Agents.AgentMissionContent mission, CancellationToken cancellationToken)
     {
-        if (mission.Important || !agentMissionAgentById.TryGetValue(agentId, out var agent) || agent.SolarSystemId is not { } systemId)
+        if (!agentMissionAgentById.TryGetValue(agentId, out var agent)) return 0;
+        if (agent.CorporationId > 0 && fixedMissionLp.TryGetValue(mission.MissionId, out var fixedAmount)) return fixedAmount;
+        if (mission.Important || agent.SolarSystemId is not { } systemId)
             return 0;
         var level = agentMissionStatic.Level(mission.MissionId).Level ?? (agent.Level is >= 1 and <= 5 ? (int)agent.Level : null);
         var security = solarSystems.Get((int)systemId)?.Security;
@@ -1219,10 +1222,11 @@ internal sealed partial class CharacterServicesComposition
             }
 
             var tax = terms is null ? 0m : NpcBounty.CorporationTaxOf(reward.Amount, terms.TaxRate);
+            var description = "DESC: " + JsonSerializer.Serialize(reward.Reason);
             var memberReason = tax > 0
-                ? reward.Reason + "\n" + string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                ? description + "\n" + string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"{NpcBounty.CorporationTaxRefType}: [{terms!.CorporationId}, {tax:0.########}]")
-                : reward.Reason;
+                : description;
             if (reward.Amount - tax > 0)
             {
                 var settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, characterId, reward.Amount - tax, reward.CounterpartyId,

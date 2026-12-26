@@ -50,6 +50,13 @@ public sealed partial class FwStore
 
     private string Q(string text) => Sql.In(_schema, text);
 
+    public async Task<bool> TryRecordPlayerKillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long shipId, long victimId, long finalBlowId, long occurredMs, CancellationToken cancellationToken) =>
+        await Sql.ExecuteAsync(connection, transaction, Q("""
+            INSERT INTO {schema}.fw_player_kills (ship_id, victim_id, final_blow_id, occurred_ms)
+            VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
+            """), cancellationToken, shipId, victimId, finalBlowId, occurredMs) == 1;
+
     /// <summary>Inserts the occupied systems that have no row yet (the first start seeds them from the map and the SDE; later starts keep the state).</summary>
     public async Task SeedSystemsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, IEnumerable<FwSystem> systems, CancellationToken cancellationToken = default)
     {

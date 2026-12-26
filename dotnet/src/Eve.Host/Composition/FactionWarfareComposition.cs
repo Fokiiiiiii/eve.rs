@@ -252,7 +252,18 @@ internal sealed partial class CharacterServicesComposition
         fwCharacterAffiliations = new FwCharacterAffiliationWriter(source, characters, foundations.Relations);
         corporations.CorporationMoveWriter = fwCharacterAffiliations.UpdateMilitiaMembershipAsync;
         factionWarfare = new FwService(factionWarfareStore, loyaltyPoints, foundations.Relations);
-        new FactionWarfareKillProducer(factionWarfareStore, characters).Subscribe(foundations.Events);
+        // The client describes the payout notification but supplies no valuation formula.
+        // EVE_FW_KILL_LP is the gross pool per destroyed enemy hull (default 1000 LP, zero disables payment).
+        if (!int.TryParse(Env("EVE_FW_KILL_LP", "1000"), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var killLp))
+            throw new InvalidOperationException("EVE_FW_KILL_LP must be a non-negative integer.");
+        new FactionWarfareKillProducer(factionWarfareStore, characters, loyaltyPoints, MemberLpTermsAsync,
+            () => notificationMailbox, async (typeId, token) =>
+            {
+                if (killLp == 0) return 0;
+                await dogma.EnsureTypesAsync([typeId], token);
+                return dogma.Type(typeId) is { CategoryId: 6, GroupId: not Eve.Ships.CharacterShips.CapsuleGroupId } ? killLp : 0;
+            }).Subscribe(foundations.Events);
         factionWarfare.ReadWarzoneNeighborsAsync = ReadFwWarzoneNeighborsAsync;
         fwVictoryPointCache = new FwRpcResultCache(now);
         fwOccupationCache = new FwRpcResultCache(now);

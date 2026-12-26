@@ -25,7 +25,7 @@ internal sealed partial class CharacterServicesComposition
     private IReadOnlyList<IService> FittingRpc()
     {
         var calls = new FittingMgrCalls(savedFittings, new FittingHost(dogma, corporations, characterSessions), () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        return [new CharFittingMgrService(calls), new CorpFittingMgrService(calls), new AllianceFittingMgrService(calls)];
+        return [new CharFittingMgrService(calls), new CorpFittingMgrService(calls, calls.ReadCommunityAsync), new AllianceFittingMgrService(calls)];
     }
 }
 

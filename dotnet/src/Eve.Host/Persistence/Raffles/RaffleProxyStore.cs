@@ -173,20 +173,80 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         }
         foreach (var raffleId in due)
         {
-            await using var connection = await source.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            var expired = await ExpireRaffleAsync(connection, transaction, raffleId, nowUnixMs, cancellationToken);
-            if (expired is null) { await transaction.RollbackAsync(cancellationToken); continue; }
-            await transaction.CommitAsync(cancellationToken);
-            await NotifyExpiredRaffleAsync(expired, cancellationToken);
+            try
+            {
+                await using var connection = await source.OpenConnectionAsync(cancellationToken);
+                await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                var expired = await ExpireRaffleAsync(connection, transaction, raffleId, nowUnixMs, cancellationToken);
+                if (expired is null) { await transaction.RollbackAsync(cancellationToken); continue; }
+                await transaction.CommitAsync(cancellationToken);
+                await NotifyExpiredRaffleAsync(expired, cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                // one raffle that cannot end must not hold back the others
+                Console.Error.WriteLine($"eve-host: raffle {raffleId} did not expire: {error.Message}");
+            }
         }
     }
 
-    private sealed record ExpiredRaffle(long RaffleId, long OwnerId, ItemRow RestoredItem,
+    /// <summary>
+    /// Ends the raffles of a place or an owner that is going away, in the transaction that removes it, so that no prize stays locked
+    /// there: a running raffle refunds its tickets and gives the prize back, a sold-out one gives the prize to its winner.
+    /// </summary>
+    public Task<int> EndAtLocationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long locationId,
+        long nowUnixMs, CancellationToken cancellationToken = default) =>
+        EndAsync(connection, transaction, "location_id", locationId, nowUnixMs, cancellationToken);
+
+    /// <inheritdoc cref="EndAtLocationAsync"/>
+    public Task<int> EndOfOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long ownerId,
+        long nowUnixMs, CancellationToken cancellationToken = default) =>
+        EndAsync(connection, transaction, "owner_id", ownerId, nowUnixMs, cancellationToken);
+
+    private async Task<int> EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string column, long value,
+        long nowUnixMs, CancellationToken cancellationToken)
+    {
+        var open = new List<(long RaffleId, short Status, long OwnerId, long ItemId, long LocationId, long? WinnerId)>();
+        await using (var command = new NpgsqlCommand($"""
+            SELECT r.raffle_id,r.status,r.owner_id,r.item_id,r.location_id,t.owner_id
+            FROM {_schema}.raffle_records r
+            LEFT JOIN {_schema}.raffle_tickets t ON t.raffle_id=r.raffle_id AND t.ticket_number=r.winning_ticket
+            WHERE r.{column}=$1 AND r.status IN (6,7) ORDER BY r.raffle_id FOR UPDATE OF r
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(value);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                open.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
+                    reader.IsDBNull(5) ? null : reader.GetInt64(5)));
+        }
+        foreach (var raffle in open)
+        {
+            if (raffle.Status == 6)
+            {
+                await ExpireRaffleAsync(connection, transaction, raffle.RaffleId, nowUnixMs, cancellationToken, beforeItsTime: true);
+                continue;
+            }
+            if (raffle.WinnerId is not { } winner) continue;
+            var prize = await items.LockAndGetAsync(connection, transaction, raffle.ItemId, cancellationToken);
+            if (!IsEscrowedPrize(prize, raffle.OwnerId, raffle.LocationId)) continue;
+            await items.ReleaseRaffleEscrowAsync(connection, transaction, raffle.ItemId, raffle.OwnerId, raffle.LocationId,
+                winner, raffle.LocationId, cancellationToken);
+            await using var update = new NpgsqlCommand($"UPDATE {_schema}.raffle_records SET status=8 WHERE raffle_id=$1", connection, transaction);
+            update.Parameters.AddWithValue(raffle.RaffleId);
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        return open.Count;
+    }
+
+    private static bool IsEscrowedPrize(Item? prize, long ownerId, long locationId) =>
+        prize is { Flag: ItemFlags.RaffleEscrow } && prize.OwnerId == ownerId && prize.LocationId == locationId;
+
+    private sealed record ExpiredRaffle(long RaffleId, long OwnerId, ItemRow? RestoredItem,
         IReadOnlyList<WalletBalanceChange> WalletChanges);
 
     private async Task<ExpiredRaffle?> ExpireRaffleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long raffleId, long nowUnixMs, CancellationToken cancellationToken)
+        long raffleId, long nowUnixMs, CancellationToken cancellationToken, bool beforeItsTime = false)
     {
         long ownerId, itemId, locationId;
         int groupId, categoryId;
@@ -194,12 +254,13 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
         await using (var command = new NpgsqlCommand($"""
             SELECT owner_id,item_id,location_id,ticket_price,group_id,category_id
             FROM {_schema}.raffle_records
-            WHERE raffle_id=$1 AND status=6 AND expires_at_ms <= $2
+            WHERE raffle_id=$1 AND status=6 AND ($3 OR expires_at_ms <= $2)
             FOR UPDATE
             """, connection, transaction))
         {
             command.Parameters.AddWithValue(raffleId);
             command.Parameters.AddWithValue(nowUnixMs);
+            command.Parameters.AddWithValue(beforeItsTime);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
             ownerId=reader.GetInt64(0); itemId=reader.GetInt64(1); locationId=reader.GetInt64(2);
@@ -221,10 +282,13 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
             walletChanges.Add(new WalletBalanceChange(ticketOwner, 1000, balance));
         }
         var escrowedItem = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-        if (escrowedItem is not { Flag: ItemFlags.RaffleEscrow, OwnerId: var escrowOwner } || escrowOwner != ownerId || escrowedItem.LocationId != locationId)
-            throw new InvalidOperationException("raffles.FailureToDeliverItemError");
-        var restoredItem = await items.ReleaseRaffleEscrowAsync(connection, transaction, itemId, ownerId, locationId, ownerId, locationId, cancellationToken);
-        var restoredRow = InventoryRow(restoredItem, groupId, categoryId);
+        // A prize that is gone cannot be given back, but the buyers still get their ISK.
+        var restoredRow = IsEscrowedPrize(escrowedItem, ownerId, locationId)
+            ? InventoryRow(await items.ReleaseRaffleEscrowAsync(connection, transaction, itemId, ownerId, locationId, ownerId, locationId, cancellationToken),
+                groupId, categoryId)
+            : null;
+        if (restoredRow is null)
+            Console.Error.WriteLine($"eve-host: raffle {raffleId} ended without its prize {itemId}; its tickets were refunded");
         await using (var update = new NpgsqlCommand($"UPDATE {_schema}.raffle_records SET status=9,winning_ticket=NULL,ended_at_ms=$2,pending_isk=0 WHERE raffle_id=$1 AND status=6", connection, transaction))
         {
             update.Parameters.AddWithValue(raffleId); update.Parameters.AddWithValue(nowUnixMs);
@@ -237,8 +301,9 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
     private async Task NotifyExpiredRaffleAsync(ExpiredRaffle expired, CancellationToken cancellationToken)
     {
         foreach (var change in expired.WalletChanges) AnnounceWalletChangeSafely(expired.RaffleId, change);
-        NotifyItemChangeForCharacterSafely(expired.OwnerId, null, expired.RaffleId, expired.RestoredItem,
-            new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(4), new PyInt(ItemFlags.RaffleEscrow))]));
+        if (expired.RestoredItem is { } restored)
+            NotifyItemChangeForCharacterSafely(expired.OwnerId, null, expired.RaffleId, restored,
+                new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(4), new PyInt(ItemFlags.RaffleEscrow))]));
         var raffleData = await ReadRaffleWireAsync(expired.RaffleId, cancellationToken);
         var recipients = await InterestedAsync(expired.RaffleId, null, cancellationToken);
         foreach (var session in recipients)
@@ -1031,12 +1096,12 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
     {
         if (raffleId <= 0 || buyerId <= 0) throw new ArgumentOutOfRangeException(nameof(raffleId));
         var requested = requestedTickets.Distinct().Order().ToArray();
-        long ownerId, expiresAt;
+        long ownerId, expiresAt, prizeId, locationId;
         int ticketCount, soldCount;
         decimal ticketPrice, pendingIsk;
         short status;
         await using (var command = new NpgsqlCommand($"""
-            SELECT owner_id,ticket_count,ticket_price,sold_ticket_count,pending_isk,expires_at_ms,status
+            SELECT owner_id,ticket_count,ticket_price,sold_ticket_count,pending_isk,expires_at_ms,status,item_id,location_id
             FROM {_schema}.raffle_records WHERE raffle_id=$1 FOR UPDATE
             """, connection, transaction))
         {
@@ -1045,6 +1110,7 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
             if (!await reader.ReadAsync(cancellationToken)) throw new InvalidOperationException("RAFFLE_NOT_FOUND");
             ownerId=reader.GetInt64(0); ticketCount=reader.GetInt32(1); ticketPrice=reader.GetDecimal(2);
             soldCount=reader.GetInt32(3); pendingIsk=reader.GetDecimal(4); expiresAt=reader.GetInt64(5); status=reader.GetInt16(6);
+            prizeId=reader.GetInt64(7); locationId=reader.GetInt64(8);
         }
         if (requested.Any(number => number < 0 || number >= ticketCount))
             throw new InvalidOperationException("raffles.TicketUnavailableError");
@@ -1070,6 +1136,9 @@ public sealed class RaffleProxyStore(NpgsqlDataSource source, PgItemStore items,
             return new PurchaseResult(raffleId, requested.FirstOrDefault(-1), soldCount, pendingIsk, winningTicket, false, []);
         }
         if (status != 6 || expiresAt <= nowUnixMs || soldCount + newTickets.Count > ticketCount)
+            throw new InvalidOperationException("raffles.TicketUnavailableError");
+        // No ticket is sold for a prize that is not there: the raffle ends at its expiry and refunds the tickets it sold before.
+        if (!IsEscrowedPrize(await items.LockAndGetAsync(connection, transaction, prizeId, cancellationToken), ownerId, locationId))
             throw new InvalidOperationException("raffles.TicketUnavailableError");
         var amount = ticketPrice * newTickets.Count;
         var ticketHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(

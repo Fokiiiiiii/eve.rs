@@ -243,7 +243,8 @@ public sealed class ShipCosmeticsMgrRpcService : IService
                 if (EffectiveLicense(characterId, entry.License.SkinId) is not null)
                     Notify("That SKIN license is already active on this character.");
                 var locked = await _items.LockAndGetAsync(connection, transaction, entry.Item.Id, call.Cancellation);
-                if (locked is null || locked.OwnerId != characterId || locked.Quantity <= 0) Notify("That SKIN license could not be consumed.");
+                if (locked is null || locked.OwnerId != characterId || locked.Quantity <= 0 ||
+                    await _items.IsInCustodyAsync(connection, transaction, locked, call.Cancellation)) Notify("That SKIN license could not be consumed.");
                 var path = OverridePath(characterId, entry.License.SkinId);
                 previousOverrides[entry.License.SkinId] = _store.Read("shipCosmetics", path).Data as JsonObject;
                 var skin = _catalog.Skins[entry.License.SkinId];

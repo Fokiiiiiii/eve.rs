@@ -141,7 +141,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             var current = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-            if (current is null || current.OwnerId != owner.Id || current.TypeId != item.TypeId || current.Quantity < 1)
+            if (current is null || current.OwnerId != owner.Id || current.TypeId != item.TypeId || current.Quantity < 1 ||
+                await items.IsInCustodyAsync(connection, transaction, current, cancellationToken))
                 throw new InvalidOperationException("That item is no longer there.");
             // One certificate is used from the stack; the rest of the stack stays in place.
             if (current.Quantity > 1)

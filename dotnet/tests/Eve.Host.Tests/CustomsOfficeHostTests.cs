@@ -124,7 +124,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             Assert.Equal(1.10, rate, 6);
 
             var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
-            const long shipId = 98_000_012;
+            long shipId;
             const int commandCenterType = 2524;
             const int commandCenterUpgradeType = 2505;
             const int consolidationType = 2495;
@@ -134,6 +134,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
+                shipId = await PlanetTestShips.CreateAtAsync(connection, transaction, items, source, pilot, planetId);
                 commandCenterId = await items.CreateAsync(connection, transaction,
                     new NewItem(commandCenterType, pilot, shipId, 5, Singleton: true));
                 await using var skills = new NpgsqlCommand($"""
@@ -146,6 +147,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
 
             var constructionWallet = new AccountChangeSink();
             var session = Session(pilot, constructionWallet);
+            session.Set("shipid", new PyLong(shipId));
             session.Set("corpid", new PyLong(corporationId));
             host.CharacterSessions!.Enter(pilot, session);
             var planetMgr = host.Registry.Lookup("planetMgr")!;
@@ -408,7 +410,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
             var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             const long planetId = 40486618;
-            const long shipId = 98_000_012;
+            long shipId;
             const long ownerAllianceId = 98_000_020;
             const long visitorAllianceId = 98_000_021;
             const int commandCenterType = 2524;
@@ -426,6 +428,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 await wallets.EnsureAsync(connection, transaction, ownerFounder);
                 await wallets.AdjustAsync(connection, transaction, ownerFounder, 2_000_000m, 0, 0,
                     "planetary customs corporation funds", nowMs, $"poco-corporation-funds:{Guid.NewGuid():N}");
+                shipId = await PlanetTestShips.CreateAtAsync(connection, transaction, items, source, pilot, planetId);
                 commandCenterId = await items.CreateAsync(connection, transaction,
                     new NewItem(commandCenterType, pilot, shipId, 5, Singleton: true));
                 await using var skills = new NpgsqlCommand($"""
@@ -449,6 +452,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
             var pilotWallet = new AccountChangeSink();
             var ownerWallet = new AccountChangeSink();
             var session = Session(pilot, pilotWallet);
+            session.Set("shipid", new PyLong(shipId));
             session.Set("corpid", new PyLong(visitorCorporation.Id));
             var ownerSession = Session(ownerFounder, ownerWallet);
             ownerSession.Set("corpid", new PyLong(ownerCorporation.Id));

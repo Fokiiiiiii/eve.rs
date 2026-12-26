@@ -364,7 +364,8 @@ internal sealed class ShipSkinrSequencingGateway(
             }
 
             var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-            if (item is null || item.OwnerId != character || item.Quantity < quantity)
+            if (item is null || item.OwnerId != character || item.Quantity < quantity ||
+                await items.IsInCustodyAsync(connection, transaction, item, cancellationToken))
                 return Error(409, "COMPONENT_LICENSE_ITEM_CUSTODY", responseType);
             var resolved = catalog.ComponentForLicenseType(item.TypeId);
             if (resolved is not { } license)

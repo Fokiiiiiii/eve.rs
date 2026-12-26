@@ -58,10 +58,19 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
     }
 
     private string Schema => store.Schema;
-    private const long EscrowBase = 9200000000;
+    private const long EscrowBase = ItemCustody.MarketEscrowBase;
     private static long _lastImmediateBuyOrderId;
     public IMarketStructureDirectory? StructureDirectory { get; set; }
     public CorporationOfficeStore? OfficeStore { get; init; }
+
+    /// <summary>
+    /// Takes the goods of an owner that were given back at a structure which no longer exists to where the owner can reach them
+    /// (asset safety), in the transaction that closed the order. The host decides whether the structure is gone.
+    /// </summary>
+    public Func<NpgsqlConnection,NpgsqlTransaction,MarketLocation,long,CancellationToken,Task>? ReturnFromGoneStructure { get; set; }
+
+    /// <summary>Told about an order that could not be closed, or that no longer had the goods it sells.</summary>
+    public Action<string>? OnProblem { get; init; }
     public long CandidateRowsLocked => Interlocked.Read(ref _candidateRowsLocked);
     private long _candidateRowsLocked;
     /// <summary>Maximum resting-order rows locked by one candidate read.</summary>
@@ -113,7 +122,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             warFaction:(int)warFaction,solarSystem:marketSolarSystem,factionWarfareUpgradeLevel:upgrade,stationId:venue.Id);
     }
 
-    private async Task<MarketVenue> ResolveVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token)
+    private async Task<MarketVenue> ResolveVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token) =>
+        await FindVenueAsync(actorId,locationId,requireAccess,token) ?? throw new MarketError("MARKET_STATION_NOT_FOUND");
+
+    /// <summary>The venue, or null when the structure is gone or has no market: an order there can still be closed.</summary>
+    private async Task<MarketVenue?> FindVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token)
     {
         if (stations.Get(locationId) is { } station)
             return MarketVenue.From(station);
@@ -121,7 +134,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var structure=directory is null ? null : await directory.GetAsync(locationId,token);
         if (structure is null || structure.Id != locationId || structure.OwnerCorporationId <= 0 ||
             structure.Location.StationId != locationId || structure.Location.RegionId <= 0)
-            throw new MarketError("MARKET_STATION_NOT_FOUND");
+            return null;
         if (requireAccess && !await directory!.CanAccessMarketAsync(actorId,locationId,token))
             throw new MarketError("StructureMarketDenied",("structureName",structure.Name));
         var brokerTax=requireAccess ? await directory!.BrokerTaxPercentAsync(actorId,locationId,token) : null;
@@ -154,8 +167,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         {
             var batch=await CandidateBatchAsync(c,tx,typeId,buying,priceLimit,venue.RegionId,time,cursor,stationId,token);
             Interlocked.Add(ref _candidateRowsLocked,batch.Count);
+            var goods=buying ? await EscrowedGoodsAsync(c,tx,batch,token) : null;
             foreach (var order in batch)
             {
+                // A sell order without its goods cannot deliver; it must not keep the buyer from the sellers behind it.
+                if (goods is not null && !order.Row.IsNpc && !HoldsGoods(order,goods.GetValueOrDefault(order.ItemId ?? 0))) continue;
                 var locationId=order.Row.Location.StationId;
                 if (!visibility.TryGetValue(locationId,out var canView))
                     visibility[locationId]=canView=await CanViewAtAsync(actorId,locationId,token);
@@ -168,6 +184,16 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         }
         return (held,walk.Fills);
     }
+
+    private async Task<Dictionary<long,Item>> EscrowedGoodsAsync(NpgsqlConnection c,NpgsqlTransaction tx,IReadOnlyList<HeldOrder> orders,CancellationToken token)
+    {
+        var ids=orders.Where(order => !order.Row.IsNpc && order.ItemId is not null).Select(order => order.ItemId!.Value).ToArray();
+        return ids.Length == 0 ? [] : (await items.GetManyAsync(c,tx,ids,forUpdate:false,cancellationToken:token)).ToDictionary(item => item.Id);
+    }
+
+    private static bool HoldsGoods(HeldOrder order,Item? goods) =>
+        goods is not null && goods.TypeId == order.Row.TypeId && goods.OwnerId == order.SourceOwner &&
+        goods.LocationId == EscrowBase+order.Row.Id && goods.Flag == ItemFlags.Hangar && goods.Quantity == order.Row.VolumeRemaining;
 
     private async Task<IReadOnlyList<HeldOrder>> CandidateBatchAsync(NpgsqlConnection c,NpgsqlTransaction tx,int typeId,bool buying,
         decimal priceLimit,int regionId,long time,HeldOrder? after,long? stationId,CancellationToken token)
@@ -568,7 +594,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
     }
 
     public async Task<MarketReceipt> CancelAsync(long actorId,long orderId,string operationKey,CancellationToken token = default) =>
-        (await CloseAsync(actorId,orderId,operationKey,false,token))!;
+        (await CloseAsync(actorId,orderId,operationKey,CloseCause.Cancelled,token))!;
 
 public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPrice,string operationKey,CancellationToken token = default,
         decimal? expectedPrice = null,long? expectedIssuedMs = null,long? expectedVolume = null)
@@ -848,91 +874,179 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
         return orders;
     }
 
-    private Task<MarketReceipt?> CloseAsync(long actorId,long orderId,string operationKey,bool expired,CancellationToken token) =>
-        Write(async (c,tx) =>
+    /// <summary>Why the server closes an order; all but the pilot's own cancellation read as an expiry to the client.</summary>
+    private enum CloseCause
+    {
+        Cancelled,
+        Expired,
+        /// <summary>The structure it was placed in, or the pilot who placed it, is gone: closed before its time.</summary>
+        Orphaned,
+        /// <summary>Its goods are not in escrow any more: closed when that still holds under the order's lock.</summary>
+        GoodsMissing,
+    }
+
+    private Task<MarketReceipt?> CloseAsync(long actorId,long orderId,string operationKey,CloseCause cause,CancellationToken token) =>
+        Write((c,tx) => CloseWithinTransactionAsync(c,tx,actorId,orderId,operationKey,cause,returnFromGone:true,token),token);
+
+    private async Task<MarketReceipt?> CloseWithinTransactionAsync(NpgsqlConnection c,NpgsqlTransaction tx,long actorId,long orderId,
+        string operationKey,CloseCause cause,bool returnFromGone,CancellationToken token)
+    {
+        var expired=cause != CloseCause.Cancelled;
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
+        await using (var guard=Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))","market:"+Schema+":command:"+operationKey))
+            await guard.ExecuteNonQueryAsync(token);
+        var terms=new ControlTerms(expired ? "expire" : "cancel",actorId,orderId);
+        await using (var prior=Command(c,tx,$"SELECT fingerprint,result::text FROM {Schema}.commands WHERE operation_key=$1",operationKey))
+        await using (var r=await prior.ExecuteReaderAsync(token))
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(operationKey);
-            await using (var guard=Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))","market:"+Schema+":command:"+operationKey))
-                await guard.ExecuteNonQueryAsync(token);
-            var terms=new ControlTerms(expired ? "expire" : "cancel",actorId,orderId);
-            await using (var prior=Command(c,tx,$"SELECT fingerprint,result::text FROM {Schema}.commands WHERE operation_key=$1",operationKey))
-            await using (var r=await prior.ExecuteReaderAsync(token))
+            if (await r.ReadAsync(token))
             {
-                if (await r.ReadAsync(token))
-                {
-                    if (JsonSerializer.Deserialize<ControlTerms>(r.GetString(0)) != terms) throw new MarketError("MARKET_OPERATION_CONFLICT");
-                    // Expiry notices are delivered from the pending receipt; a replay is not another closure.
-                    return expired ? null : JsonSerializer.Deserialize<MarketReceipt>(r.GetString(1))!;
-                }
+                if (JsonSerializer.Deserialize<ControlTerms>(r.GetString(0)) != terms) throw new MarketError("MARKET_OPERATION_CONFLICT");
+                // Expiry notices are delivered from the pending receipt; a replay is not another closure.
+                return expired ? null : JsonSerializer.Deserialize<MarketReceipt>(r.GetString(1))!;
             }
-            var actor = !expired ? await characters.LockAndGetAsync(c,tx,actorId,token) ?? throw new MarketError("CHARACTER_NOT_FOUND") : null;
-            var initial=await GetOrder(c,tx,orderId,false,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
-            if (!expired && initial.Order.Wallet.OwnerId != initial.Order.Actor &&
-                (await corporations.MarketAuthorityAsync(c,tx,actorId,initial.Order.Wallet.AccountKey,initial.Order.Row.Location.StationId,token)).Wallet != initial.Order.Wallet)
-                throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
-            await using (var bookLock=Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))",$"market:{Schema}:book:{initial.Order.Row.Location.RegionId}:{initial.Order.Row.TypeId}"))
-                await bookLock.ExecuteNonQueryAsync(token);
-            var current=await GetOrder(c,tx,orderId,true,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
-            var order=current.Order;
-            if (order.Row.IsNpc || current.State != 0) throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
-            var station=await ResolveVenueAsync(expired ? 0 : actorId,order.Row.Location.StationId,!expired,token);
-            if (!expired && order.Wallet.OwnerId == order.Actor && actor!.Id != order.Actor)
-                throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
-            var nowMs=now();
-            if (expired && (decimal)order.Row.IssuedMs + (decimal)order.Row.Duration*86400000 > nowMs)
-                throw new MarketError("MARKET_ORDER_NOT_EXPIRED");
-            await wallets.LockBalancesAsync(c,tx,[order.Wallet],token);
-            var inventoryChanges=new List<MarketInventoryChange>();
-            if (order.Row.Bid)
+        }
+        var actor = !expired ? await characters.LockAndGetAsync(c,tx,actorId,token) ?? throw new MarketError("CHARACTER_NOT_FOUND") : null;
+        var initial=await GetOrder(c,tx,orderId,false,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
+        if (!expired && initial.Order.Wallet.OwnerId != initial.Order.Actor &&
+            (await corporations.MarketAuthorityAsync(c,tx,actorId,initial.Order.Wallet.AccountKey,initial.Order.Row.Location.StationId,token)).Wallet != initial.Order.Wallet)
+            throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
+        await using (var bookLock=Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))",$"market:{Schema}:book:{initial.Order.Row.Location.RegionId}:{initial.Order.Row.TypeId}"))
+            await bookLock.ExecuteNonQueryAsync(token);
+        var current=await GetOrder(c,tx,orderId,true,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
+        var order=current.Order;
+        if (order.Row.IsNpc || current.State != 0) throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
+        var venue=await FindVenueAsync(expired ? 0 : actorId,order.Row.Location.StationId,!expired,token);
+        var venueId=order.Row.Location.StationId;
+        if (!expired && order.Wallet.OwnerId == order.Actor && actor!.Id != order.Actor)
+            throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
+        var nowMs=now();
+        if (cause == CloseCause.Expired && (decimal)order.Row.IssuedMs + (decimal)order.Row.Duration*86400000 > nowMs)
+            throw new MarketError("MARKET_ORDER_NOT_EXPIRED");
+        await wallets.LockBalancesAsync(c,tx,[order.Wallet],token);
+        var inventoryChanges=new List<MarketInventoryChange>();
+        if (order.Row.Bid)
+        {
+            if (order.Escrow != checked(order.Row.Price*order.Row.VolumeRemaining)) throw new MarketError("MARKET_ESCROW_INCONSISTENT");
+            await Adjust(c,tx,order.Wallet,order.Escrow,venue?.OwnerId ?? 0,42,"Market escrow refund",nowMs,
+                $"market:{Schema}:{operationKey}:refund",venueId,token);
+        }
+        else
+        {
+            var item=order.ItemId is { } id ? await items.LockAndGetAsync(c,tx,id,token) : null;
+            var intact=HoldsGoods(order,item);
+            if (cause == CloseCause.GoodsMissing && intact) return null;
+            if (!intact)
+                OnProblem?.Invoke($"sell order {orderId} of type {order.Row.TypeId} held {(item?.LocationId == EscrowBase+orderId ? item.Quantity : 0)} of {order.Row.VolumeRemaining} when it closed");
+            // An order that lost its goods still ends: what is left of them goes back.
+            if (item is not null && item.LocationId == EscrowBase+orderId)
             {
-                if (order.Escrow != checked(order.Row.Price*order.Row.VolumeRemaining)) throw new MarketError("MARKET_ESCROW_INCONSISTENT");
-                await Adjust(c,tx,order.Wallet,order.Escrow,station.OwnerId,42,"Market escrow refund",nowMs,
-                    $"market:{Schema}:{operationKey}:refund",station.Id,token);
-            }
-            else
-            {
-                var item=order.ItemId is { } id ? await items.LockAndGetAsync(c,tx,id,token) : null;
-                if (item is null || item.OwnerId != order.SourceOwner || item.LocationId != EscrowBase+order.Row.Id ||
-                    item.Flag != ItemFlags.Hangar || item.Quantity != order.Row.VolumeRemaining) throw new MarketError("MARKET_ITEM_CUSTODY_INVALID");
                 var returnLocation=order.SourceLocation;
                 var returnFlag=order.SourceFlag;
                 CorporationOffice? office=null;
-                if (!station.IsStructure && ItemFlags.IsCorporationHangar(returnFlag) && OfficeStore is { } offices)
+                if (venue is { IsStructure: false } && ItemFlags.IsCorporationHangar(returnFlag) && OfficeStore is { } offices)
                 {
-                    office=await offices.GetAsync(c,tx,order.SourceOwner,station.Id,forUpdate:true,cancellationToken:token);
+                    office=await offices.GetAsync(c,tx,order.SourceOwner,venueId,forUpdate:true,cancellationToken:token);
                     if (office is null || !office.HoldsLocation(returnLocation))
                     {
                         office=null;
-                        returnLocation=station.Id;
+                        returnLocation=venueId;
                         returnFlag=CorporationOfficeStore.ImpoundedFlag;
                     }
                     else
                         returnLocation=office.HangarLocationId;
                 }
                 var moved=await items.MoveStackAsync(c,tx,item,item.Quantity,order.SourceOwner,returnLocation,returnFlag,token);
+                if (venue is null && returnFromGone && ReturnFromGoneStructure is { } returnGoods)
+                {
+                    await returnGoods(c,tx,order.Row.Location,order.SourceOwner,token);
+                    moved=await items.LockAndGetAsync(c,tx,moved.Id,token) ?? moved;
+                }
                 inventoryChanges.Add(new(order.Actor,item,moved) { OfficeId=office?.OfficeId });
             }
-            await using (var close=Command(c,tx,$"UPDATE {Schema}.orders SET state=$2,escrow_isk=0,escrow_item_id=NULL,last_state_change_ms=$3 WHERE id=$1",
-                orderId,expired ? 2 : 3,nowMs))
-                await close.ExecuteNonQueryAsync(token);
-            await CancelExpiryAsync(c,tx,orderId,token);
-            var state=expired ? 2 : 3;
-            var reason=expired ? "Expiry" : "Cancelled";
-            var closedOrder=new MarketOwnedOrder(order.Row,order.Actor,order.Wallet.OwnerId,order.Wallet.AccountKey,0m,state,nowMs);
-            var recipients=await NoticeRecipientsAsync(c,tx,order.Wallet.OwnerId,order.Actor,station.Id,[actorId],token);
-            var result=new MarketReceipt(operationKey,orderId,0,0m,[],[order.Wallet])
+        }
+        await using (var close=Command(c,tx,$"UPDATE {Schema}.orders SET state=$2,escrow_isk=0,escrow_item_id=NULL,last_state_change_ms=$3 WHERE id=$1",
+            orderId,expired ? 2 : 3,nowMs))
+            await close.ExecuteNonQueryAsync(token);
+        await CancelExpiryAsync(c,tx,orderId,token);
+        var state=expired ? 2 : 3;
+        var reason=expired ? "Expiry" : "Cancelled";
+        var closedOrder=new MarketOwnedOrder(order.Row,order.Actor,order.Wallet.OwnerId,order.Wallet.AccountKey,0m,state,nowMs);
+        var recipients=await NoticeRecipientsAsync(c,tx,order.Wallet.OwnerId,order.Actor,venueId,[actorId],token);
+        var result=new MarketReceipt(operationKey,orderId,0,0m,[],[order.Wallet])
+        {
+            InventoryChanges=inventoryChanges,
+            ChangedOrders=[new(closedOrder,reason,recipients)],
+            ChangedOrder=closedOrder,
+            ChangedOrderReason=reason,
+            TouchedBooks=[new TouchedBook(order.Row.Location.RegionId,order.Row.TypeId)],
+        };
+        await using (var save=Command(c,tx,$"INSERT INTO {Schema}.commands(operation_key,fingerprint,time_ms,result,expiry_notice_pending) VALUES($1,$2,$3,$4::jsonb,$5)",
+            operationKey,JsonSerializer.Serialize(terms),nowMs,JsonSerializer.Serialize(result),expired))
+            await save.ExecuteNonQueryAsync(token);
+        return result;
+    }
+
+    /// <summary>
+    /// Closes every open order at a structure that is gone, in the caller's transaction: the buyers get their ISK back and the sellers'
+    /// goods go through <see cref="ReturnFromGoneStructure"/>, once for each owner. The notices go out with the next sweep.
+    /// </summary>
+    public async Task<int> CloseAtGoneStructureAsync(NpgsqlConnection c,NpgsqlTransaction tx,long structureId,CancellationToken token = default)
+    {
+        var orders=await OpenOrdersAsync(c,tx,"station_id",structureId,token);
+        var closed=await CloseOrphansAsync(c,tx,orders,token);
+        if (ReturnFromGoneStructure is { } returnGoods)
+            foreach (var owner in closed.Where(order => !order.Row.Bid).Select(order => order.SourceOwner).Distinct().Order())
+                await returnGoods(c,tx,closed[0].Row.Location,owner,token);
+        return closed.Count;
+    }
+
+    /// <summary>Closes every open order a pilot placed, in the transaction that deletes the pilot: ISK and goods are back before they are settled.</summary>
+    public async Task<int> CloseOfDeletedPilotAsync(NpgsqlConnection c,NpgsqlTransaction tx,long characterId,CancellationToken token = default) =>
+        (await CloseOrphansAsync(c,tx,await OpenOrdersAsync(c,tx,"actor_id",characterId,token),token)).Count;
+
+    private async Task<List<(long Id,long IssuedMs)>> OpenOrdersAsync(NpgsqlConnection c,NpgsqlTransaction tx,string column,long value,CancellationToken token)
+    {
+        await using var command=Command(c,tx,$"SELECT id,issued_ms FROM {Schema}.orders WHERE {column}=$1 AND NOT is_npc AND state=0 ORDER BY id",value);
+        await using var r=await command.ExecuteReaderAsync(token);
+        var orders=new List<(long,long)>();
+        while (await r.ReadAsync(token)) orders.Add((r.GetInt64(0),r.GetInt64(1)));
+        return orders;
+    }
+
+    private async Task<List<HeldOrder>> CloseOrphansAsync(NpgsqlConnection c,NpgsqlTransaction tx,IReadOnlyList<(long Id,long IssuedMs)> orders,CancellationToken token)
+    {
+        const string savepoint="market_orphan";
+        var closed=new List<HeldOrder>();
+        foreach (var (id,issued) in orders)
+        {
+            await tx.SaveAsync(savepoint,token);
+            try
             {
-                InventoryChanges=inventoryChanges,
-                ChangedOrders=[new(closedOrder,reason,recipients)],
-                ChangedOrder=closedOrder,
-                ChangedOrderReason=reason,
-                TouchedBooks=[new TouchedBook(station.RegionId,order.Row.TypeId)],
-            };
-            await using (var save=Command(c,tx,$"INSERT INTO {Schema}.commands(operation_key,fingerprint,time_ms,result,expiry_notice_pending) VALUES($1,$2,$3,$4::jsonb,$5)",
-                operationKey,JsonSerializer.Serialize(terms),nowMs,JsonSerializer.Serialize(result),expired))
-                await save.ExecuteNonQueryAsync(token);
-            return result;
-        },token);
+                var order=(await GetOrder(c,tx,id,false,token))!.Value.Order;
+                if (await CloseWithinTransactionAsync(c,tx,0,id,ExpiryKey(id,issued),CloseCause.Orphaned,returnFromGone:false,token) is not null)
+                    closed.Add(order);
+            }
+            catch (Exception error) when (error is MarketError or MoneyLimitException)
+            {
+                // The order stays open with its escrow; its expiry tries again.
+                await tx.RollbackAsync(savepoint,token);
+                OnProblem?.Invoke($"order {id} was not closed with its structure or pilot: {error.Message}");
+            }
+            await tx.ReleaseAsync(savepoint,token);
+        }
+        return closed;
+    }
+
+    /// <summary>Closes a sell order whose goods left the escrow. Null when it holds them after all, or is closed already.</summary>
+    public async Task<MarketReceipt?> CloseWithoutGoodsAsync(long orderId,CancellationToken token = default)
+    {
+        if (await ExpiryStateAsync(orderId,token) is not { State: 0 } state) return null;
+        try { return await CloseAsync(0,orderId,ExpiryKey(orderId,state.IssuedMs),CloseCause.GoodsMissing,token); }
+        catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_ACTIVE") { return null; }
+    }
+
+    private static string ExpiryKey(long orderId,long issuedMs) => $"expiry:{orderId}:{issuedMs}";
 
     public async Task<IReadOnlyList<string>> PendingExpiryNoticesAsync(CancellationToken token)
     {
@@ -981,7 +1095,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
     public async Task<MarketReceipt?> ExpireOrderAsync(long orderId,CancellationToken token = default)
     {
         var state=await ExpiryStateAsync(orderId,token) ?? throw new MarketError("MARKET_ORDER_NOT_FOUND");
-        try { return await CloseAsync(0,orderId,$"expiry:{orderId}:{state.IssuedMs}",true,token); }
+        try { return await CloseAsync(0,orderId,ExpiryKey(orderId,state.IssuedMs),CloseCause.Expired,token); }
         catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_ACTIVE" or "MARKET_ORDER_NOT_EXPIRED") { return null; }
     }
 
@@ -1018,9 +1132,14 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
         var receipts=new List<MarketReceipt>();
         foreach (var (id,issued) in ids)
         {
-            try { if (await CloseAsync(0,id,$"expiry:{id}:{issued}",true,token) is { } closed) receipts.Add(closed); }
+            try { if (await CloseAsync(0,id,ExpiryKey(id,issued),CloseCause.Expired,token) is { } closed) receipts.Add(closed); }
             catch (MoneyLimitException) { } // The intact escrow remains the durable pending refund.
             catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_ACTIVE" or "MARKET_ORDER_NOT_EXPIRED") { }
+            catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                // One order that cannot be closed must not hold back the others; the next sweep tries it again.
+                OnProblem?.Invoke($"order {id} did not expire: {error.GetType().Name}: {error.Message}");
+            }
         }
         return receipts;
     }

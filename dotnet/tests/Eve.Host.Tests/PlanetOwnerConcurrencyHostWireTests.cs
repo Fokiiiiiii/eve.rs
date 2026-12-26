@@ -47,8 +47,9 @@ public partial class HostServerTests
                     bodies.Add(Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(source, long.Parse(reader.GetString(0), System.Globalization.CultureInfo.InvariantCulture))));
             }
             Assert.Equal(2, bodies.Count);
-            var firstCommandCenterItem = await CreateCommandCenterAsync(bodies[0]);
-            var secondCommandCenterItem = await CreateCommandCenterAsync(bodies[1]);
+            var (firstShip, firstCommandCenterItem) = await CreateCommandCenterAsync(bodies[0]);
+            var (secondShip, secondCommandCenterItem) = await CreateCommandCenterAsync(bodies[1]);
+            var ships = new Queue<long>([firstShip, secondShip]);
 
             await using (var connection = await source.OpenConnectionAsync())
             await using (var command = new NpgsqlCommand($"""
@@ -66,7 +67,11 @@ public partial class HostServerTests
                 () => FixedNowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, inventorySchema, dogma: dogma);
             Start(
                 configure: registry => registry.Register(service),
-                sessionOpened: session => session.Set("charid", new PyLong(owner)));
+                sessionOpened: session =>
+                {
+                    session.Set("charid", new PyLong(owner));
+                    session.Set("shipid", new PyLong(ships.Dequeue()));
+                });
             var kwargs = new PyDict([
                 new KeyValuePair<PyValue, PyValue>(new PyStr("machoVersion"), new PyInt(1)),
             ]);
@@ -97,14 +102,15 @@ public partial class HostServerTests
             Assert.Equal(1, outcomes.Count(type => type == MachoMessage.ErrorResponse));
             Assert.Single(await planets.ColoniesOfAsync(owner));
 
-            async Task<long> CreateCommandCenterAsync(PlanetBody body)
+            async Task<(long Ship, long CommandCenter)> CreateCommandCenterAsync(PlanetBody body)
             {
                 await using var connection = await source.OpenConnectionAsync();
                 await using var transaction = await connection.BeginTransactionAsync();
+                var ship = await PlanetTestShips.CreateAtAsync(connection, transaction, items, source, owner, body.PlanetId);
                 var id = await items.CreateAsync(connection, transaction,
-                    new NewItem(barrenCommandCenterType, owner, body.SolarSystemId, ItemFlags.Hangar, Singleton: true));
+                    new NewItem(barrenCommandCenterType, owner, ship, ItemFlags.Cargo, Singleton: true));
                 await transaction.CommitAsync();
-                return id;
+                return (ship, id);
             }
 
             async Task<(TestFront Front, SessionOpen Open, string ObjectId)> ConnectBoundAsync(SessionOpen open, long planetId)

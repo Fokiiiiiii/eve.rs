@@ -1,3 +1,4 @@
+using Eve.Inventory;
 using Npgsql;
 
 namespace Eve.Market;
@@ -29,6 +30,22 @@ public sealed class MarketReconciliation(NpgsqlDataSource source,string marketSc
             while (await reader.ReadAsync(token)) problems.Add($"{name}: {reader.GetString(0)}");
         }
         return problems;
+    }
+
+    /// <summary>Open sell orders whose escrow does not hold what they still offer.</summary>
+    public async Task<IReadOnlyList<long>> SellOrdersWithoutGoodsAsync(CancellationToken token = default)
+    {
+        await using var command = source.CreateCommand($"""
+            SELECT o.id FROM {marketSchema}.orders o
+            LEFT JOIN {itemSchema}.items it ON it.location_id={ItemCustody.MarketEscrowBase}+o.id
+            WHERE NOT o.bid AND NOT o.is_npc AND o.state=0
+            GROUP BY o.id,o.vol_remaining HAVING COALESCE(sum(it.quantity),0)<>o.vol_remaining
+            ORDER BY o.id
+            """);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var orders = new List<long>();
+        while (await reader.ReadAsync(token)) orders.Add(reader.GetInt64(0));
+        return orders;
     }
 
     private IEnumerable<(string Name, string Sql)> Checks()
@@ -66,19 +83,19 @@ public sealed class MarketReconciliation(NpgsqlDataSource source,string marketSc
             """);
         yield return ("escrow.items", $"""
             SELECT 'open sell order '||o.id||' escrows '||COALESCE(sum(it.quantity),0)||' of '||o.vol_remaining AS detail
-            FROM {m}.orders o LEFT JOIN {i}.items it ON it.location_id=9200000000+o.id
+            FROM {m}.orders o LEFT JOIN {i}.items it ON it.location_id={ItemCustody.MarketEscrowBase}+o.id
             WHERE NOT o.bid AND NOT o.is_npc AND o.state=0
             GROUP BY o.id,o.vol_remaining HAVING COALESCE(sum(it.quantity),0)<>o.vol_remaining
             UNION ALL
             SELECT 'closed or bid order '||o.id||' still holds '||sum(it.quantity)||' escrowed items'
-            FROM {i}.items it JOIN {m}.orders o ON it.location_id=9200000000+o.id
+            FROM {i}.items it JOIN {m}.orders o ON it.location_id={ItemCustody.MarketEscrowBase}+o.id
             WHERE o.state<>0 OR o.bid
             GROUP BY o.id
             UNION ALL
             SELECT 'item '||it.id||' escrowed at no order'
             FROM {i}.items it
-            WHERE it.location_id>=9200000000 AND it.location_id<9300000000
-              AND NOT EXISTS (SELECT 1 FROM {m}.orders o WHERE o.id=it.location_id-9200000000)
+            WHERE it.location_id>={ItemCustody.MarketEscrowBase} AND it.location_id<{ItemCustody.ContractEscrowBase}
+              AND NOT EXISTS (SELECT 1 FROM {m}.orders o WHERE o.id=it.location_id-{ItemCustody.MarketEscrowBase})
             """);
         yield return ("fill.legs", $"""
             WITH fills_k AS (

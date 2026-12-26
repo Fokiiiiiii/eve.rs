@@ -22,7 +22,7 @@ public sealed partial class PersistenceContractWriteModel(
     Eve.Characters.PgCharacterStore? characters = null) : IContractWriteModel
 {
     private const long EscrowOwnerId = 1;
-    private const long EscrowLocationBase = 9_300_000_000;
+    private const long EscrowLocationBase = Eve.Inventory.ItemCustody.ContractEscrowBase;
     private const int ContractBrokerFeeRef = 72;
     private const int ContractBrokerFeeCorporationRef = 80;
     private const int ContractSalesTaxRef = 73;

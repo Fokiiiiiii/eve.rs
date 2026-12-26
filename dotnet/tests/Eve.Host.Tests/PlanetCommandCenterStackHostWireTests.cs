@@ -24,7 +24,6 @@ public partial class HostServerTests
     private async Task AssertCommandCenterConsumption(long initialQuantity)
     {
         const long owner = 90_091;
-        const long shipId = 90_092;
         const long planetId = 40_486_618;
         const int commandCenterTypeId = 2_524;
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
@@ -46,11 +45,13 @@ public partial class HostServerTests
             var dogma = await Eve.Dogma.DogmaStatic.LoadAsync(new Eve.Sde.SdeReader(source));
             _ = Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(source, planetId));
 
+            long shipId;
             long stackItemId;
             long duplicateItemId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
+                shipId = await PlanetTestShips.CreateAtAsync(connection, transaction, items, source, owner, planetId);
                 stackItemId = await items.CreateAsync(connection, transaction,
                     new NewItem(commandCenterTypeId, owner, shipId, ItemFlags.Cargo, Quantity: initialQuantity));
                 duplicateItemId = await items.CreateAsync(connection, transaction,

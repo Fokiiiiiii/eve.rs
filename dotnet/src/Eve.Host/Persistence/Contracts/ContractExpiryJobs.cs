@@ -19,7 +19,7 @@ public sealed class ContractExpiryJobs(
 {
     public const string JobKind = "contracts.expire";
     private const long EscrowOwnerId = 1;
-    private const long EscrowLocationBase = 9_300_000_000;
+    private const long EscrowLocationBase = Eve.Inventory.ItemCustody.ContractEscrowBase;
     private const long FileTimeUnixEpoch = 116_444_736_000_000_000;
     private const long TicksPerMillisecond = 10_000;
     private const int ContractAuctionSoldRef = 67;

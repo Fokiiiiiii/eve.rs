@@ -622,7 +622,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 var typeId = (int)(Integral(At(1)) ?? 0);
                 var kind = colony.Catalog.KindOf(typeId) ?? throw MachoErrors.ThrowUserError("InvalidPinType");
                 long pinId;
-                if (TemporaryId(At(0)) is { } temp)
+                // the client names the command center in its ship by its item id; only what the colony builds itself gets a temporary id
+                if (kind != PinKind.CommandCenter && TemporaryId(At(0)) is { } temp)
                 {
                     pinId = await items.CreateAsync(c.Connection, c.Transaction, new NewItem(typeId, c.Owner, c.PlanetId, 0), cancellationToken);
                     c.PinIds[temp] = pinId;
@@ -634,7 +635,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                     {
                         var hold = await items.LockAndGetAsync(c.Connection, c.Transaction, pinId, cancellationToken)
                             ?? throw MachoErrors.ThrowUserError("CannotBuildCommandPin");
-                        if (hold.OwnerId != c.Owner || hold.TypeId != typeId) throw MachoErrors.ThrowUserError("CannotBuildCommandPin");
+                        if (hold.OwnerId != c.Owner || hold.TypeId != typeId || !await InShipAtPlanetAsync(c, hold, cancellationToken))
+                            throw MachoErrors.ThrowUserError("CannotBuildCommandPin");
                         if (!hold.Singleton && hold.Quantity > 1)
                         {
                             var after = hold with { Quantity = hold.Quantity - 1 };
@@ -692,6 +694,20 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     }
 
     /// <summary>The colony as the client reads it (clientPlanet._PrimeColony), run to now, not saved.</summary>
+    /// <summary>
+    /// Whether the command center lies in a hold of the pilot's ship, in space in the planet's system: what the client offers
+    /// (planetEditModeContainer.py GetBuildEntryDisabledHint).
+    /// </summary>
+    private async Task<bool> InShipAtPlanetAsync(ChangeContext c, Item center, CancellationToken cancellationToken) =>
+        center.Flag is ItemFlags.Cargo or CommandCenterHoldFlag or ColonyResourcesHoldFlag
+        && c.Session?.GetInt("shipid") is { } shipId && center.LocationId == shipId
+        && await items.LockAndGetAsync(c.Connection, c.Transaction, shipId, cancellationToken) is { } ship
+        && ship.OwnerId == c.Owner && ship.Flag == ItemFlags.InSpace
+        && ship.LocationId == (await BodyAsync(c.PlanetId, cancellationToken)).SolarSystemId;
+
+    private const int CommandCenterHoldFlag = 148;
+    private const int ColonyResourcesHoldFlag = 185;
+
     private async Task<List<(string, PyValue)>?> SnapshotAsync(long owner, long planetId, CancellationToken cancellationToken)
     {
         var doc = await store.ReadAsync(owner, planetId, cancellationToken);

@@ -110,7 +110,7 @@ public interface IShipInsuranceInvalidator
 }
 
 /// <summary>Items in PostgreSQL, in the module's own schema (<c>inventory</c> unless told otherwise).</summary>
-public sealed class PgItemStore
+public sealed partial class PgItemStore
 {
     public const string DefaultSchema = "inventory";
 
@@ -385,6 +385,7 @@ public sealed class PgItemStore
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null) return;
         EnsureUnlocked(item);
+        EnsureNotHeld(item);
         await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.items SET quantity = $2 WHERE id = $1",
             connection, transaction)
@@ -400,6 +401,7 @@ public sealed class PgItemStore
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null) return;
         EnsureUnlocked(item);
+        EnsureNotHeld(item);
         await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.items SET singleton = true, quantity = 1 WHERE id = $1",
             connection, transaction)
@@ -1067,6 +1069,7 @@ public sealed class PgItemStore
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null) return;
         EnsureUnlocked(item);
+        EnsureNotHeld(item);
         await using var command = new NpgsqlCommand(
             $"DELETE FROM {_schema}.items WHERE id = $1",
             connection, transaction)
@@ -1090,6 +1093,7 @@ public sealed class PgItemStore
             {
                 var item = Read(reader);
                 EnsureUnlocked(item);
+                EnsureNotHeld(item);
                 rows.Add(item);
             }
         if (rows.Count == 0) return;

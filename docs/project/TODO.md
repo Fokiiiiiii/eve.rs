@@ -9,6 +9,8 @@
 
 ## Project status
 
+The fixes of the 2026-12-26 .NET audit (goods in custody, places that go away, stopped sweeps, trades, contracts, industry limits, receipt keys and the simulation link) are recorded in [audit-fixes-dotnet-2026-12-26.md](audit-fixes-dotnet-2026-12-26.md). Graphical-client verification remains open.
+
 PvE audit items 11, 14 and 16: NPC wreck pose and expiry now commit with loot and salvage; combat anomaly counts use database grouping for standard rows and retain the compatibility projection for legacy data; Abyssal startup skips runs with a committed terminal cleanup receipt. Older runs without that receipt remain eligible for recovery until cleanup commits. PostgreSQL restart and graphical client verification remain open.
 
 V24.02 QA rows 67 and 61: the scan request returned without any scan lifecycle notification, and the ejection update carried `Stop` without a position or velocity correction. `RequestScans` now accepts the decoded byte string class name and uses the existing `OnSystemScanStarted` position update and `OnSystemScanStopped` idle/result transition (`scanSvc.py`, `probeTracker.py`, `scanHandler.py`). The abandoned hull still coasts in stop mode as in EveJS (`presentation.js::presentAbandonedShip`, `stopSpeedCommands.js::stopShipEntity`); eve.rs additionally sends the simulation's position and velocity with the stop to all current viewers. Focused regression changes are in `ScanProbeHostTests` and the ejection scene test. Test execution and graphical recheck are pending.

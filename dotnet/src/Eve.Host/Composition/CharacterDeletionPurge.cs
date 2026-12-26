@@ -36,7 +36,8 @@ internal sealed class HostCharacterDeletionPurge(
     CorporationOfficeStore offices,
     WalletTransactions wallets,
     EventBus events,
-    Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<IReadOnlyList<long>>> activeMemberCharacterIds) : ICharacterDeletionPurge
+    Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<IReadOnlyList<long>>> activeMemberCharacterIds,
+    Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task>? closeOpenDeals = null) : ICharacterDeletionPurge
 {
     // CCP's wallet journal mapping names ref type 9 "inheritance".
     private const int InheritanceRefTypeId = 9;
@@ -63,11 +64,15 @@ internal sealed class HostCharacterDeletionPurge(
         var corporationId = character.DeletionCorporationId ?? character.CorporationId;
         var npc = await isNpcCorporation(corporationId, cancellationToken);
         var playerCorporation = !npc;
+        // What the pilot has for sale or in a raffle comes back first, with the ISK of open buy orders, and is settled with the rest.
+        if (closeOpenDeals is not null)
+            await closeOpenDeals(connection, transaction, characterId, cancellationToken);
         var owned = await items.LockOwnedAsync(connection, transaction, characterId, cancellationToken);
         var ownedIds = owned.Select(item => item.Id).ToHashSet();
         var children = owned.GroupBy(item => item.LocationId).ToDictionary(group => group.Key, group => group.ToArray());
         // Roots can be in stations, structures, or space locations, outside the character inventory.
-        var roots = owned.Where(item => !ownedIds.Contains(item.LocationId)).OrderBy(item => item.Id).ToArray();
+        var roots = owned.Where(item => !ownedIds.Contains(item.LocationId) &&
+                !ItemCustody.Holds(item.LocationId) && item.Flag != ItemFlags.RaffleEscrow).OrderBy(item => item.Id).ToArray();
 
         var firstOffice = playerCorporation
             ? (await offices.ForCorporationAsync(connection, transaction, corporationId, cancellationToken))

@@ -1043,7 +1043,7 @@ public class SimClientTests
     public async Task A_synchronous_overflow_fails_pending_requests_and_breaks_the_link()
     {
         var stream = new BlockingWriteStream();
-        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream));
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream)) { OutboundStallLimit = TimeSpan.Zero };
         client.RetryAfter = TimeSpan.FromMinutes(1);
         var lost = 0;
         client.Lost += () => Interlocked.Increment(ref lost);
@@ -1061,7 +1061,7 @@ public class SimClientTests
             pending.Add(client.EnterAsync(Enter((ulong)(101 + i))));
         Assert.All(pending, request => Assert.False(request.IsCompleted));
 
-        client.UpdateState(199); // synchronous messages cannot wait for room
+        client.UpdateState(199); // a synchronous message cannot wait for a stalled simulation
         var overload = await Assert.ThrowsAsync<SimUnavailableException>(() => Within(client.EnterAsync(Enter(200))));
         Assert.Contains("outbound queue is full", overload.Message);
         foreach (var request in pending)
@@ -1071,11 +1071,53 @@ public class SimClientTests
     }
 
     [Fact]
+    public async Task A_burst_of_one_way_messages_waits_for_the_simulation_and_keeps_its_order()
+    {
+        var stream = new GatedWriteStream();
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream));
+        client.RetryAfter = TimeSpan.FromMinutes(1);
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        const int burst = 1000;
+        for (var i = 0; i < burst; i++)
+            client.RemoveWreck(1 + i, 0);
+        var request = client.QueueOneWayAsync(new SimRemoveWreck(20_000, 0));
+        Assert.True(client.IsConnected);
+        Assert.False(request.IsCompleted);
+
+        stream.ReleaseWrites();
+        Assert.True(await Within(request));
+        await Until(() => stream.CompletedWrites == burst + 2); // hello, the burst, then the message that waited behind it
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_failing_listener_does_not_end_the_link()
+    {
+        var stream = new GatedWriteStream();
+        stream.ReleaseWrites();
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream));
+        client.RetryAfter = TimeSpan.FromMinutes(1);
+        var heard = 0;
+        client.Received += _ => throw new KeyNotFoundException("a listener's mistake");
+        client.Received += _ => Interlocked.Increment(ref heard);
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        stream.Reply(new SimArrived(1, 2, [0d, 0d, 0d]));
+        stream.Reply(new SimArrived(1, 3, [0d, 0d, 0d]));
+
+        await Until(() => Volatile.Read(ref heard) == 2);
+        Assert.True(client.IsConnected);
+    }
+
+    [Fact]
     public async Task A_one_way_send_overflow_reports_the_queued_message_types()
     {
         var stream = new BlockingWriteStream();
         var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream), logs.Enqueue);
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream), logs.Enqueue) { OutboundStallLimit = TimeSpan.Zero };
         client.RetryAfter = TimeSpan.FromMinutes(1);
         var lost = 0;
         client.Lost += () => Interlocked.Increment(ref lost);

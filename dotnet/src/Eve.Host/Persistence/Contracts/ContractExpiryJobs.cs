@@ -19,7 +19,7 @@ public sealed class ContractExpiryJobs(
 {
     public const string JobKind = "contracts.expire";
     private const long EscrowOwnerId = 1;
-    private const long EscrowLocationBase = 9_300_000_000;
+    private const long EscrowLocationBase = Eve.Inventory.ItemCustody.ContractEscrowBase;
     private const long FileTimeUnixEpoch = 116_444_736_000_000_000;
     private const long TicksPerMillisecond = 10_000;
     private const int ContractAuctionSoldRef = 67;
@@ -354,6 +354,7 @@ public sealed class ContractExpiryJobs(
                     throw new InvalidOperationException($"Accepted courier {contractId} has invalid escrow contents.");
                 await items.MoveToOwnerAsync(connection, transaction, itemId, contract.AcceptorId, wrap.LocationId,
                     wrap.Flag, cancellationToken);
+                await ContractContents.SettleTreeAsync(items, connection, transaction, itemId, contract.AcceptorId, cancellationToken);
                 await PublishItemChangeAsync(connection, transaction, contractId, contract.AcceptorId,
                     item with { OwnerId = contract.AcceptorId, LocationId = wrap.LocationId, Flag = wrap.Flag }, item,
                     contract.AcceptorIsCorporation, cancellationToken);
@@ -438,6 +439,9 @@ public sealed class ContractExpiryJobs(
         foreach (var itemId in offeredItems)
             await MoveAndNotifyAsync(connection, transaction, contractId, itemId, issuerOwner, contract.StartStationId,
                 contract.IssuerItemFlag, contract.CorporationIssued, cancellationToken);
+        if (contract.Type == 3)
+            foreach (var itemId in offeredItems)
+                await ContractContents.SettleTreeAsync(items, connection, transaction, itemId, issuerOwner, cancellationToken);
         if (contract.Type == 1 && offeredItems.Count > 0)
             await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, issuerOwner, cancellationToken);
         if (contract.WrapItemId > 0)

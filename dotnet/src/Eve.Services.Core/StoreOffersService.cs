@@ -84,6 +84,7 @@ public sealed class StoreOffersService(
         {
             AuthenticatedUserId = authenticatedUserId,
             OperationId = call.CallId,
+            SessionId = call.Session.SessionId,
             Products = OfferProducts(offer),
             OfferData = (JsonObject)offer.DeepClone(),
             CentsPerPlex = PositiveId((state?["config"] as JsonObject)?["centsPerPlex"], 0),
@@ -286,8 +287,11 @@ public sealed record StoreOfferPurchaseRequest(
 {
     public long AuthenticatedUserId { get; init; }
 
-    /// <summary>Original ServiceCall.CallId; pair with AuthenticatedUserId for idempotent settlement.</summary>
+    /// <summary>Original ServiceCall.CallId; pair with AuthenticatedUserId and SessionId for idempotent settlement.</summary>
     public required PyValue OperationId { get; init; }
+
+    /// <summary>The session that sent the call: the client counts its call ids from 1 again at every start.</summary>
+    public long SessionId { get; init; }
 
     /// <summary>The offer JSON products array, preserved with id, typeId, quantity and optional display fields.</summary>
     public PyValue Products { get; init; } = new PyList([]);

@@ -140,7 +140,10 @@ internal sealed partial class CharacterServicesComposition
         return true;
     }
 
-    /// <summary>The alliance that holds a system's sovereignty (the sovereignty table's system row), or null when no alliance holds it.</summary>
+    /// <summary>
+    /// Who is paid for a system's sovereignty: the executor corporation of the alliance that holds it, since an alliance has no wallet.
+    /// Null when no alliance holds the system or the alliance has no active executor.
+    /// </summary>
     private async ValueTask<long?> SovereigntyOwnerOfAsync(int systemId, CancellationToken cancellationToken)
     {
         var sovereignty = await ReadGameStoreTableAsync("sovereignty", cancellationToken);
@@ -148,7 +151,7 @@ internal sealed partial class CharacterServicesComposition
                && systems[systemId.ToString(CultureInfo.InvariantCulture)] is JsonObject row
                && long.TryParse(row["allianceID"]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var alliance)
                && alliance > 0
-            ? alliance
+            ? (await corporations.AllianceAsync(alliance, cancellationToken))?.ActiveExecutorId
             : null;
     }
 
@@ -292,6 +295,15 @@ internal sealed partial class CharacterServicesComposition
                             ("solarSystemID", Py.Number(systemId)),
                             ("linkID", new PyStr(change.LinkId)),
                             ("characterID", Py.Number(change.CharacterId))));
+                    }
+                    else if (change.Kind == EssEventKind.ReserveLinkEnded)
+                    {
+                        // the client takes this as its own link, whichever pilot it names
+                        if (session.CharacterId != change.CharacterId) continue;
+                        session.SendNotification("OnReserveBankPlayerLinkDisconnected", "clientID", Py.Dict(
+                            ("solarSystemID", Py.Number(systemId)),
+                            ("characterID", Py.Number(change.CharacterId)),
+                            ("reason", new PyInt(change.Reason))));
                     }
                     else
                     {

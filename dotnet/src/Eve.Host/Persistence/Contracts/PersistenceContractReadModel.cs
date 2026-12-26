@@ -1081,6 +1081,7 @@ public sealed class PersistenceContractReadModel : IContractReadModel
             SELECT item.contract_id, item.item_id, item.type_id, item.quantity, true, false,
                    {blueprintColumns}, item.parent_id, item.flag
             FROM {_schema}.contract_item_contents AS item
+            JOIN {_schema}.contract_records AS contract ON contract.contract_id = item.contract_id AND contract.contract_type <> 3
             {blueprintDetails}
             WHERE item.contract_id = ANY($1)
             """ : string.Empty;

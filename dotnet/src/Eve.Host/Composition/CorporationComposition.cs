@@ -83,6 +83,12 @@ internal sealed partial class CharacterServicesComposition
     {
         corporations = new Eve.Corporations.CorporationStore(source, characters, wallets, economyWallets, skills, now, corporationSchema,
             setBlueprintLock: SetCorporationBlueprintLockAsync, sde: sde, events: foundations.Events);
+        items.LockedItemRelocated = async (connection, transaction, item, locationId, flag, keepsLock, token) =>
+        {
+            await corporations.LockedItemRelocatedAsync(connection, transaction, item.Id, locationId, keepsLock, token);
+            if (keepsLock && industryReady is { } jobs)
+                await jobs.BlueprintRelocatedAsync(connection, transaction, item.Id, locationId, flag, token);
+        };
         corporations.ItemLockChanged += change => Eve.Services.Corporations.ItemLockingService.NotifyChanged(characterSessions, change);
         corporations.VoteCaseResolved += (corporationId, voteCaseId) =>
             Eve.Services.Corporations.VoteManagerService.NotifyResolved(characterSessions, corporationId, voteCaseId);
@@ -163,6 +169,7 @@ internal sealed partial class CharacterServicesComposition
         marketTopology = await Eve.Market.MarketTopology.LoadAsync(sde);
         marketTrading = new Eve.Market.MarketTrading(source, market, characters, corporations, skills, items, economyWallets, stations, marketTopology, now, new Eve.Services.Market.DurableExpiryJobs(foundations.Scheduler))
         {
+            OnProblem = message => Console.Error.WriteLine($"eve-host: market: {message}"),
             OfficeStore = corporationOfficeStore,
             FactionWarfareUpgradeLevel = FactionWarfareUpgradeLevelAsync,
             WarFactionId = async (characterId, cancellationToken) => await WarFactionOfAsync(characterId, cancellationToken),
@@ -323,6 +330,7 @@ internal sealed partial class CharacterServicesComposition
             characterSessions);
         rentDue.Register();
         rentDue.SubscribeClosures(foundations.Events);
+        await rentDue.EnsureOverdueAsync();
 
         await rentDue.CreditStationBillsAsync(id => stations.Get(id) is { } station ? (long?)station.OwnerId : null);
         skinCosmeticsCatalog = await ShipCosmeticsCatalog.LoadAsync(sde);

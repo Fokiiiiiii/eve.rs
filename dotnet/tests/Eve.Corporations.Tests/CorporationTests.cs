@@ -728,6 +728,46 @@ public sealed class CorporationOfficeTests
     }
 
     [PgFact]
+    public async Task A_locked_blueprint_does_not_keep_an_unpaid_office_open()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (actor, corporation) = await CreateCorporationAsync(rig);
+        await SetOfficeRoleAsync(rig, actor, CorporationRoles.RentOffice);
+        var service = CreateService(rig);
+        var quote = await QuoteAsync(service, actor, corporation.Id);
+        await service.RentOffice(Call("RentOffice", actor, corporation.Id, new Eve.Marshal.PyReal((double)quote)));
+        var office = Assert.Single(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
+        var itemId = await CreateItemAsync(rig, corporation.Id, office.HangarLocationId, Eve.Inventory.ItemFlags.CorpSAG1);
+        await using (var lockItem = rig.Source.CreateCommand($"UPDATE {rig.InventorySchema}.items SET blueprint_locked=true WHERE id={itemId}"))
+            Assert.Equal(1, await lockItem.ExecuteNonQueryAsync());
+        var relocated = new List<(long ItemId, int Flag, bool KeepsLock)>();
+        rig.Items.LockedItemRelocated = (_, _, item, _, flag, keepsLock, _) =>
+        {
+            relocated.Add((item.Id, flag, keepsLock));
+            return Task.CompletedTask;
+        };
+
+        // a Director's own un-rent respects the lock; the unpaid office goes
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ImpoundAsync(askedByCorporation: true));
+        Assert.Single(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
+        await ImpoundAsync(askedByCorporation: false);
+
+        var impounded = (await rig.Items.GetAsync(itemId))!;
+        Assert.Equal((CorporationOfficeStore.ImpoundedFlag, true), (impounded.Flag, impounded.BlueprintLocked));
+        Assert.Equal([(itemId, CorporationOfficeStore.ImpoundedFlag, true)], relocated);
+        Assert.Empty(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
+
+        async Task ImpoundAsync(bool askedByCorporation)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await Eve.Services.Corporations.StationOfficeImpound.ImpoundAsync(rig.Items, rig.OfficeStore, connection, transaction, office,
+                rig.Now, CancellationToken.None, askedByCorporation);
+            await transaction.CommitAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Director_can_trash_impounded_assets_at_the_bound_station()
     {
         await using var rig = await Rig.CreateAsync();

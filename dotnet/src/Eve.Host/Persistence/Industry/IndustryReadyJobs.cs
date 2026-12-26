@@ -23,6 +23,7 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
     public const int StatusPaused = 2;
     public const int StatusReady = 3;
     public const int StatusDelivered = 101;
+    public const int StatusCancelled = 102;
     private const long FileTimeEpochOffset = 116444736000000000L;
 
     public sealed record ReadyPayload(long JobId);
@@ -104,6 +105,49 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
         if (jobs.Count != 0)
             await events.PublishInTransactionAsync(connection, transaction, FacilityJobsChangedTopic,
                 new FacilityJobsChanged(facilityId, jobs.ToArray()), key, token);
+    }
+
+    /// <summary>
+    /// Cancels every unfinished job of a facility that goes away, in the transaction that removes it: a job cannot be delivered there any
+    /// more, and its blueprint is unlocked so that it can go to asset safety.
+    /// </summary>
+    public async Task<int> EndFacilityJobsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Eve.Inventory.PgItemStore items,
+        long facilityId, CancellationToken token)
+    {
+        var jobs = new List<IndustryJobChangedEvent>();
+        var key = "industry-facility:" + facilityId.ToString(CultureInfo.InvariantCulture);
+        await using (var command = new NpgsqlCommand($"""
+            UPDATE {schema}.jobs SET status = {StatusCancelled}, completed_at = clock_timestamp()
+             WHERE facility_id = $1 AND status < 100
+            RETURNING job_id, owner_id, blueprint_item_id, installer_id, successful_runs
+            """, connection, transaction))
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = facilityId });
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                jobs.Add(new IndustryJobChangedEvent(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
+                    StatusCancelled, reader.GetInt64(4), key));
+        }
+        foreach (var job in jobs)
+            if (await items.LockAndGetAsync(connection, transaction, job.BlueprintId, token) is { BlueprintLocked: true } blueprint)
+                await items.SetJobBlueprintLockedAsync(connection, transaction, blueprint.OwnerId, blueprint.Id, blueprint.TypeId,
+                    blueprint.LocationId, blueprint.Flag, blueprint.BlueprintCopy, false, token, relicStack: !blueprint.Singleton);
+        if (jobs.Count != 0)
+            await events.PublishInTransactionAsync(connection, transaction, FacilityJobsChangedTopic,
+                new FacilityJobsChanged(facilityId, jobs.ToArray()), key, token);
+        return jobs.Count;
+    }
+
+    /// <summary>An active job's blueprint was moved by the server: the job shows its new place.</summary>
+    public async Task BlueprintRelocatedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long blueprintId, long locationId, int flag,
+        CancellationToken token)
+    {
+        await using var command = new NpgsqlCommand(
+            $"UPDATE {schema}.jobs SET blueprint_location_id = $2, blueprint_location_flag_id = $3 WHERE active_blueprint_item_id = $1", connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = blueprintId });
+        command.Parameters.Add(new NpgsqlParameter { Value = locationId });
+        command.Parameters.Add(new NpgsqlParameter { Value = flag });
+        await command.ExecuteNonQueryAsync(token);
     }
 
     /// <summary>

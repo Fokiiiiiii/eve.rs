@@ -1319,6 +1319,7 @@ internal sealed partial class CharacterServicesComposition
             clusterOptions.ExpertSystemsEnabled ? expertSystems : null, dogma);
         await industryJobOperations.RestoreStructureJobServicesAsync(CancellationToken.None);
         await industryReady.StartAsync();
+        await goneStructureGoods.RecoverAsync();
 
     }
 

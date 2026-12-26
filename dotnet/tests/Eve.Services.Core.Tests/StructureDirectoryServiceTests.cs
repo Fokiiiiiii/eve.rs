@@ -366,15 +366,17 @@ public sealed class StructureDirectoryServiceTests
         Assert.Equal(1, callbacks.DueDeliveryCalls);
     }
 
-    [Fact]
-    public async Task Manual_personal_asset_safety_is_rejected_while_docked_at_source_structure()
+    [Theory]
+    [InlineData("stationid")]
+    [InlineData("structureid")] // docked in a structure the session carries this one, and no station
+    public async Task Manual_personal_asset_safety_is_rejected_while_docked_at_source_structure(string dockedAt)
     {
         const long solarSystemId = 30000142;
         const long structureId = 88000001;
         var callbacks = new TestAssetSafetyReadCallbacks();
         var service = new StructureAssetSafetyService(callbacks);
         var session = new ClientSession { CharacterId = 42 };
-        session.Set("stationid", new PyInt(structureId));
+        session.Set(dockedAt, new PyInt(structureId));
         var call = new ServiceCall
         {
             Method = "MovePersonalAssetsToSafety",

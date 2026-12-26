@@ -72,18 +72,46 @@ public sealed class StructureDestructionLootAuthority(
         var hadCore = coreTypeId > 0 && contents.Any(item =>
             item.Flag == ItemFlags.StructureDeed && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1);
 
+        await WrapOwnersAsync(connection, transaction, structure, contents, cancellationToken);
+
+        return await DropAsync(connection, transaction, structure, hadCore ? 0 : coreTypeId, cancellationToken) is var containerId and > 0
+            ? new StructureUnanchorDrop(0, containerId)
+            : null;
+    }
+
+    /// <summary>
+    /// The goods that other pilots and corporations keep at a structure that is unanchored: into asset safety as at a destruction, and into
+    /// one container in space where there is no asset safety. Returns the container's id, 0 when nothing was left.
+    /// </summary>
+    public async Task<long> CompleteUnanchorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureRecord structure,
+        CancellationToken cancellationToken = default)
+    {
+        var contents = await items.InContainerAsync(connection, transaction, structure.Snapshot.StructureId, cancellationToken);
+        await WrapOwnersAsync(connection, transaction, structure, contents, cancellationToken);
+        return await DropAsync(connection, transaction, structure, 0, cancellationToken);
+    }
+
+    private async Task WrapOwnersAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureRecord structure,
+        IReadOnlyList<Item> contents, CancellationToken cancellationToken)
+    {
         foreach (var owner in contents.Select(item => item.OwnerId).Where(owner => owner > 0).Distinct().OrderBy(owner => owner))
         {
             var corporation = owner < CharacterOwnerMin || owner >= CharacterOwnerMaxExclusive;
             // the wrap's state does not decide the loot: whatever it left at the structure is looted below
-            await wrapOwner(connection, transaction, structureId, structure.SolarSystemId, owner, corporation, cancellationToken);
+            await wrapOwner(connection, transaction, structure.Snapshot.StructureId, structure.SolarSystemId, owner, corporation, cancellationToken);
         }
 
+    }
+
+    /// <summary>Puts what is still at the structure, and its core when <paramref name="createCoreTypeId"/> is set, into one container in space.</summary>
+    private async Task<long> DropAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureRecord structure,
+        long createCoreTypeId, CancellationToken cancellationToken)
+    {
+        var structureId = structure.Snapshot.StructureId;
         var loot = await LockedAtStructureAsync(connection, transaction, structureId, _ => true, cancellationToken);
-        var createCore = coreTypeId > 0 && !hadCore;
-        if (loot.Count == 0 && !createCore)
+        if (loot.Count == 0 && createCoreTypeId <= 0)
         {
-            return null;
+            return 0;
         }
 
         await statics.EnsureTypesAsync([StructureDestructionLoot.ContainerTypeId], cancellationToken);
@@ -102,16 +130,16 @@ public sealed class StructureDestructionLootAuthority(
 
         foreach (var item in loot)
         {
-            await items.MoveAsync(connection, transaction, item.Id, containerId, ItemFlags.Hangar, cancellationToken);
+            await items.RelocateAsync(connection, transaction, item.Id, containerId, ItemFlags.Hangar, cancellationToken, keepLock: false);
         }
-        if (createCore)
+        if (createCoreTypeId > 0)
         {
             await items.CreateAsync(connection, transaction,
-                new NewItem((int)coreTypeId, structure.OwnerCorporationId, containerId, ItemFlags.Hangar,
-                    Quantity: 1, Singleton: true, CustomName: statics.Type((int)coreTypeId)?.Name ?? $"Type {coreTypeId}"),
+                new NewItem((int)createCoreTypeId, structure.OwnerCorporationId, containerId, ItemFlags.Hangar,
+                    Quantity: 1, Singleton: true, CustomName: statics.Type((int)createCoreTypeId)?.Name ?? $"Type {createCoreTypeId}"),
                 cancellationToken);
         }
-        return new StructureUnanchorDrop(0, containerId);
+        return containerId;
     }
 
     /// <summary>The items still at the structure that match, each locked and checked to be there.</summary>

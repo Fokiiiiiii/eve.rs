@@ -42,6 +42,7 @@ internal sealed class Rig : IAsyncDisposable
     public long Now { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 10000;
     public string CorporationSchema => _schemas[0];
     public string CharacterSchema => _schemas[1];
+    public string InventorySchema => _schemas[4];
 
     public static async Task<Rig> CreateAsync()
     {

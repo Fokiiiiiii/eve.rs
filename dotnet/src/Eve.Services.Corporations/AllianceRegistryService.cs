@@ -711,7 +711,7 @@ private static double RelationshipValue(PyValue value)
         var dueAt = checked(declaredAt + 6_048_000_000_000L);
         var callId = Number(call.CallId);
         var operationKey = callId > 0
-            ? $"alliance-war:{allianceId}:{actor}:{callId}"
+            ? $"alliance-war:{allianceId}:{actor}:{call.Session.SessionId}:{callId}"
             : Guid.NewGuid().ToString("N");
         var result = await store.CreateAllianceWarDeclarationAsync(
             allianceId,actor,againstId,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,

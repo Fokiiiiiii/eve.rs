@@ -143,11 +143,11 @@ public sealed partial class CharacterShips
         }
 
         var snapshot = new Dictionary<long, Item>();
-        var tree = await TreeAsync(ship.Id, snapshot, cancellationToken);
+        var tree = await TreeAsync(connection, transaction, ship.Id, snapshot, cancellationToken);
         if (escapeShip is not null)
         {
             var escapeContents = new Dictionary<long, Item>();
-            await TreeAsync(escapeShip.Id, escapeContents, cancellationToken);
+            await TreeAsync(connection, transaction, escapeShip.Id, escapeContents, cancellationToken);
             if (escapeContents.Values.Any(item => item.OwnerId != characterId))
                 escapeShip = null;
             else
@@ -254,7 +254,7 @@ public sealed partial class CharacterShips
         }
 
         var snapshot = new Dictionary<long, Item>();
-        var tree = await TreeAsync(ship.Id, snapshot, cancellationToken);
+        var tree = await TreeAsync(connection, transaction, ship.Id, snapshot, cancellationToken);
         var outcome = DeathOutcome.ResolveWithItems(tree, seed, new DeathOptions(ForceAllDestroyed: wreck is null));
         var actions = outcome.Actions;
         var changes = new List<DeathChange>();
@@ -313,23 +313,31 @@ public sealed partial class CharacterShips
         return result;
     }
 
-    private async Task<IReadOnlyList<DeathNode>> TreeAsync(long locationId, Dictionary<long, Item> snapshot, CancellationToken cancellationToken, int depth = 0)
+    /// <summary>
+    /// What a ship holds, read under row locks in the caller's transaction: goods that are spent or moved at the same moment are either gone
+    /// already or wait for the end of the death, so the wreck never gets a number that is no longer there.
+    /// </summary>
+    private async Task<IReadOnlyList<DeathNode>> TreeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long locationId,
+        Dictionary<long, Item> snapshot, CancellationToken cancellationToken)
     {
-        if (depth > 32)
+        var inside = (await items.TreeAsync(connection, transaction, locationId, cancellationToken))
+            .Where(item => item.Id != locationId).ToLookup(item => item.LocationId);
+        return Nodes(locationId, 0);
+
+        IReadOnlyList<DeathNode> Nodes(long parent, int depth)
         {
-            throw new InvalidOperationException("DEATH_OUTCOME_CONTAINMENT_INVALID");
-        }
-        var nodes = new List<DeathNode>();
-        foreach (var item in await items.InContainerAsync(locationId, cancellationToken))
-        {
-            if (!snapshot.TryAdd(item.Id, item))
-            {
+            if (depth > 32)
                 throw new InvalidOperationException("DEATH_OUTCOME_CONTAINMENT_INVALID");
+            var nodes = new List<DeathNode>();
+            foreach (var item in inside[parent].OrderBy(item => item.Id))
+            {
+                if (!snapshot.TryAdd(item.Id, item))
+                    throw new InvalidOperationException("DEATH_OUTCOME_CONTAINMENT_INVALID");
+                nodes.Add(new DeathNode(item.Id, item.TypeId, item.Flag, item.Singleton, Math.Max(1, item.Quantity),
+                    Nodes(item.Id, depth + 1), item.BlueprintCopy));
             }
-            nodes.Add(new DeathNode(item.Id, item.TypeId, item.Flag, item.Singleton, Math.Max(1, item.Quantity),
-                await TreeAsync(item.Id, snapshot, cancellationToken, depth + 1), item.BlueprintCopy));
+            return nodes;
         }
-        return nodes;
     }
 
     /// <summary>The character, as the stores have it.</summary>

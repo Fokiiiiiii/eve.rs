@@ -115,6 +115,8 @@ public sealed partial class CharacterShips
 
         if (withContents)
             await RemoveContainerContentsAsync(connection, transaction, containerId, new HashSet<long>(), cancellationToken);
+        else if ((await items.InContainerAsync(connection, transaction, containerId, cancellationToken)).Count > 0)
+            return null; // somebody put goods in since it was seen empty; a move into it waits for this lock
 
         await items.DeleteAsync(connection, transaction, containerId, cancellationToken);
         return container;

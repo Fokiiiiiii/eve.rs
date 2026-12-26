@@ -219,7 +219,8 @@ internal static class HostComposition
                 receiveDailyGoals: service => dailyGoals = service,
                 receiveMercenaryDens: service => mercenaryDens = service,
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
-                receiveModGame: game => modGame = game);
+                receiveModGame: game => modGame = game,
+                raffles: raffleProxyStore);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);

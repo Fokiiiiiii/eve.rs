@@ -1143,7 +1143,7 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         var restarted = await BuildHostAsync();
         var restartedStore = restarted.Registry.Lookup("storeManager")!;
         var replaySink = new Sink();
-        var replaySession = new ClientSession(replaySink) { UserId = userId, CharacterId = pilot };
+        var replaySession = new ClientSession(replaySink) { SessionId = unchecked((long)open.SessionId), UserId = userId, CharacterId = pilot };
         var replay = await restartedStore.CallAsync(Call(replaySession, "buy_offer", 503,
             [new PyStr("pilot_resculpt_certificate"), new PyStr("PLX"), new PyInt(1)],
             Py.Dict(
@@ -1194,6 +1194,19 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
                 "GetRedeemTokens", 518, []))).List);
         Assert.Equal(1, Quantity(await items.OwnedByAsync(recipient), CertificateTypeId));
         Assert.Equal(230L, await PlexBalanceAsync(restarted.Registry.Lookup("vaultManager")!, replaySession, 506));
+
+        // the client counts its calls from the start again in every session: the same number in another session is another purchase
+        var nextSession = new ClientSession(new Sink()) { SessionId = replaySession.SessionId + 1, UserId = userId, CharacterId = pilot };
+        await restartedStore.CallAsync(Call(nextSession, "buy_offer", 503,
+            [new PyStr("pilot_resculpt_certificate"), new PyStr("PLX"), new PyInt(1)],
+            Py.Dict(
+                ("from_character_id", Py.Number(pilot)),
+                ("to_character_id", Py.Number(pilot)),
+                ("message", new PyStr("")),
+                ("is_game_time", PyBool.True),
+                ("store_id", new PyInt(4)))));
+        Assert.Equal(130L, await PlexBalanceAsync(restarted.Registry.Lookup("vaultManager")!, nextSession, 504));
+        Assert.Single(Assert.IsType<PyObjectEx>(await restartedRedeem.CallAsync(Call(nextSession, "GetRedeemTokens", 505, []))).List);
     }
 
     [Fact]

@@ -92,13 +92,22 @@ public sealed class MarketExpiryWorker
         }
     }
 
-    /// <summary>Runs the invariants at most every <see cref="ReconcileEveryMs"/> and logs each broken one (M8).</summary>
+    /// <summary>Runs the invariants at most every <see cref="ReconcileEveryMs"/>, logs each broken one (M8) and closes the sell orders that lost their goods.</summary>
     private async Task ReconcileAsync(long now, CancellationToken token)
     {
         if (_reconciliation is null || _lastReconcileMs is { } last && now - last < ReconcileEveryMs) return;
         _lastReconcileMs = now;
         foreach (var problem in await _reconciliation.RunAsync(token))
             _onMismatch?.Invoke($"market reconciliation: {problem}");
+        // Such an order can sell nothing and would lead the book until it expires. The checks above report it once before it is closed.
+        foreach (var orderId in await _reconciliation.SellOrdersWithoutGoodsAsync(token))
+        {
+            try { await _trading.CloseWithoutGoodsAsync(orderId, token); }
+            catch (Exception error) when (!token.IsCancellationRequested)
+            {
+                _onMismatch?.Invoke($"market reconciliation: order {orderId} without its goods was not closed: {error.Message}");
+            }
+        }
     }
 
     private async Task ExpireOrderJobAsync(JobContext job, CancellationToken token)

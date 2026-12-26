@@ -107,7 +107,8 @@ public sealed partial class ExpertSystemMgrService(
             await expertSystems.Store.UpsertAsync(connection, transaction, installed, cancellationToken);
 
             var locked = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-            if (locked is null || locked.OwnerId != characterId)
+            if (locked is null || locked.OwnerId != characterId ||
+                await items.IsInCustodyAsync(connection, transaction, locked, cancellationToken))
             {
                 throw Refusal("Expert System item was not found in your inventory.");
             }

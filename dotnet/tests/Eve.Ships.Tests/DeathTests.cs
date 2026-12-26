@@ -200,6 +200,29 @@ public class DeathTests
     }
 
     [PgFact]
+    public async Task Goods_that_leave_the_hold_while_the_ship_dies_are_neither_dropped_nor_destroyed()
+    {
+        var (rig, c) = await InSpaceAsync();
+        await using var _ = rig;
+        var elsewhere = await rig.Ships.CreateCanAsync(c.CharacterId, checked((int)(await rig.Items.GetAsync(c.ShipId))!.LocationId));
+        var stack = await rig.GiveAsync(c.CharacterId, 34, false, 1000, c.ShipId, CharacterShips.CargoFlag);
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await rig.Items.MoveAsync(connection, transaction, stack, elsewhere.Id, CharacterShips.ContainerFlag);
+        var dying = rig.Ships.DestroyShipAsync(c.CharacterId, c.ShipId, FrigateWreck, "seed");
+        await Task.Delay(300); // the death meets the move that is not committed yet
+        Assert.False(dying.IsCompleted);
+        await transaction.CommitAsync();
+        var death = (await dying)!;
+
+        Assert.DoesNotContain(death.Moved, move => move.After.TypeId == 34);
+        Assert.DoesNotContain(death.Destroyed, item => item.TypeId == 34);
+        var kept = (await rig.Items.GetAsync(stack))!;
+        Assert.Equal((elsewhere.Id, 1000L), (kept.LocationId, kept.Quantity));
+    }
+
+    [PgFact]
     public async Task A_missing_wreck_type_in_the_sde_does_not_abort_death_and_saves_empty_salvage()
     {
         var (rig, character) = await InSpaceAsync();

@@ -1262,10 +1262,8 @@ public sealed class IndustryFacilityHostFlowTests
             ("activityID", new PyInt(IndustryRules.Manufacturing)), ("facilityID", new PyLong(StructureId)),
             ("inputLocation", inputLocation))));
         var available = Assert.IsType<PyDict>(connected.Items[1]).Entries.ToDictionary();
-        Assert.Equal(repackage ? 2 : 1, available.Count);
-        Assert.Equal(new PyInt(86), available[new PyInt(38)]);
-        if (repackage)
-            Assert.Equal(new PyInt(1), available[new PyInt(IndustryContainerTypeId)]);
+        // the assembled container beside the minerals is not a material: a job never consumes an assembled item
+        Assert.Equal([new KeyValuePair<PyValue, PyValue>(new PyInt(38), new PyInt(86))], available);
 
         var request = Py.KeyVal(
             ("activityID", new PyInt(IndustryRules.Manufacturing)),

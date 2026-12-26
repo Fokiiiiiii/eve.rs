@@ -72,7 +72,9 @@ public static class IndustryRules
     public const int JumpsPerDistanceLevel = 5;
     public const int MaxIndustryDistanceJumps = 25;
     public const int MaxRunLengthSeconds = 2592000;
-    public const int MaxRuns = 500;
+
+    /// <summary>The most runs of a job (the client's MAX_RUNS_HARD_CAP; Copying and Invention have their own MAX_RUNS).</summary>
+    public static int MaxRunsOf(int activityId) => activityId is Copying or Invention ? 500 : 1_000_000;
 
     /// <summary>Research time of level i relative to level 0 (the client's RESEARCH_TIMES).</summary>
     public static readonly double[] ResearchTimes =

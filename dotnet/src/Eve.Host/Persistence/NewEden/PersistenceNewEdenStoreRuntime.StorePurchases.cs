@@ -99,7 +99,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime
 
         var fingerprint = RequestFingerprint(
             request, terms, quantity, payerId, targetId, request.CentsPerPlex);
-        var receiptKey = $"{payerAccountId.ToString(CultureInfo.InvariantCulture)}:{callId.ToString(CultureInfo.InvariantCulture)}";
+        var receiptKey = $"{payerAccountId.ToString(CultureInfo.InvariantCulture)}:{request.SessionId.ToString(CultureInfo.InvariantCulture)}:{callId.ToString(CultureInfo.InvariantCulture)}";
         var now = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
         var balance = 0L;
         PlexVaultEntry? payment = null;

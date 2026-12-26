@@ -198,7 +198,7 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
         var contents = new List<Item>();
         foreach (var itemId in inventoryLocations)
             contents.AddRange(await _items.InLocationAsync(itemId, blueprint.OwnerId, cancellationToken));
-        contents = contents.Where(item => item.Flag == inputLocation.FlagId).DistinctBy(item => item.Id).ToList();
+        contents = contents.Where(item => item.Flag == inputLocation.FlagId && !item.Singleton).DistinctBy(item => item.Id).ToList();
         var itemTypes = await _itemTypes.GetAsync(contents.Select(item => item.TypeId), cancellationToken);
         return contents.Where(item => !itemTypes.TryGetValue(item.TypeId, out var type) || type.CategoryId != BlueprintCategoryId)
             .GroupBy(item => item.TypeId).ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));

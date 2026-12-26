@@ -28,6 +28,26 @@ internal static class ContractContents
         long rootId, long oldOwner, long newOwner, CancellationToken token) =>
         MoveChildrenAsync(items, connection, transaction, rootId, oldOwner, newOwner, token);
 
+    /// <summary>
+    /// Gives everything inside a courier's item to the owner the item went to. It goes by what is there, so that it also settles a contract
+    /// made before the contents of courier items were taken into escrow.
+    /// </summary>
+    public static async Task SettleTreeAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long rootId, long ownerId, CancellationToken token)
+    {
+        foreach (var child in await items.TreeAsync(connection, transaction, rootId, token))
+            if (child.Id != rootId && child.OwnerId != ownerId)
+                await items.MoveToOwnerAsync(connection, transaction, child.Id, ownerId, child.LocationId, child.Flag, token);
+    }
+
+    /// <summary>Destroys an item and everything inside it (the package was lost), contents first.</summary>
+    public static async Task DestroyTreeAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long rootId, CancellationToken token)
+    {
+        foreach (var item in (await items.TreeAsync(connection, transaction, rootId, token)).Reverse())
+            await items.DeleteAsync(connection, transaction, item.Id, token);
+    }
+
     private static async Task MoveChildrenAsync(PgItemStore items, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long rootId, long ownerId, long newOwner, CancellationToken token,
         Func<Item, long, Task>? record = null)

@@ -114,7 +114,13 @@ internal sealed partial class CharacterServicesComposition
             async (corporationId, token) => await corporations.GetAsync(corporationId, token) is { IsNpc: true },
             privateState, corporationOfficeStore, economyWallets, foundations.Events,
             (connection, transaction, corporationId, token) =>
-                corporations.ActiveMemberCharacterIdsAsync(connection, transaction, corporationId, token));
+                corporations.ActiveMemberCharacterIdsAsync(connection, transaction, corporationId, token),
+            async (connection, transaction, characterId, token) =>
+            {
+                await marketTrading.CloseOfDeletedPilotAsync(connection, transaction, characterId, token);
+                if (raffles is not null)
+                    await raffles.EndOfOwnerAsync(connection, transaction, characterId, now(), token);
+            });
     }
 
     private IReadOnlyList<IService> CoreRpc(RWManagerService resourceWars) =>

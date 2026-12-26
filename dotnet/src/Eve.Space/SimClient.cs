@@ -31,6 +31,14 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     });
     // Kept in channel order under _pendingGate so an overflow reports only frames still queued.
     private readonly Queue<string> _queuedMessageTypes = new(OutboundQueueCapacity);
+
+    /// <summary>One-way messages that found the outbox full. They cannot wait themselves, so they wait here and enter it in order.</summary>
+    private readonly Queue<(OutboundFrame Frame, string MessageType)> _oneWayBacklog = new();
+    internal const int OneWayBacklogCapacity = 16_384;
+    private long _lastRoomMs;
+
+    /// <summary>How long the full outbox may take no message before the simulation counts as stalled and the link is given up.</summary>
+    internal TimeSpan OutboundStallLimit { get; set; } = TimeSpan.FromSeconds(30);
     private readonly HashSet<(object Map, object Key)> _requestsWaitingForRoom = new();
     private bool _reportedBackpressure;
     private CancellationTokenSource? _activeSession;
@@ -170,14 +178,24 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             {
                 break;
             }
-            catch (Exception error) when (error is IOException or SocketException or SimLinkException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException)
+            catch (Exception error)
             {
-                _log?.Invoke($"the simulation link: {error.Message}");
+                // Whatever ended the link, the host connects again: nobody watches this task.
+                _log?.Invoke(error is IOException or SocketException or SimLinkException or UnauthorizedAccessException or InvalidOperationException or OperationCanceledException
+                    ? $"the simulation link: {error.Message}"
+                    : $"the simulation link: {error}");
             }
             if (FailPendingAfterLinkLoss())
             {
                 reconnecting = true;
-                Lost?.Invoke();
+                try
+                {
+                    Lost?.Invoke();
+                }
+                catch (Exception error)
+                {
+                    _log?.Invoke($"the simulation link: a listener failed when the link was lost: {error}");
+                }
             }
             try
             {
@@ -233,6 +251,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             _outboundFailure = null;
             _overloadedLinkLostPending = false;
             _reportedBackpressure = false;
+            _lastRoomMs = Environment.TickCount64;
             _activeSession = session;
             _connected = true;
         }
@@ -264,7 +283,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         try
         {
             if (reconnecting)
-                Received?.Invoke(ack);
+                Announce(ack);
             while (true)
             {
                 var message = await ReadAsync(stream, session.Token);
@@ -292,6 +311,22 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             {
                 lock (_pendingGate)
                     _activeSession = null;
+            }
+        }
+    }
+
+    /// <summary>Tells every listener. One that fails is logged: its mistake is not the link's, and the others still hear the message.</summary>
+    private void Announce(SimMessage message)
+    {
+        foreach (var listener in Received?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action<SimMessage>)listener)(message);
+            }
+            catch (Exception error)
+            {
+                _log?.Invoke($"the simulation link: a listener failed on {message.GetType().Name}: {error}");
             }
         }
     }
@@ -463,7 +498,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimAccepted accepted when _answered.TryRemove((accepted.SessionId, accepted.Command), out var accepting):
                 if (accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint)
-                    Received?.Invoke(accepted);
+                    Announce(accepted);
                 accepting.TrySetResult(new CommandReply(true, accepted.At, null));
                 break;
             case SimPosition position when _answered.TryRemove((position.SessionId, position.Command), out var resolving):
@@ -535,7 +570,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             case SimMeasured:
                 Unmatched(message); break; // nobody is waiting for it
             default:
-                Received?.Invoke(message);
+                Announce(message);
                 break;
         }
     }
@@ -597,6 +632,10 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         if (!_outbox.Reader.TryRead(out outbound))
             return false;
         _queuedMessageTypes.Dequeue();
+        _lastRoomMs = Environment.TickCount64;
+        // The place goes to the backlog first, so that nothing overtakes a one-way message.
+        if (_oneWayBacklog.TryDequeue(out var waiting))
+            TryWriteLocked(waiting.Frame, waiting.MessageType);
         return true;
     }
 
@@ -714,8 +753,15 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             if (!_connected)
                 return; // nobody is there to hear it
             var messageType = message.GetType().Name;
-            if (TryWriteLocked(new OutboundFrame(EncodeOutbound(message), null), messageType))
+            var outbound = new OutboundFrame(EncodeOutbound(message), null);
+            if (TryWriteLocked(outbound, messageType))
                 return;
+            // A burst or a short pause of the simulation is no reason to take every pilot out of space.
+            if (_oneWayBacklog.Count < OneWayBacklogCapacity && Environment.TickCount64 - _lastRoomMs < OutboundStallLimit.TotalMilliseconds)
+            {
+                _oneWayBacklog.Enqueue((outbound, messageType));
+                return;
+            }
 
             failure = new SimUnavailableException(DescribeFullQueueLocked(messageType));
             _outboundFailure = failure;

@@ -25,8 +25,17 @@ public sealed record JobSpec(string Kind, long RunAtMs)
     /// <summary>Runs again this many milliseconds after the time it was due, for ever (until cancelled).</summary>
     public long? EveryMs { get; init; }
 
-    /// <summary>How many times a failing handler is tried before the job is parked as failed.</summary>
-    public int MaxAttempts { get; init; } = 5;
+    private readonly int? _maxAttempts;
+
+    /// <summary>
+    /// How many times a failing handler is tried before the job is parked as failed. By default a single job is tried until it succeeds, because
+    /// nothing else would settle what it holds; a recurring one gives up on this run after five tries and waits for its next time.
+    /// </summary>
+    public int MaxAttempts
+    {
+        get => _maxAttempts ?? (EveryMs is null ? int.MaxValue : 5);
+        init => _maxAttempts = value;
+    }
 
     public OnDuplicate OnDuplicate { get; init; } = OnDuplicate.Replace;
 }

@@ -83,6 +83,24 @@ public class SchedulerTests
     }
 
     [PgFact]
+    public async Task A_single_job_without_a_limit_of_its_own_is_tried_until_it_succeeds()
+    {
+        await using var rig = await Rig.Create();
+        var tries = 0;
+        rig.Scheduler.Register("t.settle", (_, _) => ++tries <= 12 ? throw new InvalidOperationException("not yet") : Task.CompletedTask);
+        await rig.Scheduler.ScheduleAsync(new JobSpec("t.settle", rig.Now));
+
+        for (var run = 0; run < 13; run++)
+        {
+            Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+            rig.Now += 300_000;   // the longest back-off
+        }
+
+        Assert.Equal(13, tries);
+        Assert.Empty(await rig.Scheduler.ListAsync("t.settle"));
+    }
+
+    [PgFact]
     public async Task A_failing_job_is_retried_with_a_back_off_then_parked_and_can_be_revived()
     {
         await using var rig = await Rig.Create();

@@ -85,7 +85,6 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public long LinkInterruptions;
         public long LastHackingReachCheckAt;
         public Action? PendingGateArrival;
-        public Action? GateArrival;
         public int PreparedNaturalBeltsSystem;
         public bool InspectContrabandOnJumpArrival;
         public long PendingStructureJump;
@@ -1433,8 +1432,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     {
                         // Track accepted pilot warps even during structure observation, in link order with warp exits.
                         _warping[accepted.SessionId] = 0;
-                        mover.GateArrival = accepted.Command == SimCommands.AccelerationGateTransit
-                            ? Interlocked.Exchange(ref mover.PendingGateArrival, null) : null;
+                        // The node graph of the client compares the room once, when its warp ends: a room told at the dropout comes too late.
+                        if (accepted.Command == SimCommands.AccelerationGateTransit)
+                            Interlocked.Exchange(ref mover.PendingGateArrival, null)?.Invoke();
                         Interlocked.Increment(ref mover.LinkInterruptions);
                     }
                     if (_structureObservers.ContainsKey(accepted.SessionId))
@@ -1462,14 +1462,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     });
                     break;
                 case SimWarpExited exited:
-                    var reached = _warping.TryRemove(exited.SessionId, out _);
-                    if (_pilots.TryGetValue(exited.SessionId, out var landed))
-                    {
-                        var arrival = Interlocked.Exchange(ref landed.GateArrival, null);
-                        // A disrupted warp sends Stop before WarpExited. A normal dropout sends WarpExited before retuning the client.
-                        if (reached)
-                            arrival?.Invoke();
-                    }
+                    _warping.TryRemove(exited.SessionId, out _);
                     break;
                 case SimAccepted ready when ready.Command == SimCommands.DockingReady:
                     if (_pilots.TryGetValue(ready.SessionId, out var dockingPilot))

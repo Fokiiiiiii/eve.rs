@@ -1881,7 +1881,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Homefront_gate_arrival_is_announced_at_dropout_and_never_for_a_refusal()
+    public async Task Homefront_gate_arrival_is_announced_before_the_warp_ends_and_never_for_a_refusal()
     {
         var (rig, _, session) = await DockedAsync();
         await using var cleanup = rig;
@@ -1893,7 +1893,7 @@ public class SpaceServiceTests
         rig.Space.PrepareHomefrontGateArrival(session, () => arrivals++);
         Assert.True((await rig.Space.AccelerationGateTransitAsync(session, 42, [1, 2, 3], default)).Accepted);
         Assert.True(rig.Space.IsWarping(session));
-        Assert.Equal(0, arrivals);
+        Assert.Equal(1, arrivals);
         rig.Sim.Say(new SimWarpExited(sessionId));
         Assert.Equal(1, arrivals);
         Assert.False(rig.Space.IsWarping(session));

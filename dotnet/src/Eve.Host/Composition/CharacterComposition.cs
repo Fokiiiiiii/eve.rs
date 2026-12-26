@@ -398,7 +398,8 @@ internal sealed partial class CharacterServicesComposition
                     [.. treaties.Where(treaty => treaty.OtherOwnerId == ownerId).Select(treaty => Row(treaty, treaty.OwnerId))]);
             },
             PublicQaTools: new Eve.Services.Core.PublicQaToolsRpcCallbacks(
-                IsStaff: session => GameMasterRoles.Has(session, GameMasterRoles.Qa | GameMasterRoles.Gmh | GameMasterRoles.Admin),
+                // Every command checks its own roles behind this door.
+                IsStaff: Eve.Services.Core.PublicQaToolsServerService.HasStaffAccountRole,
                 CanGiveItemForMultifitAsync: (request, _) => ValueTask.FromResult(publicQaSlashService?.Items is not null &&
                     request.Session.CharacterId is > 0 && request.Session.DockedLocationId is > 0),
                 MoveMeToAsync: async (request, token) =>

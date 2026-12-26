@@ -9,7 +9,7 @@ public sealed class AirGraphWalkTests(ITestOutputHelper output)
     private static AirGraphState Restart(AirGraphState state) =>
         JsonSerializer.Deserialize<AirGraphState>(JsonSerializer.Serialize(state))!;
 
-    [AirGraphTests.ExportFact]
+    [Fact]
     public void Export_walk_reports_executed_nodes_and_external_dependencies()
     {
         var program = Assert.IsType<AirGraphProgram>(AirGraphProgram.Load(

@@ -5,17 +5,18 @@ namespace Eve.Host.Tests;
 
 public sealed class AirGraphTests
 {
-    internal sealed class ExportFactAttribute : FactAttribute
+    [Fact]
+    public void The_embedded_void_space_rooms_all_load()
     {
-        public ExportFactAttribute()
-        {
-            if (Eve.Universe.ClientStaticData.ExportPath(
-                Environment.GetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable), "node-graphs.json") is null)
-                Skip = "Client graph export unavailable";
-        }
+        var catalog = VoidSpaceCatalog.Installed();
+        using var json = System.Text.Json.JsonDocument.Parse(
+            Eve.Universe.ClientStaticData.OpenJson(typeof(VoidSpaceCatalog).Assembly, null, "void-space.json"));
+        var keys = json.RootElement.GetProperty("encounters").EnumerateObject().Select(e => int.Parse(e.Name)).ToArray();
+        Assert.NotEmpty(keys);
+        Assert.All(keys, key => Assert.NotEmpty(catalog.Load(key).Room.Objects));
     }
 
-    [ExportFact]
+    [Fact]
     public void Live_server_graphs_have_recognized_node_and_atom_dispatch()
     {
         var program = Assert.IsType<AirGraphProgram>(AirGraphProgram.Load(

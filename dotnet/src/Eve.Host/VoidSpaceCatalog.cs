@@ -46,11 +46,10 @@ internal sealed class VoidSpaceCatalog(JsonElement root)
 
     internal static VoidSpaceCatalog Installed()
     {
-        var path = ClientStaticData.ExportPath(Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable), "void-space.json");
-        if (path is null) return new(default);
         try
         {
-            using var stream = File.OpenRead(path);
+            using var stream = ClientStaticData.OpenJson(typeof(VoidSpaceCatalog).Assembly,
+                Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable), "void-space.json");
             using var file = JsonDocument.Parse(stream);
             return new(file.RootElement.Clone());
         }

@@ -45,12 +45,15 @@ internal sealed partial class AirGraphProgram
 
     public static AirGraphProgram? Load(string? directory)
     {
-        if (ClientStaticData.ExportPath(directory, "node-graphs.json") is not { } path) return null;
+        string Read(string name)
+        {
+            using var reader = new StreamReader(ClientStaticData.OpenJson(typeof(AirGraphProgram).Assembly, directory, name));
+            return reader.ReadToEnd();
+        }
         try
         {
-            var program = Parse(File.ReadAllText(path));
-            if (ClientStaticData.ExportPath(directory, "air-dungeons.json") is { } rooms)
-                program.ReadRooms(File.ReadAllText(rooms));
+            var program = Parse(Read("node-graphs.json"));
+            program.ReadRooms(Read("air-dungeons.json"));
             if (program.Graphs.ContainsKey(49) && program.Graphs.ContainsKey(716))
             {
                 // Validate references before attaching a session. Unknown executable nodes are

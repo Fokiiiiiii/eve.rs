@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 
 namespace Eve.Universe;
@@ -35,6 +36,13 @@ public static class ClientStaticData
         }
         return owner.GetManifestResourceStream(resource)
             ?? throw new InvalidOperationException($"{resource} is not embedded in {owner.GetName().Name}");
+    }
+
+    /// <summary>The JSON file <paramref name="name"/> of the directory, or the embedded gzip copy <c>client-{name}.gz</c> of <paramref name="owner"/>.</summary>
+    public static Stream OpenJson(Assembly owner, string? directory, string name)
+    {
+        var stream = Open(owner, directory, name, $"client-{name}.gz");
+        return stream is FileStream ? stream : new GZipStream(stream, CompressionMode.Decompress);
     }
 
     /// <summary>The export's file when <paramref name="directory"/> is set and holds it; null when the embedded copy is read.</summary>

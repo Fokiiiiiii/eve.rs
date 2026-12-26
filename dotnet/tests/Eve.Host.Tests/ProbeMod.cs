@@ -51,7 +51,7 @@ public sealed class ProbeMod : IMod
             await mod.Jobs.ScheduleAsync("write", TimeSpan.Zero, call.Argument, "one", token);
             return null;
         });
-        Command("announce", async (call, token) => { await mod.Events.PublishAsync("announced", new { text = call.Argument }, cancellationToken: token); return null; });
+        Command("shout", async (call, token) => { await mod.Events.PublishAsync("announced", new { text = call.Argument }, cancellationToken: token); return null; });
         Command("task", async (call, token) =>
         {
             var started = await mod.Content.StartAsync(mod.Manifest.Id + ".task", call.Player.CharacterId, uniqueKey: $"probe:{call.Player.CharacterId}", cancellationToken: token);

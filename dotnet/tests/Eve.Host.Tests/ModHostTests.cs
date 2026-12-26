@@ -276,7 +276,7 @@ public sealed class ModHostTests : IDisposable
 
             // jobs, own events and content
             Assert.True(mods.TryChat(pilot, "!later from the job", _ => { }));
-            Assert.True(mods.TryChat(pilot, "!announce from the event", _ => { }));
+            Assert.True(mods.TryChat(pilot, "!shout from the event", _ => { }));
             await EventuallyAsync("from the event", () => Chat("!read event"));
             await EventuallyAsync("from the job", () => Chat("!read job"));
             Assert.Equal("True", await Chat("!task"));

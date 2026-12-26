@@ -38,7 +38,7 @@ public partial class HostServerTests
         var character = new Character(characterId, 7, "Test Character", 1, 1, 1, 1, 1, 1373,
             ownerId, null, allianceId, stationId, stationId, systemId, 20_000_001, 10_000_001, null,
             DateTimeOffset.UnixEpoch, null, null);
-        var ownerIds = ids.Append(characterId).Append(ownerId).Append(allianceId).ToArray();
+        var ownerIds = ids.Append(characterId).Append(ownerId).Append(allianceId).Append(systemId).ToArray();
         var service = new ConfigService(
             null!, null!, stations, solarSystems,
             agentOwners: agentOwners,
@@ -115,6 +115,9 @@ public partial class HostServerTests
         var allianceOwnerRow = Assert.Single(ownerRows, row => row.Items[0] == new PyInt(allianceId));
         Assert.Equal("Test Alliance", WireText(allianceOwnerRow.Items[1]));
         Assert.Equal(new PyInt(16159), allianceOwnerRow.Items[2]);
+        var systemOwnerRow = Assert.Single(ownerRows, row => row.Items[0] == new PyInt(systemId));
+        Assert.Equal("Test System", WireText(systemOwnerRow.Items[1]));
+        Assert.Equal(new PyInt(5), systemOwnerRow.Items[2]);
 
         var tickers = Rowset(await Call(3, "GetMultiCorpTickerNamesEx", new PyList([new PyLong(ownerId)])),
             "corporationID", "tickerName", "shape1", "shape2", "shape3", "color1", "color2", "color3");

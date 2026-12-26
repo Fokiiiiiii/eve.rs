@@ -35,6 +35,7 @@ public sealed partial class ConfigService(
 
     private const long CorporationTypeId = 2;
     private const long AllianceTypeId = 16159;
+    private const long SolarSystemTypeId = 5;
     private const long CharacterTypeId = 1373;
 
     [Method("GetStationSolarSystemsByOwner")]
@@ -180,6 +181,11 @@ public sealed partial class ConfigService(
                     PyValue.Of(AllianceTypeId),
                     PyValue.Of(0L),
                     PyNone.Instance));
+            }
+            else if (id is > 0 and <= int.MaxValue && solarSystems.Get((int)id) is { } system)
+            {
+                // The factional warfare window reads the name of a faction's headquarters system as an owner.
+                rows.Add(Row(PyValue.Of(id), PyValue.Of(system.Name), PyValue.Of(SolarSystemTypeId), PyValue.Of(0L), PyNone.Instance));
             }
             else
             {

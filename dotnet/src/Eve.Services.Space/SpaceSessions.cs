@@ -55,6 +55,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         /// <summary>The domain content id for an active Abyssal participant; null outside a run.</summary>
         public string? AbyssalContentId { get; set; }
+        public long AirBoardingHull { get; set; }
+        public bool AirParticipant { get; set; }
 
         /// <summary>The exact most recent Abyssal scene move, retained for Host receipt retries.</summary>
         public AbyssalMoveReceipt? LastAbyssalMove { get; set; }
@@ -1510,7 +1512,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     EndTetherPilot(victim);
                     ForgetLockedTarget(destroyed.ShipId);
                     _lockedTargets.TryRemove(destroyed.SessionId, out _);
-                    if (victim.SimulationScene.InstanceId > 0 && victim.AbyssalContentId is not null)
+                    if (victim.AirParticipant)
+                        Background(() => AirLossAsync(victim, destroyed));
+                    else if (victim.SimulationScene.InstanceId > 0 && victim.AbyssalContentId is not null)
                         Background(() => FinishAbyssalParticipantDeathAsync(victim, null, destroyed));
                     else
                         Background(() => FinishDeathAsync(victim, destroyed));
@@ -1565,7 +1569,14 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     var finalBlow = FinalBlowPilot(destroyed.KillerShipId);
                     Background(async () =>
                     {
-                        try { await FinishNpcDeathAsync(npc, destroyed, finalBlow); }
+                        try
+                        {
+                            if (npc.Abyssal is { } room && _pilots.Values.FirstOrDefault(p => p.AirParticipant &&
+                                p.SimulationScene.InstanceId == room.InstanceId && p.SimulationScene.RoomIndex == room.RoomIndex) is { } owner)
+                                await AirLossAsync(owner, destroyed);
+                            else
+                                await FinishNpcDeathAsync(npc, destroyed, finalBlow);
+                        }
                         finally { _pendingNpcKills.TryRemove(destroyed.ShipId, out _); }
                     });
                     break;
@@ -1900,6 +1911,12 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
         foreach (var pilot in _pilots.Values.ToArray())
         {
+            if (pilot.AirParticipant)
+            {
+                // A disconnected simulation cannot dock a private tutorial hull in public space.
+                pilot.Session.Close();
+                continue;
+            }
             if (Volatile.Read(ref pilot.ConduitArrival) is not null)
             {
                 pilot.Session.Close();
@@ -2031,6 +2048,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         _targeting.TryRemove(id, out _); // not disposed: an order may still be waiting on it
         if (!_pilots.TryGetValue(id, out var currentPilot) || !ReferenceEquals(currentPilot.Session, session))
             return;
+        if (currentPilot.AirParticipant)
+        {
+            await LeaveAirAsync(session, currentPilot.SimulationScene.InstanceId, 0, 0, CancellationToken.None);
+            return;
+        }
         var combatLogoffUntil = abyssalResident ? null : await CombatLogoffUntilAsync(currentPilot.CharacterId).ConfigureAwait(false);
         if (!((ICollection<KeyValuePair<ulong, Pilot>>)_pilots).Remove(new(id, currentPilot)))
             return;

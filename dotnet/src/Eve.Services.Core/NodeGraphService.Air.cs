@@ -6,11 +6,23 @@ namespace Eve.Services.Core;
 
 public sealed partial class NodeGraphService
 {
+    internal IAirGraphRuntime? Runtime { get; set; }
+
     // storylines/common/airnpeconstants.py identifies the AIR client master. Chapter graphs are its children.
     private const int AirMaster = 716;
+    private const int AirEntryChild = 725;
     private readonly ConditionalWeakTable<ClientSession, AirGraph> _air = new();
 
-    private static string? GraphText(PyValue value) => value switch
+    // An unset checkpoint and CHECKPOINT_1_1_01 are the only entry points for scene 1.1.
+    internal bool CanStartAir(int checkpoint) => callback is not null && checkpoint is 0 or 12;
+
+    private static bool IsAirGraph(PyValue value) => value is
+        PyInt { Value: AirMaster or AirEntryChild } or PyLong { Value: AirMaster or AirEntryChild };
+
+    private bool AcceptGraphCall(ServiceCall call) =>
+        _air.TryGetValue(call.Session, out var graph) ? graph.Matches(call) : !IsAirGraph(call.Arg(0));
+
+    public static string? GraphText(PyValue value) => value switch
     {
         PyStr text => text.Value,
         PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span),
@@ -27,7 +39,7 @@ public sealed partial class NodeGraphService
 
         public bool Matches(ServiceCall call) =>
             call.Session.CharacterId == Character && !call.Session.IsClosed &&
-            (call.Arg(0) is PyInt { Value: AirMaster } or PyLong { Value: AirMaster }) &&
+            IsAirGraph(call.Arg(0)) &&
             GraphText(call.Arg(1)) == ServerId.Value;
 
         public PyDict Blackboard() => new([.. Values.Select(pair =>
@@ -87,6 +99,7 @@ public sealed partial class NodeGraphService
 
     internal void StopAir(ClientSession session)
     {
+        Runtime?.Detach(session);
         lock (_air)
         {
             if (!_air.TryGetValue(session, out var graph))

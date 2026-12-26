@@ -357,6 +357,9 @@ public sealed class OperationsManagerService(
                 return await TutorialStateAsync(call);
             case "get_mission_avoidance_systems":
                 return new PyList([]);
+            case "get_category_state" when Positive(call.Arg(0)) == 2122:
+            case "is_category_complete" when Positive(call.Arg(0)) == 2122:
+                return await TutorialStateAsync(call);
             case "get_category_state":
                 return new PyInt(20);
             case "activate_operation_in_solar_system":
@@ -390,16 +393,22 @@ public sealed class OperationsManagerService(
 
     private async ValueTask<PyValue> TutorialStateAsync(ServiceCall call)
     {
-        var characterId = Positive(call.Arg(0));
-        if (characterId == 0) characterId = call.Session.GetInt("charid") ?? 0;
+        // Only is_main_tutorial_finished takes a character ID. Category queries pass a category ID.
+        var characterId = call.Session.CharacterId.GetValueOrDefault();
+        if (call.Method == "is_main_tutorial_finished" && characterId == 0)
+            characterId = Positive(call.Arg(0));
         var state = characterId > 0 && readTutorialState is not null
             ? await readTutorialState(characterId, call.Cancellation)
             : null;
-        var airNpeState = state?.EffectiveState(newCharacterExperienceMode?.Invoke() ?? "disabled") ?? 2;
+        var mode = newCharacterExperienceMode?.Invoke() ?? "disabled";
+        var airNpeState = state?.EffectiveState(mode) ?? 2;
+        var tutorial = mode == "tutorial" && state?.EntryMode == "tutorial";
         return call.Method switch
         {
             "can_character_play_the_tutorial" => airNpeState == 1 ? PyBool.True : PyBool.False,
-            "get_tutorial_state" => new PyInt(airNpeState == 1 ? 21 : airNpeState == 3 ? 23 : 22),
+            "get_category_state" when !tutorial => new PyInt(20),
+            "get_tutorial_state" or "get_category_state" => new PyInt(airNpeState == 1 ? 21 : airNpeState == 3 ? 23 : 22),
+            "is_category_complete" => tutorial && airNpeState == 2 ? PyBool.True : PyBool.False,
             "is_main_tutorial_finished" => airNpeState == 1 ? PyBool.False : PyBool.True,
             "has_skipped_tutorial" => airNpeState == 3 ? PyBool.True : PyBool.False,
             _ => PyNone.Instance,

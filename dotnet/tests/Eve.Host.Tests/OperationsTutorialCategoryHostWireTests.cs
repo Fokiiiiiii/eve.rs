@@ -44,7 +44,7 @@ public partial class HostServerTests
             await HostRpcAsync(front, open, 6, "operationsManager", "has_skipped_tutorial"));
 
         // Client OperationsController.get_category_state / is_category_complete return the manager value directly.
-        Assert.Equal(new PyInt(20),
+        Assert.Equal(new PyInt(23),
             await HostRpcAsync(front, open, 7, "operationsManager", "get_category_state", new PyInt(2122)));
         Assert.Same(PyBool.False,
             await HostRpcAsync(front, open, 8, "operationsManager", "is_category_complete", new PyInt(2122)));

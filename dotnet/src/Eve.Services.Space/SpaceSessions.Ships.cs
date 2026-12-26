@@ -381,6 +381,8 @@ public sealed partial class SpaceSessions
 
     public async ValueTask<PyValue> BoardAsync(ClientSession session, long shipId, long currentShipId, CancellationToken cancellationToken)
     {
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var air) && air.AirParticipant)
+            return await BoardAirAsync(air, session, shipId, currentShipId, cancellationToken);
         AssertAbyssalShipSwapAllowed(session);
         CancelSafeLogoff(session);
         var id = (ulong)session.SessionId;

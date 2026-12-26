@@ -227,12 +227,12 @@ public sealed partial class NodeGraphService(NodeGraphRpcCallback? callback = nu
 {
     [Method("process_client_graph_message")]
     public ValueTask<PyValue> ProcessClientGraphMessage(ServiceCall call) =>
-        Dispatch(call, NodeGraphOperation.ProcessClientGraphMessage, PyNone.Instance,
+        Runtime?.ProcessAsync(call) ?? Dispatch(call, NodeGraphOperation.ProcessClientGraphMessage, PyNone.Instance,
             messageKeyAllowed: GraphText(call.Arg(2))?.StartsWith("client_", StringComparison.Ordinal) == true);
 
     [Method("process_client_blackboard_request")]
     public ValueTask<PyValue> ProcessClientBlackboardRequest(ServiceCall call) =>
-        Dispatch(call, NodeGraphOperation.ProcessClientBlackboardRequest, ReadBlackboard(call));
+        Runtime?.ProcessAsync(call) ?? Dispatch(call, NodeGraphOperation.ProcessClientBlackboardRequest, ReadBlackboard(call));
 
     [Method("qa_subscribe")]
     public ValueTask<PyValue> QaSubscribe(ServiceCall call) =>
@@ -265,7 +265,7 @@ public sealed partial class NodeGraphService(NodeGraphRpcCallback? callback = nu
     private ValueTask<PyValue> Dispatch(ServiceCall call, NodeGraphOperation operation, PyValue result, bool messageKeyAllowed = true)
     {
         if (!messageKeyAllowed || (operation is NodeGraphOperation.ProcessClientGraphMessage or NodeGraphOperation.ProcessClientBlackboardRequest)
-            && _air.TryGetValue(call.Session, out var graph) && !graph.Matches(call))
+            && !AcceptGraphCall(call))
             return ValueTask.FromResult(result);
         if (IsQaOperation(operation) && !GameMasterRoles.Has(call.Session, GameMasterRoles.Qa))
             return ValueTask.FromResult(result);

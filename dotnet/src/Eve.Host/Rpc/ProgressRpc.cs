@@ -107,7 +107,12 @@ internal sealed partial class CharacterServicesComposition
             new AirNpeService(
                 () => newCharacterExperienceMode,
                 ReadAirNpeCharacterStateAsync,
-                (characterId, tutorialEnabled, ct) => characters.MarkTutorialSkippedAsync(characterId, tutorialEnabled, ct)),
+                (characterId, tutorialEnabled, ct) => characters.MarkTutorialSkippedAsync(characterId, tutorialEnabled, ct),
+                readCheckpoint: ReadAirCheckpointAsync,
+                runtime: newCharacterExperienceMode == "tutorial"
+                    ? new AirRuntime(this, AirGraphProgram.Load(Environment.GetEnvironmentVariable(ClientStaticData.DirectoryVariable))
+                        ?? new AirGraphProgram())
+                    : null),
             new Eve.Services.Core.NesIntroService(nesIntro.ReadAsync, nesIntro.SkipAsync, ReadAirNpeCharacterStateAsync,
                 () => newCharacterExperienceMode, characterSessions),
     ];

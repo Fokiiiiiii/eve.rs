@@ -370,7 +370,7 @@ public sealed partial class PgCharacterStore
     public async Task<int?> MarkTutorialSkippedAsync(long characterId, bool airNpeEnabled, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand(
-            $"UPDATE {_schema}.characters SET air_npe_state = 3, tutorial_first_login_handoff = 'none', air_npe_reveal_on_first_login = FALSE " +
+            $"UPDATE {_schema}.characters SET air_npe_state = 3, air_graph = NULL, tutorial_first_login_handoff = 'none', air_npe_reveal_on_first_login = FALSE " +
             "WHERE id = $1 AND (($2 AND tutorial_entry_mode = 'tutorial' AND air_npe_state = 1) OR " +
             "(tutorial_entry_mode = 'cinematic_intro_overlay' AND tutorial_first_login_handoff <> 'none' AND air_npe_state = 2))");
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });

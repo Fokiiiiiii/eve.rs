@@ -4,6 +4,10 @@
     EVE_CLIENT_SDE_DIR=<client export dir> python3 -I tools/dev/extract-client-sde.py
     python3 -I tools/dev/extract-client-sde.py <client export dir> [<repo root>]
 
+For a private graph export, load this module inside the client Python runtime and
+call export_node_graphs(directory), or use --node-graphs <directory> there.
+The graph file is never embedded. The directory must be outside the checkout.
+
 Reads native/solarsystemcontent, native/spacecomponentsbytype, native/systems and native/missions (gzipped JSONL) and
 metadata/summary.json (clientBuild). Writes four gzipped JSONL files. Each has a first line {"_header": {...}} that records
 the build, the source file and this generator; then one row per line, sorted by key. A row keeps only the fields listed in
@@ -25,7 +29,7 @@ import os
 import sys
 
 GENERATOR = "tools/dev/extract-client-sde.py"
-WORMHOLE_SPACE = range(31_000_000, 32_000_000)
+WORMHOLE_SPACE = range(31000000, 32000000) if sys.version_info[0] >= 3 else xrange(31000000, 32000000)
 TOLL_FIELDS = ("pricePerKilo", "exponent", "fixedAddition", "minCost", "alignedDiscountMultiplier", "alignmentRestrictionList")
 BLOCK_FIELDS = ("blockAnchorWarpBubbles", "blockStructures")
 
@@ -74,7 +78,7 @@ def systems(path):
     jspace = {row["solarSystemID"] for row in rows(path) if row["solarSystemID"] in WORMHOLE_SPACE}
     classed = {row["solarSystemID"] for row in out if row["solarSystemID"] in WORMHOLE_SPACE}
     if jspace != classed:
-        sys.exit(f"{len(jspace - classed)} J-space systems have no wormholeClassID in {path}")
+        sys.exit("{} J-space systems have no wormholeClassID in {}".format(len(jspace - classed), path))
     return sorted(out, key=lambda r: r["solarSystemID"])
 
 def missions(path):
@@ -89,18 +93,63 @@ def missions(path):
     return sorted(out, key=lambda r: r["_key"])
 
 def write(target, build, source, description, fields, lines):
-    header = {"_header": {"description": description, "build": build, "source": f"V24.01 client static data, {source}",
+    header = {"_header": {"description": description, "build": build, "source": "V24.01 client static data, {}".format(source),
                           "generator": GENERATOR, "fields": fields, "rows": len(lines)}}
-    text = "\n".join(json.dumps(line, sort_keys=True, separators=(",", ":")) for line in [header, *lines]) + "\n"
+    text = "\n".join(json.dumps(line, sort_keys=True, separators=(",", ":")) for line in [header] + lines) + "\n"
     buffer = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0, compresslevel=9) as handle:
         handle.write(text.encode("utf-8"))
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "wb") as handle:
         handle.write(buffer.getvalue())
-    print(f"{target}: {len(lines)} rows, {len(buffer.getvalue())} bytes")
+    print("{}: {} rows, {} bytes".format(target, len(lines), len(buffer.getvalue())))
+
+def export_node_graphs(directory):
+    """Run inside the client Python runtime with the mounted FSD loaders."""
+    from nodegraph.common.nodedata import get_node_graphs, get_node_types
+
+    primitive = (bool, int, float, str)
+    if sys.version_info[0] == 2:
+        primitive += (long, unicode)
+
+    def unpack(value):
+        if value is None or isinstance(value, primitive):
+            return value
+        if hasattr(value, "iteritems"):
+            return {str(key): unpack(item) for key, item in value.iteritems()}
+        if hasattr(value, "items"):
+            return {str(key): unpack(item) for key, item in value.items()}
+        if hasattr(value, "_fields"):
+            return {key: unpack(getattr(value, key)) for key in value._fields}
+        if all(hasattr(value, axis) for axis in ("x", "y", "z")):
+            return {axis: unpack(getattr(value, axis)) for axis in ("x", "y", "z")}
+        if hasattr(value, "__iter__") and not isinstance(value, bytes):
+            return [unpack(item) for item in value]
+        fields = [name for name in dir(value) if not name.startswith("_")
+                  and not callable(getattr(value, name))]
+        if not fields:
+            raise TypeError(type(value).__name__)
+        return {name: unpack(getattr(value, name)) for name in fields}
+
+    data = {"graphs": unpack(get_node_graphs()), "types": unpack(get_node_types())}
+    if not data["graphs"] or not data["types"]:
+        raise ValueError("Empty node graph export")
+    for graph in data["graphs"].values():
+        for node in graph["nodes"].values():
+            if str(node["nodeType"]) not in data["types"]:
+                raise ValueError("Unknown node type in client export")
+            for key in ("nodeParameters", "atomParameters", "connections"):
+                if node.get(key) is None:
+                    node[key] = {}
+    target = os.path.join(directory, "node-graphs.json")
+    payload = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as handle:
+        handle.write(payload)
 
 def main():
+    if sys.argv[1:2] == ["--node-graphs"]:
+        export_node_graphs(sys.argv[2] if len(sys.argv) > 2 else os.environ["EVE_CLIENT_SDE_DIR"])
+        return
     client = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("EVE_CLIENT_SDE_DIR", "")
     if not client:
         sys.exit("usage: EVE_CLIENT_SDE_DIR=<client export dir> python3 -I tools/dev/extract-client-sde.py [<client export dir>] [<repo root>]")

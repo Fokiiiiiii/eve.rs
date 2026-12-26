@@ -51,6 +51,7 @@ public sealed record AllianceDepartureMutation(AllianceMember? Member, Alliance?
 public static class CorporationRoles
 {
     public const long Director = 1;
+    public const long SkillPlanManager = 1L << 62;
     public const long DeliveriesHangarTake = 1L << 1;
     public const long DeliveriesHangarQuery = 1L << 2;
     public const long StationManager = 1L << 11;

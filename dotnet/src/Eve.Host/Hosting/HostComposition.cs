@@ -247,8 +247,8 @@ internal static class HostComposition
             var unresolved = await contractWriter.UpgradeActiveManifestsAsync(CancellationToken.None);
             if (unresolved > 0)
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
-            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(
-                         clientBuild, new OmegaLicenses(gatewayOmegaAccounts, clock)))
+            var gatewayOmega = new OmegaLicenses(gatewayOmegaAccounts, clock);
+            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))
@@ -377,9 +377,26 @@ internal static class HostComposition
             var skillCatalog = await Eve.Skills.SkillCatalog.LoadAsync(sde);
             foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(new Eve.Skills.PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema)), skillCatalog))
                 gateway[name] = handler;
+            foreach (var (name, handler) in PublicGateway.CorporationSkillPlanGateway.Handlers(
+                new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema), corporationPlans: true),
+                skillCatalog, contractCharacters, contractCorporations, notices))
+                gateway[name] = handler;
             // the character titles: the SDE's title ids, and the owned and worn titles of the characters schema
             var titles = await LoadCharacterTitleIdsAsync(source, Eve.Sde.SdeReader.DefaultSchema);
-            var titleStore = new Eve.Characters.CharacterTitleStore(source, Env("EVE_CHARACTERS_SCHEMA", Eve.Characters.PgCharacterStore.DefaultSchema));
+            var titleSchema = Env("EVE_CHARACTERS_SCHEMA", PgCharacterStore.DefaultSchema);
+            var titleStore = new CharacterTitleStore(source, titleSchema);
+            var titleRewards = new PublicGateway.CharacterTitleRewardService(titleStore, titles, notices);
+            var definitions = new PublicGateway.DefinitionGateway(Env("EVE_ACHIEVEMENT_DEFINITIONS", ""), Env("EVE_TITLE_DEFINITIONS", ""));
+            definitions.Register(gateway);
+            var warpAchievement = Guid.TryParse(Env("EVE_ACHIEVEMENT_WARP_ID", ""), out var documentedWarp) ? documentedWarp : (Guid?)null;
+            var legacyAchievements = JsonSerializer.Deserialize<Dictionary<Guid, int>>(Env("EVE_ACHIEVEMENT_TRACKER_BINDINGS", "{}")) ?? [];
+            var achievements = new PublicGateway.AchievementGateway(definitions.Achievements,
+                new AchievementTrackerStore(source, titleSchema), titleStore, titleRewards, titles, warpAchievement, legacyAchievements, clock,
+                account => gatewayOmega.ActiveStoredLicense(account) is not null);
+            foreach (var (name, handler) in achievements.Handlers())
+                gateway[name] = handler;
+            if (space is not null && definitions.Achievements is not null && warpAchievement is not null)
+                space.WarpAcceptedAsync = (character, ct) => achievements.RecordWarpAsync(character, notices, ct);
             foreach (var (name, handler) in PublicGateway.ShipSkinrGateway.DraftHandlers(source, skinrStore, skinrCatalog, skinrSkills, skinrSkillTypeIds))
                 gateway[name] = handler;
             Eve.Host.PublicGateway.ShipSkinrSequenceJobs.Register(foundations.Scheduler, skinrStore, foundations.Events);
@@ -432,7 +449,8 @@ internal static class HostComposition
                 Flag("EVE_DEV_PUBLIC_GATEWAY_CLIENT_TOKENS", false));
             publicGateway = new PublicGateway.PublicGatewayRoutes(gateway, notices, authority)
             {
-                CharacterTitleRewards = new PublicGateway.CharacterTitleRewardService(titleStore, titles, notices),
+                CharacterTitleRewards = titleRewards,
+                Definitions = definitions,
             };
             // Retry detached bound-object cleanup under the scheduler's server-owned lifetime.
             foundations.Scheduler.Register("services.bound-release.retry", async (_, ct) => await registry.RetryPendingBoundReleasesAsync(ct));

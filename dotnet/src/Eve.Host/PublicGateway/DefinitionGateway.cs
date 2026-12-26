@@ -1,43 +1,48 @@
-using System.Buffers.Binary;
+using System.Security.Cryptography;
 
 namespace Eve.Host.PublicGateway;
 
-internal static class DefinitionGateway
+internal sealed class DefinitionGateway
 {
-    private const string AchievementsPath = "/elysian-eve/achievements/empty-v1.achv";
-    private const string TitlesPath = "/elysian-eve/character-titles/empty-v1.chti";
-    private const string VersionTag = "eve-rs-empty";
+    private const string AchievementPrefix = "eve_public.achievement.definition.api.cdn.";
+    private const string TitlePrefix = "eve_public.cosmetic.character.title.definition.api.";
 
-    private static readonly GatewayCdnAsset Achievements = new(AchievementsPath, EmptyTable("ACHV"u8, 5));
-    private static readonly GatewayCdnAsset Titles = new(TitlesPath, EmptyTable("TITL"u8, 1));
+    public static DefinitionGateway Unavailable { get; } = new("", "");
 
-    public static void Register(Dictionary<string, GatewayHandler> handlers)
+    private readonly GatewayCdnAsset? _achievementAsset;
+    private readonly GatewayCdnAsset? _titleAsset;
+    public AchievementCatalog? Achievements { get; }
+
+    public DefinitionGateway(string achievementFile, string titleFile)
     {
-        const string achievements = "eve_public.achievement.definition.api.cdn.";
-        const string titles = "eve_public.cosmetic.character.title.definition.api.";
-        handlers[achievements + "GetLatestRequest"] = Achievements.Checkpoint(achievements + "GetLatestResponse", prereleaseTag: VersionTag);
-        handlers[titles + "GetLatestRequest"] = Titles.Checkpoint(titles + "GetLatestResponse", prereleaseTag: VersionTag);
+        if (achievementFile.Length > 0)
+        {
+            var content = File.ReadAllBytes(achievementFile);
+            Achievements = AchievementCatalog.Read(content);
+            _achievementAsset = new GatewayCdnAsset("/elysian-eve/achievements/latest.achv", content);
+        }
+        if (titleFile.Length > 0)
+        {
+            var content = File.ReadAllBytes(titleFile);
+            AchievementCatalog.ValidateTitles(content);
+            _titleAsset = new GatewayCdnAsset("/elysian-eve/character-titles/latest.chti", content);
+        }
     }
 
-    public static GatewayCdnAsset? AssetAt(string? path) => path switch
+    public void Register(Dictionary<string, GatewayHandler> handlers)
     {
-        AchievementsPath => Achievements,
-        TitlesPath => Titles,
-        _ => null,
-    };
+        handlers[AchievementPrefix + "GetLatestRequest"] = Checkpoint(AchievementPrefix, _achievementAsset);
+        handlers[TitlePrefix + "GetLatestRequest"] = Checkpoint(TitlePrefix, _titleAsset);
+    }
 
-    private static byte[] EmptyTable(ReadOnlySpan<byte> identifier, int fieldCount)
+    public GatewayCdnAsset? AssetAt(string? path) =>
+        path is null ? null : path == _achievementAsset?.Path ? _achievementAsset : path == _titleAsset?.Path ? _titleAsset : null;
+
+    private static GatewayHandler Checkpoint(string prefix, GatewayCdnAsset? asset)
     {
-        const int vtable = 8; // The root offset and the four-byte file identifier precede the vtable.
-        var vtableSize = 4 + fieldCount * sizeof(ushort);
-        var table = (vtable + vtableSize + 3) & ~3;
-        var bytes = new byte[table + sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, table);
-        identifier.CopyTo(bytes.AsSpan(sizeof(int)));
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(vtable), (ushort)vtableSize);
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(vtable + sizeof(ushort)), sizeof(int));
-        // Zero field offsets omit every optional category and vector.
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(table), table - vtable);
-        return bytes;
+        var response = prefix + "GetLatestResponse";
+        return asset is null
+            ? (_, _) => Task.FromResult(new GatewayAnswer(503, "definition asset unavailable", response, []))
+            : asset.Checkpoint(response, prereleaseTag: "catalog-" + Convert.ToHexString(SHA256.HashData(asset.Content.Span)));
     }
 }

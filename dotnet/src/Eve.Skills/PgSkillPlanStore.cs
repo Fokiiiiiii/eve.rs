@@ -23,17 +23,18 @@ public sealed class SkillPlanException(SkillPlanError error, string message) : E
 /// <summary>One skill requirement of a plan: a skill type and the level it must reach (0 to 5).</summary>
 public sealed record SkillPlanRequirement(int SkillTypeId, int Level);
 
-public sealed record SkillPlanRecord(Guid PlanId, string Name, string Description, IReadOnlyList<SkillPlanRequirement> Requirements);
+public sealed record SkillPlanRecord(Guid PlanId, string Name, string Description, IReadOnlyList<SkillPlanRequirement> Requirements, Guid CategoryId = default);
 
 /// <summary>A milestone of a plan: a type to train to, or a skill at a level (exactly one of the two).</summary>
 public sealed record SkillPlanMilestone(Guid MilestoneId, Guid PlanId, string Description, int? TrainToTypeId, int? SkillTypeId, int Level);
 
 /// <summary>
-/// The personal skill plans of each character (tables <c>skill_plans</c>, <c>skill_plan_requirements</c>, <c>skill_plan_milestones</c>
+/// Personal and corporation skill plans (tables <c>skill_plans</c>, <c>skill_plan_requirements</c>, <c>skill_plan_milestones</c>
 /// and <c>skill_plan_active</c>, migration 0009). Plans do not train skills. The limits are the reference's: 10 plans, 150 skill entries,
-/// 5 milestones, names of 50 characters and descriptions of 1000, levels from 0 to 5. Every write of a character takes its lock.
+/// 5 milestones, names of 50 characters and descriptions of 1000, levels from 0 to 5. Writes are serialized per owner.
 /// </summary>
-public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string schema)
+public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string schema, bool corporationPlans = false,
+    Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task>? authorizeWrite = null)
 {
     public const int MaxPlans = 10;
     public const int MaxSkills = 150;
@@ -44,12 +45,18 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     private static readonly Regex SchemaName = SchemaPattern();
 
     private readonly NpgsqlDataSource _source = source;
+    private readonly string _ownerColumn = corporationPlans ? "corporation_id" : "character_id";
+    private readonly int _maxPlans = corporationPlans ? 100 : MaxPlans;
+    private readonly string _lockKey = corporationPlans ? "corporation_skill_plans" : "skill_plans";
     private readonly string _schema = SchemaName.IsMatch(schema) ? schema : throw new ArgumentException("the skill plan schema name is not valid", nameof(schema));
+
+    public PgSkillPlanStore ForCorporationWrites(Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task> authorize) =>
+        new(_source, _schema, corporationPlans: true, authorizeWrite: authorize);
 
     /// <summary>The plan ids of the character, oldest first.</summary>
     public async Task<IReadOnlyList<Guid>> ListAsync(long characterId, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"SELECT plan_id FROM {_schema}.skill_plans WHERE character_id = $1 ORDER BY created_seq");
+        await using var command = _source.CreateCommand($"SELECT plan_id FROM {_schema}.skill_plans WHERE {_ownerColumn} = $1 ORDER BY created_seq");
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var ids = new List<Guid>();
@@ -58,7 +65,19 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
         return ids;
     }
 
-    /// <summary>The character's plan, or null when it has no such plan.</summary>
+    public async Task<IReadOnlyList<SkillPlanRecord>> SummariesAsync(long ownerId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(
+            $"SELECT plan_id, name, description, category_id FROM {_schema}.skill_plans WHERE {_ownerColumn} = $1 ORDER BY created_seq");
+        command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var results = new List<SkillPlanRecord>();
+        while (await reader.ReadAsync(cancellationToken))
+            results.Add(new SkillPlanRecord(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), [], reader.GetGuid(3)));
+        return results;
+    }
+
+    /// <summary>The owner's plan, or null when it has no such plan.</summary>
     public Task<SkillPlanRecord?> GetAsync(long characterId, Guid planId, CancellationToken cancellationToken = default) =>
         ReadPlanAsync(planId, characterId, cancellationToken);
 
@@ -67,23 +86,24 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
         ReadPlanAsync(planId, null, cancellationToken);
 
     /// <summary>Creates a plan for the character and returns its id.</summary>
-    public async Task<Guid> CreateAsync(long characterId, string name, string description, IReadOnlyList<SkillPlanRequirement> requirements, CancellationToken cancellationToken = default)
+    public async Task<Guid> CreateAsync(long characterId, string name, string description, IReadOnlyList<SkillPlanRequirement> requirements, CancellationToken cancellationToken = default, Guid categoryId = default)
     {
         var cleanName = CleanName(name);
         var cleanDescription = CleanDescription(description);
         CheckRequirements(requirements);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
-        if (await Count(connection, transaction, "skill_plans", "character_id = $1", characterId, cancellationToken) >= MaxPlans)
-            throw new SkillPlanException(SkillPlanError.TooManyPlans, $"Character already has {MaxPlans} personal skill plans");
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
+        if (await Count(connection, transaction, "skill_plans", $"{_ownerColumn} = $1", characterId, cancellationToken) >= _maxPlans)
+            throw new SkillPlanException(SkillPlanError.TooManyPlans, $"Owner already has {_maxPlans} skill plans");
         var planId = Guid.NewGuid();
-        await using (var insert = new NpgsqlCommand($"INSERT INTO {_schema}.skill_plans (plan_id, character_id, name, description) VALUES ($1, $2, $3, $4)", connection, transaction))
+        await using (var insert = new NpgsqlCommand($"INSERT INTO {_schema}.skill_plans (plan_id, {_ownerColumn}, name, description, category_id) VALUES ($1, $2, $3, $4, $5)", connection, transaction))
         {
             insert.Parameters.Add(new NpgsqlParameter { Value = planId });
             insert.Parameters.Add(new NpgsqlParameter { Value = characterId });
             insert.Parameters.Add(new NpgsqlParameter { Value = cleanName });
             insert.Parameters.Add(new NpgsqlParameter { Value = cleanDescription });
+            insert.Parameters.Add(new NpgsqlParameter { Value = categoryId });
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
         await WriteRequirementsAsync(connection, transaction, planId, requirements, cancellationToken);
@@ -93,20 +113,22 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
 
     /// <summary>Changes the given parts of a plan the character owns; the requirements, when given, replace the old ones.</summary>
     public async Task UpdateAsync(long characterId, Guid planId, string? name = null, string? description = null,
-        IReadOnlyList<SkillPlanRequirement>? requirements = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<SkillPlanRequirement>? requirements = null, CancellationToken cancellationToken = default, Guid? categoryId = null)
     {
         var cleanName = name is null ? null : CleanName(name);
         var cleanDescription = description is null ? null : CleanDescription(description);
         if (requirements is not null) CheckRequirements(requirements);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         if (!await OwnsPlanAsync(connection, transaction, characterId, planId, cancellationToken))
             throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan not found");
         if (cleanName is not null)
             await ExecuteAsync(connection, transaction, $"UPDATE {_schema}.skill_plans SET name = $2 WHERE plan_id = $1", [planId, cleanName], cancellationToken);
         if (cleanDescription is not null)
             await ExecuteAsync(connection, transaction, $"UPDATE {_schema}.skill_plans SET description = $2 WHERE plan_id = $1", [planId, cleanDescription], cancellationToken);
+        if (categoryId is { } category)
+            await ExecuteAsync(connection, transaction, $"UPDATE {_schema}.skill_plans SET category_id = $2 WHERE plan_id = $1", [planId, category], cancellationToken);
         if (requirements is not null)
         {
             await ExecuteAsync(connection, transaction, $"DELETE FROM {_schema}.skill_plan_requirements WHERE plan_id = $1", [planId], cancellationToken);
@@ -120,7 +142,7 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         if (!await OwnsPlanAsync(connection, transaction, characterId, planId, cancellationToken))
             throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan not found");
         await ExecuteAsync(connection, transaction, $"DELETE FROM {_schema}.skill_plans WHERE plan_id = $1", [planId], cancellationToken);
@@ -140,7 +162,9 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
+        if (_ownerColumn != "character_id")
+            throw new InvalidOperationException("Only personal skill plans can be tracked.");
         Guid? active = null;
         if (planId != Guid.Empty)
         {
@@ -159,7 +183,7 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using (var owner = new NpgsqlCommand($"SELECT character_id FROM {_schema}.skill_plans WHERE plan_id = $1", connection, transaction)
+        await using (var owner = new NpgsqlCommand($"SELECT {_ownerColumn} FROM {_schema}.skill_plans WHERE plan_id = $1 AND {_ownerColumn} IS NOT NULL", connection, transaction)
             { Parameters = { new NpgsqlParameter { Value = planId } } })
         {
             if (await owner.ExecuteScalarAsync(cancellationToken) is not long ownerId)
@@ -183,13 +207,13 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     public async Task<Guid> CreateMilestoneAsync(long characterId, Guid planId, string description, int? trainToTypeId, int? skillTypeId, int level,
         CancellationToken cancellationToken = default)
     {
-        if ((trainToTypeId is null) == (skillTypeId is null))
+        if ((trainToTypeId is null) == (skillTypeId is null) || trainToTypeId is <= 0 || skillTypeId is <= 0)
             throw new SkillPlanException(SkillPlanError.InvalidMilestone, "Milestone data is invalid");
         var cleanDescription = CleanDescription(description);
         var cleanLevel = Math.Clamp(level, 0, 5);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         if (!await OwnsPlanAsync(connection, transaction, characterId, planId, cancellationToken))
             throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan not found");
         if (await Count(connection, transaction, "skill_plan_milestones", "plan_id = $1", planId, cancellationToken) >= MaxMilestones)
@@ -207,9 +231,9 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         var deleted = await ExecuteAsync(connection, transaction,
-            $"DELETE FROM {_schema}.skill_plan_milestones m USING {_schema}.skill_plans p WHERE m.plan_id = p.plan_id AND m.milestone_id = $1 AND p.character_id = $2",
+            $"DELETE FROM {_schema}.skill_plan_milestones m USING {_schema}.skill_plans p WHERE m.plan_id = p.plan_id AND m.milestone_id = $1 AND p.{_ownerColumn} = $2",
             [milestoneId, characterId], cancellationToken);
         if (deleted == 0)
             throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan milestone not found");
@@ -222,9 +246,9 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
         var cleanDescription = CleanDescription(description);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockCharacterAsync(connection, transaction, characterId, cancellationToken);
+        await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         var updated = await ExecuteAsync(connection, transaction,
-            $"UPDATE {_schema}.skill_plan_milestones m SET description = $3 FROM {_schema}.skill_plans p WHERE m.plan_id = p.plan_id AND m.milestone_id = $1 AND p.character_id = $2",
+            $"UPDATE {_schema}.skill_plan_milestones m SET description = $3 FROM {_schema}.skill_plans p WHERE m.plan_id = p.plan_id AND m.milestone_id = $1 AND p.{_ownerColumn} = $2",
             [milestoneId, characterId, cleanDescription], cancellationToken);
         if (updated == 0)
             throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan milestone not found");
@@ -268,46 +292,48 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
 
     private async Task<SkillPlanRecord?> ReadPlanAsync(Guid planId, long? characterId, CancellationToken cancellationToken)
     {
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        var ownerFilter = characterId is null ? "" : " AND p.character_id = $2";
-        string name, description;
-        await using (var head = new NpgsqlCommand($"SELECT p.name, p.description FROM {_schema}.skill_plans p WHERE p.plan_id = $1{ownerFilter}", connection))
-        {
-            head.Parameters.Add(new NpgsqlParameter { Value = planId });
-            if (characterId is { } owner)
-                head.Parameters.Add(new NpgsqlParameter { Value = owner });
-            await using var reader = await head.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
-                return null;
-            name = reader.GetString(0);
-            description = reader.GetString(1);
-        }
+        var ownerFilter = characterId is null ? $"p.{_ownerColumn} IS NOT NULL" : $"p.{_ownerColumn} = $2";
+        await using var command = _source.CreateCommand($"""
+            SELECT p.name, p.description, p.category_id, r.skill_type_id, r.level
+            FROM {_schema}.skill_plans p
+            LEFT JOIN {_schema}.skill_plan_requirements r USING (plan_id)
+            WHERE p.plan_id = $1 AND {ownerFilter}
+            ORDER BY r.position
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = planId });
+        if (characterId is { } owner)
+            command.Parameters.Add(new NpgsqlParameter { Value = owner });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return null;
+
+        var name = reader.GetString(0);
+        var description = reader.GetString(1);
+        var category = reader.GetGuid(2);
         var requirements = new List<SkillPlanRequirement>();
-        await using (var rows = new NpgsqlCommand($"SELECT skill_type_id, level FROM {_schema}.skill_plan_requirements WHERE plan_id = $1 ORDER BY position", connection)
+        do
         {
-            Parameters = { new NpgsqlParameter { Value = planId } },
-        })
-        await using (var reader = await rows.ExecuteReaderAsync(cancellationToken))
-        {
-            while (await reader.ReadAsync(cancellationToken))
-                requirements.Add(new SkillPlanRequirement(reader.GetInt32(0), reader.GetInt16(1)));
-        }
-        return new SkillPlanRecord(planId, name, description, requirements);
+            if (!reader.IsDBNull(3))
+                requirements.Add(new SkillPlanRequirement(reader.GetInt32(3), reader.GetInt16(4)));
+        } while (await reader.ReadAsync(cancellationToken));
+        return new SkillPlanRecord(planId, name, description, requirements, category);
     }
 
     private async Task<bool> OwnsPlanAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, Guid planId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand($"SELECT 1 FROM {_schema}.skill_plans WHERE plan_id = $1 AND character_id = $2", connection, transaction)
+        await using var command = new NpgsqlCommand($"SELECT 1 FROM {_schema}.skill_plans WHERE plan_id = $1 AND {_ownerColumn} = $2", connection, transaction)
         {
             Parameters = { new NpgsqlParameter { Value = planId }, new NpgsqlParameter { Value = characterId } },
         };
         return await command.ExecuteScalarAsync(cancellationToken) is not null;
     }
 
-    /// <summary>Serializes the writes of one character (the plan limits are counted under this lock).</summary>
-    private static async Task LockCharacterAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
+    /// <summary>Serializes the writes of one owner (the plan limits are counted under this lock).</summary>
+    private async Task LockOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('skill_plans:' || $1::text, 0))", connection, transaction)
+        if (authorizeWrite is not null)
+            await authorizeWrite(connection, transaction, characterId, cancellationToken);
+        await using var command = new NpgsqlCommand($"SELECT pg_advisory_xact_lock(hashtextextended('{_lockKey}:' || $1::text, 0))", connection, transaction)
         {
             Parameters = { new NpgsqlParameter { Value = characterId } },
         };

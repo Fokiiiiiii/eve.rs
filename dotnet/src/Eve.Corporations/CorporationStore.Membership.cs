@@ -89,6 +89,10 @@ public sealed partial class CorporationStore
         var roles = CorporationRoles.Session(corp,member,character.StationId,titles).AtAll;
         return (roles & CorporationRoles.Director) != 0 || (roles & role) == role;
     }
+    public async Task RequireSkillPlanManagerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporation, long actor, CancellationToken cancellationToken = default) =>
+        _ = await RequireRoleAsync(connection, transaction, corporation, actor, CorporationRoles.SkillPlanManager, cancellationToken);
+
     private async Task<Corporation> RequireRoleAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long corporation,long actor,long role,CancellationToken token)
     {
         var corp = await GetAsync(connection,tx,corporation,true,token) ?? throw new CorporationError("CORPORATION_NOT_FOUND");

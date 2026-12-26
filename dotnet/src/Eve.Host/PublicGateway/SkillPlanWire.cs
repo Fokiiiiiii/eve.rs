@@ -95,6 +95,20 @@ internal static class SkillPlanWire
     public static (string Name, string Description, List<SkillPlanRequirement> Requirements) DecodePlan(ReadOnlyMemory<byte> message) =>
         (StringOf(message, 1), StringOf(message, 3), Messages(message, 2).Select(DecodeRequirement).ToList());
 
+    public static byte[] EncodeCorporationPlan(SkillPlanRecord plan, bool summary = false)
+    {
+        var writer = new ProtoWriter();
+        writer.String(1, plan.Name);
+        writer.String(2, plan.Description);
+        if (!summary)
+        {
+            foreach (var requirement in plan.Requirements)
+                writer.Message(3, EncodeRequirement(requirement.SkillTypeId, requirement.Level));
+        }
+        writer.Message(summary ? 3 : 4, EncodeIdentifier(plan.CategoryId));
+        return writer.ToArray();
+    }
+
     /// <summary>SkillRequirement: skill_type 1 (skilltype.Identifier), level 2.</summary>
     public static byte[] EncodeRequirement(long skillTypeId, int level)
     {
@@ -125,8 +139,14 @@ internal static class SkillPlanWire
     /// <summary>A milestone as the client reads it: identifier 1 and data 2 (the milestone's attributes, with its plan).</summary>
     public static byte[] EncodeMilestoneEntry(SkillPlanMilestone milestone)
     {
-        var identifier = new ProtoWriter();
-        identifier.Bytes(1, milestone.MilestoneId.ToByteArray(bigEndian: true));
+        var entry = new ProtoWriter();
+        entry.Message(1, EncodeIdentifier(milestone.MilestoneId));
+        entry.Message(2, EncodeMilestone(milestone));
+        return entry.ToArray();
+    }
+
+    public static byte[] EncodeMilestone(SkillPlanMilestone milestone)
+    {
         var data = new ProtoWriter();
         data.Message(1, EncodeIdentifier(milestone.PlanId));
         if (milestone.TrainToTypeId is { } target)
@@ -138,9 +158,6 @@ internal static class SkillPlanWire
             data.Message(3, EncodeRequirement(skillType, milestone.Level));
         }
         data.String(4, milestone.Description);
-        var entry = new ProtoWriter();
-        entry.Message(1, identifier.ToArray());
-        entry.Message(2, data.ToArray());
-        return entry.ToArray();
+        return data.ToArray();
     }
 }

@@ -75,7 +75,7 @@ internal static class TitleGateway
     }
 
     /// <summary>The character's SetNotice: the title it wears, or no title (eve_public.cosmetic.character.title.api.SetNotice).</summary>
-    private static void PublishSet(NoticeHub notices, long characterId, Guid? title)
+    internal static void PublishSet(NoticeHub notices, long characterId, Guid? title)
     {
         var character = new ProtoWriter();
         character.Uint(1, (ulong)characterId);

@@ -15,8 +15,26 @@ internal sealed class CharacterTitleRewardService(CharacterTitleStore store, IRe
             return false;
         if (!await store.GrantAsync(characterId, titleId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), cancellationToken))
             return false;
-        notices.Publish(GrantedNoticeType, SkillPlanWire.EncodeIdentifier(titleId), characterId);
+        Publish(GrantedNoticeType, characterId, titleId);
         return true;
+    }
+
+    public async Task<bool> ClaimAsync(long characterId, short sourceKind, Guid sourceId, Guid milestoneId,
+        IReadOnlyList<(Guid RewardId, Guid TitleId)> rewards, bool all, long nowMs, CancellationToken cancellationToken)
+    {
+        var granted = await store.ClaimAchievementTitlesAsync(characterId, sourceKind, sourceId, milestoneId, rewards, all, nowMs, cancellationToken);
+        if (granted is null)
+            return false;
+        foreach (var title in granted)
+            Publish(GrantedNoticeType, characterId, title);
+        return true;
+    }
+
+    private void Publish(string type, long characterId, Guid titleId)
+    {
+        var payload = new ProtoWriter();
+        payload.Message(1, SkillPlanWire.EncodeIdentifier(titleId));
+        notices.Publish(type, payload.ToArray(), characterId);
     }
 
     /// <summary>Revokes an owned title once and notifies the character after the persisted mutation.</summary>
@@ -24,9 +42,12 @@ internal sealed class CharacterTitleRewardService(CharacterTitleStore store, IRe
     {
         if (characterId <= 0 || !knownTitles.Contains(titleId))
             return false;
-        if (!await store.RevokeAsync(characterId, titleId, cancellationToken))
+        var (removed, wasEquipped) = await store.RevokeWithEquipmentAsync(characterId, titleId, cancellationToken);
+        if (!removed)
             return false;
-        notices.Publish(RevokedNoticeType, SkillPlanWire.EncodeIdentifier(titleId), characterId);
+        Publish(RevokedNoticeType, characterId, titleId);
+        if (wasEquipped)
+            TitleGateway.PublishSet(notices, characterId, null);
         return true;
     }
 }

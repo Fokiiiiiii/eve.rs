@@ -26,9 +26,6 @@ internal static class ClientReadGateway
                 ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
                 : new GatewayAnswer(404, "paintwork not found", StructurePaintworkGetResponse, [])),
             [ShipEntitlementGetAllRequest] = CharacterEmpty(ShipEntitlementGetAllResponse),
-            // These services have no authoritative progress, rewards, goals or activities in this Host.
-            ["eve_public.achievement.category.api.GetRequest"] = CharacterEmpty("eve_public.achievement.category.api.GetResponse"),
-            ["eve_public.achievement.reward.api.GetUnclaimedRequest"] = CharacterEmpty("eve_public.achievement.reward.api.GetUnclaimedResponse"),
             ["eve_public.corporationgoal.api.GetMineWithRewardsRequest"] = CharacterEmpty("eve_public.corporationgoal.api.GetMineWithRewardsResponse"),
             ["eve_public.pirate.corruption.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.corruption.api.GetSystemInfoResponse", false),
             ["eve_public.pirate.suppression.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.suppression.api.GetSystemInfoResponse", true),
@@ -38,9 +35,6 @@ internal static class ClientReadGateway
             // The client reads a missing schedule as none: nobody here has a recurring payment.
             ["eve_public.payment.schedule.api.GetActiveByTypeRequest"] = (_, _) => Task.FromResult(
                 new GatewayAnswer(404, "no active payment schedule", "eve_public.payment.schedule.api.GetActiveByTypeResponse", [])),
-            // The client reads a missing character score as no progress, so an unrecorded score is 404 rather than an unregistered request.
-            ["eve_public.achievement.showcase.api.GetCharacterScoreRequest"] = (_, _) => Task.FromResult(
-                new GatewayAnswer(404, "character score not found", "eve_public.achievement.showcase.api.GetCharacterScoreResponse", [])),
         };
 
         AddReads("eve_public.corporationgoal.api.",
@@ -53,9 +47,6 @@ internal static class ClientReadGateway
             ["Get", "GetForManager", "GetParticipationDetails"]);
         AddReads("eve_public.freelance.contributionmethod.definition.api.", ["GetAllLatest", "GetAllLatestWithinMajor"]);
         AddReads("eve_public.freelance.contributionmethod.itemdelivery.api.", [], ["GetStatus"]);
-
-        AddReads("eve_public.corporation.skill.plan.", ["GetAll", "GetShared"], ["Get"]);
-        AddReads("eve_public.corporation.skill.plan.milestone.", ["GetAll"]);
 
         AddReads("eve_public.campaign.api.",
             ["GetAllForNamespace", "GetLimits", "GetAllUnredeemedRewards", "GetAllUnredeemedParticipantRewards"],
@@ -71,7 +62,7 @@ internal static class ClientReadGateway
 
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
-        DefinitionGateway.Register(handlers);
+        DefinitionGateway.Unavailable.Register(handlers);
         if (omegaLicenses is not null)
             handlers[UserLicenseGateway.RequestType] = UserLicenseGateway.GetRequest(omegaLicenses);
         return handlers;

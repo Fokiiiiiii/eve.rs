@@ -120,6 +120,12 @@ internal sealed class NoticeHub
         subscriber.Frames.Writer.TryComplete();
     }
 
+    public long[] ConnectedCharacters()
+    {
+        lock (_gate)
+            return [.. _byCharacter.Keys];
+    }
+
     /// <summary>Sends a notice of a type to the streams of a character, or else of an account.</summary>
     public bool Publish(string typeName, ReadOnlySpan<byte> payload, long? character = null, long? account = null)
     {

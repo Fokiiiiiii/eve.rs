@@ -38,7 +38,7 @@ public sealed class AchievementTrackerStore(NpgsqlDataSource source, string sche
         return new AchievementTrackerRecord(completed, events);
     }
 
-    /// <summary>Replaces the character's record with what the client sent, in one transaction.</summary>
+    /// <summary>Reads the server-recorded warp flag used by the legacy client.</summary>
     public async Task<bool> HasEverWarpedAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var command = source.CreateCommand($"SELECT has_ever_warped FROM {schema}.achievement_trackers WHERE character_id = $1");
@@ -46,18 +46,30 @@ public sealed class AchievementTrackerStore(NpgsqlDataSource source, string sche
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
+    /// <summary>The first accepted warp with a recorded time, independent of the client-reported maps.</summary>
+    public async Task<long?> FirstWarpAtAsync(long characterId, CancellationToken cancellationToken = default)
+    {
+        await using var command = source.CreateCommand($"SELECT first_warp_ms FROM {schema}.achievement_trackers WHERE character_id = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = characterId });
+        return await command.ExecuteScalarAsync(cancellationToken) is long time ? time : null;
+    }
+
     /// <summary>Records the first accepted warp without replacing the client-owned achievement maps.</summary>
-    public async Task RecordWarpAsync(long characterId, long nowMs, CancellationToken cancellationToken = default)
+    public async Task<bool> RecordWarpAsync(long characterId, long nowMs, CancellationToken cancellationToken = default)
     {
         await using var command = source.CreateCommand($"""
-            INSERT INTO {schema}.achievement_trackers (character_id, updated_ms, has_ever_warped) VALUES ($1, $2, true)
-            ON CONFLICT (character_id) DO UPDATE SET updated_ms = EXCLUDED.updated_ms, has_ever_warped = true
+            INSERT INTO {schema}.achievement_trackers (character_id, updated_ms, has_ever_warped, first_warp_ms)
+                VALUES ($1, $2, true, $2)
+            ON CONFLICT (character_id) DO UPDATE
+                SET has_ever_warped = true, first_warp_ms = EXCLUDED.first_warp_ms
+                WHERE achievement_trackers.first_warp_ms IS NULL
             """);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = nowMs });
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
+    /// <summary>Replaces the character's client-reported maps in one transaction.</summary>
     public async Task WriteAsync(long characterId, IReadOnlyList<(int AchievementId, long CompletedFileTime)> completed,
         IReadOnlyList<(string Name, long Count)> eventCounts, long nowMs, CancellationToken cancellationToken = default)
     {

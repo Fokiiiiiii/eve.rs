@@ -22,6 +22,7 @@ internal delegate Task<GatewayAnswer> GatewayHandler(GatewayRequest request, Can
 internal sealed record PublicGatewayRoutes(IReadOnlyDictionary<string, GatewayHandler> Handlers, NoticeHub Notices, GatewayAuthority Authority)
 {
     public CharacterTitleRewardService? CharacterTitleRewards { get; init; }
+    public DefinitionGateway Definitions { get; init; } = DefinitionGateway.Unavailable;
 }
 
 /// <summary>
@@ -66,7 +67,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             var sharedPort = certificate is not null && port != 0
                 && (port == cdnPort || port == GatewayCdnAsset.ClientPort);
             if (certificate is not null && cdnPort is { } assetPort && (assetPort != port || port == 0))
-                cdn = await TryStartCdnAsync(address, assetPort, certificate, cancellationToken);
+                cdn = await TryStartCdnAsync(address, assetPort, certificate, routes.Definitions, cancellationToken);
 
             var boundCdnPort = cdn is null ? (int?)null : BoundPort(cdn);
             var cdnOnClientPort = boundCdnPort == GatewayCdnAsset.ClientPort;
@@ -83,11 +84,11 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
     }
 
     private static async Task<WebApplication?> TryStartCdnAsync(
-        IPAddress address, int port, X509Certificate2 certificate, CancellationToken cancellationToken)
+        IPAddress address, int port, X509Certificate2 certificate, DefinitionGateway definitions, CancellationToken cancellationToken)
     {
         try
         {
-            var app = await ListenAsync(address, port, certificate, HttpProtocols.Http1, ServeCdn, cancellationToken);
+            var app = await ListenAsync(address, port, certificate, HttpProtocols.Http1, context => ServeCdn(context, definitions), cancellationToken);
             Console.Error.WriteLine($"eve-host: public gateway CDN listening on {address}:{BoundPort(app)} (HTTPS)");
             return app;
         }
@@ -163,7 +164,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
 
     private static Task Route(HttpContext context, PublicGatewayRoutes routes, bool cdnOnClientPort)
     {
-        if (AssetResponse(context) is { } response)
+        if (AssetResponse(context, routes.Definitions) is { } response)
             return response;
 
         return context.Request.Path.Value switch
@@ -176,20 +177,20 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         };
     }
 
-    private static Task ServeCdn(HttpContext context)
+    private static Task ServeCdn(HttpContext context, DefinitionGateway definitions)
     {
-        if (AssetResponse(context) is { } response)
+        if (AssetResponse(context, definitions) is { } response)
             return response;
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return Task.CompletedTask;
     }
 
-    private static Task? AssetResponse(HttpContext context)
+    private static Task? AssetResponse(HttpContext context, DefinitionGateway definitions)
     {
         if (!HttpMethods.IsGet(context.Request.Method))
             return null;
         var path = context.Request.Path.Value;
-        var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : DefinitionGateway.AssetAt(path);
+        var asset = path == MapTagsGateway.Asset.Path ? MapTagsGateway.Asset : definitions.AssetAt(path);
         return asset is null ? null : ServeAsset(context, asset.Content);
     }
 

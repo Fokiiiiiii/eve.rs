@@ -35,8 +35,6 @@ public sealed class PublicGatewayTests
     private static readonly (string Request, string Path)[] CdnAssets =
     [
         ("eve_public.space.api.cdn.GetUpdateRequest", "/elysian-eve/map-tags/latest.maptags"),
-        ("eve_public.achievement.definition.api.cdn.GetLatestRequest", "/elysian-eve/achievements/empty-v1.achv"),
-        ("eve_public.cosmetic.character.title.definition.api.GetLatestRequest", "/elysian-eve/character-titles/empty-v1.chti"),
     ];
 
     [Theory]
@@ -189,32 +187,16 @@ public sealed class PublicGatewayTests
     }
 
     [Theory]
-    [InlineData("eve_public.achievement.definition.api.cdn", "/elysian-eve/achievements/empty-v1.achv", "ACHV", 5)]
-    [InlineData("eve_public.cosmetic.character.title.definition.api", "/elysian-eve/character-titles/empty-v1.chti", "TITL", 1)]
-    public async Task Definition_reads_return_a_downloadable_empty_catalog(string typePrefix, string path, string identifier, int fieldCount)
+    [InlineData("eve_public.achievement.definition.api.cdn")]
+    [InlineData("eve_public.cosmetic.character.title.definition.api")]
+    public async Task Missing_definition_assets_preserve_the_client_cache(string prefix)
     {
-        var handler = ClientReadGateway.Handlers(3724492)[typePrefix + ".GetLatestRequest"];
-        var request = new GatewayRequest([], typePrefix + ".GetLatestRequest", Varint(2, 1), null, "gateway.example");
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[prefix + ".GetLatestRequest"];
+        var request = new GatewayRequest([], prefix + ".GetLatestRequest", Varint(2, 1), null, "gateway.example");
         var answer = await handler(request, CancellationToken.None);
-
-        Assert.Equal(200u, answer.StatusCode);
-        Assert.Equal(typePrefix + ".GetLatestResponse", answer.ResponseTypeName);
-        var checkpoint = SkillPlanWire.Message(answer.Payload, 1)!.Value;
-        Assert.Equal("https://gateway.example" + path, SkillPlanWire.StringOf(checkpoint, 1));
-        var version = SkillPlanWire.Message(checkpoint, 2)!.Value;
-        Assert.Equal(1L, SkillPlanWire.VarintOf(version, 1));
-        Assert.Equal("eve-rs-empty", System.Text.Encoding.UTF8.GetString(
-            Assert.Single(ProtoReader.Fields(version), field => field.Number == 4).Bytes.Span));
-        var checksum = SkillPlanWire.Message(checkpoint, 3)!.Value;
-        var asset = Assert.IsType<GatewayCdnAsset>(DefinitionGateway.AssetAt(path)).Content.Span;
-        Assert.Equal((long)Crc32(asset), SkillPlanWire.VarintOf(checksum, 1));
-        Assert.Equal(identifier, System.Text.Encoding.ASCII.GetString(asset[4..8]));
-        var root = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(asset));
-        var vtable = root - BinaryPrimitives.ReadInt32LittleEndian(asset[root..]);
-        Assert.Equal(4 + fieldCount * 2, BinaryPrimitives.ReadUInt16LittleEndian(asset[vtable..]));
-        Assert.Equal(4, BinaryPrimitives.ReadUInt16LittleEndian(asset[(vtable + 2)..]));
-        for (var field = 0; field < fieldCount; field++)
-            Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(asset[(vtable + 4 + field * 2)..]));
+        Assert.Equal(503u, answer.StatusCode);
+        Assert.Equal(prefix + ".GetLatestResponse", answer.ResponseTypeName);
+        Assert.Empty(answer.Payload);
     }
 
     [Fact]
@@ -261,8 +243,6 @@ public sealed class PublicGatewayTests
     }
 
     [Theory]
-    [InlineData("eve_public.achievement.category.api.GetRequest", "eve_public.achievement.category.api.GetResponse")]
-    [InlineData("eve_public.achievement.reward.api.GetUnclaimedRequest", "eve_public.achievement.reward.api.GetUnclaimedResponse")]
     [InlineData("eve_public.corporationgoal.api.GetMineWithRewardsRequest", "eve_public.corporationgoal.api.GetMineWithRewardsResponse")]
     [InlineData("eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest", "eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse")]
     public async Task Client_read_requests_return_empty_typed_messages_for_an_active_character(string requestType, string responseType)
@@ -352,7 +332,6 @@ public sealed class PublicGatewayTests
         const long character = 90_000_001;
         const string campaign = "eve_public.campaign.api.";
         const string freelance = "eve_public.freelance.project.api.";
-        const string corpPlan = "eve_public.corporation.skill.plan.";
         const string palette = "eve_public.cosmetic.corporation.palette.api.";
         var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
             new GatewayAuthority((id, _) => Task.FromResult<long?>(id == character ? 1 : null), () => DateTimeOffset.UtcNow));
@@ -385,10 +364,6 @@ public sealed class PublicGatewayTests
             ("eve_public.freelance.contributionmethod.definition.api.GetAllLatest", [], 200),
             ("eve_public.freelance.contributionmethod.definition.api.GetAllLatestWithinMajor", [], 200),
             ("eve_public.freelance.contributionmethod.itemdelivery.api.GetStatus", id, 404),
-            (corpPlan + "GetAll", [], 200),
-            (corpPlan + "GetShared", id, 200),
-            (corpPlan + "Get", id, 404),
-            (corpPlan + "milestone.GetAll", id, 200),
             (campaign + "GetAllForNamespace", Message(1, Str(1, "eve")), 200),
             (campaign + "GetAllUnredeemedRewards", page, 200),
             (campaign + "GetAllUnredeemedParticipantRewards", Message(1, Str(1, "eve")), 200),
@@ -415,7 +390,6 @@ public sealed class PublicGatewayTests
             Assert.Equal(status, answer.Status);
             Assert.Empty(answer.Payload);
         }
-        Assert.Equal(400u, (await SendOneAsync(server.Port, corpPlan + "GetAllRequest", null, [])).Status);
         Assert.Equal(404u, (await SendOneAsync(server.Port, palette + "SetRequest", character, [])).Status);
     }
 
@@ -678,14 +652,19 @@ public sealed class PublicGatewayTests
         return Assert.Single(timestamp, field => field.Number == 1).Scalar;
     }
 
-    [Fact]
-    public async Task An_unrecorded_character_score_is_not_found_so_the_client_shows_no_progress()
+    [Theory]
+    [InlineData("eve_public.achievement.api.Get")]
+    [InlineData("eve_public.achievement.category.api.Get")]
+    [InlineData("eve_public.achievement.reward.api.GetUnclaimed")]
+    [InlineData("eve_public.achievement.reward.api.Claim")]
+    [InlineData("eve_public.achievement.showcase.api.GetCharacterScore")]
+    public async Task Missing_achievement_authority_returns_a_typed_unavailable_response(string type)
     {
-        const string requestType = "eve_public.achievement.showcase.api.GetCharacterScoreRequest";
-        var handler = ClientReadGateway.Handlers(3724492)[requestType];
-        var answer = await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None);
-        Assert.Equal(404u, answer.StatusCode);
-        Assert.Equal("eve_public.achievement.showcase.api.GetCharacterScoreResponse", answer.ResponseTypeName);
+        var handler = new AchievementGateway(null, null!, null!, null!, new HashSet<Guid>(), null,
+            new Dictionary<Guid, int>(), () => 0).Handlers()[type + "Request"];
+        var answer = await handler(new GatewayRequest([], type + "Request", [], 90_000_001), CancellationToken.None);
+        Assert.Equal(503u, answer.StatusCode);
+        Assert.Equal(type + "Response", answer.ResponseTypeName);
         Assert.Empty(answer.Payload);
     }
 
@@ -1504,7 +1483,7 @@ public sealed class PublicGatewayTests
         var grantedAny = SkillPlanWire.Message(grantedNotice, 5) ?? throw new InvalidOperationException("no payload in GrantedNotice");
         var grantedTypeUrl = SkillPlanWire.StringOf(grantedAny, 1);
         Assert.Equal(titleApi + "GrantedNotice", grantedTypeUrl[(grantedTypeUrl.LastIndexOf('/') + 1)..]);
-        Assert.Equal(starkmanChampion, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(grantedAny, 2) ?? ReadOnlyMemory<byte>.Empty));
+        Assert.Equal(starkmanChampion, IdOf((SkillPlanWire.Message(grantedAny, 2) ?? ReadOnlyMemory<byte>.Empty).ToArray()));
 
         // Revoking an equipped owned title removes it from both persistent ownership and the worn slot, then emits RevokedNotice.
         Assert.Equal(200u, (await SendOneAsync(server.Port, titleApi + "EquipRequest", character, IdentifierField(1, starkmanChampion))).Status);
@@ -1516,8 +1495,192 @@ public sealed class PublicGatewayTests
         var revokedAny = SkillPlanWire.Message(revokedNotice, 5) ?? throw new InvalidOperationException("no payload in RevokedNotice");
         var revokedTypeUrl = SkillPlanWire.StringOf(revokedAny, 1);
         Assert.Equal(titleApi + "RevokedNotice", revokedTypeUrl[(revokedTypeUrl.LastIndexOf('/') + 1)..]);
-        Assert.Equal(starkmanChampion, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(revokedAny, 2) ?? ReadOnlyMemory<byte>.Empty));
+        Assert.Equal(starkmanChampion, IdOf((SkillPlanWire.Message(revokedAny, 2) ?? ReadOnlyMemory<byte>.Empty).ToArray()));
         Assert.False(await rewards.RevokeAsync(character, starkmanChampion));
+    }
+
+    [PgFact]
+    public async Task Corporation_skill_plans_follow_current_membership_and_publish_to_open_members()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var manager = await rig.CreateCharacterAsync();
+        var member = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(manager);
+        await rig.AddCorporationMemberAsync(member);
+        var npc = await rig.FirstNpcCorporationIdAsync();
+        await using (var grant = rig.Source.CreateCommand(
+            $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1"))
+        {
+            grant.Parameters.AddWithValue(manager);
+            grant.Parameters.AddWithValue(Eve.Corporations.CorporationRoles.SkillPlanManager);
+            await grant.ExecuteNonQueryAsync();
+        }
+
+        const string prefix = "eve_public.corporation.skill.plan.";
+        var subscription = rig.Gateway.Notices.Subscribe(1);
+        subscription.Character = member;
+        var category = Guid.NewGuid();
+        var attributes = Message(1, Concat(Str(1, "Doctrine"), Str(2, "Training"),
+            Message(3, SkillPlanWire.EncodeRequirement(Gunnery, 2)), IdentifierField(4, category)));
+        Assert.Equal(403u, (await Send("Create", member, attributes)).StatusCode);
+        var created = await Send("Create", manager, attributes);
+        Assert.Equal(200u, created.StatusCode);
+        var id = IdOf(created.Payload);
+        var plan = IdentifierField(1, id);
+        Assert.Equal(200u, (await Send("Get", member, plan)).StatusCode);
+        var summary = Assert.Single(SkillPlanWire.Messages((await Send("GetAll", member, [])).Payload, 1));
+        Assert.Equal(id, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(summary, 1)!.Value));
+        Assert.True(subscription.Frames.Reader.TryRead(out var frame));
+        var any = SkillPlanWire.Message(frame!.AsMemory(5), 5)!.Value;
+        Assert.EndsWith(".CreatedNotice", SkillPlanWire.StringOf(any, 1));
+        var details = SkillPlanWire.Message(SkillPlanWire.Message(any, 2)!.Value, 2)!.Value;
+        Assert.Equal(category, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(details, 4)!.Value));
+        Assert.Equal(2, SkillPlanWire.Messages(details, 3).Count);
+        Assert.Equal(403u, (await Send("Delete", member, plan)).StatusCode);
+
+        await using (var transfer = rig.Source.CreateCommand($"""
+            UPDATE {rig.CharactersSchema}.characters SET corporation_id = $2 WHERE id = $1;
+            UPDATE {rig.CorporationsSchema}.members SET corporation_id = $2 WHERE character_id = $1;
+            """))
+        {
+            transfer.Parameters.AddWithValue(member);
+            transfer.Parameters.AddWithValue(npc);
+            await transfer.ExecuteNonQueryAsync();
+        }
+        Assert.Empty((await Send("GetAll", member, [])).Payload);
+        Assert.NotEmpty((await Send("GetShared", member, plan)).Payload);
+        Assert.Equal(200u, (await Send("SetCategory", manager, Concat(plan, IdentifierField(2, Guid.Empty)))).StatusCode);
+        Assert.False(subscription.Frames.Reader.TryRead(out _));
+        Assert.Equal(200u, (await Send("Delete", manager, plan)).StatusCode);
+        Assert.Empty((await Send("GetShared", member, plan)).Payload);
+
+        Task<GatewayAnswer> Send(string method, long actor, byte[] payload)
+        {
+            var type = prefix + method + "Request";
+            return rig.Gateway.Handlers[type](new GatewayRequest([], type, payload, actor), CancellationToken.None);
+        }
+    }
+
+    [PgFact]
+    public async Task A_recorded_warp_unlocks_a_title_reward_and_concurrent_claims_grant_it_once()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var tracker = new AchievementTrackerStore(rig.Source, rig.CharactersSchema);
+        var titles = new CharacterTitleStore(rig.Source, rig.CharactersSchema);
+        var notices = new NoticeHub();
+        var subscriber = notices.Subscribe(1);
+        subscriber.Character = character;
+        var achievement = Guid.NewGuid();
+        var category = Guid.NewGuid();
+        var milestone = Guid.NewGuid();
+        var categoryMilestone = Guid.NewGuid();
+        var reward = Guid.NewGuid();
+        var title = Guid.NewGuid();
+        var catalog = new AchievementCatalog(
+            [new(achievement, category, 0, 0, [new(milestone, 1, 5, [new(reward, title, false)])])],
+            [new(category, null, true, [new(categoryMilestone, 5, 0, [])])]);
+        const long now = 1_800_000_000_123;
+        var known = new HashSet<Guid> { title };
+        var service = new CharacterTitleRewardService(titles, known, notices);
+        var gateway = new AchievementGateway(catalog, tracker, titles, service, known, achievement,
+            new Dictionary<Guid, int> { [achievement] = 23 }, () => now);
+        var handlers = gateway.Handlers();
+        const string get = "eve_public.achievement.api.GetRequest";
+        const string categoryGet = "eve_public.achievement.category.api.GetRequest";
+        const string claim = "eve_public.achievement.reward.api.ClaimRequest";
+        const string unclaimed = "eve_public.achievement.reward.api.GetUnclaimedRequest";
+        var claimPayload = Concat(Message(1, Concat(IdentifierField(1, achievement), IdentifierField(2, milestone))), Varint(3, 1));
+
+        await tracker.WriteAsync(character, [(23, DateTimeOffset.FromUnixTimeMilliseconds(now).ToFileTime())], [], now);
+        Assert.Equal(404u, (await Send(claim, claimPayload)).StatusCode);
+
+        await gateway.RecordWarpAsync(character, notices, CancellationToken.None);
+        await gateway.RecordWarpAsync(character, notices, CancellationToken.None);
+        Assert.Equal(new[]
+        {
+            "eve_public.achievement.category.api.ProgressedNotice",
+            "eve_public.achievement.category.milestone.api.ReachedNotice",
+            "eve_public.achievement.api.ProgressedNotice",
+            "eve_public.achievement.milestone.api.ReachedNotice",
+            "eve_public.achievement.api.CompletedNotice",
+        }, Enumerable.Range(0, 5).Select(_ =>
+        {
+            Assert.True(subscriber.Frames.Reader.TryRead(out var emitted));
+            var payload = SkillPlanWire.Message(emitted!.AsMemory(5), 5)!.Value;
+            return SkillPlanWire.StringOf(payload, 1).Split('/')[^1];
+        }));
+        Assert.False(subscriber.Frames.Reader.TryRead(out _));
+        var progress = await Send(get, IdentifierField(1, achievement));
+        Assert.Equal(200u, progress.StatusCode);
+        Assert.Equal(now / 1000, SkillPlanWire.VarintOf(SkillPlanWire.Message(progress.Payload, 1)!.Value, 1));
+        var score = await Send(categoryGet, IdentifierField(1, category));
+        Assert.Equal(5L, SkillPlanWire.VarintOf(score.Payload, 1));
+        var row = Assert.Single(SkillPlanWire.Messages((await Send(unclaimed, [])).Payload, 1));
+        Assert.Equal(reward, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(row, 3)!.Value));
+
+        var outcomes = await Task.WhenAll(Send(claim, claimPayload), Send(claim, claimPayload));
+        Assert.Equal(new[] { 200u, 410u }, outcomes.Select(result => result.StatusCode).Order());
+        Assert.Single(await titles.OwnedAsync(character, 0, 10));
+        Assert.Empty((await Send(unclaimed, [])).Payload);
+        var frames = Assert.IsType<byte[]>(subscriber.Frames.Reader.TryRead(out var frame) ? frame : null);
+        var any = SkillPlanWire.Message(frames.AsMemory(5), 5)!.Value;
+        Assert.EndsWith(".GrantedNotice", SkillPlanWire.StringOf(any, 1));
+        Assert.Equal(title, IdOf(SkillPlanWire.Message(any, 2)!.Value.ToArray()));
+        Assert.False(subscriber.Frames.Reader.TryRead(out _));
+        Assert.True(await service.RevokeAsync(character, title));
+        Assert.True(subscriber.Frames.Reader.TryRead(out var revoke));
+        var revokeAny = SkillPlanWire.Message(revoke!.AsMemory(5), 5)!.Value;
+        Assert.EndsWith(".RevokedNotice", SkillPlanWire.StringOf(revokeAny, 1));
+        Assert.Equal(410u, (await Send(claim, claimPayload)).StatusCode);
+
+        Task<GatewayAnswer> Send(string type, byte[] payload) =>
+            handlers[type](new GatewayRequest([], type, payload, character), CancellationToken.None);
+    }
+
+    [Fact]
+    public void Achievement_catalog_reads_the_client_flatbuffer_hierarchy_and_title_reward()
+    {
+        // Synthetic ACHV with one category, one achievement, one milestone and one title reward.
+        var asset = Convert.FromBase64String("""
+            GAAAAEFDSFYOAAwABAAAAAAACAAAAAAAEAAAACQAAAA4AAAAAAAAABIADAAEAAAAAAAAAAAAAAAIAAAAAAAAABgAAAAkAAAA
+            TAAAAAAAAAAAAAAAAAAAAAEAAAAIAAAABAAEAAQAAAAkAAAAMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAx
+            AAAAAAEAAAAgAAAAAAAAABQADAAEAAAAAAAAAAAAAAAAAAgAAAAAABgAAAAMAAAANAAAAAAAAAAkAAAAMDAwMDAwMDAtMDAw
+            MC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAyAAAAAAEAAAAgAAAAAAAAAAwAGAAEAAgAEAAUAAAAAAAAAAAAAAAAABgAAAAUAAAA
+            AQAAAAAAAAAHAAAANAAAACQAAAAwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDMAAAAAAAAAAAEAAAAcAAAA
+            AAAAAAoAEAAEAAgADAAAAAAAAAAAAAAAFAAAABQAAAAEAAAATAAAAAAAAAAAAAAAJAAAADAwMDAwMDAwLTAwMDAtMDAwMC0w
+            MDAwLTAwMDAwMDAwMDAwNAAAAAAAAAAAAAAAAAAAAAAGAAgABAAAAAgAAAAEAAAAJAAAADAwMDAwMDAwLTAwMDAtMDAwMC0w
+            MDAwLTAwMDAwMDAwMDAwNQA=
+            """);
+        var catalog = AchievementCatalog.Read(asset);
+        var category = Assert.Single(catalog.Categories.Values);
+        var achievement = Assert.Single(catalog.Achievements.Values);
+        Assert.Equal(category.Id, achievement.CategoryId);
+        var milestone = Assert.Single(achievement.Milestones);
+        Assert.Equal(1UL, milestone.Target);
+        Assert.Equal(7u, milestone.Points);
+        var reward = Assert.Single(milestone.Rewards);
+        Assert.Equal(Guid.Parse("00000000-0000-0000-0000-000000000005"), reward.TitleId);
+        Assert.Throws<InvalidDataException>(() => AchievementCatalog.Read(asset[..24]));
+    }
+
+    [Fact]
+    public void Corporation_plan_summaries_and_details_use_the_corporation_contract()
+    {
+        var category = Guid.NewGuid();
+        var plan = new SkillPlanRecord(Guid.NewGuid(), "Doctrine", "Description", [new(Gunnery, 1)], category);
+        var details = SkillPlanWire.EncodeCorporationPlan(plan);
+        Assert.Equal("Doctrine", SkillPlanWire.StringOf(details, 1));
+        Assert.Equal("Description", SkillPlanWire.StringOf(details, 2));
+        Assert.Equal(new SkillPlanRequirement(Gunnery, 1),
+            SkillPlanWire.DecodeRequirement(Assert.Single(SkillPlanWire.Messages(details, 3))));
+        Assert.Equal(category, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(details, 4)!.Value));
+
+        var summary = SkillPlanWire.EncodeCorporationPlan(plan with { CategoryId = Guid.Empty }, summary: true);
+        var categoryField = SkillPlanWire.Message(summary, 3);
+        Assert.NotNull(categoryField);
+        Assert.Equal(16, Assert.Single(ProtoReader.Fields(categoryField!.Value)).Bytes.Length);
+        Assert.Null(SkillPlanWire.Message(summary, 4));
     }
 
     // ---- encoding of the test requests (the client's messages, by field number) ------------------------------------------

@@ -50,30 +50,87 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
+    public async Task<IReadOnlySet<(short SourceKind, Guid SourceId, Guid MilestoneId, Guid RewardId)>> ClaimedAchievementRewardsAsync(long characterId, CancellationToken cancellationToken = default)
+    {
+        await using var command = source.CreateCommand(
+            $"SELECT source_kind, source_id, milestone_id, reward_id FROM {schema}.achievement_title_claims WHERE character_id = $1");
+        command.Parameters.Add(new NpgsqlParameter { Value = characterId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var result = new HashSet<(short, Guid, Guid, Guid)>();
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add((reader.GetInt16(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3)));
+        return result;
+    }
+
+    /// <summary>Claims title rewards in one transaction. Null means a required reward was already claimed, or no reward remained.</summary>
+    public async Task<IReadOnlyList<Guid>?> ClaimAchievementTitlesAsync(long characterId, short sourceKind, Guid sourceId, Guid milestoneId,
+        IReadOnlyList<(Guid RewardId, Guid TitleId)> rewards, bool all, long nowMs, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var character = new NpgsqlCommand(
+            $"SELECT 1 FROM {schema}.characters WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", connection, transaction))
+        {
+            character.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            if (await character.ExecuteScalarAsync(cancellationToken) is null)
+                return null;
+        }
+
+        var claimed = false;
+        var granted = new List<Guid>();
+        foreach (var (reward, title) in rewards)
+        {
+            await using var claim = new NpgsqlCommand($"""
+                INSERT INTO {schema}.achievement_title_claims (character_id, source_kind, source_id, milestone_id, reward_id)
+                VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
+                """, connection, transaction);
+            foreach (var arg in new object[] { characterId, sourceKind, sourceId, milestoneId, reward })
+                claim.Parameters.Add(new NpgsqlParameter { Value = arg });
+            if (await claim.ExecuteNonQueryAsync(cancellationToken) == 0)
+            {
+                if (!all)
+                    return null;
+                continue;
+            }
+
+            claimed = true;
+            await using var grant = new NpgsqlCommand($"""
+                INSERT INTO {schema}.character_titles (character_id, title_id, granted_ms)
+                VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+                """, connection, transaction);
+            grant.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            grant.Parameters.Add(new NpgsqlParameter { Value = title });
+            grant.Parameters.Add(new NpgsqlParameter { Value = nowMs });
+            if (await grant.ExecuteNonQueryAsync(cancellationToken) != 0)
+                granted.Add(title);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return claimed ? granted : null;
+    }
+
     /// <summary>Revokes an owned title and removes it from the worn slot in the same transaction.</summary>
-    public async Task<bool> RevokeAsync(long characterId, Guid titleId, CancellationToken cancellationToken = default)
+    public async Task<bool> RevokeAsync(long characterId, Guid titleId, CancellationToken cancellationToken = default) =>
+        (await RevokeWithEquipmentAsync(characterId, titleId, cancellationToken)).Removed;
+
+    public async Task<(bool Removed, bool WasEquipped)> RevokeWithEquipmentAsync(long characterId, Guid titleId,
+        CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var removeOwned = new NpgsqlCommand(
-            $"DELETE FROM {schema}.character_titles WHERE character_id = $1 AND title_id = $2",
+            $"""
+            DELETE FROM {schema}.character_titles t WHERE t.character_id = $1 AND t.title_id = $2
+            RETURNING EXISTS (
+                SELECT 1 FROM {schema}.character_equipped_titles e WHERE e.character_id = t.character_id AND e.title_id = t.title_id)
+            """,
             connection,
             transaction);
         removeOwned.Parameters.Add(new NpgsqlParameter { Value = characterId });
         removeOwned.Parameters.Add(new NpgsqlParameter { Value = titleId });
-        var removed = await removeOwned.ExecuteNonQueryAsync(cancellationToken) > 0;
-        if (removed)
-        {
-            await using var removeEquipped = new NpgsqlCommand(
-                $"DELETE FROM {schema}.character_equipped_titles WHERE character_id = $1 AND title_id = $2",
-                connection,
-                transaction);
-            removeEquipped.Parameters.Add(new NpgsqlParameter { Value = characterId });
-            removeEquipped.Parameters.Add(new NpgsqlParameter { Value = titleId });
-            await removeEquipped.ExecuteNonQueryAsync(cancellationToken);
-        }
+        var removed = await removeOwned.ExecuteScalarAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return removed;
+        return (removed is bool, removed is true);
     }
 
     /// <summary>Wears an owned title. False when the character does not own it (nothing changes then).</summary>

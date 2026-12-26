@@ -158,6 +158,15 @@ public sealed class PgSkillStore
                 ALTER TABLE skill_history
                     ADD COLUMN relative_points bigint NOT NULL DEFAULT 0;
                 """),
+            new Migration("0011_corporation_skill_plans", """
+                ALTER TABLE skill_plans
+                    ALTER COLUMN character_id DROP NOT NULL,
+                    ADD COLUMN corporation_id bigint CHECK (corporation_id > 0),
+                    ADD COLUMN category_id uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+                    ADD CHECK ((character_id IS NOT NULL) <> (corporation_id IS NOT NULL));
+                CREATE INDEX skill_plans_corporation ON skill_plans (corporation_id, created_seq)
+                    WHERE corporation_id IS NOT NULL;
+                """),
         ];
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>

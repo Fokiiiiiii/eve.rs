@@ -36,6 +36,7 @@ internal sealed class CharacterPrivateStatePurge(GameStoreCache cache, string ag
         $"DELETE FROM {charactersSchema}.daily_goal_progress WHERE character_id = $1",
         $"DELETE FROM {charactersSchema}.monthly_goal_days WHERE character_id = $1",
         $"DELETE FROM {charactersSchema}.monthly_goal_rewards WHERE character_id = $1",
+        $"DELETE FROM {charactersSchema}.achievement_title_claims WHERE character_id = $1",
         // Achievement children reference their tracker header without cascade.
         $"DELETE FROM {charactersSchema}.achievement_completions WHERE character_id = $1",
         $"DELETE FROM {charactersSchema}.achievement_event_counts WHERE character_id = $1",

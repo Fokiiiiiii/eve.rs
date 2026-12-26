@@ -11,6 +11,20 @@ public static class HomefrontRules
     public const string ArtifactRecovery = "abyssal_artifact_recovery";
     public const string RocksLeft = "asteroids_remaining";
     public const int FinalWave = 9;
+    public const int RocksPerWave = 12;
+    public const long PreparationMs = 90_000;
+    public const long CooldownMs = 120_000;
+    public const long EscapeMs = 60_000;
+    public const long CleanupMs = 120_000;
+    public const double WarpRadius = 45_000;
+    public const int WreckType = 26506;
+    public const int CacheHull = 1_000;
+    public const string Drifter = "parity_homefront_operations_77702_tyrannos_basileus";
+    private static readonly string[] WeatherTypes = ["dark", "electrical", "exotic", "firestorm", "gamma"];
+    public static int Stage(int wave) => (wave - 1) / 3 + 1;
+    public static readonly long ArtifactDurationMs = PreparationMs + Enumerable.Range(1, FinalWave).Sum(WaveDuration)
+        + (FinalWave - 1) * CooldownMs + EscapeMs;
+
     public const string SalvageResearch = "salvage_research";
     public const int SalvageGoal = 30;
     public const string TrafficStop = "traffic_stop";
@@ -43,7 +57,10 @@ public static class HomefrontRules
     public const long HaulerReturnMs = 75_000;
 
     /// <summary>The families whose objective is complete here. An operation of another family is never put into space.</summary>
-    public static readonly IReadOnlySet<string> Playable = new HashSet<string>(StringComparer.Ordinal) { MetaliminalMeteoroid, Raid, EmergencyAid, SuspiciousSignal, DreadAssault, TrafficStop, StabilizeRift };
+    public static readonly IReadOnlySet<string> Playable = new HashSet<string>(StringComparer.Ordinal)
+    {
+        MetaliminalMeteoroid, Raid, EmergencyAid, SuspiciousSignal, DreadAssault, TrafficStop, StabilizeRift, SalvageResearch, ArtifactRecovery,
+    };
 
     /// <summary>The operation's time goes on by this at most between two looks at it, so the time the host was down does not count.</summary>
     public const long MaximumStepMs = 10_000;
@@ -72,7 +89,7 @@ public static class HomefrontRules
         if (operation.Family is SuspiciousSignal or SalvageResearch)
             state.Nodes = [.. operation.HackTargets.Select(_ => new HomefrontNode())];
         if (operation.Family == ArtifactRecovery)
-            state.PhaseEndMs = 90_000;
+            state.PhaseEndMs = PreparationMs;
         else if (operation.Rocks.Count > 0)
         {
             state.Rock = (int)(Math.Abs(seed) % operation.Rocks.Count);
@@ -119,7 +136,7 @@ public static class HomefrontRules
     {
         if (pilot <= 0 || node.UntilMs > state.ElapsedMs || state.TargetDestroyed)
             return false;
-        if (state.ResearchWrecks.Count > 0)
+        if (state.ResearchWrecks.Count > 0 || state.Salvaged > 0)
         {
             node.UntilMs = long.MaxValue;
             return true;
@@ -129,7 +146,18 @@ public static class HomefrontRules
         return true;
     }
 
-    public static long WaveDuration(int wave) => wave <= 3 ? 180_000 : wave <= 6 ? 150_000 : 120_000;
+    public static long WaveDuration(int wave) => Stage(wave) switch { 1 => 180_000, 2 => 150_000, _ => 120_000 };
+
+    public static bool FieldActive(HomefrontState state) =>
+        state.Outcome is null && (state.Phase is "Wave" or "FailureTimeout") && state.ArtifactRocks.Values.Any(quantity => quantity > 0);
+
+    public static bool WithinField(double[] center, double[] position)
+    {
+        var x = center[0] - position[0];
+        var y = center[1] - position[1];
+        var z = center[2] - position[2];
+        return x * x + y * y + z * z <= WarpRadius * WarpRadius;
+    }
 
     /// <summary>True only on entry to a new wave. The director creates its rocks in the same transaction.</summary>
     public static bool AdvanceArtifact(HomefrontState state)
@@ -139,23 +167,37 @@ public static class HomefrontRules
         if (state.Phase is "Default" or "Cooldown")
         {
             state.Phase = "Wave";
+            state.Weather = WeatherTypes[Random.Shared.Next(WeatherTypes.Length)];
             state.PhaseEndMs = state.ElapsedMs + WaveDuration(++state.Wave);
             return true;
         }
-        if (state.Phase == "Wave" && state.ArtifactRocks.Count == 12 && state.ArtifactRocks.Values.All(quantity => quantity == 0))
+        if (state.Phase == "Wave")
         {
+            if (state.ArtifactRocks.Count != RocksPerWave || FieldActive(state))
+            {
+                state.Phase = "FailureTimeout";
+                state.PhaseEndMs = state.ElapsedMs + CleanupMs;
+                return false;
+            }
             state.Phase = state.Wave == FinalWave ? "SuccessEscape" : "Cooldown";
-            state.PhaseEndMs = state.ElapsedMs + (state.Wave == FinalWave ? 60_000 : 120_000);
+            state.PhaseEndMs = state.ElapsedMs + (state.Wave == FinalWave ? EscapeMs : CooldownMs);
+        }
+        else if (state.Phase == "SuccessEscape" && state.EmptySinceMs is null)
+        {
+            state.Phase = "Drifter";
+            state.PhaseEndMs = state.ElapsedMs + CleanupMs;
+            state.Ships.Add(new HomefrontShip { Role = Drifter });
         }
         return false;
     }
 
     public static bool MineArtifact(HomefrontState state, long id, long pilot, long remaining)
     {
-        if (state.Phase != "Wave" || pilot <= 0 || remaining < 0 || !state.ArtifactRocks.TryGetValue(id, out var previous) || remaining >= previous)
+        if (state.Phase is not ("Wave" or "FailureTimeout") || pilot <= 0 || remaining < 0 || !state.ArtifactRocks.TryGetValue(id, out var previous) || remaining >= previous)
             return false;
         state.ArtifactRocks[id] = remaining;
-        Qualify(state, WorkOf(state, pilot), true);
+        if (state.Phase == "Wave")
+            Qualify(state, WorkOf(state, pilot), true);
         return true;
     }
 
@@ -194,6 +236,13 @@ public static class HomefrontRules
     {
         if (state.TargetDestroyed || change.ItemId <= 0 || !double.IsFinite(change.Amount))
             return false;
+        if (state.Caches.FirstOrDefault(cache => cache.ItemId == change.ItemId) is { Destroyed: false } cache)
+        {
+            if (change.Health is null || change.At < cache.HealthAt)
+                return false;
+            (cache.Health, cache.HealthAt) = (change.Health, change.At);
+            return true;
+        }
         if (operation.Family == TrafficStop && state.Ships.FirstOrDefault(ship => ship.ShipId == change.ItemId && ship.Role is Civilian or Smuggler) is { } traffic)
         {
             if (change.Health is not null && change.At >= traffic.ConditionAt)
@@ -279,19 +328,27 @@ public static class HomefrontRules
             return Done;
         if (operation.Family == Raid && state.Delivered >= RequiredFreight)
             return Done;
+        if (operation.Family == ArtifactRecovery)
+        {
+            if (state.Phase == "FailureTimeout")
+                return !FieldActive(state) || state.EmptySinceMs is not null || state.ElapsedMs >= state.PhaseEndMs ? RocksLeft : null;
+            if (state.Phase == "Drifter")
+                return state.EmptySinceMs is not null || state.ElapsedMs >= state.PhaseEndMs || state.Ships.All(ship => ship.Role != Drifter) ? Done : null;
+            if (state.Phase == "SuccessEscape" && state.ElapsedMs >= state.PhaseEndMs)
+                return Done;
+        }
         if (state.EmptySinceMs is { } since && state.ElapsedMs - since >= AbandonMs)
             return Abandoned;
         if (operation.Family == ArtifactRecovery)
         {
             if (state.ElapsedMs < state.PhaseEndMs)
                 return null;
-            if (state.Phase == "SuccessEscape")
-                return Done;
-            return state.Phase == "Wave" && (state.ArtifactRocks.Count != 12 || state.ArtifactRocks.Values.Any(units => units > 0)) ? RocksLeft : null;
+            return state.Phase == "Wave" && (state.ArtifactRocks.Count != RocksPerWave || FieldActive(state)) ? RocksLeft : null;
         }
-        if (state.ElapsedMs < operation.DurationMs || (operation.Family == DreadAssault && state.Shots >= TotalShots))
+        if (state.ElapsedMs < operation.DurationMs || (operation.Family == DreadAssault && state.Shots >= TotalShots
+            && state.ElapsedMs < operation.DurationMs + MaximumStepMs))
             return null;
-        return operation.Family == TrafficStop || (operation.Family == EmergencyAid && state.TargetId > 0) ? Done : Deadline;
+        return operation.Family == TrafficStop || (operation.Family == EmergencyAid && state.TargetId > 0 && !state.RestoringTarget) ? Done : Deadline;
     }
 
     /// <summary>A hostile is destroyed: what each pilot did to it counts, and another one comes. False when the ship is not one of the operation.</summary>
@@ -299,6 +356,11 @@ public static class HomefrontRules
     {
         if (shipId <= 0)
             return false;
+        if (state.Caches.FirstOrDefault(cache => cache.ItemId == shipId) is { Destroyed: false } cache)
+        {
+            cache.Destroyed = true;
+            return true;
+        }
         if (operation.Family == SalvageResearch && state.Nodes.FirstOrDefault(node => node.ItemId == shipId) is { UntilMs: > 0, Destroyed: false } post)
         {
             post.Destroyed = true;

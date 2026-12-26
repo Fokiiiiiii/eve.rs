@@ -2991,6 +2991,26 @@ fn an_npc_the_host_places_from_a_ship_comes_that_far_from_where_the_ship_is_and_
 }
 
 #[test]
+fn homefront_weather_refresh_keeps_the_resident_and_cannot_recreate_a_lost_ship() {
+    let mut sim = undocked();
+    let key = SceneKey::solar_system(SYSTEM);
+    let id = 980_050_000_003;
+    sim.handle(spawn(1, SYSTEM, id, [0.0; 3]), NOON).unwrap();
+    let session = sim.scenes[&key].session_of(id).unwrap();
+    let Message::Spawn(mut change) = spawn(2, SYSTEM, id, [500.0; 3]) else { unreachable!() };
+    change.behavior = "homefront weather".into();
+    change.ship.max_velocity = 765.0;
+    sim.handle(Message::Spawn(change.clone()), NOON).unwrap();
+    let ship = &sim.scenes[&key].pilots[&session].ship;
+    assert_eq!(ship.spec.max_velocity, 765.0);
+    assert_eq!(ship.position.x, 0.0);
+    change.ship.ship_id += 1;
+    let response = sim.handle(Message::Spawn(change), NOON).unwrap();
+    assert!(matches!(response.as_slice(), [Message::SpawnReply { outcome: Err(_), .. }]));
+    assert!(sim.scenes[&key].session_of(id + 1).is_none());
+}
+
+#[test]
 fn an_npc_spawn_creates_a_normal_system_scene_and_rejects_missing_or_invalid_scenes() {
     let mut sim = undocked();
     let scene = SceneKey::solar_system(SYSTEM);

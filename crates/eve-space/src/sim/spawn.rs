@@ -82,6 +82,18 @@ impl Sim {
         {
             return failed("ABYSSAL_NPC_IDENTITY_CONFLICT");
         }
+        let mut messages = Self::apply_npc_weather(scene, session_id, ship, identity, now);
+        messages.push(Message::RefreshAbyssalNpcReply { request_id, outcome: Ok(()) });
+        messages
+    }
+
+    fn apply_npc_weather(
+        scene: &mut Scene,
+        session_id: SessionId,
+        ship: crate::ship::ShipSpec,
+        identity: crate::ship::NpcIdentity,
+        now: i64,
+    ) -> Vec<Message> {
         let mut out = scene.respec(session_id, ship, now);
         for weapon in &identity.combat.weapons {
             out.extend(scene.update_effect(
@@ -101,9 +113,7 @@ impl Sim {
         if let Some(pilot) = scene.pilots.get_mut(&session_id) {
             pilot.ship.npc = Some(identity);
         }
-        let mut messages = Self::messages(out);
-        messages.push(Message::RefreshAbyssalNpcReply { request_id, outcome: Ok(()) });
-        messages
+        Self::messages(out)
     }
 
     pub(super) fn ensure_abyssal_reward_cache(
@@ -1323,6 +1333,23 @@ impl Sim {
                 scene_key.location_id, scene_key.instance_id, scene_key.room_index
             )))];
         };
+        // A weather change must preserve the existing brain, damage, position and locks.
+        if behavior == "homefront weather" && !abyssal_scene {
+            let Some(session) = scene.session_of(ship_id).filter(|id| is_npc_session(*id)) else {
+                return vec![reply(Err("HOMEFRONT_NPC_MISSING".into()))];
+            };
+            let resident = &scene.pilots[&session];
+            if !scene.sim_damageable_entities.contains(&ship_id)
+                || resident.objective.is_some()
+                || resident.ship.spec.type_id != type_id
+                || resident.ship.spec.owner_id != owner_id
+            {
+                return vec![reply(Err("HOMEFRONT_NPC_MISMATCH".into()))];
+            }
+            let mut messages = Self::apply_npc_weather(scene, session, ship, identity, now);
+            messages.push(reply(Ok(session)));
+            return messages;
+        }
         let mut position = Vec3::new(position[0], position[1], position[2]);
         if anchor_ship_id != 0 {
             let Some(anchor) = scene

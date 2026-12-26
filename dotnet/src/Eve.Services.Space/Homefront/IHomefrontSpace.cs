@@ -1,3 +1,4 @@
+using Eve.Content;
 using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services.Space.Waves;
@@ -25,6 +26,8 @@ public interface IHomefrontSpace
 
     Task<List<long>> CreateResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, long instanceId,
         double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token);
+    HomefrontCache? RollCache(HomefrontState state, long rock, double[] offset);
+    Task SyncFieldAsync(long instanceId, HomefrontState state, double[] center, IReadOnlyList<HomefrontPilot> pilots, CancellationToken token);
     Task RestoreResourcesAsync(int system);
     bool DeathPending(long itemId);
     Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token);
@@ -53,7 +56,7 @@ public interface IHomefrontSpace
 }
 
 /// <summary>The operations' view of the running space.</summary>
-public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containers, CharacterSessions sessions) : IHomefrontSpace
+public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containers, CharacterSessions sessions, Func<AbyssalStaticCatalog> abyssal) : IHomefrontSpace
 {
     public async Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken)
     {
@@ -72,6 +75,25 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
     public Task<List<long>> CreateResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, long instanceId,
         double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token) =>
         containers.CreateOperationResourcesAsync(connection, transaction, state, instanceId, center, objects, token);
+
+    public HomefrontCache? RollCache(HomefrontState state, long rock, double[] offset)
+    {
+        var key = $"homefront:{rock}";
+        if (Sites.SiteSeed.Hash(key) % 4 != 0)
+            return null;
+        // Room two has an extraction node at all three tiers. Keep its own empty roll.
+        var node = abyssal().BuildProceduralArtifacts(HomefrontRules.Stage(state.Wave), state.Weather!, AbyssalGameMode.SoloCruiser, rock, key, 2)
+            .Single(entry => entry.Kind == AbyssalArtifactKind.ExtractionNode);
+        return new HomefrontCache(0, node.TypeId, offset, [.. node.Loot.Select(item => new Eve.Ships.WreckContent(item.TypeId, item.Count, false))]);
+    }
+
+    public Task SyncFieldAsync(long instanceId, HomefrontState state, double[] center, IReadOnlyList<HomefrontPilot> pilots, CancellationToken token)
+    {
+        var weather = state.Outcome is null && state.Weather is not null
+            ? abyssal().WeatherStages.Single(stage => stage.WeatherType == state.Weather && stage.Stage == HomefrontRules.Stage(state.Wave))
+            : null;
+        return space.SyncHomefrontFieldAsync(instanceId, state, center, weather, HomefrontRules.FieldActive(state), pilots, token);
+    }
 
     public Task RestoreResourcesAsync(int system) => containers.RestoreAsync(system);
 

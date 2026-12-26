@@ -48,6 +48,13 @@ public sealed class HomefrontNode
     public bool Destroyed { get; set; }
 }
 
+public sealed record HomefrontCache(long ItemId, int TypeId, double[] Offset, IReadOnlyList<Eve.Ships.WreckContent> Loot)
+{
+    public bool Destroyed { get; set; }
+    public Eve.Space.SimCondition Health { get; set; } = Eve.Space.SimCondition.Full;
+    public long HealthAt { get; set; }
+}
+
 /// <summary>The state of one operation, kept as the data of its content instance.</summary>
 public sealed class HomefrontState
 {
@@ -76,6 +83,7 @@ public sealed class HomefrontState
     public Dictionary<long, HomefrontWork> Work { get; set; } = [];
 
     public long TargetId { get; set; }
+    public bool RestoringTarget { get; set; }
     public bool TargetDestroyed { get; set; }
     public Eve.Space.SimCondition Health { get; set; } = Eve.Space.SimCondition.Full;
     public long HealthAt { get; set; }
@@ -87,9 +95,12 @@ public sealed class HomefrontState
     public int Shots { get; set; }
 
     public int Wave { get; set; }
+    public string? Weather { get; set; }
+    public List<HomefrontCache> Caches { get; set; } = [];
     public string Phase { get; set; } = "Default";
     public long PhaseEndMs { get; set; }
     public Dictionary<long, long> ArtifactRocks { get; set; } = [];
+    public List<long> RockOrder { get; set; } = [];
 
     public int Rock { get; set; }
     public long RockId { get; set; }

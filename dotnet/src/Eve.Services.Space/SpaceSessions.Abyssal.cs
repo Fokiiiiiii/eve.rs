@@ -1104,8 +1104,13 @@ public sealed partial class SpaceSessions
             ? installed
             : AbyssalEnvironmentEffects?.Invoke(contentId, spawn.Scene.LocationId) ?? [];
         effects = [.. effects, .. LocalAbyssalEffects(spawn.Scene, spawn.Ship.ShipId)];
-        var identity = spawn.Identity with { Wreck = null, HostWreck = false };
-        if (effects.Count == 0) return spawn with { Identity = identity };
+        return ApplyNpcWeather(spawn with { Identity = spawn.Identity with { Wreck = null, HostWreck = false } }, effects);
+    }
+
+    private SimSpawn ApplyNpcWeather(SimSpawn spawn, IReadOnlyList<EffectDef> effects)
+    {
+        var identity = spawn.Identity;
+        if (effects.Count == 0) return spawn;
 
         var type = _statics.Type(spawn.Ship.TypeId)
             ?? throw new InvalidDataException($"Abyssal NPC type {spawn.Ship.TypeId} is absent from the pinned SDE.");
@@ -1131,6 +1136,8 @@ public sealed partial class SpaceSessions
         var weapons = weapon is null ? identity.Weapons : [weapon];
         var aggressionRange = NpcArmament.AggressionRange(effectiveType, _statics);
         identity = identity with { Weapons = weapons, AggressionRange = Math.Max(identity.AggressionRange, aggressionRange) };
+        if (spawn.Scene.InstanceId == 0)
+            ship = ship with { MaxTargetRange = Math.Max(ship.MaxTargetRange, identity.AggressionRange), MaxLockedTargets = Math.Max(NpcMinimumLockSlots, ship.MaxLockedTargets) };
         return spawn with { Ship = ship, Identity = identity };
     }
 

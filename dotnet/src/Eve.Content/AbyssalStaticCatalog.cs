@@ -591,7 +591,7 @@ public sealed class AbyssalStaticCatalog
         return new ReadOnlyDictionary<string, IReadOnlyList<AbyssalEnvironmentalObjectDefinition>>(result);
     }
 
-    private IReadOnlyList<AbyssalArtifactPlan> BuildProceduralArtifacts(int tier, string weather, AbyssalGameMode mode,
+    public IReadOnlyList<AbyssalArtifactPlan> BuildProceduralArtifacts(int tier, string weather, AbyssalGameMode mode,
         long traceItemId, string runId, int roomIndex)
     {
         var profile = ProceduralRewardProfiles[ProfileKey(tier, weather)];

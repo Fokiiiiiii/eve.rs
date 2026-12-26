@@ -64,6 +64,9 @@ public sealed partial class SpaceContainers
                         return;
                     continue;
                 }
+                // RestoreAsync owns wrecks, including their contents and loot rights.
+                if (type.GroupId == WreckGroup)
+                    continue;
                 var marked = _placed.TryAdd(stored.Id, 0);
                 if (!await _sim.QueueOneWayAsync(new SimPlaceAsteroid(
                     solarSystemId, stored.Id, stored.TypeId, type.GroupId, type.CategoryId, stored.CustomName ?? type.Name ?? "Asteroid", type.GraphicId,
@@ -123,12 +126,19 @@ public sealed partial class SpaceContainers
             var wreck = type.GroupId == WreckGroup;
             if (!wreck && (item.Quantity <= 0 || !MiningTargets.IsMineable(_statics, type)))
                 throw new InvalidOperationException($"Invalid operation resource {item.TypeId}.");
+            double[] position = [center[0] + item.Offset[0], center[1] + item.Offset[1], center[2] + item.Offset[2]];
+            var radius = type.Attributes.GetValueOrDefault(SimShips.Radius);
+            var pose = new SpaceItem(0, state.SolarSystemId, position, [1d, 0d, 0d], double.IsFinite(radius) && radius > 0 ? radius : 25, type.GroupId,
+                instanceId, 0, 0, 0, 0, long.MaxValue);
+            if (item.Loot is { } loot)
+            {
+                var made = await _ships.LeaveWreckInTransactionAsync(connection, transaction, type.TypeId, 0, state.SolarSystemId, loot, token, 0, pose);
+                ids.Add(made.Wreck.Id);
+                continue;
+            }
             var id = await _items.CreateAsync(connection, transaction,
                 new NewItem(type.TypeId, 0, state.SolarSystemId, CharacterShips.InSpaceFlag, wreck ? 1 : item.Quantity, true), token);
-            double[] position = [center[0] + item.Offset[0], center[1] + item.Offset[1], center[2] + item.Offset[2]];
-            var radius = type.Attributes.GetValueOrDefault(SimShips.Radius, 25);
-            await _spaceItems.SaveAsync(connection, transaction, new SpaceItem(id, state.SolarSystemId, position, [1d, 0d, 0d], radius, type.GroupId,
-                instanceId, 0, 0, 0, 0, long.MaxValue), token);
+            await _spaceItems.SaveAsync(connection, transaction, pose with { ItemId = id }, token);
             if (wreck)
                 await _ships.SaveResearchProductAsync(connection, transaction, id, token);
             ids.Add(id);

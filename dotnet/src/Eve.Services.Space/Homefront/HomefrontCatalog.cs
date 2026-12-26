@@ -5,7 +5,10 @@ namespace Eve.Services.Space.Homefront;
 
 /// <summary>An object of an operation: its type and its place in the operation room, in metres from the room's anchor.</summary>
 /// <param name="Quantity">The units of ore of a rock.</param>
-public sealed record HomefrontObject(int TypeId, double[] Offset, long Quantity = 0);
+public sealed record HomefrontObject(int TypeId, double[] Offset, long Quantity = 0)
+{
+    public IReadOnlyList<Eve.Ships.WreckContent>? Loot { get; init; }
+}
 
 /// <summary>The hostiles of one role: how many are in the room, and the NPC profiles one of them is picked from.</summary>
 public sealed record HomefrontRole(string Role, int Count, IReadOnlyList<string> Profiles);
@@ -44,8 +47,26 @@ public sealed class HomefrontCatalog
 
     private HomefrontCatalog(CatalogFile file)
     {
-        _operations = file.Operations.ToDictionary(operation => operation.DungeonId);
+        _operations = file.Operations.Select(WithPlacement).ToDictionary(operation => operation.DungeonId);
         _rewards = file.RewardTables.ToDictionary(table => table.Id);
+    }
+
+    private static HomefrontOperation WithPlacement(HomefrontOperation operation)
+    {
+        if (operation.Family != HomefrontRules.SalvageResearch || operation.SalvageTargets.Count != 0)
+            return operation;
+
+        // Three staggered rings leave a clear approach to the Werpost.
+        return operation with
+        {
+            SalvageTargets = Enumerable.Range(0, HomefrontRules.SalvageGoal).Select(i =>
+            {
+                var ring = i / 10;
+                var radius = 8_000 + 8_000 * ring;
+                var angle = Math.Tau * (i % 10 + ring * 0.5) / 10;
+                return new HomefrontObject(HomefrontRules.WreckType, [radius * Math.Cos(angle), (ring - 1) * 2_000, radius * Math.Sin(angle)]);
+            }).ToArray(),
+        };
     }
 
     private sealed record CatalogFile(IReadOnlyList<HomefrontRewardTable> RewardTables, IReadOnlyList<HomefrontOperation> Operations);
@@ -65,9 +86,18 @@ public sealed class HomefrontCatalog
     public HomefrontRewardTable RewardOf(HomefrontOperation operation, int regionId) =>
         _rewards[regionId == ExordiumRegionId ? operation.ExordiumRewardTable : operation.RewardTable];
 
-    internal HomefrontRewardTable WaveReward(long corporation, int wave) =>
-        _rewards.Values.Where(table => table.CorporationId == corporation && table.Id is >= 59 and <= 61 or >= 66 and <= 74)
-            .OrderBy(table => table.Id).ElementAt((wave - 1) / 3);
+    internal HomefrontRewardTable WaveReward(long corporation, int wave)
+    {
+        var stage = HomefrontRules.Stage(wave);
+        var tables = _rewards.Values.Where(table => table.CorporationId == corporation && table.Id is >= 59 and <= 61 or >= 66 and <= 74)
+            .OrderBy(table => table.Id).ToArray();
+        if (tables.Length == 3)
+            return tables[stage - 1];
+
+        // Approximate a wave with one, two or three tenths of the local normal schedule.
+        var normal = _rewards.Values.Single(table => table.CorporationId == corporation && table.Id is >= 62 and <= 65);
+        return normal with { Isk = normal.Isk.Select(amount => amount * stage / 10).ToArray() };
+    }
 
     // Universal rooms use the local employer. The six-pilot schedule in the catalogue
     // is shared, and the half-rate tables already identify each empire's corporation.

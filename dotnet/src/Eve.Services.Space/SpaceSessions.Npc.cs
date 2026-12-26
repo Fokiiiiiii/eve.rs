@@ -223,7 +223,9 @@ public sealed partial class SpaceSessions
         string? TrafficRole = null,
         bool Fleeing = false,
         double? ScannedCharge = null,
-        long GuardTarget = 0);
+        long GuardTarget = 0,
+        SimSpawn? WeatherBaseline = null,
+        int WeatherId = 0);
 
     private readonly ConcurrentDictionary<long, NpcShip> _npcShips = new();
 
@@ -858,6 +860,13 @@ public sealed partial class SpaceSessions
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), behavior, identity);
             var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
+            if (_homefrontFields.TryGetValue(anchor.SolarSystemId, out var field) && anchor.ShipId == 0
+                && profile.Id.StartsWith("parity_homefront_operations_", StringComparison.Ordinal)
+                && Homefront.HomefrontRules.WithinField(field.Center, place))
+            {
+                npc = npc with { WeatherBaseline = spawn, WeatherId = field.WeatherId };
+                spawn = ApplyNpcWeather(spawn, field.Effects);
+            }
             if (onFirstAttack is not null)
                 _firstAttacks[shipId] = onFirstAttack;
             var spawned = false;

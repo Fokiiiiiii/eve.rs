@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using Eve.Content;
+using Eve.Dogma;
 using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services.Space.Homefront;
@@ -7,6 +10,54 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    private sealed record HomefrontField(long InstanceId, double[] Center, int WeatherId, IReadOnlyList<EffectDef> Effects, HashSet<long> Ships, bool WarpBlocked);
+    private readonly ConcurrentDictionary<int, HomefrontField> _homefrontFields = new();
+
+    internal async Task SyncHomefrontFieldAsync(long instanceId, HomefrontState state, double[] center, AbyssalWeatherTypeDefinition? weather,
+        bool warpBlocked, IReadOnlyList<HomefrontPilot> pilots, CancellationToken token)
+    {
+        var system = state.SolarSystemId;
+        var previous = _homefrontFields.GetValueOrDefault(system);
+        var residents = _pilots.Values.Where(pilot => pilot.SolarSystemId == system && pilot.SimulationScene.InstanceId == 0).ToArray();
+        HomefrontField? next = null;
+        if (weather is null)
+        {
+            if (previous is null || previous.InstanceId != instanceId || !_homefrontFields.TryRemove(new(system, previous)))
+                return;
+        }
+        else
+        {
+            var effects = previous?.WeatherId == weather.TypeId ? previous.Effects
+                : weather.Effects.Select(effect => _statics.BuffCollections[effect.CollectionId].EffectFor(effect.Value)).ToArray();
+            var ships = residents.Where(pilot => pilots.Any(p => p.CharacterId == pilot.CharacterId && p.InShip
+                && p.Position is { } position && HomefrontRules.WithinField(center, position))).Select(pilot => pilot.ShipId).ToHashSet();
+            next = new HomefrontField(instanceId, center, weather.TypeId, effects, ships, warpBlocked);
+            _homefrontFields[system] = next;
+        }
+        foreach (var pilot in residents)
+        {
+            var oldWeather = previous?.Ships.Contains(pilot.ShipId) == true ? previous.WeatherId : 0;
+            var newWeather = next?.Ships.Contains(pilot.ShipId) == true ? next.WeatherId : 0;
+            if (oldWeather != newWeather)
+                await BuffedAsync(pilot.Session, token);
+        }
+        if (next is null || residents.FirstOrDefault() is not { } observer)
+            return;
+        foreach (var ship in state.Ships)
+        {
+            if (!_npcShips.TryGetValue(ship.ShipId, out var npc) || npc.WeatherBaseline is not { } baseline
+                || await PositionOfAsync(observer.Session, ship.ShipId, token) is not { } at)
+                continue;
+            var id = HomefrontRules.WithinField(center, [at.X, at.Y, at.Z]) ? next.WeatherId : 0;
+            if (id == npc.WeatherId)
+                continue;
+            var update = id == 0 ? baseline : ApplyNpcWeather(baseline, next.Effects);
+            var reply = await _sim.SpawnAsync(update with { RequestId = NextSpawnRequest(), Behavior = "homefront weather" }, token);
+            if (reply.Session is not null)
+                _npcShips.TryUpdate(ship.ShipId, npc with { WeatherId = id }, npc);
+        }
+    }
+
     internal bool ObjectiveDeathPending(long itemId) => _pendingNpcKills.ContainsKey(itemId);
 
     public int? HomefrontSystemOf(long itemId) =>
@@ -17,6 +68,12 @@ public sealed partial class SpaceSessions
 
     internal async Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token)
     {
+        if (operation.Family == HomefrontRules.ArtifactRecovery)
+        {
+            foreach (var cache in state.Caches.Where(cache => !cache.Destroyed && !_pendingNpcKills.ContainsKey(cache.ItemId)))
+                await PlaceAsync(cache.ItemId, new HomefrontObject(cache.TypeId, cache.Offset), "homefront signal", cache: cache);
+            return;
+        }
         if (operation.Family == HomefrontRules.SalvageResearch)
         {
             var node = state.Nodes.Single();
@@ -80,7 +137,7 @@ public sealed partial class SpaceSessions
                 _sim.Destroy(state.TargetId, new SimCredit(0, 0, 0, 0));
         }
 
-        async Task PlaceAsync(long id, HomefrontObject item, string behavior, int shots = 0)
+        async Task PlaceAsync(long id, HomefrontObject item, string behavior, int shots = 0, HomefrontCache? cache = null)
         {
             if (_npcShips.TryGetValue(id, out var current) && current.Objective == behavior && current.Shots == shots)
                 return;
@@ -89,7 +146,12 @@ public sealed partial class SpaceSessions
             var ship = SimShips.OfType(id, type);
             var vitals = ship.Vitals!;
             var condition = SimCondition.Full;
-            if (id == state.TargetId)
+            if (cache is not null)
+            {
+                condition = cache.Health;
+                vitals = new SimVitals(0, 0, HomefrontRules.CacheHull, SimResonances.None);
+            }
+            else if (id == state.TargetId)
             {
                 condition = state.Health;
                 if (operation.Family == HomefrontRules.SuspiciousSignal)

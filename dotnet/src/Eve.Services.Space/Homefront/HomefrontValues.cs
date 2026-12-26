@@ -15,20 +15,22 @@ public static class HomefrontValues
         List<(string, PyValue)> values =
         [
             ("dungeon_state", new PyStr(StateOf(state, operation.Family))),
-            ("dungeon_completed", state.Outcome == HomefrontRules.Done ? PyBool.True : PyBool.False),
-            ("timer", Timer(state, now, operation.DurationMs)),
+            ("dungeon_completed", state.Outcome == HomefrontRules.Done || state.Phase == "Drifter" ? PyBool.True : PyBool.False),
+            ("timer", Timer(state, now, operation.Family == HomefrontRules.ArtifactRecovery ? HomefrontRules.ArtifactDurationMs : operation.DurationMs)),
         ];
         if (operation.Family == HomefrontRules.ArtifactRecovery)
         {
             values.Add(("wave_number", new PyInt(state.Wave)));
             values.Add(("wave_number_max", new PyInt(HomefrontRules.FinalWave)));
+            var remaining = state.ArtifactRocks.FirstOrDefault(rock => rock.Value > 0);
+            values.Add(("asteroid_target", remaining.Key > 0 ? Target(remaining.Key, operation.Rocks[0].TypeId) : PyNone.Instance));
             values.Add(("asteroids_depleted", new PyInt(state.ArtifactRocks.Values.Count(units => units == 0))));
             values.Add(("asteroids_depleted_max", new PyInt(operation.Rocks.Count)));
             values.Add(("asteroids", Py.Dict(("type_id", new PyInt(operation.Rocks[0].TypeId)))));
             foreach (var (phase, name, duration) in new[]
             {
-                ("Default", "initial_timer", 90_000L), ("Wave", "wave_timer", HomefrontRules.WaveDuration(state.Wave)),
-                ("Cooldown", "cooldown_timer", 120_000L), ("SuccessEscape", "escape_timer", 60_000L),
+                ("Default", "initial_timer", HomefrontRules.PreparationMs), ("Wave", "wave_timer", HomefrontRules.WaveDuration(state.Wave)),
+                ("Cooldown", "cooldown_timer", HomefrontRules.CooldownMs), ("SuccessEscape", "escape_timer", HomefrontRules.EscapeMs),
             })
                 values.Add((name, state.Phase == phase && state.Outcome is null ? Timer(state, now, state.PhaseEndMs, duration) : PyNone.Instance));
         }
@@ -42,6 +44,7 @@ public static class HomefrontValues
         }
         if (operation.Family == HomefrontRules.SalvageResearch)
         {
+            values.Add(("target", Py.Dict(("type_id", new PyInt(operation.SalvageTargets[0].TypeId)))));
             values.Add(("salvaged_current", new PyInt(state.Salvaged)));
             values.Add(("salvaged_goal", new PyInt(HomefrontRules.SalvageGoal)));
             if (state.Nodes.FirstOrDefault() is { } node)
@@ -132,6 +135,7 @@ public static class HomefrontValues
 
     private static string StateOf(HomefrontState state, string family) => state.Outcome switch
     {
+        null when state.Phase == "Drifter" => "Success",
         null when family == HomefrontRules.ArtifactRecovery => state.Phase,
         HomefrontRules.RocksLeft => "FailureTimeout",
         null when family == HomefrontRules.SalvageResearch && state.Nodes.Any(node => node.UntilMs > 0) => "Hacked",
@@ -153,16 +157,20 @@ public static class HomefrontValues
     /// <summary>The transmission a pilot in the room gets when the operation ends, with what the pilot was paid.</summary>
     public static PyValue Transmission(HomefrontState state, HomefrontOperation operation, long characterId)
     {
-        var won = state.Outcome == HomefrontRules.Done;
+        var won = state.Outcome == HomefrontRules.Done || state.Phase == "Drifter";
         var name = string.Join(' ', operation.Family.Split('_').Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
-        var result = state.Outcome switch
+        var result = (state.Outcome ?? state.Phase) switch
         {
+            "Drifter" => "The final wave is complete. A Drifter has arrived. Evacuate the site.",
+            "FailureTimeout" or HomefrontRules.RocksLeft => "The wave failed. Deplete the remaining asteroids or leave the disruption field to warp away.",
             HomefrontRules.Done => "The objective of the operation is complete.",
             HomefrontRules.Abandoned => "The operation was left without pilots.",
             HomefrontRules.Deadline => "Time ran out before the objective was complete.",
             _ => "The objective of the operation was lost.",
         };
-        var reward = state.Payout is { Each: > 0 } payout && payout.Pilots.Contains(characterId)
+        var reward = operation.Family == HomefrontRules.ArtifactRecovery
+            ? "Rewards were settled separately for each completed wave."
+            : state.Payout is { Each: > 0 } payout && payout.Pilots.Contains(characterId)
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Your reward: <b>{payout.Each:N0} ISK</b>.")
             : !won ? "A failed operation pays no reward."
             : state.Work.GetValueOrDefault(characterId)?.QualifiedAtMs is null ? "No reward: you did not take part in the operation enough."

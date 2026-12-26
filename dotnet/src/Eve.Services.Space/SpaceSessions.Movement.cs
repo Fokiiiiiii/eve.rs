@@ -276,6 +276,10 @@ public sealed partial class SpaceSessions
         if (TournamentRestricted?.Invoke(pilot.CharacterId, TournamentRestriction.Warp) == true)
             throw Notify("Warping is restricted by the tournament referee.");
         if (pilot.SimulationScene.InstanceId > 0) throw Notify(AbyssalWarpBlockedMessage);
+        if (_homefrontFields.TryGetValue(pilot.SolarSystemId, out var field) && field.WarpBlocked
+            && await PositionOfAsync(session, pilot.ShipId, cancellationToken) is { } at
+            && Homefront.HomefrontRules.WithinField(field.Center, [at.X, at.Y, at.Z]))
+            throw Notify("Deplete the remaining asteroids or leave the disruption field before warping.");
         // a ship that its buffs scramble (warpScrambleStatus 104, the warp penalty of a fleet grant) cannot warp: the same refusal as a scrambler's
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.WarpScrambleStatus, cancellationToken))
         {

@@ -37,7 +37,7 @@ internal sealed partial class CharacterServicesComposition
         var catalog = HomefrontCatalog.Load();
         var dungeons = DungeonCatalog.LoadEmbedded();
         homefront = new HomefrontDirector(source, foundations.Content, foundations.Scheduler, foundations.Events, catalog, dungeons, solarSystems, anchors,
-            new NpcSelector(npcAuthority), new SpaceDungeonNpcs(space), new HomefrontSpace(space, containers, characterSessions),
+            new NpcSelector(npcAuthority), new SpaceDungeonNpcs(space), new HomefrontSpace(space, containers, characterSessions, () => abyssalCatalog),
             message => Console.Error.WriteLine($"eve-host: {message}"))
         {
             GateRadii = gateRadii,

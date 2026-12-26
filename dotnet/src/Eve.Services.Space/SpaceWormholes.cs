@@ -41,7 +41,10 @@ public sealed partial class SpaceSessions
                 ? effects : contentId is not null ? AbyssalEnvironmentEffects?.Invoke(contentId, scene.Value.LocationId) ?? [] : [];
             return [.. weather, .. LocalAbyssalEffects(scene.Value, shipId)];
         }
-        return SystemEnvironment?.Invoke(scene.Value.LocationId) ?? [];
+        var system = scene.Value.LocationId;
+        var environment = SystemEnvironment?.Invoke(system) ?? [];
+        return _homefrontFields.TryGetValue(system, out var field) && field.Ships.Contains(shipId)
+            ? [.. environment, .. field.Effects] : environment;
     }
 
     /// <summary>

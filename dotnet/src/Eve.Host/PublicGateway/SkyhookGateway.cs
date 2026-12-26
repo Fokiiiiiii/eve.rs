@@ -12,6 +12,8 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
     {
         Add("Get", Get);
         Add("GetAllLocal", Local);
+        Add("GetSolarSystemsWithTheftVulnerableSkyhooks", (_, _, _) => Vulnerable(null));
+        Add("GetTheftVulnerableSkyhooksInSolarSystem", (_, payload, _) => Vulnerable(IdOf(payload)));
         Add("GetAllByCorporation", Corporation);
         Add("Activate", (character, payload, token) => SetActive(character, payload, true, token));
         Add("Deactivate", (character, payload, token) => SetActive(character, payload, false, token));
@@ -115,7 +117,7 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
             reagent.Message(2, config.ToArray());
             writer.Message(4, reagent.ToArray());
         }
-        writer.Uint(6, 1);
+        WriteWindow(writer, hook.Silo, now(), hook.Producing);
         var workforce = new ProtoWriter();
         if (hook.Workforce > 0)
             workforce.Uint(1, (ulong)hook.Workforce);
@@ -124,6 +126,70 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         writer.Message(7, workforce.ToArray());
         writer.Message(8, Id(build));
         return writer.ToArray();
+    }
+
+    private Task<(uint, byte[])> Vulnerable(long? system)
+    {
+        var writer = new ProtoWriter();
+        var at = now();
+        var hooks = skyhooks.All.Where(hook => hook.Producing && hook.Silo is { } silo && silo.EndMs > at);
+        if (system is null)
+        {
+            foreach (var id in hooks.Select(hook => hook.SolarSystemId).Distinct().Order())
+                writer.Message(1, Id(id));
+        }
+        else
+        {
+            foreach (var hook in hooks.Where(hook => hook.SolarSystemId == system).OrderBy(hook => hook.ItemId))
+            {
+                var entry = new ProtoWriter();
+                entry.Message(1, Id(hook.ItemId));
+                entry.Message(2, Id(hook.PlanetId));
+                entry.Message(3, Timestamp(hook.Silo!.EndMs));
+                entry.Message(4, Timestamp(hook.Silo.StartMs));
+                writer.Message(1, entry.ToArray());
+            }
+        }
+        return Task.FromResult<(uint, byte[])>((200, writer.ToArray()));
+    }
+
+    private static byte[] Timestamp(long ms)
+    {
+        var time = new ProtoWriter();
+        time.Uint(1, (ulong)(ms / 1000));
+        time.Uint(2, (ulong)(ms % 1000) * 1_000_000);
+        return time.ToArray();
+    }
+
+    internal static void WriteWindow(ProtoWriter writer, SkyhookSilo? silo, long at, bool active)
+    {
+        if (silo is null)
+        {
+            writer.Uint(6, 1);
+            return;
+        }
+        var window = new ProtoWriter();
+        window.Uint(1, active && silo.Open(at) ? 1UL : 0);
+        window.Message(2, Timestamp(silo.StartMs));
+        window.Message(3, Timestamp(silo.EndMs));
+        writer.Message(5, window.ToArray());
+    }
+
+    internal static void PublishWindow(NoticeHub notices, SpaceSessions space, Skyhook hook, string transition)
+    {
+        var notice = new ProtoWriter();
+        notice.Message(1, Id(hook.ItemId));
+        if (hook.Silo is { } silo)
+        {
+            if (transition == "Scheduled")
+            {
+                notice.Message(2, Timestamp(silo.StartMs));
+                notice.Message(3, Timestamp(silo.EndMs));
+            }
+            else if (transition == "Started")
+                notice.Message(2, Timestamp(silo.EndMs));
+        }
+        Send(notices, space, hook.SolarSystemId, $"TheftVulnerabilityWindow{transition}Notice", notice.ToArray());
     }
 
     public static void Publish(NoticeHub notices, SpaceSessions space, Skyhook hook, SkyhookReagentDefinition definition)

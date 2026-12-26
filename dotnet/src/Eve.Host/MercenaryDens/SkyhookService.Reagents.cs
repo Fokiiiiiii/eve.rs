@@ -121,6 +121,7 @@ public sealed partial class SkyhookService
             return false;
 
         TellReagents(rows.After);
+        await UpdateWindowAsync(rows.After, cancellationToken);
         return true;
     }
 

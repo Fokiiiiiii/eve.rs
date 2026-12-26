@@ -497,6 +497,7 @@ public sealed partial class SpaceSessions
                     return false;
                 }
                 session.Change(("shipid", new PyLong(shipId)));
+                Background(() => RefreshShipLogosAsync(session));
                 await ReplayProbesAsync(session);
                 Background(() => RefreshTetherPolicyAsync(session));
                 // the pilot boarded another ship in space: its battery grants go, as at a dock

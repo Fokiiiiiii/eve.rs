@@ -179,6 +179,19 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     else {
         return;
     };
+    if body.type_id == crate::world::SKYHOOK_SILO_TYPE {
+        // The orbital parent of a silo is the skyhook itself.
+        entries.push(("parentID", id(*planet_id)));
+        entries.push(("component_skyhookReagentSilo_skyhookID", id(*planet_id)));
+        entries.push(("corpID", id(*corporation_id)));
+        entries.push(("allianceID", optional_id(*alliance_id)));
+        let link = slim_fields
+            .get("component_linkWithShip")
+            .map(crate::deployable::slim_value)
+            .unwrap_or_else(|| tuple([Value::None, int(1), Value::None, Value::None]));
+        entries.push(("component_linkWithShip", link));
+        return;
+    }
     if matches!(body.group_id, MERCENARY_DEN_GROUP | crate::world::MOBILE_DEPOT_GROUP) {
         // a deployable: it has an owner and the fields of its components, none of a structure
         entries.push(("corpID", id(*corporation_id)));
@@ -367,6 +380,7 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
             .map(|&(type_list, range)| (int(i64::from(type_list)), int(i64::from(range))));
         ("compression_facility_typelists", Value::Dict(facilities.collect()))
     }))
+    .chain(ship.logos.as_ref().map(|logos| ("cosmeticsItems", list(logos.iter().copied().map(int)))))
     .chain(spec.stance.map(|stance| {
         // the stance a ship has, as the client reads it: (old stance, when it switched as a FILETIME, new stance); a ship with none has no field
         (

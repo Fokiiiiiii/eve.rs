@@ -4,6 +4,7 @@ using Eve.Host.PublicGateway;
 using Eve.Host;
 using Eve.Marshal;
 using Eve.Ships;
+using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
 
@@ -13,6 +14,30 @@ public sealed class SkyhookReagentTests
     private const int Reagent = 81_144;
     private const long Planet = 40_013_231;
     private static readonly SkyhookReagentDefinition Definition = new(Reagent, 3600, 41, 59_860, 59_860);
+
+    [Fact]
+    public void Theft_window_is_half_open_and_the_gateway_uses_timestamps_instead_of_unknown()
+    {
+        const long start = 1_800_000_000_123;
+        var silo = new SkyhookSilo(42, start);
+        Assert.False(silo.Open(start - 1));
+        Assert.True(silo.Open(start));
+        Assert.True(silo.Open(start + 3_599_999));
+        Assert.False(silo.Open(start + 3_600_000));
+        var writer = new ProtoWriter();
+        SkyhookGateway.WriteWindow(writer, silo, start, true);
+        var bytes = writer.ToArray();
+        Assert.Equal(0, SkillPlanWire.VarintOf(bytes, 6));
+        var theft = SkillPlanWire.Message(bytes, 5)!.Value;
+        Assert.Equal(1, SkillPlanWire.VarintOf(theft, 1));
+        var from = SkillPlanWire.Message(theft, 2)!.Value;
+        Assert.Equal(start / 1000, SkillPlanWire.VarintOf(from, 1));
+        Assert.Equal(123_000_000, SkillPlanWire.VarintOf(from, 2));
+        Assert.Equal(start / 1000 + 3600, SkillPlanWire.VarintOf(SkillPlanWire.Message(theft, 3)!.Value, 1));
+        var paused = new ProtoWriter();
+        SkyhookGateway.WriteWindow(paused, silo, start, false);
+        Assert.Equal(0, SkillPlanWire.VarintOf(SkillPlanWire.Message(paused.ToArray(), 5)!.Value, 1));
+    }
 
     [Fact]
     public void Harvest_carries_rounding_across_updates_and_spills_into_the_other_bay()
@@ -27,6 +52,113 @@ public sealed class SkyhookReagentTests
         var nearCapacity = start with { Secured = 59_858, Unsecured = 100 };
         var after = nearCapacity.Advance(Definition, cycle * 2);
         Assert.Equal((59_860L, 139L), (after.Secured, after.Unsecured));
+    }
+
+    [PgFact]
+    public async Task Silo_link_breaks_on_warp_and_range_then_only_one_thief_receives_the_committed_surplus()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var corpSchema = $"rc_{suffix}";
+        var schema = $"rs_{suffix}";
+        rig.KeepSchemas([corpSchema, schema]);
+        await CorporationStore.MigrateAsync(rig.Source, corpSchema);
+        await SovDevelopmentIndex.MigrateAsync(rig.Source, schema);
+        var corporations = new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.WalletTransactions, rig.Skills, () => rig.Now, corpSchema);
+        var owner = await rig.NewCharacterAsync();
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, owner.CharacterId, [new Eve.Skills.CharacterSkill(3363, 1, 1_000)]); // Corporation Management
+            await rig.WalletTransactions.AdjustAsync(connection, transaction, owner.CharacterId, 1_000_000_000m, 0, 10, "", rig.Now, $"raid:{owner.CharacterId}");
+            await transaction.CommitAsync();
+        }
+        var corporation = await corporations.CreateAsync(owner.CharacterId, new NewCorporation("Silo Test", "SLT", "", "", 0), $"found:{owner.CharacterId}");
+        var collector = await rig.SessionAsync(owner);
+        await Undock(collector);
+        var first = await rig.SessionAsync(await rig.NewCharacterAsync("Pilot " + suffix[..5], 2), 2);
+        var second = await rig.SessionAsync(await rig.NewCharacterAsync("Pilot " + suffix[5..10], 3), 3);
+        await Undock(first);
+        await Undock(second);
+        var system = rig.Space.SolarSystemOf(first)!.Value;
+        var store = new OrbitalStore<Skyhook>(rig.Source, schema, "skyhooks");
+        const long id = 1_000_002_000_000;
+        const long siloId = id + 1;
+        var start = rig.Now;
+        var hook = new Skyhook(id, system, Planet, 11, corporation.Id, 0, [0, 0, 0], 45_000, start, 0)
+        {
+            State = OrbitalState.ShieldVulnerable,
+            ReagentStock = new SkyhookReagentStock(30, 71, start),
+            Silo = new SkyhookSilo(siloId, start),
+        };
+        await store.AddAsync(hook);
+        var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
+        var windows = new List<string>();
+        var sources = new SkyhookSources((_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
+            (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(), (_, _, _) => Task.CompletedTask,
+            (_, _, _, _, _, _) => Task.CompletedTask)
+        {
+            Reagents = new Dictionary<long, SkyhookReagentDefinition> { [Planet] = Definition },
+            WindowChanged = (_, change) => windows.Add(change),
+            HasOmega = _ => true,
+            LinkableHull = (_, _) => Task.FromResult(true),
+        };
+        var service = new SkyhookService(store, world, sources);
+        await service.StartAsync();
+        await service.RestoreAsync(system);
+        Assert.Contains(rig.Sim.Heard.OfType<SimPlaceStructure>(), body => body.StructureId == siloId && body.TypeId == SkyhookSilo.TypeId);
+        Assert.Equal(["Started"], windows);
+        rig.Beyonce.InitiateBeaconLink = async (session, item) => Assert.True(await service.TryLinkAsync(session, item, CancellationToken.None));
+        var bound = await rig.BindBeyonceAsync(first);
+        Task<PyValue> Start() => rig.BeyonceCallAsync(first, "CallComponentFromClient", bound,
+            new PyLong(siloId), new PyStr("linkWithShip"), new PyStr("InitiateLink"));
+        await Assert.ThrowsAsync<MachoWrappedException>(Start);
+        rig.Sim.Deliver(new SimStructureDamaged(siloId, 0, false, new SimStructureAttack(first.CharacterId!.Value, 210, 0.1, 1, 1)));
+        await Rig.UntilAsync(() => service.Get(id)?.Silo?.Shield == 0.1);
+        await Start();
+        Assert.Equal(new SimSlimInt(2), State().Items[1]);
+        Assert.Equal(new SimSlimInt(OrbitalWorld.FileTime(start + 600_000)), State().Items[2]);
+        rig.Sim.Deliver(new SimAccepted((ulong)first.SessionId, SimCommands.WarpTo, 0));
+        rig.Sim.Deliver(new SimWarpExited((ulong)first.SessionId));
+        await service.SettleAsync();
+        Assert.Equal(new SimSlimInt(1), State().Items[1]);
+        await Start();
+        rig.Sim.PositionAnswers[siloId] = [100_000, 0, 0];
+        await service.SettleAsync();
+        Assert.Equal(new SimSlimInt(1), State().Items[1]);
+        rig.Sim.PositionAnswers[siloId] = [0, 0, 0];
+        var admissions = await Task.WhenAll(Compete(first), Compete(second));
+        Assert.Single(admissions, accepted => accepted);
+        rig.Now += 599_999;
+        await service.SettleAsync();
+        Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        rig.Now++;
+        var collect = service.ExtractReagentsAsync(collector, id, CharacterShips.CargoFlag, 13, CancellationToken.None);
+        await Task.WhenAll(service.SettleAsync(), service.SettleAsync(), collect);
+        Assert.Equal(13, await collect);
+        Assert.Equal(new SimSlimInt(3), State().Items[1]);
+        var can = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal(71, Assert.Single(await rig.Items.InContainerAsync(can.WreckId)).Quantity);
+        Assert.Equal(0, (await rig.SpaceItems.GetAsync(can.WreckId))!.CharacterId);
+        Assert.Equal(["Started", "Ended", "Scheduled"], windows);
+        var reloaded = new OrbitalStore<Skyhook>(rig.Source, schema, "skyhooks");
+        await reloaded.LoadAsync();
+        var restarted = new SkyhookService(reloaded, world, sources);
+        await restarted.StartAsync();
+        await restarted.SettleAsync();
+        Assert.Equal(new SkyhookReagentStock(17, 0, start), restarted.Get(id)!.ReagentStock);
+        Assert.True(restarted.Get(id)!.Silo!.StartMs > rig.Now);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+
+        SimSlimTuple State() => Assert.IsType<SimSlimTuple>(rig.Sim.Heard.OfType<SimSetSlimField>()
+            .Last(field => field.ItemId == siloId && field.FieldName == "component_linkWithShip").Value);
+        async Task Undock(ClientSession session) =>
+            await rig.ShipCallAsync(session, "Undock", await rig.BindShipAsync(session), new PyLong(session.GetInt("shipid")!.Value), PyBool.False);
+        async Task<bool> Compete(ClientSession session)
+        {
+            try { return await service.TryLinkAsync(session, siloId, CancellationToken.None); }
+            catch (MachoWrappedException) { return false; }
+        }
     }
 
     [PgFact]
@@ -46,6 +178,7 @@ public sealed class SkyhookReagentTests
         {
             var system = rig.Systems.Get(SystemId)!;
             await rig.Characters.SetLocationAsync(connection, transaction, character, SystemId, system.ConstellationId, system.RegionId);
+            await rig.Skills.GrantAsync(connection, transaction, character, [new Eve.Skills.CharacterSkill(3363, 1, 1_000)]); // Corporation Management
             await rig.WalletTransactions.AdjustAsync(connection, transaction, character, 1_000_000_000m, 0, 10, "", rig.Now, $"skyhook:{character}");
             await transaction.CommitAsync();
         }

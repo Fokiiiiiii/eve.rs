@@ -2282,6 +2282,41 @@ fn a_renamed_ship_is_shown_again_in_the_slim_item() {
 }
 
 #[test]
+fn fitted_logos_reach_observers_and_clearing_replaces_the_visible_list() {
+    use crate::link::SlimValue;
+    let mut scene = scene();
+    let mut other = spec();
+    other.ship_id += 1;
+    other.character_id += 1;
+    other.owner_id = other.character_id;
+    other.modules.clear();
+    let position = scene.pilots[&SESSION].ship.position;
+    scene
+        .enter_in_space(SESSION + 1, other, [position.x, position.y, position.z], [1.0, 0.0, 0.0], NOON)
+        .unwrap();
+    scene.bind(SESSION, NOON);
+    scene.bind(SESSION + 1, NOON);
+    for kinds in [vec![1, 2], vec![2], vec![]] {
+        let value = SlimValue::Tuple(kinds.iter().copied().map(SlimValue::Int).collect());
+        let updates = scene.set_ship_logos(SESSION, value, NOON);
+        let expected = crate::wire::list(kinds.into_iter().map(crate::wire::int));
+        let entries = crate::slim::ship_entries(&scene.pilots[&SESSION].ship);
+        assert!(entries.contains(&("cosmeticsItems", expected.clone())));
+        for viewer in [SESSION, SESSION + 1] {
+            let update = updates.iter().find(|out| {
+                matches!(out, Out::Notify { session, name: "DoDestinyUpdate", .. } if *session == viewer)
+            }).unwrap();
+            let actions = actions_of(update);
+            let [(name, args)] = actions.as_slice() else { panic!("{actions:?}") };
+            assert_eq!(name, "OnSlimItemChange");
+            let [Value::Object { args, .. }] = args.as_slice() else { panic!("{args:?}") };
+            let Value::Dict(fields) = &**args else { panic!("{args:?}") };
+            assert!(fields.contains(&(crate::wire::word("cosmeticsItems"), expected.clone())));
+        }
+    }
+}
+
+#[test]
 fn compression_facilities_are_in_the_ship_slim_and_refresh_for_the_pilot_and_observers() {
     let mut scene = Scene::new(system());
     let mut compressor = spec();
@@ -4075,6 +4110,35 @@ fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crat
 fn structure_field(scene: &Scene, name: &str) -> Option<Value> {
     let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
     crate::slim::body_entries(&scene.system, body).into_iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+}
+
+#[test]
+fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
+    use crate::link::SlimValue;
+    let mut scene = scene();
+    let mut placement = reinforced_once_placement(&scene, 4_736, 81_933);
+    placement.status.state = 0;
+    let parent = placement.planet_id;
+    scene.place_structure(placement, NOON);
+    assert_eq!(structure_field(&scene, "parentID"), Some(crate::wire::id(parent)));
+    assert_eq!(
+        structure_field(&scene, "component_skyhookReagentSilo_skyhookID"),
+        Some(crate::wire::id(parent))
+    );
+    assert!(structure_field(&scene, "component_linkWithShip").is_some());
+    let hit = |scene: &mut Scene| scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
+    assert!(hit(&mut scene).is_empty());
+    let open = crate::world::StructureStatus { state: 210, ..Default::default() };
+    scene.set_structure_state(STRUCTURE, open, NOON);
+    scene.set_structure_slim_field(STRUCTURE, "shieldCharge".into(), SlimValue::Real(0.09), NOON);
+    assert!(scene.structure_health[&STRUCTURE].state_at(NOON).shield <= 0.1);
+    assert!(matches!(
+        hit(&mut scene)[..],
+        [Out::StructureDamaged { depleted: Some(crate::health::Layer::Shield), .. }]
+    ));
+    let left = scene.structure_health[&STRUCTURE].state_at(NOON);
+    assert_eq!((left.shield, left.armor, left.structure), (0.0, 1.0, 1.0));
+    assert!(hit(&mut scene).is_empty());
 }
 
 #[test]

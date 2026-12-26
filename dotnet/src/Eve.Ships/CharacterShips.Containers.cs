@@ -22,6 +22,25 @@ public sealed partial class CharacterShips
     /// <summary>The item flags the pinned client allows a pilot to empty into a can in space.</summary>
     public static bool IsJettisonable(int flag) => flag is CargoFlag or 134 or 135 or 136 or 143 or 149 or 172 or 181 or 182 or 185 or 188;
 
+    public async Task<long> AllocateSiloIdAsync(CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var id = await items.AllocateItemIdAsync(connection, transaction, token);
+        await transaction.CommitAsync(token);
+        return id;
+    }
+
+    public async Task<long> CreateReagentCanAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long character, SpaceItem pose, int reagent, long quantity, CancellationToken token)
+    {
+        var id = await items.CreateAsync(connection, transaction,
+            new NewItem(CargoContainerTypeId, character, pose.SolarSystemId, InSpaceFlag, 1, true, "Orbital Skyhook Reagents"), token);
+        await items.CreateAsync(connection, transaction, new NewItem(reagent, character, id, ContainerFlag, quantity), token);
+        await _wreckSpaceItems.SaveAsync(connection, transaction, pose with { ItemId = id }, token);
+        return id;
+    }
+
     /// <summary>The can for cargo a pilot jettisons: an item of the character's, in the solar system, with nothing in it yet.</summary>
     public async Task<Item> CreateCanAsync(
         long characterId,

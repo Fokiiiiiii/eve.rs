@@ -269,7 +269,13 @@ internal sealed partial class CharacterServicesComposition
                 {
                     FormationSkillLevels = skills.LevelsForCharactersAsync,
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
-                    InitiateBeaconLink = AnalysisBeaconLink,
+                    InitiateBeaconLink = async (session, item) =>
+                    {
+                        if (skyhooks is not null && await skyhooks.TryLinkAsync(session, item, CancellationToken.None))
+                            return;
+                        if (AnalysisBeaconLink is { } beacon)
+                            await beacon(session, item);
+                    },
                     CallMercenaryDen = CallDenComponentAsync,
                     CallSkyhook = CallSkyhookComponentAsync,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,

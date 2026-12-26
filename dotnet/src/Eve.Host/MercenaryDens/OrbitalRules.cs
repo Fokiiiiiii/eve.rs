@@ -28,6 +28,7 @@ public sealed record Skyhook(
     public int AttackToldState { get; init; }
 
     public SkyhookReagentStock? ReagentStock { get; init; }
+    public SkyhookSilo? Silo { get; init; }
     public bool? ProductionPaused { get; init; }
 
     public bool Online => State != OrbitalState.Offline;

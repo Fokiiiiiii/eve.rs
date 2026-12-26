@@ -2227,7 +2227,13 @@ impl Sim {
                 .map(|(scene, session)| scene.set_kill_marks(session, count, now))
                 .unwrap_or_default(),
             Message::SetSlimField { item_id, name, value, recipient } => {
-                if recipient.is_none()
+                if name == "cosmeticsItems" && recipient.is_none() {
+                    self.scenes
+                        .values_mut()
+                        .find_map(|scene| scene.session_of(item_id).map(|session| (scene, session)))
+                        .map(|(scene, session)| scene.set_ship_logos(session, value, now))
+                        .unwrap_or_default()
+                } else if recipient.is_none()
                     && let Some(scene) =
                         self.scenes.values_mut().find(|scene| scene.wormhole_index(item_id).is_some())
                 {

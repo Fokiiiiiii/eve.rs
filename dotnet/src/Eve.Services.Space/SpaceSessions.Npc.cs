@@ -763,7 +763,7 @@ public sealed partial class SpaceSessions
         }
     }
 
-    internal Func<SimPlaceWreck, CancellationToken, Task>? PlacePersistedWreckAsync { get; set; }
+    public Func<SimPlaceWreck, CancellationToken, Task>? PlacePersistedWreckAsync { get; internal set; }
 
     /// <summary><c>buildRandomUnitVector</c> of the reference's <c>npcAnchors.js</c>: a direction chosen evenly over the sphere.</summary>
     private static double[] RandomUnitVector()

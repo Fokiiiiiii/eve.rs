@@ -10,8 +10,8 @@ use crate::link::{StructureAttack, StructurePlacement};
 use crate::payload;
 use crate::world::{
     ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, BodyKind, DEPLOYABLE_CATEGORY, Detail, HULL_VULNERABLE,
-    MERCENARY_DEN_GROUP, MOBILE_DEPOT_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, STRUCTURE_CATEGORY,
-    StructureStatus, reinforced_once,
+    MERCENARY_DEN_GROUP, MOBILE_DEPOT_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, SKYHOOK_SILO_TYPE,
+    STRUCTURE_CATEGORY, StructureStatus, reinforced_once,
 };
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
@@ -216,6 +216,9 @@ impl Scene {
         if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
             health.reinforce_depot(now);
         }
+        if placement.type_id == SKYHOOK_SILO_TYPE {
+            health.set_silo_shield(1.0, now);
+        }
         let [x, y, z] = placement.position;
         let body = Body {
             id: placement.structure_id,
@@ -299,7 +302,9 @@ impl Scene {
         let body = &self.system.bodies[index];
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
-            && (if reinforced_once(body.group_id) || body.group_id == MOBILE_DEPOT_GROUP {
+            && (if body.type_id == SKYHOOK_SILO_TYPE {
+                status.state == SHIELD_VULNERABLE
+            } else if reinforced_once(body.group_id) || body.group_id == MOBILE_DEPOT_GROUP {
                 previous.state != status.state
                     && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
             } else {
@@ -311,7 +316,11 @@ impl Scene {
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
             let before = health.state_at(at);
-            health.set_layer(status.state, at);
+            if body.type_id == SKYHOOK_SILO_TYPE {
+                health.set_silo_shield(1.0, at);
+            } else {
+                health.set_layer(status.state, at);
+            }
             restored = before != health.state_at(at);
         }
         let stamp = self.next_stamp(at);
@@ -343,6 +352,18 @@ impl Scene {
         let Detail::Structure { slim_fields, .. } = &self.system.bodies[index].detail else {
             return Vec::new();
         };
+        if self.system.bodies[index].type_id == SKYHOOK_SILO_TYPE && name == "shieldCharge" {
+            if let crate::link::SlimValue::Real(fraction) = value
+                && let Some(health) = self.structure_health.get_mut(&structure_id)
+                && (0.0..health.state_at(at).shield).contains(&fraction)
+            {
+                health.set_silo_shield(fraction, at);
+                if let Some(subject) = self.subject(structure_id, at) {
+                    return self.announce_damage_state(&subject, at);
+                }
+            }
+            return Vec::new();
+        }
         if slim_fields.get(&name) == Some(&value) {
             return Vec::new();
         }
@@ -419,6 +440,12 @@ impl Scene {
         if depot_state == Some(ARMOR_REINFORCE) {
             return (Vec::new(), None);
         }
+        let silo = body.type_id == SKYHOOK_SILO_TYPE;
+        if silo
+            && !matches!(&body.detail, Detail::Structure { status, .. } if status.state == SHIELD_VULNERABLE)
+        {
+            return (Vec::new(), None);
+        }
         let reinforced_state = match &body.detail {
             Detail::Structure { status, .. } if reinforced_once(body.group_id) => Some(status.state),
             _ => None,
@@ -429,9 +456,12 @@ impl Scene {
             return (Vec::new(), None);
         }
         let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
+        if silo && health.state_at(now).shield <= 0.0 {
+            return (Vec::new(), None);
+        }
         let attack_state = match &body.detail {
             Detail::Structure { status, .. }
-                if (body.category_id == STRUCTURE_CATEGORY || reinforced_state.is_some())
+                if (silo || body.category_id == STRUCTURE_CATEGORY || reinforced_state.is_some())
                     && aggressor_id > 0 =>
             {
                 Some(status.state)
@@ -458,7 +488,12 @@ impl Scene {
                 status.state = ARMOR_REINFORCE;
             }
         }
-        if reinforced_state == Some(SHIELD_VULNERABLE) && hit.emptied.contains(&Layer::Shield) {
+        if silo && hit.emptied.contains(&Layer::Shield) {
+            health.set_silo_shield(0.0, now);
+            hit.emptied = vec![Layer::Shield];
+            hit.taken.armor = 0.0;
+            hit.taken.structure = 0.0;
+        } else if reinforced_state == Some(SHIELD_VULNERABLE) && hit.emptied.contains(&Layer::Shield) {
             // the hit that empties the shield starts the reinforcement and does nothing to the armor and the hull
             health.set_layer(ARMOR_REINFORCE, now);
             hit.emptied = vec![Layer::Shield];
@@ -476,6 +511,7 @@ impl Scene {
                 let after = health.state_at(now);
                 // Only the active layer counts. The shield starts a repair window below 95%.
                 let starts_attack = match state {
+                    _ if silo => after.shield < before.shield,
                     _ if reinforced_state.is_some() => first_of_second,
                     110 => before.shield >= 0.95 && after.shield < 0.95 && hit.taken.shield > 0.0,
                     112 => before.armor >= 1.0 && hit.taken.armor > 0.0,

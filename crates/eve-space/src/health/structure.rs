@@ -82,6 +82,12 @@ impl StructureHealth {
         self.health.recharge_s = 0.0;
     }
 
+    pub(crate) fn set_silo_shield(&mut self, fraction: f64, now: i64) {
+        self.health.condition = Condition { shield_charge: fraction, ..Condition::FULL };
+        self.health.at = now;
+        self.health.recharge_s = 0.0;
+    }
+
     /// Whether a hit has already landed in the second of `now`.
     pub(crate) fn hit_this_second(&self, now: i64) -> bool {
         self.second == now.div_euclid(TICKS_PER_SECOND) && self.taken.iter().any(|taken| *taken > 0.0)

@@ -77,6 +77,7 @@ impl Scene {
             let ship = crate::ship::Ship {
                 spec,
                 kills: 0,
+                logos: None,
                 npc: None,
                 position,
                 velocity: eve_destiny::Vec3::new(0.0, 0.0, 0.0),
@@ -609,6 +610,31 @@ impl Scene {
         let mut out = std::mem::take(&mut self.backlog);
         out.extend(told);
         out
+    }
+
+    pub(crate) fn set_ship_logos(
+        &mut self,
+        session: SessionId,
+        value: crate::link::SlimValue,
+        now: i64,
+    ) -> Vec<Out> {
+        use crate::link::SlimValue;
+        let SlimValue::Tuple(items) = value else { return Vec::new() };
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let logos: Vec<_> = items
+            .into_iter()
+            .filter_map(|item| match item {
+                SlimValue::Int(kind @ (1 | 2)) => Some(kind),
+                _ => None,
+            })
+            .collect();
+        if pilot.ship.npc.is_some() || pilot.ship.logos.as_ref() == Some(&logos) {
+            return Vec::new();
+        }
+        pilot.ship.logos = Some(logos);
+        let stamp = self.next_stamp(now);
+        let change = payload::ship_slim_item_change(stamp, &self.pilots[&session].ship);
+        self.tell_all(session, vec![change])
     }
 
     /// The numbers of a ship in space changed (a skill finished, a module went on): the client is told the ones that differ.

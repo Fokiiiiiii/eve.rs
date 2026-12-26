@@ -261,7 +261,7 @@ internal static class HostComposition
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
             var gatewayOmega = new OmegaLicenses(gatewayOmegaAccounts, clock);
             var logoGateway = characterSessions is { } logoSessions
-                ? new PublicGateway.ShipLogoGateway(shipLogos, contractCharacters, new ItemTypeCatalog(sde), logoSessions, notices)
+                ? new PublicGateway.ShipLogoGateway(shipLogos, contractCharacters, new ItemTypeCatalog(sde), logoSessions, notices, space)
                 : null;
             PublicGateway.StructurePaintworkGateway? paintworks = null;
             if (characterSessions is { } paintSessions)

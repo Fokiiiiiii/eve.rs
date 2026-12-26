@@ -40,6 +40,7 @@ pub const DEPLOYABLE_CATEGORY: i32 = 22;
 /// The group of the orbital skyhook (SDE 4736): an orbital of its planet.
 pub const SKYHOOK_GROUP: i32 = 4_736;
 pub const MOBILE_DEPOT_GROUP: i32 = 1246;
+pub const SKYHOOK_SILO_TYPE: i32 = 81_933;
 /// The group of the mercenary den (SDE 4810): a deployable that is shot and reinforced like a structure.
 pub const MERCENARY_DEN_GROUP: i32 = 4_810;
 /// The states of a body that is reinforced once, when its shield is first empty (the client's `orbitalSkyhook/const.py`): the shield can be shot, the armor

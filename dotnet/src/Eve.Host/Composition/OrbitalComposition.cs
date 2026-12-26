@@ -48,6 +48,24 @@ internal sealed partial class CharacterServicesComposition
         {
             OnliningMs = Milliseconds("EVE_SKYHOOK_ACTIVATION_SECONDS", 1_800),
             Reagents = reagentDefinitions,
+            Timers = foundations.LocalTimers,
+            NearbyCharacters = (system, range, corporation) =>
+            {
+                var distances = stargateGraph?.JumpsFrom(system);
+                return characterSessions.All().Where(session => !session.IsClosed && session.CharacterId.HasValue
+                    && (corporation is null || session.GetInt("corpid") == corporation)
+                    && (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is { } here
+                    && (here == system || distances?.GetValueOrDefault((int)here, int.MaxValue) <= range))
+                    .Select(session => session.CharacterId!.Value).ToArray();
+            },
+            HasOmega = session => session.UserId is { } account && omega.Resolve(new PyInt(account)).HasLicense,
+            LinkableHull = (type, token) => dogma.TypeListNamesAsync(602, type, token),
+            ReinforceHour = async (id, token) =>
+            {
+                await using var connection = await source.OpenConnectionAsync(token);
+                return (await structureStore.GetAsync(connection, null, id, false, token))?.Snapshot.ReinforceHour ?? SkyhookRules.DefaultExitHour;
+            },
+            WindowChanged = (hook, transition) => PublicGateway.SkyhookGateway.PublishWindow(notices, spaceSessions, hook, transition),
             ReagentsChanged = hook =>
             {
                 if (reagentDefinitions.TryGetValue(hook.PlanetId, out var definition))

@@ -112,6 +112,9 @@ internal sealed partial class CharacterServicesComposition
                 result[index] = row with
                 {
                     ProductionActive = current.Producing,
+                    TheftVulnerability = current.Silo is { } silo
+                        ? new SkyhookTheftVulnerability(current.Producing && silo.Open(now()), silo.StartMs / 1000, silo.EndMs / 1000)
+                        : row.TheftVulnerability,
                     Reagents = live.ReagentOf(current) is { } definition && current.ReagentStock is { } stock
                         ? [new Eve.Services.Core.SkyhookReagentResource(definition.TypeId, stock.Secured, stock.Unsecured)]
                         : row.Reagents,

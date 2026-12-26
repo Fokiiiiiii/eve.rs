@@ -6,7 +6,7 @@ using Eve.Services;
 
 namespace Eve.Host.PublicGateway;
 
-internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore characters, ItemTypeCatalog itemTypes, CharacterSessions sessions, NoticeHub notices)
+internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore characters, ItemTypeCatalog itemTypes, CharacterSessions sessions, NoticeHub notices, Eve.Services.Space.SpaceSessions? space = null)
 {
     private const string Entitlement = "eve_public.entitlement.character.";
     private const string Fitting = "eve_public.cosmetic.ship.logo.";
@@ -92,6 +92,8 @@ internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore ch
         session.SendNotification("OnShipCosmeticChanged", "clientID", new PyLong(ship), new PyInt(slot),
             kind is { } value ? new PyInt(value) : PyNone.Instance);
         session.SendNotification("OnShipCosmeticsChanged", "charid", new PyLong(ship), PgShipLogoStore.Wire(fittings));
+        if (space is not null)
+            await space.RefreshShipLogosAsync(session);
         return 200;
     }
 
@@ -111,8 +113,12 @@ internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore ch
         {
             Publish(notices, target, (int)shipType, kind, grant, actor);
             if (!grant && sessions.Of(target) is { } pilot && pilot.GetInt("shipid") is > 0 and var ship)
+            {
                 pilot.SendNotification("OnShipCosmeticsChanged", "charid", new PyLong(ship),
                     PgShipLogoStore.Wire(await logos.FittingsAsync(ship, target, CancellationToken.None)));
+                if (space is not null)
+                    await space.RefreshShipLogosAsync(pilot);
+            }
         }
         return 200;
     }

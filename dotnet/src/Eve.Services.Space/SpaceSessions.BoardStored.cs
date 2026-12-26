@@ -83,6 +83,7 @@ public sealed partial class SpaceSessions
                     return false;
                 }
                 session.Change(("shipid", new PyLong(result.Boarding.ShipId)));
+                Background(() => RefreshShipLogosAsync(session));
                 _ejectedShips.TryRemove(result.Boarding.ShipId, out var _removedBoarding);
                 await ReplayProbesAsync(session);
                 Background(() => RefreshTetherPolicyAsync(session));

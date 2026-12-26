@@ -82,6 +82,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         /// <summary>Marks the protection ended; false when it had ended already (each ending is told once).</summary>
         public bool ProtectionEnded;
+        public long LinkInterruptions;
         public long LastHackingReachCheckAt;
         public bool InspectContrabandOnJumpArrival;
         public long PendingStructureJump;
@@ -96,6 +97,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool BallparkBound;
         public TetherGeometry? TetherGeometry;
         public SemaphoreSlim TetherPolicyGate { get; } = new(1, 1);
+        public SemaphoreSlim LogoGate { get; } = new(1, 1);
         public object TetherSync { get; } = new();
         public Task TetherWork { get; set; } = Task.CompletedTask;
 
@@ -131,6 +133,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool End()
         {
             CancelExpiry?.Invoke();
+            Interlocked.Increment(ref LinkInterruptions);
             return Interlocked.Exchange(ref _ended, 1) == 0;
         }
     }
@@ -652,6 +655,20 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The type of the ship the session flies in space, or null when it is not in space.</summary>
     public int? ShipTypeIdOf(ClientSession session) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) ? pilot.TypeId : null;
+
+    // A short warp or a departure and re-entry between distance samples also breaks a link.
+    public Func<bool>? TrackShipLink(ClientSession session, long shipId, int system)
+    {
+        var id = (ulong)session.SessionId;
+        if (!_pilots.TryGetValue(id, out var pilot) || pilot.ShipId != shipId || !ReferenceEquals(pilot.Session, session))
+            return null;
+        var generation = Interlocked.Read(ref pilot.LinkInterruptions);
+        return () => !session.IsClosed && session.CharacterId == pilot.CharacterId && session.GetInt("shipid") == shipId
+            && _sim.IsConnected && SolarSystemOf(session) == system && !IsInAbyssalRun(session) && !IsWarping(session)
+            && !IsTethered(session) && !IsCloaked(session) && !_dying.ContainsKey(shipId) && !_deaths.ContainsKey(shipId)
+            && _pilots.TryGetValue(id, out var current) && ReferenceEquals(current, pilot)
+            && Interlocked.Read(ref pilot.LinkInterruptions) == generation;
+    }
 
     public bool IsWarping(ClientSession session) => _warping.ContainsKey((ulong)session.SessionId);
 
@@ -1413,6 +1430,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     {
                         // Track accepted pilot warps even during structure observation, in link order with warp exits.
                         _warping[accepted.SessionId] = 0;
+                        Interlocked.Increment(ref mover.LinkInterruptions);
                     }
                     if (_structureObservers.ContainsKey(accepted.SessionId))
                         break;
@@ -1454,12 +1472,14 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimDocked docked when _pilots.TryGetValue(docked.SessionId, out var pilot):
                     _warping.TryRemove(docked.SessionId, out _);
                     FlushProjectHits(pilot.ShipId);
+                    Interlocked.Increment(ref pilot.LinkInterruptions);
                     EndTetherPilot(pilot);
                     Background(() => FinishDockingAsync(pilot, docked.StationId, docked.Condition));
                     break;
                 case SimJumped jumped when _pilots.TryGetValue(jumped.SessionId, out var jumper)
                     && jumper.SolarSystemId == jumped.FromSystem:
                     _warping.TryRemove(jumped.SessionId, out _);
+                    Interlocked.Increment(ref jumper.LinkInterruptions);
                     EndTetherPilot(jumper);
                     FlushProjectHits(jumper.ShipId);
                     Background(() => FinishJumpAsync(jumper, jumped));
@@ -1472,6 +1492,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimDestroyed destroyed when _pilots.TryGetValue(destroyed.SessionId, out var victim) && victim.ShipId == destroyed.ShipId:
                     _warping.TryRemove(destroyed.SessionId, out _);
+                    Interlocked.Increment(ref victim.LinkInterruptions);
                     EndTetherPilot(victim);
                     ForgetLockedTarget(destroyed.ShipId);
                     _lockedTargets.TryRemove(destroyed.SessionId, out _);
@@ -1878,8 +1899,33 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SpaceSessions> _watchedPilotSessions = new();
 
+    public Func<long, long, CancellationToken, Task<IReadOnlyList<(int Slot, int Kind)>>>? ReadShipLogos { get; set; }
+
+    public async Task RefreshShipLogosAsync(ClientSession session)
+    {
+        var id = (ulong)session.SessionId;
+        if (ReadShipLogos is not { } read || !_pilots.TryGetValue(id, out var pilot) || !ReferenceEquals(pilot.Session, session))
+            return;
+
+        // Serialize the read and publish together so an entry refresh cannot undo a later clear or revoke.
+        await pilot.LogoGate.WaitAsync();
+        try
+        {
+            var fittings = await read(pilot.ShipId, pilot.CharacterId, CancellationToken.None);
+            if (_pilots.TryGetValue(id, out var current) && ReferenceEquals(current, pilot))
+                _sim.SetSlimField(pilot.ShipId, "cosmeticsItems",
+                    new SimSlimTuple([.. fittings.Select(row => row.Kind).Distinct().Select(kind => new SimSlimInt(kind))]));
+        }
+        finally
+        {
+            pilot.LogoGate.Release();
+        }
+    }
+
     private void WatchPilotSession(ClientSession session)
     {
+        if (ReadShipLogos is not null)
+            Background(() => RefreshShipLogosAsync(session));
         if (_watchedPilotSessions.TryAdd(session, this))
             session.Closed += () => Background(() => OnSessionClosedAsync(session));
     }

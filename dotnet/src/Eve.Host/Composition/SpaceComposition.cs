@@ -275,6 +275,8 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.ReadKillMarksAsync = (shipId, token) =>
                 Eve.Host.Persistence.Killmails.PersistenceShipKillMarks.ReadCountAsync(mailStore, shipId, token);
             spaceSessions.PodLearningChanged = announcer.AnnounceLearningChangedAsync;
+            if (shipLogos is { } logos)
+                spaceSessions.ReadShipLogos = logos.FittingsAsync;
             dogmaSync.RefreshSpaceShip = (session, token) => spaceSessions.RefreshShipAsync(session, token);
             spaceSessions.TimedActions = foundations.Scheduler;
             foundations.Scheduler.Register(Eve.Services.Space.SpaceSessions.ShipSelfDestructJobKind, spaceSessions.CompleteShipSelfDestructAsync);

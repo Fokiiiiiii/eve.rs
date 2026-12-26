@@ -100,10 +100,11 @@ public sealed class OrbitalWorld(
             return;
         var type = await TypeAsync(typeId, cancellationToken);
         double Attribute(int id, double otherwise = 0) => type.Attributes.GetValueOrDefault(id, otherwise);
+        var silo = typeId == SkyhookSilo.TypeId;
         await sim.PlaceStructureAsync(new SimPlaceStructure(
             itemId, solarSystemId, type.Name, typeId, type.GroupId, position, Attribute(RadiusAttribute), ownerId, (int)corporationId, (int)allianceId,
-            new SimStructureHealth(Attribute(ShieldCapacity), Attribute(ArmorHitPoints), Attribute(HullPoints), [.. Resonances.Select(id => Math.Max(0, Attribute(id, 1)))],
-                Attribute(ShieldRechargeRate), [Attribute(ShieldDamageLimit), Attribute(ArmorDamageLimit), Attribute(HullDamageLimit)], [0, 0, 0]),
+            new SimStructureHealth(Attribute(ShieldCapacity), Attribute(ArmorHitPoints, silo ? 1 : 0), Attribute(HullPoints, silo ? 1 : 0), [.. Resonances.Select(id => Math.Max(0, Attribute(id, 1)))],
+                silo ? 0 : Attribute(ShieldRechargeRate), [Attribute(ShieldDamageLimit), Attribute(ArmorDamageLimit), Attribute(HullDamageLimit)], [0, 0, 0]),
             status, planetId), cancellationToken);
     }
 

@@ -37,6 +37,7 @@ public sealed class StructurePaintworkTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var tx = await connection.BeginTransactionAsync())
         {
+            await rig.Skills.GrantAsync(connection, tx, character, [new Eve.Skills.CharacterSkill(3363, 1, 1_000)]); // Corporation Management
             await rig.WalletTransactions.AdjustAsync(connection, tx, character, 1_000_000_000m, 0, 10, "", rig.Now, "paint-corp-funding");
             await tx.CommitAsync();
         }

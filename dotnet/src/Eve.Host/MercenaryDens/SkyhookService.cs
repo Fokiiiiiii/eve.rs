@@ -20,6 +20,12 @@ public sealed record SkyhookSources(
     public int ExitHour { get; init; } = SkyhookRules.DefaultExitHour;
     public IReadOnlyDictionary<long, SkyhookReagentDefinition> Reagents { get; init; } = new Dictionary<long, SkyhookReagentDefinition>();
     public Action<Skyhook>? ReagentsChanged { get; init; }
+    public Action<Skyhook, string>? WindowChanged { get; init; }
+    public Func<int, int, long?, IEnumerable<long>>? NearbyCharacters { get; init; }
+    public Func<long, CancellationToken, Task<int>>? ReinforceHour { get; init; }
+    public Func<ClientSession, bool>? HasOmega { get; init; }
+    public Func<int, CancellationToken, Task<bool>>? LinkableHull { get; init; }
+    public Eve.Scheduler.LocalTimers? Timers { get; init; }
 }
 
 /// <summary>
@@ -39,8 +45,11 @@ public sealed partial class SkyhookService
     public SkyhookService(OrbitalStore<Skyhook> store, OrbitalWorld world, SkyhookSources sources)
     {
         (_store, _world, _sources) = (store, world, sources);
-        _hits = new OrbitalHits(world.Sim, id => store.Get(id) is not null, HitAsync, world.Log);
+        _hits = new OrbitalHits(world.Sim, id => store.Get(id) is not null || _parents.ContainsKey(id), HitAsync, world.Log);
         world.OnSystemEntered(RestoreAsync);
+        foreach (var hook in store.All)
+            if (hook.Silo is { } silo)
+                _parents[silo.ItemId] = hook.ItemId;
     }
 
     /// <summary>The skyhook is gone: what stood at it goes too.</summary>
@@ -95,7 +104,10 @@ public sealed partial class SkyhookService
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         foreach (var hook in _store.All.Where(hook => hook.Online))
+        {
             await _sources.SaveRecordAsync(hook, false, cancellationToken);
+            await UpdateWindowAsync(hook, cancellationToken);
+        }
     }
 
     public async Task RestoreAsync(int solarSystemId)
@@ -125,10 +137,21 @@ public sealed partial class SkyhookService
             if (changed.After.ReagentStock != changed.Before.ReagentStock)
                 TellReagents(changed.After);
         }
+        foreach (var hook in _store.All.Where(hook => hook.Online && ReagentOf(hook) is not null))
+        {
+            await UpdateWindowAsync(hook, cancellationToken);
+            if (_links.TryGetValue(hook.ItemId, out var link))
+                await CheckLinkAsync(hook.ItemId, link, cancellationToken);
+        }
     }
 
     private async Task HitAsync(SimStructureDamaged hit)
     {
+        if (_parents.TryGetValue(hit.StructureId, out var parent))
+        {
+            await SiloHitAsync(parent, hit);
+            return;
+        }
         var now = _world.Now;
         var roll = Random.Shared.NextDouble();
         var layers = hit.Attack is { } seen ? new OrbitalLayers(seen.Shield, seen.Armor, seen.Hull) : new OrbitalLayers(1, 1, 1);
@@ -170,6 +193,13 @@ public sealed partial class SkyhookService
     {
         if (_store.Get(skyhookId) is not { } hook || !await _store.RemoveAsync(skyhookId))
             return;
+        if (hook.Silo is { } silo)
+        {
+            _parents.TryRemove(silo.ItemId, out _);
+            _links.TryRemove(hook.ItemId, out _);
+            _world.Sim.RemoveStructure(silo.ItemId);
+            _sources.WindowChanged?.Invoke(hook, "Ended");
+        }
         await _sources.SaveRecordAsync(hook, true, CancellationToken.None);
         await _world.LeaveWreckAsync(skyhookId, hook.SolarSystemId, SkyhookRules.WreckTypeId, hook.CorporationId, hook.Position, aggressorId, []);
         await NotifyAsync(hook, NoticeDestroyed, $"destroyed:{skyhookId}", []);
@@ -182,6 +212,8 @@ public sealed partial class SkyhookService
         await _world.PlaceAsync(hook.ItemId, hook.SolarSystemId, SkyhookRules.TypeId, hook.Position, hook.CorporationId, hook.CorporationId, hook.AllianceId, hook.PlanetId, StatusOf(hook),
             cancellationToken);
         _world.Sim.SetSlimField(hook.ItemId, "component_activate", Activation(hook));
+        if (hook.Silo is not null)
+            await PlaceSiloAsync(hook, cancellationToken);
     }
 
     private async Task TellStateAsync(Skyhook hook, CancellationToken cancellationToken = default)
@@ -203,7 +235,9 @@ public sealed partial class SkyhookService
         data["planetID"] = hook.PlanetId;
         data["skyhookShowInfoData"] = OrbitalWorld.ShowInfo(SkyhookRules.TypeId, hook.ItemId);
         data["planetShowInfoData"] = OrbitalWorld.ShowInfo(hook.PlanetTypeId, hook.PlanetId);
-        var members = (await _world.Characters.ForCorporationAsync(hook.CorporationId)).Select(member => member.Id);
+        var members = typeId == 6031 && _sources.NearbyCharacters is { } nearby
+            ? nearby(hook.SolarSystemId, 2, hook.CorporationId)
+            : (await _world.Characters.ForCorporationAsync(hook.CorporationId)).Select(member => member.Id);
         await _sources.NotifyAsync(hook.CorporationId, typeId, members, $"skyhook-{key}", data, CancellationToken.None);
     }
 }

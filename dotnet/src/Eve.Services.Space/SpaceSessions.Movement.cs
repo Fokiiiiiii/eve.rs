@@ -590,6 +590,7 @@ public sealed partial class SpaceSessions
                     if (jumpCloak)
                         ArmProtection(arrived, _jumpCloak);
                     BeginCynoTetherProtection(arrived);
+                    Background(() => RefreshShipLogosAsync(session));
                     SystemEntered?.Invoke(jumped.ToSystem);
                     await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
                     var type = _statics.Type(moved.Ship.TypeId);

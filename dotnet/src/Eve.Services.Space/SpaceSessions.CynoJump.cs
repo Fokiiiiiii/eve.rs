@@ -1,6 +1,7 @@
 using Eve.Crimewatch;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Ships;
 using Eve.Space;
 
 namespace Eve.Services.Space;
@@ -185,53 +186,154 @@ public sealed partial class SpaceSessions
         ClientSession session, long shipId, long fieldId, int destinationSystem, IReadOnlyList<long> passengers, string? boundObjectId, CancellationToken cancellationToken,
         Action? onAccepted = null)
     {
+        var (anchor, group) = await PrepareConduitJumpAsync(session, shipId, destinationSystem, passengers, cancellationToken);
+        var answer = await RequestConduitJumpAsync(anchor, group, fieldId, destinationSystem, passengers, boundObjectId, cancellationToken,
+            reply => { if (reply.Accepted) onAccepted?.Invoke(); });
+        var departedAtMs = _nowUnixMs();
+        foreach (var jumper in group)
+            await CancelDepartedShipCountdownAsync(jumper.ShipId, departedAtMs);
+        return answer;
+    }
+
+    private async Task<(Pilot Anchor, Pilot[] Group)> PrepareConduitJumpAsync(
+        ClientSession session, long shipId, int destinationSystem, IReadOnlyList<long> passengers, CancellationToken cancellationToken)
+    {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
-        {
             throw JumpRefused("NOT_IN_SPACE");
-        }
         if (shipId > 0 && shipId != pilot.ShipId)
-        {
             throw JumpRefused("SHIP_ID_MISMATCH");
-        }
         if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDriveJumping, cancellationToken))
-        {
             throw Notify("You cannot jump at this time.");
-        }
-        var jumpingPilots = _pilots.Values.Where(p => ReferenceEquals(p, pilot) || passengers.Contains(p.ShipId)).ToArray();
-        foreach (var jumper in jumpingPilots) RequirePublicMoveSettled(jumper.Session);
+
+        var group = _pilots.Values.Where(p => ReferenceEquals(p, pilot) || passengers.Contains(p.ShipId)).ToArray();
+        foreach (var jumper in group) RequirePublicMoveSettled(jumper.Session);
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
+        return (pilot, group);
+    }
+
+    private async Task<PyValue> RequestConduitJumpAsync(
+        Pilot anchor, Pilot[] group, long fieldId, int destinationSystem, IReadOnlyList<long> passengers, string? boundObjectId,
+        CancellationToken cancellationToken, Action<CommandReply> onReply)
+    {
+        var session = anchor.Session;
         var args = new List<double> { fieldId, destinationSystem, JumpDriveRules.ConduitRangeMeters };
         args.AddRange(passengers.Select(ship => (double)ship));
         CommandReply reply;
         try
         {
-            foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = true;
+            foreach (var jumper in group) jumper.CynoJumpPending = true;
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.ConduitJump, args.ToArray(), cancellationToken);
         }
         catch (SimUnavailableException error)
         {
-            foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = false;
+            foreach (var jumper in group) jumper.CynoJumpPending = false;
             _log?.Invoke($"conduit jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         catch
         {
-            foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = false;
+            foreach (var jumper in group) jumper.CynoJumpPending = false;
             throw;
         }
-        if (reply.Accepted) onAccepted?.Invoke();
+        onReply(reply);
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
-            foreach (var jumper in jumpingPilots) jumper.CynoJumpPending = false;
+            foreach (var jumper in group) jumper.CynoJumpPending = false;
             _log?.Invoke($"conduit jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
             throw BridgeRefusal(reply.Reason);
         }
-        var departedAtMs = _nowUnixMs();
-        foreach (var jumper in jumpingPilots)
-            await CancelDepartedShipCountdownAsync(jumper.ShipId, departedAtMs);
-        SendJumpQueueUpdate(session, pilot.CharacterId, destination);
+        SendJumpQueueUpdate(session, anchor.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
+    }
+
+    private sealed record ConduitArrival(int Destination, TaskCompletionSource<SimMessage?> Receipt);
+
+    internal async Task<(PyValue Reply, IReadOnlyDictionary<long, JumpFatigueState> Fatigue)> SettleConduitJumpAsync(
+        ClientSession session, long anchorCharacter, long anchorShip, long fieldId, int origin, int destination, string? boundObjectId,
+        PgJumpFatigueStore fatigue, int fuelType, long quantity, IReadOnlyList<(long CharacterId, long ShipId)> participants,
+        Func<long, JumpFatigueState, JumpFatigueState?> afterJump, CancellationToken cancellationToken)
+    {
+        var passengerShips = participants.Where(member => member.CharacterId != anchorCharacter).Select(member => member.ShipId).ToArray();
+        var (anchor, group) = await PrepareConduitJumpAsync(session, anchorShip, destination, passengerShips, cancellationToken);
+        var arrivals = new Dictionary<Pilot, ConduitArrival>();
+        var place = _systems.Get(destination);
+        PyValue answer = None;
+        var mayHaveMoved = false;
+        var committed = false;
+        try
+        {
+            var result = await _ships.CommitGroupJumpAsync(fatigue, anchorCharacter, anchorShip, fuelType, quantity,
+                participants, origin, destination, place?.ConstellationId ?? 0, place?.RegionId ?? 0, afterJump, async token =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (group.Length != participants.Count || group.Any(jumper =>
+                        jumper.Session.IsClosed || jumper.SimulationScene != SimSceneKey.SolarSystem(origin)
+                        || jumper.CynoJumpPending || Volatile.Read(ref jumper.ConduitArrival) is not null
+                        || !_pilots.TryGetValue((ulong)jumper.Session.SessionId, out var current) || !ReferenceEquals(current, jumper)
+                        || !participants.Contains((jumper.CharacterId, jumper.ShipId))))
+                        throw JumpRefused("NOT_IN_SPACE");
+                    foreach (var jumper in group) RequirePublicMoveSettled(jumper.Session);
+                    foreach (var jumper in group)
+                    {
+                        var arrival = new ConduitArrival(destination, new(TaskCreationOptions.RunContinuationsAsynchronously));
+                        arrivals.Add(jumper, arrival);
+                        Volatile.Write(ref jumper.ConduitArrival, arrival);
+                    }
+
+                    mayHaveMoved = true;
+                    answer = await RequestConduitJumpAsync(anchor, group, fieldId, destination, passengerShips, boundObjectId,
+                        CancellationToken.None, reply => mayHaveMoved = reply.Accepted);
+
+                    SimMessage?[] receipts;
+                    try
+                    {
+                        receipts = await Task.WhenAll(arrivals.Values.Select(arrival => arrival.Receipt.Task))
+                            .WaitAsync(SimClient.DefaultRequestTimeout);
+                    }
+                    catch (TimeoutException)
+                    {
+                        throw JumpRefused("SCENE_NOT_FOUND");
+                    }
+                    if (receipts.Any(receipt => receipt is not SimJumped))
+                    {
+                        mayHaveMoved = receipts.Any(receipt => receipt is not SimRefused);
+                        throw BridgeRefusal(receipts.OfType<SimRefused>().FirstOrDefault()?.Reason);
+                    }
+                }, cancellationToken);
+
+            if (result.Moved is not { } moved)
+                throw result.Refusal switch
+                {
+                    "JUMP_COOLDOWN" => Notify("Your jump drive is still cooling down."),
+                    "NOT_ENOUGH_FUEL" => Notify("Your ship does not have enough jump fuel."),
+                    _ => JumpRefused(result.Refusal),
+                };
+
+            committed = true;
+            var departedAtMs = _nowUnixMs();
+            foreach (var (jumper, arrival) in arrivals)
+            {
+                await CancelDepartedShipCountdownAsync(jumper.ShipId, departedAtMs);
+                await FinishJumpAsync(jumper, (SimJumped)(await arrival.Receipt.Task)!, moved[jumper.CharacterId].Move);
+            }
+
+            return (answer, moved.ToDictionary(entry => entry.Key, entry => entry.Value.Fatigue));
+        }
+        finally
+        {
+            foreach (var jumper in arrivals.Keys)
+            {
+                if (!committed && mayHaveMoved)
+                {
+                    // Keep ignoring late arrivals for the old pilot until its session is removed.
+                    jumper.Session.Close();
+                    continue;
+                }
+                if (!committed) jumper.CynoJumpPending = false;
+                Volatile.Write(ref jumper.ConduitArrival, null);
+            }
+        }
     }
 
     private static MachoWrappedException BridgeRefusal(string? reason) => reason switch

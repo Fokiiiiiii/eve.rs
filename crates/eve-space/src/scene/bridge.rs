@@ -159,10 +159,11 @@ impl Scene {
         if self.warp_disrupted_at(anchor.ship.position, now) {
             return refused("WARP_DISRUPTED_BY_BUBBLE");
         }
-        let mut ships: Vec<SessionId> = Vec::new();
+        let mut ships = Vec::with_capacity(passengers.len() + 1);
+        ships.push(session);
         for ship_id in passengers {
             let Some((&passenger, pilot)) =
-                self.pilots.iter().find(|(s, p)| **s != session && p.ship.spec.ship_id == *ship_id)
+                self.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == *ship_id)
             else {
                 return refused("PASSENGER_NOT_IN_SPACE");
             };
@@ -183,15 +184,13 @@ impl Scene {
             }
             ships.push(passenger);
         }
+        // Validate the full roster before assigning the shared departure. An overlapping conduit
+        // will see the pending jump on any of these pilots during its own validation.
         let stamp = self.next_stamp(now);
-        let mut out = self.leave_for_field(session, field_id, destination_system, code, stamp, now);
-        if out.iter().any(|o| matches!(o, Out::Refused { .. })) {
-            return out;
-        }
-        for passenger in ships {
-            out.extend(self.leave_for_field(passenger, field_id, destination_system, code, stamp, now));
-        }
-        out
+        ships
+            .into_iter()
+            .flat_map(|pilot| self.leave_for_field(pilot, field_id, destination_system, code, stamp, now))
+            .collect()
     }
 
     /// The bridge of the ship `bridge_ship_id` to the field `field_id` in `destination_system`, open now: where it is and its range.

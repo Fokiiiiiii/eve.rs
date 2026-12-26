@@ -552,7 +552,7 @@ public sealed partial class SpaceSessions
     /// order (the objects bound to the old system let go, the ship's item, the jump cloak, the session change). The client then binds the ballpark
     /// of the new system, and the simulation sends it the scene.
     /// </summary>
-    private async Task FinishJumpAsync(Pilot pilot, SimJumped jumped)
+    private async Task FinishJumpAsync(Pilot pilot, SimJumped jumped, SpaceMove? committedMove = null)
     {
         var session = pilot.Session;
         var inspectContraband = pilot.InspectContrabandOnJumpArrival;
@@ -563,6 +563,8 @@ public sealed partial class SpaceSessions
             var transition = await _transitions.ExecuteAsync(
                 token =>
                 {
+                    if (committedMove is not null)
+                        return Task.FromResult(SpaceTransition.Done(committedMove));
                     var place = _systems.Get(jumped.ToSystem);
                     return _ships.JumpAsync(
                         pilot.CharacterId,
@@ -576,7 +578,7 @@ public sealed partial class SpaceSessions
                 {
                     await CancelRepairsAsync(pilot, token);
                     // A gate has no jump-drive spool. Only field arrivals carry a zero departure gate.
-                    if (jumped.FromGate == 0 && JumpDrive is { } drive)
+                    if (committedMove is null && jumped.FromGate == 0 && JumpDrive is { } drive)
                     {
                         await drive.ArrivedAsync(pilot.CharacterId, token);
                     }

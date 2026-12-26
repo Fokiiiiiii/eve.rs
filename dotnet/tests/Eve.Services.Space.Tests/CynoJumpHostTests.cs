@@ -688,9 +688,29 @@ public class CynoJumpHostTests
     private static SpaceConduits Conduits(Rig rig, long passengerCharacter, ClientSession passengerSession) =>
         Conduits(rig, id => id == passengerCharacter ? passengerSession : null);
 
-    private static SpaceConduits Conduits(Rig rig, Func<long, ClientSession?>? sessionOf = null, double distance = 1) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(distance), rig.Skills, rig.Source, rig.Space,
-        rig.FleetStore, () => rig.Now, null, sessionOf);
+    private static SpaceConduits Conduits(Rig rig, Func<long, ClientSession?>? sessionOf = null, double distance = 1)
+    {
+        rig.Sim.ConduitJumpHandler ??= (command, _) => Task.FromResult(ArriveConduit(rig, command));
+        return new(rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema),
+            Systems(distance), rig.Skills, rig.Source, rig.Space, rig.FleetStore, () => rig.Now, null, sessionOf);
+    }
+
+    private static ulong[] ConduitSessions(Rig rig, SimCommand command) =>
+        command.Args.ToArray().Skip(3)
+            .Select(ship => (ulong)rig.Space.SessionOfShip((long)ship)!.SessionId)
+            .Prepend(command.SessionId).ToArray();
+
+    private static CommandReply ArriveConduit(Rig rig, SimCommand command)
+    {
+        var reply = rig.Sim.CynoJumpAnswer;
+        if (!reply.Accepted)
+            return reply;
+
+        var destination = (int)command.Args.ToArray()[1];
+        foreach (var jumper in ConduitSessions(rig, command))
+            rig.Sim.Say(new SimJumped(jumper, Origin, 0, destination, 0));
+        return reply with { DestinationSystem = destination };
+    }
 
     /// <summary>A fleetmate joins a fleet by an invitation to its wing and squad (the fleet tests' pattern).</summary>
     private static async Task JoinFleetAsync(Rig rig, long fleet, long leader, long character)
@@ -1137,30 +1157,148 @@ public class CynoJumpHostTests
         }, timers.Args);
     }
 
-    [PgFact]
-    public async Task A_conduit_jump_reserves_fuel_and_fatigue_before_the_simulation()
+    [PgTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_conduit_does_not_commit_fuel_fatigue_or_location_if_arrival_fails(bool industrial, bool interrupted)
     {
         await using var rig = await Rig.CreateAsync();
-        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, hull: Redeemer, fuelType: Helium, generator: CovertGenerator);
-        await FleetOfAsync(rig, character.CharacterId);
-        await BeaconAsync(rig, Field, character.CharacterId, ship, 59_630, anchored: true);
-        rig.Sim.Heard.Clear();
-        bool? competingDebit = null;
-        rig.Sim.ConduitJumpHandler = async (_, cancellationToken) =>
+        var fuelType = industrial ? Oxygen : Helium;
+        var (session, anchor, ship, _) = await JumperAsync(rig, 50_000, hull: industrial ? Rorqual : Redeemer,
+            fuelType: fuelType, generator: industrial ? IndustrialGenerator : CovertGenerator);
+        await FleetOfAsync(rig, anchor.CharacterId);
+        await LightAsync(rig, Field, anchor.CharacterId, ship, industrial ? IndustrialField : 21_094);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(anchor.CharacterId))!.Value;
+        var (passengerSession, passenger, passengerShip, _) = await JumperAsync(rig, 0,
+            hull: industrial ? Porpoise : Redeemer, account: 2, name: "Passenger", sessionId: 2);
+        await JoinFleetAsync(rig, fleet, anchor.CharacterId, passenger.CharacterId);
+        rig.Space.Conduits = Conduits(rig, passenger.CharacterId, passengerSession);
+        var bound = await rig.BindBeyonceAsync(session);
+        var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
+        var prior = new JumpFatigueState(rig.Now + 10 * Minute, rig.Now);
+        await SetFatigueAsync(rig, anchor.CharacterId, prior);
+        await SetFatigueAsync(rig, passenger.CharacterId, prior);
+        var started = new TaskCompletionSource<SimCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Sim.ConduitJumpHandler = (command, _) =>
         {
-            competingDebit = await rig.Ships.DebitFuelAsync(character.CharacterId, ship, Helium, 50_000, cancellationToken);
-            return rig.Sim.CynoJumpAnswer;
+            started.TrySetResult(command);
+            return Task.FromResult(rig.Sim.CynoJumpAnswer with { DestinationSystem = Destination });
         };
 
-        await Conduits(rig).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
+        var jump = rig.RegisteredCallAsync(session, bound, "CmdGroupJumpToFleetModuleBeacon",
+            new PyLong(anchor.CharacterId), new PyLong(Field), new PyInt(Destination));
+        var request = await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var members = ConduitSessions(rig, request);
+        Assert.Equal(2, members.Length);
+        try
+        {
+            if (interrupted)
+                rig.Sim.Say(new SimJumped(members[0], Origin, 0, Destination, 0));
 
-        Assert.False(competingDebit);
-        Assert.Equal(50_000 - 1_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
-        Assert.NotEqual(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId));
+            Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, fuelType));
+            Assert.Equal(prior, await fatigue.GetAsync(anchor.CharacterId));
+            Assert.Equal(prior, await fatigue.GetAsync(passenger.CharacterId));
+            Assert.Equal(Origin, (await rig.Items.GetAsync(ship))!.LocationId);
+            Assert.Equal(Origin, (await rig.Items.GetAsync(passengerShip))!.LocationId);
+        }
+        finally
+        {
+            if (interrupted)
+                rig.Sim.LoseLink();
+            else
+                foreach (var member in members)
+                    rig.Sim.Say(new SimRefused(member, SimCommands.ConduitJump, "DESTINATION_UNAVAILABLE"));
+        }
+
+        await Assert.ThrowsAnyAsync<MachoWrappedException>(async () => await jump.WaitAsync(TimeSpan.FromSeconds(10)));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, fuelType));
+        Assert.Equal(prior, await fatigue.GetAsync(anchor.CharacterId));
+        Assert.Equal(prior, await fatigue.GetAsync(passenger.CharacterId));
+        Assert.Equal(Origin, (await rig.Characters.GetAsync(anchor.CharacterId))!.SolarSystemId);
+        Assert.Equal(Origin, (await rig.Characters.GetAsync(passenger.CharacterId))!.SolarSystemId);
+        Assert.Equal(Origin, (await rig.Items.GetAsync(ship))!.LocationId);
+        Assert.Equal(Origin, (await rig.Items.GetAsync(passengerShip))!.LocationId);
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnGroupJumpAnchorActivated");
+        Assert.DoesNotContain(Events.Of(passengerSession), e => e.Name == "OnGroupJumpedPassenger");
     }
 
     [PgFact]
-    public async Task A_simulation_refusal_of_a_conduit_jump_restores_fuel_and_prior_fatigue()
+    public async Task Overlapping_Rorqual_conduits_move_the_passenger_once_and_charge_only_the_winner()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (first, firstPilot, firstShip, _) = await JumperAsync(rig, 50_000, hull: Rorqual,
+            fuelType: Oxygen, generator: IndustrialGenerator);
+        var (second, secondPilot, secondShip, _) = await JumperAsync(rig, 50_000, hull: Rorqual,
+            fuelType: Oxygen, generator: IndustrialGenerator, account: 2, name: "Second anchor", sessionId: 2);
+        var (rider, passenger, passengerShip, _) = await JumperAsync(rig, 0,
+            hull: Porpoise, account: 3, name: "Passenger", sessionId: 3);
+        await FleetOfAsync(rig, firstPilot.CharacterId);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(firstPilot.CharacterId))!.Value;
+        await JoinFleetAsync(rig, fleet, firstPilot.CharacterId, secondPilot.CharacterId);
+        await JoinFleetAsync(rig, fleet, firstPilot.CharacterId, passenger.CharacterId);
+        await LightAsync(rig, Field, firstPilot.CharacterId, firstShip, IndustrialField);
+
+        var firstCommand = new TaskCompletionSource<SimCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
+        var now = rig.Now;
+        await SetFatigueAsync(rig, passenger.CharacterId, new JumpFatigueState(now + 10 * Minute, now));
+        rig.Space.Conduits = Conduits(rig, passenger.CharacterId, rider);
+        var firstBound = await rig.BindBeyonceAsync(first);
+        var secondBound = await rig.BindBeyonceAsync(second);
+        rig.Sim.ConduitJumpHandler = (command, _) =>
+        {
+            if (command.SessionId != (ulong)first.SessionId)
+                return Task.FromResult(ArriveConduit(rig, command));
+            firstCommand.TrySetResult(command);
+            return Task.FromResult(rig.Sim.CynoJumpAnswer with { DestinationSystem = Destination });
+        };
+
+        var winner = rig.RegisteredCallAsync(first, firstBound, "CmdGroupJumpToFleetModuleBeacon",
+            new PyLong(firstPilot.CharacterId), new PyLong(Field), new PyInt(Destination));
+        var request = await firstCommand.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var loser = rig.RegisteredCallAsync(second, secondBound, "CmdGroupJumpToFleetModuleBeacon",
+            new PyLong(firstPilot.CharacterId), new PyLong(Field), new PyInt(Destination));
+        try
+        {
+            // The first command has been accepted without arrival. Wait until the other host call is
+            // trying to lock the same passenger before letting the simulation finish the first jump.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var connection = await rig.Source.OpenConnectionAsync(timeout.Token);
+            await using var waiting = new Npgsql.NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+                    AND classid::bigint = ($1::bigint >> 32) AND objid::bigint = ($1::bigint & 4294967295)
+                )
+                """, connection);
+            waiting.Parameters.Add(new Npgsql.NpgsqlParameter { Value = passenger.CharacterId });
+            while (await waiting.ExecuteScalarAsync(timeout.Token) is not true)
+                await Task.Delay(10, timeout.Token);
+        }
+        finally
+        {
+            ArriveConduit(rig, request);
+        }
+
+        await winner.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAnyAsync<MachoWrappedException>(async () => await loser.WaitAsync(TimeSpan.FromSeconds(10)));
+        var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), item => item.Code == SimCommands.ConduitJump);
+        Assert.Equal(new double[] { Field, Destination, 10_000, passengerShip }, command.Args.ToArray());
+        Assert.Equal(45_000, await rig.Ships.FuelHeldAsync(firstPilot.CharacterId, firstShip, Oxygen));
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(secondPilot.CharacterId, secondShip, Oxygen));
+        Assert.Equal(JumpFatigueState.None, await fatigue.GetAsync(secondPilot.CharacterId));
+        var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(10 * Minute, 0.1);
+        Assert.Equal(new JumpFatigueState(now + fatigueMs, now + cooldownMs, now), await fatigue.GetAsync(passenger.CharacterId));
+        Assert.Equal(Destination, (await rig.Items.GetAsync(firstShip))!.LocationId);
+        Assert.Equal(Origin, (await rig.Items.GetAsync(secondShip))!.LocationId);
+        Assert.Equal(Destination, (await rig.Items.GetAsync(passengerShip))!.LocationId);
+        Assert.Single(Events.Of(rider), e => e.Name == "OnGroupJumpedPassenger");
+    }
+
+    [PgFact]
+    public async Task A_simulation_refusal_of_a_conduit_jump_preserves_fuel_and_prior_fatigue()
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000, hull: Redeemer, fuelType: Helium, generator: CovertGenerator);

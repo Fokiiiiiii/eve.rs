@@ -31,8 +31,15 @@ public sealed class PgJumpFatigueStore
     public async Task<JumpFatigueState> GetAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await GetAsync(connection, null, characterId, cancellationToken);
+    }
+
+    internal async Task<JumpFatigueState> GetAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, long characterId, CancellationToken cancellationToken)
+    {
+        var rowLock = transaction is null ? "" : " FOR UPDATE";
         await using var command = new NpgsqlCommand(
-            $"SELECT fatigue_until_ms, cooldown_until_ms, updated_at_ms FROM {_schema}.jump_fatigue WHERE character_id = $1", connection);
+            $"SELECT fatigue_until_ms, cooldown_until_ms, updated_at_ms FROM {_schema}.jump_fatigue WHERE character_id = $1{rowLock}", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)

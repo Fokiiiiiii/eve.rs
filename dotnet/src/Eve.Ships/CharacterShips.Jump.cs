@@ -63,49 +63,46 @@ public sealed partial class CharacterShips
         await transaction.CommitAsync(cancellationToken);
     }
 
-    /// <summary>
-    /// A conduit jump's isotopes and the fatigue of every ship in it, in one transaction: the anchor's fuel is taken (the fuel bay first) and each ship's new
-    /// fatigue state is written (the anchor included), or none is. False, with nothing changed, when the anchor holds too little fuel.
-    /// </summary>
-    public async Task<bool> DebitGroupJumpAsync(
+    /// <summary>Commits the entire conduit arrival, its anchor's fuel, and every pilot's timers together.</summary>
+    public async Task<(Dictionary<long, (SpaceMove Move, JumpFatigueState Fatigue)>? Moved, string? Refusal)> CommitGroupJumpAsync(
         PgJumpFatigueStore fatigue, long anchorCharacterId, long anchorShipId, int fuelTypeId, long quantity,
-        IReadOnlyDictionary<long, JumpFatigueState> states, CancellationToken cancellationToken = default)
+        IReadOnlyList<(long CharacterId, long ShipId)> participants, int origin, int destination, int constellation, int region,
+        Func<long, JumpFatigueState, JumpFatigueState?> afterJump, Func<CancellationToken, Task> confirmArrival,
+        CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        foreach (var character in states.Keys.Append(anchorCharacterId).Distinct().OrderBy(id => id))
-        {
-            await LockAsync(connection, transaction, character, cancellationToken);
-        }
-        if (await TakeFuelAsync(connection, transaction, anchorCharacterId, anchorShipId, fuelTypeId, quantity, cancellationToken) > 0)
-        {
-            return false;
-        }
-        foreach (var (character, state) in states)
-        {
-            await fatigue.SaveAsync(connection, transaction, character, state, cancellationToken);
-        }
-        await transaction.CommitAsync(cancellationToken);
-        return true;
-    }
 
-    /// <summary>Restores a refused conduit jump's fuel and every participant's prior fatigue in one transaction.</summary>
-    public async Task RestoreGroupJumpAsync(
-        PgJumpFatigueStore fatigue, long anchorCharacterId, long anchorShipId, int fuelTypeId, long quantity,
-        IReadOnlyDictionary<long, JumpFatigueState> priorStates, CancellationToken cancellationToken = default)
-    {
-        await statics.EnsureTypesAsync([fuelTypeId], cancellationToken);
-        var group = statics.Type(fuelTypeId) is { } fuel ? statics.GroupName(fuel.GroupId) : "";
-        var flag = FuelBayGroups.Contains(group, StringComparer.OrdinalIgnoreCase) ? FuelBayFlag : CargoFlag;
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        foreach (var character in priorStates.Keys.Append(anchorCharacterId).Distinct().OrderBy(id => id))
-            await LockAsync(connection, transaction, character, cancellationToken);
-        if (await items.GetAsync(anchorShipId, cancellationToken) is { OwnerId: var owner } && owner == anchorCharacterId)
-            await items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(fuelTypeId, anchorCharacterId, anchorShipId, flag, quantity, Singleton: false), cancellationToken);
-        foreach (var (character, state) in priorStates)
-            await fatigue.SaveAsync(connection, transaction, character, state, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        var ordered = participants.OrderBy(member => member.CharacterId).ToArray();
+        foreach (var (characterId, _) in ordered)
+            await LockAsync(connection, transaction, characterId, cancellationToken);
+
+        var moved = new Dictionary<long, (SpaceMove Move, JumpFatigueState Fatigue)>();
+        foreach (var (characterId, shipId) in ordered)
+        {
+            if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character
+                || character.ShipId != shipId || character.SolarSystemId != origin
+                || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship
+                || ship.OwnerId != characterId || ship.LocationId != origin || ship.Flag != InSpaceFlag)
+                return (null, "NOT_IN_SPACE");
+
+            var prior = await fatigue.GetAsync(connection, transaction, characterId, cancellationToken);
+            if (afterJump(characterId, prior) is not { } next)
+                return (null, "JUMP_COOLDOWN");
+
+            await fatigue.SaveAsync(connection, transaction, characterId, next, cancellationToken);
+            var arrival = await MoveJumpAsync(connection, transaction, character, ship, destination, constellation, region, cancellationToken);
+            moved.Add(characterId, (arrival, next));
+        }
+
+        if (await TakeFuelAsync(connection, transaction, anchorCharacterId, anchorShipId, fuelTypeId, quantity, cancellationToken) > 0)
+            return (null, "NOT_ENOUGH_FUEL");
+
+        // The immediate conduit uses the simulation's normal arrival receipts. A refusal, link loss
+        // or host restart before all receipts leaves the transaction uncommitted.
+        await confirmArrival(cancellationToken);
+        await transaction.CommitAsync(CancellationToken.None);
+        return (moved, null);
     }
 
     /// <summary>

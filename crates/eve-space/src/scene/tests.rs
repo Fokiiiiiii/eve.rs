@@ -3878,6 +3878,13 @@ fn a_conduit_jump_takes_the_fleet_ships_in_its_range_with_it_at_once() {
     let mut scene = scene_by_a_gate();
     let passenger = add_other_ship(&mut scene);
     let passenger_ship = spec().ship_id + 1;
+    let contender = SESSION + 2;
+    let mut other = spec();
+    other.ship_id += 2;
+    other.character_id += 2;
+    other.owner_id += 2;
+    other.modules[0].item_id += 2;
+    scene.undock(contender, other, STATION, NOON).unwrap();
     let destination = other_scene().solar_system_id();
     let told = scene.command(SESSION, conduit_jump(CYNO_FIELD, destination, &[passenger_ship]), NOON);
     assert!(
@@ -3888,8 +3895,13 @@ fn a_conduit_jump_takes_the_fleet_ships_in_its_range_with_it_at_once() {
         told.iter().any(|o| matches!(o, Out::Jumping { session, command: 32, .. } if *session == passenger)),
         "{told:?}"
     );
+    assert_eq!(
+        refused_by(&scene.command(contender, conduit_jump(CYNO_FIELD, destination, &[passenger_ship]), NOON)),
+        "STARGATE_JUMP_IN_PROGRESS"
+    );
     let (travellers, _) = scene.due_jumps(NOON + seconds(1));
     let sessions: Vec<SessionId> = travellers.iter().map(|t| t.session).collect();
+    assert_eq!(sessions.len(), 2);
     assert!(sessions.contains(&SESSION) && sessions.contains(&passenger), "both leave at once: {sessions:?}");
     assert!(travellers.iter().all(|t| t.to_field == Some(CYNO_FIELD) && t.to_system == destination));
 }

@@ -122,7 +122,7 @@ public sealed class SpaceConduits(
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
             throw Notify("Your ship does not have enough jump fuel.");
 
-        var passengers = new List<(long Character, long Ship, ClientSession Session, JumpFatigueState Prior, JumpFatigueState Next)>();
+        var passengers = new List<(long Character, long Ship, ClientSession Session, double Multiplier)>();
         var members = await fleets.MembersAsync(fleet.Value, cancellationToken);
         foreach (var member in members)
         {
@@ -144,8 +144,7 @@ public sealed class SpaceConduits(
             if (memberState.CooldownUntilMs > now)
                 continue;
             var memberMultiplier = memberFitting.World.Get(memberShip, JumpDriveRules.FatigueMultiplierAttribute);
-            var (memberFatigue, memberCooldown) = JumpDriveRules.AfterJump(Math.Max(0, memberState.FatigueUntilMs - now), lightYears * memberMultiplier);
-            passengers.Add((member.CharacterId, memberShip, memberSession, memberState, new JumpFatigueState(now + memberFatigue, now + memberCooldown, now)));
+            passengers.Add((member.CharacterId, memberShip, memberSession, memberMultiplier));
         }
 
         var latest = await fleets.MembersAsync(fleet.Value, cancellationToken);
@@ -155,46 +154,42 @@ public sealed class SpaceConduits(
         var consenting = latest.Where(member => member.AcceptsConduitJumps).Select(member => member.CharacterId).ToHashSet();
         passengers.RemoveAll(passenger => !consenting.Contains(passenger.Character));
 
-        var anchorMultiplier = flown.World.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute);
-        var (anchorFatigue, anchorCooldown) = JumpDriveRules.AfterJump(Math.Max(0, anchorState.FatigueUntilMs - now), lightYears * anchorMultiplier);
-        var states = new Dictionary<long, JumpFatigueState> { [character] = new JumpFatigueState(now + anchorFatigue, now + anchorCooldown, now) };
-        foreach (var passenger in passengers)
-            states[passenger.Character] = passenger.Next;
+        var distances = passengers.ToDictionary(passenger => passenger.Character,
+            passenger => lightYears * passenger.Multiplier);
+        distances.Add(character, lightYears * flown.World.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute));
+        var participants = passengers.Select(passenger => (passenger.Character, passenger.Ship)).Append((character, shipId)).ToArray();
 
-        var priorStates = new Dictionary<long, JumpFatigueState> { [character] = anchorState };
-        foreach (var passenger in passengers)
-            priorStates[passenger.Character] = passenger.Prior;
-        if (!await ships.DebitGroupJumpAsync(fatigue, character, shipId, (int)fuelType, quantity, states, cancellationToken))
-            throw Notify("Your ship does not have enough jump fuel.");
+        long? activationTime = null;
+        JumpFatigueState? AfterJump(long id, JumpFatigueState locked)
+        {
+            var jumpAt = activationTime ??= nowUnixMs();
+            if (locked.CooldownUntilMs > jumpAt)
+                return null;
+            var (fatigueMs, cooldownMs) = JumpDriveRules.AfterJump(Math.Max(0, locked.FatigueUntilMs - jumpAt), distances[id]);
+            return new JumpFatigueState(jumpAt + fatigueMs, jumpAt + cooldownMs, jumpAt);
+        }
+
         PyValue answer;
-        var accepted = false;
+        IReadOnlyDictionary<long, JumpFatigueState> states;
         try
         {
-            answer = await space.ConduitJumpAsync(session, shipId, fieldId, destinationSystem, passengers.Select(passenger => passenger.Ship).ToArray(), boundObjectId, cancellationToken,
-                () => accepted = true);
+            (answer, states) = await space.SettleConduitJumpAsync(session, character, shipId, fieldId, origin, destinationSystem,
+                boundObjectId, fatigue, (int)fuelType, quantity, participants, AfterJump, cancellationToken);
         }
-        catch when (!accepted)
+        catch (Exception error) when (error is not MachoWrappedException and not OperationCanceledException)
         {
-            try
-            {
-                await ships.RestoreGroupJumpAsync(fatigue, character, shipId, (int)fuelType, quantity, priorStates, CancellationToken.None);
-            }
-            catch (Exception restoreError)
-            {
-                log?.Invoke($"the conduit fuel and fatigue of ship {shipId} could not be restored after refusal: {restoreError.Message}");
-            }
+            log?.Invoke($"conduit settlement for ship {shipId} failed: {error.Message}");
             throw;
         }
 
-        // the anchor pilot's client replaces its cached jump timers with the fatigue just written, once the simulation has taken the jump
-        SpaceBridges.SendJumpTimers(session, states[character], now);
+        SpaceBridges.SendJumpTimers(session, states[character], states[character].UpdatedAtMs);
         session.SendNotification("OnGroupJumpAnchorActivated", "clientID", new PyInt(destinationSystem), new PyInt(passengers.Count));
         foreach (var passenger in passengers)
         {
             sessionOf?.Invoke(passenger.Character)?.SendNotification(
                 "OnGroupJumpedPassenger", "clientID", new PyLong(character), new PyInt(destinationSystem));
-            // the passenger's client replaces its cached jump timers with the fatigue the debit wrote for it
-            SpaceBridges.SendJumpTimers(passenger.Session, passenger.Next, now);
+            var state = states[passenger.Character];
+            SpaceBridges.SendJumpTimers(passenger.Session, state, state.UpdatedAtMs);
         }
         return answer;
     }

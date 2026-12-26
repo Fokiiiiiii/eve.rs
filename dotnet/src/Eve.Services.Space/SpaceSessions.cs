@@ -89,6 +89,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public bool InspectContrabandOnJumpArrival;
         public long PendingStructureJump;
         public bool CynoJumpPending;
+        public ConduitArrival? ConduitArrival;
         public bool CynoArrival;
         public long TetherDelayUntilMs;
         public long TetherStructureId;
@@ -1487,7 +1488,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     Interlocked.Increment(ref jumper.LinkInterruptions);
                     EndTetherPilot(jumper);
                     FlushProjectHits(jumper.ShipId);
-                    Background(() => FinishJumpAsync(jumper, jumped));
+                    if (jumped.FromGate == 0 && Volatile.Read(ref jumper.ConduitArrival) is { } arrival
+                        && jumped.ToSystem == arrival.Destination)
+                        arrival.Receipt.TrySetResult(jumped);
+                    else
+                        Background(() => FinishJumpAsync(jumper, jumped));
                     break;
                 case SimAbyssalFieldMembership membership:
                     Background(() => ApplyAbyssalFieldMembershipAsync(membership));
@@ -1640,6 +1645,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
                     Interlocked.Exchange(ref failedPilot.PendingStructureJump, 0);
                     _log?.Invoke($"the simulation refused arrival of session {failedJump.SessionId}: {failedJump.Reason}");
+                    break;
+                case SimRefused { Command: SimCommands.ConduitJump, Reason: "DESTINATION_UNAVAILABLE" } failedConduit
+                    when _pilots.TryGetValue(failedConduit.SessionId, out var conduitPilot)
+                    && Volatile.Read(ref conduitPilot.ConduitArrival) is { } failedArrival:
+                    failedArrival.Receipt.TrySetResult(failedConduit);
                     break;
                 case SimRefused refused:
                     _log?.Invoke($"the simulation refused command {refused.Command} of session {refused.SessionId}: {refused.Reason}");
@@ -1829,7 +1839,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         _firstAttacks.Clear();
         _warping.Clear();
         foreach (var pilot in _pilots.Values)
+        {
+            Volatile.Read(ref pilot.ConduitArrival)?.Receipt.TrySetResult(null);
             pilot.EffectCycles.Clear();
+        }
         ForgetMutadaptiveSpools();
 
         var abyssal = new List<(AbyssalSimulationParticipantLost Participant, Pilot? Pilot, AbyssalOfflineResident? Offline)>();
@@ -1883,6 +1896,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
         foreach (var pilot in _pilots.Values.ToArray())
         {
+            if (Volatile.Read(ref pilot.ConduitArrival) is not null)
+            {
+                pilot.Session.Close();
+                continue;
+            }
             Background(async () =>
             {
                 var character = pilot.Session.CharacterId is { } id ? id : pilot.CharacterId;
@@ -2013,6 +2031,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (!((ICollection<KeyValuePair<ulong, Pilot>>)_pilots).Remove(new(id, currentPilot)))
             return;
         var pilot = currentPilot;
+        var conduitArrival = Volatile.Read(ref pilot.ConduitArrival);
+        conduitArrival?.Receipt.TrySetResult(null);
         FlushProjectHits(pilot.ShipId);
         await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
         try { await CancelShipSelfDestructAsync(pilot.ShipId, CancellationToken.None); }
@@ -2048,8 +2068,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 _log?.Invoke($"the rounds of character {pilot.CharacterId} could not be written on disconnect: {error.Message}");
             }
 
-            var retainForCombatLogoff = combatLogoffUntil is { } until && until > _nowUnixMs();
-            var spaceStateSaved = chargesSaved && !abyssalResident && await SaveSpaceStateAsync(
+            // A conduit with an unresolved arrival may already be in the other scene. Keep the committed location.
+            var retainForCombatLogoff = conduitArrival is null && combatLogoffUntil is { } until && until > _nowUnixMs();
+            var spaceStateSaved = conduitArrival is null && chargesSaved && !abyssalResident && await SaveSpaceStateAsync(
                 pilot,
                 retainForCombatLogoff ? combatLogoffUntil!.Value : long.MaxValue,
                 retainForCombatLogoff ? SpaceItemKind.CombatLogoffShip : SpaceItemKind.ActiveShip).ConfigureAwait(false);
@@ -2078,7 +2099,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             _log?.Invoke(abyssalResident
                 ? $"Abyssal pilot {pilot.CharacterId} disconnected in run {pilot.AbyssalContentId}; the resident ship remains in its room scene"
                 : $"pilot {pilot.CharacterId} left space in system {pilot.SolarSystemId} (session {id}): position saved {spaceStateSaved}");
-            if (!abyssalResident && !spaceStateSaved && chargesSaved && !retainForCombatLogoff)
+            if (conduitArrival is null && !abyssalResident && !spaceStateSaved && chargesSaved && !retainForCombatLogoff)
             {
                 _log?.Invoke($"pilot {pilot.CharacterId} (session {id}): the ship is recovered to its station, its position was not saved");
                 await _ships.RecoverFromSpaceAsync(pilot.CharacterId, PlaceOfStation, CancellationToken.None).ConfigureAwait(false);
@@ -2092,7 +2113,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             if (!abyssalResident)
             {
-                _sim.Leave(id, combatLogoffUntil is { } until && until > _nowUnixMs()
+                _sim.Leave(id, conduitArrival is null && combatLogoffUntil is { } until && until > _nowUnixMs()
                     ? LeaveWhy.CombatLogoff
                     : LeaveWhy.LoggedOff);
             }

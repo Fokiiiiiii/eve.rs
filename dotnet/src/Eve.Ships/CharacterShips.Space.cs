@@ -271,17 +271,24 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NOT_IN_SPACE");
         }
-        await items.MoveAsync(connection, transaction, ship.Id, solarSystemId, InSpaceFlag, cancellationToken);
-        await characters.SetLocationAsync(connection, transaction, characterId, solarSystemId, constellationId, regionId, cancellationToken);
-        await WriteTransitionAsync(connection, transaction,
-            new ShipTransitionEvent("gate-jump", characterId, ship.Id, null, ship.LocationId, ship.Flag,
-                solarSystemId, InSpaceFlag), cancellationToken);
+        var moved = await MoveJumpAsync(connection, transaction, character, ship, solarSystemId, constellationId, regionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return SpaceTransition.Done(new SpaceMove(
+        return SpaceTransition.Done(moved);
+    }
+
+    private async Task<SpaceMove> MoveJumpAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        Character character, Item ship, int solarSystemId, int constellationId, int regionId, CancellationToken cancellationToken)
+    {
+        await items.MoveAsync(connection, transaction, ship.Id, solarSystemId, InSpaceFlag, cancellationToken);
+        await characters.SetLocationAsync(connection, transaction, character.Id, solarSystemId, constellationId, regionId, cancellationToken);
+        await WriteTransitionAsync(connection, transaction,
+            new ShipTransitionEvent("gate-jump", character.Id, ship.Id, null, ship.LocationId, ship.Flag,
+                solarSystemId, InSpaceFlag), cancellationToken);
+        return new SpaceMove(
             ship with { LocationId = solarSystemId },
             ship.LocationId,
             ship.Flag,
-            character with { SolarSystemId = solarSystemId, ConstellationId = constellationId, RegionId = regionId }));
+            character with { SolarSystemId = solarSystemId, ConstellationId = constellationId, RegionId = regionId });
     }
 
     /// <summary>Prepares a capsule for leaving the docked ship; the client's following Board call switches to it.</summary>

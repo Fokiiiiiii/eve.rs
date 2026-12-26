@@ -1451,11 +1451,19 @@ public class SkillHandlerTests
         var session = Rig.Session(character).Session;
         var first = await rig.CreateItemAsync(new(2838, character, station, 4, 2, false));
         var second = await rig.CreateItemAsync(new(91_009, character, station, 4, 1, true));
+        await rig.GrantAsync(character, (3301, 1, 250));
+        Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, [new(3301, 2)], true, [character]));
         await rig.Handler.UseBoosterAsync(character, first, station, station, null);
+        var trainingStart = (await rig.Training.ViewAsync(character, 34)).State.ActiveStart;
+        rig.Wait(TimeSpan.FromSeconds(1));
+
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Handler.UseBoosterAsync(character, first, station, station, null));
         Assert.Equal("OnlyOneBoosterActiveBody", refused.Error.UserErrorMessage);
+        Assert.Equal(trainingStart, (await rig.Training.ViewAsync(character, 34)).State.ActiveStart);
+
         await rig.Handler.UseBoosterAsync(character, second, station, station, null);
+        Assert.Equal(rig.Training.Now, (await rig.Training.ViewAsync(character, 34)).State.ActiveStart);
 
         var active = Assert.IsType<PyDict>(await Rig.CallAsync(rig.Handler, session, "GetBoosters"));
         Assert.Equal([1L, 2L], active.Entries.Select(entry => Notes.Number(Notes.Fields(entry.Value)["boosterSlot"])).Order());

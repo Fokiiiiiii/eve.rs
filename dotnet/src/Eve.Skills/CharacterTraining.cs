@@ -890,7 +890,7 @@ public sealed class CharacterTraining(
         var rates = RatesOf(characterId, accountId);
         var now = atFileTime;
         var state = await store.LoadAsync(connection, transaction, characterId, cancellationToken);
-        if (!state.Running)
+        if (!state.Running || state.ActiveStart > now)
         {
             return null;
         }
@@ -961,8 +961,8 @@ public sealed class CharacterTraining(
 
     /// <summary>Preserves old-rate training in the transaction that changes the pilot's implants. The caller holds the skill lock.</summary>
     public Task<TrainingUpdate?> RebaseBeforeLearningChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        long characterId, long accountId, CancellationToken cancellationToken) =>
-        SettleAndRebaseLockedAsync(connection, transaction, characterId, accountId, Now, pause: false, cancellationToken);
+        long characterId, long accountId, CancellationToken cancellationToken, long? atFileTime = null) =>
+        SettleAndRebaseLockedAsync(connection, transaction, characterId, accountId, atFileTime ?? Now, pause: false, cancellationToken);
 
     /// <summary>Preserves training through an injection that reaches the Alpha cap. The caller holds the skill lock.</summary>
     public Task<TrainingUpdate?> PauseAtAlphaCapAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

@@ -11,7 +11,7 @@ public sealed class MultipleTrainingSlotExpiry(
     TrainingAnnouncer announcer,
     CharacterSessions sessions,
     Func<long, CancellationToken, Task<IReadOnlyList<long>>> accountCharacters,
-    Func<CancellationToken, Task<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>>? savedSlotExpiries = null)
+    Func<long?, CancellationToken, Task<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>>? savedSlotExpiries = null)
 {
     public const string JobKind = "skills.mctSlotExpiry";
 
@@ -42,7 +42,7 @@ public sealed class MultipleTrainingSlotExpiry(
         if (savedSlotExpiries is null)
             return;
 
-        var slots = await savedSlotExpiries(cancellationToken);
+        var slots = await savedSlotExpiries(null, cancellationToken);
         var expiredSlots = new List<(long AccountId, DateTimeOffset EndsAt)>();
         foreach (var (accountId, endsAt) in slots)
         {
@@ -79,8 +79,8 @@ public sealed class MultipleTrainingSlotExpiry(
     private async Task PauseOverLimitAsync(long accountId, long? expiryFileTime, CancellationToken cancellationToken)
     {
         var characters = await accountCharacters(accountId, cancellationToken);
-        var savedSlots = savedSlotExpiries is null ? [] : await savedSlotExpiries(cancellationToken);
         var historicalBoundary = savedSlotExpiries is null ? null : expiryFileTime;
+        var savedSlots = historicalBoundary is null ? [] : await savedSlotExpiries!(accountId, cancellationToken);
         if (historicalBoundary is { } boundary && !savedSlots.Any(slot =>
                 slot.AccountId == accountId && slot.EndsAt.ToFileTime() == boundary))
             return; // a previous slot expiry was extended and its scheduled job is now stale
@@ -94,7 +94,7 @@ public sealed class MultipleTrainingSlotExpiry(
             var view = historicalBoundary is { } viewAt
                 ? await training.ViewAtAsync(characterId, accountId, viewAt, cancellationToken)
                 : await training.ViewAsync(characterId, accountId, cancellationToken);
-            if (view.State.Running)
+            if (view.State.Running && !(view.State.ActiveStart > historicalBoundary))
                 running.Add((characterId, view.TotalPoints));
         }
 

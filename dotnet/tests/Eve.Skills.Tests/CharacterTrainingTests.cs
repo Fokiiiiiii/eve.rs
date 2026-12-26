@@ -183,6 +183,25 @@ public class CharacterTrainingTests
     }
 
     [PgFact]
+    public async Task A_late_pause_does_not_stop_a_queue_that_started_after_its_boundary()
+    {
+        await using var rig = await TrainingRig.CreateAsync();
+        var boundary = rig.Training.Now;
+        rig.Wait(Minute);
+        var saved = await rig.SavedAsync(await rig.StartAsync(3301));
+        rig.Wait(Minute);
+
+        Assert.Null(await rig.Training.AbortAtAsync(TrainingRig.Character, TrainingRig.Account, boundary));
+
+        var state = await rig.Store.LoadAsync(TrainingRig.Character);
+        Assert.Equal(saved.Update.View.State, state);
+        var view = await rig.Training.ViewAsync(TrainingRig.Character, TrainingRig.Account);
+        Assert.Equal(280, view.Skills.Single(skill => skill.TypeId == 3301).SkillPoints);
+        Assert.Equal(SkillEvents.TrainingStarted,
+            Assert.Single(await rig.Training.HistoryAsync(TrainingRig.Character)).EventType);
+    }
+
+    [PgFact]
     public async Task A_new_character_has_an_empty_queue_and_its_skills_as_stored()
     {
         await using var rig = await TrainingRig.CreateAsync();

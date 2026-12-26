@@ -153,6 +153,34 @@ public class SimulationTests
     }
 
     [Fact]
+    public void A_week_of_colony_production_matches_short_steps_and_a_reload()
+    {
+        const int input = TestCatalog.AqueousLiquids, product = TestCatalog.Water;
+        const long interval = PlanetRules.Hour / 4;
+        var shortSteps = Fixtures.Chain();
+        shortSteps.CreateLink(1, 2, TestCatalog.Link, 0);
+        shortSteps.GmForceInstallProgram(3, input, interval, 7 * 24 * PlanetRules.Hour, 6000, 0.01);
+        shortSteps.CreateRoute(101, [3, 2], input, 6000);
+        shortSteps.CreateRoute(102, [2, 4], input, 3000);
+        shortSteps.CreateRoute(103, [4, 2, 1], product, 20);
+
+        Colony Reload(Colony original) => ColonyDocument.FromJson(ColonyDocument.From(original).ToJson())
+            .ToColony(original.Catalog, original.Field);
+        var oneStep = Reload(shortSteps);
+        for (var hour = 1; hour <= 8 * 24; hour++)
+        {
+            shortSteps.RunTo(Fixtures.Now + hour * PlanetRules.Hour);
+            if (hour == 4 * 24)
+                shortSteps = Reload(shortSteps);
+        }
+        oneStep.RunTo(Fixtures.Now + 8 * 24 * PlanetRules.Hour);
+
+        Assert.Equal(0, oneStep.Pins[3].State);
+        Assert.Equal(2631, oneStep.Pins[1].Contents[product]);
+        Assert.Equal(ColonyDocument.From(oneStep).ToJson(), ColonyDocument.From(shortSteps).ToJson());
+    }
+
+    [Fact]
     public void Calls_before_the_next_processor_cycle_do_not_repeat_a_partial_delivery()
     {
         var colony = Fixtures.Chain();

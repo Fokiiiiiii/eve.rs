@@ -25,6 +25,8 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
     private PlanetStore _store = null!;
     private Colony _colony = null!;
     private PlanetMgrService _service = null!;
+    private long _nowMs;
+    private readonly List<(long Owner, long Planet, bool StillPresent)> _presenceNotices = [];
 
     public async Task InitializeAsync()
     {
@@ -40,10 +42,15 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
         var body = Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(_source, Planet));
         var catalog = await PlanetCatalogLoader.LoadAsync(_source);
         var field = new DeterministicResourceField();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        _colony = new Colony(catalog, field, Planet, body.TypeId, body.Radius, Owner) { CurrentSimTime = Py.FileTimeFromUnixMs(now) };
+        _nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        _colony = new Colony(catalog, field, Planet, body.TypeId, body.Radius, Owner) { CurrentSimTime = Py.FileTimeFromUnixMs(_nowMs) };
         _service = new PlanetMgrService(_source, _store, catalog, field, _items, null!, new PgSkillStore(_source, SkillsSchema),
-            () => now, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, InventorySchema);
+            () => _nowMs, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, InventorySchema,
+            notifyColonyPresence: async (owner, planet) =>
+            {
+                var id = Assert.IsType<PyInt>(planet).Value;
+                _presenceNotices.Add((owner, id, await _store.ReadAsync(owner, id) is not null));
+            });
     }
 
     public async Task DisposeAsync()
@@ -97,6 +104,7 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
             await transaction.CommitAsync();
         }
         Assert.IsType<PyNone>(await _service.UserAbandonPlanet(Call("UserAbandonPlanet")));
+        Assert.Equal((Owner, Planet, false), Assert.Single(_presenceNotices));
         Assert.Null(await _store.ReadAsync(Owner, Planet));
         var remaining = (await _items.InContainerAsync(Planet)).Select(item => item.Id).ToArray();
         Assert.Equal(new[] { foreign, unrelated }.Order(), remaining.Order());
@@ -117,7 +125,7 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
     }
 
     [PgFact]
-    public async Task Expedited_transfer_persists_cargo_and_returns_both_times_without_construction_skills()
+    public async Task Expedited_transfer_uses_the_time_after_waiting_for_the_database()
     {
         AddPin(1, Center, PinKind.CommandCenter);
         AddPin(2, Pad, PinKind.Launchpad);
@@ -129,11 +137,21 @@ public sealed class PlanetCargoChangeTests : IAsyncLifetime
             await _store.SaveAsync(connection, transaction, Owner, Planet, ColonyDocument.From(_colony), _colony.CurrentSimTime);
             await transaction.CommitAsync();
         }
-        var result = Assert.IsType<PyTuple>(await _service.UserTransferCommodities(Call("UserTransferCommodities",
-            PyList.Of(new PyLong(1), new PyLong(2)), new PyDict([new(new PyInt(Commodity), new PyLong(3))]))));
+        Task<PyValue> transferring;
+        await using (var occupied = await _source.OpenConnectionAsync())
+        {
+            transferring = _service.UserTransferCommodities(Call("UserTransferCommodities",
+                PyList.Of(new PyLong(1), new PyLong(2)), new PyDict([new(new PyInt(Commodity), new PyLong(3))]))).AsTask();
+            _nowMs += 60_000;
+        }
+
+        var result = Assert.IsType<PyTuple>(await transferring);
         var saved = Assert.IsType<ColonyDocument>(await _store.ReadAsync(Owner, Planet));
         var source = saved.Pins.Single(pin => pin.Id == 1);
-        Assert.Collection(result.Items, time => Assert.Equal(new PyLong(_colony.CurrentSimTime), time),
+        var transferTime = Py.FileTimeFromUnixMs(_nowMs);
+        Assert.Empty(_presenceNotices);
+        Assert.Equal(transferTime, saved.CurrentSimTime);
+        Assert.Collection(result.Items, time => Assert.Equal(new PyLong(transferTime), time),
             time => Assert.Equal(new PyLong(source.LastRunTime!.Value), time));
         Assert.True(source.LastRunTime > saved.CurrentSimTime);
         Assert.Equal(1L, source.Contents[Commodity]);

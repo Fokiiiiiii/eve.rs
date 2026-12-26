@@ -303,37 +303,37 @@ public static class Training
 
         while (queue.Count > 0)
         {
-            var projection = Project(new QueueState(queue, active, activeStart), current, catalog, rates, now);
-            if (projection.Entries.FirstOrDefault() is not { } line)
-            {
-                break;
-            }
-            if (!current.TryGetValue(line.TypeId, out var skill))
+            var entry = queue[0];
+            if (!current.TryGetValue(entry.TypeId, out var skill) || catalog.Get(entry.TypeId) is not { } type)
             {
                 Drop();
                 continue;
             }
-            if (skill.Level >= line.ToLevel || skill.SkillPoints >= line.DestinationPoints)
+            var destination = SkillPoints.ForTraining(type.Rank, entry.ToLevel);
+            if (skill.Level >= entry.ToLevel || skill.SkillPoints >= destination)
             {
                 Drop();
                 continue;
             }
-            if (!active || line.End is not { } end || end > now)
-            {
+            if (!active)
                 break;
-            }
 
-            var rank = catalog.Get(line.TypeId)?.Rank ?? 1;
-            var trained = new CharacterSkill(line.TypeId, SkillPoints.LevelAt(rank, line.DestinationPoints), line.DestinationPoints);
-            current[line.TypeId] = trained;
+            var levelStart = SkillPoints.ForTraining(type.Rank, entry.ToLevel - 1);
+            var startPoints = skill.Level == entry.ToLevel - 1 ? Math.Max(levelStart, skill.SkillPoints) : levelStart;
+            var start = activeStart ?? now;
+            var end = start + DurationAcrossBoundaries(type, destination - startPoints, start, rates).DurationTicks;
+            if (end > now)
+                break;
+            var trained = new CharacterSkill(entry.TypeId, SkillPoints.LevelAt(type.Rank, destination), destination);
+            current[entry.TypeId] = trained;
             finished.Add(trained);
             history.Add(new HistoryEntry(
                 end,
                 queue.Count > 1 ? SkillEvents.QueueTrainingCompleted : SkillEvents.TrainingComplete,
-                line.TypeId,
-                line.DestinationPoints,
-                line.ToLevel,
-                Math.Max(0, line.DestinationPoints - skill.SkillPoints)));
+                entry.TypeId,
+                destination,
+                entry.ToLevel,
+                Math.Max(0, destination - skill.SkillPoints)));
             queue.RemoveAt(0);
             active = queue.Count > 0;
             activeStart = active ? end : null;
@@ -349,7 +349,7 @@ public static class Training
         void Drop()
         {
             queue.RemoveAt(0);
-            active = queue.Count > 0;
+            active = active && queue.Count > 0;
             activeStart = active ? now : null;
             changed = true;
         }

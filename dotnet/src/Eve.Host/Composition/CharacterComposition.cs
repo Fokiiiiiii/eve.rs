@@ -145,10 +145,13 @@ internal sealed partial class CharacterServicesComposition
         multipleTrainingExpiry = new MultipleTrainingSlotExpiry(
             foundations.Scheduler, training, announcer, characterSessions,
             async (accountId, token) => [.. (await characters.ForAccountAsync(checked((int)accountId), token)).Select(c => c.Id)],
-            async token =>
+            async (accountId, token) =>
             {
                 if (accounts is not Eve.Identity.PgAccountDirectory pgAccounts)
                     return Array.Empty<(long AccountId, DateTimeOffset EndsAt)>();
+                if (accountId is { } id)
+                    return (await pgAccounts.TrainingSlotsAsync(checked((uint)id), token))
+                        .Values.Select(endsAt => (id, endsAt)).ToArray();
                 return (await pgAccounts.TrainingSlotExpiriesAsync(token))
                     .Select(slot => (AccountId: (long)slot.AccountId, slot.EndsAt))
                     .ToArray();

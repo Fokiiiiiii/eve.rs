@@ -127,6 +127,26 @@ public class TrainingQueueTests
     private static Dictionary<int, CharacterSkill> Rookie() => Owned(
         new CharacterSkill(3301, 1, 250), new CharacterSkill(3327, 3, 8000), new CharacterSkill(3300, 4, 45255), new CharacterSkill(3315, 0, 0));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_paused_queue_stays_paused_when_an_obsolete_head_is_removed(bool stillOwnsHead)
+    {
+        var state = new QueueState([new(3301, 1), new(3327, 4)], false, null);
+        var owned = Rookie();
+        if (!stillOwnsHead)
+            owned.Remove(3301);
+
+        var settled = Training.Settle(state, owned, Catalog, Rate, Start + 100 * Minute);
+
+        Assert.True(settled.QueueChanged);
+        Assert.False(settled.State.Active);
+        Assert.Null(settled.State.ActiveStart);
+        Assert.Equal(new QueueEntry(3327, 4), Assert.Single(settled.State.Entries));
+        Assert.Equal(8000, settled.Skills[3327].SkillPoints);
+        Assert.Empty(settled.History);
+    }
+
     [Fact]
     public void A_running_queue_is_worked_out_line_after_line_from_where_the_running_line_began()
     {

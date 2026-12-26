@@ -368,6 +368,29 @@ public class TrainingServiceTests
         Assert.Empty(((PyList)await Call(rig, session, "GetSkillQueue", [])).Items);
     }
 
+    [Fact]
+    public async Task A_missed_slot_expiry_reads_only_the_affected_accounts_slots()
+    {
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(Rig.ClockMs);
+        var sessions = new CharacterSessions();
+        var announcer = new TrainingAnnouncer(null!, Rig.Catalog, sessions, null, () => Rig.ClockMs, schedule: false);
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(null!, () => Rig.ClockMs);
+        (long AccountId, DateTimeOffset EndsAt)[] slots = [(34, now.AddMinutes(-2)), (35, now.AddMinutes(-1))];
+        var reads = new List<long?>();
+        var expiry = new MultipleTrainingSlotExpiry(scheduler, null!, announcer, sessions,
+            (_, _) => Task.FromResult<IReadOnlyList<long>>([]),
+            (account, _) =>
+            {
+                reads.Add(account);
+                return Task.FromResult<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>(
+                    slots.Where(slot => account is null || slot.AccountId == account).ToArray());
+            });
+
+        await expiry.ReconcileSavedSlotsAsync(default);
+
+        Assert.Equal(new long?[] { null, 34, 35 }, reads);
+    }
+
     [PgFact]
     public async Task When_an_extra_slot_runs_out_the_queue_of_the_character_with_the_fewest_skill_points_is_paused_and_the_account_is_told()
     {

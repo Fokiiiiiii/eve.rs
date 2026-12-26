@@ -27,7 +27,8 @@ namespace Eve.Services.Planets;
 public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStore store, PlanetCatalog catalog, IResourceField field,
     PgItemStore items, WalletTransactions wallets, PgSkillStore skills, Func<long> nowMs, Func<long, PyValue?, Task> notify, Func<long, Task> notifyLaunches, string inventorySchema,
     ISimulation? simulation = null, PgSpaceItemStore? spaceItems = null, DogmaStatic? dogma = null,
-    Func<long, long, CancellationToken, Task<bool>>? canManageCustomsOffice = null)
+    Func<long, long, CancellationToken, Task<bool>>? canManageCustomsOffice = null,
+    Func<long, PyValue?, Task>? notifyColonyPresence = null)
     : Eve.Services.Inventory.ICustomsOffices
 {
     private const long UnboundPlanetKey = -1;
@@ -419,6 +420,10 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var expiresMs = (launch.ExpiresTicks - FileTimeUnixEpochTicks) / FileTimeTicksPerMillisecond;
         await spaceItems.SaveAsync(new SpaceItem(launch.ItemId, (int)launch.SolarSystemId, position, direction, radius, LaunchCanGroup, 0, owner, 0, 0, 0, expiresMs),
             cancellationToken);
+        // The space-item sweep also removes inventory for launches first handled after expiry.
+        if (expiresMs <= nowMs())
+            return;
+
         simulation.PlaceWreck(new SimPlaceWreck(SimSceneKey.SolarSystem((int)launch.SolarSystemId), launch.ItemId, LaunchCanGroup,
             new SimWreckKind(LaunchContainerType, type?.Name ?? "Cargo Container", type?.GraphicId ?? 0), position, direction, radius, 0,
             new SimCredit(owner, 0, 0, 0), false));
@@ -484,14 +489,14 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, long, Task<decimal?>>? extra, ClientSession? session,
         bool returnSnapshot)
     {
-        var nowUnixMs = nowMs();
-        var now = Py.FileTimeFromUnixMs(nowUnixMs);
         var body = await BodyAsync(planetId, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var context = new ChangeContext(connection, transaction, owner, planetId, session);
         await LockOwnerColoniesAsync(connection, transaction, owner, cancellationToken);
         var doc = await store.LockAsync(connection, transaction, owner, planetId, cancellationToken);
+        var nowUnixMs = nowMs();
+        var now = Py.FileTimeFromUnixMs(nowUnixMs);
         var colony = doc?.ToColony(catalog, field) ?? await NewColonyAsync(owner, planetId, now, cancellationToken);
         colony.RunTo(now);
         var hadPins = colony.Pins.Count > 0;
@@ -522,8 +527,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         var snapshot = returnSnapshot && !outcome.Abandoned ? Snapshot(colony) : [];
         await store.SaveAsync(connection, transaction, owner, planetId, outcome.Abandoned ? null : ColonyDocument.From(colony), now, cancellationToken);
         // a planet with pins has its customs office (the client's launchpad reaches it through the office's ball in space)
-        var office = !outcome.Abandoned && colony.Pins.Count > 0;
-        var officeOwner = office ? await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken) : null;
+        var hasPins = !outcome.Abandoned && colony.Pins.Count > 0;
+        var officeOwner = hasPins ? await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken) : null;
         var inventoryTypes = new Dictionary<int, TypeDef>();
         if (context.Session is not null && context.InventoryChanges.Count > 0)
         {
@@ -533,6 +538,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 inventoryTypes[typeId] = staticData.Type(typeId) ?? throw new InvalidOperationException($"The SDE has no item type {typeId}.");
         }
         await transaction.CommitAsync(cancellationToken);
+        await connection.CloseAsync();
         if (balance is { } committedBalance)
             wallets.AnnounceCommitted(new(owner, 1000, committedBalance));
         if (context.Session is { } changedSession)
@@ -557,9 +563,13 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             try { PlaceOffice(planetId, body, officeOwnerId); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
-        if (hadPins || colony.Pins.Count > 0)
+        if (hadPins || hasPins)
         {
-            try { await notify(owner, new PyInt(planetId)); }
+            try
+            {
+                var notifyChange = hadPins != hasPins && notifyColonyPresence is not null ? notifyColonyPresence : notify;
+                await notifyChange(owner, new PyInt(planetId));
+            }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: planet {planetId} notification failed after colony commit: {error.Message}"); }
         }
         return new ChangeResult(owner, planetId, snapshot);

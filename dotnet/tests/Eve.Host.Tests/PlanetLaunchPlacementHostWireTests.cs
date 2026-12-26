@@ -180,6 +180,20 @@ public partial class HostServerTests
                 Assert.Equal(position, Assert.IsType<SpaceItem>(await spaceItems.GetAsync(row.ItemId)).Position);
                 Assert.Equal(position, placement.PlacedWrecks.Single(w => w.WreckId == row.ItemId).Position);
             }
+
+            nowMs += PlanetRules.LaunchCooldown / TimeSpan.TicksPerMillisecond;
+            await restarted.UserLaunchCommodities(new ServiceCall
+            {
+                Method = "UserLaunchCommodities", Session = hostSession!, BoundObjectParameters = new PyLong(planetId),
+                Args = [new PyLong(commandPinId), new PyDict([new(new PyInt(commodityTypeId), new PyLong(1))])],
+            });
+            var delayed = (await planets.LaunchesOfAsync(owner))[^1];
+            nowMs += PlanetRules.LaunchLifetime / TimeSpan.TicksPerMillisecond;
+
+            Assert.Equal(1, await restartedScheduler.RunDueAsync());
+            Assert.DoesNotContain(placement.PlacedWrecks, wreck => wreck.WreckId == delayed.ItemId);
+            Assert.Contains(await spaceItems.DueAsync(nowMs), item => item.ItemId == delayed.ItemId);
+            Assert.Null(await restarted.ResolveLaunchWarpTargetAsync(owner, delayed.LaunchId, (int)body.SolarSystemId));
         }
         finally
         {

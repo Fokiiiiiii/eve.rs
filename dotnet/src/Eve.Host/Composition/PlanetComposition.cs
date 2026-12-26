@@ -23,7 +23,8 @@ internal sealed partial class CharacterServicesComposition
         planetMgr = new PlanetMgrService(source, new PlanetStore(source, schema), catalog, new DeterministicResourceField(), items, economyWallets,
             skills, now, NotifyPlanetChanged, NotifyLaunchesChanged, Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema), sim, spaceItemStore, dogma,
             (characterId, corporationId, token) => corporations.HasRoleAsync(characterId, corporationId,
-                Eve.Corporations.CorporationRoles.Director, token));
+                Eve.Corporations.CorporationRoles.Director, token),
+            notifyColonyPresence: (owner, planet) => NotifyPlanetChanged(owner, planet, presenceChanged: true));
         planetMgr.RegisterJobs(foundations.Scheduler);
         await planetMgr.PlaceOfficesAsync();
         // a pilot that enters a system brings its offices back into the simulation's scene (as the cans and the structures are)
@@ -50,10 +51,12 @@ internal sealed partial class CharacterServicesComposition
         return broker;
     }
 
-    private Task NotifyPlanetChanged(long owner, PyValue? planet)
+    private Task NotifyPlanetChanged(long owner, PyValue? planet) => NotifyPlanetChanged(owner, planet, presenceChanged: false);
+
+    private Task NotifyPlanetChanged(long owner, PyValue? planet, bool presenceChanged)
     {
         if (characterSessions.Of(owner) is { } session)
-            session.SendNotification("OnMajorPlanetStateUpdate", "clientID", planet ?? PyNone.Instance, PyValue.Of(false));
+            session.SendNotification("OnMajorPlanetStateUpdate", "charid", planet ?? PyNone.Instance, PyValue.Of(presenceChanged));
         return Task.CompletedTask;
     }
 

@@ -218,6 +218,14 @@ public sealed class SkyhookReagentTests
                 return Task.CompletedTask;
             }));
 
+        // the game master's /skyhook state changes the deployed skyhook, with the timer a reinforcement needs
+        Assert.Null(await service.SetStateAsync(id + 1, OrbitalState.ShieldVulnerable));
+        Assert.False(await service.SetStateAsync(id, OrbitalState.HullVulnerable));
+        Assert.True(await service.SetStateAsync(id, OrbitalState.ArmorReinforce));
+        Assert.True(service.Get(id)!.TimerEndMs >= rig.Now + SkyhookRules.ReinforceMs);
+        Assert.True(await service.SetStateAsync(id, OrbitalState.HullVulnerable));
+        Assert.Equal((OrbitalState.HullVulnerable, 0L), (service.Get(id)!.State, service.Get(id)!.TimerEndMs));
+
         rig.Sim.Report(new SimStructureDamaged(id, 3, false, new SimStructureAttack(0, 0, 0, 0, 0)));
         Assert.Equal(284, await notice.Task.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(2, projectionAttempts);

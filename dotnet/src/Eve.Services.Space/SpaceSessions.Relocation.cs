@@ -325,10 +325,14 @@ public sealed partial class SpaceSessions
             if (answer.Error is not null)
             {
                 _log?.Invoke($"the relocation of character {characterId} was refused: {answer.Error}");
-                if (answer.Error == "PUBLIC_MOVE_IN_TRANSITION" && request.Source == request.Destination &&
-                    moved.PreviousLocationId == moved.Ship.LocationId && moved.PreviousFlag == moved.Ship.Flag)
+                if (answer.Error is "PUBLIC_MOVE_IN_TRANSITION" or "ABYSSAL_PARTICIPANT_IN_TRANSITION" && persistedMove is null &&
+                    moved.PreviousFlag == moved.Ship.Flag)
                 {
-                    // The simulator refused this in-system move before changing the live pilot.
+                    // The simulator refused the move before changing the live pilot: a ship already saved in the other system goes back.
+                    if (moved.PreviousLocationId != moved.Ship.LocationId &&
+                        (_systems.Get(previousSystemId) is not { } source ||
+                         (await _ships.RelocateAsync(characterId, previousSystemId, source.ConstellationId, source.RegionId, CancellationToken.None)).Moved is null))
+                        return "Space is not available right now. Try again in a moment.";
                     pilot.PendingPublicMove = null;
                     return "Wait for the current ship movement to finish before relocating.";
                 }

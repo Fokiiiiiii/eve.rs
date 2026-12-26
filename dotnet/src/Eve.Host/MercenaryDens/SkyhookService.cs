@@ -166,6 +166,27 @@ public sealed partial class SkyhookService
         }
     }
 
+    /// <summary>A game master's <c>/skyhook state</c>: null when no such skyhook was deployed, else whether its state changed.</summary>
+    public async Task<bool?> SetStateAsync(long skyhookId, int state, CancellationToken cancellationToken = default)
+    {
+        var now = _world.Now;
+        var roll = Random.Shared.NextDouble();
+        if (Get(skyhookId) is not { } known)
+            return null;
+        if (known.State == state)
+            return false;
+        if (await _store.ChangeAsync(skyhookId, hook => hook with
+            {
+                State = state, QuietSinceMs = now, AttackToldState = 0,
+                OnlineAtMs = state == OrbitalState.Offline ? now + _sources.OnliningMs : Math.Min(hook.OnlineAtMs, now),
+                TimerStartMs = state == OrbitalState.ArmorReinforce ? now : 0,
+                TimerEndMs = state == OrbitalState.ArmorReinforce ? SkyhookRules.ExitAt(now, hook.Settings?.ReinforceHour ?? _sources.ExitHour, roll) : 0,
+            }, cancellationToken: cancellationToken) is not { } changed)
+            return null;
+        await TellStateAsync(changed.Before, changed.After, cancellationToken);
+        return true;
+    }
+
     private async Task HitAsync(SimStructureDamaged hit)
     {
         if (_parents.TryGetValue(hit.StructureId, out var parent))

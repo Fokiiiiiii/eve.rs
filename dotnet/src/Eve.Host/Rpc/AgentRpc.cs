@@ -151,10 +151,11 @@ internal sealed partial class CharacterServicesComposition
         Func<long> now)
     {
         var travel = new ShipcasterTravel(store, space, systems, warFactionOf, now);
+        // A network nobody has published has no pads and no launchers: a refusal here takes the whole warzone dashboard down with it (warzoneInfoSideCont.py).
         async ValueTask<IReadOnlyList<ShipcasterLandingPad>> ReadLandingPads(CancellationToken cancellationToken)
         {
             if (!await store.NetworkPublishedAsync(cancellationToken).ConfigureAwait(false))
-                throw ShipcasterNetworkUnavailable();
+                return [];
             return (await store.LandingPadsAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
                 .Select(pad => new ShipcasterLandingPad(pad.ItemId, pad.SolarSystemId, pad.FactionId,
                     pad.IsBuilt, pad.LinkTimestamp is { } timestamp ? new PyLong(timestamp) : PyNone.Instance,
@@ -165,7 +166,7 @@ internal sealed partial class CharacterServicesComposition
         async ValueTask<IReadOnlyList<int>> ReadFactions(CancellationToken cancellationToken)
         {
             if (!await store.NetworkPublishedAsync(cancellationToken).ConfigureAwait(false))
-                throw ShipcasterNetworkUnavailable();
+                return [];
             return await store.FactionsWithShipcasterAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -178,9 +179,6 @@ internal sealed partial class CharacterServicesComposition
                 travel: travel.TravelAsync, canCharacterJump: travel.CanCharacterJumpAsync),
         ];
     }
-
-    private static MachoWrappedException ShipcasterNetworkUnavailable() => MachoErrors.ThrowUserError(
-        "CustomNotify", ("notify", new PyStr("Shipcaster network data is not available on this server.")));
 
     private async ValueTask RefreshLpStoreIndustryMaterialsAsync(ClientSession session, CancellationToken cancellationToken)
     {
@@ -243,11 +241,14 @@ internal sealed partial class CharacterServicesComposition
                 spaceSessions is null || spaceContainers is null ? null : new AsteroidCommands(async (session, token) => spaceSessions.SolarSystemOf(session) is { } system
                     ? (await spaceContainers.RocksInSystemAsync(system, token)).Select(rock => (rock.ItemId, rock.TypeId, rock.Name, rock.Units)).ToList()
                     : null),
-                new SkyhookCommands(new PersistenceSkyhookStateWriter(
-                    table => mailCache.Read(table).Data as JsonObject ?? new JsonObject(),
-                    (table, path, data) => mailCache.Write(table, path, data),
-                    (table, token) => mailCache.FlushTableAsync(table, token),
-                    () => sovereigntyWriteGate).SetStateAsync),
+                new SkyhookCommands(async (id, state, token) =>
+                    skyhooks is { } deployed && await deployed.SetStateAsync(id, state, token) is { } changed
+                        ? changed ? SkyhookStateOutcome.Changed : SkyhookStateOutcome.Unchanged
+                        : await new PersistenceSkyhookStateWriter(
+                            table => mailCache.Read(table).Data as JsonObject ?? new JsonObject(),
+                            (table, path, data) => mailCache.Write(table, path, data),
+                            (table, cancel) => mailCache.FlushTableAsync(table, cancel),
+                            () => sovereigntyWriteGate).SetStateAsync(id, state, token)),
                 spaceSessions is null ? null : new EntityCommands(new ItemTypeNames(sde), spaceSessions.SpawnEntitiesAsync),
                 spaceSessions is null ? null : new EssCommands(new ShipTypeNames(sde), dogma, ships, (session, token) => EssMgr.AttemptLinkToMainBank(new ServiceCall { Method = "AttemptLinkToMainBank", Args = [], Session = session, Cancellation = token })),
                 structureGm: new StructureGmCommands(structureGm.ExecuteAsync), hasLegacyAccess: HasLegacySlashAccess,

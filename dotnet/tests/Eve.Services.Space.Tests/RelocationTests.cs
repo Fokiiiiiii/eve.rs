@@ -293,6 +293,30 @@ public class RelocationTests
     }
 
     [PgFact]
+    public async Task A_move_to_another_system_refused_during_warp_puts_the_ship_back_and_can_be_retried()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var system = rig.Space.SolarSystemOf(session)!.Value;
+        var target = Elsewhere(rig, system);
+        rig.Sim.PublicMoveError = "ABYSSAL_PARTICIPANT_IN_TRANSITION";
+
+        Assert.Equal("Wait for the current ship movement to finish before relocating.",
+            await rig.Space.RelocateAsync(session, target.Id, null, null, CancellationToken.None));
+
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Equal(system, rig.Space.SolarSystemOf(session));
+        Assert.Equal((long)system, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+
+        rig.Sim.PublicMoveError = null;
+        Assert.Null(await rig.Space.RelocateAsync(session, target.Id, null, null, CancellationToken.None));
+        Assert.Equal(target.Id, rig.Space.SolarSystemOf(session));
+        Assert.Equal((long)target.Id, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+    }
+
+    [PgFact]
     public async Task A_refused_entry_puts_the_ship_back_in_the_station_of_its_character()
     {
         await using var rig = await Rig.CreateAsync();

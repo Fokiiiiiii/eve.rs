@@ -54,7 +54,7 @@ public partial class HostServerTests
     }
 
     [PgFact]
-    public async Task Registered_shipcaster_queries_reject_an_unpublished_network_instead_of_faking_empty_success()
+    public async Task Registered_shipcaster_queries_answer_an_unpublished_network_with_no_pads_and_no_launchers()
     {
         await using var fixture = await ShipcasterFixture.CreateAsync();
         Start(configure: registry =>
@@ -64,10 +64,8 @@ public partial class HostServerTests
         });
         var (front, open) = await OpenFrontAsync();
 
-        var all = await CallErrorAsync(front, open, 1, "shipCasterLandingPadMgr", "GetAllLandingPads");
-        AssertShipcasterNotify(all, "Shipcaster network data is not available on this server.");
-        var factions = await CallErrorAsync(front, open, 2, "shipCasterLauncherMgr", "GetFactionsWithShipcaster");
-        AssertShipcasterNotify(factions, "Shipcaster network data is not available on this server.");
+        Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 1, "shipCasterLandingPadMgr", "GetAllLandingPads")).Items);
+        Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 2, "shipCasterLauncherMgr", "GetFactionsWithShipcaster")).Items);
     }
 
     [PgFact]

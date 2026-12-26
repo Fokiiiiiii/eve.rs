@@ -65,9 +65,10 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
 
     private async Task<(uint, byte[])> SetActive(long character, byte[] payload, bool active, CancellationToken token)
     {
-        if (skyhooks.Get(IdOf(payload)) is not { Online: true } hook)
+        if (skyhooks.Get(IdOf(payload)) is not { } hook)
             return (404, []);
-        if (!await skyhooks.MaySetProductionAsync(character, hook, token))
+        // 403 is the answer the client tells the pilot about; a skyhook that is still going online has nothing to switch
+        if (!hook.Online || !await skyhooks.MaySetProductionAsync(character, hook, token))
             return (403, []);
         if (await skyhooks.SetProductionAsync(hook.ItemId, active, token))
         {

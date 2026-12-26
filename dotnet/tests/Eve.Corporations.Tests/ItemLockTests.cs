@@ -41,6 +41,35 @@ public sealed class ItemLockTests
     }
 
     [PgFact]
+    public async Task A_rejected_lock_vote_whose_item_was_unlocked_meanwhile_does_not_stop_the_votes()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (actor, corporation) = await CreateCorporationAsync(rig);
+        var itemId = await CreateBlueprintAsync(rig, corporation.Id);
+        var store = StoreWithLocks(rig);
+        await store.InsertVoteCaseAsync(corporation.Id, actor, "Lock", "test", 5, [0x01], 2,
+            itemId, BlueprintTypeId, LocationId, 5);
+        var unlock = await store.InsertVoteCaseAsync(corporation.Id, actor, "Unlock", "test", 6, [0x01], 2,
+            itemId, BlueprintTypeId, LocationId, 1);
+        await store.InsertVoteAsync(corporation.Id, unlock, actor, 0);
+        rig.Now += 2 * 24L * 60 * 60 * 1000;
+        await store.ActivateSanctionedVoteAsync(corporation.Id, actor, unlock);
+        rig.Now += 9 * 24L * 60 * 60 * 1000;
+
+        await store.ResolveAllExpiredVotesAsync();
+        await store.InsertVoteCaseAsync(corporation.Id, actor, "General", "test", 4, [0x01], 2, null, null, null, 1);
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var open = connection.CreateCommand();
+        open.CommandText = $"""
+            SELECT count(*) FROM {rig.CorporationSchema}.vote_cases v WHERE v.vote_type = 5
+            AND NOT EXISTS (SELECT 1 FROM {rig.CorporationSchema}.vote_case_resolutions r WHERE r.vote_case_id = v.id)
+            """;
+        Assert.Equal(0L, await open.ExecuteScalarAsync());
+        Assert.Empty(await store.LockedItemsAsync(corporation.Id, null));
+    }
+
+    [PgFact]
     public async Task The_push_is_sent_after_the_lock_is_committed()
     {
         await using var rig = await Rig.CreateAsync();

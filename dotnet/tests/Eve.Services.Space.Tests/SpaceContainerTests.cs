@@ -583,6 +583,37 @@ public class SpaceContainerTests
         });
     }
 
+    [PgFact]
+    public async Task Unsalvaged_research_wreck_is_placed_again_on_system_entry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        const long instance = 42;
+        const int wreckType = 26569;
+        double[] position = [1200, 3400, 5600];
+        IReadOnlyList<long> wrecks;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            wrecks = await rig.Containers.CreateOperationResourcesAsync(connection, transaction,
+                new Homefront.HomefrontState { SolarSystemId = system }, instance, position,
+                [new Homefront.HomefrontObject(wreckType, [0, 0, 0])], CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        var id = Assert.Single(wrecks);
+        await rig.Containers.RestoreAsync(system, wrecks);
+        await rig.Containers.RestoreAsync(system, wrecks);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == id);
+        rig.Sim.Heard.Clear();
+
+        await rig.Containers.RestoreAsync(system);
+
+        var restored = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == id);
+        Assert.Equal(position, restored.Position);
+        Assert.Equal(instance, restored.LauncherId);
+    }
+
     [PgTheory]
     [InlineData(30_000_119, 5)]
     [InlineData(30_000_120, 7)]

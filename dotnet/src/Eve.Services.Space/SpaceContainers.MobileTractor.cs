@@ -34,10 +34,9 @@ public sealed partial class SpaceContainers
         if (free <= 0) return;
 
         var system = record.SolarSystemId;
-        var wrecks = await _spaceItems.InSystemAsync(connection, transaction, system, ct);
         double Gap(SpaceItem w) => MetersBetween(w.Position, record.Position) - w.Radius - record.Radius;
-        foreach (var candidate in wrecks.Where(w => w.GroupId == WreckGroup && w.ExpiresAtMs > job.NowMs &&
-            Gap(w) <= record.RangeMeters).OrderBy(Gap))
+        await foreach (var candidate in _spaceItems.TractorWrecksAsync(connection, transaction, system, job.NowMs,
+            record.Position, record.Radius, record.RangeMeters, ct))
         {
             if (!await MayTractorAsync(record.OwnerId, candidate, ct))
                 continue;

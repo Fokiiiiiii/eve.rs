@@ -115,6 +115,9 @@ public sealed class SkyhookReagentTests
         await Assert.ThrowsAsync<MachoWrappedException>(Start);
         rig.Sim.Deliver(new SimStructureDamaged(siloId, 0, false, new SimStructureAttack(first.CharacterId!.Value, 210, 0.1, 1, 1)));
         await Rig.UntilAsync(() => service.Get(id)?.Silo?.Shield == 0.1);
+        await MobileWarpDisruptorHostTests.RejectFirstShieldUpdateAsync(rig, schema, "skyhooks");
+        rig.Sim.Deliver(new SimStructureDamaged(siloId, 1, false));
+        await Rig.UntilAsync(() => service.Get(id)?.Silo?.Shield == 0);
         await Start();
         Assert.Equal(new SimSlimInt(2), State().Items[1]);
         Assert.Equal(new SimSlimInt(OrbitalWorld.FileTime(start + 600_000)), State().Items[2]);

@@ -11,6 +11,24 @@ namespace Eve.Services.Space.Tests;
 /// </summary>
 public class MobileWarpDisruptorHostTests
 {
+    internal static async Task RejectFirstShieldUpdateAsync(Rig rig, string schema, string table)
+    {
+        await using var command = rig.Source.CreateCommand($"""
+            CREATE SEQUENCE {schema}.shield_write_attempt;
+            CREATE FUNCTION {schema}.reject_first_shield_update() RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                IF nextval('{schema}.shield_write_attempt') = 1 THEN
+                    RAISE EXCEPTION 'retry the shield write' USING ERRCODE = '40001';
+                END IF;
+                RETURN NEW;
+            END;
+            $body$;
+            CREATE TRIGGER reject_first_shield_update BEFORE UPDATE ON {schema}.{table}
+                FOR EACH ROW EXECUTE FUNCTION {schema}.reject_first_shield_update();
+            """);
+        await command.ExecuteNonQueryAsync();
+    }
+
     private const int SmallMk1 = 12198, Anchoring2 = 11584, Anchoring2Level = 3, Skill2 = 3435, Skill2Level = 3;
     /// <summary>A null-security system (the SDE's security -1.0); a station's system is high-security, where the disruptor is not allowed.</summary>
     private const long NullSecSystem = 30000021;
@@ -58,6 +76,18 @@ public class MobileWarpDisruptorHostTests
         _ => "",
     };
 
+    [Fact]
+    public async Task Shield_depletion_retries_the_same_write_after_a_timeout()
+    {
+        var attempts = 0;
+        var messages = new List<string>();
+        await StructureDamagePersistence.RetryShieldDepletionAsync(42, () => ++attempts == 1
+            ? Task.FromException(new TimeoutException("The first write timed out."))
+            : Task.CompletedTask, messages.Add).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, attempts);
+        Assert.Single(messages);
+    }
+
     [PgFact]
     public async Task Mobile_jump_and_scan_units_restore_with_their_own_ranges_and_deadlines()
     {
@@ -92,6 +122,19 @@ public class MobileWarpDisruptorHostTests
     }
 
     [PgFact]
+    public async Task Tractor_wreck_lookup_has_a_spatial_index()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await using var command = rig.Source.CreateCommand("""
+            SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'space_items_tractor_wreck_idx'
+            """);
+        command.Parameters.AddWithValue(rig.SpaceItems.Schema);
+        var index = Assert.IsType<string>(await command.ExecuteScalarAsync());
+        Assert.Contains("USING gist", index);
+        Assert.Contains("group_id = 186", index);
+    }
+
+    [PgFact]
     public async Task Tractor_moves_a_permitted_wreck_then_collects_its_contents_without_removing_the_wreck()
     {
         await using var rig = await Rig.CreateAsync();
@@ -118,6 +161,20 @@ public class MobileWarpDisruptorHostTests
                 unit.ShipId, owner, 0, 0, 0, rig.Now + 600_000));
             await transaction.CommitAsync();
         }
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            // The closest page contains only wrecks the pilot does not own.
+            for (var i = 0; i < 65; i++)
+            {
+                var other = await rig.Items.CreateAsync(connection, transaction,
+                    new Eve.Inventory.NewItem(26_569, owner + 1, unit.SolarSystemId, CharacterShips.InSpaceFlag, 1, Singleton: true));
+                await rig.SpaceItems.SaveAsync(connection, transaction, new SpaceItem(other, unit.SolarSystemId,
+                    unit.Position, [1, 0, 0], 20, 186, unit.ShipId, owner + 1, 0, 0, 0, rig.Now + 600_000));
+            }
+            await transaction.CommitAsync();
+        }
+
         rig.Now = unit.ActivateAtMs;
         await rig.Scheduler.RunDueAsync();
         Assert.Equal(loot.Order(), (await rig.Items.InContainerAsync(wreck)).Select(item => item.Id).Order());
@@ -270,7 +327,9 @@ public class MobileWarpDisruptorHostTests
         rig.Sim.Heard.Clear();
         await rig.Containers.RestoreDeployedAsync(record.SolarSystemId);
         Assert.Equal(0.63, Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>()).Condition!.ShieldCharge);
-        await rig.Containers.DepotDamageAsync(new SimStructureDamaged(id, 1, false), CancellationToken.None);
+        await RejectFirstShieldUpdateAsync(rig, rig.SpaceItems.Schema, "deployed");
+        rig.Sim.Deliver(new SimStructureDamaged(id, 1, false, new SimStructureAttack(42, 210, 0.25, 1, 1)));
+        await rig.Space.QuiesceAsync();
         var until = rig.Now + 48L * 3_600_000;
         Assert.Equal(until, (await rig.Deployed.GetAsync(id))!.ReinforcedUntilMs);
         Assert.False(await rig.Containers.HasDepotFittingAsync(session, CancellationToken.None));

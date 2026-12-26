@@ -32,7 +32,7 @@ public sealed partial class SpaceContainers
         await PlaceStarbaseHealthAsync(tower, ct);
     }
 
-    private async Task<long?> MoveStrontiumAsync(ClientSession session, Item container, long itemId, long shipId,
+    private async Task<IReadOnlyList<long>> MoveStrontiumAsync(ClientSession session, Item container, IReadOnlyList<long> itemIds, long shipId,
         bool toShip, int? flag, long? quantity, CancellationToken ct)
     {
         if (_deployed is null || _source is null || session.CharacterId is not { } pilot ||
@@ -48,28 +48,46 @@ public sealed partial class SpaceContainers
             !await _ships.IsActiveHullInSystemAsync(pilot, shipId, tower.SolarSystemId, ct))
             throw Refuse("The strontium bay is unavailable.");
         await RequireTowerAccessUnderLockAsync(session, tower, sight, true, null, connection, transaction, ct);
-        if (await _items.LockAndGetAsync(connection, transaction, itemId, ct) is not { TypeId: 16275 } stack ||
-            stack.LocationId != (toShip ? container.Id : shipId) || stack.Flag != (toShip ? 122 : CargoFlag) ||
-            stack.OwnerId != (toShip ? tower.OwnerId : pilot))
-            throw Refuse("That stack is not available in the source bay.");
-        var count = quantity ?? stack.Quantity;
-        if (count <= 0 || count > stack.Quantity) throw Refuse("Invalid strontium quantity.");
-        await _statics.EnsureTypesAsync([tower.TypeId, stack.TypeId], ct);
+        var stacks = new List<(Item Stack, long Count)>(itemIds.Count);
+        foreach (var id in itemIds.Distinct())
+        {
+            if (await _items.LockAndGetAsync(connection, transaction, id, ct) is not { TypeId: 16275 } stack ||
+                stack.LocationId != (toShip ? container.Id : shipId) || stack.Flag != (toShip ? 122 : CargoFlag) ||
+                stack.OwnerId != (toShip ? tower.OwnerId : pilot))
+                throw Refuse("That stack is not available in the source bay.");
+            var count = quantity ?? stack.Quantity;
+            if (count <= 0 || count > stack.Quantity)
+                throw Refuse("Invalid strontium quantity.");
+            stacks.Add((stack, count));
+        }
+        await _statics.EnsureTypesAsync([tower.TypeId, 16275], ct);
         var contents = await _items.LockContainerAsync(connection, transaction, container.Id, ct);
         var room = toShip ? await _ships.RoomAsync(pilot, shipId, CargoFlag, ct)
             : new CharacterShips.Room(_statics.Type(tower.TypeId)!.Attributes.GetValueOrDefault(1233),
                 await _ships.VolumeOfAsync(contents.Where(row => row.Flag == 122), ct));
-        if (room is not { } available || await _ships.VolumeOfAsync([stack with { Quantity = count }], ct) > available.Free)
+        if (room is not { } available ||
+            await _ships.VolumeOfAsync(stacks.Select(entry => entry.Stack with { Quantity = entry.Count }), ct) > available.Free)
             throw Refuse("The destination bay does not have enough room.");
-        var moved = await _items.MoveStackAsync(connection, transaction, stack, count,
-            toShip ? pilot : tower.OwnerId, toShip ? shipId : container.Id, toShip ? CargoFlag : 122, ct);
+
+        var movedIds = new List<long>(stacks.Count);
+        var changes = new List<ItemChanged>();
+        foreach (var (stack, count) in stacks)
+        {
+            var moved = await _items.MoveStackAsync(connection, transaction, stack, count,
+                toShip ? pilot : tower.OwnerId, toShip ? shipId : container.Id, toShip ? CargoFlag : 122, ct);
+            movedIds.Add(moved.Id);
+            if (moved.Id != stack.Id)
+            {
+                changes.Add(new ItemChanged(stack with { Quantity = stack.Quantity - count },
+                    stack.LocationId, stack.Flag, stack.Quantity));
+                changes.Add(new ItemChanged(moved, 0, moved.Flag, 0));
+            }
+            else
+                changes.Add(new ItemChanged(moved, stack.LocationId, stack.Flag, stack.Quantity, stack.OwnerId));
+        }
         await transaction.CommitAsync(ct);
-        if (moved.Id != stack.Id)
-            SendContainerItemChanges(session, [new ItemChanged(stack with { Quantity = stack.Quantity - count },
-                stack.LocationId, stack.Flag, stack.Quantity), new ItemChanged(moved, 0, moved.Flag, 0)]);
-        else
-            SendContainerItemChanges(session, [new ItemChanged(moved, stack.LocationId, stack.Flag, stack.Quantity, stack.OwnerId)]);
-        return moved.Id;
+        SendContainerItemChanges(session, changes);
+        return movedIds;
     }
 
     private async Task<long> SpendStrontiumAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

@@ -2603,6 +2603,70 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task Strontium_multiadd_checks_the_whole_batch_before_changing_either_bay()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        const int strontium = 16275;
+        const int strontiumBay = 122;
+        long valid, invalid;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            valid = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(strontium, pilot, ship, CharacterShips.CargoFlag, 2));
+            invalid = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, pilot, ship, CharacterShips.CargoFlag, 1));
+            await transaction.CommitAsync();
+        }
+        var bound = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(tower)]));
+        var kwargs = Py.Dict(("flag", new PyInt(strontiumBay)), ("qty", new PyInt(1)));
+        Events.Of(session);
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "MultiAdd", bound,
+            [new PyList([new PyLong(valid), new PyLong(invalid)]), new PyLong(ship)], kwargs).AsTask());
+
+        Assert.Equal(2L, (await rig.Items.GetAsync(valid))!.Quantity);
+        Assert.Equal(0L, await BayAsync(rig, tower, strontium));
+        Assert.DoesNotContain(Events.Of(session), message => message.Name == "OnItemChange");
+    }
+
+    [PgFact]
+    public async Task Claimed_tower_fuel_cycle_does_not_replace_the_cycle_postponed_by_reinforcement()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, id) = await OnlineTowerAsync(rig);
+        var tower = (await rig.Deployed.GetAsync(id))!;
+        await FuelAsync(rig, id, HeliumFuelBlock, 80, tower.OwnerId);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.CreateAsync(connection, transaction, new NewItem(16275, tower.OwnerId, id, 122, 800));
+            await transaction.CommitAsync();
+        }
+        var key = $"tower:{id}";
+        var claimed = (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!;
+        rig.Now = claimed.RunAtMs;
+        await rig.Containers.StarbaseDamageAsync(new SimStructureDamaged(id, 0, false,
+            new SimStructureAttack(0, 220, 0.2, 1, 1)), CancellationToken.None);
+        var postponed = (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!;
+        Assert.True(postponed.RunAtMs > claimed.RunAtMs + HourMs);
+        var before = await BayAsync(rig, id, HeliumFuelBlock);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.False(await rig.Containers.ControlTowerFuelAsync(connection, transaction, id, claimed.RunAtMs));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(before, await BayAsync(rig, id, HeliumFuelBlock));
+        Assert.Equal(postponed.RunAtMs, (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!.RunAtMs);
+    }
+
+    [PgFact]
     public async Task Tower_spends_only_its_strontium_bay_once_and_restores_the_reinforced_shield()
     {
         await using var rig = await Rig.CreateAsync();

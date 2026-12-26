@@ -101,6 +101,9 @@ public sealed partial class SpaceContainers
         {
             return false;
         }
+        // A claimed cycle can outlive its replacement when the tower enters reinforcement.
+        if (periodStartMs < record.ReinforcedUntilMs)
+            return false;
         if (await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken) != TowerOnline)
         {
             return false;

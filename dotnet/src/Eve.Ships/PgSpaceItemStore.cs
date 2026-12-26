@@ -157,6 +157,47 @@ public sealed class PgSpaceItemStore
         return await ReadAllAsync(command, cancellationToken);
     }
 
+    public async IAsyncEnumerable<SpaceItem> TractorWrecksAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int system, long now, IReadOnlyList<double> position,
+        double radius, double range, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        const int pageSize = 64;
+        var afterGap = double.NegativeInfinity;
+        var afterId = 0L;
+        while (true)
+        {
+            var page = new List<SpaceItem>(pageSize);
+            await using (var command = Sql.Command(connection, transaction, $"""
+                SELECT * FROM (
+                    SELECT {Columns}, sqrt((x - $3)^2 + (y - $4)^2 + (z - $5)^2) - radius - $6 AS gap
+                    FROM {_schema}.space_items
+                    WHERE solar_system_id = $1 AND expires_at_ms > $2 AND group_id = 186
+                      AND box(point(x - radius, y - radius), point(x + radius, y + radius))
+                          && box(point($3 - $6 - $7, $4 - $6 - $7), point($3 + $6 + $7, $4 + $6 + $7))
+                      AND abs(z - $5) <= radius + $6 + $7
+                ) wrecks
+                WHERE gap <= $7 AND (gap, item_id) > ($8, $9)
+                ORDER BY gap, item_id
+                LIMIT $10
+                """, system, now, position[0], position[1], position[2], radius, range, afterGap, afterId, pageSize))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                var gapColumn = reader.GetOrdinal("gap");
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var item = Read(reader);
+                    page.Add(item);
+                    afterGap = reader.GetDouble(gapColumn);
+                    afterId = item.ItemId;
+                }
+            }
+            foreach (var item in page)
+                yield return item;
+            if (page.Count < pageSize)
+                yield break;
+        }
+    }
+
     public async Task<IReadOnlyList<SpaceItem>> MoonFieldAsync(long extractionId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.space_items WHERE moon_extraction_id = $1 AND moon_rock_ordinal > 0 ORDER BY moon_rock_ordinal, item_id");

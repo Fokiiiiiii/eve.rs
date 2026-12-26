@@ -450,7 +450,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
-            return await MoveStrontiumAsync(session, container, itemId, shipId, toShip, destinationFlag, quantity, cancellationToken);
+            return (await MoveStrontiumAsync(session, container, [itemId], shipId, toShip, destinationFlag, quantity, cancellationToken))[0];
         var maintenanceArray = IsPosShipMaintenanceArray(container);
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
@@ -542,8 +542,13 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return null;
         var flag = destinationFlag ?? CargoFlag;
         if (destinationId != shipId)
+        {
+            if (flag == 122 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target
+                && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
+                return (await MoveStrontiumAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, destinationId, true,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
+        }
         if (sourceId == shipId)
         {
             switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity, betweenHolds: true))
@@ -563,11 +568,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
-        {
-            foreach (var id in itemIds)
-                await MoveStrontiumAsync(session, container, id, shipId, true, flag, quantity, cancellationToken);
-            return true;
-        }
+            return (await MoveStrontiumAsync(session, container, itemIds, shipId, true, flag, quantity, cancellationToken)).Count > 0;
         if (IsPosShipMaintenanceArray(container))
             return null; // Stored hulls use the single-item move or launch and board operations.
         var customs = container.TypeId == Customs.OfficeTypeId;
@@ -1069,9 +1070,10 @@ private void OnReceived(SimMessage message)
                     continue;
                 if (item.GroupId is MobileDepotGroup or TractorGroup)
                     continue; // Restored by the deployed record, never as a wreck.
-                // Scene eviction does not reset the Host cache. A system-entry replay must resend
-                // durable Mutanite even if the live wave previously placed it in the old scene.
-                if (!_placed.TryAdd(item.ItemId, 0) && (resourceIds is not null || item.GroupId != mutaniteGroup))
+                // The placement cache survives scene eviction. Re-entry replays durable Homefront resources.
+                var replay = resourceIds is null && (item.GroupId == mutaniteGroup
+                    || item.GroupId == WreckGroup && item.ExpiresAtMs == long.MaxValue);
+                if (!_placed.TryAdd(item.ItemId, 0) && !replay)
                     continue;
                 try
                 {

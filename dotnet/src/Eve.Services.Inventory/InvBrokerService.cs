@@ -1983,10 +1983,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (context.Kind == Kind.Container && flag == 122 && space?.IsInSpace(call.Session) == true &&
             context.SpaceContainerAtBind is { } tower && statics.Type(tower.TypeId)?.GroupId == 365)
         {
-            foreach (var id in ids)
-                if (await space.MoveAsync(call.Session, id, source, context.ItemId, quantity, 122, call.Cancellation) is null)
-                    return None;
-            return PyBool.True;
+            return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, 122, quantity, call.Cancellation) == true
+                ? PyBool.True : None;
         }
         if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
             return refitted;

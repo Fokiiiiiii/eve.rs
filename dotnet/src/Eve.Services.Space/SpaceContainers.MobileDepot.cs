@@ -157,6 +157,9 @@ public sealed partial class SpaceContainers
         {
             if (damage.Attack?.State is 220 or 222)
                 await StarbaseDamageAsync(damage, CancellationToken.None);
+            else if (damage is { Depleted: 1, Attack.State: 210 })
+                await StructureDamagePersistence.RetryShieldDepletionAsync(damage.StructureId,
+                    () => DepotDamageAsync(damage, CancellationToken.None), _log);
             else
                 await DepotDamageAsync(damage, CancellationToken.None);
         }

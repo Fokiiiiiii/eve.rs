@@ -124,9 +124,18 @@ public sealed partial class SkyhookService
         var fraction = hit.Depleted == 1 ? 0 : hit.Attack?.Shield;
         if (fraction is not (>= 0 and <= 1))
             return;
-        await _store.ChangeAsync(id, hook => hook.Producing && hook.Silo is { Opened: true } silo
-            && silo.Open(_world.Now) && fraction < silo.Shield
-            ? hook with { Silo = silo with { Shield = fraction.Value } } : hook);
+        if (Get(id)?.Silo is not { } target || target.ItemId != hit.StructureId)
+            return;
+        if (hit.Depleted == 1)
+            await StructureDamagePersistence.RetryShieldDepletionAsync(hit.StructureId, PersistAsync, _world.Log);
+        else
+            await PersistAsync();
+
+        async Task PersistAsync() =>
+            await _store.ChangeAsync(id, hook => hook.Producing && hook.Silo is { Opened: true } silo
+                && silo.ItemId == target.ItemId && silo.StartMs == target.StartMs
+                && silo.Open(_world.Now) && fraction < silo.Shield
+                ? hook with { Silo = silo with { Shield = fraction.Value } } : hook);
     }
 
     private void TellLink(long silo, Link? link)

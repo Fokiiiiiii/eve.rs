@@ -633,12 +633,12 @@ public sealed class PublicGatewayTests
     [InlineData("eve_public.achievement.reward.api.GetUnclaimed")]
     [InlineData("eve_public.achievement.reward.api.Claim")]
     [InlineData("eve_public.achievement.showcase.api.GetCharacterScore")]
-    public async Task Missing_achievement_authority_returns_a_typed_unavailable_response(string type)
+    public async Task Without_achievement_definitions_a_character_has_no_progress(string type)
     {
         var handler = new AchievementGateway(null, null!, null!, null!, new HashSet<Guid>(), null,
             new Dictionary<Guid, int>(), () => 0).Handlers()[type + "Request"];
         var answer = await handler(new GatewayRequest([], type + "Request", [], 90_000_001), CancellationToken.None);
-        Assert.Equal(503u, answer.StatusCode);
+        Assert.Equal(type.EndsWith("GetUnclaimed") ? 200u : 404u, answer.StatusCode);
         Assert.Equal(type + "Response", answer.ResponseTypeName);
         Assert.Empty(answer.Payload);
     }

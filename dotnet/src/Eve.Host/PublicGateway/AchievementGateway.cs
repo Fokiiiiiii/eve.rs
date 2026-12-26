@@ -163,8 +163,9 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
             {
                 if (characterRequired && request.CharacterId is null)
                     return new GatewayAnswer(400, "no active character", response, []);
+                // The client raises on any other status: without definitions there is no progress and nothing to claim.
                 if (catalog is null)
-                    return new GatewayAnswer(503, "achievement definitions unavailable", response, []);
+                    return new GatewayAnswer(method == "GetUnclaimed" ? 200u : 404u, "", response, []);
                 var omega = method == "Claim" && request.AuthenticatedAccountId is { } account && hasOmega?.Invoke(account) == true;
                 var (status, payload) = await body(request.CharacterId ?? 0, request.Payload, omega, ct);
                 return new GatewayAnswer(status, "", response, payload);

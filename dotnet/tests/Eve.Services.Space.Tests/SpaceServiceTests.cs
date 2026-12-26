@@ -788,6 +788,7 @@ public class SpaceServiceTests
         await using var _ = rig;
         await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
         await InSpaceAsync(rig, session);
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var oid = await rig.BindShipInSpaceAsync(session);
         var sessionId = (ulong)session.SessionId;
         await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive(sessionId));

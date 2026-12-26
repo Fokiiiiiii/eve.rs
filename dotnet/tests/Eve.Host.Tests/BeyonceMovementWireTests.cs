@@ -240,6 +240,7 @@ public partial class HostServerTests
                 session.Set("solarsystemid", new PyInt(system));
                 session.Set("solarsystemid2", new PyInt(system));
                 session.Set("locationid", new PyInt(system));
+                session.Set("shipid", new PyLong(ship.Ship.Id));
                 rig.Space.EnterPilotForTest(session, character.Id, ship.Ship.Id, ship.Ship.TypeId, system);
             });
 
@@ -327,6 +328,7 @@ public partial class HostServerTests
                 session.Set("solarsystemid", new PyInt(systemId));
                 session.Set("solarsystemid2", new PyInt(systemId));
                 session.Set("locationid", new PyInt(systemId));
+                session.Set("shipid", new PyLong(ship.Ship.Id));
                 rig.Space.EnterPilotForTest(session, character.Id, ship.Ship.Id, ship.Ship.TypeId, systemId);
             });
 

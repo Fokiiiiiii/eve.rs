@@ -232,7 +232,7 @@ internal sealed class StructurePaintworkGateway(
     private async Task<(uint, byte[])> GetSystem(long actor, byte[] payload, CancellationToken token)
     {
         if (SystemOf(actor) is not { } system || system <= 0)
-            return (404, []);
+            return (200, []);
         var writer = new ProtoWriter();
         foreach (var work in await Active("solar_system_id = $2 ORDER BY structure_id", token, (int)system))
             if (await IsVisible(work, token))

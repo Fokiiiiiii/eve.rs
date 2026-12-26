@@ -2296,6 +2296,9 @@ fn fitted_logos_reach_observers_and_clearing_replaces_the_visible_list() {
         .unwrap();
     scene.bind(SESSION, NOON);
     scene.bind(SESSION + 1, NOON);
+    assert!(scene.set_ship_logos(SESSION, SlimValue::Tuple(Vec::new()), NOON).is_empty());
+    let bare = crate::slim::ship_entries(&scene.pilots[&SESSION].ship);
+    assert!(bare.iter().all(|(name, _)| *name != "cosmeticsItems"));
     for kinds in [vec![1, 2], vec![2], vec![]] {
         let value = SlimValue::Tuple(kinds.iter().copied().map(SlimValue::Int).collect());
         let updates = scene.set_ship_logos(SESSION, value, NOON);

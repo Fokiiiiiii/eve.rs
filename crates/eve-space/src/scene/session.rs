@@ -628,7 +628,8 @@ impl Scene {
                 _ => None,
             })
             .collect();
-        if pilot.ship.npc.is_some() || pilot.ship.logos.as_ref() == Some(&logos) {
+        // A ship that never showed a logo has no field; one whose logos were cleared keeps an empty list.
+        if pilot.ship.npc.is_some() || pilot.ship.logos.as_deref().unwrap_or_default() == logos {
             return Vec::new();
         }
         pilot.ship.logos = Some(logos);

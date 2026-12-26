@@ -76,6 +76,7 @@ public static partial class SimCodec
         public const byte EnterPublicParticipant = 138;
         public const byte EnterPublicParticipantReply = 139;
         public const byte GetVisibleShips = 197;
+        public const byte TractorWreck = 201;
         public const byte GetVisibleShipsReply = 198;
         public const byte RegisterTournamentCutoff = 142;
         public const byte RegisterTournamentCutoffReply = 143;

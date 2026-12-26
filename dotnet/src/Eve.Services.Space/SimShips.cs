@@ -116,6 +116,9 @@ internal static class SimShips
         var stacks = targetingStacks is null ? movementStacks
             : movementStacks is null ? targetingStacks : [.. targetingStacks, .. movementStacks];
         double Attribute(int id) => snapshot.World.Get(ship.Id, id);
+        // Ship dogma has already applied the passive Breacher Pod resistance modifiers.
+        if (snapshot.World.Attributes(ship.Id).TryGetValue(6255, out var resistance) && resistance != 1)
+            stacks = [.. stacks ?? [], new SimAttributeStack(6255, Math.Max(0, resistance), 0, double.MaxValue, [])];
         return new SimShip(
             ship.Id, character.Id, ship.TypeId, type?.GroupId ?? 0, type?.CategoryId ?? 0, ship.CustomName ?? type?.Name ?? "", ownerId,
             corporationId, isStructure ? 0 : (int)(character.AllianceId ?? 0), isStructure ? 0 : warFactionId, isStructure ? 0 : securityStatus,

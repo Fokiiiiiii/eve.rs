@@ -1713,6 +1713,14 @@ impl Message {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&structure_beacon_id.to_le_bytes());
             }
+            Self::TractorWreck { solar_system_id, wreck_id, position, is_empty } => {
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&wreck_id.to_le_bytes());
+                for value in position {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out.push(u8::from(*is_empty));
+            }
             Self::RemoteDecloakPing { solar_system_id, observatory_id } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&observatory_id.to_le_bytes());

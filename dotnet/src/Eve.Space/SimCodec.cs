@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 123;
+    public const ushort ProtocolVersion = 124;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1622,6 +1622,17 @@ public static partial class SimCodec
                     if (system <= 0 || structureBeacon <= 0)
                         throw new SimLinkException(SimLinkError.BadValue, "bad cyno beacon removal");
                     message = new SimRemoveCynoBeacon(system, structureBeacon);
+                    break;
+                }
+            case Kind.TractorWreck:
+                {
+                    var system = r.I32();
+                    var wreck = r.I64();
+                    var position = ReadVector(ref r);
+                    var empty = r.U8();
+                    if (system <= 0 || wreck <= 0 || position.Any(x => !double.IsFinite(x)) || empty > 1)
+                        throw new SimLinkException(SimLinkError.BadValue, "bad tractor wreck update");
+                    message = new SimTractorWreck(system, wreck, position, empty == 1);
                     break;
                 }
             case Kind.RemoteDecloakPing:

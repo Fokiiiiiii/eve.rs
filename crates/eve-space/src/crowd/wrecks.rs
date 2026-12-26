@@ -148,6 +148,34 @@ impl Scene {
         out
     }
 
+    pub(crate) fn move_tractored_wreck(
+        &mut self,
+        wreck_id: i64,
+        position: [f64; 3],
+        empty: bool,
+        now: i64,
+    ) -> Vec<Out> {
+        let Some(wreck) = self.wrecks.get_mut(&wreck_id) else { return Vec::new() };
+        let [x, y, z] = position;
+        self.wreck_views.dirty.touch(wreck_id, wreck.position);
+        wreck.position = eve_destiny::Vec3::new(x, y, z);
+        self.wreck_views.dirty.touch(wreck_id, wreck.position);
+        let mut out = self.change_wreck(wreck_id, Some(empty), None, now);
+        let stamp = self.next_stamp(now);
+        let action = payload::action(
+            stamp,
+            "SetBallPosition",
+            [crate::wire::id(wreck_id), crate::wire::real(x), crate::wire::real(y), crate::wire::real(z)],
+        );
+        out.extend(
+            self.wreck_view_sessions()
+                .into_iter()
+                .filter(|observer| self.sees_wreck(*observer, wreck_id))
+                .map(|watcher| Self::update(watcher, vec![action.clone()])),
+        );
+        out
+    }
+
     /// What is in a wreck or a can changed: its slim item is told again to whoever has it in view.
     pub fn change_wreck(
         &mut self,

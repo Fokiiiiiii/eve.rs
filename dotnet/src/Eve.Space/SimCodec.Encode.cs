@@ -555,6 +555,10 @@ private static void WriteStructureDamageCorrelation(
                 foreach (var number in bomb.Ecm) w.F64(number);
                 w.F64(bomb.Neutralize);
                 break;
+            case SimAction.MicroJumpDrive { JumpField: { } field } generator:
+                w.U8(33); w.F64(generator.DistanceMeters); w.I64(generator.CooldownMs);
+                w.F64(field.Radius); w.I32(field.Ships); w.I32(field.Capitals); w.I64(field.ScramMs);
+                break;
             case SimAction.MicroJumpDrive jump:
                 w.U8(6); w.F64(jump.DistanceMeters); w.I64(jump.CooldownMs);
                 break;
@@ -1715,6 +1719,13 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(Kind.RemoveCynoBeacon);
                 w.I32(m.SolarSystemId);
                 w.I64(m.StructureBeaconId);
+                break;
+            case SimTractorWreck m:
+                w.U8(Kind.TractorWreck);
+                w.I32(m.SolarSystemId);
+                w.I64(m.WreckId);
+                WriteVector(w, m.Position);
+                w.U8(m.IsEmpty ? (byte)1 : (byte)0);
                 break;
             case SimRemoteDecloakPing m:
                 w.U8(Kind.RemoteDecloakPing);

@@ -149,6 +149,11 @@ public sealed partial class SpaceContainers
                         return;
                     continue;
                 }
+                if (record.Kind is MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind)
+                {
+                    await PlaceUtilityAsync(record, now, CancellationToken.None);
+                    continue;
+                }
                 if (record.Kind == DisruptorKind)
                 {
                     // anchored when its record says so; a disruptor still waiting to anchor is anchored by its durable job, which outlives the restart

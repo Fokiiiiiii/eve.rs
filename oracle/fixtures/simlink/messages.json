@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 123,
-   "hex": "03000000017b00"
+   "version": 124,
+   "hex": "03000000017c00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 123,
+   "version": 124,
    "pollHz": 4,
-   "hex": "07000000027b0004000000"
+   "hex": "07000000027c0004000000"
   },
   {
    "name": "partial incursion control",
@@ -31,6 +31,19 @@
     3.0
    ],
    "hex": "1d000000c881c3c901000000000000f03f00000000000000400000000000000840"
+  },
+  {
+   "name": "mobile tractor collects a wreck",
+   "kind": "TractorWreck",
+   "solarSystemId": 30000142,
+   "wreckId": "990000000012",
+   "position": [
+    1000.0,
+    -2.0,
+    3.0
+   ],
+   "isEmpty": true,
+   "hex": "26000000c90ec4c9010c2c9980e60000000000000000408f4000000000000000c0000000000000084001"
   },
   {
    "name": "read visible ships in a private scene",

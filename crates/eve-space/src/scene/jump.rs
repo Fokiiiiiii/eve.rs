@@ -30,6 +30,149 @@ impl Scene {
         self.update_state(session, now)
     }
 
+    fn mobile_jump_allowed(&self, session: SessionId, unit: i64, now: i64) -> bool {
+        self.pilots.get(&session).is_some_and(|p| {
+            p.bound
+                && p.ship.spec.mass <= 1_000_000_000.0
+                && p.flight.is_none()
+                && p.jump.is_none()
+                && p.docking.is_none()
+                && p.immobile_until <= now
+                && p.no_jump_until <= now
+                && !p.incoming.mwd_blocked()
+                && !p.modules.is_mjd_spooling()
+                && p.effective_cloak() != crate::visibility::CloakState::Cloaked
+        }) && self.deployables.get(&unit).is_some_and(|d| {
+            d.spec.group_id == 1276
+                && matches!(d.role, crate::deployable::Role::MobileUtility { active: true, .. })
+        })
+    }
+
+    pub(crate) fn start_mobile_jump(&mut self, session: SessionId, unit: i64, now: i64) -> Vec<Out> {
+        if !self.mobile_jump_allowed(session, unit, now)
+            || self.pilots[&session].mobile_jump.is_some()
+            || self.distance_to_site_container(session, unit, now).is_none_or(|gap| gap > 5000.0)
+        {
+            return vec![Out::Refused { session, command: 37, reason: "INVALID_JUMP_UNIT" }];
+        }
+        self.pilots.get_mut(&session).unwrap().mobile_jump = Some((unit, now + 12 * TICKS_PER_SECOND));
+        let mut out = vec![Out::Accepted { session, command: 37, at: now }];
+        out.extend(self.set_slim_field(
+            unit,
+            "component_microJumpDriver".into(),
+            crate::link::SlimValue::Int(now),
+            now,
+        ));
+        out
+    }
+
+    pub(super) fn finish_mobile_jumps(&mut self, now: i64) -> Vec<Out> {
+        let pending: Vec<_> = self
+            .pilots
+            .iter()
+            .filter_map(|(&session, p)| p.mobile_jump.map(|(unit, at)| (session, unit, at)))
+            .collect();
+        let mut out = Vec::new();
+        for (session, unit, at) in pending {
+            let allowed = self.mobile_jump_allowed(session, unit, now);
+            if allowed && at > now {
+                continue;
+            }
+            self.pilots.get_mut(&session).unwrap().mobile_jump = None;
+            if allowed {
+                out.extend(self.perform_micro_jump(session, 100_000.0, now));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn perform_jump_field(
+        &mut self,
+        session: SessionId,
+        metres: f64,
+        mut field: crate::modules::JumpField,
+        now: i64,
+    ) -> Vec<Out> {
+        self.settle_all(now);
+        let Some(source) = self.pilots.get(&session) else { return Vec::new() };
+        let Some(heading) = motion::unit(source.ship.direction) else { return Vec::new() };
+        let origin = source.ship.position;
+        let mut moved = vec![session];
+        for (other, _) in self.ships_in_area(
+            [origin.x, origin.y, origin.z],
+            field.radius,
+            Some(source.ship.spec.ship_id),
+            now,
+        ) {
+            let pilot = &self.pilots[&other];
+            if crate::npc::is_npc_session(other)
+                || pilot.ship.spec.character_id <= 0
+                || pilot.incoming.mwd_blocked()
+                || pilot.jump.is_some()
+                || pilot.flight.is_some()
+                || pilot.protected_until > now
+                || pilot.effective_cloak() == crate::visibility::CloakState::Cloaked
+            {
+                continue;
+            }
+            let Some(&capital) = self
+                .field_capital_size_by_type
+                .as_ref()
+                .and_then(|types| types.get(&pilot.ship.spec.type_id))
+            else {
+                continue;
+            };
+            let budget = if capital { &mut field.capitals } else { &mut field.ships };
+            if *budget > 0 {
+                *budget -= 1;
+                moved.push(other);
+            }
+        }
+
+        // Move the entire formation before publishing any destination snapshot.
+        let stamp = self.next_stamp(now);
+        let mut out = Vec::new();
+        let until = now.saturating_add(field.scram_ms.saturating_mul(TICKS_PER_SECOND / 1000));
+        for &other in &moved {
+            let pilot = self.pilots.get_mut(&other).expect("selected pilot");
+            let p = &mut pilot.ship.position;
+            p.x += heading.x * metres;
+            p.y += heading.y * metres;
+            p.z += heading.z * metres;
+            pilot.warp_blocked_until = pilot.warp_blocked_until.max(until);
+            let jump = payload::action(
+                stamp,
+                "OnSpecialFX",
+                [
+                    id(pilot.ship.spec.ship_id),
+                    Value::None,
+                    Value::None,
+                    Value::None,
+                    Value::None,
+                    text("effects.MicroJumpDriveJump"),
+                    int(0),
+                    int(1),
+                    int(0),
+                    int(-1),
+                    Value::None,
+                    Value::None,
+                    int(0),
+                    Value::None,
+                ],
+            );
+            let position = payload::action(
+                stamp,
+                "SetBallPosition",
+                [id(pilot.ship.spec.ship_id), real(p.x), real(p.y), real(p.z)],
+            );
+            out.extend(self.tell_all(other, vec![jump, position]));
+        }
+        for other in moved {
+            out.extend(self.update_state(other, now));
+        }
+        out
+    }
+
     /// `CmdStargateJump`: the ship stops where it is and the jump-out effect begins. The ship leaves for the other system a few seconds on
     /// (the later of four seconds from now and three from the effect's stamp, the reference's rule), which [`Scene::due_jumps`] finds.
     pub(super) fn jump(

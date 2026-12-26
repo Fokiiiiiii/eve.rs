@@ -612,6 +612,11 @@ public sealed partial class SpaceSessions
 
     // ── what the pilot does ──────────────────────────────────────────────────
 
+    public Func<long, CancellationToken, Task<int>>? ReadKillMarksAsync { get; set; }
+
+    public void DisplayKillMarks(long shipId, int count) =>
+        _sim.SetSlimField(shipId, "kills", new SimSlimInt(count));
+
     /// <summary>The client bound a ballpark; wait until the simulation delivers its scene before answering the bind RPC.</summary>
     public async ValueTask<bool> BindAsync(ClientSession session, CancellationToken cancellationToken)
     {
@@ -626,6 +631,11 @@ public sealed partial class SpaceSessions
                 _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.SimulationScene.InstanceId == 0 &&
                 SolarSystemOf(session) is { } system)
                 await prepare(system, cancellationToken).ConfigureAwait(false);
+            if (ReadKillMarksAsync is { } readMarks && _pilots.TryGetValue((ulong)session.SessionId, out var active))
+            {
+                var count = await readMarks(active.ShipId, cancellationToken).ConfigureAwait(false);
+                await _sim.QueueOneWayAsync(new SimSetSlimField(active.ShipId, "kills", new SimSlimInt(count)), cancellationToken);
+            }
             var reply = await _sim.BindAsync((ulong)session.SessionId, cancellationToken).ConfigureAwait(false);
             if (!reply.Accepted)
                 _log?.Invoke($"ballpark bind for session {session.SessionId} was refused: {reply.Reason}");
@@ -657,6 +667,13 @@ public sealed partial class SpaceSessions
     {
         if (CanSendCommand(session, code, args))
             _sim.Command((ulong)session.SessionId, code, args);
+    }
+
+    internal async Task StartMobileJumpAsync(ClientSession session, long unit, CancellationToken ct)
+    {
+        if (!CanSendCommand(session, SimCommands.MobileMicroJump, [unit]) ||
+            !(await _sim.CommandAsync((ulong)session.SessionId, SimCommands.MobileMicroJump, [unit], ct)).Accepted)
+            throw Notify("The Mobile Micro Jump Unit cannot move your ship right now.");
     }
 
     internal Task QueueCommandAsync(ClientSession session, byte code, CancellationToken cancellationToken, params double[] args) =>
@@ -693,7 +710,7 @@ public sealed partial class SpaceSessions
     {
         SimCommands.SetSpeedFraction => args.Length > 0 && args[0] > 0,
         SimCommands.GotoDirection or SimCommands.FollowBall or SimCommands.Orbit
-            or SimCommands.AlignTo or SimCommands.ApproachBookmark => true,
+            or SimCommands.AlignTo or SimCommands.ApproachBookmark or SimCommands.MobileMicroJump => true,
         _ => false,
     };
 

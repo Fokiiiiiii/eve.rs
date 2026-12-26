@@ -29,7 +29,8 @@ internal sealed class PersistenceShipKillmailRecorder(
     Func<long, CancellationToken, Task<IReadOnlyList<long>>> readFleetSharers,
     Func<NpgsqlConnection, NpgsqlTransaction, string, CancellationToken, Task> schedulePlayerBountyPayout,
     Action<long, JsonObject> recordMapKill,
-    Action<long, string, string, PyValue[]> sendNotification)
+    Action<long, string, string, PyValue[]> sendNotification,
+    Action<long, int> displayKillMarks)
 {
     public const string SubscriberName = "killmail.ship-destruction";
     private const string Table = "killmails";
@@ -91,7 +92,7 @@ internal sealed class PersistenceShipKillmailRecorder(
         var finalCharacter = finalInput?.CharacterId is { } finalCharacterId && finalCharacterId > 0
             ? attackerCharacters.GetValueOrDefault(finalCharacterId)
             : null;
-        await killMarks.RecordAsync(context.Connection, context.Transaction, occurred,
+        var updatedMarks = await killMarks.RecordAsync(context.Connection, context.Transaction, occurred,
             finalCharacter is null ? null : finalInput, cancellationToken);
         var bountyClaimed = occurred.BountyClaimed;
         if (bountyClaimed is null && occurred.CharacterId is > 0 && finalCharacter is { } hunter)
@@ -199,6 +200,8 @@ internal sealed class PersistenceShipKillmailRecorder(
         };
         context.AfterCommit(_ =>
         {
+            if (updatedMarks is { } count)
+                displayKillMarks(finalInput!.SourceShipId, count);
             recordMapKill(killId, recordObject);
             var metadataResult = cache.Write(Table, "/_meta", metadata);
             if (!metadataResult.Success)

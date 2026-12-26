@@ -15,6 +15,8 @@ public interface ISpaceContainers
     /// <summary>Whether the session has a ship flying in space.</summary>
     bool IsInSpace(ClientSession session);
 
+    Task<bool> HasDepotFittingAsync(ClientSession session, CancellationToken cancellationToken) => Task.FromResult(false);
+
     /// <summary>Refuses mutations while a public-space relocation has an unresolved result.</summary>
     void RequirePublicMoveSettled(ClientSession session) { }
 

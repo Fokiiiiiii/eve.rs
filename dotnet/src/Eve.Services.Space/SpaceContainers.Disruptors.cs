@@ -157,7 +157,7 @@ public sealed partial class SpaceContainers
         if (type.GroupId is OrbitalSkyhookGroup or MercenaryDenGroup)
             return LaunchOrbital is { } launchOrbital ? await launchOrbital(session, itemId, item.TypeId, type.GroupId, cancellationToken) : throw Unavailable();
         var starbaseModule = type.CategoryId == StarbaseCategoryId && type.GroupId != ControlTowerGroup && type.EffectIds.Contains(AnchorDropForStructuresEffectId);
-        if (type.GroupId is not (MobileWarpDisruptorGroup or MobileCynoInhibitorGroup or MobileCynoBeaconGroup or MobileObservatoryGroup or ControlTowerGroup or AnalysisBeaconRules.Group) && !starbaseModule)
+        if (type.GroupId is not (MobileDepotGroup or TractorGroup or JumpUnitGroup or ScanInhibitorGroup or MobileWarpDisruptorGroup or MobileCynoInhibitorGroup or MobileCynoBeaconGroup or MobileObservatoryGroup or ControlTowerGroup or AnalysisBeaconRules.Group) && !starbaseModule)
             return null;
         if (_space.IsInAbyssalRun(session))
         {
@@ -177,6 +177,7 @@ public sealed partial class SpaceContainers
             // a CONCORD Rogue Analysis Beacon has its own runtime (Beacons/AnalysisBeaconDirector)
             return LaunchAnalysisBeacon is { } launchBeacon ? await launchBeacon(session, itemId, cancellationToken) : throw Unavailable();
         }
+        var utility = type.GroupId is MobileDepotGroup or TractorGroup or JumpUnitGroup or ScanInhibitorGroup;
         var inhibitor = type.GroupId == MobileCynoInhibitorGroup;
         var beacon = type.GroupId == MobileCynoBeaconGroup;
         var observatory = type.GroupId == MobileObservatoryGroup;
@@ -190,7 +191,7 @@ public sealed partial class SpaceContainers
         {
             throw Refuse("A deployable is dropped from a ship in space.");
         }
-        if (item.OwnerId != character || item.LocationId != shipId || item.Flag != CargoFlag)
+        if (item.OwnerId != character || item.LocationId != shipId || item.Flag != CargoFlag && !(type.GroupId == MobileDepotGroup && item.Flag is MobileDepotHoldFlag or 185))
         {
             throw Refuse("That item is not in your ship's cargo hold.");
         }
@@ -204,8 +205,8 @@ public sealed partial class SpaceContainers
         {
             throw Refuse("Mobile Warp Disruptors cannot be activated in empire space.");
         }
-        var range = inhibitor ? InhibitorRangeMeters : beacon || observatory || tower || starbaseModule ? 0 : type.Attributes.GetValueOrDefault(WarpScrambleRangeAttribute);
-        if (!inhibitor && !beacon && !observatory && !tower && !starbaseModule && range <= 0)
+        var range = inhibitor ? InhibitorRangeMeters : utility || beacon || observatory || tower || starbaseModule ? 0 : type.Attributes.GetValueOrDefault(WarpScrambleRangeAttribute);
+        if (!utility && !inhibitor && !beacon && !observatory && !tower && !starbaseModule && range <= 0)
         {
             throw Refuse("That mobile warp disruptor has no warp disruption range.");
         }
@@ -271,6 +272,21 @@ public sealed partial class SpaceContainers
 
         var corporation = (int)(session.GetInt("corpid") ?? 0);
         var alliance = (int)(session.GetInt("allianceid") ?? 0);
+        if (utility)
+        {
+            var (kind, lifetimeHours, fieldRange) = type.GroupId switch
+            {
+                TractorGroup => (TractorKind, 48, type.Attributes.GetValueOrDefault(ModuleMaxRangeAttribute) is > 0 and var reach
+                    ? reach : type.Attributes.GetValueOrDefault(76, 125_000)),
+                JumpUnitGroup => (JumpUnitKind, 48, 5000),
+                ScanInhibitorGroup => (ScanInhibitorKind, 1, 30_000),
+                _ => (MobileDepotKind, 30 * 24, 0),
+            };
+            var record = new DeployedRecord(item.Id, kind, system, type.Name, item.TypeId, type.GroupId,
+                position, radius, character, corporation, alliance, shipId, now + (long)TimeSpan.FromHours(lifetimeHours).TotalMilliseconds,
+                now + (type.GroupId == TractorGroup ? 10_000 : 60_000), fieldRange);
+            return await DropUtilityAsync(session, item, record, cancellationToken);
+        }
         if (starbaseModule && corporation <= 0)
             throw Refuse("A starbase structure requires a corporation owner.");
         var deployedOwnerId = (tower || starbaseModule) && corporation > 0 ? corporation : character;
@@ -479,8 +495,15 @@ public sealed partial class SpaceContainers
     /// </summary>
     public async Task AnchorAsync(long deployableId, CancellationToken cancellationToken = default)
     {
-        if (_deployed is null || await _deployed.GetAsync(deployableId, cancellationToken) is not { Kind: DisruptorKind or InhibitorKind or BeaconKind or ObservatoryKind or ControlTowerKind or StarbaseModuleKind } record)
+        if (_deployed is null || await _deployed.GetAsync(deployableId, cancellationToken) is not { Kind: MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind or DisruptorKind or InhibitorKind or BeaconKind or ObservatoryKind or ControlTowerKind or StarbaseModuleKind } record)
         {
+            return;
+        }
+        if (record.Kind is MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind)
+        {
+            var now = _nowUnixMs();
+            if (record.ActivateAtMs <= now && now < record.ExpiresAtMs)
+                await SetUtilityActivationAsync(record, now, cancellationToken);
             return;
         }
         if (record.Kind == BeaconKind && await InhibitedAsync(record, _nowUnixMs(), cancellationToken))
@@ -541,7 +564,7 @@ public sealed partial class SpaceContainers
         return false;
     }
 
-    private static double MetersBetween(double[] a, double[] b)
+    private static double MetersBetween(IReadOnlyList<double> a, IReadOnlyList<double> b)
     {
         var dx = a[0] - b[0];
         var dy = a[1] - b[1];

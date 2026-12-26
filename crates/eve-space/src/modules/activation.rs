@@ -300,7 +300,10 @@ impl Scene {
         if let Some(reason) = velocity_refusal(&effect.rules, (v.x * v.x + v.y * v.y + v.z * v.z).sqrt()) {
             return vec![Out::Refused { session, command: CODE, reason }];
         }
-        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms }) = effect.action.as_ref() {
+        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms, field }) = effect.action.as_ref() {
+            if field.is_some() && self.system().security >= 0.45 {
+                return vec![Out::Refused { session, command: CODE, reason: "DISALLOWED_IN_HIGH_SEC" }];
+            }
             if !distance_meters.is_finite()
                 || *distance_meters <= 0.0
                 || *cooldown_ms <= 0

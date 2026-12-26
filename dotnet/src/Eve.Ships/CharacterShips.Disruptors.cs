@@ -37,14 +37,15 @@ public sealed partial class CharacterShips
     /// client is told changed, in order; null when the item is no longer in the pilot's hold.
     /// </summary>
     public async Task<(Item Disruptor, IReadOnlyList<ItemChanged> Changes)?> DropDisruptorAsync(
-        long characterId, long shipId, long itemId, int solarSystemId, CancellationToken cancellationToken = default, long? deployedOwnerId = null)
+        long characterId, long shipId, long itemId, int solarSystemId, CancellationToken cancellationToken = default, long? deployedOwnerId = null,
+        int sourceFlag = CargoFlag, Func<NpgsqlConnection, NpgsqlTransaction, Item, Task>? persist = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         if (await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
-            || item.OwnerId != characterId || item.LocationId != shipId || item.Flag != CargoFlag)
+            || item.OwnerId != characterId || item.LocationId != shipId || item.Flag != sourceFlag)
         {
             return null;
         }
@@ -55,15 +56,17 @@ public sealed partial class CharacterShips
             var created = await items.MoveStackAsync(connection, transaction, item, 1, ownerId, solarSystemId, InSpaceFlag, cancellationToken);
             await items.MakeSingletonAsync(connection, transaction, created.Id, cancellationToken);
             var disruptor = created with { Singleton = true };
-            dropped = (disruptor, [new ItemChanged(item with { Quantity = item.Quantity - 1 }, shipId, CargoFlag, item.Quantity), new ItemChanged(disruptor, 0, InSpaceFlag, 0)]);
+            dropped = (disruptor, [new ItemChanged(item with { Quantity = item.Quantity - 1 }, shipId, sourceFlag, item.Quantity), new ItemChanged(disruptor, 0, InSpaceFlag, 0)]);
         }
         else
         {
             await items.MoveToOwnerAsync(connection, transaction, item.Id, ownerId, solarSystemId, InSpaceFlag, cancellationToken);
             await items.MakeSingletonAsync(connection, transaction, item.Id, cancellationToken);
             var disruptor = item with { OwnerId = ownerId, LocationId = solarSystemId, Flag = InSpaceFlag, Singleton = true, Quantity = 1 };
-            dropped = (disruptor, [new ItemChanged(disruptor, shipId, CargoFlag, item.Quantity)]);
+            dropped = (disruptor, [new ItemChanged(disruptor, shipId, sourceFlag, item.Quantity)]);
         }
+        if (persist is not null)
+            await persist(connection, transaction, dropped.Disruptor);
         await transaction.CommitAsync(cancellationToken);
         return dropped;
     }

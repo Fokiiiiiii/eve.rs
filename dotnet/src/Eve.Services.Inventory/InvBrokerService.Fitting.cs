@@ -11,7 +11,7 @@ namespace Eve.Services.Inventory;
 
 /// <summary>
 /// (<see cref="CharacterShips.MoveAsync"/>), so the rules, the notifications and the persistence are the same. A piece that cannot go is the reply.
-/// Not ported (DEVIATIONS "Track S1: fitting a docked ship"): the space-loot and structure access checks, the ship-service checks, and the in-space fitting services.
+/// Not ported (DEVIATIONS "Track S1: fitting a docked ship"): the space-loot and structure access checks, other in-space fitting providers, and replacement of occupied slots in space.
 /// </summary>
 public sealed partial class InvBrokerService
 {
@@ -324,12 +324,12 @@ public sealed partial class InvBrokerService
         {
             return new PyList([]);
         }
-        if (StationOf(call.Session) is not { } station)
-        {
-            // shortcut: no in-space fitting service (Mobile Depot, maintenance-bay ship, Ship Maintenance Array) is modelled, so this is always the not-found notify (EveJS IN_SPACE_FITTING_SERVICE_NOT_FOUND)
+        var docked = StationOf(call.Session);
+        var station = docked ?? context.ItemId;
+        if (docked is null && (space is null || call.Session.GetInt("shipid") != context.ItemId ||
+            !await space.HasDepotFittingAsync(call.Session, call.Cancellation)))
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be within 3000 meters of an active Mobile Depot you own, or within 5000 meters of an accessible maintenance-bay ship or array, to refit in space.")));
-        }
-        if (!await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
+        if (docked is not null && !await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
         {
             return new PyList([]);
         }
@@ -338,7 +338,7 @@ public sealed partial class InvBrokerService
         {
             throw MachoErrors.ThrowUserError("ShipTypeInFittingNotSameAsShip");
         }
-        var source = IdOf(call.Arg(3)) ?? station;
+        var source = docked is null ? ship.Id : IdOf(call.Arg(3)) ?? station;
         var fitRigs = call.Arg(6) is not PyBool { Value: false };
         var ct = call.Cancellation;
         var outcomes = new List<ShipChanged>();
@@ -396,7 +396,7 @@ public sealed partial class InvBrokerService
             }
             var quantity = item.Singleton ? 1 : Math.Min(want, item.Quantity);
             var outcome = await ships.MoveAsync(character, itemId, source, context.ItemId, (int)flag, item.Singleton ? null : quantity, ct,
-                replacementTypeId: replaceOccupiedSlot ? item.TypeId : null);
+                replacementTypeId: docked is not null && replaceOccupiedSlot ? item.TypeId : null);
             if (outcome is not ShipChanged changed)
             {
                 return (0, 0);
@@ -494,7 +494,7 @@ public sealed partial class InvBrokerService
             }
         }
 
-        if (modules.Count > 0 && (!modules.All(slot => Slots.IsSlotFlag((int)slot.Key))
+        if (modules.Count > 0 && (docked is null || !modules.All(slot => Slots.IsSlotFlag((int)slot.Key))
             || !await ships.WithDockedFittingAsync(character, ship.Id, station, ApplyModulesAsync, ct)))
             await ApplyModulesAsync(null);
 
@@ -539,6 +539,8 @@ public sealed partial class InvBrokerService
         await LegAsync(charges, CharacterShips.CargoFlag, null);
 
         ShipNotifications.SendBatch(call.Session, character, outcomes, DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+        if (docked is null && outcomes.Count > 0)
+            await space!.RefreshShipNameAsync(call.Session, ship.Id, ct);
         return new PyList([.. missing.Select(pair => (PyValue)Py.Tuple(new PyInt(pair.Key), new PyInt(pair.Value)))]);
     }
 

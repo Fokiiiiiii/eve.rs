@@ -10,8 +10,8 @@ use crate::link::{StructureAttack, StructurePlacement};
 use crate::payload;
 use crate::world::{
     ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, BodyKind, DEPLOYABLE_CATEGORY, Detail, HULL_VULNERABLE,
-    MERCENARY_DEN_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, STRUCTURE_CATEGORY, StructureStatus,
-    reinforced_once,
+    MERCENARY_DEN_GROUP, MOBILE_DEPOT_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, STRUCTURE_CATEGORY,
+    StructureStatus, reinforced_once,
 };
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
@@ -213,12 +213,15 @@ impl Scene {
         {
             health.set_layer(placement.status.state, now);
         }
+        if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
+            health.reinforce_depot(now);
+        }
         let [x, y, z] = placement.position;
         let body = Body {
             id: placement.structure_id,
             type_id: placement.type_id,
             group_id: placement.group_id,
-            category_id: if placement.group_id == MERCENARY_DEN_GROUP {
+            category_id: if matches!(placement.group_id, MERCENARY_DEN_GROUP | MOBILE_DEPOT_GROUP) {
                 DEPLOYABLE_CATEGORY
             } else if placement.planet_id > 0 {
                 ORBITAL_CATEGORY
@@ -296,7 +299,7 @@ impl Scene {
         let body = &self.system.bodies[index];
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
-            && (if reinforced_once(body.group_id) {
+            && (if reinforced_once(body.group_id) || body.group_id == MOBILE_DEPOT_GROUP {
                 previous.state != status.state
                     && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
             } else {
@@ -409,6 +412,13 @@ impl Scene {
         {
             return (Vec::new(), None);
         }
+        let depot_state = match &body.detail {
+            Detail::Structure { status, .. } if body.group_id == MOBILE_DEPOT_GROUP => Some(status.state),
+            _ => None,
+        };
+        if depot_state == Some(ARMOR_REINFORCE) {
+            return (Vec::new(), None);
+        }
         let reinforced_state = match &body.detail {
             Detail::Structure { status, .. } if reinforced_once(body.group_id) => Some(status.state),
             _ => None,
@@ -431,7 +441,23 @@ impl Scene {
         let before = attack_state.map(|_| health.state_at(now));
         // the host limits the notices itself, and has to know that it is shot and what is left: one report a second
         let first_of_second = !health.hit_this_second(now);
+        let shield_before = (depot_state == Some(SHIELD_VULNERABLE)).then(|| health.state_at(now).shield);
         let Some(mut hit) = health.apply(now, raw) else { return (Vec::new(), None) };
+        if let Some(before) = shield_before
+            && before >= 0.25
+            && health.state_at(now).shield <= 0.25
+        {
+            // The depot's vulnerable shield layer ends at 25%. Discard overkill before a second hit can land.
+            health.reinforce_depot(now);
+            hit.taken.shield = (before - 0.25) * health.health_snapshot().vitals().shield_capacity;
+            hit.taken.armor = 0.0;
+            hit.taken.structure = 0.0;
+            hit.emptied = vec![Layer::Shield];
+            let system = Arc::make_mut(&mut self.system);
+            if let Detail::Structure { status, .. } = &mut system.bodies[index].detail {
+                status.state = ARMOR_REINFORCE;
+            }
+        }
         if reinforced_state == Some(SHIELD_VULNERABLE) && hit.emptied.contains(&Layer::Shield) {
             // the hit that empties the shield starts the reinforcement and does nothing to the armor and the hull
             health.set_layer(ARMOR_REINFORCE, now);

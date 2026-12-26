@@ -150,7 +150,11 @@ fn micro_jump_drive() -> Effect {
         capacitor_need: 0.0,
         fallback_capacitor_need: 0.0,
         repeat: 1,
-        action: Some(Action::MicroJumpDrive { distance_meters: 100_000.0, cooldown_ms: 180_000 }),
+        action: Some(Action::MicroJumpDrive {
+            distance_meters: 100_000.0,
+            cooldown_ms: 180_000,
+            field: None,
+        }),
         on: None,
         off: None,
         on_changes: Vec::new(),
@@ -2579,6 +2583,40 @@ fn microwarpdrive() -> Effect {
 }
 
 #[test]
+fn jump_field_selects_at_spool_end_and_accounts_for_capitals_separately() {
+    for (capital, capitals, carried) in [(false, 0, true), (true, 0, false), (true, 1, true)] {
+        let (mut scene, t) = reaching(2_000.0);
+        let ship_type = scene.pilots[&B].ship.spec.type_id;
+        scene.set_field_capital_size_by_type(Arc::new(std::collections::HashMap::from([(
+            ship_type, capital,
+        )])));
+        let mut drive = micro_jump_drive();
+        let Some(Action::MicroJumpDrive { field, .. }) = &mut drive.action else { unreachable!() };
+        *field = Some(JumpField { radius: 6000.0, ships: 1, capitals, scram_ms: 5000 });
+        let before = scene.pilots[&B].ship.position;
+        let started = scene.activate(A, drive.clone(), t);
+        assert!(started.iter().any(|out| matches!(out, Out::Accepted { .. })), "{started:?}");
+        scene.poll(t + 11 * SECOND);
+        assert_eq!(scene.pilots[&B].ship.position, before);
+        let deadline = t + 12 * SECOND;
+        let completed = scene.poll(deadline);
+        let actions = format!("{completed:?}");
+        assert!(actions.contains("MicroJumpDriveJump") && actions.contains("SetBallPosition"));
+        let passenger = &scene.pilots[&B];
+        let p = passenger.ship.position;
+        let travel = (p.x - before.x).hypot(p.y - before.y).hypot(p.z - before.z);
+        assert!((travel - if carried { 100_000.0 } else { 0.0 }).abs() < 0.01);
+        assert_eq!(passenger.warp_blocked_until > deadline, carried);
+        assert!(
+            scene
+                .activate(A, drive, deadline + SECOND)
+                .iter()
+                .any(|out| matches!(out, Out::Refused { reason: "MJD_COOLDOWN", .. }))
+        );
+    }
+}
+
+#[test]
 fn an_uninterrupted_mjd_jumps_at_spool_end_and_starts_cooldown() {
     let (mut scene, t) = crowd();
     let started = scene.activate(A, micro_jump_drive(), t);
@@ -3609,6 +3647,18 @@ fn lock_for_tractor(scene: &mut Scene, target: i64, now: i64) -> i64 {
     }
     assert!(scene.locked_by(A).contains(&target), "the lock on {target} is had");
     now
+}
+
+#[test]
+fn a_mobile_tractor_updates_the_existing_wreck_and_keeps_it_for_salvage() {
+    let (mut scene, now) = crowd();
+    let wreck = tractor_wreck(&scene, WRECK);
+    let p = wreck.position;
+    scene.place_wreck(wreck, now);
+    let moved = scene.move_tractored_wreck(WRECK, [p.x - 2000.0, p.y, p.z], true, now);
+    assert_eq!(scene.wrecks[&WRECK].position.x, p.x - 2000.0);
+    assert!(scene.wrecks[&WRECK].is_empty);
+    assert!(format!("{moved:?}").contains("SetBallPosition"));
 }
 
 #[test]

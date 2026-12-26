@@ -25,7 +25,7 @@ public class ModuleEffectsTests
         // Names are validated against the catalog opened by this test, whose build is reported above.
         foreach (var name in new[]
         {
-            "moduleBonusAfterburner", "moduleBonusMicrowarpdrive", "microJumpDrive", "targetAttack", "projectileFired", "barrage", "targetDisintegratorAttack", "armorRepair", "shieldBoosting", "structureRepair", "empWave", "remoteWebifierFalloff",
+            "moduleBonusAfterburner", "moduleBonusMicrowarpdrive", "microJumpDrive", "microJumpPortalDrive", "microJumpPortalDriveCapital", "targetAttack", "projectileFired", "barrage", "targetDisintegratorAttack", "armorRepair", "shieldBoosting", "structureRepair", "empWave", "remoteWebifierFalloff",
             "remoteTargetPaintFalloff", "remoteSensorDampFalloff", "remoteSensorBoostFalloff", "warpScrambleBlockMWDWithNPCEffect", "warpDisrupt", "shipModuleTrackingDisruptor", "shipModuleRemoteTrackingComputer", "shipModuleGuidanceDisruptor", "remoteECMFalloff",
             "ecmBurstJammer", "cloaking", "cloakingWarpSafe", "cloakingPrototype", "shipModuleRemoteShieldBooster", "shipModuleRemoteArmorRepairer", "ShipModuleRemoteArmorMutadaptiveRepairer", "shipModuleRemoteHullRepairer", "shipModuleRemoteCapacitorTransmitter", "energyNeutralizerFalloff", "energyNosferatuFalloff",
             "sensorBoosterActivePercentage", "shipModuleAncillaryRemoteArmorRepairer", "shipModuleAncillaryRemoteShieldBooster", "cloneJumpAccepting", "cynosuralGeneration", "industrialCompactCoreEffect2", "industrialCoreEffect2", "jumpPortalGeneration", "jumpPortalGenerationBO", "moduleBonusSiegeModule", "moduleBonusTriageModule", "adaptiveArmorHardener", "emergencyHullEnergizer", "moduleBonusAssaultDamageControl", "gunneryMaxRangeFalloffTrackingSpeedBonus", "interdictionNullifierBonus", "massEntanglerEffect5",
@@ -35,6 +35,42 @@ public class ModuleEffectsTests
         {
             Assert.True(registry.Names.Contains(name, StringComparer.OrdinalIgnoreCase), $"SDE build {catalogBuild} is missing handler name {name}.");
         }
+    }
+
+    [Fact]
+    public void Breacher_control_burns_out_at_start_and_applies_its_percentage_for_one_cycle()
+    {
+        const string name = "moduleBonusBreacherPodDamageControl";
+        var (snapshot, statics, module, _) = Fixture(12916, name, EffectDef.Activation,
+            new Dictionary<int, double> { [73] = 12000, [9] = 45, [6257] = -75 });
+        var effect = ModulePackages.Of(snapshot, statics, module, name, 0, 10).Effect!;
+        Assert.Equal(1, effect.Repeat);
+        Assert.Equal(12000, effect.DurationMs);
+        Assert.Contains(new Eve.Space.SimChange(module, 6257, -75), effect.OnChanges);
+        Assert.Contains(new Eve.Space.SimChange(module, 3, 45), effect.OnChanges);
+        Assert.Contains(new Eve.Space.SimChange(module, 3, 45), effect.OffChanges);
+    }
+
+    [Theory]
+    [InlineData("microJumpPortalDrive", 25, 0)]
+    [InlineData("microJumpPortalDriveCapital", 50, 4)]
+    public void A_jump_field_keeps_separate_passenger_limits_and_spools_once(string name, int ships, int capitals)
+    {
+        var (snapshot, statics, module, _) = Fixture(10, name, EffectDef.Activation,
+            new Dictionary<int, double> { [73] = 9000, [973] = 50, [2343] = 1, [2066] = 100000, [669] = 160000, [2067] = 5500,
+                [2832] = ships, [5686] = capitals, [5687] = 5000 },
+            shipAttributes: new Dictionary<int, double> { [552] = 100, [4] = 1000000, [37] = 250 });
+        var effect = ModulePackages.Of(snapshot, statics, module, name, 0, 100).Effect!;
+        Assert.Equal(1, effect.Repeat);
+        var drive = Assert.IsType<Eve.Space.SimAction.MicroJumpDrive>(effect.Action);
+        Assert.Equal(9000, effect.DurationMs);
+        Assert.Equal(150, effect.On!.SignatureRadius);
+        Assert.Equal(100, effect.Off!.SignatureRadius);
+        var frame = Eve.Space.SimCodec.Encode(new Eve.Space.SimActivate(7, effect));
+        var replay = Assert.IsType<Eve.Space.SimActivate>(Eve.Space.SimCodec.Decode(frame.AsMemory(4)));
+        Assert.Equal(drive, replay.Effect.Action);
+        Assert.Equal(160000, drive.CooldownMs);
+        Assert.Equal(new Eve.Space.SimJumpField(5500, ships, capitals, 5000), drive.JumpField);
     }
 
     [Fact]
@@ -1054,13 +1090,10 @@ public class ModuleEffectsTests
         [
             "barrage",
             "cloneRespawnBay",
-            "microJumpPortalDrive",
-            "microJumpPortalDriveCapital",
             "moduleAberrantCapRechargerBonusEffectActivationPostAssignment",
             "moduleAberrantDroneNavigationComputerBonusEffectActivation",
             "moduleAberrantOverdriveInjectorSystemActiveSpeedBurstEffect",
             "moduleAberrantShieldBoostAmplifierShieldBoosterBonusEffectActivation",
-            "moduleBonusBreacherPodDamageControl",
             "moduleTitanEffectGenerator",
         ];
         // Reconcile the manifest against the catalog this test actually opened. A newer unhandled

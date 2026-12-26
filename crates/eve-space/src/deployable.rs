@@ -51,9 +51,17 @@ pub enum BombKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Role {
     /// A warp-disruption source of `range` metres around it, for as long as it lives (an interdiction probe).
-    WarpSource { range: f64 },
+    WarpSource {
+        range: f64,
+    },
     /// A bomb: at its end the ships within `blast_radius` take its kind of effect (`ecm` for the jam, `neutralize` for the capacitor, `damage` for the hit).
-    Bomb { kind: BombKind, blast_radius: f64, damage: Damage, ecm: [f64; 4], neutralize: f64 },
+    Bomb {
+        kind: BombKind,
+        blast_radius: f64,
+        damage: Damage,
+        ecm: [f64; 4],
+        neutralize: f64,
+    },
     /// A cynosural field (the field types of the generators, group 2020 or 897): it lives until its lifetime is up, and does nothing else. Lit where its ship is.
     CynoField,
     /// A hackable container belonging to a persisted cosmic site.
@@ -64,21 +72,39 @@ pub enum Role {
     ScanProbe,
     /// A mobile warp disruptor the host keeps a record of (protocol 48): a warp-disruption source of `range` metres while it is anchored (`active`). The host
     /// anchors it when its anchoring delay is over and takes it out when its record's time is up.
-    MobileWarpSource { range: f64, active: bool },
+    MobileWarpSource {
+        range: f64,
+        active: bool,
+    },
+    MobileUtility {
+        active: bool,
+        range: f64,
+    },
     /// A Mobile Cynosural Inhibitor the host keeps a record of (protocol 50): while it is anchored (`active`), no cynosural field lights within `range` metres of it
     /// (EVE.js `findActiveInhibitorConflict`); a covert field is not stopped. The host anchors it and takes it out when its record's time is up.
-    CynoInhibitor { active: bool, range: f64 },
+    CynoInhibitor {
+        active: bool,
+        range: f64,
+    },
     /// A Mobile Cynosural Beacon the host keeps a record of (protocol 58): a cynosural field a pilot may jump to while it is anchored (`active`); it is not lit before
     /// that. The host anchors it when its activation time is over and takes it out when its record's time is up.
-    CynoBeacon { active: bool },
+    CynoBeacon {
+        active: bool,
+    },
     /// A Mobile Observatory the host keeps a record of (protocol 72): while it is anchored (`active`), its pings decloak the cloaked ships of its system (the
-    MobileObservatory { active: bool },
+    MobileObservatory {
+        active: bool,
+    },
     /// A player control tower the host keeps a record of (protocol 73): a ball in space, anchored (`active`) when its anchoring time is over. It has no warp or cyno
     /// effect: the fuel and the modules are not modelled yet.
-    ControlTower { active: bool },
+    ControlTower {
+        active: bool,
+    },
     /// The force field of an online POS control tower (protocol 104): a ball of its radius around the tower, whose harmonic is the tower. The host places
     /// and takes it out with the tower's state; the boundary and admission rules are not applied by the field itself.
-    ForceField { tower_id: i64 },
+    ForceField {
+        tower_id: i64,
+    },
     /// A deadspace pocket of a dungeon the host keeps a record of (protocol 74): a region of the scene around its origin, in no client ball. It has no effect in the
     DeadspacePocket,
     /// An acceleration gate of a dungeon room the host keeps a record of (protocol 75): a stargate-kind ball the pilots of its system see, interactive
@@ -92,13 +118,19 @@ pub enum Role {
     BattlefieldScoreboard,
     /// A jump bridge a ship opened (command 28, protocol 54): it lives until its time is up, is put in no client ball, and lets the fleet ships in 2 500 metres of
     /// the ship pass through it to the field (command 31). The field is the one the bridge targets; the destination is that field's system.
-    JumpBridge { field_id: i64, destination_system: i32, range_meters: f64 },
+    JumpBridge {
+        field_id: i64,
+        destination_system: i32,
+        range_meters: f64,
+    },
     /// A lance's beacon (EVE.js `spawnLanceBeacon`, protocol 39): a transient container the beam is drawn to. It does nothing but exist; it is taken out when
     /// its strike's effect ends (or stops), or when its lifetime is up.
     Beacon,
     /// A CONCORD Rogue Analysis Beacon the host keeps a record of (protocol 61): a ball that does nothing but show what the host says of it (its activation and its
     /// link, which the client reads from its slim item). The host takes it out when its record's time is up.
-    AnalysisBeacon { state: AnalysisBeaconState },
+    AnalysisBeacon {
+        state: AnalysisBeaconState,
+    },
 }
 
 impl Role {
@@ -116,6 +148,7 @@ impl Role {
             | Self::SiteContainer
             | Self::SiteBeacon
             | Self::MobileWarpSource { .. }
+            | Self::MobileUtility { .. }
             | Self::CynoInhibitor { .. }
             | Self::CynoBeacon { .. }
             | Self::MobileObservatory { .. }
@@ -235,7 +268,8 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::CynoField | Role::SiteBeacon => (Kind::Other, LegacyMode::Stop),
         Role::ScanProbe => (Kind::Other, LegacyMode::Stop),
         Role::MobileWarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
-        Role::CynoInhibitor { .. }
+        Role::MobileUtility { .. }
+        | Role::CynoInhibitor { .. }
         | Role::CynoBeacon { .. }
         | Role::MobileObservatory { .. }
         | Role::ControlTower { .. }
@@ -314,6 +348,7 @@ fn category_of(deployable: &Deployable) -> i32 {
             site_container_category(deployable.spec.group_id).expect("site container group")
         }
         Role::MobileWarpSource { .. }
+        | Role::MobileUtility { .. }
         | Role::CynoInhibitor { .. }
         | Role::CynoBeacon { .. }
         | Role::AnalysisBeacon { .. } => DEPLOYABLE_CATEGORY,
@@ -765,7 +800,11 @@ impl Scene {
                 name: placement.name,
                 radius: placement.radius,
             },
-            role: Role::MobileWarpSource { range: placement.range, active: placement.active },
+            role: if matches!(placement.group_id, 1250 | 1275 | 1276) {
+                Role::MobileUtility { active: placement.active, range: placement.range }
+            } else {
+                Role::MobileWarpSource { range: placement.range, active: placement.active }
+            },
             position: Vec3::new(x, y, z),
             ends_at: i64::MAX,
             launcher: 0,
@@ -1087,6 +1126,7 @@ impl Scene {
         if let Some(Deployable {
             role:
                 Role::MobileWarpSource { active: current, .. }
+                | Role::MobileUtility { active: current, .. }
                 | Role::CynoInhibitor { active: current, .. }
                 | Role::CynoBeacon { active: current }
                 | Role::MobileObservatory { active: current }
@@ -1169,13 +1209,22 @@ impl Scene {
         container_id: i64,
         now: i64,
     ) -> Option<f64> {
-        let container = self.deployables.get(&container_id)?;
-        let maintenance_array =
-            matches!(container.role, Role::ControlTower { .. }) && container.spec.group_id == 363;
-        if (container.role != Role::SiteContainer && !maintenance_array) || container.ends_at <= now {
-            return None;
-        }
-        let (position, radius) = (container.position, container.spec.radius);
+        let (position, radius) = if let Some(container) = self.deployables.get(&container_id) {
+            let maintenance_array =
+                matches!(container.role, Role::ControlTower { .. }) && container.spec.group_id == 363;
+            if (!matches!(container.role, Role::SiteContainer | Role::MobileUtility { .. })
+                && !maintenance_array)
+                || container.ends_at <= now
+            {
+                return None;
+            }
+            (container.position, container.spec.radius)
+        } else {
+            let depot = self
+                .structure_body(container_id)
+                .filter(|body| body.group_id == crate::world::MOBILE_DEPOT_GROUP)?;
+            (depot.position, depot.radius)
+        };
         self.settle_pilot(session, now);
         let pilot = self.pilots.get(&session)?;
         let observer = self.presence(session)?;

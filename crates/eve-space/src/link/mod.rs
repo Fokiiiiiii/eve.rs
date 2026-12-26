@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 123;
+pub const PROTOCOL_VERSION: u16 = 124;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -1690,6 +1690,12 @@ pub enum Message {
     PlaceCapturePoint(Box<CapturePointPlacement>),
     /// The host puts a battlefield's scoreboard in space (protocol 78); see `ScoreboardPlacement`.
     PlaceBattlefieldScoreboard(Box<ScoreboardPlacement>),
+    TractorWreck {
+        solar_system_id: i32,
+        wreck_id: i64,
+        position: [f64; 3],
+        is_empty: bool,
+    },
     /// A Mobile Observatory's decloaking ping in its system (protocol 72): each cloaked ship whose cloak is stabilized is not reached, the others are
     RemoteDecloakPing {
         solar_system_id: i32,
@@ -2132,6 +2138,7 @@ impl Message {
             Self::PlaceObservatory(_) => kind::PLACE_OBSERVATORY,
             Self::PlaceControlTower(_) => kind::PLACE_CONTROL_TOWER,
             Self::PlaceDeadspacePocket(_) => kind::PLACE_DEADSPACE_POCKET,
+            Self::TractorWreck { .. } => kind::TRACTOR_WRECK,
             Self::RemoteDecloakPing { .. } => kind::REMOTE_DECLOAK_PING,
             Self::SetDisruptorActive { .. } => kind::SET_DISRUPTOR_ACTIVE,
             Self::TetherPolicy { .. } => kind::TETHER_POLICY,

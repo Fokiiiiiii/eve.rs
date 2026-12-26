@@ -211,7 +211,7 @@ public sealed partial class CharacterShips
             return null;
         await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
         if (statics.Type(container.TypeId) is not { } type ||
-            !IsCargoContainerType(type) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup })
+            !IsCargoContainerType(type) && type.GroupId is not (1246 or 1250) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup })
             return null;
         var capacity = statics.AttributeId("capacity") is { } attribute
             ? type.Attributes.GetValueOrDefault(attribute, 0)
@@ -441,7 +441,7 @@ public sealed partial class CharacterShips
     private bool IsAssembledCargoContainer(Item item) =>
         item.Singleton && statics.Type(item.TypeId) is { } type && IsCargoContainerType(type);
 
-    private async Task TransferContainerContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    public async Task TransferContainerContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long containerId, long ownerId, CancellationToken cancellationToken)
     {
         foreach (var child in await items.TreeAsync(connection, transaction, containerId, cancellationToken))

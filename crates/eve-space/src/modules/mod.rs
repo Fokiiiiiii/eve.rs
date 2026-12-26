@@ -409,6 +409,14 @@ pub(crate) fn next_work_cycle_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JumpField {
+    pub radius: f64,
+    pub ships: i32,
+    pub capitals: i32,
+    pub scram_ms: i64,
+}
+
 /// What a cycle of an effect does to the scene besides what it costs the capacitor and the numbers it changes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -453,6 +461,7 @@ pub enum Action {
     MicroJumpDrive {
         distance_meters: f64,
         cooldown_ms: i64,
+        field: Option<JumpField>,
     },
     /// A command burst (tag 28, protocol 43). At the start of each cycle the simulation sends the host the ships in range as `WORK_BURST`.
     /// The host applies the buffs to fleet members, and the module keeps cycling until the normal cycle boundary.

@@ -76,6 +76,7 @@ impl Scene {
             spec.radius = radius;
             let ship = crate::ship::Ship {
                 spec,
+                kills: 0,
                 npc: None,
                 position,
                 velocity: eve_destiny::Vec3::new(0.0, 0.0, 0.0),
@@ -458,6 +459,20 @@ impl Scene {
             Err(_) => Vec::new(),
         };
         self.with_backlog(told)
+    }
+
+    pub(crate) fn set_kill_marks(&mut self, session: SessionId, count: i64, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        if pilot.ship.npc.is_some() || count < 0 || pilot.ship.kills == count {
+            return Vec::new();
+        }
+        pilot.ship.kills = count;
+        if !pilot.bound && pilot.sees.is_empty() {
+            return Vec::new();
+        }
+        let stamp = self.next_stamp(now);
+        let change = payload::ship_slim_item_change(stamp, &self.pilots[&session].ship);
+        self.tell_all(session, vec![change])
     }
 
     /// The client asked for the state again (`UpdateStateRequest`): every ball as it is now.
@@ -880,6 +895,7 @@ impl Scene {
         laps.mark("modules");
         told.extend(self.decloak_by_proximity(now));
         told.extend(self.advance_missiles(now));
+        told.extend(self.finish_mobile_jumps(now));
         told.extend(self.advance_dots(now));
         laps.mark("decloak, missiles and dots");
         told.extend(self.advance_deployables(now));

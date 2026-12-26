@@ -138,7 +138,25 @@ impl Scene {
         let Some(index) = target.applications.iter().position(|a| Some(a.id) == strongest) else {
             return Vec::new();
         };
-        let damage = tick_damage(&target.applications[index].dot, total);
+        let passive = pilot
+            .ship
+            .spec
+            .attribute_stacks
+            .iter()
+            .find(|row| row.attribute_id == 6255)
+            .map_or(1.0, |row| row.basis.max(0.0));
+        let multiplier = pilot
+            .modules
+            .running
+            .iter()
+            .filter(|run| run.effect.effect_id == 12916)
+            .flat_map(|run| {
+                run.effect.on_changes.iter().filter(move |change| {
+                    change.item_id == run.effect.module_id && change.attribute_id == 6257
+                })
+            })
+            .fold(passive, |factor, change| factor * (1.0 + change.value / 100.0).max(0.0));
+        let damage = tick_damage(&target.applications[index].dot, total) * multiplier;
         let shooter = target.applications[index].shooter.clone();
         target.applications[index].remaining_ms -= TICK_MS;
         let ended = target.applications[index].remaining_ms <= 0.0;

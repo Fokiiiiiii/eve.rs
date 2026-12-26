@@ -24,6 +24,11 @@ public sealed partial class BeyonceService
         {
             return None;
         }
+        if (component == "microJumpDriver" && method == "StartMicroJumpDriveForShip")
+        {
+            await space.StartMobileJumpAsync(call.Session, (long)itemId, call.Cancellation);
+            return None;
+        }
         if (component == "linkWithShip" && method is "InitiateLink" or "InitiateLinkQuick" && InitiateBeaconLink is { } link)
         {
             await link(call.Session, (long)itemId);

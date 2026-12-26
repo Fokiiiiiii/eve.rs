@@ -91,7 +91,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         (_deployed, _scheduler, _source) = (deployed, scheduler, source);
         _startedAtMs = _nowUnixMs();
         _shipConfigurations = source is null ? null : new PgShipConfigurationStore(source, spaceItems.Schema);
-        _deployedExpiry = new() { [CynoFieldKind] = ExpireCynoFieldAsync, [DisruptorKind] = ExpireDisruptorAsync, [InhibitorKind] = ExpireDisruptorAsync, [BeaconKind] = ExpireBeaconAsync, [ObservatoryKind] = ExpireDisruptorAsync };
+        _deployedExpiry = new() { [MobileDepotKind] = ExpireUtilityAsync, [TractorKind] = ExpireUtilityAsync, [JumpUnitKind] = ExpireUtilityAsync, [ScanInhibitorKind] = ExpireUtilityAsync, [CynoFieldKind] = ExpireCynoFieldAsync, [DisruptorKind] = ExpireDisruptorAsync, [InhibitorKind] = ExpireDisruptorAsync, [BeaconKind] = ExpireBeaconAsync, [ObservatoryKind] = ExpireDisruptorAsync };
         // what the simulation held is gone with it; a scene that is made gets what lies in its system, and a wreck the host puts in space is kept
         _sim.Received += OnReceived;
         _sim.Lost += Forgotten;
@@ -158,6 +158,16 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId);
         if (type is null) return null;
+        if (type.GroupId is MobileDepotGroup or TractorGroup)
+        {
+            if (item.OwnerId != session.CharacterId || _deployed is null ||
+                await _deployed.GetAsync(containerId, cancellationToken) is not { Kind: MobileDepotKind or TractorKind } depot ||
+                depot.GroupId != type.GroupId || !AvailableStorage(depot, solarSystem, item.OwnerId, _nowUnixMs()))
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
+            if (await MeasureContainerAsync(session, [containerId], cancellationToken) > OpenRange)
+                throw MachoErrors.ThrowUserError("TargetTooFar");
+            return (item, false);
+        }
         if (type is { CategoryId: StarbaseCategoryId, GroupId: ShipMaintenanceArrayGroup })
         {
             await CheckPosShipMaintenanceInventoryAsync(session, item, cancellationToken);
@@ -248,6 +258,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return IsInRewardWreckRoom(session, scope);
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
+        if (_statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
+            return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
             return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
         return IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
@@ -463,7 +475,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipChanged { Stacks: { } stacks } changed:
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
-                if (customs || maintenanceArray)
+                if (customs || maintenanceArray || _statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
                     SendContainerItemChanges(session, stacks);
                 else
                 {
@@ -559,7 +571,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipChanged { Stacks: { } stacks }:
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
-                if (customs)
+                if (customs || _statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
                     SendContainerItemChanges(session, stacks);
                 else
                 {
@@ -840,6 +852,10 @@ private void OnReceived(SimMessage message)
             _ = SeedAsteroidBeltAsync(arrived);
             _ = SeedGasCloudAsync(arrived);
         }
+        else if (message is SimStructureDamaged { Depleted: 1 or 3 } damage)
+        {
+            _space.Background(() => DepotDamageAsync(damage, CancellationToken.None));
+        }
         else if (message is SimDeployed lit)
         {
             _ = KeepDeployedAsync(lit);
@@ -932,6 +948,8 @@ private void OnReceived(SimMessage message)
             var now = _nowUnixMs();
             foreach (var item in await _spaceItems.InSystemAsync(system))
             {
+                if (item.GroupId is MobileDepotGroup or TractorGroup)
+                    continue; // Restored by the deployed record, never as a wreck.
                 if (!_placed.TryAdd(item.ItemId, 0))
                 {
                     continue;

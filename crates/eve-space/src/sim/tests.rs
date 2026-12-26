@@ -1140,6 +1140,45 @@ fn site_containers_are_sent_to_the_first_pilot_on_warp_in_and_to_a_pilot_already
 }
 
 #[test]
+fn a_mobile_depot_reinforces_at_quarter_shield_then_loses_protection() {
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let key = SceneKey::solar_system(SYSTEM);
+    let scene = sim.scenes.get_mut(&key).unwrap();
+    let ship = &scene.pilots[&SESSION].ship;
+    let p = ship.position;
+    let mut depot = crate::scene::tests::structure_placement(scene, NOON);
+    depot.group_id = crate::world::MOBILE_DEPOT_GROUP;
+    depot.type_id = 33_473;
+    depot.radius = 50.0;
+    depot.position = [p.x + ship.spec.radius + 50.0 + 2_500.0, p.y, p.z];
+    depot.status = crate::world::StructureStatus { state: 210, ..Default::default() };
+    let id = depot.structure_id;
+    scene.place_structure(depot, NOON);
+    assert!((scene.distance_to_site_container(SESSION, id, NOON).unwrap() - 2_500.0).abs() < 0.001);
+    let body = scene.structure_body(id).unwrap();
+    assert_eq!(body.category_id, 22);
+    assert!(!scene.warp_disrupted_at(body.position, NOON));
+    let hit = scene.damage_structure(id, [800.0, 0.0, 0.0, 0.0], NOON);
+    assert!(matches!(hit[..], [Out::StructureDamaged { depleted: Some(crate::health::Layer::Shield), .. }]));
+    let state = scene.structure_health[&id].state_at(NOON);
+    assert_eq!((state.shield, state.armor, state.structure), (0.25, 1.0, 1.0));
+    assert!(scene.damage_structure(id, [1e6; 4], NOON + 1).is_empty());
+    scene.set_structure_state(
+        id,
+        crate::world::StructureStatus { state: 212, ..Default::default() },
+        NOON + 2,
+    );
+    let hit = scene.damage_structure(id, [1e6; 4], NOON + 3);
+    assert!(hit.iter().any(|event| matches!(
+        event,
+        Out::StructureDamaged { depleted: Some(crate::health::Layer::Structure), .. }
+    )));
+    scene.remove_structure(id, NOON + 4);
+    assert_eq!(scene.distance_to_site_container(SESSION, id, NOON + 4), None);
+}
+
+#[test]
 fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

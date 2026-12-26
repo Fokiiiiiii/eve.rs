@@ -184,13 +184,12 @@ public sealed class SpaceStructures
 
     private void SystemEntered(int solarSystemId) => _space.Background(() => RestoreAsync(solarSystemId));
 
-    private async Task<SimPlaceStructure> PlacementAsync(NpgsqlConnection connection, StructureRecord record, Eve.Dogma.TypeDef type,
-        CancellationToken cancellationToken)
+    internal static SimStructureHealth HealthOf(Eve.Dogma.TypeDef type)
     {
         var attributes = type.Attributes;
         double Attribute(int id) => attributes.GetValueOrDefault(id, 0d);
         double[] Layer(int[] ids) => [.. ids.Select(id => Math.Max(0, attributes.GetValueOrDefault(id, 1d)))];
-        var health = new SimStructureHealth(
+        return new SimStructureHealth(
             Attribute(ShieldCapacity),
             Attribute(ArmorHitPoints),
             Attribute(HullPoints),
@@ -198,6 +197,12 @@ public sealed class SpaceStructures
             Attribute(ShieldRechargeRate),
             [Attribute(ShieldDamageLimit), Attribute(ArmorDamageLimit), Attribute(StructureDamageLimit)],
             [Attribute(ShieldRepairPause), Attribute(ArmorRepairPause), Attribute(HullRepairPause)]);
+    }
+
+    private async Task<SimPlaceStructure> PlacementAsync(NpgsqlConnection connection, StructureRecord record, Eve.Dogma.TypeDef type,
+        CancellationToken cancellationToken)
+    {
+        var health = HealthOf(type);
         var snapshot = record.Snapshot;
         var moonMining = _items is not null && _moonExtractions is not null
             ? await StructureMoonMiningSlim.ReadAsync(connection, _items, _moonExtractions, _statics, snapshot.StructureId, cancellationToken)
@@ -209,7 +214,7 @@ public sealed class SpaceStructures
             record.TypeId,
             type.GroupId,
             [record.X, record.Y, record.Z],
-            Attribute(Radius),
+            type.Attributes.GetValueOrDefault(Radius),
             record.OwnerCorporationId,
             (int)record.OwnerCorporationId,
             (int)record.AllianceId,

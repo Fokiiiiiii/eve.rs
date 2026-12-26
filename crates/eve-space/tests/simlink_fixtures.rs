@@ -1830,6 +1830,12 @@ fn message_of(case: &Value) -> Message {
             solar_system_id: number("solarSystemId") as i32,
             structure_beacon_id: wide(case, "structureBeaconId"),
         },
+        "TractorWreck" => Message::TractorWreck {
+            solar_system_id: number("solarSystemId") as i32,
+            wreck_id: wide(case, "wreckId"),
+            position: vector_of(case, "position"),
+            is_empty: case["isEmpty"].as_bool().unwrap(),
+        },
         "RemoteDecloakPing" => Message::RemoteDecloakPing {
             solar_system_id: number("solarSystemId") as i32,
             observatory_id: wide(case, "observatoryId"),

@@ -272,6 +272,8 @@ internal sealed partial class CharacterServicesComposition
             var npcWrecks = new NpcWrecks(npcAuthority, () => NpcLoot.LoadAsync(sde), ships);
             spaceSessions = new SpaceSessions(sim, ships, dogma, stations, solarSystems, now, message => Console.Error.WriteLine($"eve-host: space: {message}"), localTimers: foundations.LocalTimers, spaceItems: spaceItemStore) { RookieShipOfRace = race => catalog.Race(race)?.ShipTypeId, Npcs = new NpcSelector(npcAuthority), NpcWrecks = npcWrecks, BeltRats = new BeltRats(npcAuthority, BeltRatConfig.FromEnvironment(Environment.GetEnvironmentVariable), type => NpcHull.HasHitPoints(dogma.Type(type)), type => dogma.Type(type) is { } hull ? NpcDropper.HullClassOf(dogma.GroupName(hull.GroupId)) : null), AutoReloadUsers = AutoReloadUserIds(Env("EVE_AUTO_RELOAD_ACCOUNTS", "")), WarpAcceptedAsync = (characterId, token) => AchievementTracker.RecordWarpAsync(characterId, now(), token) };
             WireKillRightCallbacks();
+            spaceSessions.ReadKillMarksAsync = (shipId, token) =>
+                Eve.Host.Persistence.Killmails.PersistenceShipKillMarks.ReadCountAsync(mailStore, shipId, token);
             spaceSessions.PodLearningChanged = announcer.AnnounceLearningChangedAsync;
             dogmaSync.RefreshSpaceShip = (session, token) => spaceSessions.RefreshShipAsync(session, token);
             spaceSessions.TimedActions = foundations.Scheduler;
@@ -636,6 +638,7 @@ internal sealed partial class CharacterServicesComposition
                 await spaceContainers.AnchorAsync(id, token);
                 await spaceContainers.PublishControlTowerAnchoredAsync(context.Connection, context.Transaction, foundations.Events, id, token);
             });
+            foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.TractorJob, spaceContainers.TractorCycleAsync);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ObservatoryPingJob, async (context, token) =>
             await spaceContainers.PingObservatoryAsync(context.Payload<Eve.Services.Space.SpaceContainers.ObservatoryPingDue>()!.DeployableId, token));
             var containers = spaceContainers;

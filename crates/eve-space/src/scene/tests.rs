@@ -2355,6 +2355,20 @@ fn faction_refresh_updates_the_slim_only_on_change() {
 }
 
 #[test]
+fn hull_kill_marks_survive_refresh_and_notify_only_on_change() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let sent = scene.set_kill_marks(SESSION, 42, NOON);
+    assert_eq!(action_names(&sent[0]), ["OnSlimItemChange"]);
+    assert!(scene.set_kill_marks(SESSION, 42, NOON).is_empty());
+    scene.respec(SESSION, spec(), NOON);
+    let entries = crate::slim::ship_entries(scene.ship(SESSION, NOON).unwrap());
+    assert!(entries.contains(&("kills", crate::wire::int(42))));
+    scene.set_kill_marks(SESSION, 0, NOON);
+    assert_eq!(scene.pilots[&SESSION].ship.kills, 0);
+}
+
+#[test]
 fn a_change_of_the_security_status_shows_the_slim_item_again_to_the_pilot() {
     let mut scene = scene();
     let mut penalised = spec();

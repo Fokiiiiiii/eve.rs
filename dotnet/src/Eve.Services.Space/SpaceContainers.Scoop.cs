@@ -41,9 +41,9 @@ public sealed partial class SpaceContainers
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
         var mobileDepot = _statics.GroupName(type.GroupId).Equals("Mobile Depot", StringComparison.OrdinalIgnoreCase);
-        if (mobileDepot)
+        if (mobileDepot || type.GroupId == TractorGroup)
         {
-            await ScoopMobileDepotAsync(session, item, spaceItem, destinationFlag, systemId, cancellationToken);
+            await ScoopMobileStorageAsync(session, item, spaceItem, destinationFlag, systemId, cancellationToken);
             return;
         }
 
@@ -98,7 +98,7 @@ public sealed partial class SpaceContainers
         await CompleteScoopAsync(session, characterId, result, itemId);
     }
 
-    private async Task ScoopMobileDepotAsync(ClientSession session, Item item, SpaceItem spaceItem, int destinationFlag,
+    private async Task ScoopMobileStorageAsync(ClientSession session, Item item, SpaceItem spaceItem, int destinationFlag,
         int systemId, CancellationToken cancellationToken)
     {
         // The retail checker can offer this deployable to an infrastructure hold as well as the
@@ -109,12 +109,14 @@ public sealed partial class SpaceContainers
         var shipId = session.GetInt("shipid")!.Value;
         var now = _nowUnixMs();
         var record = _deployed is null ? null : await _deployed.GetAsync(item.Id, cancellationToken);
-        if (record is null || record.Kind != MobileDepotKind || record.SolarSystemId != systemId || record.ExpiresAtMs <= now)
+        if (record is null || record.Kind is not (MobileDepotKind or TractorKind) || record.SolarSystemId != systemId || record.ExpiresAtMs <= now)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unable to scoop this item.")));
+        if (record.Kind == TractorKind && destinationFlag != CharacterShips.CargoFlag)
+            throw UnableToScoop();
         if (record.ActivateAtMs > now)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Mobile Depot is still activating.")));
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr($"{record.Name} is still activating.")));
         if (record.OwnerId != characterId || item.OwnerId != characterId)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Only the owner can scoop this Mobile Depot.")));
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr($"Only the owner can scoop this {record.Name}.")));
 
         var target = await _ships.LoadAsync(characterId, cancellationToken);
         if (target is null || target.Ship.Id != shipId)
@@ -145,7 +147,7 @@ public sealed partial class SpaceContainers
 
         await MeasureForScoopAsync(session, item.Id, item.TypeId, cancellationToken);
         var result = await _ships.ScoopSpaceItemToShipHoldAsync(
-            characterId, shipId, systemId, item.Id, destinationFlag, _spaceItems, _deployed, MobileDepotKind,
+            characterId, shipId, systemId, item.Id, destinationFlag, _spaceItems, _deployed, record.Kind,
             async token => await _sim.RemoveDeployedAsync(item.Id, token), cancellationToken,
             ejectedContainer,
             (container, containerSpace, _) =>
@@ -167,14 +169,7 @@ public sealed partial class SpaceContainers
                 _sim.RemoveWreck(containerId, 0);
                 return Task.CompletedTask;
             },
-            _ =>
-            {
-                _sim.RestoreDeployed(new SimDeployed(
-                    record.SolarSystemId, record.DeployableId, record.Name, record.TypeId, record.GroupId, record.Position,
-                    record.Radius, record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId,
-                    Math.Max(1, record.ExpiresAtMs - _nowUnixMs())));
-                return Task.CompletedTask;
-            });
+            token => PlaceUtilityAsync(record, _nowUnixMs(), token));
         await CompleteScoopAsync(session, characterId, result, item.Id, itemsChanged: true);
     }
 

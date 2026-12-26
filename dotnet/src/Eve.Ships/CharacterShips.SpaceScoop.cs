@@ -62,7 +62,7 @@ public sealed partial class CharacterShips
         var type = statics.Type(item.TypeId)
             ?? throw new InvalidOperationException($"SDE type {item.TypeId} for space item {itemId} is missing.");
         if (ejectContentsTo is { } mobileDepot &&
-            (expectedDeployedKind != "mobile_depot" || item.OwnerId != characterId || mobileDepot.CharacterId != characterId ||
+            (expectedDeployedKind is not ("mobile_depot" or "mobile_tractor_unit") || item.OwnerId != characterId || mobileDepot.CharacterId != characterId ||
              deployedRecord is null || deployedRecord.OwnerId != characterId || deployedRecord.ExpiresAtMs <= mobileDepot.NowUnixMs ||
              deployedRecord.ActivateAtMs > mobileDepot.NowUnixMs || deployedRecord.TypeId != item.TypeId || deployedRecord.GroupId != type.GroupId ||
              deployedRecord.CorporationId != mobileDepot.CorporationId || deployedRecord.AllianceId != mobileDepot.AllianceId))

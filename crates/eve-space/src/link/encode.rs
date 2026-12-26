@@ -635,10 +635,16 @@ pub(super) fn put_action(out: &mut Vec<u8>, action: &Action) {
             put_deployable(out, ball);
             out.extend_from_slice(&lifetime_ms.to_le_bytes());
         }
-        Action::MicroJumpDrive { distance_meters, cooldown_ms } => {
-            out.push(6);
+        Action::MicroJumpDrive { distance_meters, cooldown_ms, field } => {
+            out.push(if field.is_some() { 33 } else { 6 });
             out.extend_from_slice(&distance_meters.to_le_bytes());
             out.extend_from_slice(&cooldown_ms.to_le_bytes());
+            if let Some(field) = field {
+                out.extend_from_slice(&field.radius.to_le_bytes());
+                out.extend_from_slice(&field.ships.to_le_bytes());
+                out.extend_from_slice(&field.capitals.to_le_bytes());
+                out.extend_from_slice(&field.scram_ms.to_le_bytes());
+            }
         }
         Action::ResistanceShift { seed, shift, attribute_ids } => {
             out.push(12);

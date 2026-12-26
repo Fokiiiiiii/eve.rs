@@ -76,6 +76,12 @@ impl StructureHealth {
             if condition.shield_charge == 0.0 { 0.0 } else { self.health.tau_ms * 0.005 };
     }
 
+    pub(crate) fn reinforce_depot(&mut self, now: i64) {
+        self.health.condition = Condition { shield_charge: 0.25, ..Condition::FULL };
+        self.health.at = now;
+        self.health.recharge_s = 0.0;
+    }
+
     /// Whether a hit has already landed in the second of `now`.
     pub(crate) fn hit_this_second(&self, now: i64) -> bool {
         self.second == now.div_euclid(TICKS_PER_SECOND) && self.taken.iter().any(|taken| *taken > 0.0)

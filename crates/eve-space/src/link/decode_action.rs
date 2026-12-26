@@ -181,13 +181,32 @@ pub(super) fn read_action(reader: &mut Reader) -> Result<Action, DecodeError> {
             }
             Ok(Action::CynoField { ball, lifetime_ms })
         }
-        6 => {
+        tag @ (6 | 33) => {
             let distance_meters = reader.f64()?;
             let cooldown_ms = reader.i64()?;
             if !distance_meters.is_finite() || distance_meters <= 0.0 || cooldown_ms <= 0 {
                 return Err(DecodeError::BadValue("micro jump drive"));
             }
-            Ok(Action::MicroJumpDrive { distance_meters, cooldown_ms })
+            let field = if tag == 33 {
+                let field = crate::modules::JumpField {
+                    radius: reader.f64()?,
+                    ships: reader.i32()?,
+                    capitals: reader.i32()?,
+                    scram_ms: reader.i64()?,
+                };
+                if !field.radius.is_finite()
+                    || field.radius <= 0.0
+                    || field.ships < 0
+                    || field.capitals < 0
+                    || field.scram_ms < 0
+                {
+                    return Err(DecodeError::BadValue("micro jump field"));
+                }
+                Some(field)
+            } else {
+                None
+            };
+            Ok(Action::MicroJumpDrive { distance_meters, cooldown_ms, field })
         }
         12 => {
             let seed = [reader.f64()?, reader.f64()?, reader.f64()?, reader.f64()?];

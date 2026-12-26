@@ -4,7 +4,7 @@ using Eve.Space;
 
 namespace Eve.Services.Space.Effects;
 
-/// <summary>Starts the explicitly supported effects whose active behavior is supplied by SDE Dogma modifiers: the emergency hull energizer.</summary>
+/// <summary>Single-use damage controls that burn out on activation.</summary>
 internal sealed class TypeAttributeResistanceEffect : ShipEffect
 {
     internal const string EffectName = "emergencyHullEnergizer";
@@ -21,11 +21,20 @@ internal sealed class TypeAttributeResistanceEffect : ShipEffect
         ("hullThermalDamageResonance", "thermalDamageResonance"),
     ];
 
-    public override IReadOnlyCollection<string> EffectNames { get; } = [EffectName];
+    internal const string BreacherControl = "moduleBonusBreacherPodDamageControl";
+
+    public override IReadOnlyCollection<string> EffectNames { get; } = [EffectName, BreacherControl];
 
     protected override SimEffect Build(ModuleEffectContext module)
     {
         var (duration, capacitor, durationAttribute) = module.Cycle();
+        if (module.Effect.Name == BreacherControl)
+        {
+            var damage = new SimChange(module.ModuleId, ModuleAttributes.ModuleDamage, module.Value(ModuleAttributes.ModuleHitPoints, 0));
+            var received = new SimChange(module.ModuleId, 6257, module.Value(6257, 0));
+            return new SimEffect(module.ModuleId, module.Module.TypeId, module.Effect.Id, module.Effect.Guid,
+                duration, capacitor, 1, 0, null, null, [damage, received], [damage]);
+        }
         var shipId = module.Snapshot.Ship.Id;
         // the (module attribute, ship attribute) pairs: the energizer's hull value multiplies the ship's resonance of the same damage type
         var pairs = HullResonanceMultipliers

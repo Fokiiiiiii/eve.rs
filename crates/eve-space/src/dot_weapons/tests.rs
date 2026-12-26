@@ -148,6 +148,41 @@ fn a_tick_does_the_lower_of_the_percentage_and_the_cap_rounded_down() {
 }
 
 #[test]
+fn breacher_control_reduces_an_existing_dot_only_while_running() {
+    let (mut scene, t) = crowd();
+    launch_pod_at_b(&mut scene, pod(SMALL), t);
+    let t = poll_for(&mut scene, t, 3.0);
+    let ship = scene.pilots[&B].ship.spec.ship_id;
+    let before = scene.dots[&ship].shown;
+    assert!(before > 0.0);
+    let control = Effect {
+        effect_id: 12916,
+        module_id: MODULE + 1,
+        duration_ms: 4000.0,
+        capacitor_need: 0.0,
+        repeat: 1,
+        on: None,
+        off: None,
+        action: None,
+        on_changes: vec![crate::modules::Change { item_id: MODULE + 1, attribute_id: 6257, value: -75.0 }],
+        off_changes: vec![crate::modules::Change { item_id: MODULE + 1, attribute_id: 3, value: 40.0 }],
+        ..crate::modules::tests::afterburner()
+    };
+    let started = scene.activate(B, control.clone(), t);
+    assert!(started.iter().any(|out| matches!(out, Out::Accepted { .. })), "{started:?}");
+    let t = poll_for(&mut scene, t, 2.0);
+    assert_eq!(scene.dots[&ship].shown, before / 4.0);
+    let t = poll_for(&mut scene, t, 4.0);
+    assert_eq!(scene.dots[&ship].shown, before);
+    assert!(
+        scene
+            .activate(B, control, t)
+            .iter()
+            .any(|out| matches!(out, Out::Refused { reason: "MODULE_INCAPACITATED", .. }))
+    );
+}
+
+#[test]
 fn a_pod_that_lands_ticks_once_a_second_for_its_duration_and_then_ends() {
     let (mut scene, mut t) = crowd();
     launch_pod_at_b(&mut scene, pod(SMALL), t);

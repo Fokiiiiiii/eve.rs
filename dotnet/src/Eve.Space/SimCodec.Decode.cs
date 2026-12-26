@@ -779,6 +779,8 @@ public static partial class SimCodec
                     }
                     return new SimAction.Bomb(ball, (SimBombKind)kind, lifetime, blast, damage, ecm, neutralize);
                 }
+            case 33:
+                return new SimAction.MicroJumpDrive(r.F64(), r.I64(), new SimJumpField(r.F64(), r.I32(), r.I32(), r.I64()));
             case 6:
                 return new SimAction.MicroJumpDrive(r.F64(), r.I64());
             case 7:

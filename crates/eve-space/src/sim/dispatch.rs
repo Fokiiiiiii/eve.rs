@@ -930,6 +930,7 @@ impl Sim {
             | Message::PlaceAccelerationGate(..)
             | Message::PlaceCapturePoint(..)
             | Message::PlaceBattlefieldScoreboard(..)
+            | Message::TractorWreck { .. }
             | Message::RemoteDecloakPing { .. }
             | Message::SetDisruptorActive { .. }
             | Message::TetherPolicy { .. }
@@ -1662,6 +1663,14 @@ impl Sim {
                 Some(scene) => scene.condition(session_id, now),
                 None => vec![Out::Refused { session: session_id, command: 19, reason: "NO_SHIP_IN_SPACE" }],
             },
+            Message::Command { session_id, command: 37, args } => {
+                match (self.scene_of(session_id), args.as_slice()) {
+                    (Some(scene), [unit]) if is_id(*unit) => {
+                        scene.start_mobile_jump(session_id, *unit as i64, now)
+                    }
+                    _ => vec![Out::Refused { session: session_id, command: 37, reason: "INVALID_JUMP_UNIT" }],
+                }
+            }
             Message::Command { session_id, command: crate::link::COMMAND_MEASURE, args } => {
                 match (self.scene_of(session_id), args.as_slice()) {
                     (Some(scene), [target]) if is_id(*target) => vec![Out::Measured {
@@ -2206,6 +2215,17 @@ impl Sim {
                 .find(|scene| scene.deployables.contains_key(&deployable_id))
                 .map(|scene| scene.set_analysis_beacon_state(deployable_id, state, now))
                 .unwrap_or_default(),
+            Message::SetSlimField {
+                item_id,
+                name,
+                value: crate::link::SlimValue::Int(count),
+                recipient: None,
+            } if name == "kills" => self
+                .scenes
+                .values_mut()
+                .find_map(|scene| scene.session_of(item_id).map(|session| (scene, session)))
+                .map(|(scene, session)| scene.set_kill_marks(session, count, now))
+                .unwrap_or_default(),
             Message::SetSlimField { item_id, name, value, recipient } => {
                 if recipient.is_none()
                     && let Some(scene) =
@@ -2422,6 +2442,11 @@ impl Sim {
                     None => Vec::new(),
                 }
             }
+            Message::TractorWreck { solar_system_id, wreck_id, position, is_empty } => self
+                .scenes
+                .get_mut(&SceneKey::solar_system(solar_system_id))
+                .map(|scene| scene.move_tractored_wreck(wreck_id, position, is_empty, now))
+                .unwrap_or_default(),
             Message::RemoteDecloakPing { solar_system_id, observatory_id } => self
                 .scenes
                 .get_mut(&SceneKey::solar_system(solar_system_id))
@@ -2448,8 +2473,19 @@ impl Sim {
             Message::RemoveDeployed { deployable_id } => self
                 .scenes
                 .values_mut()
-                .find(|scene| scene.deployables.contains_key(&deployable_id))
-                .map(|scene| scene.remove_field(deployable_id, now))
+                .find(|scene| {
+                    scene.deployables.contains_key(&deployable_id)
+                        || scene
+                            .structure_body(deployable_id)
+                            .is_some_and(|body| body.group_id == crate::world::MOBILE_DEPOT_GROUP)
+                })
+                .map(|scene| {
+                    if scene.deployables.contains_key(&deployable_id) {
+                        scene.remove_field(deployable_id, now)
+                    } else {
+                        scene.remove_structure(deployable_id, now)
+                    }
+                })
                 .unwrap_or_default(),
             Message::PlaceContainer(can) => {
                 let session_id = can.session_id;

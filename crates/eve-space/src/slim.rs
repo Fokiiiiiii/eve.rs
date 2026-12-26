@@ -179,7 +179,7 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     else {
         return;
     };
-    if body.group_id == MERCENARY_DEN_GROUP {
+    if matches!(body.group_id, MERCENARY_DEN_GROUP | crate::world::MOBILE_DEPOT_GROUP) {
         // a deployable: it has an owner and the fields of its components, none of a structure
         entries.push(("corpID", id(*corporation_id)));
         entries.push(("allianceID", optional_id(*alliance_id)));
@@ -353,7 +353,7 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
         ("allianceID", optional_id(i64::from(spec.alliance_id))),
         ("warFactionID", optional_id(i64::from(spec.war_faction_id))),
         ("charID", character_id),
-        ("kills", int(0)),
+        ("kills", int(ship.kills)),
         ("skinMaterialSetID", Value::None),
         ("modules", list(modules)),
         ("securityStatus", number(spec.security_status)),

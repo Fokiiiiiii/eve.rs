@@ -808,6 +808,7 @@ pub(crate) struct Pilot {
     pub(crate) no_jump_until: i64,
     /// Until when the ship cannot warp: the residual of a transport field on a capital ship (`Action::Field::warp_block_ms`, protocol 29).
     pub(crate) warp_blocked_until: i64,
+    pub(crate) mobile_jump: Option<(i64, i64)>,
     /// The Host's current Crimewatch flag expiry, in FILETIME ticks.
     pub(crate) crimewatch_flag_expires_at: Option<i64>,
     pub(crate) crimewatch_flag_is_criminal: bool,
@@ -856,6 +857,7 @@ impl Pilot {
             disrupted_until: 0,
             no_jump_until: 0,
             warp_blocked_until: 0,
+            mobile_jump: None,
             crimewatch_flag_expires_at: None,
             crimewatch_flag_is_criminal: false,
             incoming: crate::ewar::Incoming::default(),

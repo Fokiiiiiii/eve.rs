@@ -24,7 +24,7 @@ impl Scene {
         };
         let mut targets = Vec::new();
         for pilot in self.pilots.values() {
-            if pilot.ship.spec.ship_id == own {
+            if pilot.ship.spec.ship_id == own || self.scan_inhibited(pilot.ship.position, now) {
                 continue;
             }
             let kind = match pilot.ship.npc.as_ref() {

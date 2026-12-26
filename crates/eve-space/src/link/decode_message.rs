@@ -1704,6 +1704,20 @@ impl Message {
                 }
                 Message::RemoveCynoBeacon { solar_system_id, structure_beacon_id }
             }
+            kind::TRACTOR_WRECK => {
+                let solar_system_id = r.i32()?;
+                let wreck_id = r.i64()?;
+                let position = read_vector(&mut r)?;
+                let empty = r.u8()?;
+                if solar_system_id <= 0
+                    || wreck_id <= 0
+                    || !position.iter().all(|n| n.is_finite())
+                    || empty > 1
+                {
+                    return Err(DecodeError::BadValue("tractor wreck update"));
+                }
+                Message::TractorWreck { solar_system_id, wreck_id, position, is_empty: empty == 1 }
+            }
             kind::REMOTE_DECLOAK_PING => {
                 let solar_system_id = r.i32()?;
                 let observatory_id = r.i64()?;

@@ -25,6 +25,7 @@ fn deadline(now: i64, milliseconds: u64) -> i64 {
 fn action_blocks_tether(action: &Action) -> bool {
     match action {
         Action::Cloak { .. }
+        | Action::MicroJumpDrive { field: Some(_), .. }
         | Action::CynoField { .. }
         | Action::CommandBurst { .. }
         | Action::EcmBurst { .. } => true,

@@ -332,6 +332,7 @@ public static class SimCommands
     public const byte StructureJump = 35;
     /// <summary>Approach a live bookmark item, a coordinate, or the item with a coordinate fallback.</summary>
     public const byte ApproachBookmark = 36;
+    public const byte MobileMicroJump = 37;
 
     /// <summary>Walks the ship through an acceleration gate of a dungeon room to a point of the other room (protocol 75): args are the gate, then x, y, z.</summary>
     public const byte AccelerationGateTransit = 34;
@@ -464,6 +465,8 @@ public sealed record SimTargetRefused(ulong SessionId, byte Command, string Reas
 
 /// <summary>The ship's numbers an effect changes.</summary>
 public sealed record SimNumbers(double Mass, double MaxVelocity, double SignatureRadius, IReadOnlyList<SimAttributeStack>? AttributeStacks = null);
+
+public sealed record SimJumpField(double Radius, int Ships, int Capitals, long ScramMs);
 
 /// <summary>A value the client is told an item now has.</summary>
 public sealed record SimChange(long ItemId, int AttributeId, double Value);
@@ -764,7 +767,7 @@ public abstract record SimAction
     }
 
     /// <summary>Spools once, then shifts the ship along its heading; cooldown begins when the spool succeeds or is interrupted.</summary>
-    public sealed record MicroJumpDrive(double DistanceMeters, long CooldownMs) : SimAction;
+    public sealed record MicroJumpDrive(double DistanceMeters, long CooldownMs, SimJumpField? JumpField = null) : SimAction;
 
     /// <summary>
     /// A reactive armor hardener: the armor's resonances start at <paramref name="Seed"/> (the module's own values, em, thermal, kinetic, explosive), and at the end
@@ -1500,6 +1503,8 @@ public sealed record SimPlaceBattlefieldScoreboard(long DeployableId, int SolarS
 /// <c>component_fwCapturePoint_nextPointTime</c>).</summary>
 public sealed record SimPlaceCapturePoint(long DeployableId, int SolarSystemId, string Name, int TypeId, int GroupId, IReadOnlyList<double> Position, double Radius,
     int AttackerFaction, int OccupierFaction, long NextPointTime) : SimMessage;
+
+public sealed record SimTractorWreck(int SolarSystemId, long WreckId, IReadOnlyList<double> Position, bool IsEmpty) : SimMessage;
 
 /// <summary>A Mobile Observatory's decloaking ping in its solar system (protocol 72): the cloaked ships there whose cloak is not stabilized may be decloaked.</summary>
 public sealed record SimRemoteDecloakPing(int SolarSystemId, long ObservatoryId) : SimMessage;

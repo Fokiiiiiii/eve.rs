@@ -161,6 +161,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Space.ControlTowerUnanchor = Containers.UnanchorControlTowerAsync;
         Space.ControlTowerModuleOperation = Containers.ControlTowerModuleOperationAsync;
         Scheduler.Register(SpaceContainers.AnchorJob, async (context, token) => await Containers.AnchorAsync(context.Payload<SpaceContainers.DisruptorAnchorDue>()!.DeployableId, token));
+        Scheduler.Register(SpaceContainers.TractorJob, Containers.TractorCycleAsync);
         Scheduler.Register(SpaceContainers.ObservatoryPingJob, async (context, token) => await Containers.PingObservatoryAsync(context.Payload<SpaceContainers.ObservatoryPingDue>()!.DeployableId, token));
         Scheduler.Register(SpaceContainers.ControlTowerFuelJob, async (context, token) =>
         {

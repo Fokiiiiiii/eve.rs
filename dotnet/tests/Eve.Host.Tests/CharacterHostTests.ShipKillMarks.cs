@@ -41,6 +41,9 @@ public sealed partial class CharacterHostTests
         while (!(await NoticesAsync(rig, killerId)).Any(notice => (int?)notice["typeID"] == 141))
             await Task.Delay(50, deadline.Token);
 
+        await using var store = new Eve.GameStore.PersistenceStore(rig.Source, rig.GameStoreSchema);
+        Task<int> ReadMarks() => Eve.Host.Persistence.Killmails.PersistenceShipKillMarks.ReadCountAsync(store, killerShip, deadline.Token);
+        Assert.Equal(1, await ReadMarks());
         Assert.Equal(new PyInt(1), await CallAsync(counter, "GetItemKillCountPlayer", session, new PyLong(killerShip)));
         Assert.Equal(new PyInt(0), await CallAsync(counter, "GetItemKillCountPlayer", session, new PyLong(assistantShip)));
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
@@ -58,6 +61,7 @@ public sealed partial class CharacterHostTests
         var repackaging = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("repackagingSvc"));
         var request = new PyDict([new(new PyLong(rig.Station), Py.List(Py.Tuple(new PyLong(killerShip), new PyLong(rig.Station))))]);
         await CallAsync(repackaging, "RepackageItems", recipient, request);
+        Assert.Equal(0, await ReadMarks());
         Assert.False((await items.GetAsync(killerShip))!.Singleton);
         Assert.Equal(new PyInt(0), await CallAsync(counter, "GetItemKillCountPlayer", session, new PyLong(killerShip)));
     }

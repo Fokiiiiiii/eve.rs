@@ -15,7 +15,9 @@ impl Scene {
     pub(super) fn end_cycle(&mut self, session: SessionId, index: usize, at: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
         let run = pilot.modules.running[index].clone();
-        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms }) = run.effect.action.as_ref() {
+        if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms, field }) =
+            run.effect.action.as_ref()
+        {
             let module_id = run.effect.module_id;
             let cooldown_until = at.saturating_add((*cooldown_ms).saturating_mul(TICKS_PER_SECOND / 1000));
             let scrammed = self.pilots.get(&session).is_some_and(|pilot| pilot.incoming.mwd_blocked());
@@ -27,8 +29,13 @@ impl Scene {
                 pilot.modules.running.remove(index);
                 identity
             };
-            let mut out =
-                if scrammed { Vec::new() } else { self.perform_micro_jump(session, *distance_meters, at) };
+            let mut out = if scrammed {
+                Vec::new()
+            } else if let Some(field) = field {
+                self.perform_jump_field(session, *distance_meters, *field, at)
+            } else {
+                self.perform_micro_jump(session, *distance_meters, at)
+            };
             out.extend(self.effect_ended(session, run, owner, ship_id, at, Ending::Done));
             return out;
         }

@@ -14,6 +14,15 @@ pub const KIND_FIGHTER: u8 = 3;
 pub const KIND_DEPLOYABLE: u8 = 4;
 
 impl Scene {
+    pub(super) fn scan_inhibited(&self, p: eve_destiny::Vec3, now: i64) -> bool {
+        self.deployables.values().any(|unit| {
+            let Role::MobileUtility { active: true, range } = unit.role else { return false };
+            unit.spec.group_id == 1275
+                && unit.ends_at > now
+                && (p.x - unit.position.x).hypot(p.y - unit.position.y).hypot(p.z - unit.position.z) <= range
+        })
+    }
+
     /// The scan targets the pilot of `session` can scan now: every other ship in the scene that is not cloaked, and the deployables that are still in their life.
     pub(super) fn scan_targets(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let command = Command::ScanTargets.code();
@@ -22,7 +31,10 @@ impl Scene {
         };
         let mut targets = Vec::new();
         for pilot in self.pilots.values() {
-            if pilot.ship.spec.ship_id == own || !matches!(pilot.effective_cloak(), CloakState::Uncloaked) {
+            if pilot.ship.spec.ship_id == own
+                || self.scan_inhibited(pilot.ship.position, now)
+                || !matches!(pilot.effective_cloak(), CloakState::Uncloaked)
+            {
                 continue;
             }
             let kind = match pilot.ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()).map(|link| link.kind)
@@ -45,6 +57,7 @@ impl Scene {
                 Role::CynoField
                     | Role::CynoInhibitor { .. }
                     | Role::MobileWarpSource { .. }
+                    | Role::MobileUtility { .. }
                     | Role::CynoBeacon { .. }
             );
             if scannable && deployable.ends_at > now {
@@ -56,6 +69,16 @@ impl Scene {
                     position: [p.x, p.y, p.z],
                 });
             }
+        }
+        for body in
+            self.system().bodies.iter().filter(|body| body.group_id == crate::world::MOBILE_DEPOT_GROUP)
+        {
+            targets.push(ScanTarget {
+                id: body.id,
+                kind: KIND_DEPLOYABLE,
+                type_id: body.type_id,
+                position: [body.position.x, body.position.y, body.position.z],
+            });
         }
         targets.extend(self.abyssal_traces.values().map(|trace| ScanTarget {
             id: trace.item_id,
@@ -200,6 +223,52 @@ mod tests {
         assert_eq!((ship.kind, ship.type_id), (KIND_SHIP, spec().type_id));
         let disruptor = targets.iter().find(|t| t.id == DISRUPTOR).unwrap();
         assert_eq!((disruptor.kind, disruptor.type_id), (KIND_DEPLOYABLE, 12_198));
+    }
+
+    #[test]
+    fn mobile_utilities_activate_in_range_and_jump_only_after_the_spool() {
+        let (mut scene, own, other) = two_ships();
+        let now = NOON + 41 * SECOND;
+        let p = scene.pilots[&B].ship.position;
+        let mut placement = DisruptorPlacement {
+            deployable_id: DISRUPTOR,
+            solar_system_id: 30_000_142,
+            name: "Mobile Scan Inhibitor".into(),
+            type_id: 33_582,
+            group_id: 1275,
+            position: [p.x + 1000.0, p.y, p.z],
+            radius: 50.0,
+            range: 30_000.0,
+            active: false,
+            owner_id: spec().owner_id,
+            corporation_id: 0,
+            alliance_id: 0,
+            ship_id: own,
+        };
+        scene.place_disruptor(placement.clone(), now);
+        assert!(targets_for(&mut scene, A, now).iter().any(|t| t.id == other));
+        scene.set_disruptor_active(DISRUPTOR, true);
+        let hidden = targets_for(&mut scene, A, now);
+        assert!(!hidden.iter().any(|t| t.id == other));
+        assert!(hidden.iter().any(|t| t.id == DISRUPTOR));
+        let scan = scene.directional_targets(A, now);
+        assert!(matches!(&scan[..], [Out::DirectionalTargets { targets, .. }]
+            if targets.iter().all(|t| t.id != other)));
+        scene.remove_field(DISRUPTOR, now);
+        assert!(targets_for(&mut scene, A, now).iter().any(|t| t.id == other));
+        placement.group_id = 1276;
+        placement.active = true;
+        placement.range = 5000.0;
+        scene.place_disruptor(placement, now);
+        assert!(matches!(scene.start_mobile_jump(B, DISRUPTOR, now)[0], Out::Accepted { .. }));
+        assert!(matches!(scene.start_mobile_jump(B, DISRUPTOR, now)[0], Out::Refused { .. }));
+        scene.finish_mobile_jumps(now + 11 * SECOND);
+        assert!(scene.pilots[&B].mobile_jump.is_some());
+        let before = scene.ship(B, now + 12 * SECOND).unwrap().position;
+        scene.finish_mobile_jumps(now + 12 * SECOND);
+        let after = scene.pilots[&B].ship.position;
+        let travelled = (after.x - before.x).hypot(after.y - before.y).hypot(after.z - before.z);
+        assert!((travelled - 100_000.0).abs() < 0.01);
     }
 
     #[test]

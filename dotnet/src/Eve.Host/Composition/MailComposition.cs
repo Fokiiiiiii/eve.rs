@@ -371,7 +371,8 @@ internal sealed partial class CharacterServicesComposition
             FleetSharersAsync, SchedulePlayerBountyPayoutAsync,
             (id, row) => mapKills.Record(id, MapKill.From(row), now()),
             (characterId, method, idType, args) =>
-                characterSessions.Of(characterId)?.SendNotification(method, idType, args))
+                characterSessions.Of(characterId)?.SendNotification(method, idType, args),
+            (shipId, count) => spaceSessions?.DisplayKillMarks(shipId, count))
             .Subscribe(foundations.Events);
     }
 

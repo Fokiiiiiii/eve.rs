@@ -245,6 +245,7 @@ impl Default for NpcIdentity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ship {
     pub spec: ShipSpec,
+    pub kills: i64,
     /// Set for an NPC's ship.
     pub npc: Option<NpcIdentity>,
     pub position: Vec3,
@@ -269,7 +270,7 @@ impl Ship {
         now: i64,
     ) -> Self {
         let health = Health::new(spec.vitals, spec.shield_recharge_ms, spec.condition, now);
-        Self { spec, npc: None, position, velocity, direction, speed_fraction, course, health }
+        Self { spec, kills: 0, npc: None, position, velocity, direction, speed_fraction, course, health }
     }
 
     /// The same ship as an NPC's.

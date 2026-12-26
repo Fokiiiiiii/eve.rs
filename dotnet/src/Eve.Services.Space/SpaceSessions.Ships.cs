@@ -592,8 +592,8 @@ public sealed partial class SpaceSessions
         var receipts = new List<Func<CancellationToken, ValueTask>>();
         foreach (var oid in session.BoundOids)
         {
-            // Fleet monikers follow fleet membership across location changes.
-            if (Registry?.Lookup(oid, session) is FleetObjectService)
+            // These monikers belong to the pilot or fleet across location changes.
+            if (Registry?.Lookup(oid, session) is FleetObjectService or { Name: "corpRegistry" or "skillHandler" or "agentMgr" })
                 continue;
             if (shouldDetach is not null && !shouldDetach(oid))
                 continue;

@@ -28,12 +28,14 @@ public sealed class CorporationProjectTests
         const long station = 60000001;
         const long system = 30000001;
         long stack;
+        long container;
         await using (var c = await rig.Source.OpenConnectionAsync())
         await using (var tx = await c.BeginTransactionAsync())
         {
             await rig.Transactions.TransferAsync(c, tx, new(founder), new(owner.Id), 1_000_000, 10, "Funding", rig.Now, "fund", "test");
             await rig.OfficeStore.RentAsync(c, tx, owner.Id, 110001, new(station, 1531, 1000044, system, 1), 10000, rig.Now);
-            stack = await rig.Items.CreateAsync(c, tx, new(34, pilot, station, Eve.Inventory.ItemFlags.Hangar, 12));
+            container = await rig.Items.CreateAsync(c, tx, new(3293, pilot, station, Eve.Inventory.ItemFlags.Hangar, 1, Singleton: true));
+            stack = await rig.Items.CreateAsync(c, tx, new(34, pilot, container, Eve.Inventory.ItemFlags.InSpace, 12));
             await tx.CommitAsync();
         }
         var schema = rig.CorporationSchema + "_jobs";
@@ -50,16 +52,25 @@ public sealed class CorporationProjectTests
             Assert.Equal(id, pair[1].Id);
             Assert.Equal(824977.5m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
             Assert.Empty(await rig.Store.ListProjectsAsync(founder, false, default));
-            Assert.Equal(id, Assert.Single(await rig.Store.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system])).Project.Id);
+            var broadcast = Assert.Single(await rig.Store.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system]));
+            Assert.Equal(id, broadcast.Project.Id);
+            Assert.Equal(broadcast.Project.Id, Assert.Single(await rig.Store.FreelanceAsync(
+                pilot, FreelanceList.Details, default, [broadcast.Project.Id])).Project.Id);
+            Assert.Empty(await rig.Store.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system + 1]));
             await Assert.ThrowsAsync<ProjectError>(() => rig.Store.EditProjectAsync(founder, id, ProjectEdit.Close, 0, 0, default));
             var receipt = Guid.NewGuid();
-            Task<Eve.Inventory.Item?> Deliver() => rig.ReopenStore().DeliverFreelanceAsync(rig.Items, pilot, receipt, id, station,
-                stack, 6, station, Eve.Inventory.ItemFlags.Hangar, (_, type) => Task.FromResult(type == 34), default);
+            Task<(Eve.Inventory.Item Before, Eve.Inventory.Item Delivered)?> Deliver() =>
+                rig.ReopenStore().DeliverFreelanceAsync(rig.Items, pilot, receipt, id, station, stack, 6, container,
+                    Eve.Inventory.ItemFlags.InSpace, (_, type) => Task.FromResult(type == 34), default);
             await Assert.ThrowsAsync<ProjectError>(() => Deliver());
             Task Join(long actor) => rig.Store.ChangeParticipationAsync(actor, id, Participation.Committed, actor, default);
             await Task.WhenAll(Join(pilot), Join(pilot));
             await Assert.ThrowsAsync<ProjectError>(() => Join(other));
-            Assert.Single((await Task.WhenAll(Deliver(), Deliver())).OfType<Eve.Inventory.Item>());
+            var delivery = Assert.Single((await Task.WhenAll(Deliver(), Deliver())).OfType<(Eve.Inventory.Item Before, Eve.Inventory.Item Delivered)>());
+            Assert.NotEqual(stack, delivery.Delivered.Id);
+            Assert.Equal((owner.Id, Eve.Inventory.ItemFlags.Deliveries, 6L),
+                (delivery.Delivered.OwnerId, delivery.Delivered.Flag, delivery.Delivered.Quantity));
+            Assert.Equal(6, (await rig.Items.GetAsync(stack))!.Quantity);
             Assert.Equal(6, await rig.ReopenStore().DeliveryStatusAsync(pilot, receipt, default));
             var reopened = rig.ReopenStore();
             var view = Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Committed, default));
@@ -103,6 +114,8 @@ public sealed class CorporationProjectTests
             reopened.RegisterProjectExpiry(restarted);
             await restarted.RunDueAsync();
             Assert.Equal(ProjectState.Expired, Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Details, default, [timed.Id])).Project.State);
+            Assert.Empty(await reopened.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system]));
+            Assert.Empty(await reopened.FreelanceAsync(founder, FreelanceList.Managed, default));
             Assert.Equal(474964m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
         }
         finally

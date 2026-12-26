@@ -208,9 +208,10 @@ public sealed partial class CorporationStore
         return (long?)await command.ExecuteScalarAsync(ct) ?? throw MissingProject();
     }
 
-    public Task<Item?> DeliverFreelanceAsync(PgItemStore items, long actor, Guid request, Guid id, long station, long itemId,
-        long quantity, long source, long flag, Func<ProjectDraft, int, Task<bool>> matches, CancellationToken ct) =>
-        WriteAsync<Item?>(async (c, tx) =>
+    public Task<(Item Before, Item Delivered)?> DeliverFreelanceAsync(PgItemStore items, long actor, Guid request, Guid id,
+        long station, long itemId, long quantity, long source, long flag,
+        Func<ProjectDraft, int, Task<bool>> matches, CancellationToken ct) =>
+        WriteAsync<(Item Before, Item Delivered)?>(async (c, tx) =>
         {
             var pilot = await _characters.LockAndGetAsync(c, tx, actor, ct) ?? throw MissingProject();
             await using var prior = Command(c, tx, $"""
@@ -225,8 +226,9 @@ public sealed partial class CorporationStore
             }
             var project = await LockProjectAsync(c, tx, id, ct);
             var now = _now();
-            if (project?.Draft.Freelance is not { } terms || project.State != ProjectState.Active || project.Draft.DueMs <= now)
-                throw MissingProject();
+            if (project?.Draft.Freelance is not { } terms) throw MissingProject();
+            if (project.State != ProjectState.Active || project.Draft.DueMs <= now || terms.Offices.Length == 0)
+                throw new ProjectError(409, "project does not allow item delivery");
             if (!await CommittedAsync(c, tx, id, actor, now, ct)) throw new ProjectError(403, "not committed");
             if (station <= 0 || (pilot.StructureId ?? pilot.StationId) != station) throw new ProjectError(400, "not docked");
             if (!terms.Offices.Contains(station)) throw new ProjectError(400, "invalid delivery location");
@@ -236,17 +238,31 @@ public sealed partial class CorporationStore
                 throw new ProjectError(400, "delivery location offline");
             var item = await items.LockAndGetAsync(c, tx, itemId, ct) ?? throw new ProjectError(404, "missing item");
             if (item.OwnerId != actor) throw new ProjectError(403, "not owned");
-            if (item.LocationId != source || item.Flag != flag || !(source == station && flag == ItemFlags.Hangar ||
-                source == pilot.ShipId && flag == ItemFlags.Cargo)) throw new ProjectError(400, "invalid item location");
-            if (item.Singleton || item.BlueprintLocked || item.BlueprintCopy || !await matches(project.Draft, item.TypeId) ||
+            if (item.LocationId != source || item.Flag != flag || !IsDeliverySourceFlag(item.Flag))
+                throw new ProjectError(400, "invalid item location");
+            var seen = new HashSet<long> { itemId };
+            for (var location = source; location != station; )
+            {
+                if (!seen.Add(location) || await items.LockAndGetAsync(c, tx, location, ct) is not { } parent ||
+                    parent.OwnerId != actor || parent.BlueprintLocked || parent.Flag == ItemFlags.RaffleEscrow)
+                    throw new ProjectError(400, "invalid item location");
+                location = parent.LocationId;
+            }
+            if (item.Id == pilot.ShipId || item.Singleton || item.BlueprintLocked || item.BlueprintCopy || !await matches(project.Draft, item.TypeId) ||
                 (await items.InContainerAsync(c, tx, itemId, ct)).Count != 0) throw new ProjectError(400, "invalid item type");
             if (quantity <= 0 || quantity > item.Quantity || await CreditAsync(c, tx, project, actor, quantity, now, null, ct) != quantity)
                 throw new ProjectError(400, "invalid delivery quantity");
-            await items.MoveStackAsync(c, tx, item, quantity, project.CorporationId, office.HangarLocationId, ItemFlags.Deliveries, ct);
+            var delivered = await items.MoveStackAsync(c, tx, item, quantity, project.CorporationId,
+                office.HangarLocationId, ItemFlags.Deliveries, ct);
             await using var receipt = Command(c, tx, $"INSERT INTO {_schema}.project_deliveries VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", actor, request, id, itemId, quantity, station, source, flag);
             await receipt.ExecuteNonQueryAsync(ct);
-            return item;
+            return (item, delivered);
         }, ct, IsolationLevel.ReadCommitted);
+
+    // DropboxContainer accepts these inventorycommon flags for items at the current dockable.
+    private static bool IsDeliverySourceFlag(int flag) => flag is ItemFlags.InSpace or ItemFlags.Hangar or ItemFlags.Cargo
+        or 64 or 90 or (>= 133 and <= 136) or 143 or 148 or 149 or 154 or 155 or 173 or 174 or 176 or 177 or 181 or 182
+        or 183 or 185 or 188;
 
     public async Task<long[]> RestrictedFreelanceViewersAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid id,
         long acl, long[] viewers, CancellationToken ct)

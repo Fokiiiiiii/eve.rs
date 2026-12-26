@@ -751,9 +751,7 @@ public sealed partial class SpaceSessions
                         return false;
                     session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
                     pilot.End();
-                    // Corporation, skill and agent monikers are independent of the departing location.
-                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, oid =>
-                        Registry?.Lookup(oid, session)?.Name is not ("corpRegistry" or "skillHandler" or "agentMgr")), CancellationToken.None);
+                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
                     var moved = result.Moved!;
                     var type = _statics.Type(moved.Ship.TypeId);
                     session.SendNotification(

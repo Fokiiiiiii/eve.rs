@@ -4062,6 +4062,9 @@ public class SpaceServiceTests
         await InSpaceAsync(rig, session);
         var oid = await rig.BindBeyonceAsync(session);
         var from = (int)session.GetInt("solarsystemid2")!.Value;
+        var corpRegistry = new DockingBinding("corpRegistry");
+        var corporationOid = $"N={session.NodeId}:{BoundObjectIds.Next()}";
+        rig.Registry.RegisterBoundObjectForSession(corporationOid, corpRegistry, session);
         var inspections = new List<(long Character, long Ship, int System)>();
         var criminalEntries = new List<(long Character, long System, double Security)>();
         var stargateTraversals = new List<(long Character, int From, int To)>();
@@ -4093,6 +4096,7 @@ public class SpaceServiceTests
         Assert.Equal([(character.CharacterId, character.ShipId, NextSystem)], inspections);
         Assert.Equal([(character.CharacterId, from, NextSystem)], stargateTraversals);
           Assert.Equal([(character.CharacterId, (long)NextSystem, 1.0)], criminalEntries);
+        Assert.Same(corpRegistry, rig.Registry.Lookup(corporationOid, session));
     }
 
     [PgFact]
@@ -4516,8 +4520,6 @@ public class SpaceServiceTests
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
         var system = session.GetInt("solarsystemid2")!.Value;
-        await InSpaceAsync(rig, session);
-        var oid = await rig.BindBeyonceAsync(session);
         var characterBindings = new[] { "corpRegistry", "skillHandler", "agentMgr" }.Select(name =>
         {
             var service = new DockingBinding(name);
@@ -4525,6 +4527,11 @@ public class SpaceServiceTests
             rig.Registry.RegisterBoundObjectForSession(characterOid, service, session);
             return (Oid: characterOid, Service: service);
         }).ToArray();
+        await InSpaceAsync(rig, session);
+        foreach (var binding in characterBindings)
+            Assert.Same(binding.Service, rig.Registry.Lookup(binding.Oid, session));
+
+        var oid = await rig.BindBeyonceAsync(session);
         Events.Of(session, clear: false);
         var sink = (Sink)session.Sink!;
         sink.Sent.Clear();
@@ -4557,6 +4564,27 @@ public class SpaceServiceTests
 
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+    }
+
+    [Fact]
+    public async Task Replacing_a_pod_releases_location_objects_and_keeps_character_monikers()
+    {
+        var registry = new ServiceRegistry();
+        using var space = new SpaceSessions(new FakeSim(), null!, null!, null!, null!, () => 0) { Registry = registry };
+        var session = new ClientSession();
+        var corporation = new DockingBinding("corpRegistry");
+        var skills = new DockingBinding("skillHandler");
+        registry.RegisterBoundObjectForSession("N=1:corp", corporation, session);
+        registry.RegisterBoundObjectForSession("N=1:skills", skills, session);
+        registry.RegisterBoundObjectForSession("N=1:inventory", new DockingBinding("invbroker"), session);
+
+        await space.ReleasePodBindingsAsync(session, notify: false);
+
+        Assert.Same(corporation, registry.Lookup("N=1:corp", session));
+        Assert.Same(skills, registry.Lookup("N=1:skills", session));
+        Assert.Null(registry.Lookup("N=1:inventory", session));
+        Assert.Equal(2, await registry.ReleaseSessionBoundObjectsAsync(session));
+        Assert.Empty(session.BoundOids);
     }
 
     private sealed class DockingBinding(string name) : IService

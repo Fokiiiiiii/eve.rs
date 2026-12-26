@@ -48,6 +48,11 @@ public static class ItemFlags
     public const int HiSlot0 = 27;
 }
 
+public sealed class ItemLockedException(int typeId) : InvalidOperationException("ITEM_LOCKED")
+{
+    public int TypeId { get; } = typeId;
+}
+
 public sealed record Item(long Id, int TypeId, long OwnerId, long LocationId, int Flag, long Quantity,
     bool Singleton, string? CustomName, bool BlueprintCopy = false, bool BlueprintLocked = false,
     int? BlueprintRuns = null, int MaterialEfficiency = 0, int TimeEfficiency = 0, string? CustomInfo = null)
@@ -488,13 +493,13 @@ public sealed partial class PgItemStore
         long locationId, CancellationToken cancellationToken)
     {
         var destination = await LockAndGetAsync(connection, transaction, locationId, cancellationToken);
-        if (destination is { Flag: ItemFlags.RaffleEscrow }) throw new InvalidOperationException("ITEM_LOCKED");
+        if (destination is { Flag: ItemFlags.RaffleEscrow }) throw new ItemLockedException(destination.TypeId);
     }
 
     private static void EnsureUnlocked(Item? item)
     {
         if (item is { BlueprintLocked: true } or { Flag: ItemFlags.RaffleEscrow })
-            throw new InvalidOperationException("ITEM_LOCKED");
+            throw new ItemLockedException(item.TypeId);
     }
 
     public async Task SetQaLockAsync(long itemId, Func<Item, bool> isInInventory, bool locked,

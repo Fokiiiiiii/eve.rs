@@ -156,6 +156,33 @@ public class RegistryTests
     }
 
     [Fact]
+    public async Task Shared_object_releases_use_each_sessions_latest_bind_reference()
+    {
+        const string oid = "N=1:shared";
+        var registry = new ServiceRegistry();
+        var service = new Stub("shared");
+        var first = new ClientSession();
+        var second = new ClientSession();
+        registry.RegisterBoundObjectForSession(oid, service, first, new PyLong(100));
+        registry.RegisterBoundObjectForSession(oid, service, first, new PyLong(110));
+        registry.RegisterBoundObjectForSession(oid, service, second, new PyLong(120));
+
+        Assert.False(await registry.UnregisterBoundObjectAsync(oid, first, 100));
+        Assert.Same(service, registry.Lookup(oid, first));
+        Assert.True(await registry.UnregisterBoundObjectAsync(oid, first, 110));
+        Assert.Null(registry.Lookup(oid, first));
+        Assert.Same(service, registry.Lookup(oid, second));
+        Assert.Empty(service.Released);
+
+        registry.RegisterBoundObjectForSession(oid, service, first, new PyLong(130));
+        Assert.False(await registry.UnregisterBoundObjectAsync(oid, first, 110));
+        Assert.True(await registry.UnregisterBoundObjectAsync(oid, second, 120));
+        Assert.Same(service, registry.Lookup(oid, first));
+        Assert.True(await registry.UnregisterBoundObjectAsync(oid, first, 130));
+        Assert.Equal([oid], service.Released);
+    }
+
+    [Fact]
     public void Services_are_found_by_name_and_alias()
     {
         var registry = new ServiceRegistry();

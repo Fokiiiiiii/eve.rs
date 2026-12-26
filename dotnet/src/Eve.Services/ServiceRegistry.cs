@@ -10,7 +10,7 @@ public sealed class ServiceRegistry
 {
     private readonly Dictionary<string, IService> _services = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IService> _boundObjects = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<ClientSession>> _boundObjectSessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Dictionary<ClientSession, long?>> _boundObjectSessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PyValue?> _boundObjectParams = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _boundObjectRefIds = new(StringComparer.Ordinal);
     private readonly object _gate = new();
@@ -71,12 +71,15 @@ public sealed class ServiceRegistry
             RegisterBoundObjectCore(oid, service, refId);
             if (!_boundObjectSessions.TryGetValue(oid, out var sessions))
             {
-                sessions = new HashSet<ClientSession>(ReferenceEqualityComparer.Instance);
+                sessions = new Dictionary<ClientSession, long?>(ReferenceEqualityComparer.Instance);
                 _boundObjectSessions.Add(oid, sessions);
             }
-            sessions.Add(session);
+            var latest = sessions.GetValueOrDefault(session);
+            if (refId is PyLong { Value: var value } && (latest is null || value > latest))
+                latest = value;
+            sessions[session] = latest;
+            session.RememberBoundObject(oid);
         }
-        session.RememberBoundObject(oid);
     }
 
     private void RegisterBoundObjectCore(string oid, IService service, PyValue? refId)
@@ -220,14 +223,18 @@ public sealed class ServiceRegistry
         var sessionsToForget = new List<ClientSession>();
         lock (_gate)
         {
-            if (releasedRefId is { } released && _boundObjectRefIds.TryGetValue(oid, out var latest) && released < latest)
+            var holders = _boundObjectSessions.GetValueOrDefault(oid);
+            var latest = session is not null && holders is not null
+                ? holders.GetValueOrDefault(session)
+                : _boundObjectRefIds.TryGetValue(oid, out var refId) ? (long?)refId : null;
+            if (releasedRefId is { } released && released < latest)
             {
                 return false;
             }
             service = _boundObjects.GetValueOrDefault(oid);
 
             partiallyReleased = false;
-            if (session is not null && _boundObjectSessions.TryGetValue(oid, out var holders))
+            if (session is not null && holders is not null)
             {
                 if (!holders.Remove(session))
                 {
@@ -252,7 +259,7 @@ public sealed class ServiceRegistry
             }
             else if (_boundObjectSessions.Remove(oid, out var ownedSessions))
             {
-                sessionsToForget.AddRange(ownedSessions);
+                sessionsToForget.AddRange(ownedSessions.Keys);
             }
 
             existed = service is not null;
@@ -265,14 +272,14 @@ public sealed class ServiceRegistry
                 if (service is ICapturedBoundObjectReleaseHandler capturing)
                     captured = capturing.CaptureBoundObjectRelease(oid, session);
             }
+            var preserveIdentity = service is IReusableBoundObject { ReuseBoundObjectForSession: true };
+            foreach (var holder in sessionsToForget)
+            {
+                ForgetSessionBoundObject(holder, oid, preserveIdentity);
+            }
         }
 
         releasedService = removedRegistryEntry ? service : null;
-        var preserveIdentity = service is IReusableBoundObject { ReuseBoundObjectForSession: true };
-        foreach (var holder in sessionsToForget)
-        {
-            ForgetSessionBoundObject(holder, oid, preserveIdentity);
-        }
         if (removedRegistryEntry && service is IBoundObjectReleaseHandler handler)
         {
             handler.OnBoundObjectReleased(oid, session);
@@ -326,7 +333,7 @@ public sealed class ServiceRegistry
             }
             if (_boundObjectSessions.TryGetValue(name, out var sessions))
             {
-                return sessions.Contains(session) ? service : null;
+                return sessions.ContainsKey(session) ? service : null;
             }
             // Keep explicit test and internal registrations compatible; a production bind records its holder above.
             return session.BoundOids.Contains(name, StringComparer.Ordinal) ? service : null;

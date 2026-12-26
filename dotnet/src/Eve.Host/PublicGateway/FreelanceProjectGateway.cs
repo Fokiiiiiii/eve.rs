@@ -1,6 +1,8 @@
 using Eve.Corporations;
-using Eve.Marshal;
+using Eve.Inventory;
 using Eve.Services;
+using Eve.Services.Ships;
+using Eve.Ships;
 using static Eve.Host.PublicGateway.CorporationProjectWire;
 using static Eve.Host.PublicGateway.FreelanceProjectWire;
 using static Eve.Host.PublicGateway.SkillPlanWire;
@@ -39,6 +41,7 @@ internal sealed partial class CorporationProjectGateway
             ("Deliver", "invalid item type") => 9,
             ("Deliver", "invalid delivery quantity") => 10,
             ("Deliver", "not committed") => 11,
+            ("Deliver", "project does not allow item delivery") => 12,
             ("Deliver", "GOAL_NOT_FOUND") => 13,
             _ => 0,
         };
@@ -106,21 +109,26 @@ internal sealed partial class CorporationProjectGateway
                 var station = VarintOf(Message(destination, 1) ?? Field(destination, 2), 1);
                 var quantity = VarintOf(data, 4);
                 var source = Field(data, 5);
-                var before = await store.DeliverFreelanceAsync(items, actor, receipt, id(), station, VarintOf(Field(data, 3), 1),
+                var delivery = await store.DeliverFreelanceAsync(items, actor, receipt, id(), station, VarintOf(Field(data, 3), 1),
                     quantity, VarintOf(Field(source, 1), 1), VarintOf(Field(source, 2), 1),
                     async (draft, item) => await types.GetAsync(item, ct) is { } info &&
                         new ProjectContribution(2, quantity, Type: item, Group: info.GroupId).Count(draft) > 0, ct);
-                if (before is not null)
+                if (delivery is { } moved)
                 {
                     notices.Publish(Delivery + "ContributionSucceededNotice", Write(w =>
                     {
                         w.Message(1, EncodeIdentifier(receipt));
                         w.Uint(2, (ulong)quantity);
                     }), actor);
+                    var (before, delivered) = moved;
                     if (sessions?.Of(actor) is { } session && await types.GetAsync(before.TypeId, ct) is { } type)
-                        session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(new ItemRow(before.Id, before.TypeId,
-                            actor, before.LocationId, before.Flag, before.Quantity - quantity, type.GroupId, type.CategoryId)),
-                            new PyDict([new(new PyInt(9), InventoryWire.Id(before.Quantity))]), PyNone.Instance);
+                    {
+                        var after = before.Id == delivered.Id ? delivered : before with { Quantity = before.Quantity - quantity };
+                        ShipNotifications.SendItemChange(session,
+                            new ItemChanged(after, before.LocationId, before.Flag, before.Quantity, before.OwnerId),
+                            item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                                item.Quantity, type.GroupId, type.CategoryId));
+                    }
                 }
                 return Success(Write(w => w.Message(1, EncodeIdentifier(receipt))));
             case "Get":

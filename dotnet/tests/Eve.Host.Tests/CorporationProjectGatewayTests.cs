@@ -1,5 +1,8 @@
 using Eve.Corporations;
 using Eve.Host.PublicGateway;
+using Eve.Inventory;
+using Eve.Marshal;
+using Eve.Services;
 using static Eve.Host.PublicGateway.CorporationProjectWire;
 using static Eve.Host.PublicGateway.SkillPlanWire;
 
@@ -8,7 +11,22 @@ namespace Eve.Host.Tests;
 public sealed class CorporationProjectGatewayTests
 {
     [Fact]
-    public void Public_freelance_notices_update_cached_lists_and_personal_notices_stay_private()
+    public void Inventory_lock_uses_the_clients_localized_item_error()
+    {
+        var error = Assert.IsType<MachoError>(HostRpcErrors.Map(new ItemLockedException(34)));
+        Assert.Equal("ItemLocked", error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(error.Payload);
+        var header = Assert.IsType<PyTuple>(payload.Header);
+        var arguments = Assert.IsType<PyTuple>(header.Items[1]);
+        var parameters = Assert.IsType<PyDict>(arguments.Items[1]);
+        var (key, value) = Assert.Single(parameters.Entries);
+        Assert.Equal(new PyStr("item"), key);
+        var name = Assert.IsType<PyTuple>(value);
+        Assert.Equal<PyValue>([new PyInt(4), new PyInt(34)], name.Items);
+    }
+
+    [Fact]
+    public void Freelance_notices_keep_the_projects_identity_and_private_audiences()
     {
         var hub = new NoticeHub();
         var manager = hub.Subscribe(1);
@@ -20,6 +38,11 @@ public sealed class CorporationProjectGatewayTests
         var terms = new FreelanceTerms([], [], 10, null, null, 0, 0, []);
         var draft = new ProjectDraft("NPC contract", "", 10, 1, [], 200000m, 10000, null, Freelance: terms);
         var project = new CorporationProject(Guid.NewGuid(), 4, 7, 1000, draft, 5, ProjectState.Active, null, 1000);
+
+        CorporationProjectGateway.PublishFreelance(hub, new(project with { Progress = 0 }, 7), [7], []);
+        Assert.Equal(["Created"], Read(manager));
+        Assert.Empty(Read(browser));
+        Assert.Empty(Read(participant));
 
         CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Committed,
             Committed: 1, Participants: 1), [7], [8]);
@@ -48,7 +71,9 @@ public sealed class CorporationProjectGatewayTests
             while (subscriber.Frames.Reader.TryRead(out var frame))
             {
                 var notice = Field(frame.AsMemory(5), 5);
-                Assert.Equal(project.Id, IdentifierOf(Field(Field(notice, 2), 1)));
+                var identifier = Field(Field(notice, 2), 1);
+                Assert.Equal(project.Id, IdentifierOf(identifier));
+                Assert.Equal(project.Id.ToByteArray(bigEndian: true), Field(identifier, 1).ToArray());
                 var type = StringOf(notice, 1);
                 var prefix = GatewayEnvelope.TypeUrlPrefix + FreelanceProjectWire.Api;
                 Assert.StartsWith(prefix, type);
@@ -57,6 +82,82 @@ public sealed class CorporationProjectGatewayTests
             }
             return [.. names];
         }
+    }
+
+    [PgFact]
+    public async Task Only_the_projects_division_add_credits_the_corporation_delivery_goal()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var actor = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(actor);
+        var corporation = (await rig.Characters.GetAsync(actor))!.CorporationId;
+        await rig.AddCorporationOfficeAsync(corporation);
+        var offices = new CorporationOfficeStore(rig.Source, rig.CorporationsSchema);
+        var office = Assert.Single(await offices.ForCorporationAsync(corporation)).OfficeId;
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        long ordinary;
+        long contribution;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await using var roles = new Npgsql.NpgsqlCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles=$1 WHERE character_id=$2", connection, transaction);
+            roles.Parameters.AddWithValue(CorporationRoles.Director);
+            roles.Parameters.AddWithValue(actor);
+            await roles.ExecuteNonQueryAsync();
+            var ship = await inventory.CreateAsync(connection, transaction, new(11019, actor, rig.Station, ItemFlags.Hangar, Singleton: true));
+            await rig.Characters.SetShipAsync(connection, transaction, actor, ship);
+            ordinary = await inventory.CreateAsync(connection, transaction, new(34, actor, rig.Station, ItemFlags.Hangar, 4));
+            contribution = await inventory.CreateAsync(connection, transaction, new(34, actor, rig.Station, ItemFlags.Hangar, 4));
+            await transaction.CommitAsync();
+        }
+
+        Task<GatewayAnswer> Request(string method, byte[] data)
+        {
+            var type = $"eve_public.goal.api.{method}Request";
+            return rig.Gateway.Handlers[type](new GatewayRequest(Guid.NewGuid().ToByteArray(bigEndian: true), type, data, actor), default);
+        }
+
+        var created = await Request("Create", Write(w =>
+        {
+            w.String(1, "Materials project");
+            w.Uint(3, 10);
+            w.Message(4, Write(config => config.Message(2, Write(delivery => delivery.Message(1, Write(filter =>
+            {
+                filter.Message(1, EncodeTypeId(34));
+                filter.Message(3, EncodeTypeId(office));
+            }))))));
+            w.Uint(6, 1);
+        }));
+        Assert.Equal(200u, created.StatusCode);
+        async Task<long> Progress()
+        {
+            var reply = await Request("Get", created.Payload);
+            Assert.Equal(200u, reply.StatusCode);
+            return VarintOf(Field(Field(reply.Payload, 1), 5), 2);
+        }
+
+        var session = new ClientSession { CharacterId = actor };
+        session.Set("corpid", new PyLong(corporation));
+        session.Set("stationid", new PyLong(rig.Station));
+        var broker = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+        var binding = await broker.CallAsync(new ServiceCall { Method = "GetInventoryFromId", Args = [new PyLong(office)], Session = session });
+        var oid = Assert.IsType<string>(Eve.Macho.BoundObjects.ExtractName(binding));
+        ValueTask<PyValue> Add(long item, int flag) => broker.CallAsync(new ServiceCall
+        {
+            Method = "Add", Args = [new PyLong(item), new PyLong(rig.Station)], Session = session, BoundObjectId = oid,
+            Kwargs = Py.Dict(("qty", new PyInt(4)), ("flag", new PyInt(flag))),
+        });
+
+        Assert.NotSame(PyNone.Instance, await Add(ordinary, ItemFlags.CorpSAG1));
+        Assert.Equal(0, await Progress());
+        Assert.NotSame(PyNone.Instance, await Add(contribution, ItemFlags.Deliveries));
+        Assert.Equal(4, await Progress());
+        var deposited = (await inventory.GetAsync(contribution))!;
+        Assert.Equal((corporation, rig.Station, ItemFlags.Deliveries, 4L),
+            (deposited.OwnerId, deposited.LocationId, deposited.Flag, deposited.Quantity));
+        Assert.Same(PyNone.Instance, await Add(contribution, ItemFlags.Deliveries));
+        Assert.Equal(4, await Progress());
     }
 
     [Fact]
@@ -149,9 +250,18 @@ public sealed class CorporationProjectGatewayTests
         var summary = Summary(new(id, 7, 8, 3, true, 2500));
         Assert.Equal(5, VarintOf(Field(Field(summary, 4), 1), 1));
         Assert.Equal(3, VarintOf(Field(Field(summary, 4), 1), 2));
-        var page = Page([summary, summary], Write(w => w.Uint(1, 1)));
-        Assert.Single(Messages(page, 1));
-        Assert.Equal("1", StringOf(Field(page, 2), 1));
+        var nextSummary = Summary(new(id, 8, 2, 0, true, 2501));
+        var page = Page([summary, nextSummary], Write(w => w.Uint(1, 1)));
+        Assert.Equal(summary, Assert.Single(Messages(page, 1)).ToArray());
+        var token = StringOf(Field(page, 2), 1);
+        Assert.Equal("1", token);
+        var nextPage = Page([summary, nextSummary], Write(w =>
+        {
+            w.Uint(1, 1);
+            w.String(2, token);
+        }));
+        Assert.Equal(nextSummary, Assert.Single(Messages(nextPage, 1)).ToArray());
+        Assert.Null(Message(nextPage, 2));
 
         var hub = new NoticeHub();
         var pilot = hub.Subscribe(1);

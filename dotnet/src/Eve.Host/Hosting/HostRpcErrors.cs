@@ -1,4 +1,5 @@
 using Eve.Corporations;
+using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -6,9 +7,13 @@ namespace Eve.Host;
 
 internal static class HostRpcErrors
 {
+    private const int UserErrorTypeId = 4;
+
     public static MachoError? Map(Exception exception) => exception switch
     {
         CorporationError error => MapCorporation(error.Code),
+        ItemLockedException error => MachoErrors.UserError("ItemLocked",
+            ("item", Py.Tuple(new PyInt(UserErrorTypeId), new PyInt(error.TypeId)))),
         _ => null,
     };
 

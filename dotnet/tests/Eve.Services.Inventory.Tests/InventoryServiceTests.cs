@@ -300,6 +300,28 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task Add_keeps_a_locked_cargo_stack_in_place_until_the_lock_is_released()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var session = Rig.Session();
+        var ship = (await rig.Characters.GetAsync(Rig.Character))!.ShipId!.Value;
+        var stack = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, ItemFlags.Cargo, quantity: 10);
+        var cargo = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
+        var hangar = await rig.HangarAsync(session);
+        session.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
+        await rig.CallAsync(session, "QALockItem", cargo, InventoryWire.Id(stack));
+
+        Task<PyValue> Add() => rig.CallAsync(session, "Add", hangar, InventoryWire.Id(stack), InventoryWire.Id(ship));
+        var error = await Assert.ThrowsAsync<ItemLockedException>(Add);
+        Assert.Equal(Rig.Tritanium, error.TypeId);
+        Assert.Equal(ship, (await rig.Items.GetAsync(stack))!.LocationId);
+
+        await rig.CallAsync(session, "QAUnlockItem", cargo, InventoryWire.Id(stack));
+        Assert.Equal(InventoryWire.Id(stack), await Add());
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(stack))!.LocationId);
+    }
+
+    [PgFact]
     public async Task Qa_item_locks_use_the_bound_inventory_and_persist_without_unlocking_other_locks()
     {
         await using var rig = await Rig.CreateAsync();

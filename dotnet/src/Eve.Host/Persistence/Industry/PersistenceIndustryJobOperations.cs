@@ -639,14 +639,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             items.AddRange(await _items.LockInLocationAsync(
                 connection, transaction, locationId, job.OwnerId,
                 job.InputLocation.EffectiveInventoryFlagId, typeIds, cancellationToken));
+        // An assembled ship or container is never a material: it can be fitted, loaded or flown.
+        items.RemoveAll(item => item.Singleton || item.Quantity <= 0);
         foreach (var requirement in requirements)
         {
             var remaining = requirement.Value;
             foreach (var item in items.Where(item => item.TypeId == requirement.Key && item.Id != blueprintId))
             {
-                var available = item.Quantity > 0 ? item.Quantity : item.Singleton ? 1 : 0;
-                if (available <= 0)
-                    continue;
+                var available = item.Quantity;
                 var used = Math.Min(remaining, available);
                 if (used == available)
                 {

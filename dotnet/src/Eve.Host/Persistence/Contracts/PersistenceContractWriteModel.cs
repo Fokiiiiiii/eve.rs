@@ -126,6 +126,13 @@ public sealed partial class PersistenceContractWriteModel(
             ? await offices.GetAsync(connection, transaction, ownerId, request.StartStationId, forUpdate: true, cancellationToken: cancellationToken)
             : null;
         bool? canTakeOfficeItems = null;
+        if (characters is not null)
+        {
+            await Eve.Ships.CharacterShips.LockAsync(connection, transaction, request.IssuerCharacterId, cancellationToken);
+            if ((await characters.LockAndGetAsync(connection, transaction, request.IssuerCharacterId, cancellationToken))?.ShipId is { } activeShipId
+                && request.Items.Any(item => item.ItemId == activeShipId))
+                throw new ContractUserErrorException("ConCannotTradeCurrentShip");
+        }
         foreach (var offered in request.Items.OrderBy(item => item.ItemId))
         {
             var item = await items.LockAndGetAsync(connection, transaction, offered.ItemId, cancellationToken);
@@ -159,7 +166,7 @@ public sealed partial class PersistenceContractWriteModel(
                 request.IsCorporationIssued);
             escrowItemIds.Add(moved.Id);
             courierItems?.Add(moved);
-            if (request.ContractType is 1 or 2 && moved.Singleton)
+            if (request.ContractType is 1 or 2 or 3 && moved.Singleton)
                 await ContractContents.StageAsync(items, _schema, connection, transaction, contractId, moved.Id, ownerId, EscrowOwnerId, cancellationToken);
             await using var itemCommand = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.contract_items (contract_id, item_id, type_id, quantity, in_crate, is_package)
@@ -320,7 +327,12 @@ public sealed partial class PersistenceContractWriteModel(
             var candidates = await items.LockInLocationAsync(connection, transaction, startStationId, characterId, ItemFlags.Hangar,
                 requested.Select(row => row.TypeId).ToArray(), cancellationToken);
             var remaining = requested.ToDictionary(row => row.TypeId, row => row.Quantity);
-            foreach (var item in candidates.OrderBy(item => item.Id))
+            // Packaged goods go first and an empty assembled item before a loaded one: the pilot is not told which one is taken.
+            var loaded = new HashSet<long>();
+            foreach (var item in candidates.Where(item => item.Singleton))
+                if ((await items.LockAllInLocationAsync(connection, transaction, item.Id, characterId, cancellationToken)).Count > 0)
+                    loaded.Add(item.Id);
+            foreach (var item in candidates.OrderBy(item => item.Singleton).ThenBy(item => loaded.Contains(item.Id)).ThenBy(item => item.Id))
             {
                 if (item.Id == activeShipId || !remaining.TryGetValue(item.TypeId, out var need) || need <= 0) continue;
                 var quantity = item.Singleton ? 1 : Math.Min(need, item.Quantity);
@@ -668,7 +680,7 @@ public sealed partial class PersistenceContractWriteModel(
             if (wrap is null)
             {
                 if (content is { OwnerId: EscrowOwnerId } && content.LocationId == escrowLocation)
-                    await items.DeleteAsync(connection, transaction, itemId, cancellationToken);
+                    await ContractContents.DestroyTreeAsync(items, connection, transaction, itemId, cancellationToken);
                 continue;
             }
             if (content is null || content.OwnerId != EscrowOwnerId || content.LocationId != escrowLocation)
@@ -676,6 +688,7 @@ public sealed partial class PersistenceContractWriteModel(
             var destinationLocationId = targetStatus == 4 ? endStationId : wrap.LocationId;
             var destinationFlag = targetStatus == 4 ? issuerFlag : wrap.Flag;
             await items.MoveToOwnerAsync(connection, transaction, itemId, destinationOwnerId, destinationLocationId, destinationFlag, cancellationToken);
+            await ContractContents.SettleTreeAsync(items, connection, transaction, itemId, destinationOwnerId, cancellationToken);
             await PublishItemChangeAsync(connection, transaction, contractId, destinationOwnerId,
                 content with { OwnerId = destinationOwnerId, LocationId = destinationLocationId, Flag = destinationFlag }, content,
                 cancellationToken, targetStatus == 4 ? isCorporationIssued : acceptorIsCorporation);
@@ -871,6 +884,8 @@ public sealed partial class PersistenceContractWriteModel(
             var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
                 ?? throw new InvalidOperationException("Contract escrow item is missing.");
             await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, startStationId, issuerItemFlag, cancellationToken);
+            if (contractType == 3)
+                await ContractContents.SettleTreeAsync(items, connection, transaction, itemId, issuerOwner, cancellationToken);
             await PublishItemChangeAsync(connection, transaction, contractId, issuerOwner,
                 item with { OwnerId = issuerOwner, LocationId = startStationId, Flag = issuerItemFlag }, item, cancellationToken, corporationIssued);
         }

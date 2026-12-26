@@ -218,20 +218,26 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
 
         if (await characters.GetAsync(characterId, cancellationToken) is not { ShipId: { } activeShipId } character
             || activeShipId != currentShipId || HangarLocationOf(character) != stationId
-            || await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken) is not { } current
             || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } next
-            || current.OwnerId != characterId || next.OwnerId != characterId
-            // A clone jump may have left the active capsule in its former hangar.
-            || (current.LocationId != stationId && current.TypeId != CapsuleTypeId)
-            || next.LocationId != stationId
-            || current.Flag != ItemFlags.Hangar || next.Flag != ItemFlags.Hangar
-            || !current.Singleton || !next.Singleton)
+            || next.OwnerId != characterId || next.LocationId != stationId || next.Flag != ItemFlags.Hangar || !next.Singleton)
         {
             return default;
         }
 
-        await statics.EnsureTypesAsync([current.TypeId, next.TypeId], cancellationToken);
-        if (statics.Type(current.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType)
+        // A pilot whose active ship is gone (traded away, lost, or put into asset safety) may still take another one.
+        var current = await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken);
+        var hasCurrent = current is not null && current.OwnerId == characterId
+            && (current.LocationId == stationId || await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken) is null);
+        if (hasCurrent && (
+            // A clone jump may have left the active capsule in its former hangar.
+            (current!.LocationId != stationId && current.TypeId != CapsuleTypeId)
+            || current.Flag != ItemFlags.Hangar || !current.Singleton))
+        {
+            return default;
+        }
+
+        await statics.EnsureTypesAsync(hasCurrent ? [current!.TypeId, next.TypeId] : [next.TypeId], cancellationToken);
+        if (hasCurrent && statics.Type(current!.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType)
         {
             return default;
         }

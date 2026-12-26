@@ -42,6 +42,8 @@ public enum EssEventKind
     Theft,
     /// <summary>A link ended without a theft (the thief was no longer in the system).</summary>
     LinkEnded,
+    /// <summary>A pilot no longer holds the Reserve Bank link (it left the system, its ship or the range) and is paid no more.</summary>
+    ReserveLinkEnded,
 
     Changed,
 }
@@ -277,13 +279,13 @@ public sealed class PgEssStore
 
             case EssMgrOperation.AttemptLinkToReserveBank:
                 if (character <= 0 || state.PulsesRemaining <= 0 || state.ReserveLinked.Contains(character) ||
-                    state.MainLink?.CharacterId == character || await LinkHolderAsync(systemId, character, state.EssId, cancellationToken) is null)
+                    state.MainLink?.CharacterId == character || await LinkHolderAsync(systemId, character, state.EssId, cancellationToken) is not { } reserveHolder)
                 {
                     return new EssMgrOperationResult(false, ToClient(state));
                 }
                 await using (var insert = Command(
-                    "INSERT INTO {schema}.reserve_links (solar_system_id, character_id, linked_ms) VALUES ($1, $2, $3)",
-                    connection, transaction, systemId, character, nowMs))
+                    "INSERT INTO {schema}.reserve_links (solar_system_id, character_id, linked_ms, ship_id) VALUES ($1, $2, $3, $4)",
+                    connection, transaction, systemId, character, nowMs, reserveHolder.ShipId))
                 {
                     await insert.ExecuteNonQueryAsync(cancellationToken);
                 }
@@ -393,7 +395,7 @@ public sealed class PgEssStore
             {
                 events.AddRange(await TickSystemAsync(systemId, nowMs, cancellationToken));
             }
-            catch (Exception error) when (error is WalletNotFoundException or MoneyLimitException or InsufficientFundsException or WalletOperationConflictException or Npgsql.NpgsqlException)
+            catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 _log?.Invoke($"the ESS of solar system {systemId} could not be worked and is retried: {error.Message}");
             }
@@ -434,14 +436,7 @@ public sealed class PgEssStore
         if (state.MainLink is { } link)
         {
             var holder = await HolderAsync(systemId, link.CharacterId, state.EssId, cancellationToken);
-            var breakReason = holder is not { InSystem: true }
-                ? EssRules.UnlinkedProximity
-                : holder.ShipId != link.ShipId
-                    ? EssRules.UnlinkedShipChange
-                    : holder.DistanceMeters > EssRules.MaxLinkDistanceMeters
-                        ? EssRules.UnlinkedProximity
-                        : (int?)null;
-            if (breakReason is { } reason)
+            if (BreakReason(holder, link.ShipId) is { } reason)
             {
                 state = state with { MainLink = null };
                 events.Add(new EssEvent(EssEventKind.LinkEnded, systemId, link.Id, link.CharacterId, 0, reason));
@@ -469,12 +464,24 @@ public sealed class PgEssStore
             owner ??= state.OwnerId;
             if (owner is { } payee && state.MainValue > 0)
             {
-                var adjustment = await _wallet.AdjustWithReceiptAsync(connection, transaction, payee, state.MainValue, 0, EssRules.EssRefType, "ESS main bank autopayment",
-                    nowMs, $"ess:autopay:{systemId}:{state.NextPayoutMs}", cancellationToken);
-                if (!adjustment.Replayed)
-                    walletBalances[new WalletAccount(payee)] = adjustment.Balance;
-                events.Add(new EssEvent(EssEventKind.Changed, systemId, string.Empty, payee, state.MainValue, 0));
-                state = state with { MainValue = 0 };
+                // An owner who cannot be paid leaves the money in the bank; the links and the pulses of the system go on.
+                const string savepoint = "ess_autopay";
+                await transaction.SaveAsync(savepoint, cancellationToken);
+                try
+                {
+                    var adjustment = await _wallet.AdjustWithReceiptAsync(connection, transaction, payee, state.MainValue, 0, EssRules.EssRefType, "ESS main bank autopayment",
+                        nowMs, $"ess:autopay:{systemId}:{state.NextPayoutMs}", cancellationToken);
+                    if (!adjustment.Replayed)
+                        walletBalances[new WalletAccount(payee)] = adjustment.Balance;
+                    events.Add(new EssEvent(EssEventKind.Changed, systemId, string.Empty, payee, state.MainValue, 0));
+                    state = state with { MainValue = 0 };
+                }
+                catch (Exception error) when (error is WalletNotFoundException or MoneyLimitException)
+                {
+                    await transaction.RollbackAsync(savepoint, cancellationToken);
+                    _log?.Invoke($"the main bank of the ESS in solar system {systemId} was not paid out to {payee}: {error.Message}");
+                }
+                await transaction.ReleaseAsync(savepoint, cancellationToken);
             }
             var next = state.NextPayoutMs;
             while (next <= nowMs)
@@ -482,6 +489,13 @@ public sealed class PgEssStore
                 next += EssRules.AutoPayIntervalMs;
             }
             state = state with { NextPayoutMs = next };
+        }
+
+        if (state.PulsesRemaining > 0 && state.NextPulseMs <= nowMs && state.ReserveLinked.Count > 0)
+        {
+            var ended = await EndBrokenReserveLinksAsync(connection, transaction, state, cancellationToken);
+            state = state with { ReserveLinked = state.ReserveLinked.Except(ended.Select(change => change.CharacterId)).ToHashSet() };
+            events.AddRange(ended);
         }
 
         var pulsed = false;
@@ -554,6 +568,36 @@ public sealed class PgEssStore
         foreach (var (account, balance) in walletBalances)
             _wallet.AnnounceCommitted(new(account.OwnerId, account.AccountKey, balance));
         return events;
+    }
+
+    /// <summary>Why a pilot no longer holds a link (the client's reasons), or null while it does. <paramref name="shipId"/> is null for a link made before its ship was recorded.</summary>
+    private static int? BreakReason(EssHolder? holder, long? shipId) =>
+        holder is not { InSystem: true } ? EssRules.UnlinkedProximity
+        : shipId is { } linkedShip && holder.ShipId != linkedShip ? EssRules.UnlinkedShipChange
+        : holder.DistanceMeters > EssRules.MaxLinkDistanceMeters ? EssRules.UnlinkedProximity
+        : null;
+
+    /// <summary>Removes the Reserve Bank links whose pilots are gone, before a pulse is paid.</summary>
+    private async Task<IReadOnlyList<EssEvent>> EndBrokenReserveLinksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, EssState state, CancellationToken cancellationToken)
+    {
+        var links = new List<(long CharacterId, long? ShipId)>();
+        await using (var read = Command("SELECT character_id, ship_id FROM {schema}.reserve_links WHERE solar_system_id = $1 ORDER BY character_id",
+            connection, transaction, state.SolarSystemId))
+        await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken))
+                links.Add((reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1)));
+
+        var ended = new List<EssEvent>();
+        foreach (var (characterId, shipId) in links)
+        {
+            if (BreakReason(await HolderAsync(state.SolarSystemId, characterId, state.EssId, cancellationToken), shipId) is not { } reason)
+                continue;
+            await using var delete = Command("DELETE FROM {schema}.reserve_links WHERE solar_system_id = $1 AND character_id = $2",
+                connection, transaction, state.SolarSystemId, characterId);
+            await delete.ExecuteNonQueryAsync(cancellationToken);
+            ended.Add(new EssEvent(EssEventKind.ReserveLinkEnded, state.SolarSystemId, string.Empty, characterId, 0, reason));
+        }
+        return ended;
     }
 
     private async Task InsertTheftAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int systemId, string bank, long characterId, decimal amount, long atMs, CancellationToken cancellationToken)

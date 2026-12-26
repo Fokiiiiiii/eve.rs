@@ -23,9 +23,9 @@ public class CynoJumpHostTests
     /// The origin is low-security in this catalogue (the rig's station system is high-security, and a capital does not jump from there), and the destination is one
     /// light year off along x (the test's own geometry).
     /// </summary>
-    private static SolarSystemCatalog Systems() => new([
+    private static SolarSystemCatalog Systems(double distance = 1) => new([
         new SolarSystemInfo(Origin, "Test Origin", 1, 1, -0.5, 0, 0, 0, 0),
-        new SolarSystemInfo(Destination, "Test Destination", 1, 1, -0.4, 0, SolarSystemCatalog.MetersPerLightYear, 0, 0),
+        new SolarSystemInfo(Destination, "Test Destination", 1, 1, -0.4, 0, distance * SolarSystemCatalog.MetersPerLightYear, 0, 0),
         new SolarSystemInfo(Wormhole, "Test Wormhole", 1, 11_000_001, -0.99, 0, 0, SolarSystemCatalog.MetersPerLightYear, 0),
         new SolarSystemInfo(Pochven, "Test Pochven", 1, 10_000_070, -0.9, 0, 0, 0, SolarSystemCatalog.MetersPerLightYear),
     ]);
@@ -685,9 +685,12 @@ public class CynoJumpHostTests
     private const int Redeemer = 22_428, CovertGenerator = 28_652;
 
     /// <summary>The conduit service of a rig; the passenger's session is the one the fleet is told of.</summary>
-    private static SpaceConduits Conduits(Rig rig, long passengerCharacter, ClientSession passengerSession) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(), rig.Skills, rig.Source, rig.Space,
-        rig.FleetStore, () => rig.Now, null, id => id == passengerCharacter ? passengerSession : null);
+    private static SpaceConduits Conduits(Rig rig, long passengerCharacter, ClientSession passengerSession) =>
+        Conduits(rig, id => id == passengerCharacter ? passengerSession : null);
+
+    private static SpaceConduits Conduits(Rig rig, Func<long, ClientSession?>? sessionOf = null, double distance = 1) => new(
+        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(distance), rig.Skills, rig.Source, rig.Space,
+        rig.FleetStore, () => rig.Now, null, sessionOf);
 
     /// <summary>A fleetmate joins a fleet by an invitation to its wing and squad (the fleet tests' pattern).</summary>
     private static async Task JoinFleetAsync(Rig rig, long fleet, long leader, long character)
@@ -999,11 +1002,6 @@ public class CynoJumpHostTests
             rig.Now + 60 * Minute, anchored ? rig.Now - Minute : rig.Now + 2 * Minute));
     }
 
-    /// <summary>The conduit of the rig's Black Ops with no passenger (the passengers are the fleet tests' concern).</summary>
-    private static SpaceConduits Conduits(Rig rig) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(), rig.Skills, rig.Source, rig.Space,
-        rig.FleetStore, () => rig.Now, null, null);
-
     [PgFact]
     public async Task A_revelation_jumps_to_an_anchored_beacon_of_its_fleet_as_it_does_to_a_field()
     {
@@ -1165,6 +1163,120 @@ public class CynoJumpHostTests
         Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);
         Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
         Assert.Equal(prior, await fatigue.GetAsync(character.CharacterId));
+    }
+
+    [PgTheory]
+    [InlineData(Porpoise, 10_000, true)]
+    [InlineData(Redeemer, 0, false)]
+    [InlineData(Porpoise, 10_001, false)]
+    public async Task The_Rorqual_conduit_takes_only_industrial_passengers_in_range(int hull, double meters, bool included)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, anchor, ship, oid) = await JumperAsync(rig, 5_000, hull: Rorqual, fuelType: Oxygen, generator: IndustrialGenerator);
+        await FleetOfAsync(rig, anchor.CharacterId);
+        await LightAsync(rig, Field, anchor.CharacterId, ship, IndustrialField);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(anchor.CharacterId))!.Value;
+        var (passengerSession, passenger, passengerShip, _) = await JumperAsync(rig, 0, hull: hull, account: 2, name: "Passenger", sessionId: 2);
+        await JoinFleetAsync(rig, fleet, anchor.CharacterId, passenger.CharacterId);
+        rig.Sim.PositionAnswers[passengerShip] = [meters, 0, 0];
+
+        await Conduits(rig, passenger.CharacterId, passengerSession).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
+
+        var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
+        Assert.Equal(included ? new double[] { Field, Destination, 10_000, passengerShip } : [Field, Destination, 10_000], command.Args.ToArray());
+        Assert.Equal(0, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, Oxygen));
+        var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
+        var timers = JumpDriveRules.AfterJump(0, 0.1);
+        var anchorState = await fatigue.GetAsync(anchor.CharacterId);
+        Assert.Equal((rig.Now + timers.FatigueMs, rig.Now + timers.CooldownMs), (anchorState.FatigueUntilMs, anchorState.CooldownUntilMs));
+        var passengerState = await fatigue.GetAsync(passenger.CharacterId);
+        Assert.Equal(included ? rig.Now + timers.FatigueMs : 0, passengerState.FatigueUntilMs);
+        Assert.Equal(included, Events.Of(passengerSession).Any(e => e.Name == "OnGroupJumpedPassenger"));
+    }
+
+    [PgTheory]
+    [InlineData(7, 50_000, "out of your jump drive's range")]
+    [InlineData(1, 4_999, "does not have enough jump fuel")]
+    public async Task The_Rorqual_conduit_refuses_an_unreachable_or_unaffordable_jump(double distance, long fuel, string message)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, anchor, ship, oid) = await JumperAsync(rig, fuel, hull: Rorqual, fuelType: Oxygen, generator: IndustrialGenerator);
+        await FleetOfAsync(rig, anchor.CharacterId);
+        await LightAsync(rig, Field, anchor.CharacterId, ship, IndustrialField);
+
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Conduits(rig, distance: distance).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None));
+
+        Assert.Contains(message, Texts(refused.Error.Payload));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);
+        Assert.Equal(fuel, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, Oxygen));
+        Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(anchor.CharacterId));
+    }
+
+    [PgFact]
+    public async Task The_carrier_conduit_uses_its_hull_limit_without_a_generator()
+    {
+        const int carrier = 23_757, frigate = 587;
+        await using var rig = await Rig.CreateAsync();
+        var (session, anchor, ship, oid) = await JumperAsync(rig, 3_000, hull: carrier);
+        await FleetOfAsync(rig, anchor.CharacterId);
+        await LightAsync(rig, Field, anchor.CharacterId, ship);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(anchor.CharacterId))!.Value;
+        var wing = await rig.FleetStore.CreateWingAsync(fleet, anchor.CharacterId);
+        var squad = await rig.FleetStore.CreateSquadAsync(fleet, anchor.CharacterId, wing);
+        var passengers = new Dictionary<long, ClientSession>();
+        for (var i = 2; i <= 7; i++)
+        {
+            var (passengerSession, passenger, _, _) = await JumperAsync(rig, 0, hull: frigate, account: i, name: $"Passenger {i}", sessionId: i);
+            Assert.True(await rig.FleetStore.InviteAsync(fleet, anchor.CharacterId, passenger.CharacterId, wing, squad, Eve.Services.Space.FleetStore.Member));
+            Assert.NotNull(await rig.FleetStore.JoinAsync(fleet, passenger.CharacterId));
+            passengers.Add(passenger.CharacterId, passengerSession);
+        }
+
+        await Conduits(rig, id => passengers.GetValueOrDefault(id)).GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
+
+        var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
+        Assert.Equal(5, command.Args.Skip(3).Distinct().Count());
+        Assert.Equal(5, passengers.Values.Count(member => Events.Of(member).Any(e => e.Name == "OnGroupJumpedPassenger")));
+        Assert.Equal(0, await rig.Ships.FuelHeldAsync(anchor.CharacterId, ship, Helium));
+    }
+
+    [PgFact]
+    public async Task A_conduit_leaves_a_passenger_who_left_after_the_fleet_snapshot()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, anchor, ship, oid) = await JumperAsync(rig, 5_000, hull: Rorqual, fuelType: Oxygen, generator: IndustrialGenerator);
+        await FleetOfAsync(rig, anchor.CharacterId);
+        await LightAsync(rig, Field, anchor.CharacterId, ship, IndustrialField);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(anchor.CharacterId))!.Value;
+        var (passengerSession, passenger, _, _) = await JumperAsync(rig, 0, hull: Porpoise, account: 2, name: "Passenger", sessionId: 2);
+        await JoinFleetAsync(rig, fleet, anchor.CharacterId, passenger.CharacterId);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var conduits = Conduits(rig, id =>
+        {
+            if (id != passenger.CharacterId)
+                return null;
+            rig.Sim.PositionOfCommandStarted = started;
+            rig.Sim.PositionOfCommandRelease = resume;
+            return passengerSession;
+        });
+        var jump = conduits.GroupJumpAsync(session, Field, Destination, oid, CancellationToken.None);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.NotNull(await rig.FleetStore.LeaveAsync(fleet, passenger.CharacterId));
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+        await jump;
+
+        var command = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), candidate => candidate.Code == SimCommands.ConduitJump);
+        Assert.Equal(new double[] { Field, Destination, 10_000 }, command.Args.ToArray());
+        Assert.DoesNotContain(Events.Of(passengerSession), e => e.Name == "OnGroupJumpedPassenger");
+        Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passenger.CharacterId));
     }
 
     [PgFact]

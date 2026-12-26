@@ -81,7 +81,7 @@ public sealed partial class SpaceSessions
     /// <summary>The jump bridges the fleets open and pass through (set by the composition; null when the host has no space).</summary>
     public SpaceBridges? Bridges { get; set; }
 
-    /// <summary>The Black Ops conduit jumps (set by the composition; null when the host has no space).</summary>
+    /// <summary>The fleet conduit jumps (set by the composition; null when the host has no space).</summary>
     public SpaceConduits? Conduits { get; set; }
 
     /// <summary>
@@ -240,6 +240,7 @@ public sealed partial class SpaceSessions
         "WARP_DISRUPTED_BY_BUBBLE" => Notify("Your ship cannot use a jump bridge inside a warp bubble."),
         "BRIDGE_NOT_FOUND" => Notify("That fleet bridge is no longer available."),
         "OUT_OF_BRIDGE_RANGE" => Notify("You are too far from the jump bridge."),
+        "ACTIVE_INDUSTRIAL_CORE" => Notify("Your ship cannot perform a conduit jump while an Industrial Core is active."),
         "OUT_OF_CONDUIT_RANGE" => Notify("A ship in the group is too far from the conduit."),
         "PASSENGER_NOT_IN_SPACE" => Notify("A ship in the group is not in space."),
         _ => JumpRefused(reason ?? "UNKNOWN"),

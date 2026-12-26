@@ -136,6 +136,20 @@ public static class MercenaryDenRules
     public static long WorkforceTaken(long planetWorkforce, int anarchyStage) =>
         (long)Math.Round(planetWorkforce * (anarchyStage switch { 3 => 0.1, 4 => 0.2, 5 => 0.4, _ => 0d }));
 
+    internal static long WorkforceTaken(MercenaryDen den) =>
+        den.Active ? WorkforceTaken(den.PlanetWorkforce, StageOf(den.Anarchy)) : 0;
+
+    internal static IReadOnlyDictionary<long, long> WorkforceBySkyhook(IEnumerable<MercenaryDen> dens, long systemId, long nowMs) =>
+        dens.Where(den => den.SolarSystemId == systemId && den.Active)
+            .GroupBy(den => den.SkyhookId)
+            .ToDictionary(group => group.Key, group => group.Sum(den =>
+            {
+                var current = den.State == OrbitalState.ArmorReinforce && den.TimerEndMs <= nowMs
+                    ? Resume(den, den.TimerEndMs) : den;
+                var level = Grow(current.Anarchy, current.AnarchyAtMs, current.Paused, nowMs).Level;
+                return WorkforceTaken(current.PlanetWorkforce, StageOf(level));
+            }));
+
     /// <summary>The fewest and the most infomorphs an hour gives at a stage of the development.</summary>
     public static (int Lower, int Upper) InfomorphBand(int developmentStage)
     {

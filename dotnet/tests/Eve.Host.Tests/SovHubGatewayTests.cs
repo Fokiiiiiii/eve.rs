@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Eve.Data;
 using Eve.GameStore;
+using Eve.Host.MercenaryDens;
 using Eve.Host.PublicGateway;
 using Eve.Inventory;
 using Npgsql;
@@ -17,7 +18,7 @@ public sealed class SovHubGatewayTests
         var definition = new SovHubUpgradeDefinition(type, 250, 4500, 81_143, 205, 82_600, "test", 0, 0);
         var state = new SovHubView(hub, 30_000_142, 98_000_001, 0,
             [new(definition, 1)], 1_800_000_000_123, new Dictionary<int, uint>(), 0,
-            500, 0, 500, 0, 0, 0);
+            500, 7_974, 500, 7_974, 0, 0);
         var commands = new List<SovHubCommand>();
         var handlers = new SovHubGateway(new Dictionary<int, SovHubUpgradeDefinition> { [type] = definition }, (command, _) =>
         {
@@ -42,6 +43,11 @@ public sealed class SovHubGatewayTests
         Assert.Equal((hub, source, 17u), (commands[1].HubId, commands[1].FuelItemId, commands[1].FuelAmount));
         Assert.Equal(400u, (await Send(handlers, "fuel.api.Add", character, Join(Identifier(1, source), Identifier(3, hub)))).StatusCode);
         Assert.Equal(2, commands.Count);
+        var notice = SovHubGateway.ResourcesNotice(state);
+        Assert.Equal((ulong)hub, Field(Field(notice, 1).Bytes, 1).Scalar);
+        Assert.Equal((ulong)state.SystemId, Field(Field(notice, 2).Bytes, 1).Scalar);
+        Assert.Equal(7_974ul, Field(Field(notice, 4).Bytes, 1).Scalar);
+        Assert.Equal(7_974ul, Field(Field(notice, 4).Bytes, 3).Scalar);
     }
 
     [PgFact]
@@ -53,11 +59,13 @@ public sealed class SovHubGatewayTests
         var inventorySchema = $"sov_items_{suffix}";
         const long character = 90_000_001, corporation = 98_000_001, hub = 10_200_002, system = 30_000_142;
         const int firstType = 81_615, secondType = 81_619, fuelType = 81_143;
+        const long skyhook = 10_200_003, denId = 10_200_004, now = 1_800_000_000_000;
 
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         try
         {
             await PgItemStore.MigrateAsync(source, inventorySchema);
+            await SovDevelopmentIndex.MigrateAsync(source, sovSchema);
             var items = new PgItemStore(source, inventorySchema);
             await using var store = new PersistenceStore(source, sovSchema);
             await store.EnsureSchemaAsync();
@@ -66,6 +74,17 @@ public sealed class SovHubGatewayTests
             await cache.LoadAsync("sovereignty");
             Assert.True(cache.Write("sovereignty", null, new JsonObject
             {
+                ["skyhooks"] = new JsonObject
+                {
+                    [skyhook.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+                    {
+                        ["itemID"] = skyhook,
+                        ["typeID"] = SkyhookRules.TypeId,
+                        ["solarSystemID"] = system,
+                        ["productionActive"] = true,
+                        ["workforce"] = 8_860,
+                    },
+                },
                 ["systems"] = new JsonObject
                 {
                     [system.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
@@ -92,15 +111,17 @@ public sealed class SovHubGatewayTests
             var definitions = new Dictionary<int, SovHubUpgradeDefinition>
             {
                 [firstType] = new(firstType, 30, 0, fuelType, 2, 10, "A", 0, 0),
-                [secondType] = new(secondType, 30, 0, 0, 0, 0, "B", 0, 0),
+                [secondType] = new(secondType, 30, 8_000, 0, 0, 0, "B", 0, 0),
             };
             var changes = new List<Eve.Ships.ItemChanged>();
+            var dens = new OrbitalStore<MercenaryDen>(source, sovSchema, "mercenary_dens");
             PersistenceSovHubGateway Hubs(GameStoreCache snapshot) => new(
                 source, store, owner, snapshot, gate, items, definitions, () => 1_800_000_000_000,
                 (id, _) => ValueTask.FromResult((id == character ? corporation : 0L, 0L)),
                 (_, _, _, _) => ValueTask.FromResult(false),
                 (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
-                (_, changed) => changes.AddRange(changed));
+                (_, changed) => changes.AddRange(changed),
+                denWorkforceOf: id => MercenaryDenRules.WorkforceBySkyhook(dens.All, id, now));
             SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, Hubs(snapshot).ExecuteAsync);
             var handlers = Gateway(cache).Handlers();
 
@@ -145,6 +166,32 @@ public sealed class SovHubGatewayTests
             Assert.Equal([((int)system, secondType)], Hubs(reopened).OnlineUpgradesOf(new HashSet<int> { firstType, secondType }));
             Assert.Empty(Hubs(reopened).OnlineUpgradesOf(new HashSet<int> { firstType }));
             Assert.Empty(Hubs(reopened).OnlineUpgrades((int)system + 1));
+
+            async Task AssertWorkforce(ulong expected)
+            {
+                var resources = await Send(reads, "api.GetResources", character, Identifier(1, hub));
+                Assert.Equal(200u, resources.StatusCode);
+                var workforce = Field(resources.Payload, 2).Bytes;
+                Assert.Equal(expected, Field(workforce, 1).Scalar);
+                Assert.Equal(expected, Field(workforce, 3).Scalar);
+            }
+
+            await AssertWorkforce(8_860);
+            var den = new MercenaryDen(denId, 85_230, (int)system, 40_000_001, 11, skyhook, character, corporation, 0,
+                [0, 0, 0], now + 1, 8_860, now + 1) { Anarchy = 40, AnarchyAtMs = now };
+            await dens.AddAsync(den);
+            await AssertWorkforce(8_860);
+            await dens.ChangeAsync(denId, saved => saved with { Active = true, ActivateAtMs = now });
+            await AssertWorkforce(7_974);
+            Assert.Empty(Hubs(reopened).OnlineUpgrades((int)system));
+
+            dens = new OrbitalStore<MercenaryDen>(source, sovSchema, "mercenary_dens");
+            await dens.LoadAsync();
+            await AssertWorkforce(7_974);
+
+            Assert.True(await dens.RemoveAsync(denId));
+            await AssertWorkforce(8_860);
+            Assert.Equal([secondType], Hubs(reopened).OnlineUpgrades((int)system));
         }
         finally
         {

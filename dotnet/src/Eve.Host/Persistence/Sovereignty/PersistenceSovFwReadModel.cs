@@ -38,7 +38,8 @@ namespace Eve.Host;
 public sealed class PersistenceSovFwReadModel(
     Func<string, CancellationToken, Task<JsonObject>> readTable,
     Func<long, CancellationToken, Task<Eve.Relations.Affiliation>> affiliationOf,
-    SovDevelopmentIndex? developmentIndex = null)
+    SovDevelopmentIndex? developmentIndex = null,
+    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null)
 {
     public async ValueTask<IReadOnlyList<Eve.Host.DevelopmentIndexRecord>> ReadAllDevelopmentIndicesAsync(
         CancellationToken cancellationToken)
@@ -243,7 +244,8 @@ public sealed class PersistenceSovFwReadModel(
                     upgrade["online"] is JsonValue flag && flag.TryGetValue(out bool isOnline) && isOnline))
                 .Where(install => install.TypeId > 0)
                 .ToList();
-            var supply = new SovUpgradeSupply(SovUpgradeBudget.FallbackStarPower, ActiveSkyhookWorkforce(state["skyhooks"] as JsonObject, solarSystemId));
+            var supply = new SovUpgradeSupply(SovUpgradeBudget.FallbackStarPower, ActiveSkyhookWorkforce(
+                state["skyhooks"] as JsonObject, solarSystemId, denWorkforceOf?.Invoke(solarSystemId)));
             var states = SovUpgradeBudget.PowerStates(installed, supply);
             return states.TryGetValue(CynoSuppressionUpgradeTypeId, out var power) && power == SovUpgradeBudget.PowerStateOnline;
         }
@@ -251,18 +253,24 @@ public sealed class PersistenceSovFwReadModel(
     }
 
     /// <summary>The workforce the system's active skyhooks give (EVE.js: an active skyhook gives its workforce amount; an inactive one gives nothing).</summary>
-    internal static long ActiveSkyhookWorkforce(JsonObject? rows, long solarSystemId)
+    internal static long ActiveSkyhookWorkforce(JsonObject? rows, long solarSystemId,
+        IReadOnlyDictionary<long, long>? denWorkforce = null)
     {
         if (rows is null)
             return 0;
         long total = 0;
-        foreach (var (_, node) in rows)
+        foreach (var (key, node) in rows)
         {
             if (node is not JsonObject row || Positive(Integer(row["solarSystemID"])) != solarSystemId || Positive(Integer(row["typeID"])) != SkyhookTypeId)
                 continue;
             var active = row["productionActive"] is JsonValue flag && (flag.TryGetValue(out bool isActive) ? isActive : flag.TryGetValue(out long number) && number != 0);
             if (active && !(row["destroyed"] is JsonValue destroyedFlag && destroyedFlag.TryGetValue(out bool destroyed) && destroyed))
-                total += Math.Max(0, Integer(row["workforce"]));
+            {
+                var skyhookId = NullablePositive(row["itemID"]) ?? NullablePositive(row["skyhookID"])
+                    ?? (long.TryParse(key, out var id) ? id : 0);
+                var consumed = denWorkforce?.GetValueOrDefault(skyhookId) ?? 0;
+                total += Math.Max(0, Integer(row["workforce"]) - consumed);
+            }
         }
         return total;
     }

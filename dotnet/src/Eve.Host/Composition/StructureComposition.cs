@@ -611,7 +611,8 @@ internal sealed partial class CharacterServicesComposition
             return dogma.AttributeId("volume") is { } volume ? dogma.Type(typeId)?.Attributes.GetValueOrDefault(volume) ?? 0 : 0;
         }, () => foundations.Scheduler.Now, SovDevelopmentIndexRates.FromEnvironment(Environment.GetEnvironmentVariable), sovereigntySchema);
         developmentIndex.Attach(foundations.Events);
-        sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex);
+        sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex,
+            systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
     }
 
     private void NotifyAssetSafetyOwner(

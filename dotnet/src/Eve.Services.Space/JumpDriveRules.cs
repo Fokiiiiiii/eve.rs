@@ -143,8 +143,9 @@ public static class JumpDriveRules
         return multiplier;
     }
 
-    /// <summary>The conduit: the isotopes a light year (attribute 3131, 1 000 for a Black Ops), the passengers it takes (3133, 30), the flag that makes a generator a conduit (3126 on the covert generator), and the passenger flag a conduit takes (3322, the Black Ops conduit passenger).</summary>
-    public const int ConduitFuelAttribute = 3131, ConduitPassengerCountAttribute = 3133, ConduitEnableAttribute = 3126, ConduitPassengerAttribute = 3322;
+    /// <summary>Conduit Dogma attributes. The passenger requirement names the attribute a passenger ship must have.</summary>
+    public const int CanJumpAttribute = 861, ConduitEnableAttribute = 3126, ConduitFuelAttribute = 3131,
+        ConduitPassengerCountAttribute = 3133, ConduitPassengerRequirementAttribute = 3321;
 
     public const double BridgeRangeMeters = 2_500.0, ConduitRangeMeters = 10_000.0;
 

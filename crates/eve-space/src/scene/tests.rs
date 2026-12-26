@@ -3895,6 +3895,24 @@ fn a_conduit_jump_takes_the_fleet_ships_in_its_range_with_it_at_once() {
 }
 
 #[test]
+fn a_conduit_jump_is_refused_while_an_industrial_core_is_running() {
+    let mut scene = scene_by_a_gate();
+    let passenger = add_other_ship(&mut scene);
+    let passenger_ship = spec().ship_id + 1;
+    let destination = other_scene().solar_system_id();
+    let mut core = crate::modules::tests::afterburner();
+    core.rules.provides_industrial_core = true;
+    let started = scene.activate(passenger, core, NOON);
+    assert!(started.iter().any(|out| matches!(out, Out::Accepted { .. })));
+
+    let command = conduit_jump(CYNO_FIELD, destination, &[passenger_ship]);
+    assert_eq!(refused_by(&scene.command(SESSION, command, NOON)), "ACTIVE_INDUSTRIAL_CORE");
+    let command = conduit_jump(CYNO_FIELD, destination, &[]);
+    assert_eq!(refused_by(&scene.command(passenger, command, NOON)), "ACTIVE_INDUSTRIAL_CORE");
+    assert!(scene.due_jumps(NOON + seconds(1)).0.is_empty());
+}
+
+#[test]
 fn a_conduit_jump_is_refused_for_a_passenger_beyond_its_range_or_not_in_space() {
     let mut scene = scene_by_a_gate();
     let passenger = add_other_ship(&mut scene);

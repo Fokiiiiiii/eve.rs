@@ -1339,6 +1339,12 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
             : null;
     }
 
+    internal async Task<IReadOnlyList<FleetMemberSnapshot>> MembersAsync(long fleetId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        return await MembersAsync(connection, null, fleetId, cancellationToken);
+    }
+
     private async Task<IReadOnlyList<FleetMemberSnapshot>> MembersAsync(System.Data.Common.DbConnection connection,
         System.Data.Common.DbTransaction? transaction, long fleetId, CancellationToken cancellationToken)
     {

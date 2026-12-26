@@ -123,7 +123,7 @@ impl Scene {
         self.leave_for_field(session, field_id, destination_system, code, stamp, now)
     }
 
-    /// `CmdGroupJumpToFleetModuleBeacon` (command 32): the Black Ops of `session` makes a conduit jump to the field `field_id` in `destination_system`, and
+    /// `CmdGroupJumpToFleetModuleBeacon` (command 32): the ship of `session` makes a conduit jump to the field `field_id` in `destination_system`, and
     /// the `passengers` (ship ids) jump with it at once. Every passenger must be in the conduit's 10 km, not in a bubble and ready to jump; one that is not
     /// refuses the whole jump (the host has filtered the fleet by the same rules, so this is the simulation's own check).
     pub(super) fn conduit_jump(
@@ -147,6 +147,9 @@ impl Scene {
             return refused("TOO_MANY_PASSENGERS");
         }
         let Some(anchor) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
+        if anchor.modules.running.iter().any(|run| run.effect.rules.provides_industrial_core) {
+            return refused("ACTIVE_INDUSTRIAL_CORE");
+        }
         if let Some(reason) = jump_block(anchor, now) {
             return refused(reason);
         }
@@ -165,6 +168,9 @@ impl Scene {
             };
             if ships.contains(&passenger) {
                 return refused("DUPLICATE_PASSENGER");
+            }
+            if pilot.modules.running.iter().any(|run| run.effect.rules.provides_industrial_core) {
+                return refused("ACTIVE_INDUSTRIAL_CORE");
             }
             if let Some(reason) = jump_block(pilot, now) {
                 return refused(reason);

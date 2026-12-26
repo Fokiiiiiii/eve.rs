@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Macho;
@@ -29,7 +28,7 @@ public sealed class SpaceConduits(
     Func<long, ClientSession?>? sessionOf = null)
 {
     /// <summary>
-    /// The conduit jump of the session's Black Ops to the lit cynosural field <paramref name="fieldId"/> in <paramref name="destinationSystem"/> (command
+    /// The conduit jump of the session's ship to the lit cynosural field <paramref name="fieldId"/> in <paramref name="destinationSystem"/> (command
     /// <c>CmdGroupJumpToFleetModuleBeacon</c>, or the deployable variant by the field's id).
     /// </summary>
     public Task<PyValue> GroupJumpAsync(
@@ -70,27 +69,38 @@ public sealed class SpaceConduits(
 
         var fleet = await fleets.FleetIdForCharacterAsync(character, cancellationToken);
         if (fleet is null || targetOwnerId is { } owner && fleet != await fleets.FleetIdForCharacterAsync(owner, cancellationToken))
-            throw Notify("You are not in the fleet of that cynosural field.");
-        if (await ships.ShipTypeOfAsync(character, shipId, cancellationToken) is not { } hullType)
+            throw Refusal("FleetNotInFleet");
+        if (await space.ScanFittingAsync(session, shipId, cancellationToken) is not { } flown
+            || statics.Type(flown.Ship.TypeId) is not { } hull)
             throw Refusal("DeniedShipChanged");
-        await statics.EnsureTypesAsync([hullType], cancellationToken);
-        if (statics.Type(hullType) is not { } hull || hull.GroupId != JumpDriveRules.BlackOpsGroup)
-            throw Notify("Only a Black Ops battleship makes a conduit jump.");
-        if (!hull.Attributes.TryGetValue(JumpDriveRules.RangeAttribute, out var baseRange) || baseRange <= 0
-            || !hull.Attributes.TryGetValue(JumpDriveRules.FuelTypeAttribute, out var fuelType)
-            || !hull.Attributes.TryGetValue(JumpDriveRules.ConduitFuelAttribute, out var fuelPerLightYear))
-            throw Notify("Your ship has no conduit.");
 
-        var fitted = await ships.FittedModulesAsync(character, shipId, cancellationToken);
-        var moduleStatesById = await moduleStates.StatesAsync(fitted.Select(module => module.ItemId), cancellationToken);
-        var generator = fitted.FirstOrDefault(module => moduleStatesById[module.ItemId] == Eve.Dogma.ItemState.Online
-            && module.TypeId == JumpDriveRules.CovertGeneratorType);
-        if (generator.Attributes is null
-            || !generator.Attributes.TryGetValue(JumpDriveRules.ConduitEnableAttribute, out var enabled) || enabled <= 0
-            || !generator.Attributes.TryGetValue(1298, out var fitsGroup) || (int)fitsGroup != hull.GroupId)
-            throw Notify("Your ship is not fitted with an online covert jump portal generator for a conduit jump.");
-        if (await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken) < 1)
-            throw Notify("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
+        var baseRange = hull.Attributes.GetValueOrDefault(JumpDriveRules.RangeAttribute);
+        var fuelType = flown.World.Get(shipId, JumpDriveRules.FuelTypeAttribute);
+        var fuelPerLightYear = flown.World.Get(shipId, JumpDriveRules.ConduitFuelAttribute);
+        var limit = (int)flown.World.Get(shipId, JumpDriveRules.ConduitPassengerCountAttribute);
+        if (systems.Get(origin) is { } here && JumpDriveRules.IsWormholeRegion(here.RegionId))
+            throw Notify("Jump drives cannot be used in wormhole space.");
+        if (HasActiveIndustrialCore(flown))
+            throw Notify("Your ship cannot perform a conduit jump while an Industrial Core is active.");
+        if (flown.World.Get(shipId, JumpDriveRules.CanJumpAttribute) <= 0
+            || baseRange <= 0 || fuelType <= 0 || fuelPerLightYear <= 0 || limit <= 0)
+            throw Notify("Your ship is not capable of performing a conduit jump.");
+
+        var passengerAttribute = (int)hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute);
+        if (hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitEnableAttribute) <= 0 || passengerAttribute <= 0)
+        {
+            var fitted = await ships.FittedModulesAsync(character, shipId, cancellationToken);
+            var moduleStatesById = await moduleStates.StatesAsync(fitted.Select(module => module.ItemId), cancellationToken);
+            var generator = fitted.FirstOrDefault(module => moduleStatesById[module.ItemId] == ItemState.Online
+                && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitEnableAttribute) > 0
+                && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute) > 0
+                && (module.Attributes.GetValueOrDefault(1298) == hull.GroupId || module.Attributes.GetValueOrDefault(1299) == hull.GroupId));
+            if (generator.Attributes is null)
+                throw Notify("Your ship is not capable of performing a conduit jump.");
+            if (await LevelAsync(JumpDriveRules.JumpPortalGenerationSkill, character, cancellationToken) < 1)
+                throw Notify("Your pilot cannot use a jump portal generator yet (Jump Portal Generation at level one).");
+            passengerAttribute = (int)generator.Attributes[JumpDriveRules.ConduitPassengerRequirementAttribute];
+        }
         if (!JumpDriveRules.MayJumpTo(JumpDriveRules.KindOf(targetTypeId), hull.GroupId))
             throw Notify("That cynosural field does not take this ship.");
         if (systems.Get(destinationSystem) is { } entered && JumpDriveRules.EntryRefusal(entered.RegionId) is { } entry)
@@ -104,19 +114,17 @@ public sealed class SpaceConduits(
         var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
         if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
             throw Notify("That cynosural field is out of your jump drive's range.");
-        var conservationLevel = await LevelAsync(JumpDriveRules.FuelConservationSkill, character, cancellationToken);
-        var quantity = JumpDriveRules.FuelQuantity(
-            lightYears, fuelPerLightYear, conservationLevel,
-            await PerLevelAsync(JumpDriveRules.FuelConservationSkill, JumpDriveRules.FuelBonusAttribute, cancellationToken), 0, 1.0);
+        var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
-            throw Notify("Your ship does not have enough jump fuel for the conduit.");
+            throw Notify("Your ship does not have enough jump fuel.");
 
-        var limit = hull.Attributes.TryGetValue(JumpDriveRules.ConduitPassengerCountAttribute, out var count) ? (int)count : 0;
         var passengers = new List<(long Character, long Ship, ClientSession Session, JumpFatigueState Prior, JumpFatigueState Next)>();
-        var snapshot = await fleets.SnapshotAsync(fleet.Value, cancellationToken);
-        foreach (var member in snapshot?.Members ?? [])
+        var members = await fleets.MembersAsync(fleet.Value, cancellationToken);
+        foreach (var member in members)
         {
-            if (member.CharacterId == character || passengers.Count >= limit)
+            if (passengers.Count >= limit)
+                break;
+            if (member.CharacterId == character || !member.AcceptsConduitJumps)
                 continue;
             if (sessionOf?.Invoke(member.CharacterId) is not { } memberSession || memberSession.GetInt("shipid") is not { } memberShip || memberShip <= 0)
                 continue;
@@ -124,21 +132,26 @@ public sealed class SpaceConduits(
                 || memberAt.SolarSystemId != origin
                 || Distance(anchorAt, memberAt) > JumpDriveRules.ConduitRangeMeters)
                 continue;
-            if (await ships.ShipTypeOfAsync(member.CharacterId, memberShip, cancellationToken) is not { } memberType)
-                continue;
-            await statics.EnsureTypesAsync([memberType], cancellationToken);
-            if (statics.Type(memberType) is not { } memberHull
-                || !JumpDriveRules.IsPassenger(JumpDriveRules.ConduitPassengerAttribute, memberHull.Attributes))
+            if (await space.ScanFittingAsync(memberSession, memberShip, cancellationToken) is not { } memberFitting
+                || memberFitting.World.Get(memberShip, passengerAttribute) <= 0
+                || HasActiveIndustrialCore(memberFitting))
                 continue;
             var memberState = await fatigue.GetAsync(member.CharacterId, cancellationToken);
             if (memberState.CooldownUntilMs > now)
                 continue;
-            var memberMultiplier = memberHull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var own) ? own : 1.0;
+            var memberMultiplier = memberFitting.World.Get(memberShip, JumpDriveRules.FatigueMultiplierAttribute);
             var (memberFatigue, memberCooldown) = JumpDriveRules.AfterJump(Math.Max(0, memberState.FatigueUntilMs - now), lightYears * memberMultiplier);
             passengers.Add((member.CharacterId, memberShip, memberSession, memberState, new JumpFatigueState(now + memberFatigue, now + memberCooldown, now)));
         }
 
-        var anchorMultiplier = hull.Attributes.TryGetValue(JumpDriveRules.FatigueMultiplierAttribute, out var anchorOwn) ? anchorOwn : 1.0;
+        var latest = await fleets.MembersAsync(fleet.Value, cancellationToken);
+        if (!latest.Any(member => member.CharacterId == character)
+            || targetOwnerId is { } beaconOwner && !latest.Any(member => member.CharacterId == beaconOwner))
+            throw Refusal("FleetNotInFleet");
+        var consenting = latest.Where(member => member.AcceptsConduitJumps).Select(member => member.CharacterId).ToHashSet();
+        passengers.RemoveAll(passenger => !consenting.Contains(passenger.Character));
+
+        var anchorMultiplier = flown.World.Get(shipId, JumpDriveRules.FatigueMultiplierAttribute);
         var (anchorFatigue, anchorCooldown) = JumpDriveRules.AfterJump(Math.Max(0, anchorState.FatigueUntilMs - now), lightYears * anchorMultiplier);
         var states = new Dictionary<long, JumpFatigueState> { [character] = new JumpFatigueState(now + anchorFatigue, now + anchorCooldown, now) };
         foreach (var passenger in passengers)
@@ -148,7 +161,7 @@ public sealed class SpaceConduits(
         foreach (var passenger in passengers)
             priorStates[passenger.Character] = passenger.Prior;
         if (!await ships.DebitGroupJumpAsync(fatigue, character, shipId, (int)fuelType, quantity, states, cancellationToken))
-            throw Notify("Your ship does not have enough jump fuel for the conduit.");
+            throw Notify("Your ship does not have enough jump fuel.");
         PyValue answer;
         var accepted = false;
         try
@@ -181,6 +194,10 @@ public sealed class SpaceConduits(
         }
         return answer;
     }
+
+    private bool HasActiveIndustrialCore(ShipSnapshot snapshot) => snapshot.Fitted.Any(module =>
+        snapshot.World.Item(module.Id) is { State: >= ItemState.Active }
+        && statics.Type(module.TypeId)?.EffectIds.Any(id => Effects.ShipEffect.IsIndustrialCore(statics.Effect(id)?.Name)) == true);
 
     private static double Distance(WarpCoordinates a, WarpCoordinates b) =>
         Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));

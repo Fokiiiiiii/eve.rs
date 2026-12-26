@@ -33,6 +33,7 @@ internal sealed class SovHubGateway(
     private const string WorkforceApi = Prefix + "workforce.api.";
     internal const string ConfiguredNotice = UpgradeApi + "HubUpgradesConfiguredNotice";
     internal const string SimulatedNotice = UpgradeApi + "HubUpgradesSimulatedNotice";
+    internal const string ResourcesSimulatedNotice = HubApi + "ResourcesSimulatedNotice";
 
     public IReadOnlyDictionary<string, GatewayHandler> Handlers() => new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
     {
@@ -240,6 +241,16 @@ internal sealed class SovHubGateway(
         var payload = new ProtoWriter();
         payload.Message(1, Resource(state.TotalPower, state.AllocatedPower, state.LocalPower));
         payload.Message(2, Resource(state.TotalWorkforce, state.AllocatedWorkforce, state.LocalWorkforce));
+        return payload.ToArray();
+    }
+
+    internal static byte[] ResourcesNotice(SovHubView state)
+    {
+        var payload = new ProtoWriter();
+        payload.Message(1, Identifier(state.HubId));
+        payload.Message(2, Identifier(state.SystemId));
+        payload.Message(3, Resource(state.TotalPower, state.AllocatedPower, state.LocalPower));
+        payload.Message(4, Resource(state.TotalWorkforce, state.AllocatedWorkforce, state.LocalWorkforce));
         return payload.ToArray();
     }
 

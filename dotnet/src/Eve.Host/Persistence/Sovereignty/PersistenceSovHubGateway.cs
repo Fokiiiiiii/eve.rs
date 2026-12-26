@@ -24,7 +24,8 @@ internal sealed class PersistenceSovHubGateway(
     Func<long, long, long?, CancellationToken, ValueTask<bool>> hasFuelAccess,
     Func<long, long, long, CancellationToken, Task<long>> shipWithinRange,
     Action<long, IReadOnlyList<ItemChanged>> announceItems,
-    Action<long, SovHubAction, SovHubView>? announceHub = null)
+    Action<long, SovHubAction, SovHubView>? announceHub = null,
+    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null)
 {
     private const string Table = "sovereignty";
     private const string Systems = "systems";
@@ -177,7 +178,7 @@ internal sealed class PersistenceSovHubGateway(
         static IEnumerable<long> Sources(JsonObject? config) =>
             (config?["sourceSystemIDs"] as JsonArray ?? []).Select(Integer).Where(id => id > 0).Distinct();
         ulong Reserve(long id, JsonObject? config) => (ulong)Math.Min(Math.Max(0, Integer(config?["amount"])),
-            PersistenceSovFwReadModel.ActiveSkyhookWorkforce(hooks, id));
+            PersistenceSovFwReadModel.ActiveSkyhookWorkforce(hooks, id, denWorkforceOf?.Invoke(id)));
 
         // Only transit hubs may relay a link. The destination must also accept this source.
         bool Linked(long from, long to)
@@ -210,6 +211,12 @@ internal sealed class PersistenceSovHubGateway(
         return new(mode, destination > 0 ? destination : null, (ulong)Math.Max(0, Integer(config?["amount"])),
             mode == "export" && Linked(hub.Id, destination), Reserve(hub.Id, config), imports);
     }
+
+    internal SovHubView? ReadSystem(long solarSystemId) =>
+        cache.Read(Table, $"/systems/{Key(solarSystemId)}").Data is JsonObject system
+            && Integer(system["infrastructureHubID"]) is > 0 and var hub
+            ? ReadView(hub, solarSystemId, system)
+            : null;
 
     private (long Id, JsonObject Row)? FindSystem(long hubId)
     {
@@ -344,7 +351,7 @@ internal sealed class PersistenceSovHubGateway(
                     fuel.Add(type, (uint)amount);
         var localPower = (ulong)SovUpgradeBudget.FallbackStarPower;
         var localWorkforce = (ulong)PersistenceSovFwReadModel.ActiveSkyhookWorkforce(
-            cache.Read(Table, "/skyhooks").Data as JsonObject, systemId);
+            cache.Read(Table, "/skyhooks").Data as JsonObject, systemId, denWorkforceOf?.Invoke(systemId));
         var power = localPower;
         var workforce = localWorkforce;
         var allocatedPower = 0ul;

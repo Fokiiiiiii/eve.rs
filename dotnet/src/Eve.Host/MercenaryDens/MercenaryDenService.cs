@@ -70,6 +70,11 @@ public sealed class MercenaryDenService
     /// <summary>The growth of a den was paused, went on or was changed by an operation.</summary>
     public Action<MercenaryDen>? EvolutionChanged { get; set; }
 
+    internal Action<int>? WorkforceChanged { get; set; }
+
+    internal IReadOnlyDictionary<long, long> WorkforceBySkyhook(long systemId) =>
+        MercenaryDenRules.WorkforceBySkyhook(_store.All, systemId, _world.Now);
+
     public IReadOnlyList<DenOperation> Operations => _sources.Operations;
 
     /// <summary>The den as it is now, for its owner only.</summary>
@@ -193,10 +198,17 @@ public sealed class MercenaryDenService
             TellComponents(after);
         if (before.Paused != after.Paused || before.Active != after.Active)
             EvolutionChanged?.Invoke(after);
+        TellWorkforce(before, after);
         foreach (var gone in before.Activities.Where(activity => after.Activities.All(kept => kept.Id != activity.Id)))
             ActivityChanged?.Invoke(after, DenActivityChange.Removed, gone, 0, null);
         foreach (var made in after.Activities.Where(activity => before.Activities.All(known => known.Id != activity.Id)))
             ActivityChanged?.Invoke(after, DenActivityChange.Added, made, 0, null);
+    }
+
+    private void TellWorkforce(MercenaryDen before, MercenaryDen after)
+    {
+        if (MercenaryDenRules.WorkforceTaken(before) != MercenaryDenRules.WorkforceTaken(after))
+            WorkforceChanged?.Invoke(after.SolarSystemId);
     }
 
     // ── operations ─────────────────────────────────────────────────────────
@@ -238,6 +250,7 @@ public sealed class MercenaryDenService
             return;
         ActivityChanged?.Invoke(changed.After, DenActivityChange.Completed, found.Activity, 0, applied);
         EvolutionChanged?.Invoke(changed.After);
+        TellWorkforce(changed.Before, changed.After);
     }
 
     // ── infomorphs ─────────────────────────────────────────────────────────
@@ -335,6 +348,8 @@ public sealed class MercenaryDenService
         if (_store.Get(denId) is not { } known || !await _store.RemoveAsync(denId))
             return;
         var den = MercenaryDenRules.Advance(known, _world.Now, _sources.Operations);
+        if (MercenaryDenRules.WorkforceTaken(den) > 0)
+            WorkforceChanged?.Invoke(den.SolarSystemId);
         IReadOnlyList<WreckContent> contents = den.Infomorphs > 0 && Random.Shared.Next(2) == 0 ? [new WreckContent(MercenaryDenRules.InfomorphTypeId, den.Infomorphs, false)] : [];
         await _world.LeaveWreckAsync(denId, den.SolarSystemId, MercenaryDenRules.WreckTypeId, den.CharacterId, den.Position, aggressorId, contents);
         foreach (var activity in known.Activities)

@@ -22,7 +22,15 @@ internal sealed partial class CharacterServicesComposition
                     return;
                 foreach (var change in changes)
                     ShipNotifications.SendItemChange(session, change, item => StructureFuelBayNotifications.RowOf(item, dogma));
-            }, PublishSovHubChange);
+            }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
+        if (mercenaryDens is { } dens)
+        {
+            dens.WorkforceChanged = systemId =>
+            {
+                if (persistence.ReadSystem(systemId) is { } state)
+                    PublishSovHubChange(0, SovHubAction.ReadResources, state);
+            };
+        }
         if (cosmicSites is not null && stargateGraph is { } gates)
         {
             var detectorTypes = Eve.Services.Space.Sites.SovUpgradeSites.Detectors.Keys.ToHashSet();
@@ -79,11 +87,13 @@ internal sealed partial class CharacterServicesComposition
         if (action == SovHubAction.Configure)
             recipients.Add(character);
         var payload = SovHubGateway.Upgrades(state);
+        var resources = SovHubGateway.ResourcesNotice(state);
         foreach (var id in recipients)
         {
             if (action == SovHubAction.Configure)
                 notices.Publish(SovHubGateway.ConfiguredNotice, payload, character: id);
             notices.Publish(SovHubGateway.SimulatedNotice, payload, character: id);
+            notices.Publish(SovHubGateway.ResourcesSimulatedNotice, resources, character: id);
         }
     }
 }

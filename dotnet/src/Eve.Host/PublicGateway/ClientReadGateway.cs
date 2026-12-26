@@ -36,13 +36,6 @@ internal static class ClientReadGateway
                 new GatewayAnswer(404, "no active payment schedule", "eve_public.payment.schedule.api.GetActiveByTypeResponse", [])),
         };
 
-        AddReads("eve_public.freelance.project.api.",
-            ["GetAllBroadcasted", "GetAllActiveForCorporation", "GetAllActive", "GetAllInactive", "GetAllCommitted", "GetAllUnredeemed",
-             "GetCommitLimits", "GetCreationLimits", "GetCreationPrices", "GetStats"],
-            ["Get", "GetForManager", "GetParticipationDetails"]);
-        AddReads("eve_public.freelance.contributionmethod.definition.api.", ["GetAllLatest", "GetAllLatestWithinMajor"]);
-        AddReads("eve_public.freelance.contributionmethod.itemdelivery.api.", [], ["GetStatus"]);
-
         AddReads("eve_public.campaign.api.",
             ["GetAllForNamespace", "GetLimits", "GetAllUnredeemedRewards", "GetAllUnredeemedParticipantRewards"],
             ["Get", "GetStatus", "GetStats", "GetParticipantStats"]);

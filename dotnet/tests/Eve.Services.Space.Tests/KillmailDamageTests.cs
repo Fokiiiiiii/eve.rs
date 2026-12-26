@@ -70,6 +70,57 @@ public sealed class KillmailDamageTests
         Assert.Equal(second.CharacterId, attackers.MaxBy(attacker => attacker.LastHitOrder)!.CharacterId);
     }
 
+    [Fact]
+    public async Task Project_hits_are_summed_per_pilot_and_flushed_on_removal_and_shutdown()
+    {
+        var sim = new FakeSim();
+        var batches = new System.Collections.Concurrent.ConcurrentQueue<ShipDamageEvent>();
+        var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waits = 0;
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (after, token) =>
+        {
+            Assert.Equal(TimeSpan.FromSeconds(2), after);
+            return Interlocked.Increment(ref waits) == 1 ? tick.Task : Task.Delay(Timeout.Infinite, token);
+        });
+        using (var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 123, localTimers: timers))
+        {
+            space.PublishProjectHitsAsync = hits =>
+            {
+                foreach (var hit in hits) batches.Enqueue(hit);
+                published.TrySetResult();
+                return Task.CompletedTask;
+            };
+            var victim = Enter(space, 1, VictimShip);
+            var first = Enter(space, 2, AttackerShip).CharacterId!.Value;
+            var second = Enter(space, 3, 300).CharacterId!.Value;
+            for (var i = 0; i < 1000; i++)
+                Hit(sim, victim, AttackerShip, first, i % 2 + 1, 1.25);
+            Hit(sim, victim, 300, second, 1, 16);
+            Assert.Empty(batches);
+            Assert.Equal(1, waits);
+            tick.SetResult();
+            await published.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, batches.Count);
+            Assert.Equal(1250, Assert.Single(batches, h => h.CharacterId == first).Amount);
+            Assert.Equal(16, Assert.Single(batches, h => h.CharacterId == second).Amount);
+            Hit(sim, victim, AttackerShip, first, 1, 5);
+            sim.Say(new SimDamageableEntityRemoved(SystemId, VictimShip));
+            await space.QuiesceAsync();
+            Assert.Equal(3, batches.Count);
+            void Repair(string method, double amount) => sim.Say(new SimServiceNotify(1, "homefront", method,
+                MarshalCodec.Encode(Py.Tuple(new PyInt(SystemId), new PyLong(VictimShip), new PyLong(first), new PyReal(amount),
+                    new PyLong(123), new PyReal(0), new PyReal(0), new PyReal(0)))));
+            Repair("RemoteArmorRepaired", 1.5);
+            Repair("RemoteArmorRepaired", 2.5);
+            Repair("RemoteShieldBoosted", 8);
+        }
+        Assert.Equal(5, batches.Count);
+        Assert.Equal(5, batches.Where(h => h.Method == 26).Last().Amount);
+        Assert.Equal(4, Assert.Single(batches, h => h.Method == 32).Amount);
+        Assert.Equal(8, Assert.Single(batches, h => h.Method == 33).Amount);
+    }
+
     private static ClientSession Enter(SpaceSessions space, long id, long ship)
     {
         var session = new ClientSession { SessionId = id, CharacterId = id + 10 };

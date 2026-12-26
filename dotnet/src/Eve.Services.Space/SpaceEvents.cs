@@ -11,7 +11,7 @@ namespace Eve.Services.Space;
 public sealed record NpcKill(long FinalBlowCharacterId, int NpcTypeId, NpcProfile Profile, int SolarSystemId, long ShipId);
 
 public sealed record ShipDamageEvent(long CharacterId, long SolarSystemId, int VictimTypeId, long VictimId,
-    long CorporationId, long AllianceId, long FactionId, double Amount)
+    long CorporationId, long AllianceId, long FactionId, double Amount, int Method = 26, long? StartedMs = null, long ShipId = 0)
 {
     public const string Topic = "ship.damage_applied";
 }

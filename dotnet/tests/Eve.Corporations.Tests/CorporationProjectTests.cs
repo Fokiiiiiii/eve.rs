@@ -18,6 +18,94 @@ public sealed class CorporationProjectTests
     }
 
     [PgFact]
+    public async Task Freelance_slots_delivery_replay_and_settlement_survive_reopening()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync("Issuer", 20_000_000m);
+        var owner = await rig.Store.CreateAsync(founder, new("Public Works", "PUBWK", "", "", 0), "found");
+        var pilot = await rig.CharacterAsync("Participant");
+        var other = await rig.CharacterAsync("Applicant");
+        const long station = 60000001;
+        const long system = 30000001;
+        long stack;
+        await using (var c = await rig.Source.OpenConnectionAsync())
+        await using (var tx = await c.BeginTransactionAsync())
+        {
+            await rig.Transactions.TransferAsync(c, tx, new(founder), new(owner.Id), 1_000_000, 10, "Funding", rig.Now, "fund", "test");
+            await rig.OfficeStore.RentAsync(c, tx, owner.Id, 110001, new(station, 1531, 1000044, system, 1), 10000, rig.Now);
+            stack = await rig.Items.CreateAsync(c, tx, new(34, pilot, station, Eve.Inventory.ItemFlags.Hangar, 12));
+            await tx.CommitAsync();
+        }
+        var schema = rig.CorporationSchema + "_jobs";
+        await DurableScheduler.MigrateAsync(rig.Source, schema);
+        try
+        {
+            await using var scheduler = new DurableScheduler(rig.Source, () => rig.Now, schema: schema);
+            var terms = new FreelanceTerms([1], [system], 1, null, null, 75000, 100000, [station]);
+            var draft = new ProjectDraft("Materials", "", 10, 1, [1], 2.25m, rig.Now + 3600000, 6, Freelance: terms);
+            var key = Guid.NewGuid();
+            Task<CorporationProject> Create() => rig.Store.CreateProjectAsync(founder, key, draft, scheduler, default);
+            var pair = await Task.WhenAll(Create(), Create());
+            var id = pair[0].Id;
+            Assert.Equal(id, pair[1].Id);
+            Assert.Equal(824977.5m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
+            Assert.Empty(await rig.Store.ListProjectsAsync(founder, false, default));
+            Assert.Equal(id, Assert.Single(await rig.Store.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system])).Project.Id);
+            await Assert.ThrowsAsync<ProjectError>(() => rig.Store.EditProjectAsync(founder, id, ProjectEdit.Close, 0, 0, default));
+            var receipt = Guid.NewGuid();
+            Task<Eve.Inventory.Item?> Deliver() => rig.ReopenStore().DeliverFreelanceAsync(rig.Items, pilot, receipt, id, station,
+                stack, 6, station, Eve.Inventory.ItemFlags.Hangar, (_, type) => Task.FromResult(type == 34), default);
+            await Assert.ThrowsAsync<ProjectError>(() => Deliver());
+            Task Join(long actor) => rig.Store.ChangeParticipationAsync(actor, id, Participation.Committed, actor, default);
+            await Task.WhenAll(Join(pilot), Join(pilot));
+            await Assert.ThrowsAsync<ProjectError>(() => Join(other));
+            Assert.Single((await Task.WhenAll(Deliver(), Deliver())).OfType<Eve.Inventory.Item>());
+            Assert.Equal(6, await rig.ReopenStore().DeliveryStatusAsync(pilot, receipt, default));
+            var reopened = rig.ReopenStore();
+            var view = Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Committed, default));
+            Assert.Equal((6L, 6L, 1L), (view.Project.Progress, view.Mine.Unclaimed, view.Contributors));
+            await reopened.ChangeParticipationAsync(founder, id, Participation.Kicked, pilot, default);
+            await Assert.ThrowsAsync<ProjectError>(() => Join(pilot));
+            await Join(other);
+            await reopened.ChangeParticipationAsync(other, id, Participation.Resigned, other, default);
+            var balance = await rig.Transactions.AccountBalanceAsync(new(pilot));
+            await Task.WhenAll(reopened.RedeemProjectsAsync(pilot, id, default, freelance: true),
+                rig.Store.RedeemProjectsAsync(pilot, id, default, freelance: true),
+                rig.Store.EditProjectAsync(founder, id, ProjectEdit.Close, 0, 0, default, freelance: true));
+            Assert.Equal(balance + 13.5m, await rig.Transactions.AccountBalanceAsync(new(pilot)));
+            Assert.Equal(824986.5m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
+            Assert.Empty(await reopened.FreelanceAsync(pilot, FreelanceList.Unredeemed, default));
+            var goal = await reopened.CreateProjectAsync(founder, Guid.NewGuid(),
+                draft with { MemberLimit = null, Freelance = terms with { Capacity = 2, Offices = [] } }, scheduler, default);
+            await Task.WhenAll(new[] { pilot, other }.Select(actor =>
+                reopened.ChangeParticipationAsync(actor, goal.Id, Participation.Committed, actor, default)));
+            async Task Contribute(long actor)
+            {
+                await using var c = await rig.Source.OpenConnectionAsync();
+                await using var tx = await c.BeginTransactionAsync();
+                await reopened.ContributeAsync(c, tx, actor, rig.Now, _ => 7, null, default);
+                await tx.CommitAsync();
+            }
+            await Task.WhenAll(Contribute(pilot), Contribute(other));
+            var finished = Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Details, default, [goal.Id]));
+            Assert.Equal((ProjectState.Completed, 10L), (finished.Project.State, finished.Project.Progress));
+            Assert.Equal(10, (await reopened.ParticipantsAsync(founder, goal.Id, default)).Sum(p => p.Progress));
+            var timed = await reopened.CreateProjectAsync(founder, Guid.NewGuid(), draft, scheduler, default);
+            rig.Now += 3600001;
+            await using var restarted = new DurableScheduler(rig.Source, () => rig.Now, schema: schema);
+            reopened.RegisterProjectExpiry(restarted);
+            await restarted.RunDueAsync();
+            Assert.Equal(ProjectState.Expired, Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Details, default, [timed.Id])).Project.State);
+            Assert.Equal(474964m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
+        }
+        finally
+        {
+            await using var drop = rig.Source.CreateCommand($"DROP SCHEMA {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Reserve_contribute_reopen_claim_twice_and_close_conserve_the_division_and_member_balances()
     {
         await using var rig = await Rig.CreateAsync();

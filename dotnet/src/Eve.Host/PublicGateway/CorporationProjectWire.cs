@@ -15,7 +15,7 @@ internal static class CorporationProjectWire
 
     internal static ReadOnlyMemory<byte> Field(ReadOnlyMemory<byte> data, int number) => Message(data, number) ?? default;
     internal static byte[] Time(long ms) => GatewayEnvelope.Timestamp(DateTimeOffset.FromUnixTimeMilliseconds(ms));
-    private static long Milliseconds(ReadOnlyMemory<byte> timestamp) =>
+    internal static long Milliseconds(ReadOnlyMemory<byte> timestamp) =>
         checked(VarintOf(timestamp, 1) * 1000 + VarintOf(timestamp, 2) / 1000000);
 
     public static bool InPeriod(ReadOnlyMemory<byte>? period, long at)
@@ -48,10 +48,27 @@ internal static class CorporationProjectWire
         return writer.ToArray();
     }
 
+    internal static decimal Currency(ReadOnlyMemory<byte> amount)
+    {
+        // eve_public.isk.Currency stores signed units and nanos with zigzag encoding.
+        var units = VarintOf(amount, 1);
+        var nanos = VarintOf(amount, 2);
+        if (units < 0 || (units & 1) != 0 || nanos is < 0 or >= 2000000000 || (nanos & 1) != 0)
+            throw new ProjectError(400, ProjectError.Reserve);
+        return units / 2 + nanos / 2000000000m;
+    }
+
+    internal static byte[] Money(decimal amount) => Write(w =>
+    {
+        w.Uint(1, checked((ulong)amount * 2));
+        w.Uint(2, (ulong)((amount % 1) * 2000000000m));
+    });
+
     public static ProjectDraft Draft(ReadOnlyMemory<byte> data)
     {
         var configuration = Field(data, 4).ToArray();
         var method = ProjectContribution.Validate(configuration);
+        if (method == 37) throw new ProjectError(400, "unsupported corporation delivery filter");
         var rewards = Messages(data, 8);
         if (rewards.Count > 1 || Message(data, 7) is not null || VarintOf(data, 5) != 0)
             throw new ProjectError(400, "unsupported rewards or initial progress");
@@ -59,12 +76,8 @@ internal static class CorporationProjectWire
         if (rewards.Count == 1)
         {
             var amount = Field(Field(rewards[0], 2), 1);
-            // eve_public.isk.Currency uses sint64 and sint32 (zigzag), not unsigned integers.
-            var units = VarintOf(amount, 1);
-            var nanos = VarintOf(amount, 2);
-            if (VarintOf(rewards[0], 1) != 1 || units < 0 || (units & 1) != 0 || nanos is < 0 or >= 2000000000 || (nanos & 1) != 0)
-                throw new ProjectError(400, ProjectError.Reserve);
-            unit = decimal.Round(units / 2 + nanos / 2000000000m, 2, MidpointRounding.AwayFromZero);
+            if (VarintOf(rewards[0], 1) != 1) throw new ProjectError(400, ProjectError.Reserve);
+            unit = decimal.Round(Currency(amount), 2, MidpointRounding.AwayFromZero);
             if (unit <= 0) throw new ProjectError(400, ProjectError.Reserve);
         }
         double? multiplier = null;
@@ -112,11 +125,7 @@ internal static class CorporationProjectWire
                     capacity.Uint(1, (ulong)draft.Target);
                     if (project.State == ProjectState.Active) capacity.Uint(2, (ulong)(draft.Target - project.Progress));
                 }));
-                payment.Message(7, Write(isk => isk.Message(1, Write(currency =>
-                {
-                    currency.Uint(1, (ulong)draft.UnitIsk * 2);
-                    currency.Uint(2, (ulong)((draft.UnitIsk % 1) * 2000000000m));
-                }))));
+                payment.Message(7, Write(isk => isk.Message(1, Money(draft.UnitIsk))));
             }));
         }
         if (draft.DueMs is { } due) w.Message(15, Time(due));

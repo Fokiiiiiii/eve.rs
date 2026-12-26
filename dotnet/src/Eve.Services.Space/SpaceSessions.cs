@@ -558,6 +558,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     if (_ownsTimers) _timers.Dispose();
     _sim.Received -= OnReceived;
     _sim.Lost -= OnLost;
+    FlushProjectHits();
     ForgetMutadaptiveSpools();
     // the host stops: the work the sessions started is done first (nothing runs after the teardown), then the rounds that were spent are written
     try
@@ -1350,6 +1351,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (message is SimDestroyed removedEntity)
         {
             RemoveSimDamageableEntity(removedEntity.ShipId);
+            FlushProjectHits(removedEntity.ShipId);
             knownSpawn = _spawned.TryRemove(removedEntity.ShipId, out _);
         }
 
@@ -1365,6 +1367,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimDamageableEntityRemoved removed:
                     RemoveSimDamageableEntity(removed.SolarSystemId, removed.EntityId);
+                    FlushProjectHits(removed.EntityId);
                     ForgetSpawnedShip(removed.SolarSystemId, removed.EntityId);
                     break;
                 case SimStructureDamageCandidatesRequest candidates:
@@ -1391,6 +1394,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimServiceNotify { Service: "homefront", Method: "TrafficCharge" } scan when scan.SessionId >= SimNpcSessionBase:
                     RecordTrafficCharge(scan);
+                    break;
+                case SimServiceNotify { Service: "homefront", Method: "RemoteArmorRepaired" or "RemoteShieldBoosted" } repair:
+                    RecordProjectRepair(repair);
+                    RecordObjectiveChange(repair);
                     break;
                 case SimServiceNotify { Service: "homefront", Method: "ObjectiveChanged" } change:
                     RecordObjectiveChange(change);
@@ -1446,6 +1453,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimDocked docked when _pilots.TryGetValue(docked.SessionId, out var pilot):
                     _warping.TryRemove(docked.SessionId, out _);
+                    FlushProjectHits(pilot.ShipId);
                     EndTetherPilot(pilot);
                     Background(() => FinishDockingAsync(pilot, docked.StationId, docked.Condition));
                     break;
@@ -1453,6 +1461,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     && jumper.SolarSystemId == jumped.FromSystem:
                     _warping.TryRemove(jumped.SessionId, out _);
                     EndTetherPilot(jumper);
+                    FlushProjectHits(jumper.ShipId);
                     Background(() => FinishJumpAsync(jumper, jumped));
                     break;
                 case SimAbyssalFieldMembership membership:
@@ -1778,6 +1787,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>The simulation was lost: every ship it held is gone, so each is brought home to the station its character last was at.</summary>
     private void OnLost()
     {
+        FlushProjectHits();
         ForgetWormholeScenes();
         foreach (var observer in _structureObservers.Values.ToArray())
             Background(async () =>
@@ -1952,6 +1962,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (!((ICollection<KeyValuePair<ulong, Pilot>>)_pilots).Remove(new(id, currentPilot)))
             return;
         var pilot = currentPilot;
+        FlushProjectHits(pilot.ShipId);
         await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
         try { await CancelShipSelfDestructAsync(pilot.ShipId, CancellationToken.None); }
         catch (Exception error) { _log?.Invoke($"self-destruct cleanup on disconnect failed: {error.Message}"); }

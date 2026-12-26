@@ -330,33 +330,15 @@ public sealed class PublicGatewayTests
     {
         const long character = 90_000_001;
         const string campaign = "eve_public.campaign.api.";
-        const string freelance = "eve_public.freelance.project.api.";
         const string palette = "eve_public.cosmetic.corporation.palette.api.";
         var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(),
             new GatewayAuthority((id, _) => Task.FromResult<long?>(id == character ? 1 : null), () => DateTimeOffset.UtcNow));
         await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes);
 
         var id = IdentifierField(1, Guid.NewGuid());
-        var systemIds = Concat(Message(1, Varint(1, 30_000_142)), Message(1, Varint(1, 30_000_143)));
         var page = Message(1, Varint(1, 25));
         (string Method, byte[] Payload, uint Status)[] reads =
         [
-            (freelance + "GetAllBroadcasted", systemIds, 200),
-            (freelance + "GetAllActiveForCorporation", Message(1, Varint(1, 98_000_001)), 200),
-            (freelance + "GetAllActive", [], 200),
-            (freelance + "GetAllInactive", [], 200),
-            (freelance + "GetAllCommitted", [], 200),
-            (freelance + "GetAllUnredeemed", page, 200),
-            (freelance + "GetCommitLimits", [], 200),
-            (freelance + "GetCreationLimits", [], 200),
-            (freelance + "GetCreationPrices", [], 200),
-            (freelance + "GetStats", id, 200),
-            (freelance + "Get", id, 404),
-            (freelance + "GetForManager", id, 404),
-            (freelance + "GetParticipationDetails", id, 404),
-            ("eve_public.freelance.contributionmethod.definition.api.GetAllLatest", [], 200),
-            ("eve_public.freelance.contributionmethod.definition.api.GetAllLatestWithinMajor", [], 200),
-            ("eve_public.freelance.contributionmethod.itemdelivery.api.GetStatus", id, 404),
             (campaign + "GetAllForNamespace", Message(1, Str(1, "eve")), 200),
             (campaign + "GetAllUnredeemedRewards", page, 200),
             (campaign + "GetAllUnredeemedParticipantRewards", Message(1, Str(1, "eve")), 200),

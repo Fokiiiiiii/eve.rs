@@ -7,7 +7,7 @@ namespace Eve.Host.PublicGateway;
 // The activity and its matchers have no wallet, membership or reward policy.
 internal sealed record ProjectContribution(int Method, long Amount, long System = 0, long Type = 0, long Group = 0,
     long Character = 0, long Corporation = 0, long Alliance = 0, long Faction = 0, long Constellation = 0,
-    long Region = 0, long Facility = 0, long OfficeFolder = 0, bool Corporate = false, bool Capsule = false)
+    long Region = 0, long Facility = 0, long OfficeFolder = 0, bool Corporate = false, bool Capsule = false, long AttackingFaction = 0)
 {
     private static ProjectError Invalid() => new(400, "unsupported contribution method or filter");
 
@@ -21,10 +21,14 @@ internal sealed record ProjectContribution(int Method, long Amount, long System 
         return method.Number;
     }
 
+    internal static int Kind(byte[] configuration) => Kind(ProtoReader.Fields(configuration).Single().Number);
+
+    private static int Kind(int field) => field switch { 5 => 25, 6 => 27, 9 => 32, 10 => 33, 17 => 29, 31 => 3, 34 => 7, 35 => 8, 37 => 2, _ => field };
+
     public long Count(ProjectDraft draft)
     {
         var config = ProtoReader.Fields(draft.Configuration).Single();
-        var kind = config.Number switch { 5 => 25, 6 => 27, 17 => 29, _ => config.Number };
+        var kind = Kind(config.Number);
         if (kind != Method || !Matches(config)) return 0;
         return Method == 30 ? (long)Math.Min(long.MaxValue, decimal.Floor(Amount * (decimal)(draft.Multiplier ?? 1))) : Amount;
     }
@@ -82,7 +86,9 @@ internal sealed record ProjectContribution(int Method, long Amount, long System 
             case 5:
                 var ore = Single(1);
                 return Choice(Write(w => CopyChoice(w, ore, 1, 2)), 1, System) & Choice(Write(w => CopyChoice(w, ore, 3, 4)), 3, Type);
-            case 6: return SingleShip(Single(4));
+            case 6:
+            case 9:
+            case 10: return SingleShip(Single(4));
             case 7:
             case 8:
                 var complex = Single(4);
@@ -102,9 +108,17 @@ internal sealed record ProjectContribution(int Method, long Amount, long System 
             case 16: return Choice(Field(Single(1), 1), 1, System);
             case 17: return Choice(Field(Single(1), 1), 1, Corporation);
             case 18: return SingleShip(Single(1));
+            case 37: return Set(Field(data, 1), 3, Type, Group) & Set(Field(data, 2), 1, Facility, Facility);
+            case 31: return Systems();
+            case 34:
+            case 35:
+                return Set(Field(data, 1), 1, config.Number == 34 ? AttackingFaction : Faction)
+                    & Set(Field(data, 2), 4, System, Constellation, Region) & Set(Field(data, 3), 1, Type);
             case 25: return Systems() & Set(Field(data, 2), 3, Type, Group);
             case 26:
-            case 27: return Ships();
+            case 27:
+            case 32:
+            case 33: return Ships();
             case 29: return Set(Field(data, 1), 1, Corporation);
             case 30:
                 var conflict = ProtoReader.Fields(Field(data, 4)) switch

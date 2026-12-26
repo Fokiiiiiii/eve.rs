@@ -274,7 +274,7 @@ internal static class HostComposition
             foreach (var (name, handler) in PublicGateway.DailyGoalGateway.Handlers(dailyGoals ?? throw new InvalidOperationException("The public gateway needs the daily goals.")))
                 gateway[name] = handler;
             new PublicGateway.CorporationProjectGateway(projects ?? throw new InvalidOperationException("The public gateway needs corporations."),
-                foundations.Scheduler, notices).Register(gateway, foundations.Events);
+                foundations.Scheduler, notices, contractItems, new ItemTypeCatalog(sde), characterSessions).Register(gateway, foundations.Events);
             if (mercenaryDens is not null)
             {
                 foreach (var (name, handler) in PublicGateway.MercenaryDenGateway.Handlers(mercenaryDens))

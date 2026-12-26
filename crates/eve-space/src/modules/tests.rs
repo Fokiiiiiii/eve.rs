@@ -1712,6 +1712,26 @@ fn a_nosferatu_with_the_override_drains_a_lower_capacitor_but_only_into_free_cap
 }
 
 #[test]
+fn project_repairs_distinguish_the_restored_layer_on_ordinary_ships() {
+    for (layer, name) in [(Layer::Armor, "RemoteArmorRepaired"), (Layer::Shield, "RemoteShieldBoosted")] {
+        let (mut scene, t) = reaching(5_000.0);
+        hurt_partner(&mut scene, t);
+        let points = |scene: &Scene| {
+            let health = partner_layers(scene, t);
+            if layer == Layer::Armor { health.armor } else { health.shield }
+        };
+        let before = points(&scene);
+        let out = scene.mend_remote(A, partner(), layer, 1_000.0, t);
+        let restored = points(&scene) - before;
+        assert!(restored > 0.0 && restored < 1_000.0);
+        assert!(out.iter().any(|event| matches!(event,
+            Out::ServiceNotify { session: B, method, args, .. }
+                if *method == name && args[2] == id(scene.combat_owner(A)) && args[3] == real(restored))));
+        assert!(scene.mend_remote(A, partner(), layer, 1_000.0, t).is_empty());
+    }
+}
+
+#[test]
 fn homefront_remote_repair_reports_only_restored_hit_points_to_the_host() {
     let (mut scene, t) = reaching(5_000.0);
     hurt_partner(&mut scene, t);

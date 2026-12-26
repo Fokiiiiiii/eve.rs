@@ -229,10 +229,19 @@ impl Scene {
             && (pilot.objective.is_some()
                 || (source != 0 && source != session && !crate::npc::is_npc_session(session)))
         {
-            let restored =
-                (applied.after.shield - applied.before.shield) + (applied.after.armor - applied.before.armor);
+            let restored = match layer {
+                Layer::Armor => applied.after.armor - applied.before.armor,
+                Layer::Shield => applied.after.shield - applied.before.shield,
+                Layer::Structure => 0.0,
+            };
             if restored > 0.0 {
-                out.push(self.objective_change(session, self.combat_owner(source), restored, now));
+                let ordinary = pilot.objective.is_none();
+                let mut change = self.objective_change(session, self.combat_owner(source), restored, now);
+                if ordinary && let Out::ServiceNotify { method, .. } = &mut change {
+                    *method =
+                        if layer == Layer::Armor { "RemoteArmorRepaired" } else { "RemoteShieldBoosted" };
+                }
+                out.push(change);
             }
         }
         if applied.changed

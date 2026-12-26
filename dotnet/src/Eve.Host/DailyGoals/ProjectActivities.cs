@@ -26,15 +26,24 @@ internal sealed class ProjectActivities(CorporationStore corporations, ItemTypeC
             [OreMinedEvent.Topic, SalvageWreckedEvent.Topic, GameTopics.NpcKilled, IndustryJobEvents.Changed, LoyaltyPointStore.CreditTopic,
              FwComplexDirector.ResolvedTopic, ShipKillmailEvent.Topic, ShipDamageEvent.Topic], RecordAsync);
 
+    public async Task PublishHitsAsync(EventBus events, IReadOnlyList<ShipDamageEvent> hits)
+    {
+        var methods = await corporations.ActiveProjectMethodsAsync(hits.Select(h => h.CharacterId).Distinct().ToArray());
+        var active = methods.Select(m => (m.Character, ProjectContribution.Kind(m.Configuration))).ToHashSet();
+        foreach (var hit in hits)
+            if (active.Contains((hit.CharacterId, hit.Method)))
+                await events.PublishAsync(ShipDamageEvent.Topic, hit, hit.ShipId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     private async Task RecordAsync(EventContext context, CancellationToken ct)
     {
         var fact = context.Event;
-        Task Add(long character, ProjectContribution activity) => character <= 0 || activity.Amount <= 0 ? Task.CompletedTask :
-            corporations.ContributeAsync(context.Connection, context.Transaction, character, fact.OccurredMs, activity.Count, null, ct);
+        Task Add(long character, ProjectContribution activity, long? started = null) => character <= 0 || activity.Amount <= 0 ? Task.CompletedTask :
+            corporations.ContributeAsync(context.Connection, context.Transaction, character, started ?? fact.OccurredMs, activity.Count, null, ct);
 
         async Task<ProjectContribution> Located(ProjectContribution activity)
         {
-            var type = await types.GetAsync((int)activity.Type, ct);
+            var type = activity.Method is 3 or 7 or 8 ? null : await types.GetAsync((int)activity.Type, ct);
             if (!(await _locations.Value.WaitAsync(ct)).TryGetValue(activity.System, out var location))
                 return activity with { Group = type?.GroupId ?? 0 };
             return activity with
@@ -58,7 +67,7 @@ internal sealed class ProjectActivities(CorporationStore corporations, ItemTypeC
                 break;
             case GameTopics.NpcKilled:
                 var npc = fact.Payload<NpcKilledEvent>()!;
-                await Add(npc.CharacterId, new(3, 1, npc.SolarSystemId));
+                await Add(npc.CharacterId, await Located(new(3, 1, npc.SolarSystemId)));
                 break;
             case IndustryJobEvents.Changed:
                 if (DailyGoalEvents.CountOf(fact) is { } count && fact.Payload<IndustryJobChangedEvent>() is { ManufacturedTypeId: { } product } job)
@@ -71,14 +80,14 @@ internal sealed class ProjectActivities(CorporationStore corporations, ItemTypeC
                 break;
             case FwComplexDirector.ResolvedTopic:
                 var complex = fact.Payload<FwComplexResolution>()!;
-                foreach (var winner in complex.WinnerIds.Distinct().Order())
-                    await Add(winner, new(complex.AttackersWon ? 7 : 8, 1, complex.SolarSystemId,
-                        _archetypes.Value.GetValueOrDefault(complex.DungeonId), Faction: complex.OccupierId));
+                var capture = await Located(new(complex.AttackersWon ? 7 : 8, 1, complex.SolarSystemId,
+                    _archetypes.Value.GetValueOrDefault(complex.DungeonId), Faction: complex.OccupierId, AttackingFaction: complex.AttackerId));
+                foreach (var winner in complex.WinnerIds.Distinct().Order()) await Add(winner, capture);
                 break;
             case ShipDamageEvent.Topic:
                 var hit = fact.Payload<ShipDamageEvent>()!;
-                await Add(hit.CharacterId, await Located(new(26, (long)hit.Amount, hit.SolarSystemId, hit.VictimTypeId,
-                    Character: hit.VictimId, Corporation: hit.CorporationId, Alliance: hit.AllianceId, Faction: hit.FactionId)));
+                await Add(hit.CharacterId, await Located(new(hit.Method, (long)hit.Amount, hit.SolarSystemId, hit.VictimTypeId,
+                    Character: hit.VictimId, Corporation: hit.CorporationId, Alliance: hit.AllianceId, Faction: hit.FactionId)), hit.StartedMs);
                 break;
             case ShipKillmailEvent.Topic:
                 if (fact.Payload<ShipKillmailEvent>() is not { CharacterId: > 0, SelfDestructed: false } loss) break;

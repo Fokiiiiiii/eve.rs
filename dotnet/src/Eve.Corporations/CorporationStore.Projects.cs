@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Eve.Scheduler;
 using Eve.Wallet;
 using Npgsql;
@@ -11,11 +12,12 @@ public enum ProjectEdit { SetProgress, Close, Delete }
 public sealed class ProjectError(uint status, string message) : Exception(message)
 {
     public uint Status { get; } = status;
+    public FreelanceTerms? Restriction { get; init; }
     public const string Reserve = "unable to reserve backing asset for the rewards specified";
 }
 
 public sealed record ProjectDraft(string Name, string Description, long Target, int Career, byte[] Configuration,
-    decimal UnitIsk, long? DueMs, long? MemberLimit, long? ContributionLimit = null, double? Multiplier = null, bool Manual = false)
+    decimal UnitIsk, long? DueMs, long? MemberLimit, long? ContributionLimit = null, double? Multiplier = null, bool Manual = false, FreelanceTerms? Freelance = null)
 {
     public long Credit(long progress, long personal, long amount) =>
         Math.Max(0, Math.Min(Math.Min(Target - progress, (MemberLimit ?? Target) - personal), Math.Min(amount, ContributionLimit ?? Target)));
@@ -29,7 +31,8 @@ public sealed record ProjectContributor(Guid ProjectId, long CharacterId, long P
     public long Unclaimed => Paid ? Progress - Redeemed : 0;
 }
 
-public sealed record ProjectChange(CorporationProject Project, long Actor, long Delta = 0, long Redeemed = 0)
+public sealed record ProjectChange(CorporationProject Project, long Actor, long Delta = 0, long Redeemed = 0, int Participation = 0, long Personal = 0,
+    long Committed = 0, long Participants = 0, long Contributors = 0)
 {
     public const string Topic = "corporation.project.changed";
 }
@@ -41,14 +44,15 @@ public sealed partial class CorporationStore
     private const int ProjectPayouts = 170;
     private const string ProjectColumns = """
         p.id,p.corporation_id,p.creator_id,p.created_ms,p.name,p.description,p.target,p.career,p.configuration,
-        p.unit_isk,p.due_ms,p.member_limit,p.contribution_limit,p.multiplier,p.progress,p.state,p.finished_ms,p.account_key,p.manual
+        p.unit_isk,p.due_ms,p.member_limit,p.contribution_limit,p.multiplier,p.progress,p.state,p.finished_ms,p.account_key,p.manual,p.freelance
         """;
 
     private static CorporationProject ReadProject(NpgsqlDataReader r) =>
         new(r.GetGuid(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3),
             new(r.GetString(4), r.GetString(5), r.GetInt64(6), r.GetInt32(7), r.GetFieldValue<byte[]>(8), r.GetDecimal(9),
                 r.IsDBNull(10) ? null : r.GetInt64(10), r.IsDBNull(11) ? null : r.GetInt64(11),
-                r.IsDBNull(12) ? null : r.GetInt64(12), r.IsDBNull(13) ? null : r.GetDouble(13), r.GetBoolean(18)),
+                r.IsDBNull(12) ? null : r.GetInt64(12), r.IsDBNull(13) ? null : r.GetDouble(13), r.GetBoolean(18),
+                r.IsDBNull(19) ? null : JsonSerializer.Deserialize<FreelanceTerms>(r.GetString(19))),
             r.GetInt64(14), (ProjectState)r.GetInt32(15), r.IsDBNull(16) ? null : r.GetInt64(16), r.GetInt32(17));
 
     private static async Task<List<CorporationProject>> ProjectsAsync(NpgsqlCommand command, CancellationToken ct)
@@ -68,7 +72,7 @@ public sealed partial class CorporationStore
             : $"p.corporation_id=(SELECT corporation_id FROM {_schema}.members WHERE character_id=$1)";
         if (active.HasValue) filter += active.Value ? " AND p.state=1" : " AND p.state IN (2,3,4)";
         await using var command = _source.CreateCommand($"""
-            SELECT {ProjectColumns} FROM {_schema}.projects p WHERE p.state<>5 AND {filter}
+            SELECT {ProjectColumns} FROM {_schema}.projects p WHERE p.freelance IS NULL AND p.state<>5 AND {filter}
             ORDER BY COALESCE(p.finished_ms,p.created_ms) DESC,p.id
             """);
         command.Parameters.AddWithValue(actor);
@@ -78,7 +82,7 @@ public sealed partial class CorporationStore
     public async Task<CorporationProject> ProjectAsync(long actor, Guid id, CancellationToken ct)
     {
         await using var command = _source.CreateCommand($"""
-            SELECT {ProjectColumns} FROM {_schema}.projects p WHERE p.id=$1 AND p.state<>5 AND
+            SELECT {ProjectColumns} FROM {_schema}.projects p WHERE p.id=$1 AND p.freelance IS NULL AND p.state<>5 AND
             (EXISTS (SELECT FROM {_schema}.members WHERE corporation_id=p.corporation_id AND character_id=$2)
              OR EXISTS (SELECT FROM {_schema}.project_contributors WHERE project_id=p.id AND character_id=$2))
             """);
@@ -94,7 +98,7 @@ public sealed partial class CorporationStore
         await using var command = _source.CreateCommand($"""
             SELECT c.project_id,c.character_id,c.progress,c.redeemed,p.unit_isk>0,c.contributed_ms
             FROM {_schema}.project_contributors c JOIN {_schema}.projects p ON p.id=c.project_id
-            WHERE {scope} AND p.state<>5 AND ($2::uuid IS NULL OR p.id=$2)
+            WHERE {scope} AND p.freelance IS NULL AND p.state<>5 AND ($2::uuid IS NULL OR p.id=$2)
             ORDER BY c.progress DESC,c.character_id,c.project_id
             """);
         command.Parameters.AddWithValue(actor);
@@ -118,8 +122,22 @@ public sealed partial class CorporationStore
         throw new ProjectError(403, "CANNOT_MANAGE_GOALS");
     }
 
-    private Task ChangedAsync(NpgsqlConnection c, NpgsqlTransaction tx, ProjectChange change, CancellationToken ct) =>
-        _events is null ? Task.CompletedTask : _events.PublishAsync(c, tx, ProjectChange.Topic, change, cancellationToken: ct);
+    private async Task ChangedAsync(NpgsqlConnection c, NpgsqlTransaction tx, ProjectChange change, CancellationToken ct)
+    {
+        if (_events is null) return;
+        if (change.Project.Draft.Freelance is not null && change.Redeemed == 0)
+        {
+            await using var stats = Command(c, tx, $"""
+                SELECT count(*) FILTER (WHERE state=1),count(*),
+                    (SELECT count(*) FROM {_schema}.project_contributors WHERE project_id=$1)
+                FROM {_schema}.project_participants WHERE project_id=$1
+                """, change.Project.Id);
+            await using var reader = await stats.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            change = change with { Committed = reader.GetInt64(0), Participants = reader.GetInt64(1), Contributors = reader.GetInt64(2) };
+        }
+        await _events.PublishAsync(c, tx, ProjectChange.Topic, change, cancellationToken: ct);
+    }
 
     public async Task<CorporationProject> CreateProjectAsync(long actor, Guid request, ProjectDraft draft, DurableScheduler scheduler, CancellationToken ct)
     {
@@ -131,7 +149,8 @@ public sealed partial class CorporationStore
                 """, owner, actor, request);
             if ((await ProjectsAsync(replay, ct)).SingleOrDefault() is { } existing)
             {
-                if (existing.Draft != (draft with { Configuration = existing.Draft.Configuration }) ||
+                if (existing.Draft != (draft with { Configuration = existing.Draft.Configuration, Freelance = existing.Draft.Freelance }) ||
+                    JsonSerializer.Serialize(existing.Draft.Freelance) != JsonSerializer.Serialize(draft.Freelance) ||
                     !existing.Draft.Configuration.SequenceEqual(draft.Configuration)) throw new ProjectError(409, "conflicting project request");
                 return (Project: existing, Settlement: (WalletSettlement?)null);
             }
@@ -144,19 +163,23 @@ public sealed partial class CorporationStore
             if (draft.DueMs is { } due && (due < now + 900000 ||
                 due >= new DateTimeOffset(DateTimeOffset.FromUnixTimeMilliseconds(now).UtcDateTime.Date.AddYears(1).AddDays(1)).ToUnixTimeMilliseconds()))
                 throw new ProjectError(400, "invalid expiration time");
-            await using var count = Command(c, tx, $"SELECT count(*) FROM {_schema}.projects WHERE corporation_id=$1 AND state=1 AND (due_ms IS NULL OR due_ms>$2)", owner, now);
+            await using var count = Command(c, tx, $"SELECT count(*) FROM {_schema}.projects WHERE corporation_id=$1 AND state=1 AND (freelance IS NOT NULL)=$3 AND (due_ms IS NULL OR due_ms>$2)", owner, now, draft.Freelance is not null);
             if ((long)(await count.ExecuteScalarAsync(ct))! >= ProjectCapacity)
                 throw new ProjectError(400, "at capacity of active goals");
+            if (draft.Freelance?.AccessList is { } group && (ProjectAccessAsync is not { } access ||
+                await _characters.LockAndGetAsync(c, tx, actor, ct) is not { } pilot || !await access(c, tx, pilot, group, true, ct)))
+                throw new ProjectError(403, "cannot manage ACL");
+            var fee = draft.Freelance is { } terms ? await CheckFreelanceAsync(c, tx, owner, draft, terms, now, ct) : 0;
             var project = new CorporationProject(Guid.NewGuid(), owner, actor, now, draft, 0, ProjectState.Active, null, roles.AccountKey);
             WalletSettlement? funding = null;
-            if (draft.UnitIsk != 0)
+            if (draft.UnitIsk != 0 || fee > 0)
             {
                 if (!CorporationRoles.CanTakeWalletDivision(roles, roles.AccountKey)) throw new ProjectError(403, ProjectError.Reserve);
                 if (draft.UnitIsk < 0 || decimal.Round(draft.UnitIsk, 2) != draft.UnitIsk || draft.UnitIsk > WalletLimits.MaximumIsk / draft.Target)
                     throw new ProjectError(400, ProjectError.Reserve);
                 try
                 {
-                    funding = await _wallets.AdjustAsync(c, tx, new(owner, roles.AccountKey), -draft.UnitIsk * draft.Target, actor,
+                    funding = await _wallets.AdjustAsync(c, tx, new(owner, roles.AccountKey), -draft.UnitIsk * draft.Target - fee, actor,
                         ProjectPayouts, "Project reservation", now, $"project:{project.Id}:reserve", "project reserve", ct);
                 }
                 catch (InsufficientFundsException) { throw new ProjectError(400, ProjectError.Reserve); }
@@ -164,11 +187,17 @@ public sealed partial class CorporationStore
             await using var insert = Command(c, tx, $"""
                 INSERT INTO {_schema}.projects
                     (id,corporation_id,creator_id,request_id,created_ms,due_ms,name,description,career,configuration,target,
-                     member_limit,contribution_limit,multiplier,account_key,unit_isk,manual)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+                     member_limit,contribution_limit,multiplier,account_key,unit_isk,manual,freelance)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
                 """, project.Id, owner, actor, request, now, draft.DueMs, draft.Name, draft.Description, draft.Career, draft.Configuration,
-                draft.Target, draft.MemberLimit, draft.ContributionLimit, draft.Multiplier, roles.AccountKey, draft.UnitIsk, draft.Manual);
+                draft.Target, draft.MemberLimit, draft.ContributionLimit, draft.Multiplier, roles.AccountKey, draft.UnitIsk, draft.Manual,
+                draft.Freelance is null ? null : JsonSerializer.Serialize(draft.Freelance));
             await insert.ExecuteNonQueryAsync(ct);
+            if (draft.Freelance is { Systems.Length: > 0 } listing)
+            {
+                await using var broadcast = Command(c, tx, $"INSERT INTO {_schema}.project_broadcasts SELECT $1,unnest($2::bigint[])", project.Id, listing.Systems);
+                await broadcast.ExecuteNonQueryAsync(ct);
+            }
             if (draft.DueMs is { } at)
                 await scheduler.ScheduleAsync(c, tx, new JobSpec(ProjectExpiry, at) { Key = project.Id.ToString(), Payload = project.Id }, ct);
             await ChangedAsync(c, tx, new(project, actor), ct);

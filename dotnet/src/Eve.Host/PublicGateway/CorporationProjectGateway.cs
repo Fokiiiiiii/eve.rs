@@ -7,7 +7,8 @@ using static Eve.Host.PublicGateway.SkillPlanWire;
 
 namespace Eve.Host.PublicGateway;
 
-internal sealed class CorporationProjectGateway(CorporationStore store, DurableScheduler scheduler, NoticeHub notices)
+internal sealed partial class CorporationProjectGateway(CorporationStore store, DurableScheduler scheduler, NoticeHub notices,
+    Eve.Inventory.PgItemStore items, Eve.Inventory.ItemTypeCatalog types, Eve.Services.CharacterSessions? sessions)
 {
     private const string Goal = "eve_public.goal.api.";
     private const string Corporation = "eve_public.corporationgoal.api.";
@@ -16,6 +17,11 @@ internal sealed class CorporationProjectGateway(CorporationStore store, DurableS
     {
         store.RegisterProjectExpiry(scheduler);
         events.Subscribe("corporation.project.notices", [ProjectChange.Topic], NotifyAsync);
+        Add(FreelanceProjectWire.Api, "Create", "Close", "Commit", "Resign", "Kick", "RedeemReward", "Get", "GetForManager",
+            "GetAllBroadcasted", "GetAllActiveForCorporation", "GetAllActive", "GetAllInactive", "GetAllCommitted", "GetAllUnredeemed",
+            "GetCommitLimits", "GetCreationLimits", "GetCreationPrices", "GetStats", "GetParticipationDetails");
+        Add(FreelanceProjectWire.Definitions, "GetAllLatest", "GetAllLatestWithinMajor");
+        Add(FreelanceProjectWire.Delivery, "Deliver", "GetStatus");
         Add(Goal, "Create", "Get", "GetAll", "Close", "Delete", "SetCurrentProgress", "GetCapacity");
         Add(Corporation, "GetActive", "GetInactive", "GetAll", "GetMineWithRewards", "GetMyContributorSummaries",
             "GetContributorSummariesForGoal", "GetMyContributorSummaryForGoal", "RedeemMyRewards", "RedeemAllMyRewards");
@@ -30,9 +36,21 @@ internal sealed class CorporationProjectGateway(CorporationStore store, DurableS
                     if (request.CharacterId is not { } actor) return new(400, "no active character", response, []);
                     try
                     {
+                        if (prefix == FreelanceProjectWire.Definitions)
+                        {
+                            var within = method == "GetAllLatestWithinMajor";
+                            if (within && VarintOf(request.Payload, 1) != 1) return new(404, "unknown version", response, []);
+                            if (Field(request.Payload, within ? 2 : 1).Span.SequenceEqual(FreelanceProjectWire.Version))
+                                return new(304, "", response, []);
+                            return new(200, "", response, FreelanceProjectWire.Catalog());
+                        }
                         return new(200, "", response, await HandleAsync(prefix, method, request, actor, ct));
                     }
-                    catch (ProjectError error) { return new(error.Status, error.Message, response, []); }
+                    catch (ProjectError error)
+                    {
+                        return new(error.Status, error.Message, response, prefix is FreelanceProjectWire.Api or FreelanceProjectWire.Delivery
+                            ? FreelanceError(method, error) : []);
+                    }
                     catch (Exception error) when (error is FormatException or OverflowException or ArgumentOutOfRangeException)
                     {
                         return new(400, "invalid project request", response, []);
@@ -52,6 +70,8 @@ internal sealed class CorporationProjectGateway(CorporationStore store, DurableS
         Guid Id() => IdentifierOf(Field(data, 1)) is var id && id != Guid.Empty ? id : throw new ProjectError(400, "invalid goal id");
         Guid RequestId() => request.CorrelationUuid.Length == 16 ? new Guid(request.CorrelationUuid, bigEndian: true) :
             throw new ProjectError(400, "invalid correlation uuid");
+        if (prefix is FreelanceProjectWire.Api or FreelanceProjectWire.Delivery)
+            return await FreelanceAsync(method, data, actor, Id, RequestId, ct);
         switch (method)
         {
             case "Create":
@@ -117,6 +137,16 @@ internal sealed class CorporationProjectGateway(CorporationStore store, DurableS
         var change = context.Event.Payload<ProjectChange>()!;
         var members = change.Redeemed > 0 ? [] : await store.ActiveMemberCharacterIdsAsync(
             context.Connection, context.Transaction, change.Project.CorporationId, ct);
+        if (change.Project.Draft.Freelance is not null)
+        {
+            var pilots = change.Redeemed > 0 ? [] : await store.CommittedPilotsAsync(context.Connection, context.Transaction, change.Project.Id, ct);
+            context.AfterCommit(_ =>
+            {
+                PublishFreelance(notices, change, members, pilots);
+                return Task.CompletedTask;
+            });
+            return;
+        }
         context.AfterCommit(_ =>
         {
             Publish(notices, change, members, context.Event.OccurredMs);

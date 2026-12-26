@@ -40,6 +40,58 @@ public sealed partial class SpaceSessions
     private long _killmailDamageOrder;
     private int _killmailDamageCleanupCounter;
 
+    public Func<IReadOnlyList<ShipDamageEvent>, Task>? PublishProjectHitsAsync { get; set; }
+    private readonly Dictionary<long, Dictionary<ShipDamageEvent, ShipDamageEvent>> _projectHits = [];
+    private readonly string _projectHitTimer = $"space.project.hits:{Guid.NewGuid()}";
+
+    private void RecordProjectRepair(SimServiceNotify message)
+    {
+        var repair = DecodeObjectiveChange(message.Args);
+        if (!_pilots.TryGetValue(message.SessionId, out var pilot) || pilot.ShipId != repair.ItemId ||
+            pilot.SolarSystemId != repair.SystemId || repair.CharacterId <= 0 || repair.CharacterId == pilot.CharacterId ||
+            !double.IsFinite(repair.Amount) || repair.Amount <= 0) return;
+        CollectProjectHit(new(repair.CharacterId, repair.SystemId, pilot.TypeId, pilot.CharacterId,
+            pilot.Session.GetInt("corpid") ?? 0, pilot.Session.GetInt("allianceid") ?? 0, WarFactionOf(pilot.Session),
+            repair.Amount, message.Method == "RemoteArmorRepaired" ? 32 : 33, _nowUnixMs(), pilot.ShipId));
+    }
+
+    private void CollectProjectHit(ShipDamageEvent hit)
+    {
+        if (PublishProjectHitsAsync is null) return;
+        lock (_projectHits)
+        {
+            if (_projectHits.Count == 0)
+                _timers.Set(_projectHitTimer, TimeSpan.FromSeconds(2), () => FlushProjectHits());
+            if (!_projectHits.TryGetValue(hit.ShipId, out var target))
+                _projectHits.Add(hit.ShipId, target = []);
+            var key = hit with { Amount = 0, StartedMs = null };
+            target[key] = target.TryGetValue(key, out var previous)
+                ? previous with { Amount = previous.Amount + hit.Amount }
+                : hit;
+        }
+    }
+
+    private void FlushProjectHits(long? shipId = null)
+    {
+        lock (_projectHits)
+        {
+            if (_projectHits.Count == 0 || PublishProjectHitsAsync is not { } publish) return;
+            ShipDamageEvent[] hits;
+            if (shipId is { } id)
+            {
+                if (!_projectHits.Remove(id, out var target)) return;
+                hits = [.. target.Values];
+            }
+            else
+            {
+                hits = [.. _projectHits.Values.SelectMany(target => target.Values)];
+                _projectHits.Clear();
+            }
+            if (_projectHits.Count == 0) _timers.Cancel(_projectHitTimer);
+            Background(() => publish(hits));
+        }
+    }
+
     private void RecordKillmailDamage(SimNotify notify, Pilot pilot)
     {
         if (notify.Name != "OnDamageMessage" ||
@@ -161,10 +213,10 @@ public sealed partial class SpaceSessions
         if (characterId is > 0 && (victimIsThisPilot || trackedNpcVictim) && sourceShipId != targetShipId)
         {
             var target = trackedNpc?.Profile;
-            Announce(ShipDamageEvent.Topic, new ShipDamageEvent(characterId.Value, solarSystemId, target?.ShipTypeId ?? pilot.TypeId,
+            CollectProjectHit(new ShipDamageEvent(characterId.Value, solarSystemId, target?.ShipTypeId ?? pilot.TypeId,
                 trackedNpcVictim ? 0 : pilot.CharacterId, target?.CorporationId ?? pilot.Session.GetInt("corpid") ?? 0,
-                target?.AllianceId ?? pilot.Session.GetInt("allianceid") ?? 0, target?.FactionId ?? WarFactionOf(pilot.Session), amount),
-                targetShipId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                target?.AllianceId ?? pilot.Session.GetInt("allianceid") ?? 0, target?.FactionId ?? WarFactionOf(pilot.Session),
+                amount, StartedMs: now, ShipId: targetShipId));
         }
 
         if (Interlocked.Increment(ref _killmailDamageCleanupCounter) % 256 == 0)

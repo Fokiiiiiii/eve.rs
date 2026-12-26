@@ -135,7 +135,19 @@ internal sealed partial class CharacterServicesComposition
         await IndustryFacilities();
         await IndustryMap();
         DailyGoals.DailyGoalEvents.Subscribe(dailyGoals, foundations.Events);
-        new DailyGoals.ProjectActivities(corporations, itemTypes, mapSolarSystems, ReadBasePricesAsync).Subscribe(foundations.Events);
+        corporations.DeliveryLocationPoweredAsync = async (connection, transaction, location, token) =>
+            stations.Get(location) is not null ||
+            await structureStore.GetAsync(connection, transaction, location, true, token) is { Snapshot.Upkeep: Eve.Structures.UpkeepState.FullPower };
+        corporations.ProjectAccessAsync = async (connection, transaction, pilot, group, manage, token) =>
+        {
+            var role = await accessGroups.RoleAsync(connection, transaction,
+                new(pilot.Id, pilot.CorporationId, pilot.AllianceId ?? 0), group, token);
+            return manage ? Eve.AccessGroups.AccessRules.CanManage(role) : Eve.AccessGroups.AccessRules.CanReadSummary(role);
+        };
+        var projectActivities = new DailyGoals.ProjectActivities(corporations, itemTypes, mapSolarSystems, ReadBasePricesAsync);
+        projectActivities.Subscribe(foundations.Events);
+        if (spaceSessions is not null)
+            spaceSessions.PublishProjectHitsAsync = hits => projectActivities.PublishHitsAsync(foundations.Events, hits);
         await CorporationOffices();
         await AgentMissions();
         await CharacterEntryHooks();

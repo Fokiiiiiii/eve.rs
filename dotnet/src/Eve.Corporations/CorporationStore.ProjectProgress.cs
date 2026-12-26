@@ -41,13 +41,14 @@ public sealed partial class CorporationStore
         return refund;
     }
 
-    public async Task EditProjectAsync(long actor, Guid id, ProjectEdit edit, long expected, long next, CancellationToken ct)
+    public async Task EditProjectAsync(long actor, Guid id, ProjectEdit edit, long expected, long next, CancellationToken ct, bool freelance = false)
     {
         var refund = await WriteAsync<WalletSettlement?>(async (c, tx) =>
         {
             var (owner, _) = await ProjectManagerAsync(c, tx, actor, ct);
             var project = await LockProjectAsync(c, tx, id, ct);
-            if (project is null || project.CorporationId != owner || project.State == ProjectState.Deleted) throw MissingProject();
+            if (project is null || project.CorporationId != owner || (project.Draft.Freelance is not null) != freelance ||
+                freelance && edit != ProjectEdit.Close || project.State == ProjectState.Deleted) throw MissingProject();
             var now = _now();
             if (edit == ProjectEdit.Delete)
             {
@@ -65,18 +66,41 @@ public sealed partial class CorporationStore
         _wallets.AnnounceSettlements(refund);
     }
 
+    public async Task<IReadOnlyList<(long Character, byte[] Configuration)>> ActiveProjectMethodsAsync(long[] characters)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT m.character_id,p.configuration FROM {_schema}.members m
+            JOIN {_schema}.projects p ON p.corporation_id=m.corporation_id
+            WHERE m.character_id=ANY($1) AND p.freelance IS NULL AND p.state=1 AND NOT p.manual AND (p.due_ms IS NULL OR p.due_ms>$2)
+            UNION ALL
+            SELECT a.character_id,p.configuration FROM {_schema}.project_participants a JOIN {_schema}.projects p ON p.id=a.project_id
+            WHERE a.character_id=ANY($1) AND a.state=1 AND p.state=1 AND p.due_ms>$2
+            """);
+        command.Parameters.AddWithValue(characters);
+        command.Parameters.AddWithValue(_now());
+        var methods = new List<(long, byte[])>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) methods.Add((reader.GetInt64(0), reader.GetFieldValue<byte[]>(1)));
+        return methods;
+    }
+
     public async Task ContributeAsync(NpgsqlConnection c, NpgsqlTransaction tx, long actor, long occurredMs,
         Func<ProjectDraft, long> amountFor, string? signature, CancellationToken ct)
     {
         await using var command = Command(c, tx, $"""
-            SELECT {ProjectColumns} FROM {_schema}.projects p JOIN {_schema}.members m ON m.corporation_id=p.corporation_id
-            WHERE m.character_id=$1 AND m.started_ms<=$2 AND p.created_ms<=$2 AND p.state=1 AND NOT p.manual
+            SELECT {ProjectColumns} FROM {_schema}.projects p
+            WHERE ((p.freelance IS NULL AND p.corporation_id IN
+                        (SELECT corporation_id FROM {_schema}.members WHERE character_id=$1 AND started_ms<=$2))
+                OR p.id IN (SELECT project_id FROM {_schema}.project_participants WHERE character_id=$1 AND state=1 AND changed_ms<=$2))
+              AND p.created_ms<=$2 AND p.state=1 AND NOT p.manual
               AND (p.due_ms IS NULL OR p.due_ms>$2)
             ORDER BY p.id FOR UPDATE OF p
             """, actor, occurredMs);
         foreach (var project in await ProjectsAsync(command, ct))
         {
             var amount = amountFor(project.Draft);
+            if (amount > 0 && project.Draft.Freelance is not null &&
+                !await CommittedAsync(c, tx, project.Id, actor, occurredMs, ct)) continue;
             if (amount > 0) await CreditAsync(c, tx, project, actor, amount, occurredMs, signature, ct);
         }
     }
@@ -88,7 +112,7 @@ public sealed partial class CorporationStore
         var now = _now();
         await using var command = Command(c, tx, $"""
             SELECT {ProjectColumns} FROM {_schema}.projects p JOIN {_schema}.members m ON m.corporation_id=p.corporation_id
-            WHERE p.corporation_id=$1 AND m.character_id=$2 AND p.state=1 AND NOT p.manual
+            WHERE p.freelance IS NULL AND p.corporation_id=$1 AND m.character_id=$2 AND p.state=1 AND NOT p.manual
               AND (p.due_ms IS NULL OR p.due_ms>$3)
             ORDER BY p.id FOR UPDATE OF p FOR SHARE OF m
             """, corporation, actor, now);
@@ -127,11 +151,11 @@ public sealed partial class CorporationStore
         await using var update = Command(c, tx, $"UPDATE {_schema}.projects SET progress=$2,state=$3,finished_ms=$4 WHERE id=$1",
             project.Id, progress, (int)updated.State, updated.FinishedMs);
         await update.ExecuteNonQueryAsync(ct);
-        await ChangedAsync(c, tx, new(updated, actor, delta), ct);
+        await ChangedAsync(c, tx, new(updated, actor, delta, Personal: personal + delta), ct);
         return delta;
     }
 
-    public async Task RedeemProjectsAsync(long actor, Guid? id, CancellationToken ct, Guid? request = null)
+    public async Task RedeemProjectsAsync(long actor, Guid? id, CancellationToken ct, Guid? request = null, bool freelance = false)
     {
         var settlements = await WriteAsync(async (c, tx) =>
         {
@@ -154,9 +178,9 @@ public sealed partial class CorporationStore
             await using var select = Command(c, tx, $"""
                 SELECT {ProjectColumns} FROM {_schema}.projects p
                 JOIN {_schema}.project_contributors c ON c.project_id=p.id AND c.character_id=$1
-                WHERE ($2::uuid IS NULL AND c.progress>c.redeemed AND p.unit_isk>0 OR p.id=$2) AND p.state<>5
+                WHERE ($2::uuid IS NULL AND c.progress>c.redeemed AND p.unit_isk>0 OR p.id=$2) AND p.state<>5 AND (p.freelance IS NOT NULL)=$3
                 ORDER BY p.id FOR UPDATE OF p
-                """, actor, id);
+                """, actor, id, freelance);
             var projects = await ProjectsAsync(select, ct);
             if (id.HasValue && projects.Count == 0) throw MissingProject();
             foreach (var project in projects)

@@ -40,6 +40,21 @@ public sealed class CorporationProjectGatewayTests
         Assert.Throws<ProjectError>(() => ProjectContribution.Validate(Write(w => w.Message(9, []))));
 
         var any = Write(w => w.Bool(1, true));
+        foreach (var method in new[] { 9, 10, 32, 33 })
+        {
+            var filters = Write(m =>
+            {
+                m.Message(1, any);
+                m.Message(2, any);
+                m.Message(3, any);
+            });
+            var repair = Write(w => w.Message(method, method < 32 ? Write(m => m.Message(4, filters)) : filters));
+            Assert.Equal(method, ProjectContribution.Validate(repair));
+            var repairDraft = draft with { Configuration = repair };
+            var armor = method is 9 or 32;
+            Assert.Equal(5, new ProjectContribution(armor ? 32 : 33, 5).Count(repairDraft));
+            Assert.Equal(0, new ProjectContribution(armor ? 33 : 32, 5).Count(repairDraft));
+        }
         var delivery = Write(w => w.Message(2, Write(m => m.Message(1, Write(item =>
         {
             item.Message(1, EncodeTypeId(34));
@@ -106,6 +121,121 @@ public sealed class CorporationProjectGatewayTests
         CorporationProjectGateway.Publish(hub, new(project, 7, Redeemed: 5), [7, 8], 2600);
         Assert.Equal(5, VarintOf(Next(pilot, "corporationgoal.api.RedeemedNotice"), 2));
         Assert.False(peer.Frames.Reader.TryRead(out _));
+        Assert.False(outsider.Frames.Reader.TryRead(out _));
+
+        var catalog = Messages(FreelanceProjectWire.Catalog(), 2);
+        Assert.Equal(new[] { "CaptureFWComplex", "DamageShip", "DefendFWComplex", "DeliverItem", "KillNPC", "ManufactureItem", "MineOre", "ShipInsurance" },
+            catalog.Select(entry => StringOf(Field(entry, 1), 1)).Order(StringComparer.Ordinal));
+        ProjectDraft Contract(string name, byte[]? parameter = null)
+        {
+            var configuration = Write(m =>
+            {
+                m.Message(1, Write(id => id.String(1, name)));
+                m.Message(2, FreelanceProjectWire.Version);
+                if (parameter is not null) m.Message(3, parameter);
+            });
+            return FreelanceProjectWire.Parse(Write(w =>
+            {
+                w.String(1, "Project test");
+                w.Uint(3, 30);
+                w.Message(5, Time(10000000));
+                w.Message(6, configuration);
+                w.Message(8, Write(p => p.Uint(2, 5)));
+                w.Message(10, Write(r => r.Message(1, Money(1))));
+                w.Message(11, Write(c =>
+                {
+                    c.Message(1, Money(75000));
+                    c.Message(3, Money(30));
+                    c.Message(4, Money(75030));
+                }));
+                w.Bool(13, true);
+            }));
+        }
+        static byte[] Selector(string kind, string value) => Write(m => m.Message(1, Write(v =>
+        {
+            v.String(1, kind);
+            v.String(2, value);
+        })));
+        Assert.Equal(1, new ProjectContribution(3, 1).Count(Contract("KillNPC")));
+        Assert.Equal(1, new ProjectContribution(7, 1).Count(Contract("CaptureFWComplex")));
+        Assert.Equal(1, new ProjectContribution(8, 1).Count(Contract("DefendFWComplex")));
+        Assert.Equal(5, new ProjectContribution(26, 5).Count(Contract("DamageShip")));
+        Assert.Equal(5, new ProjectContribution(30, 5).Count(Contract("ShipInsurance")));
+        var build = Contract("ManufactureItem", Write(p =>
+        {
+            p.String(1, "item_type");
+            p.Message(2, Selector("item_type", "34"));
+        }));
+        Assert.Equal(7, new ProjectContribution(14, 7, Type: 34).Count(build));
+        Assert.Equal(0, new ProjectContribution(14, 7, Type: 34, Corporate: true).Count(build));
+        var shipment = Contract("DeliverItem", Write(p =>
+        {
+            p.String(1, "corporation_item_delivery");
+            p.Message(5, Write(d =>
+            {
+                d.Message(1, Selector("item_type", "34"));
+                d.Message(2, Selector("station", "60000001"));
+            }));
+        }));
+        Assert.Equal(60000001, Assert.Single(shipment.Freelance!.Offices));
+        Assert.Equal(3, new ProjectContribution(2, 3, Type: 34).Count(shipment));
+        var byGroup = Contract("DeliverItem", Write(p =>
+        {
+            p.String(1, "corporation_item_delivery");
+            p.Message(5, Write(d =>
+            {
+                d.Message(1, Selector("item_group", "18"));
+                d.Message(2, Selector("station", "60000001"));
+            }));
+        }));
+        Assert.Equal(3, new ProjectContribution(2, 3, Group: 18).Count(byGroup));
+        Assert.Equal(0, new ProjectContribution(2, 3, Group: 19).Count(byGroup));
+        Assert.Throws<ProjectError>(() => Contract("Unknown"));
+        var freelance = Write(w =>
+        {
+            w.Message(1, Write(m => m.String(1, "MineOre")));
+            w.Message(2, FreelanceProjectWire.Version);
+            w.Message(3, Write(p =>
+            {
+                p.String(1, "ore");
+                p.Message(2, Write(m => m.Message(1, Write(v =>
+                {
+                    v.String(1, "ore_group");
+                    v.String(2, "462");
+                }))));
+            }));
+        });
+        var listing = FreelanceProjectWire.Parse(Write(w =>
+        {
+            w.String(1, "Mining contract");
+            w.Uint(3, 30);
+            w.Message(5, Time(10000000));
+            w.Message(6, freelance);
+            w.Message(8, Write(p => p.Uint(2, 5)));
+            w.Message(10, Write(r => r.Message(1, Money(10.25m))));
+            w.Message(11, Write(c =>
+            {
+                c.Message(1, Money(75000));
+                c.Message(3, Money(307.5m));
+                c.Message(4, Money(75307.5m));
+            }));
+            w.Bool(13, true);
+        }));
+        Assert.Equal(10.25m, listing.UnitIsk);
+        Assert.Equal(3, new ProjectContribution(25, 3, Group: 462).Count(listing));
+        Assert.Equal(0, new ProjectContribution(25, 3, Group: 461).Count(listing));
+        var contract = project with { Draft = listing };
+        var details = FreelanceProjectWire.Attributes(new(contract, new(7, Participation.Committed, 12, 5), 1, 2, 2));
+        Assert.Equal(freelance, Field(details, 20).ToArray());
+        Assert.Equal(30, VarintOf(details, 12));
+        Assert.Equal(5, VarintOf(Field(details, 17), 2));
+        CorporationProjectGateway.PublishFreelance(hub, new(contract, 7, 2, Personal: 12, Contributors: 2), [8], [7]);
+        Assert.Equal(12, VarintOf(Next(pilot, "freelance.project.api.ParticipantContributedNotice"), 3));
+        foreach (var member in new[] { pilot, peer })
+        {
+            Assert.Equal(30, VarintOf(Next(member, "freelance.project.api.ProgressedNotice"), 2));
+            Next(member, "freelance.project.api.CompletedNotice");
+        }
         Assert.False(outsider.Frames.Reader.TryRead(out _));
 
         static ReadOnlyMemory<byte> Next(NoticeSubscriber subscriber, string name)

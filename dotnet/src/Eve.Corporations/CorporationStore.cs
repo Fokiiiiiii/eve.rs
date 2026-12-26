@@ -510,6 +510,33 @@ public sealed partial class CorporationStore
                 PRIMARY KEY (project_id, character_id, signature)
             );
             """),
+        new Migration("025_freelance_projects", """
+            ALTER TABLE projects ADD COLUMN freelance jsonb;
+            CREATE TABLE project_broadcasts (
+                project_id uuid NOT NULL REFERENCES projects(id),
+                system_id bigint NOT NULL,
+                PRIMARY KEY (system_id,project_id)
+            );
+            CREATE TABLE project_deliveries (
+                character_id bigint NOT NULL,
+                request_id uuid NOT NULL,
+                project_id uuid NOT NULL REFERENCES projects(id),
+                item_id bigint NOT NULL,
+                quantity bigint NOT NULL CHECK (quantity > 0),
+                station_id bigint NOT NULL,
+                source_id bigint NOT NULL,
+                source_flag bigint NOT NULL,
+                PRIMARY KEY (character_id,request_id)
+            );
+            CREATE TABLE project_participants (
+                project_id uuid NOT NULL REFERENCES projects(id),
+                character_id bigint NOT NULL,
+                state integer NOT NULL CHECK (state BETWEEN 1 AND 3),
+                changed_ms bigint NOT NULL,
+                PRIMARY KEY (project_id,character_id)
+            );
+            CREATE INDEX participant_commitments ON project_participants(character_id,project_id) WHERE state=1;
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);

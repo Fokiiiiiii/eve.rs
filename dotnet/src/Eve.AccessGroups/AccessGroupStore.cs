@@ -69,6 +69,14 @@ public sealed partial class AccessGroupStore
             return AccessRules.CanSee(role, group) ? new GroupView(group, role, AdminsOf(group, members)) : null;
         }, token);
 
+    public async Task<MembershipType> RoleAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Affiliation who,
+        long groupId, CancellationToken token)
+    {
+        var group = await GroupAsync(connection, tx, groupId, token);
+        return group is null ? MembershipType.None :
+            AccessRules.RoleOf(group, await SummaryMembersOfAsync(connection, tx, groupId, who, token), who);
+    }
+
     /// <summary>The group summary available to a character with an effective member, manager, or admin role.</summary>
     public Task<GroupView?> GroupSummaryAsync(Affiliation who, long groupId, CancellationToken token = default) =>
         InTransactionAsync(0, async (connection, tx) =>

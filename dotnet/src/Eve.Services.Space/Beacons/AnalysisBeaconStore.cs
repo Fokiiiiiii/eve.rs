@@ -168,10 +168,8 @@ public sealed class AnalysisBeaconStore(NpgsqlDataSource source, string schema)
         var characterEnergy = (initialCharacterEnergy with { EnergyLevel = energy, LastRechargeAtUnixMs = energyUpdated }).At(nowMs);
         energy = characterEnergy.EnergyLevel;
         energyUpdated = characterEnergy.LastRechargeAtUnixMs;
-        interference = AnalysisBeaconRules.RegenerateResource(
-            AnalysisBeaconRules.MaximumSignalInterference - interference, interferenceUpdated, nowMs,
+        interference = AnalysisBeaconRules.RegenerateResource(interference, interferenceUpdated, nowMs,
             AnalysisBeaconRules.MaximumSignalInterference, AnalysisBeaconRules.SignalInterferenceFullDecay, decays: true);
-        interference = AnalysisBeaconRules.MaximumSignalInterference - interference;
         var energyCost = AnalysisBeaconRules.CharacterEnergyCostOf(typeId);
         var allowed = energy - energyCost >= characterEnergy.MinEnergyLevel - 1e-9
             && interference < AnalysisBeaconRules.MaximumSignalInterference;
@@ -186,6 +184,23 @@ public sealed class AnalysisBeaconStore(NpgsqlDataSource source, string schema)
             "UPDATE {schema}.analysis_beacon_system_interference SET amount = $2, updated_ms = $3 WHERE solar_system_id = $1"), cancellationToken, systemId, interference, Math.Max(nowMs, interferenceUpdated));
         return new AnalysisBeaconLinkResources(allowed,
             characterEnergy with { EnergyLevel = energy, LastRechargeAtUnixMs = Math.Max(nowMs, energyUpdated) });
+    }
+
+    public async Task<IReadOnlyDictionary<int, (double Amount, long UpdatedAtMs)>> ReadInterferenceAsync(
+        int? systemId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var sql = systemId is null
+            ? "SELECT solar_system_id, amount, updated_ms FROM {schema}.analysis_beacon_system_interference WHERE amount > 0"
+            : "SELECT solar_system_id, amount, updated_ms FROM {schema}.analysis_beacon_system_interference WHERE solar_system_id = $1";
+        await using var command = systemId is { } id
+            ? Sql.Command(connection, null, Q(sql), id)
+            : Sql.Command(connection, null, Q(sql));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var rows = new Dictionary<int, (double Amount, long UpdatedAtMs)>();
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(reader.GetInt32(0), (reader.GetDouble(1), reader.GetInt64(2)));
+        return rows;
     }
 
     /// <summary>Reads a character's persisted CEQ row, shaped with the shared CharacterEnergyState parameters.</summary>

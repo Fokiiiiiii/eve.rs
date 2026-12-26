@@ -170,18 +170,16 @@ public sealed class GameRpcServicesTests
     {
         const long now = 1_700_000_000_000;
         var nowFiletime = Py.FileTimeFromUnixMs(now);
-        var table = new JsonObject
-        {
-            ["systems"] = new JsonObject
+        IReadOnlyDictionary<int, SolarSystemInterferenceReading> readings =
+            new Dictionary<int, SolarSystemInterferenceReading>
             {
-                ["30000142"] = new JsonObject { ["interferenceLevel"] = 8000, ["lastDecayTickTimestamp"] = nowFiletime.ToString() },
-                ["30000143"] = new JsonObject { ["interferenceLevel"] = 4000, ["lastDecayTickTimestamp"] = nowFiletime.ToString() },
-                ["30000144"] = new JsonObject { ["interferenceLevel"] = 1000, ["lastDecayTickTimestamp"] = nowFiletime.ToString() },
-                ["30000145"] = new JsonObject { ["interferenceLevel"] = 0, ["lastDecayTickTimestamp"] = nowFiletime.ToString() },
-            },
-        };
+                [30000142] = new(81, now - 900_000, 100, 90_000),
+                [30000143] = new(40, now, 100, 90_000),
+                [30000144] = new(10, now, 100, 90_000),
+                [30000145] = new(10, now - 9_100_000, 100, 90_000),
+            };
         var service = Service("solarsystemInterferenceMgr", new GameRpcCallbacks(
-            ReadInterferenceTableAsync: _ => ValueTask.FromResult<JsonObject?>(table)), now);
+            ReadInterferenceAsync: (_, _) => ValueTask.FromResult(readings)), now);
         var bands = Assert.IsType<PyDict>(await service.CallAsync(Call("GetAllInterferenceBands")));
         Assert.Equal(3, bands.Entries.Count);
         Assert.Contains(bands.Entries, row => row.Key == new PyInt(30000142) && row.Value == new PyStr("H"));
@@ -195,8 +193,10 @@ public sealed class GameRpcServicesTests
         Assert.Equal(new PyToken("solarsysteminterference.solarsystemInterferenceState.SolarsystemInterferenceState"), header.Items[0]);
         var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Equal(6, fields.Items.Count);
-        Assert.Equal(new PyInt(8000), fields.Items[0]);
+        Assert.Equal(new PyInt(80), fields.Items[0]);
         Assert.Equal(new PyLong(nowFiletime), fields.Items[1]);
+        Assert.Equal(new PyReal(90_000), fields.Items[3]);
+        Assert.Equal(new PyReal(100), fields.Items[4]);
     }
 
     [Fact]

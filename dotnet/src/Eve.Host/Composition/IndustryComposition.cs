@@ -1378,6 +1378,10 @@ internal sealed partial class CharacterServicesComposition
     {
         switch (call.Method)
         {
+            case "GetDeadspaceAgentsMap":
+                return await ReadDeadspaceAgentsAsync(call);
+            case "GetDeadspaceComplexMap":
+                return await ReadDeadspaceComplexesAsync(call);
             case "GetCurrentSovData":
                 return await sovereigntyReadModel.ReadCurrentMapDataAsync(
                     PositiveMapRpcId(call.Arg(0)),

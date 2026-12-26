@@ -362,8 +362,10 @@ internal sealed partial class CharacterServicesComposition
     {
         var mailbox = notificationMailbox ?? throw new InvalidOperationException("The notification mailbox is not composed.");
         mapKills.Load(mailCache.Read("killmails").Data!.AsObject(), now());
+        var killMarks = new Eve.Host.Persistence.Killmails.PersistenceShipKillMarks(mailStore, mailStoreOwner, items, now);
+        items.ResetShipKillMarksAsync = killMarks.ResetAsync;
         new Eve.Host.Persistence.Killmails.PersistenceShipKillmailRecorder(
-            mailStore, mailStoreOwner, mailCache, mailbox, characters, crimewatchStore, foundations.Relations,
+            mailStore, mailStoreOwner, mailCache, mailbox, characters, killMarks, crimewatchStore, foundations.Relations,
             ReadBasePricesAsync, securityStatusOf,
             playerBountyKills ?? throw new InvalidOperationException("Player bounty kills are not composed."),
             FleetSharersAsync, SchedulePlayerBountyPayoutAsync,

@@ -161,6 +161,8 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task SpaceSimulation()
     {
+        await Eve.Services.Space.Beacons.AnalysisBeaconStore.MigrateAsync(source, spaceSchema);
+        interferenceStore = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
         _siteAnchors ??= new Eve.Services.Space.Sites.SdeSiteAnchors(sde);
         _dynamicBounty = new PgDynamicBountyStore(source,
             solarSystems.Systems.Select(system => new DynamicBountySystem(system.Id, system.RegionId, system.Security)), npcSchema);
@@ -710,7 +712,6 @@ internal sealed partial class CharacterServicesComposition
                 RefusalAsync = homefront!.RefusalAsync, EnteredAsync = homefront.EnteredAsync,
             };
             // the CONCORD Rogue Analysis Beacon (CRAB, D-L1 and D-S1): deployed from the hold, linked, scanned, expired by its own record kind
-            await Eve.Services.Space.Beacons.AnalysisBeaconDirector.MigrateAsync(source, spaceSchema);
             var beacons = new Eve.Services.Space.Beacons.AnalysisBeaconDirector(
                 source, spaceSchema, Eve.Services.Space.Beacons.AnalysisBeaconRules.LoadEmbedded(), foundations.Scheduler, foundations.Events, sim, ships, items, dogma,
                 spaceSessions, deployedStore, new Eve.Services.Space.SpaceDungeonNpcs(spaceSessions), new NpcSelector(npcAuthority), now,
@@ -718,7 +719,10 @@ internal sealed partial class CharacterServicesComposition
                 initialCharacterEnergy: (characterId, nowMs) => Eve.Services.Space.Beacons.CharacterEnergyState.FromGameStore(
                     mailCache.Read("characterEnergyState", $"/characters/{characterId}").Data as JsonObject, nowMs),
                 characterEnergyChanged: (session, state) => session.SendNotification(
-                    "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(now())));
+                    "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(now())))
+            {
+                InterferenceChanged = NotifyInterferenceChanged,
+            };
             await beacons.AttachAsync();
             spaceContainers.RegisterDeployedKind(Eve.Services.Space.Beacons.AnalysisBeaconDirector.Kind, beacons.ExpireAsync, beacons.RestoreAsync);
             spaceContainers.LaunchAnalysisBeacon = beacons.LaunchAsync;

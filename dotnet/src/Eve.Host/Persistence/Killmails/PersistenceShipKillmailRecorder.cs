@@ -20,6 +20,7 @@ internal sealed class PersistenceShipKillmailRecorder(
     GameStoreCache cache,
     Eve.Host.Persistence.Mail.PersistenceTransactionMailbox mailbox,
     PgCharacterStore characters,
+    PersistenceShipKillMarks killMarks,
     PgCrimewatchStore crimewatch,
     Eve.Relations.RelationStore relations,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, decimal>>> readBasePrices,
@@ -90,6 +91,8 @@ internal sealed class PersistenceShipKillmailRecorder(
         var finalCharacter = finalInput?.CharacterId is { } finalCharacterId && finalCharacterId > 0
             ? attackerCharacters.GetValueOrDefault(finalCharacterId)
             : null;
+        await killMarks.RecordAsync(context.Connection, context.Transaction, occurred,
+            finalCharacter is null ? null : finalInput, cancellationToken);
         var bountyClaimed = occurred.BountyClaimed;
         if (bountyClaimed is null && occurred.CharacterId is > 0 && finalCharacter is { } hunter)
         {

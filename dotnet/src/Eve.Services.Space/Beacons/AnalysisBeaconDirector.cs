@@ -65,6 +65,8 @@ public sealed class AnalysisBeaconDirector
     private readonly NpgsqlDataSource _source;
     private readonly Func<long, long, CharacterEnergyState>? _initialCharacterEnergy;
     private readonly Action<ClientSession, CharacterEnergyState>? _characterEnergyChanged;
+    private readonly SemaphoreSlim _interferenceNotifications = new(1);
+    public Action<int, double, long>? InterferenceChanged { get; init; }
 
     public AnalysisBeaconDirector(
         NpgsqlDataSource source, string schema, AnalysisBeaconRules rules, DurableScheduler scheduler, EventBus bus, ISimulation sim, CharacterShips ships,
@@ -337,6 +339,24 @@ public sealed class AnalysisBeaconDirector
         }
         _sim.SetAnalysisBeaconState(deployableId, StateOf(row!));
         _scheduler.Wake();
+        if (InterferenceChanged is { } notify)
+        {
+            await _interferenceNotifications.WaitAsync();
+            try
+            {
+                var system = row!.SolarSystemId;
+                var state = (await _store.ReadInterferenceAsync(system, CancellationToken.None))[system];
+                notify(system, state.Amount, state.UpdatedAtMs);
+            }
+            catch (Exception error)
+            {
+                _log?.Invoke($"the interference notification for beacon {deployableId} failed: {error.Message}");
+            }
+            finally
+            {
+                _interferenceNotifications.Release();
+            }
+        }
     }
 
     /// <summary>The link's time is up (the durable job): scanning begins, the first wave appears, and the linked ship remains restricted for its status tail.</summary>

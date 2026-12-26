@@ -23,7 +23,7 @@ public sealed record GameRpcCallbacks(
     Func<JsonObject?>? ReadSharedSettings = null,
     Func<JsonObject, CancellationToken, ValueTask<bool>>? WriteSharedSettingsAsync = null,
     Func<long, int, long, CancellationToken, ValueTask<ShipStanceChange?>>? SetShipStanceAsync = null,
-    Func<CancellationToken, ValueTask<JsonObject?>>? ReadInterferenceTableAsync = null,
+    Func<int?, CancellationToken, ValueTask<IReadOnlyDictionary<int, SolarSystemInterferenceReading>>>? ReadInterferenceAsync = null,
     Func<CancellationToken, ValueTask<int?>>? ReadActiveSurveyIdAsync = null,
     Func<string, ServiceCall, CancellationToken, ValueTask>? RecordSurveyEventAsync = null,
     Func<long, CancellationToken, ValueTask<JsonObject?>>? ReadKillmailAsync = null,
@@ -1480,113 +1480,6 @@ public sealed partial class ShipStanceMgrService(
         PyReal number when double.IsFinite(number.Value) => (long)Math.Clamp(Math.Truncate(number.Value), long.MinValue, long.MaxValue),
         _ => 0,
     };
-}
-
-[Service("solarsystemInterferenceMgr")]
-public sealed partial class SolarSystemInterferenceMgrService(
-    Func<CancellationToken, ValueTask<JsonObject?>>? readTableAsync = null,
-    Func<long>? nowUnixMs = null)
-{
-    private const string StateClassName = "solarsysteminterference.solarsystemInterferenceState.SolarsystemInterferenceState";
-    private const double DefaultDecrease = 2800;
-    private const double DefaultPeriodSeconds = 25200;
-    private const double DefaultMaximum = 10000;
-    private const double NumberEpsilon = 2.2204460492503131e-16;
-    private const double MediumThreshold = 0.33;
-    private const double HighThreshold = 0.66;
-    private const double FiletimeTicksPerSecond = 10_000_000;
-
-    [Method("GetLocalInterferenceState")]
-    public async ValueTask<PyValue> GetLocalInterferenceState(ServiceCall call)
-    {
-        var systemId = call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid") ?? 0;
-        var table = await ReadTableAsync(call.Cancellation).ConfigureAwait(false);
-        var raw = systemId > 0
-            ? (table?["systems"] as JsonObject)?[systemId.ToString(CultureInfo.InvariantCulture)] as JsonObject
-            : null;
-        return ObjectState(Calculate(raw, CurrentFiletime()));
-    }
-
-    [Method("GetAllInterferenceBands")]
-    public async ValueTask<PyValue> GetAllInterferenceBands(ServiceCall call)
-    {
-        var table = await ReadTableAsync(call.Cancellation).ConfigureAwait(false);
-        var now = CurrentFiletime();
-        var rows = new List<KeyValuePair<PyValue, PyValue>>();
-        if (table?["systems"] is JsonObject systems)
-        {
-            foreach (var (key, value) in systems)
-            {
-                if (!long.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var systemId) || systemId <= 0)
-                    continue;
-                var band = Band(Calculate(value as JsonObject, now));
-                if (band != "N")
-                    rows.Add(new(new PyInt(systemId), new PyStr(band)));
-            }
-        }
-        return new PyDict(rows);
-    }
-
-    private ValueTask<JsonObject?> ReadTableAsync(CancellationToken cancellationToken) =>
-        readTableAsync is null ? ValueTask.FromResult<JsonObject?>(null) : readTableAsync(cancellationToken);
-
-    private long CurrentFiletime() => Py.FileTimeFromUnixMs(
-        nowUnixMs?.Invoke() ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-
-    private static PyValue ObjectState(InterferenceState state) => new PyObjectEx(
-        ObjectExKind.Ex1,
-        Py.Tuple(new PyToken(StateClassName), Py.Tuple(
-            Py.Number(state.Level),
-            Py.FileTimeLong(state.LastDecayFiletime),
-            Py.Number(state.DecreasePerTick),
-            Py.Number(state.TickPeriodSeconds),
-            Py.Number(state.Maximum),
-            Py.Number(state.Quiescent))),
-        [],
-        []);
-
-    private static InterferenceState Calculate(JsonObject? source, long now)
-    {
-        var quiescent = Number(source?["quiescentInterferenceLevel"] ?? source?["_quiescentInterferenceLevel"], 0);
-        var maximum = Number(source?["maxInterferenceLevel"] ?? source?["_maxInterferenceLevel"], DefaultMaximum);
-        if (maximum <= quiescent)
-            maximum = quiescent + 1;
-        var decrease = Math.Max(NumberEpsilon,
-            Number(source?["interferenceDecreasePerDecayTick"] ?? source?["_interferenceDecreasePerDecayTick"], DefaultDecrease));
-        var period = Math.Max(NumberEpsilon,
-            Number(source?["decayTickPeriod"] ?? source?["_decayTickPeriod"], DefaultPeriodSeconds));
-        var level = Math.Clamp(
-            Number(source?["interferenceLevel"] ?? source?["_interferenceLevel"], quiescent),
-            quiescent,
-            maximum);
-        var last = Long(source?["lastDecayTickTimestamp"] ?? source?["_lastDecayTickTimestamp"], now);
-        if (level > quiescent && now >= last)
-        {
-            var elapsedSeconds = (now - last) / FiletimeTicksPerSecond;
-            level = Math.Max(quiescent, level - (elapsedSeconds / period * decrease));
-            last = now;
-        }
-        return new(level, last, decrease, period, maximum, quiescent);
-    }
-
-    private static string Band(InterferenceState state)
-    {
-        if (state.Level <= state.Quiescent)
-            return "N";
-        var ratio = (state.Level - state.Quiescent) / (state.Maximum - state.Quiescent);
-        return ratio > HighThreshold ? "H" : ratio > MediumThreshold ? "M" : "L";
-    }
-
-    private static double Number(JsonNode? value, double fallback) =>
-        double.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) &&
-        double.IsFinite(number) ? number : fallback;
-
-    private static long Long(JsonNode? value, long fallback) =>
-        long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
-            ? number : fallback;
-
-    private sealed record InterferenceState(
-        double Level, long LastDecayFiletime, double DecreasePerTick, double TickPeriodSeconds, double Maximum, double Quiescent);
 }
 
 [Service("survey")]

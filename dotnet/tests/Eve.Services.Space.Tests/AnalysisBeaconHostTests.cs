@@ -634,6 +634,9 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.True(await Spend(characterId, systemId, StandardCrab));
         Assert.False(await Spend(characterId, systemId, StandardCrab));
 
+        var interference = await store.ReadInterferenceAsync(systemId, CancellationToken.None);
+        Assert.Equal((9d, rig.Now), interference[systemId]);
+
         var attempts = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Spend(characterId + 1, systemId + 1, StandardCrab)));
         Assert.Equal(3, attempts.Count(allowed => allowed));
 
@@ -651,6 +654,8 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
 
         rig.Now += 22 * 60 * 60 * 1000L;
         Assert.True(await Spend(characterId, systemId, CarrierCrab));
+        interference = await store.ReadInterferenceAsync(systemId, CancellationToken.None);
+        Assert.Equal((2.5d, rig.Now), interference[systemId]);
     }
 
 }

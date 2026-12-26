@@ -378,8 +378,7 @@ internal sealed partial class CharacterServicesComposition
                 return true;
             },
             SetShipStanceAsync: SetShipStanceAsync,
-            ReadInterferenceTableAsync: async cancellationToken =>
-                await ReadGameStoreTableAsync("solarSystemInterferenceState", cancellationToken),
+            ReadInterferenceAsync: ReadInterferenceAsync,
             ReadKillmailAsync: ReadKillmailAsync,
             WarReports: new Eve.Host.Persistence.Killmails.WarReportReadModel(mailStore, foundations.Relations, sde).Callbacks,
             ReadMiningScanResultsAsync: spaceSessions is null

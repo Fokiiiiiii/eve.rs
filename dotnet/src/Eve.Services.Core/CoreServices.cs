@@ -91,7 +91,7 @@ public static class CoreServices
             new OverviewPresetMgrService(gameRpcCallbacks.ReadOverviewPresets, gameRpcCallbacks.WriteOverviewPresets),
             new ShipStanceMgrService(gameRpcCallbacks.SetShipStanceAsync,
                 spaceModules is null ? null : (session, cancellationToken) => spaceModules.RefreshShipAsync(session, cancellationToken), isShipInSpace),
-            new SolarSystemInterferenceMgrService(gameRpcCallbacks.ReadInterferenceTableAsync, nowUnixMs),
+            new SolarSystemInterferenceMgrService(gameRpcCallbacks.ReadInterferenceAsync, nowUnixMs),
             new SurveyService(gameRpcCallbacks.ReadActiveSurveyIdAsync, gameRpcCallbacks.RecordSurveyEventAsync),
             new WarStatisticMgrService(gameRpcCallbacks.ReadKillmailAsync, nowUnixMs, gameRpcCallbacks.WarReports),
             new VoidSpaceMgrService(),

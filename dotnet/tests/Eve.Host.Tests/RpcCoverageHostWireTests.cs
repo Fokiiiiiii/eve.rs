@@ -56,32 +56,17 @@ public partial class HostServerTests
     {
         const long systemId = 30000142;
         var nowFiletime = Py.FileTimeFromUnixMs(FixedNowMs);
-        var table = new System.Text.Json.Nodes.JsonObject
-        {
-            ["systems"] = new System.Text.Json.Nodes.JsonObject
+        IReadOnlyDictionary<int, SolarSystemInterferenceReading> readings =
+            new Dictionary<int, SolarSystemInterferenceReading>
             {
-                [systemId.ToString(System.Globalization.CultureInfo.InvariantCulture)] =
-                    new System.Text.Json.Nodes.JsonObject
-                    {
-                        ["interferenceLevel"] = 8000,
-                        ["lastDecayTickTimestamp"] = nowFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    },
-                ["30000143"] = new System.Text.Json.Nodes.JsonObject
-                {
-                    ["interferenceLevel"] = 4000,
-                    ["lastDecayTickTimestamp"] = nowFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                },
-                ["30000144"] = new System.Text.Json.Nodes.JsonObject
-                {
-                    ["interferenceLevel"] = 0,
-                    ["lastDecayTickTimestamp"] = nowFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                },
-            },
-        };
+                [(int)systemId] = new(80, FixedNowMs, 100, 90_000),
+                [30000143] = new(40, FixedNowMs, 100, 90_000),
+                [30000144] = new(0, FixedNowMs, 100, 90_000),
+            };
         Start(
             strictRpc: true,
             gameRpcCallbacks: new GameRpcCallbacks(
-                ReadInterferenceTableAsync: _ => ValueTask.FromResult<System.Text.Json.Nodes.JsonObject?>(table)),
+                ReadInterferenceAsync: (_, _) => ValueTask.FromResult(readings)),
             sessionOpened: session => session.Set("solarsystemid2", new PyLong(systemId)));
 
         var front = await Handshaken(await ConnectAsync());
@@ -113,7 +98,7 @@ public partial class HostServerTests
             header.Items[0]);
         var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Equal(6, fields.Items.Count);
-        Assert.Equal(new PyInt(8000), fields.Items[0]);
+        Assert.Equal(new PyInt(80), fields.Items[0]);
         Assert.Equal(new PyLong(nowFiletime), fields.Items[1]);
     }
 

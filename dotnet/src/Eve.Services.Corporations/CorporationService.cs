@@ -11,7 +11,8 @@ public sealed partial class CorporationService(
     PgCharacterStore characters,
     CharacterSessions? characterSessions = null,
     Func<long, CancellationToken, ValueTask<IReadOnlyList<Employment>>>? readEmploymentHistory = null,
-    Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null)
+    Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null,
+    Func<long, CancellationToken, ValueTask<PyValue>>? readNpcMarketActivity = null)
 {
     private static readonly Descriptor CorpMedalDescriptor = CorporationWire.DescriptorOf(
         ("medalID", 0x03), ("ownerID", 0x03), ("creatorID", 0x03), ("title", 0x82),
@@ -58,9 +59,11 @@ public sealed partial class CorporationService(
     public async ValueTask<PyValue> GetCorpInfo(ServiceCall call)
     {
         var id = MedalInteger(call.Arg(0));
-        return id > 0 && await store.GetAsync(id,call.Cancellation) is not null
-            ? new PyList([])
-            : PyNone.Instance;
+        if (id <= 0 || await store.GetAsync(id, call.Cancellation) is not { } corporation)
+            return PyNone.Instance;
+        return corporation.IsNpc && readNpcMarketActivity is not null
+            ? await readNpcMarketActivity(id, call.Cancellation)
+            : new PyList([]);
     }
 
     [Method("GetEmployementRecordAndCharacterTransfers")]

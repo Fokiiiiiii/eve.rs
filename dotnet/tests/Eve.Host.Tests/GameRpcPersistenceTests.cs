@@ -13,7 +13,7 @@ namespace Eve.Host.Tests;
 public sealed class GameRpcPersistenceTests
 {
     [PgFact]
-    public async Task Shared_settings_interference_and_killmail_use_existing_game_store_tables()
+    public async Task Shared_settings_and_killmail_use_existing_game_store_tables()
     {
         var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");
         Assert.False(string.IsNullOrWhiteSpace(pgUrl));
@@ -30,16 +30,10 @@ public sealed class GameRpcPersistenceTests
                 FlushDelay = TimeSpan.FromHours(1),
             });
             await cache.RecoverAsync();
-            foreach (var table in new[] { "sharedSettings", "solarSystemInterferenceState", "killmails" })
+            foreach (var table in new[] { "sharedSettings", "killmails" })
                 await cache.LoadAsync(table);
 
             const long now = 1_700_000_000_000;
-            var nowFiletime = Py.FileTimeFromUnixMs(now);
-            cache.Write("solarSystemInterferenceState", "/systems/30000142", new JsonObject
-            {
-                ["interferenceLevel"] = 8000,
-                ["lastDecayTickTimestamp"] = nowFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            });
             cache.Write("killmails", "/records/88", new JsonObject
             {
                 ["killID"] = 88,
@@ -61,7 +55,6 @@ public sealed class GameRpcPersistenceTests
                     await cache.FlushTableAsync("sharedSettings", cancellationToken);
                     return true;
                 },
-                ReadInterferenceTableAsync: _ => ValueTask.FromResult<JsonObject?>(cache.Read("solarSystemInterferenceState", "/").Data as JsonObject),
                 ReadKillmailAsync: (killId, _) => ValueTask.FromResult<JsonObject?>(
                     cache.Read("killmails", $"/records/{killId}").Data as JsonObject));
             var services = CoreServices.Create(new PolicyOmegaAccounts(), () => now,
@@ -75,10 +68,6 @@ public sealed class GameRpcPersistenceTests
             var settingTypeId = Field(key, "settingTypeID");
             Assert.Equal(new PyStr("preset"), await sharedSettings.CallAsync(Call("GetStoredSharedSetting",
                 new PyTuple([hash, sqId, settingTypeId]))));
-
-            var bands = Assert.IsType<PyDict>(await services.Single(service => service.Name == "solarsystemInterferenceMgr")
-                .CallAsync(Call("GetAllInterferenceBands")));
-            Assert.Contains(bands.Entries, row => row.Key == new PyInt(30000142) && row.Value == new PyStr("H"));
 
             var killmail = Assert.IsType<PyObject>(await services.Single(service => service.Name == "warStatisticMgr")
                 .CallAsync(Call("GetKillMail", new PyInt(88))));

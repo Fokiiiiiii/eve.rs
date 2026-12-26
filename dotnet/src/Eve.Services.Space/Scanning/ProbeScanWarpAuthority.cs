@@ -59,6 +59,18 @@ public sealed class ProbeScanWarpAuthority
         }
     }
 
+    public IReadOnlyList<int> KnownSignatureSystems(ClientSession session)
+    {
+        if (!_bySession.TryGetValue(session, out var scans))
+            return [];
+        lock (scans)
+            return scans.CharacterId == session.CharacterId ? scans.Signatures.Keys.ToArray() : [];
+    }
+
+    public bool KnowsSignature(ClientSession session, int solarSystemId, string code, long instanceId, double[] position) =>
+        code.Length != 0 && ResolveDestination(session, solarSystemId, code) is { SiteId: { } resolvedId } known &&
+        resolvedId == instanceId && known.Position.AsSpan().SequenceEqual(position);
+
     /// <summary>The exact place of a target resolved in this system, or null when the pilot has no eligible result.</summary>
     public double[]? Resolve(ClientSession session, int solarSystemId, long targetId) =>
         Resolve(session, solarSystemId, ScanResultRow.ItemKey(targetId));

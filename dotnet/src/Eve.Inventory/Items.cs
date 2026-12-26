@@ -120,6 +120,7 @@ public sealed partial class PgItemStore
     private readonly string _schema;
 
     public IShipInsuranceInvalidator? ShipInsuranceInvalidator { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task>? ResetShipKillMarksAsync { get; set; }
 
     /// <summary>
     /// The bus that announces a move (<see cref="ItemMovedTopic"/>), written in the move's own transaction. Null: moves are not announced.
@@ -766,6 +767,8 @@ public sealed partial class PgItemStore
         // Persist the void in the same transaction so it is visible only if the repackage commits.
         if (ship && ShipInsuranceInvalidator is { } invalidator)
             await invalidator.InvalidateAsync(connection, transaction, id, ShipContractInvalidationReason.Repackaged, cancellationToken);
+        if (ship && ResetShipKillMarksAsync is { } resetKillMarks)
+            await resetKillMarks(connection, transaction, id, cancellationToken);
         return packaged;
     }
 

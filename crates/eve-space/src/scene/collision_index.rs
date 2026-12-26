@@ -57,7 +57,9 @@ impl CollisionIndex {
         let extent = bounds.iter().copied().fold(Bounds::EMPTY, Bounds::union);
         // Equal coordinates are common on a grid. Keep those leaves close on the next widest axis too.
         let mut axes = [0, 1, 2];
-        axes.sort_unstable_by(|&a, &b| (extent.hi[a] - extent.lo[a]).total_cmp(&(extent.hi[b] - extent.lo[b])));
+        axes.sort_unstable_by(|&a, &b| {
+            (extent.hi[a] - extent.lo[a]).total_cmp(&(extent.hi[b] - extent.lo[b]))
+        });
         let [_, secondary, primary] = axes;
         order.sort_unstable_by(|&a, &b| {
             bounds[a].lo[primary]

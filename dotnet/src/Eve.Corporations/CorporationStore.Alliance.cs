@@ -65,6 +65,20 @@ public sealed record AllianceContactLabel(long LabelId,string Name,int? Color);
         return rows;
     }
 
+    public async Task<IReadOnlyList<long>> AllianceCharacterIdsAsync(long allianceId, CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT m.character_id FROM {_schema}.alliance_members a
+            JOIN {_schema}.members m ON m.corporation_id = a.corporation_id
+            WHERE a.alliance_id = $1 ORDER BY a.corporation_id, m.character_id
+            """);
+        command.Parameters.AddWithValue(allianceId);
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     public async Task<IReadOnlyList<long>> AllianceMembersByCharacterIdsAsync(
         long allianceId, long[] characterIds, CancellationToken token = default)
     {

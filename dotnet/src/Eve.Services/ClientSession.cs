@@ -398,6 +398,12 @@ public sealed class ClientSession
             SendNotificationPacket(ClientNotification.Build(UserId ?? 0, NodeId, name, idType, args, ++_notificationSequence));
     }
 
+    public void SendNotification(ClientNotification.Prepared notice)
+    {
+        lock (_gate)
+            SendNotificationPacket(notice.Build(UserId ?? 0, NodeId, ++_notificationSequence));
+    }
+
     public void SendServiceNotification(string service, string method, IReadOnlyList<PyValue> args)
     {
         lock (_gate)

@@ -102,11 +102,18 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
                 throw Refusal("FITTING_BULK_ARGUMENT_INVALID");
             temps.Add(tempId.Value);
         }
-        var drafts = new List<FittingDraft>();
+        var drafts = new List<FittingDraft>(entries.Count);
         foreach (var (_, value) in entries)
         {
-            drafts.Add(await CheckedDraftAsync(call, value));
+            try { drafts.Add(ParseDraft(value)); }
+            catch (MachoWrappedException)
+            {
+                // Earlier drafts must still report their validation error first.
+                await CheckTypesAsync(call, drafts);
+                throw;
+            }
         }
+        await CheckTypesAsync(call, drafts);
         var ids = await SaveDraftsAsync(scope, owner, drafts);
         for (var i = 0; i < ids.Count; i++)
         {
@@ -254,6 +261,13 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
 
     private async Task<FittingDraft> CheckedDraftAsync(ServiceCall call, PyValue value)
     {
+        var draft = ParseDraft(value);
+        await CheckTypesAsync(call, [draft]);
+        return draft;
+    }
+
+    private static FittingDraft ParseDraft(PyValue value)
+    {
         var fields = Fields(value).ToDictionary(entry => JsSemantics.StringValue(entry.Key) ?? "", entry => entry.Value);
         var (name, description) = SavedFittingRules.Normalize(
             fields.TryGetValue("name", out var n) ? JsSemantics.StringValue(n) : "",
@@ -263,25 +277,32 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         {
             throw Refusal("FITTING_TOO_MANY_ITEMS", items.Count);
         }
-        var draft = new FittingDraft(
+        return new FittingDraft(
             fields.TryGetValue("shipTypeID", out var ship) ? Int32Of(ship) : 0,
             name,
             description,
             [.. items.Select(Item)]);
-        var typeIds = new HashSet<int> { draft.ShipTypeId };
-        foreach (var item in draft.FitData)
+    }
+
+    private async Task CheckTypesAsync(ServiceCall call, IReadOnlyList<FittingDraft> drafts)
+    {
+        if (drafts.Count == 0) return;
+        var typeIds = new HashSet<int>();
+        foreach (var draft in drafts)
         {
-            typeIds.Add(item.TypeId);
+            typeIds.Add(draft.ShipTypeId);
+            foreach (var item in draft.FitData) typeIds.Add(item.TypeId);
         }
         var types = await host.TypesAsync(typeIds, call.Cancellation);
-        if (SavedFittingRules.Check(draft, id => types.TryGetValue(id, out var type) ? type.CategoryId : null) is { } fault)
+        foreach (var draft in drafts)
         {
+            if (SavedFittingRules.Check(draft, id => types.TryGetValue(id, out var type) ? type.CategoryId : null) is not { } fault)
+                continue;
             var typeName = fault.Code == "FITTING_INVALID_SHIP_TYPE" && types.TryGetValue(draft.ShipTypeId, out var shipType)
                 ? shipType.Name
                 : null;
             throw Refusal(fault.Code, fault.Value, typeName);
         }
-        return draft;
     }
 
     private static int Int32Of(PyValue value)
@@ -319,6 +340,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     private void Notify(ServiceCall call, FittingOwnerScope scope, long owner, string name, PyValue payload)
     {
         var recipients = new HashSet<ClientSession>(host.SessionsOf(scope, owner).Append(call.Session), ReferenceEqualityComparer.Instance);
+        var notice = new ClientNotification.Prepared(name, "charid", new PyLong(owner), payload);
         foreach (var session in recipients)
         {
             if (scope == FittingOwnerScope.Corporation && session.ClientId is { } clientId and > 0)
@@ -326,7 +348,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
                 session.Send(ClientCallRequest.Build(clientId, session.UserId ?? 0, "objectCaching", "InvalidateCachedMethodCall",
                     [new PyStr("corpFittingMgr"), new PyStr("GetFittings"), new PyLong(owner)], ClientCallRequest.NextCallId()));
             }
-            session.SendNotification(name, "charid", new PyLong(owner), payload);
+            session.SendNotification(notice);
         }
     }
 

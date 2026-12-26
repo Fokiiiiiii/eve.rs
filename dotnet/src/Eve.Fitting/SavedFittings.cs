@@ -73,17 +73,24 @@ public sealed class PgSavedFittingStore
         {
             return null;
         }
+        if (drafts.Count == 0) return [];
+        await using var insert = Sql.Command(connection, transaction, $"""
+            WITH saved AS (
+                INSERT INTO {_schema}.saved_fitting (owner_scope, owner_id, ship_type_id, name, description, fit_data, saved_at)
+                SELECT $1, $2, ship, title, description, data::jsonb, $7
+                FROM unnest($3::integer[], $4::text[], $5::text[], $6::text[])
+                    WITH ORDINALITY AS draft(ship, title, description, data, position)
+                ORDER BY position
+                RETURNING fitting_id
+            )
+            SELECT fitting_id FROM saved ORDER BY fitting_id
+            """, (short)scope, ownerId, drafts.Select(d => d.ShipTypeId).ToArray(),
+            drafts.Select(d => d.Name).ToArray(), drafts.Select(d => d.Description).ToArray(),
+            drafts.Select(d => FitDataJson(d.FitData)).ToArray(), savedAtFileTime);
         var ids = new List<long>(drafts.Count);
-        foreach (var draft in drafts)
-        {
-            var id = await Scalar(
-                connection,
-                transaction,
-                $"INSERT INTO {_schema}.saved_fitting (owner_scope, owner_id, ship_type_id, name, description, fit_data, saved_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) RETURNING fitting_id",
-                [(short)scope, ownerId, draft.ShipTypeId, draft.Name, draft.Description, FitDataJson(draft.FitData), savedAtFileTime],
-                cancellationToken);
-            ids.Add(Convert.ToInt64(id));
-        }
+        await using var reader = await insert.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
         return ids;
     }
 

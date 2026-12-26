@@ -76,7 +76,8 @@ internal sealed class PersistenceTransactionMailbox
             var created = createdFileTime ?? ToFileTime(_nowUnixMs());
             if (created <= 0)
                 throw new ArgumentOutOfRangeException(nameof(createdFileTime));
-            var upserts = new List<RowUpsert>();
+            var changed = new List<(string Key, JsonObject Box)>();
+            var pending = new List<(long Recipient, JsonObject Records, string Operation)>();
             var cacheWrites = new List<(string RecipientKey, string NotificationKey, JsonObject Record)>();
             var liveNotifications = new List<(long RecipientId, long NotificationId)>();
 
@@ -84,12 +85,13 @@ internal sealed class PersistenceTransactionMailbox
             var connection = context?.Connection ?? ownedConnection!;
             await using var ownedTransaction = context is null ? await connection.BeginTransactionAsync(cancellationToken) : null;
             var transaction = context?.Transaction ?? ownedTransaction!;
-            foreach (var recipientId in recipients)
+            var keys = recipients.Select(id => BoxRowKey(Key(id))).ToArray();
+            var savedBoxes = await _store.ReadRowsAsync(connection, transaction, NotificationsTable, keys, cancellationToken);
+            foreach (var (recipientId, rowKey) in recipients.Zip(keys))
             {
                 var recipientKey = Key(recipientId);
                 var cachedBox = _cache.Read(NotificationsTable, $"/boxes/{recipientKey}").Data as JsonObject;
-                var rowKey = BoxRowKey(recipientKey);
-                var saved = await _store.ReadRowAsync(connection, transaction, NotificationsTable, rowKey, cancellationToken);
+                var saved = savedBoxes.GetValueOrDefault(rowKey);
                 var persistedBox = saved is null
                     ? null
                     : JsonNode.Parse(saved) as JsonObject ?? throw new InvalidOperationException("The persisted notification box is not an object.");
@@ -105,11 +107,19 @@ internal sealed class PersistenceTransactionMailbox
                     if (cachedBox?["byID"] is not JsonObject cachedRows || cachedRows[duplicate.Key] is null)
                         cacheWrites.Add((recipientKey, duplicate.Key, (JsonObject)duplicate.Value.DeepClone()));
                     if (persistedBox is null || !JsonNode.DeepEquals(box, persistedBox))
-                        upserts.Add(new RowUpsert(rowKey, box.ToJsonString()));
+                        changed.Add((rowKey, box));
                     continue;
                 }
 
-                var notificationId = await _store.NextNotificationIdAsync(connection, transaction, cancellationToken);
+                changed.Add((rowKey, box));
+                pending.Add((recipientId, records, recipientIdempotencyKey));
+            }
+
+            var ids = await _store.NextNotificationIdsAsync(connection, transaction, pending.Count, cancellationToken);
+            foreach (var (entry, notificationId) in pending.Zip(ids))
+            {
+                var (recipientId, records, recipientIdempotencyKey) = entry;
+                var recipientKey = Key(recipientId);
                 var notificationKey = Key(notificationId);
                 var record = new JsonObject
                 {
@@ -124,13 +134,13 @@ internal sealed class PersistenceTransactionMailbox
                     ["idempotencyKey"] = recipientIdempotencyKey,
                 };
                 records[notificationKey] = record;
-                upserts.Add(new RowUpsert(rowKey, box.ToJsonString()));
                 cacheWrites.Add((recipientKey, notificationKey, (JsonObject)record.DeepClone()));
                 liveNotifications.Add((recipientId, notificationId));
             }
 
-            if (upserts.Count > 0)
+            if (changed.Count > 0)
             {
+                var upserts = changed.Select(row => new RowUpsert(row.Key, row.Box.ToJsonString())).ToArray();
                 _owner.AssertHealthy();
                 await _store.ApplyChangesAsync(connection, transaction, NotificationsTable, upserts, [], _owner.Fence, cancellationToken);
             }

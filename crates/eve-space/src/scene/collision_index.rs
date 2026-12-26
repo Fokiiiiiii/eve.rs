@@ -55,10 +55,15 @@ impl CollisionIndex {
         let leaves = bounds.len().next_power_of_two();
         let mut order: Vec<_> = (0..bounds.len()).collect();
         let extent = bounds.iter().copied().fold(Bounds::EMPTY, Bounds::union);
-        let axis = (0..3)
-            .max_by(|&a, &b| (extent.hi[a] - extent.lo[a]).total_cmp(&(extent.hi[b] - extent.lo[b])))
-            .unwrap();
-        order.sort_unstable_by(|&a, &b| bounds[a].lo[axis].total_cmp(&bounds[b].lo[axis]));
+        // Equal coordinates are common on a grid. Keep those leaves close on the next widest axis too.
+        let mut axes = [0, 1, 2];
+        axes.sort_unstable_by(|&a, &b| (extent.hi[a] - extent.lo[a]).total_cmp(&(extent.hi[b] - extent.lo[b])));
+        let [_, secondary, primary] = axes;
+        order.sort_unstable_by(|&a, &b| {
+            bounds[a].lo[primary]
+                .total_cmp(&bounds[b].lo[primary])
+                .then_with(|| bounds[a].lo[secondary].total_cmp(&bounds[b].lo[secondary]))
+        });
         let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
         let mut slots = vec![0; bounds.len()];
         for (i, &original) in order.iter().enumerate() {
@@ -118,6 +123,42 @@ impl<'a> Candidates<'a> {
     pub(super) fn after_bump(&mut self, next: usize, len: usize) {
         self.hits = [].iter();
         self.rest = next..len;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn crowded_grid_candidates_match_ordered_scan() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for count in [16, 512, 2048] {
+        let bodies: Vec<_> = (0..count)
+            .map(|i| {
+                let cell = (i * 137) % count;
+                let position = Vec3::new((cell % 32) as f64 * 16.0, (cell / 32) as f64 * 16.0, 0.0);
+                Bounds::sphere(position, 10.0)
+            })
+            .collect();
+        let mut hits = Vec::new();
+        let index = CollisionIndex::new(bodies.iter().copied());
+        for (i, &body) in bodies.iter().enumerate() {
+            index.candidates(body, i + 1, &mut hits);
+            let expected: Vec<_> = (i + 1..count).filter(|&j| body.overlaps(bodies[j])).collect();
+            assert_eq!(hits, expected);
+        }
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = Instant::now();
+            let index = CollisionIndex::new(black_box(&bodies).iter().copied());
+            for (i, &body) in bodies.iter().enumerate() {
+                index.candidates(body, i + 1, &mut hits);
+                black_box(&hits);
+            }
+            *sample = start.elapsed().as_nanos();
+        }
+        samples.sort_unstable();
+        eprintln!("bodies={count} build_and_query_median_ns={}", samples[samples.len() / 2]);
     }
 }
 

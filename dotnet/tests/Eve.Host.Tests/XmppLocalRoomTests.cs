@@ -8,6 +8,52 @@ namespace Eve.Host.Tests;
 
 public sealed class XmppLocalRoomTests
 {
+    [Theory]
+    [InlineData(2)]
+    [InlineData(32)]
+    public void Local_membership_uses_one_snapshot_and_addresses_each_observer(int count)
+    {
+        const string room = "local_30000142";
+        var sessions = new ConnectedSessions();
+        var entrant = Character(42, "token", 30_000_142);
+        entrant.Set("characterName", new PyStr("42"));
+        entrant.Set("corpid", new PyLong(901));
+        sessions.Add(entrant);
+        var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
+        var received = new List<(long Id, string Stanza)>();
+        for (var i = 0; i < count; i++)
+        {
+            var id = 100L + i;
+            sessions.Add(Character(id, "token", 30_000_142));
+            var observer = hub.Bind(id, "observer", stanza =>
+            {
+                if (!stanza.StartsWith("<presence ", StringComparison.Ordinal) ||
+                    !stanza.Contains("chat.example/42'", StringComparison.Ordinal)) return;
+                received.Add((id, stanza));
+                // A change during delivery belongs to the next presence.
+                entrant.Set("corpid", new PyLong(902));
+            }, () => { })!;
+            Assert.True(hub.TryJoinRoom(observer, room, id.ToString(), "", out _));
+        }
+        var link = hub.Bind(42, "entrant", _ => { }, () => { })!;
+        Assert.True(hub.TryJoinRoom(link, room, "42", "", out _));
+        Assert.Equal(count, received.Count);
+        Assert.All(received, entry =>
+        {
+            Assert.Contains($"to='{entry.Id}@chat.example/observer'", entry.Stanza);
+            Assert.Contains("corpid='901'", entry.Stanza);
+            Assert.DoesNotContain("code='110'", entry.Stanza);
+        });
+        received.Clear();
+        hub.LeaveRoom(link, room);
+        Assert.Equal(count, received.Count);
+        Assert.All(received, entry =>
+        {
+            Assert.Contains("type='unavailable'", entry.Stanza);
+            Assert.Contains("corpid='902'", entry.Stanza);
+        });
+    }
+
     [Fact]
     public void Muc_admin_member_queries_return_live_members_and_server_roles()
     {

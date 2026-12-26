@@ -45,6 +45,25 @@ public sealed class PgDeployedStore
         return (await ReadAllAsync(command, cancellationToken)).SingleOrDefault();
     }
 
+    public async Task<IReadOnlyDictionary<long, (DeployedRecord Record, bool Online)>> StarbaseComponentsAsync(
+        long[] ids, CancellationToken token)
+    {
+        var components = new Dictionary<long, (DeployedRecord, bool)>();
+        if (ids.Length == 0) return components;
+        await using var command = _source.CreateCommand($"""
+            SELECT {Columns}, tower_state FROM {_schema}.deployed
+            WHERE deployable_id = ANY($1) AND kind IN ('control_tower', 'starbase_module')
+            """);
+        command.Parameters.AddWithValue(ids);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            var row = Read(reader);
+            components.Add(row.DeployableId, (row, reader["tower_state"] is "online"));
+        }
+        return components;
+    }
+
     /// <summary>Locks a deployed record for an atomic cross-domain validation.</summary>
     public async Task<DeployedRecord?> LockAndGetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId, CancellationToken cancellationToken = default)
     {

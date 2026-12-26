@@ -1,0 +1,45 @@
+# Multiplayer request costs
+
+## Reading the counts
+
+All PostgreSQL counts below are **unmeasured** source counts. They count explicit command executions for the named part of a successful call, with warm schemas, excluding connection setup, transaction control, retries and unrelated authorization. Provider calls are labelled separately because one provider may execute several statements. No PostgreSQL query plans were collected. No index or migration changed.
+
+N is the number of distinct inputs, R the recipients, S the distinct player structures and B the number of 500-ID chunks. Tests use Npgsql activities for SQL counts or observe calls to the real service dependencies. The PostgreSQL tests require a separate database run.
+
+| Path and production files under dotnet/src | Size | Before | After | Change and test under dotnet/tests |
+| --- | --- | --- | --- | --- |
+| Inventory office, industry roots and monitor materials — Eve.Inventory/Items.cs, Eve.Services.Inventory/InvBrokerService.CorporationOffice.cs, Eve.Host/Composition/IndustryComposition.cs, Eve.Host/IndustryMonitorRpcService.cs | 2, 64 roots | N | 1 | Join ordered roots and filter the owner in SQL. Eve.Inventory.Tests/ItemMutationStoreTests.cs checks root order, duplicates and another owner. |
+| SaveManyFittings — Eve.Services.Core/FittingMgrServices.cs, Eve.Fitting/SavedFittings.cs | 2, 64 or 128 | N type lookups and 2 + N store statements | 1 type lookup and 3 store statements | Resolve all types before saving. Keep the owner lock and count, insert in input order, read identity IDs in order. Eve.Services.Core.Tests/FittingMgrServicesTests.cs and Eve.Fitting.Tests/SavedFittingStoreTests.cs. |
+| Bank replacement — Eve.Fitting/PgModuleStateStore.cs | 2, 128 links | 3 + N | 4 for a nonempty replacement | Preserve the ship lock, read and delete, then insert sorted pairs. Eve.Fitting.Tests/SavedFittingStoreTests.cs also checks promotion. |
+| GetOrders, regional summaries and PLEX — Eve.Services.Market/MarketProxyService.cs, Eve.Market/MarketTrading.cs, MarketStructureDirectory.cs, Eve.Structures/StructureStore.cs, Eve.Host/Persistence/Structures/PersistenceMarketStructureDirectory.cs and PersistenceStructureDirectoryReadModel.cs | 2, 128 structures | S eligibility queries and up to S sets of policy reads | 1 eligibility query and at most one set of policy reads | Both book sides share an allow list. NPC stations stay in memory. The book still reads two sides in one repeatable-read transaction. Eve.Host.Tests/PersistenceStructureDirectoryReadModelTests.cs compares bulk and single policy decisions and counts provider reads. Eve.Market.Tests/TradeRig.cs supplies the test directory. |
+| SendMail — Eve.Host/Composition/MailComposition.cs, Eve.Corporations/CorporationStore.Alliance.cs | 2, 8 direct IDs or N alliance corporations | N direct reads, or 1 + 2N alliance roster reads | 1 direct read or 1 alliance join | Preserve recipient and label merging. Eve.Host.Tests/CharacterHostTests.MailFlow.cs counts the direct lookup and covers organization labels. |
+| Durable notices — Eve.Host/Persistence/Mail/PersistenceTransactionMailbox.cs, Eve.GameStore/PersistenceStore.Tables.cs and PersistenceStore.NotificationIds.cs | 2, 64 recipients | R box reads + one sequence call per new notice | 1 read + 0 or 1 sequence call | Merge and deduplicate first, allocate IDs only for new notices, preserve ordered upserts and publish after commit. Eve.Host.Tests/EntosisOwnerNotificationTests.cs checks replay and order. |
+| GetMembersByIds — Eve.Characters/Characters.cs and Eve.Corporations/CorporationStore.cs | 2, 501 IDs | 2B member and character queries | 2 | Both arrays use ANY. The RPC still restores request order and skips missing IDs. Eve.Host.Tests/CorporationBulkMembersHostWireTests.cs. |
+| CreateContract — Eve.Host/Persistence/Contracts/PersistenceContractWriteModel.cs | 2, 32 requested types | N inserts | 1 | Insert the requested manifest in order. Offered item custody and wallet locks remain separate. Eve.Host.Tests/ContractEscrowContentsTests.cs. |
+| GetJobsByOwner and GetJobCounts — Eve.Services.Core/IndustryJobsService.cs, Eve.Host/Rpc/IndustryRpc.cs, Eve.Host/Composition/IndustryComposition.cs, Eve.Ships/PgDeployedStore.cs | 2, 128 jobs | Up to 9 component/state reads per active starbase job, 4 for counts | 1 component query per list, 0 for counts | Validate module and tower ownership, identity, activation and online state from the same read. Counts only need persisted completion status. Capital restrictions may still read per distinct system and type. Eve.Services.Core.Tests/IndustryJobsServiceTests.cs checks one provider call, hidden towers, paused jobs and slot counts. |
+| Presence, fleet and corporation events — Eve.Services/SessionChanges.cs and ClientSession.cs, Eve.Host/OnlineStatusNotifications.cs, Eve.Services.Space/FleetManagerService.cs and FleetObjectService.cs, Eve.Services.Corporations/CorporationNotificationAdapter.cs and CorpRegistryService.cs | 2, 64 or 512 receivers | R argument encodings | 1 per shared payload | User ID, node, sequence, deferred delivery and link framing remain per session. Eve.Services.Tests/DispatchGoldenTests.cs checks wire equality and shared buffer identity. Eve.Services.Space.Tests/SpaceServiceTests.cs checks two joins and a single skill projection. |
+| Local membership — Eve.Host/Xmpp/XmppMuc.cs | 2, 32 observers | R user-data serializations plus self | 1 for a regular join or leave | Reuse membership XML around the escaped recipient JID. The self marker and final UTF-8 socket writes remain individual. Eve.Host.Tests/XmppLocalRoomTests.cs changes the affiliation during delivery. |
+| Expiry cleanup — Eve.Market/MarketTrading.cs and Eve.Services.Market/MarketExpiryWorker.cs | 29, 31 days | No scheduled purge | 1 daily DELETE | Eve.Market.Tests/ExpiryTests.cs checks age, redelivery, restart, placement replay and wallet balance. |
+
+### Existing bounded paths
+
+* GetFittings reads one ordered query. A personal inventory root reads one item query. GetAssetInventory reads offices, owned items and type metadata in groups. Asset authorization and specialized wrap providers are separate.
+* GetMailHeaders and SyncMail take one mail snapshot. ReadKillmailHistoryAsync issues one paged query. GetPlanetsForChar reads one colony summary query and at most one catalog query for cache misses.
+* HostServer uses nonblocking queue admission. Defaults are 512 packets or 8 MiB per session. A failed reservation disconnects that session with OutgoingOverloaded. The front also has a shared 8,192-packet and 64 MiB budget. XmppListener closes a connection when its 2,048-stanza queue fills. These are existing limits. Socket overload was not exercised here.
+
+### Retention and remaining work
+
+The 30-day interval preserves a month of acknowledged expiry results for diagnosis. Safety comes from the persisted terminal order, its matching issuance key and the book and order locks on replay. A pending notice is never eligible. Replaying expiry on a terminal order cannot refund it again. Placement, modification and general RPC keys do not have a proven retry horizon. Removing them solely by age can admit another economic operation. Event publication, storyline, project rewards and SKINR receipts also lack a demonstrated safe cutoff. Webhook receipts already have an age cleanup on delivery.
+
+The counts do not cover every branch of every RPC. In particular, per-fill settlement, per-item custody, special mail workflows, cold watchlist fallback and capital facility restrictions need further investigation. No live server, client or database was used.
+
+## Rust measurements
+
+The synthetic benchmarks use a debug build on a shared machine. Timings are medians, not throughput guarantees. Release builds timed out.
+
+| Path | Size | Before | After | Change and check |
+| --- | --- | --- | --- | --- |
+| crates/eve-sim/src/lib.rs and benches/link_frames.rs | 2,048 notifications, 256 payload bytes each | 3.10 / 5.81 ms | 2.80 / 4.90 ms | Two runs comparing new and retained buffers. The 512-recipient result varied in direction. Reuse storage per connection, release oversized capacity after writing. The focused test checks exact bytes across an empty batch and storage reuse. |
+| crates/eve-space/src/scene/collision_index.rs | 16 / 512 / 2,048 bodies | 0.028 / 5.60 / 24.76 ms | 0.022 / 2.13 / 18.81 ms | Break equal-axis ties using the next widest axis. The focused test compares all candidates in order with an exhaustive scan. These figures cover tree build and queries on a regular grid, not a full physics tick. |
+
+Client references include fittingSvc.py (SaveManyFittings), fleetSvc.py (OnFleetBroadcast), member_list_entry.py (OnContactLoggedOn), industrySvc.py (GetJobsByOwner), marketsvc.py (GetOrders) and bco_members.py (GetMembersByIds). The read-only reference service paths include charFittingMgrService.js, fleetRuntime.js, industryManagerService.js and contractRuntimeState.js. No wire protocol change is intended.

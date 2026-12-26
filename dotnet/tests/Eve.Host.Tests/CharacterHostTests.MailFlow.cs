@@ -122,6 +122,40 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Sending_to_multiple_direct_recipients_validates_the_list_in_one_read()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var sender = await rig.CreateCharacterAsync();
+        var session = OpenMailSession(rig, sender, 88_064);
+        var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+        var recipients = new List<long>();
+        for (var i = 0; i < 8; i++) recipients.Add(await rig.CreateCharacterAsync());
+        foreach (var count in new[] { 2, 8 })
+        {
+            var reads = 0;
+            using var trace = new Activity("direct mail").Start();
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == trace.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                        sql.Contains($"FROM {rig.CharactersSchema}.characters WHERE id = ANY($1)", StringComparison.Ordinal))
+                        Interlocked.Increment(ref reads);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var id = Integer(await SendMailFlowAsync(dispatcher, session, recipients.Take(count).ToArray()));
+            Assert.True(id > 0);
+            Assert.Equal(1, reads);
+            var boxes = (await ReadGameStoreTableAsync(rig, "mail"))["mailboxes"]!;
+            foreach (var recipient in recipients.Take(count))
+                Assert.NotNull(boxes[recipient.ToString()]!["statuses"]![id.ToString()]);
+        }
+    }
+
+    [PgFact]
     public async Task Mailing_list_create_is_durable_without_reading_the_mail_table_back()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

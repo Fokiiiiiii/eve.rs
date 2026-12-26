@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Corporations;
 using Eve.Data;
@@ -61,14 +62,32 @@ public sealed class CorporationBulkMembersHostWireTests
             session.Set("charid", new PyLong(founder));
             session.Set("corpid", new PyLong(corporation.Id));
             var dispatcher = new PacketDispatcher(registry, () => now);
-            var ids = new PyList(Enumerable.Range(1, 500)
-                .Select(id => (PyValue)new PyLong(20_000_000L + id))
-                .Append(new PyLong(founder)).ToArray());
-            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetMembersByIds", ids), session));
-
-            var result = Assert.IsType<PyList>(Result(Assert.Single(capture.Packets)));
-            var row = Assert.IsType<PyPackedRow>(Assert.Single(result.Items));
-            Assert.Equal(founder, Assert.IsType<PyInt>(row.Values[0]).Value);
+            foreach (var count in new[] { 2, 501 })
+            {
+                var ids = new PyList(Enumerable.Range(1, count - 1)
+                    .Select(id => (PyValue)new PyLong(20_000_000L + id))
+                    .Append(new PyLong(founder)).ToArray());
+                var reads = 0;
+                using var trace = new Activity("member list").Start();
+                using var listener = new ActivityListener
+                {
+                    ShouldListenTo = source => source.Name == "Npgsql",
+                    Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                    ActivityStopped = activity =>
+                    {
+                        if (activity.TraceId == trace.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                            sql.Contains("id=ANY($2)", StringComparison.Ordinal))
+                            Interlocked.Increment(ref reads);
+                    },
+                };
+                ActivitySource.AddActivityListener(listener);
+                Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("GetMembersByIds", ids), session));
+                Assert.Equal(2, reads);
+                var result = Assert.IsType<PyList>(Result(Assert.Single(capture.Packets)));
+                var row = Assert.IsType<PyPackedRow>(Assert.Single(result.Items));
+                Assert.Equal(founder, Assert.IsType<PyInt>(row.Values[0]).Value);
+                capture.Packets.Clear();
+            }
         }
         finally
         {

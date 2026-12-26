@@ -55,6 +55,38 @@ public class ExpiryTests
     }
 
     [PgFact]
+    public async Task Receipt_cleanup_keeps_pending_notices_and_placement_keys_and_cannot_refund_again()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor();
+        var request = r.Buy(actor, 10, 5, days: 1);
+        var placed = await r.Trading.PlaceAsync(request, "keep-placement");
+        var id = placed.OrderId!.Value;
+        r.Now += Day + Grace;
+        var expired = Assert.IsType<MarketReceipt>(await r.Trading.ExpireOrderAsync(id));
+        var refunded = (await r.WalletStore.GetAsync(actor))!.Isk;
+
+        async Task<long> CountAsync()
+        {
+            await using var query = r.Source.CreateCommand($"SELECT count(*) FROM {r.MarketSchema}.commands WHERE operation_key=$1");
+            query.Parameters.AddWithValue(expired.OperationKey);
+            return (long)(await query.ExecuteScalarAsync())!;
+        }
+
+        r.Now += 29 * Day;
+        await r.Scheduler.RunDueAsync();
+        Assert.Equal(1, await CountAsync());
+        Assert.Single(r.Announcements);
+        r.Now += 2 * Day;
+        await r.Scheduler.RunDueAsync();
+        Assert.Equal(0, await CountAsync());
+        await r.Restart();
+        Assert.Null(await r.Trading.ExpireOrderAsync(id));
+        Assert.Equal(id, (await r.Trading.PlaceAsync(request, "keep-placement")).OrderId);
+        Assert.Equal(refunded, (await r.WalletStore.GetAsync(actor))!.Isk);
+    }
+
+    [PgFact]
     public async Task An_expired_sell_returns_its_stack_once()
     {
         await using var r = await TradeRig.Create();

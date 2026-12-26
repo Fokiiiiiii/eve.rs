@@ -129,14 +129,12 @@ public sealed partial class PgCharacterStore
         CancellationToken cancellationToken = default)
     {
         var characters = new List<Character>();
-        foreach (var batch in characterIds.Distinct().Chunk(500))
-        {
-            await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.characters WHERE corporation_id=$1 AND id=ANY($2) AND deleted_at IS NULL ORDER BY id");
-            command.Parameters.Add(new NpgsqlParameter { Value = corporationId });
-            command.Parameters.Add(new NpgsqlParameter { Value = batch });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken)) characters.Add(Read(reader));
-        }
+        if (characterIds.Count == 0) return characters;
+        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.characters WHERE corporation_id=$1 AND id=ANY($2) AND deleted_at IS NULL ORDER BY id");
+        command.Parameters.AddWithValue(corporationId);
+        command.Parameters.AddWithValue(characterIds.Distinct().ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) characters.Add(Read(reader));
         return characters;
     }
 

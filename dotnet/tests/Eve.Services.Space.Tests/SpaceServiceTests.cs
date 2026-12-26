@@ -4867,6 +4867,52 @@ public class SpaceServiceTests
         Assert.False(Eve.Services.Space.FleetStore.IsValidAssignment(Eve.Services.Space.FleetStore.Leader, 10, 20));
     }
 
+    private sealed class FleetNoticeSink : IPacketSink
+    {
+        public List<PyBuffer> Bodies { get; } = [];
+
+        public void Send(PyValue packet)
+        {
+            var fields = (PyTuple)((PyObject)packet).Args;
+            var payload = (PyTuple)fields.Items[4];
+            Bodies.Add((PyBuffer)((PyTuple)payload.Items[0]).Items[1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(64)]
+    public async Task Fleet_joins_read_skills_once_and_share_each_body_in_order(int count)
+    {
+        var members = Enumerable.Range(1, count).Select(id =>
+            new FleetMemberSnapshot(id, 10, 20, FleetStore.Member, 0)).ToArray();
+        var sessions = members.ToDictionary(member => member.CharacterId,
+            member => new ClientSession(new FleetNoticeSink()) { CharacterId = member.CharacterId });
+        var before = new FleetSnapshot(1, null, members, [], []);
+        var after = before with { Members = [.. members, members[0] with { CharacterId = 101 }, members[0] with { CharacterId = 102 }] };
+        var reads = 0;
+        var service = new FleetObjectService(null!, () => 0, id => sessions.GetValueOrDefault(id),
+            memberSkillsForMembers: (ids, _) =>
+            {
+                reads++;
+                Assert.Equal(new long[] { 101, 102 }, ids);
+                return Task.FromResult<IReadOnlyDictionary<long, IReadOnlyList<int>>>(
+                    ids.ToDictionary(id => id, _ => (IReadOnlyList<int>)new[] { 1, 2, 3 }));
+            });
+        await service.PublishMemberChangesAsync(sessions[1], 1, before, after, default);
+        Assert.Equal(1, reads);
+        var first = Assert.IsType<FleetNoticeSink>(sessions[1].Sink).Bodies;
+        Assert.Equal(2, first.Count);
+        Assert.NotEqual(first[0], first[1]);
+        foreach (var session in sessions.Values)
+        {
+            var bodies = Assert.IsType<FleetNoticeSink>(session.Sink).Bodies;
+            Assert.Equal(2, bodies.Count);
+            Assert.Same(first[0], bodies[0]);
+            Assert.Same(first[1], bodies[1]);
+        }
+    }
+
     [Fact]
     public void Fleet_broadcasts_follow_the_command_chain()
     {

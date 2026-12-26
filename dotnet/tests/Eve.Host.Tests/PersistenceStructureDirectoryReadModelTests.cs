@@ -123,6 +123,51 @@ public sealed class PersistenceStructureDirectoryReadModelTests
         Assert.Equal(new PyInt(50), Field(record, "liquidOzoneQty"));
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(128)]
+    public async Task Market_visibility_matches_single_checks_with_one_snapshot_per_table(int count)
+    {
+        const long corporation = 98000001;
+        var ids = Enumerable.Range(1, count).Select(n => 1_000_000_000_000L + n).ToArray();
+        var structures = new JsonObject();
+        foreach (var id in ids)
+            structures[id.ToString()] = new JsonObject
+            {
+                ["typeID"] = 35832,
+                ["solarSystemID"] = 30000142,
+                ["ownerCorpID"] = corporation,
+                ["state"] = StructureState.ShieldVulnerable,
+                ["serviceStates"] = new JsonObject
+                {
+                    [StructureServiceIds.Market.ToString()] = id % 2 == 0 ? ServiceState.Online : ServiceState.Offline,
+                },
+            };
+        var reads = new List<string>();
+        var affiliations = 0;
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) =>
+            {
+                reads.Add(table);
+                return Task.FromResult(table == "structures" ? structures : new JsonObject());
+            },
+            (_, _) =>
+            {
+                affiliations++;
+                return Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null));
+            }, null!, null);
+        var expected = new HashSet<long>();
+        foreach (var id in ids)
+            if (await directory.CharacterHasServiceAsync(90000001, id, StructureServiceIds.Market, default))
+                expected.Add(id);
+        reads.Clear();
+        affiliations = 0;
+        var actual = await directory.AccessibleMarketsAsync(90000001, ids, default);
+        Assert.True(expected.SetEquals(actual));
+        Assert.Equal(new[] { "structures", "structureProfiles", "accessGroups" }, reads);
+        Assert.Equal(1, affiliations);
+    }
+
     [Fact]
     public async Task Normal_upwell_hulls_supply_docking_and_standard_services_without_module_rows()
     {

@@ -6,6 +6,7 @@ namespace Eve.Services.Market;
 public sealed class MarketExpiryWorker
 {
     public const string OrderKind = "market.order.expire";
+    private const string CleanupKind = "market.expiry.cleanup";
     public const string SweepKind = "market.expiry.sweep";
     public const long SweepEveryMs = 60_000;
     public const long ReadSweepThrottleMs = 1_000;
@@ -41,13 +42,16 @@ public sealed class MarketExpiryWorker
     }
 
     /// <summary>
-    /// Registers the two job kinds, schedules the minute sweep and gives every open resting order its job (a restart resumes the expiry).
+    /// Registers expiry and receipt maintenance, schedules the minute sweep and gives every open resting order its job (a restart resumes the expiry).
     /// Call once, when the host composes the market; the scheduler then runs the jobs.
     /// </summary>
     public async Task StartAsync(CancellationToken token = default)
     {
         _scheduler.Register(OrderKind, ExpireOrderJobAsync);
         _scheduler.Register(SweepKind, async (_, cancellation) => await SweepAsync(cancellation));
+        _scheduler.Register(CleanupKind, async (job, cancellation) =>
+            await _trading.PurgeExpiryReceiptsAsync(job.Connection, job.Transaction, _now() - 30L * 86_400_000, cancellation));
+        await _scheduler.EnsureRecurringAsync(CleanupKind, "cleanup", TimeSpan.FromDays(1), null, token);
         await _scheduler.EnsureRecurringAsync(SweepKind, "sweep", TimeSpan.FromMilliseconds(SweepEveryMs), null, token);
         foreach (var (orderId, expiresMs) in await _trading.OpenRestingExpiriesAsync(token))
             await _scheduler.ScheduleAsync(new JobSpec(OrderKind, expiresMs + MarketExpiry.GraceMs)

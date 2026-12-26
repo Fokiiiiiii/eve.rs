@@ -927,6 +927,10 @@ public sealed partial class FleetObjectService
         };
         var onGrid = range == 2 && bubbleRecipients is not null
             ? await bubbleRecipients(call.Session, call.Cancellation) : null;
+        var notice = new ClientNotification.Prepared("OnFleetBroadcast", "fleetid",
+            new PyStr(name), new PyInt((int)scope.Value), new PyLong(senderId),
+            systemId is { } currentSystem ? new PyLong(currentSystem) : PyNone.Instance,
+            WireId(Number(call.Arg(2))), WireId(Number(call.Arg(3))));
         foreach (var member in snapshot.Members)
         {
             if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
@@ -943,10 +947,7 @@ public sealed partial class FleetObjectService
                 if (!sameGrid) continue;
             }
 
-            recipient.SendNotification("OnFleetBroadcast", "fleetid",
-                new PyStr(name), new PyInt((int)scope.Value), new PyLong(senderId),
-                systemId is { } currentSystem ? new PyLong(currentSystem) : PyNone.Instance,
-                WireId(Number(call.Arg(2))), WireId(Number(call.Arg(3))));
+            recipient.SendNotification(notice);
         }
     }
 
@@ -977,9 +978,7 @@ public sealed partial class FleetObjectService
         if (!await store.SetMotdAsync(fleetId, CharacterId(call.Session), motd, call.Cancellation)) return None;
         var snapshot = await store.SnapshotAsync(fleetId, call.Cancellation);
         if (snapshot is not null)
-            foreach (var member in snapshot.Members)
-                (member.CharacterId == CharacterId(call.Session) ? call.Session : sessionForCharacter?.Invoke(member.CharacterId))
-                    ?.SendNotification("OnFleetMotdChanged", "fleetid", new PyWString(motd), PyBool.True);
+            NotifyFleetMembers(snapshot, call.Session, "OnFleetMotdChanged", new PyWString(motd), PyBool.True);
         return None;
     }
 
@@ -1010,22 +1009,19 @@ public sealed partial class FleetObjectService
 
     internal void NotifyFleetOptionsChanged(long fleetId, FleetSnapshot before, FleetSnapshot after, ClientSession issuer)
     {
-        var oldOptions = FleetOptionsValue(before);
-        var newOptions = FleetOptionsValue(after);
-        foreach (var member in after.Members)
-            (member.CharacterId == CharacterId(issuer) ? issuer : sessionForCharacter?.Invoke(member.CharacterId))
-                ?.SendNotification("OnFleetOptionsChanged", "fleetid", oldOptions, newOptions);
+        NotifyFleetMembers(after, issuer, "OnFleetOptionsChanged", FleetOptionsValue(before), FleetOptionsValue(after));
     }
 
     internal void NotifyFleetMembers(FleetSnapshot snapshot, ClientSession issuer, string notificationName, params PyValue[] args)
     {
+        var notice = new ClientNotification.Prepared(notificationName, "fleetid", args);
         foreach (var member in snapshot.Members)
         {
             var recipient = member.CharacterId == CharacterId(issuer)
                 ? issuer
                 : sessionForCharacter?.Invoke(member.CharacterId);
             if (recipient?.CharacterId == member.CharacterId)
-                recipient.SendNotification(notificationName, "fleetid", args);
+                recipient.SendNotification(notice);
         }
     }
 
@@ -1043,14 +1039,15 @@ public sealed partial class FleetObjectService
             .Cast<ClientSession>()
             .Distinct()
             .ToArray();
+        var notice = new ClientNotification.Prepared("OnFleetMemberChanged", "fleetid",
+            new PyLong(newMember.CharacterId), new PyLong(fleetId),
+            new PyLong(oldMember.WingId), new PyLong(oldMember.SquadId),
+            new PyInt(oldMember.Role), new PyInt(oldMember.Job), MemberOptOutsValue(oldMember),
+            new PyLong(newMember.WingId), new PyLong(newMember.SquadId),
+            new PyInt(newMember.Role), new PyInt(newMember.Job), MemberOptOutsValue(newMember),
+            after.Members.Count == 1 ? PyBool.True : PyBool.False);
         foreach (var recipient in recipients)
-            recipient.SendNotification("OnFleetMemberChanged", "fleetid",
-                new PyLong(newMember.CharacterId), new PyLong(fleetId),
-                new PyLong(oldMember.WingId), new PyLong(oldMember.SquadId),
-                new PyInt(oldMember.Role), new PyInt(oldMember.Job), MemberOptOutsValue(oldMember),
-                new PyLong(newMember.WingId), new PyLong(newMember.SquadId),
-                new PyInt(newMember.Role), new PyInt(newMember.Job), MemberOptOutsValue(newMember),
-                after.Members.Count == 1 ? PyBool.True : PyBool.False);
+            recipient.SendNotification(notice);
     }
 
     private static PyValue FleetOptionsValue(FleetSnapshot snapshot) => Py.KeyVal([
@@ -1145,38 +1142,37 @@ public sealed partial class FleetObjectService
             else if (change.Old is null) SetSession(session, fleetId, change.New);
         }
 
+        var joining = changes.Where(change => change.Old is null && change.New is not null)
+            .Select(change => change.CharacterId).ToArray();
+        IReadOnlyDictionary<long, IReadOnlyList<int>>? skills = null;
         foreach (var change in changes)
         {
-            PyValue? joinedValue = null;
+            ClientNotification.Prepared notice;
+            if (change.Old is null && change.New is { } joined)
+            {
+                if (!recipients.Any(recipient => CharacterId(recipient) is > 0 and var id &&
+                    (oldMembers.ContainsKey(id) || newMembers.ContainsKey(id)))) continue;
+                skills ??= await ReadMemberSkillsAsync(joining, cancellationToken);
+                notice = new("OnFleetJoin", "fleetid", MemberValue(joined, skills[joined.CharacterId]));
+            }
+            else if (change.New is null)
+                notice = new("OnFleetLeave", "fleetid", new PyLong(change.CharacterId));
+            else
+                notice = new("OnFleetMemberChanged", "fleetid",
+                    new PyLong(change.CharacterId), new PyLong(fleetId),
+                    NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
+                    NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
+                    change.Old is null ? PyNone.Instance : MemberOptOutsValue(change.Old),
+                    NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
+                    NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOutsValue(change.New),
+                    after.Count == 1 ? PyBool.True : PyBool.False);
             foreach (var recipient in recipients)
             {
                 var recipientId = CharacterId(recipient);
                 if (recipientId <= 0 || !oldMembers.ContainsKey(recipientId) && !newMembers.ContainsKey(recipientId))
                     continue;
-
-                if (change.Old is null && change.New is { } joined)
-                {
-                    if (joinedValue is null)
-                    {
-                        var skills = await ReadMemberSkillsAsync([joined.CharacterId], cancellationToken);
-                        joinedValue = MemberValue(joined, skills[joined.CharacterId]);
-                    }
-                    recipient.SendNotification("OnFleetJoin", "fleetid", joinedValue);
-                }
-                else if (change.New is null)
-                {
-                    if (recipientId == suppressLeaveNotificationForCharacterId) continue;
-                    recipient.SendNotification("OnFleetLeave", "fleetid", new PyLong(change.CharacterId));
-                }
-                else
-                    recipient.SendNotification("OnFleetMemberChanged", "fleetid",
-                        new PyLong(change.CharacterId), new PyLong(fleetId),
-                        NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
-                        NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
-                        change.Old is null ? PyNone.Instance : MemberOptOutsValue(change.Old),
-                        NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
-                        NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOutsValue(change.New),
-                        after.Count == 1 ? PyBool.True : PyBool.False);
+                if (change.New is null && recipientId == suppressLeaveNotificationForCharacterId) continue;
+                recipient.SendNotification(notice);
             }
         }
 

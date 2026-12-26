@@ -167,31 +167,17 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     private async Task<IReadOnlyList<(MarketOrder Order,long Quantity)>> VisibleSummaries(
         long actorId,IReadOnlyList<(MarketOrder Order,long Quantity)> rows,CancellationToken token)
     {
-        var access=new Dictionary<long,bool>();
-        var visible=new List<(MarketOrder Order,long Quantity)>(rows.Count);
-        foreach (var row in rows)
-        {
-            var locationId=row.Order.Location.StationId;
-            if (!access.TryGetValue(locationId,out var allowed))
-                access[locationId]=allowed=await trading.CanViewAtAsync(actorId,locationId,token);
-            if (allowed) visible.Add(row);
-        }
+        var access = await trading.VisibleLocationsAsync(actorId, rows.Select(row => row.Order.Location.StationId), token);
+        var visible = rows.Where(row => access.Contains(row.Order.Location.StationId));
         return visible.GroupBy(row => row.Order.TypeId).Select(group =>
             group.OrderBy(row => row.Order.Price).ThenBy(row => row.Order.IssuedMs).ThenBy(row => row.Order.Id).First()).ToArray();
     }
 
     private async Task<IReadOnlyList<MarketOrder>> VisibleOrders(
-        long actorId,IReadOnlyList<MarketOrder> rows,CancellationToken token,Dictionary<long,bool>? access=null)
+        long actorId,IReadOnlyList<MarketOrder> rows,CancellationToken token)
     {
-        access ??= new();
-        var visible=new List<MarketOrder>(rows.Count);
-        foreach (var row in rows)
-        {
-            var locationId=row.Location.StationId;
-            if (!access.TryGetValue(locationId,out var allowed))
-                access[locationId]=allowed=await trading.CanViewAtAsync(actorId,locationId,token);
-            if (allowed) visible.Add(row);
-        }
+        var access = await trading.VisibleLocationsAsync(actorId, rows.Select(row => row.Location.StationId), token);
+        var visible = rows.Where(row => access.Contains(row.Location.StationId)).ToArray();
         return visible;
     }
 
@@ -328,10 +314,13 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
 
     private async ValueTask<PyValue> CachedOrderBook(ServiceCall call,MarketBook book,MarketLocation viewer)
     {
-        Dictionary<long,bool> access=new();
         if (call.Session.CharacterId is { } actorId)
-            book=new MarketBook(await VisibleOrders(actorId,book.Asks,call.Cancellation,access),
-                await VisibleOrders(actorId,book.Bids,call.Cancellation,access));
+        {
+            var access = await trading.VisibleLocationsAsync(actorId,
+                book.Asks.Concat(book.Bids).Select(order => order.Location.StationId), call.Cancellation);
+            book = new MarketBook(book.Asks.Where(order => access.Contains(order.Location.StationId)).ToArray(),
+                book.Bids.Where(order => access.Contains(order.Location.StationId)).ToArray());
+        }
         // The client remembers the first policy per method. Structure access can change without an order mutation.
         var time=now();
         return ObjectCaching.MethodResult(MarketWire.Orders(book,topology,viewer,time),

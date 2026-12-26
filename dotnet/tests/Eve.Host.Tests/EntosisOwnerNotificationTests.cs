@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Characters;
@@ -104,6 +105,38 @@ public sealed class EntosisOwnerNotificationTests
         await bus.PumpAsync();
         Assert.Equal(2, (await RecordsAsync(source, mailStore, member)).Length);
         Assert.Equal(2, (await RecordsAsync(source, mailStore, otherMember)).Length);
+
+        foreach (var count in new[] { 2, 64 })
+        {
+            var ids = Enumerable.Range(1, count).Select(i => 101000000L + i).ToArray();
+            var operation = $"group:{count}";
+            using var trace = new Activity("mailbox delivery").Start();
+            var boxReads = 0;
+            var allocations = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId != trace.TraceId || activity.GetTagItem("db.query.text") is not string sql) return;
+                    if (sql.Contains("doc::text FROM", StringComparison.Ordinal) &&
+                        sql.Contains("notifications", StringComparison.Ordinal))
+                        Interlocked.Increment(ref boxReads);
+                    if (sql.Contains("nextval(", StringComparison.Ordinal))
+                        Interlocked.Increment(ref allocations);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var start = liveNotifications.Count;
+            Assert.Equal(count, await mailbox.WriteNotificationsAsync(DefenderAlliance, 147, 6, ids.Reverse(), operation, new()));
+            Assert.Equal(1, boxReads);
+            Assert.Equal(1, allocations);
+            Assert.Equal(0, await mailbox.WriteNotificationsAsync(DefenderAlliance, 147, 6, ids, operation, new()));
+            Assert.Equal(2, boxReads);
+            Assert.Equal(1, allocations);
+            Assert.Equal(ids, liveNotifications.Skip(start).Select(row => row.RecipientId));
+        }
 
         var beforeProbe = liveNotifications.Count;
         Assert.Equal(1, await mailbox.WriteNotificationsAsync(

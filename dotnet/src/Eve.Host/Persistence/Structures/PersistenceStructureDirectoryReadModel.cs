@@ -897,11 +897,30 @@ public async ValueTask<bool> IsValidWarHQAsync(
 
     private static bool IsDockableUpwellGroup(long groupId) => groupId is 1404 or 1406 or 1657;
 
+    internal async ValueTask<IReadOnlySet<long>> AccessibleMarketsAsync(long characterId, long[] ids, CancellationToken token)
+    {
+        var visible = new HashSet<long>();
+        if (characterId <= 0 || ids.Length == 0) return visible;
+        var structures = await readTable("structures", token);
+        var shared = (await readTable("structureProfiles", token), await readTable("accessGroups", token),
+            await affiliationOf(characterId, token));
+        foreach (var id in ids)
+        {
+            if (structures[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject row) continue;
+            var context = await ReadStructureSettingsContextAsync(characterId, id, token, row, shared);
+            if (context is { } access && HasService(access, StructureServiceIds.Market, null,
+                HasStandardHullServices(Integer(row["typeID"]))))
+                visible.Add(id);
+        }
+        return visible;
+    }
+
     internal async ValueTask<StructureSettingsContext?> ReadStructureSettingsContextAsync(
         long characterId,
         long structureId,
         CancellationToken cancellationToken,
-        JsonObject? structure = null)
+        JsonObject? structure = null,
+        (JsonObject Profiles, JsonObject Groups, Eve.Relations.Affiliation Affiliation)? shared = null)
     {
         if (characterId <= 0 || structureId <= 0)
             return null;
@@ -918,7 +937,7 @@ public async ValueTask<bool> IsValidWarHQAsync(
         var profileId = Integer(structure["profileID"]);
         if (profileId < 0)
             return null;
-        var profileState = await readTable("structureProfiles", cancellationToken);
+        var profileState = shared?.Profiles ?? await readTable("structureProfiles", cancellationToken);
         var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
         JsonObject? profile = profileId > 0
             ? profiles[profileId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject
@@ -950,8 +969,8 @@ public async ValueTask<bool> IsValidWarHQAsync(
             profile["settingsBySettingID"] = new JsonObject();
         }
 
-        var accessGroupState = await readTable("accessGroups", cancellationToken);
-        var affiliation = await affiliationOf(characterId, cancellationToken);
+        var accessGroupState = shared?.Groups ?? await readTable("accessGroups", cancellationToken);
+        var affiliation = shared?.Affiliation ?? await affiliationOf(characterId, cancellationToken);
         return new StructureSettingsContext(
             structure,
             profile,

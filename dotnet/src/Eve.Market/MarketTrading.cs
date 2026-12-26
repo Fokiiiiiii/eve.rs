@@ -145,6 +145,20 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
     public async Task<MarketLocation> RequireMarketLocationAsync(long actorId,long locationId,CancellationToken token = default) =>
         (await ResolveVenueAsync(actorId,locationId,true,token)).Location;
 
+    public async Task<IReadOnlySet<long>> VisibleLocationsAsync(long actorId, IEnumerable<long> locations, CancellationToken token)
+    {
+        var visible = new HashSet<long>();
+        var structures = new HashSet<long>();
+        foreach (var id in locations)
+        {
+            if (stations.Get(id) is not null) visible.Add(id);
+            else if (id > 0) structures.Add(id);
+        }
+        if (structures.Count > 0 && StructureDirectory is { } directory)
+            visible.UnionWith(await directory.AccessibleMarketsAsync(actorId, structures.ToArray(), token));
+        return visible;
+    }
+
     public async Task<bool> CanViewAtAsync(long actorId,long locationId,CancellationToken token = default)
     {
         if (stations.Get(locationId) is not null) return true;
@@ -1045,6 +1059,21 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
         if (await ExpiryStateAsync(orderId,token) is not { State: 0 } state) return null;
         try { return await CloseAsync(0,orderId,ExpiryKey(orderId,state.IssuedMs),CloseCause.GoodsMissing,token); }
         catch (MarketError error) when (error.Code is "MARKET_ORDER_NOT_ACTIVE") { return null; }
+    }
+
+    // The order remains terminal under the book and row locks, even if the expiry job runs again.
+    // Placement keys have no equivalent guard, and an unacknowledged receipt is still an outbox entry.
+    public async Task PurgeExpiryReceiptsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long beforeMs, CancellationToken token)
+    {
+        await using var command = Command(connection, transaction, $"""
+            DELETE FROM {Schema}.commands c USING {Schema}.orders o
+            WHERE c.time_ms < $1 AND NOT c.expiry_notice_pending
+              AND o.state = 2 AND NOT o.is_npc
+              AND c.operation_key = 'expiry:' || o.id || ':' || o.issued_ms
+              AND c.result->>'OrderId' = o.id::text
+            """, beforeMs);
+        await command.ExecuteNonQueryAsync(token);
     }
 
     private static string ExpiryKey(long orderId,long issuedMs) => $"expiry:{orderId}:{issuedMs}";

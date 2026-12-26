@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Data;
 using Npgsql;
 
@@ -97,6 +98,50 @@ public class SavedFittingStoreTests : IAsyncLifetime
         var (name, description) = SavedFittingRules.Normalize("  " + new string('n', 60) + "  ", new string('d', 600));
         Assert.Equal(50, name.Length);
         Assert.Equal(500, description.Length);
+    }
+
+    [PgFact]
+    public async Task Fitting_and_bank_writes_keep_input_order_and_one_insert_per_batch()
+    {
+        var (source, schema) = await FreshAsync();
+        var fittings = new PgSavedFittingStore(source, schema);
+        var modules = new PgModuleStateStore(source, schema);
+        foreach (var size in new[] { 2, 128 })
+        {
+            var drafts = Enumerable.Range(1, size).Select(i => Draft with { Name = $"Fit {size - i}" }).ToArray();
+            var slaves = Enumerable.Range(1, size).Select(i => 100L + i).ToArray();
+            using var trace = new Activity("fitting writes").Start();
+            var inserts = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == trace.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                        sql.Contains($"INSERT INTO {schema}.", StringComparison.Ordinal))
+                        Interlocked.Increment(ref inserts);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var ids = await fittings.SaveManyAsync(FittingOwnerScope.Character, Character + size, drafts, 500, Now);
+            Assert.Equal(1, inserts);
+            var rows = await fittings.ListAsync(FittingOwnerScope.Character, Character + size);
+            Assert.Equal(ids!, rows.Select(row => row.FittingId));
+            Assert.Equal(drafts.Select(draft => draft.Name), rows.Select(row => row.Draft.Name));
+            await modules.UpdateWeaponBanksAsync(9001, _ => new Dictionary<long, IReadOnlyList<long>>
+            {
+                [100] = slaves.Reverse().ToArray(),
+            });
+            Assert.Equal(2, inserts);
+            Assert.Equal(slaves, (await modules.WeaponBanksAsync(9001))[100]);
+            await using var connection = await source.OpenConnectionAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            await modules.RemoveFromWeaponBanksAsync(connection, tx, 9001, 100);
+            await tx.CommitAsync();
+            Assert.Equal(3, inserts);
+            Assert.Equal(slaves[1..], (await modules.WeaponBanksAsync(9001))[slaves[0]]);
+        }
     }
 
     [PgFact]

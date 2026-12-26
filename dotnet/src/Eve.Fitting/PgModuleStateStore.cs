@@ -119,22 +119,7 @@ public sealed class PgModuleStateStore
             delete.Parameters.Add(new NpgsqlParameter { Value = shipId });
             await delete.ExecuteNonQueryAsync(cancellationToken);
         }
-        await using (var insert = new NpgsqlCommand($"INSERT INTO {_schema}.weapon_bank (ship_id, master_module_id, slave_module_id) VALUES ($1, $2, $3)", connection, transaction))
-        {
-            var ship = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
-            var master = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
-            var slave = insert.Parameters.Add(string.Empty, NpgsqlTypes.NpgsqlDbType.Bigint);
-            ship.Value = shipId;
-            foreach (var pair in next.OrderBy(pair => pair.Key))
-            {
-                master.Value = pair.Key;
-                foreach (var slaveId in pair.Value.Order())
-                {
-                    slave.Value = slaveId;
-                    await insert.ExecuteNonQueryAsync(cancellationToken);
-                }
-            }
-        }
+        await InsertBanksAsync(connection, transaction, shipId, next, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return next;
     }
@@ -172,20 +157,19 @@ public sealed class PgModuleStateStore
             delete.Parameters.Add(new NpgsqlParameter { Value = shipId });
             await delete.ExecuteNonQueryAsync(cancellationToken);
         }
-        await using var insert = new NpgsqlCommand($"INSERT INTO {_schema}.weapon_bank (ship_id, master_module_id, slave_module_id) VALUES ($1, $2, $3)", connection, transaction);
-        insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
-        insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
-        insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint });
-        foreach (var (master, slaves) in next)
-        {
-            insert.Parameters[0].Value = shipId;
-            insert.Parameters[1].Value = master;
-            foreach (var slave in slaves)
-            {
-                insert.Parameters[2].Value = slave;
-                await insert.ExecuteNonQueryAsync(cancellationToken);
-            }
-        }
+        await InsertBanksAsync(connection, transaction, shipId, next, cancellationToken);
+    }
+
+    private async Task InsertBanksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
+        IReadOnlyDictionary<long, IReadOnlyList<long>> banks, CancellationToken cancellationToken)
+    {
+        var pairs = banks.SelectMany(bank => bank.Value.Select(slave => (Master: bank.Key, Slave: slave))).ToArray();
+        if (pairs.Length == 0) return;
+        await Sql.ExecuteAsync(connection, transaction, $"""
+            INSERT INTO {_schema}.weapon_bank (ship_id, master_module_id, slave_module_id)
+            SELECT $1, master, slave FROM unnest($2::bigint[], $3::bigint[]) AS bank(master, slave)
+            ORDER BY master, slave
+            """, cancellationToken, shipId, pairs.Select(pair => pair.Master).ToArray(), pairs.Select(pair => pair.Slave).ToArray());
     }
 
     private async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> WeaponBanksAsync(

@@ -195,8 +195,7 @@ public sealed class IndustryJobsService : IService
     private readonly Func<long> currentFileTime;
     private readonly Func<ServiceCall, JsonObject, bool>? canViewStarbaseJob;
     private readonly Func<long, bool>? isStarbaseFacilityOnline;
-    private readonly Func<ServiceCall, JsonObject, CancellationToken, ValueTask<bool>>? canViewStarbaseJobAsync;
-    private readonly Func<long, CancellationToken, ValueTask<bool?>>? isStarbaseFacilityOnlineAsync;
+    private readonly Func<ServiceCall, long, long[], ValueTask<IReadOnlyDictionary<long, (long Tower, bool Online)>>>? readStarbases;
     private readonly Func<long, long, long, long>? resolveBlueprintLocationFlagID;
     private readonly Func<PyValue?, bool>? isAlphaClone;
     private readonly Func<long, long, CancellationToken, ValueTask<bool>>? canAccessCorporationJobs;
@@ -212,8 +211,7 @@ private readonly IIndustryJobOperations operations;
         Func<long, long, long, long>? resolveBlueprintLocationFlagID = null,
         Func<PyValue?, bool>? isAlphaClone = null,
         Func<long, long, CancellationToken, ValueTask<bool>>? canAccessCorporationJobs = null,
-        Func<ServiceCall, JsonObject, CancellationToken, ValueTask<bool>>? canViewStarbaseJobAsync = null,
-        Func<long, CancellationToken, ValueTask<bool?>>? isStarbaseFacilityOnlineAsync = null)
+        Func<ServiceCall, long, long[], ValueTask<IReadOnlyDictionary<long, (long Tower, bool Online)>>>? readStarbases = null)
     {
         ArgumentNullException.ThrowIfNull(readJobs);
         ArgumentNullException.ThrowIfNull(operations);
@@ -222,8 +220,7 @@ private readonly IIndustryJobOperations operations;
         this.currentFileTime = currentFileTime ?? (() => DateTime.UtcNow.ToFileTimeUtc());
         this.canViewStarbaseJob = canViewStarbaseJob;
         this.isStarbaseFacilityOnline = isStarbaseFacilityOnline;
-        this.canViewStarbaseJobAsync = canViewStarbaseJobAsync;
-        this.isStarbaseFacilityOnlineAsync = isStarbaseFacilityOnlineAsync;
+        this.readStarbases = readStarbases;
         this.resolveBlueprintLocationFlagID = resolveBlueprintLocationFlagID;
         this.isAlphaClone = isAlphaClone;
         this.canAccessCorporationJobs = canAccessCorporationJobs;
@@ -247,7 +244,7 @@ private readonly IIndustryJobOperations operations;
             var installerId = call.Args.Count == 0 ? characterId : Positive(call.Arg(0));
             if (characterId == 0 || installerId != characterId) return new PyDict([]);
             var query = new IndustryJobQuery(IndustryJobReadKind.ByInstaller, characterId, IncludeCompleted: false);
-            return await CountsAsync(await readJobs(query, call.Cancellation), characterId, call.Cancellation);
+            return Counts(await readJobs(query, call.Cancellation), characterId);
         }
 
         var jobId = Positive(call.Arg(0));
@@ -255,9 +252,9 @@ private readonly IIndustryJobOperations operations;
         {
             var table = await readJobs(new IndustryJobQuery(IndustryJobReadKind.ById, jobId), call.Cancellation);
             var job = Jobs(table)?[Key(jobId)] as JsonObject;
-            var visible = job is not null && !Pending(job) && await CanViewAsync(call, job) &&
-                await CanAccessOwnerAsync(call, Integer(job["ownerID"]));
-            return visible ? Job(job, await StatusAsync(job!, call.Cancellation)) : Job(null);
+            if (job is null || Pending(job) || !await CanAccessOwnerAsync(call, Integer(job["ownerID"]))) return Job(null);
+            var facilities = await StarbasesAsync(call, Integer(job["ownerID"]), [job]);
+            return VisibleStatus(call, job, facilities) is { } status ? Job(job, status) : Job(null);
         }
 
         var ownerId = jobId;
@@ -265,16 +262,15 @@ private readonly IIndustryJobOperations operations;
         var includeCompleted = JsSemantics.Truthy(call.Arg(1));
         var jobs = Jobs(await readJobs(new IndustryJobQuery(IndustryJobReadKind.ByOwner, ownerId, includeCompleted), call.Cancellation));
         var rows = new List<(long Id, PyValue Value)>();
-        if (jobs is not null)
-            foreach (var (_, node) in jobs)
-            {
-                if (node is not JsonObject job || Pending(job) || Integer(job["ownerID"]) != ownerId ||
-                    !await CanViewAsync(call, job))
-                    continue;
-                var status = await StatusAsync(job, call.Cancellation);
-                if (!includeCompleted && status >= Completed) continue;
-                rows.Add((Integer(job["jobID"]), Job(job, status)));
-            }
+        if (jobs is null) return new PyList([]);
+        var owned = jobs.Select(pair => pair.Value).OfType<JsonObject>()
+            .Where(job => !Pending(job) && Integer(job["ownerID"]) == ownerId).ToArray();
+        var starbases = await StarbasesAsync(call, ownerId, owned);
+        foreach (var job in owned)
+        {
+            if (VisibleStatus(call, job, starbases) is not { } status || (!includeCompleted && status >= Completed)) continue;
+            rows.Add((Integer(job["jobID"]), Job(job, status)));
+        }
         return new PyList([.. rows.OrderBy(row => row.Id).Select(row => row.Value)]);
     }
 
@@ -553,7 +549,8 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
 
 
 
-    private async ValueTask<PyValue> CountsAsync(JsonObject? table, long installerId, CancellationToken cancellationToken)
+    // Facility state only moves an installed job between installed, paused and ready. All three use a slot.
+    private static PyValue Counts(JsonObject? table, long installerId)
     {
         var counts = new Dictionary<int, int>();
         var jobs = Jobs(table);
@@ -561,7 +558,7 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
             foreach (var (_, node) in jobs)
             {
                 if (node is not JsonObject job || Pending(job) ||
-                    Integer(job["installerID"]) != installerId || await StatusAsync(job, cancellationToken) >= Completed)
+                    Integer(job["installerID"]) != installerId || Integer(job["status"]) >= Completed)
                     continue;
                 var activity = (int)Integer(job["activityID"]);
                 counts[activity] = counts.GetValueOrDefault(activity) + 1;
@@ -596,14 +593,14 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         _ => Integer(JsSemantics.ToNumber(value)),
     };
 
-    private async ValueTask<bool> CanViewAsync(ServiceCall call, JsonObject job)
+    private async ValueTask<IReadOnlyDictionary<long, (long Tower, bool Online)>?> StarbasesAsync(
+        ServiceCall call, long owner, IEnumerable<JsonObject> jobs)
     {
-        var towerId = Positive(job["starbaseTowerID"]);
-        return towerId == 0 ||
-            ((canViewStarbaseJobAsync is not null
-                ? await canViewStarbaseJobAsync(call, job, call.Cancellation)
-                : canViewStarbaseJob?.Invoke(call, job) == true) &&
-             (isStarbaseFacilityOnlineAsync is not null || isStarbaseFacilityOnline is not null));
+        if (readStarbases is null) return null;
+        var ids = jobs.Where(job => Positive(job["starbaseTowerID"]) > 0)
+            .SelectMany(job => new[] { Positive(job["facilityID"]), Positive(job["starbaseTowerID"]) })
+            .Where(id => id > 0).Distinct().ToArray();
+        return ids.Length == 0 ? null : await readStarbases(call, owner, ids);
     }
 
     private long BlueprintLocationFlagID(JsonObject? job)
@@ -615,20 +612,28 @@ private async ValueTask<PyValue> MutateAsync(ServiceCall call)
         return resolveBlueprintLocationFlagID?.Invoke(inventoryLocationId, Integer(job["ownerID"]), flag) ?? flag;
     }
 
-    private async ValueTask<long> StatusAsync(JsonObject job, CancellationToken cancellationToken)
+    private long? VisibleStatus(ServiceCall call, JsonObject job,
+        IReadOnlyDictionary<long, (long Tower, bool Online)>? facilities)
     {
         var status = Integer(job["status"]);
-        if (status != Installed) return status;
         var towerId = Positive(job["starbaseTowerID"]);
-        var facilityId = Positive(job["facilityID"]);
-        var online = towerId == 0 ? true : isStarbaseFacilityOnlineAsync is not null
-            ? await isStarbaseFacilityOnlineAsync(facilityId, cancellationToken)
-            : isStarbaseFacilityOnline?.Invoke(facilityId);
-        if (online == false) return Paused;
+        if (towerId > 0)
+        {
+            var facilityId = Positive(job["facilityID"]);
+            if (facilities is not null)
+            {
+                if (!facilities.TryGetValue(facilityId, out var facility) || facility.Tower != towerId) return null;
+                if (status == Installed && !facility.Online) return Paused;
+            }
+            else
+            {
+                if (canViewStarbaseJob?.Invoke(call, job) != true || isStarbaseFacilityOnline is null) return null;
+                if (status == Installed && !isStarbaseFacilityOnline(facilityId)) return Paused;
+            }
+        }
+        if (status != Installed) return status;
         var end = FileTime(job["endDate"]);
-        return (towerId == 0 || online == true) && end > 0 && end <= currentFileTime()
-            ? Ready
-            : status;
+        return end > 0 && end <= currentFileTime() ? Ready : status;
     }
 
     private static bool Pending(JsonObject job) =>

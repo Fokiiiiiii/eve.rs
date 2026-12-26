@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Data;
 using Eve.Inventory;
 using Eve.Inventory.Mutation;
@@ -55,6 +56,46 @@ public class ItemMutationStoreTests : IAsyncLifetime
 
     private static bool SameBits(double expected, double actual) =>
         BitConverter.DoubleToInt64Bits(expected) == BitConverter.DoubleToInt64Bits(actual);
+
+    [PgFact]
+    public async Task Multiple_inventory_roots_read_once_in_requested_order_and_exclude_other_owners()
+    {
+        var source = Source();
+        var schema = NewSchema();
+        await PgItemStore.MigrateAsync(source, schema);
+        var store = new PgItemStore(source, schema);
+        var roots = Enumerable.Range(1, 64).Select(i => 60000000L + i).Reverse().ToArray();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            foreach (var root in roots.Reverse())
+                await store.CreateAsync(connection, tx, new NewItem(34, Character, root, ItemFlags.Hangar, 1));
+            await store.CreateAsync(connection, tx, new NewItem(34, Character + 1, roots[0], ItemFlags.Hangar, 1));
+            await tx.CommitAsync();
+        }
+        foreach (var count in new[] { 2, roots.Length })
+        {
+            var expected = roots.Take(count).ToArray();
+            using var trace = new Activity("inventory roots").Start();
+            var reads = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == trace.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                        sql.Contains($"{schema}.items", StringComparison.Ordinal))
+                        Interlocked.Increment(ref reads);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var rows = await store.InLocationsAsync(expected.Append(roots[0]), Character);
+            Assert.Equal(1, reads);
+            Assert.Equal(expected, rows.Select(row => row.LocationId));
+            Assert.All(rows, row => Assert.Equal(Character, row.OwnerId));
+        }
+    }
 
     /// <summary>A mutated item made from a stored item, in the caller's transaction, with the given provenance.</summary>
     private static async Task<long> MakeItemAsync(NpgsqlDataSource source, PgItemStore items)

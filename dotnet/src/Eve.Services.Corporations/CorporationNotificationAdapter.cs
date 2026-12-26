@@ -20,14 +20,15 @@ internal static class CorporationNotificationAdapter
             update.LabelMask is { } labelMask ? Number(labelMask) : PyNone.Instance))]);
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnOrganizationContactsUpdated",
+                allianceOwner ? "allianceid" : "corpid",CorporationWire.Id(ownerId),rows);
             foreach (var session in sessions.All())
             {
                 var corporationId = session.GetInt("corporationID") ?? session.GetInt("corpid");
                 var sessionAllianceId = session.GetInt("allianceID") ?? session.GetInt("allianceid");
                 var matches = allianceOwner ? sessionAllianceId == ownerId : corporationId == ownerId;
                 if (!matches) continue;
-                var idType = allianceOwner ? "allianceid" : "corpid";
-                Send(session,"OnOrganizationContactsUpdated",idType,CorporationWire.Id(ownerId),rows);
+                Send(session,notice);
             }
         });
     }
@@ -77,9 +78,10 @@ internal static class CorporationNotificationAdapter
             if (after is not null && after.CorporationId != corporationId && after.CorporationId != before?.CorporationId)
                 recipients = recipients.Concat(sessions.OfCorporation(after.CorporationId));
             var sent = new HashSet<ClientSession>();
+            var notice = new ClientNotification.Prepared("OnCorporationMemberChanged","corpid",payload);
             foreach (var session in recipients)
                 if (sent.Add(session))
-                    Send(session,"OnCorporationMemberChanged","corpid",payload);
+                    Send(session,notice);
             if (sessions.Of(characterId) is { } member && sent.Add(member))
                 Send(member,"OnCorporationMemberChanged","clientID",payload);
         }
@@ -95,8 +97,9 @@ internal static class CorporationNotificationAdapter
         var change = MemberChange(before,after);
         if (change.Entries.Count == 0) return;
         PyValue[] payload = [CorporationWire.Id(corporationId),CorporationWire.Id(after.CharacterId),change];
+        var notice = new ClientNotification.Prepared("OnCorporationMemberChanged","corpid",payload);
         foreach (var session in sessions.OfCorporation(corporationId))
-            Send(session,"OnCorporationMemberChanged","corpid",payload);
+            Send(session,notice);
     }
 
     public static void TitleChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,
@@ -107,8 +110,9 @@ internal static class CorporationNotificationAdapter
         PyValue[] payload = [CorporationWire.Id(corporationId),new PyInt(titleId),TitleChange(before,after)];
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnTitleChanged","corpid",payload);
             foreach (var session in sessions.OfCorporation(corporationId))
-                Send(session,"OnTitleChanged","corpid",payload);
+                Send(session,notice);
         });
     }
 
@@ -125,8 +129,9 @@ internal static class CorporationNotificationAdapter
             foreach (var id in ids)
                 if (sessions.Of(id) is { } recipient) targets.Add(recipient);
             if (call.Session.CharacterId is { } actor && ids.Contains(actor)) targets.Add(call.Session);
+            var notice = new ClientNotification.Prepared("OnCorporationApplicationChanged","clientID",args);
             foreach (var recipient in targets)
-                Send(recipient,"OnCorporationApplicationChanged","clientID",args);
+                Send(recipient,notice);
         });
     }
 
@@ -137,9 +142,10 @@ internal static class CorporationNotificationAdapter
         var uniqueRecipients = recipients.Distinct().ToArray();
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnMedalIssued","clientID",Py.Tuple(CorporationWire.Id(medalId)));
             foreach (var id in uniqueRecipients)
                 if (sessions.Of(id) is { } member)
-                    Send(member,"OnMedalIssued","clientID",Py.Tuple(CorporationWire.Id(medalId)));
+                    Send(member,notice);
         });
     }
 
@@ -148,8 +154,9 @@ internal static class CorporationNotificationAdapter
         if (sessions is null) return;
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnCorporationMedalAdded","corpid",CorporationWire.Id(medalId));
             foreach (var session in sessions.OfCorporation(corporationId))
-                Send(session,"OnCorporationMedalAdded","corpid",CorporationWire.Id(medalId));
+                Send(session,notice);
         });
     }
 
@@ -166,8 +173,9 @@ internal static class CorporationNotificationAdapter
         PyValue[] payload = [CorporationWire.Id(corporationId),change];
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnCorporationChanged","ownerid",payload);
             foreach (var session in sessions.OfCorporation(corporationId))
-                Send(session,"OnCorporationChanged","ownerid",payload);
+                Send(session,notice);
         });
     }
 
@@ -177,8 +185,9 @@ internal static class CorporationNotificationAdapter
         if (sessions is null || before.Equals(after)) return;
         PyValue[] payload = [CorporationWire.Id(corporationId),
             Py.Dict((name,new PyList([before,after])))];
+        var notice = new ClientNotification.Prepared("OnCorporationChanged","ownerid",payload);
         foreach (var session in sessions.OfCorporation(corporationId))
-            Send(session,"OnCorporationChanged","ownerid",payload);
+            Send(session,notice);
     }
 
       public static void WarChanged(CharacterSessions? sessions,ServiceCall call,long declaredById,long againstId,PyValue war,
@@ -191,8 +200,9 @@ internal static class CorporationNotificationAdapter
           PyValue[] payload = [war,owners,changes];
           call.Session.AfterResponse(() =>
           {
+              var notice = new ClientNotification.Prepared("OnWarChanged","ownerid",payload);
               foreach (var session in sessions.All())
-                  Send(session,"OnWarChanged","ownerid",payload);
+                  Send(session,notice);
           });
       }
 
@@ -204,8 +214,9 @@ internal static class CorporationNotificationAdapter
         var changes = new PyDict(fields.Entries.Select(entry =>
             new KeyValuePair<PyValue, PyValue>(entry.Key, new PyList([PyNone.Instance, entry.Value]))).ToArray());
         PyValue[] payload = [war, owners, changes];
+        var notice = new ClientNotification.Prepared("OnWarChanged","ownerid",payload);
         foreach (var session in sessions.All())
-            Send(session, "OnWarChanged", "ownerid", payload);
+            Send(session,notice);
     }
 
     private static PyValue WarOwners(long declaredById, long againstId, PyDict fields, IEnumerable<long>? previousAllies)
@@ -222,8 +233,9 @@ internal static class CorporationNotificationAdapter
         if (sessions is null) return;
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnCorporationRecruitmentAdChanged","ownerid");
             foreach (var session in sessions.All())
-                Send(session,"OnCorporationRecruitmentAdChanged","ownerid");
+                Send(session,notice);
         });
     }
 
@@ -233,9 +245,10 @@ internal static class CorporationNotificationAdapter
         if (sessions is null) return;
         call.Session.AfterResponse(() =>
         {
-            foreach (var session in sessions.OfCorporation(corporationId))
-                Send(session,"OnCorporationWelcomeMailChanged","ownerid",CorporationWire.Id(characterId),
+            var notice = new ClientNotification.Prepared("OnCorporationWelcomeMailChanged","ownerid",CorporationWire.Id(characterId),
                     new PyLong(changeFiletime));
+            foreach (var session in sessions.OfCorporation(corporationId))
+                Send(session,notice);
         });
     }
 
@@ -246,13 +259,14 @@ internal static class CorporationNotificationAdapter
         if (owners.Count == 0) return;
         call.Session.AfterResponse(() =>
         {
+            var notice = new ClientNotification.Prepared("OnMutualWarsUpdated_Remote", "clientID");
             foreach (var session in sessions.All())
             {
                 var corporationId = session.GetInt("corporationID") ?? session.GetInt("corpid") ?? 0;
                 var allianceId = session.GetInt("allianceID") ?? session.GetInt("allianceid") ?? 0;
                 if (!owners.Contains(corporationId) && !owners.Contains(allianceId))
                     continue;
-                Send(session, "OnMutualWarsUpdated_Remote", "clientID");
+                Send(session,notice);
             }
         });
     }
@@ -332,6 +346,12 @@ internal static class CorporationNotificationAdapter
         return new PyDict(changes);
     }
 
+    private static void Send(ClientSession session,ClientNotification.Prepared notice)
+    {
+        try { session.SendNotification(notice); }
+        catch (Exception) { }
+    }
+
     private static void Send(ClientSession session,string name,string idType,params PyValue[] payload)
     {
         try { session.SendNotification(name,idType,payload); }
@@ -385,8 +405,9 @@ internal static class CorporationNotificationAdapter
         {
             var targets = sessions.All().ToHashSet();
             targets.Add(call.Session);
+            var notice = new ClientNotification.Prepared("OnAllianceChanged","ownerid",payload);
             foreach (var session in targets)
-                Send(session,"OnAllianceChanged","ownerid",payload);
+                Send(session,notice);
         });
     }
 
@@ -397,8 +418,9 @@ internal static class CorporationNotificationAdapter
         var change = AllianceChange(before,after);
         if (change.Entries.Count == 0) return;
         PyValue[] payload = [CorporationWire.Id(allianceId),change];
+        var notice = new ClientNotification.Prepared("OnAllianceChanged","ownerid",payload);
         foreach (var session in sessions.All())
-            Send(session,"OnAllianceChanged","ownerid",payload);
+            Send(session,notice);
     }
 
     public static void AllianceApplicationChanged(CharacterSessions? sessions,ServiceCall call,long allianceId,
@@ -418,8 +440,9 @@ internal static class CorporationNotificationAdapter
                     targets.Add(session);
             if (call.Session.CharacterId is { } actor && recipients.Contains(actor))
                 targets.Add(call.Session);
+            var notice = new ClientNotification.Prepared("OnAllianceApplicationChanged","ownerid",payload);
             foreach (var session in targets)
-                Send(session,"OnAllianceApplicationChanged","ownerid",payload);
+                Send(session,notice);
         });
     }
 
@@ -467,8 +490,9 @@ internal static class CorporationNotificationAdapter
                 foreach (var session in sessions.OfCorporation(corporationId))
                     targets.Add(session);
             targets.Add(call.Session);
+            var notice = new ClientNotification.Prepared("OnAllianceRelationshipChanged","ownerid",payload);
             foreach (var session in targets)
-                Send(session,"OnAllianceRelationshipChanged","ownerid",payload);
+                Send(session,notice);
         });
     }
 

@@ -232,6 +232,21 @@ public sealed partial class PersistenceStore
         return (string?)await command.ExecuteScalarAsync(ct);
     }
 
+    public async Task<IReadOnlyDictionary<string, string>> ReadRowsAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, string table, string[] keys, CancellationToken ct = default)
+    {
+        var name = TableNames.RequirePersistence(table);
+        await CreateTableAsync(connection, transaction, name, ct);
+        await using var command = Command(connection, transaction,
+            $"SELECT key, doc::text FROM {Qualified(name)} WHERE key = ANY(@keys)",
+            ("keys", NpgsqlDbType.Array | NpgsqlDbType.Text, keys));
+        var rows = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            rows.Add(reader.GetString(0), reader.GetString(1));
+        return rows;
+    }
+
     /// <summary>Reads one row from an optional table without creating it. Null when the table or key is missing.</summary>
     public async Task<string?> ReadRowAsync(string table, string key, CancellationToken ct = default)
     {

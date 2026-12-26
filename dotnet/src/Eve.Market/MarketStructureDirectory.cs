@@ -13,5 +13,6 @@ public interface IMarketStructureDirectory
 {
     ValueTask<MarketStructure?> GetAsync(long structureId, CancellationToken cancellationToken);
     ValueTask<bool> CanAccessMarketAsync(long characterId, long structureId, CancellationToken cancellationToken);
+    ValueTask<IReadOnlySet<long>> AccessibleMarketsAsync(long characterId, long[] structureIds, CancellationToken cancellationToken);
     ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken);
 }

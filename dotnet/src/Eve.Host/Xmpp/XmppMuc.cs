@@ -229,12 +229,14 @@ public sealed partial class XmppChatHub
                 ReplayRoomHistory(room, self, historySeconds, blockedOwners);
                 return null;
             }
-            if (!alreadyJoined && !hidden && !delayed)
+            var userData = UserDataXml(link.CharacterId);
+            if (!alreadyJoined && !hidden && !delayed && occupants.Count > 0)
             {
+                var joined = PresenceParts(room, self, selfPresence: false, userData: userData);
                 foreach (var occupant in occupants)
-                    occupant.Link.Send(Presence(room, self, occupant.Link.Jid, selfPresence: false));
+                    occupant.Link.Send(joined.For(occupant.Link.Jid));
             }
-            link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
+            link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId, userData: userData));
             foreach (var occupant in occupants)
                 link.Send(Presence(room, occupant, link.Jid, selfPresence: false));
             var motd = playerChannel?.Subject ?? _roomMotd.GetValueOrDefault(room);
@@ -278,18 +280,20 @@ public sealed partial class XmppChatHub
                 && (pair.Value.Link.AccountRole & Eve.Services.GameMasterRoles.ChtInvisible) == 0).Select(pair => pair.Value).ToArray();
             if (remaining.Length == 0 && !_occupants.Keys.Any(key => key.Room == room))
                 RetireEmptyResourceWarsChannel(room);
-            if (visible)
+            var userData = UserDataXml(link.CharacterId);
+            if (visible && remaining.Length > 0)
             {
                 var normalLocal = room.StartsWith("local_", StringComparison.Ordinal);
+                var left = PresenceParts(room, leaving, selfPresence: false, available: false, userData: userData);
                 foreach (var occupant in remaining)
                 {
-                    occupant.Link.Send(Presence(room, leaving, occupant.Link.Jid, selfPresence: false, available: false));
+                    occupant.Link.Send(left.For(occupant.Link.Jid));
                     if (normalLocal)
                         occupant.Link.Send(RoomBody(XmppXml.Escape(RoomJid(room, "admin")), XmppXml.Escape(occupant.Link.Jid),
                             $"{{\"cmd\":\"leave\",\"charid\":{Format(link.CharacterId)}}}", ""));
                 }
             }
-            link.Send(Presence(room, leaving, link.Jid, selfPresence: true, available: false));
+            link.Send(Presence(room, leaving, link.Jid, selfPresence: true, available: false, userData: userData));
         }
     }
 
@@ -480,9 +484,10 @@ public sealed partial class XmppChatHub
     {
         if (!_occupants.TryGetValue(key, out var speaker))
             return;
+        var left = PresenceParts(key.Room, speaker, selfPresence: false, available: false);
         foreach (var observer in RoomOccupants(key.Room))
             if (!ReferenceEquals(observer, speaker))
-                observer.Link.Send(Presence(key.Room, speaker, observer.Link.Jid, selfPresence: false, available: false));
+                observer.Link.Send(left.For(observer.Link.Jid));
     }
 
     private void DeliverRoomMessage(string room, XmppOccupant sender, ChatSender senderIdentity,
@@ -500,6 +505,7 @@ public sealed partial class XmppChatHub
                     sender.Link.Send(Presence(room, recipient, sender.Link.Jid, selfPresence: false));
         }
 
+        var joined = firstMessage ? PresenceParts(room, sender, selfPresence: false) : default;
         var sequence = ++_messageSequence;
         if (visible)
             RememberRoomMessage(room, sequence, senderIdentity, from, safeBody);
@@ -510,7 +516,7 @@ public sealed partial class XmppChatHub
             if (!self && blocks.TryGetValue(recipient.Link.CharacterId, out var blocked) && senderIdentity.IsBlockedBy(blocked))
                 continue;
             if (firstMessage)
-                recipient.Link.Send(Presence(room, sender, recipient.Link.Jid, self));
+                recipient.Link.Send(self ? Presence(room, sender, recipient.Link.Jid, true) : joined.For(recipient.Link.Jid));
             recipient.Link.Send(RoomBody(from, XmppXml.Escape(recipient.Link.Jid), safeBody,
                 self ? XmppXml.IdAttribute(requestId) : ""));
         }
@@ -1083,7 +1089,16 @@ public sealed partial class XmppChatHub
 
     private string RoomJid(string room, string nickname) => $"{room}@{ConferenceDomain}/{nickname}";
 
+    private readonly record struct AddressedPresence(string Prefix, string Suffix)
+    {
+        public string For(string jid) => string.Concat(Prefix, XmppXml.Escape(jid), Suffix);
+    }
+
     private string Presence(string room, XmppOccupant occupant, string to, bool selfPresence, bool available = true,
+        string? requestId = null, (string Affiliation, string Role)? status = null, string? userData = null) =>
+        PresenceParts(room, occupant, selfPresence, available, requestId, status, userData).For(to);
+
+    private AddressedPresence PresenceParts(string room, XmppOccupant occupant, bool selfPresence, bool available = true,
         string? requestId = null, (string Affiliation, string Role)? status = null, string? userData = null)
     {
         var from = $"{room}@conference.{occupant.Link.Domain}/{occupant.Nickname}";
@@ -1095,7 +1110,8 @@ public sealed partial class XmppChatHub
         var reason = selfPresence && role == "visitor"
             ? PlayerChannels?.ActiveRestriction(room, occupant.Link.CharacterId, "mute")?.Reason : null;
         var itemEnd = string.IsNullOrEmpty(reason) ? "/>" : $"><reason>{XmppXml.Escape(reason)}</reason></item>";
-        return $"<presence from='{XmppXml.Escape(from)}' to='{XmppXml.Escape(to)}'{type}{XmppXml.IdAttribute(requestId)}>{userData}<x xmlns='{MucUserNamespace}'><item affiliation='{affiliation}' role='{role}' jid='{XmppXml.Escape(occupant.Link.Jid)}'{itemEnd}{self}</x></presence>";
+        return new($"<presence from='{XmppXml.Escape(from)}' to='",
+            $"'{type}{XmppXml.IdAttribute(requestId)}>{userData}<x xmlns='{MucUserNamespace}'><item affiliation='{affiliation}' role='{role}' jid='{XmppXml.Escape(occupant.Link.Jid)}'{itemEnd}{self}</x></presence>");
     }
 
     internal IReadOnlyList<string> ResyncChannels(ClientSession session)

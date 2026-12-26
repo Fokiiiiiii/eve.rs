@@ -41,6 +41,36 @@ public class DispatchGoldenTests
     private static int CommandOf(string hex) =>
         (int)((PyInt)((PyTuple)((PyObject)MarshalCodec.Decode(Convert.FromHexString(hex))).Args).Items[0]).Value;
 
+    private sealed class PacketSink : IPacketSink
+    {
+        public PyValue? Packet { get; private set; }
+        public void Send(PyValue packet) => Packet = packet;
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(512)]
+    public void Shared_notices_keep_one_body_and_each_sessions_address_and_sequence(int recipients)
+    {
+        var args = new PyValue[] { new PyLong(42) };
+        var notice = new ClientNotification.Prepared("OnContactLoggedOn", "clientID", args);
+        PyBuffer? first = null;
+        for (var i = 1; i <= recipients; i++)
+        {
+            var sink = new PacketSink();
+            var session = new ClientSession(sink) { UserId = i, NodeId = 10 + i };
+            if (i % 2 == 1) session.SendNotification("Prior", "charid");
+            session.SendNotification(notice);
+            var packet = Assert.IsType<PyObject>(sink.Packet);
+            var expected = ClientNotification.Build(i, session.NodeId, "OnContactLoggedOn", "clientID", args, i % 2);
+            Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(packet));
+            var payload = (PyTuple)((PyTuple)packet.Args).Items[4];
+            var body = (PyBuffer)((PyTuple)payload.Items[0]).Items[1];
+            first ??= body;
+            Assert.Same(first, body);
+        }
+    }
+
     private sealed class Capture : IPacketSink
     {
         public List<string> Sent { get; } = [];

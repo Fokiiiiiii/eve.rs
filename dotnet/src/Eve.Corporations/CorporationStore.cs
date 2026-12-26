@@ -710,21 +710,15 @@ public sealed partial class CorporationStore
 
     public async Task<IReadOnlyList<Member>> MembersByIdsAsync(long corporation, IReadOnlyCollection<long> characterIds, CancellationToken token = default)
     {
-        var result = new List<Member>();
+        if (characterIds.Count == 0) return [];
         if (await GetAsync(corporation, token) is { IsNpc: true })
-        {
-            foreach (var batch in characterIds.Distinct().Chunk(500))
-                result.AddRange((await _characters.ForCorporationByIdsAsync(corporation, batch, token)).Select(NpcMember));
-            return result;
-        }
-        foreach (var batch in characterIds.Distinct().Chunk(500))
-        {
-            await using var command = _source.CreateCommand($"SELECT {MemberColumns} FROM {_schema}.members WHERE corporation_id=$1 AND character_id=ANY($2)");
-            command.Parameters.Add(new NpgsqlParameter { Value = corporation });
-            command.Parameters.Add(new NpgsqlParameter { Value = batch });
-            await using var reader = await command.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token)) result.Add(ReadMember(reader));
-        }
+            return (await _characters.ForCorporationByIdsAsync(corporation, characterIds, token)).Select(NpcMember).ToArray();
+        var result = new List<Member>();
+        await using var command = _source.CreateCommand($"SELECT {MemberColumns} FROM {_schema}.members WHERE corporation_id=$1 AND character_id=ANY($2)");
+        command.Parameters.AddWithValue(corporation);
+        command.Parameters.AddWithValue(characterIds.Distinct().ToArray());
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) result.Add(ReadMember(reader));
         return result;
     }
 

@@ -44,7 +44,11 @@ public sealed class PersistenceMarketStructureDirectory(
     public async ValueTask<MarketStructure?> GetAsync(long structureId,CancellationToken cancellationToken)
     {
         if (structureId <= 0) return null;
-        var record=await structures.GetAsync(structureId,cancellationToken);
+        return MarketAt(structureId, await structures.GetAsync(structureId,cancellationToken));
+    }
+
+    private MarketStructure? MarketAt(long structureId, StructureRecord? record)
+    {
         if (record is null || record.Snapshot.StructureId != structureId || record.Snapshot.DestroyedMs > 0 ||
             record.OwnerCorporationId <= 0 || record.SolarSystemId <= 0)
             return null;
@@ -54,6 +58,14 @@ public sealed class PersistenceMarketStructureDirectory(
         var name=string.IsNullOrWhiteSpace(record.Name) ? $"Structure {structureId}" : record.Name;
         var structure=new MarketStructure(structureId,record.TypeId,record.OwnerCorporationId,location.Value,name);
         return IsEligible(structure) ? structure : null;
+    }
+
+    public async ValueTask<IReadOnlySet<long>> AccessibleMarketsAsync(long characterId, long[] structureIds, CancellationToken cancellationToken)
+    {
+        var records = await structures.GetManyAsync(structureIds, cancellationToken);
+        var eligible = records.Where(row => MarketAt(row.Snapshot.StructureId, row) is not null)
+            .Select(row => row.Snapshot.StructureId).ToArray();
+        return await access.AccessibleMarketsAsync(characterId, eligible, cancellationToken);
     }
 
     public async ValueTask<bool> CanAccessMarketAsync(long characterId,long structureId,CancellationToken cancellationToken)

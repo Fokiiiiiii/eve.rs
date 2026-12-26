@@ -180,15 +180,16 @@ public sealed partial class PersistenceContractWriteModel(
             await itemCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        foreach (var requested in request.RequestedItems ?? [])
+        if (request.RequestedItems is { Count: > 0 } requested)
         {
             await using var requestCommand = new NpgsqlCommand($"""
                 INSERT INTO {_schema}.contract_requested_items (contract_id, type_id, quantity)
-                VALUES ($1, $2, $3)
+                SELECT $1, type_id, quantity FROM unnest($2, $3) WITH ORDINALITY AS wanted(type_id, quantity, ordinal)
+                ORDER BY ordinal
                 """, connection, transaction);
             requestCommand.Parameters.AddWithValue(contractId);
-            requestCommand.Parameters.AddWithValue(requested.TypeId);
-            requestCommand.Parameters.AddWithValue(requested.Quantity);
+            requestCommand.Parameters.AddWithValue(requested.Select(item => item.TypeId).ToArray());
+            requestCommand.Parameters.AddWithValue(requested.Select(item => item.Quantity).ToArray());
             await requestCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 

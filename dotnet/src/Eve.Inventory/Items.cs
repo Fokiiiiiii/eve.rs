@@ -882,6 +882,25 @@ public sealed partial class PgItemStore
         return results.AsReadOnly();
     }
 
+    /// <summary>Keep the caller's root order and each root's inventory order.</summary>
+    public async Task<List<Item>> InLocationsAsync(IEnumerable<long> locationIds, long ownerId, CancellationToken cancellationToken = default)
+    {
+        var roots = locationIds.Distinct().ToArray();
+        if (roots.Length == 0) return [];
+        await using var command = _source.CreateCommand($"""
+            SELECT {Columns} FROM unnest($1::bigint[]) WITH ORDINALITY AS roots(root_id, ordinal)
+            JOIN {_schema}.items ON location_id = root_id
+            WHERE owner_id = $2 ORDER BY ordinal, id
+            """);
+        command.Parameters.AddWithValue(roots);
+        command.Parameters.AddWithValue(ownerId);
+        var rows = new List<Item>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            rows.Add(Read(reader));
+        return rows;
+    }
+
     public async Task<IReadOnlyList<Item>> InLocationAsync(long locationId, long ownerId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.items WHERE location_id = $1 AND owner_id = $2 ORDER BY id");

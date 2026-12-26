@@ -183,10 +183,11 @@ internal sealed partial class CharacterServicesComposition
         }
 
         var senderLabelMask = 2;
-        foreach (var characterId in request.CharacterRecipientIds.Distinct())
+        var direct = request.CharacterRecipientIds.Distinct().ToArray();
+        if (direct.Any(id => id <= 0) || (await characters.GetManyAsync(direct, cancellationToken)).Count != direct.Length)
+            return null;
+        foreach (var characterId in direct)
         {
-            if (characterId <= 0 || await characters.GetAsync(characterId, cancellationToken) is null)
-                return null;
             AddRecipient(characterId, 1);
             if (characterId == request.SenderCharacterId)
                 senderLabelMask |= 1;
@@ -221,9 +222,8 @@ internal sealed partial class CharacterServicesComposition
                 if (await corporations.AllianceAsync(organizationId, cancellationToken) is not null)
                 {
                     senderLabelMask |= MailOrganizationAuthorization.AllianceLabel;
-                    foreach (var memberCorporation in await corporations.AllianceMembersAsync(organizationId, cancellationToken))
-                        foreach (var member in await corporations.MembersAsync(memberCorporation.CorporationId, cancellationToken))
-                            AddRecipient(member.CharacterId, MailOrganizationAuthorization.AllianceLabel);
+                    foreach (var memberId in await corporations.AllianceCharacterIdsAsync(organizationId, cancellationToken))
+                        AddRecipient(memberId, MailOrganizationAuthorization.AllianceLabel);
                 }
                 else if (await corporations.GetAsync(organizationId, cancellationToken) is not null)
                 {

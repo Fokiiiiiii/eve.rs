@@ -112,6 +112,9 @@ public sealed partial class FleetManagerService(
         var typeId = Number(call.Arg(3));
         var onGrid = !systemOnly && bubbleRecipients is not null
             ? await bubbleRecipients(call.Session, call.Cancellation) : null;
+        var notice = new ClientNotification.Prepared("OnFleetBroadcast", "fleetid",
+            new PyStr(name), new PyInt((int)scope.Value), new PyLong(sender.CharacterId),
+            new PyLong(senderSystem.Value), WireId(itemId), WireId(typeId));
         foreach (var member in snapshot.Members)
         {
             if (!FleetBroadcasts.ShouldReceive(member, sender, (int)scope.Value)) continue;
@@ -121,9 +124,7 @@ public sealed partial class FleetManagerService(
             if (recipient?.CharacterId != member.CharacterId || SystemId(recipient) != senderSystem) continue;
             if (systemOnly)
             {
-                recipient.SendNotification("OnFleetBroadcast", "fleetid",
-                    new PyStr(name), new PyInt((int)scope.Value), new PyLong(sender.CharacterId),
-                    new PyLong(senderSystem.Value), WireId(itemId), WireId(typeId));
+                recipient.SendNotification(notice);
                 continue;
             }
 
@@ -131,9 +132,7 @@ public sealed partial class FleetManagerService(
                 (call.Session.GetInt("ballparkid") is { } bubbleId &&
                  recipient.GetInt("ballparkid") == bubbleId);
             if (sameGrid)
-                recipient.SendNotification("OnFleetBroadcast", "fleetid",
-                    new PyStr(name), new PyInt((int)scope.Value), new PyLong(sender.CharacterId),
-                    new PyLong(senderSystem.Value), WireId(itemId), WireId(typeId));
+                recipient.SendNotification(notice);
         }
     }
 
@@ -173,22 +172,24 @@ public sealed partial class FleetManagerService(
 
         foreach (var change in changes)
         {
+            ClientNotification.Prepared notice;
+            if (change.New is null)
+                notice = new("OnFleetLeave", "fleetid", new PyLong(change.CharacterId));
+            else
+                notice = new("OnFleetMemberChanged", "fleetid",
+                    new PyLong(change.CharacterId), new PyLong(fleetId),
+                    NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
+                    NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
+                    change.Old is null ? PyNone.Instance : MemberOptOuts(change.Old),
+                    NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
+                    NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOuts(change.New),
+                    after.Count == 1 ? PyBool.True : PyBool.False);
             foreach (var recipient in recipients)
             {
                 var recipientId = CharacterId(recipient);
                 if (recipientId <= 0 || !oldMembers.ContainsKey(recipientId) && !newMembers.ContainsKey(recipientId))
                     continue;
-                if (change.New is null)
-                    recipient.SendNotification("OnFleetLeave", "fleetid", new PyLong(change.CharacterId));
-                else
-                    recipient.SendNotification("OnFleetMemberChanged", "fleetid",
-                        new PyLong(change.CharacterId), new PyLong(fleetId),
-                        NullableLong(change.Old?.WingId), NullableLong(change.Old?.SquadId),
-                        NullableInt(change.Old?.Role), NullableInt(change.Old?.Job),
-                        change.Old is null ? PyNone.Instance : MemberOptOuts(change.Old),
-                        NullableLong(change.New.WingId), NullableLong(change.New.SquadId),
-                        NullableInt(change.New.Role), NullableInt(change.New.Job), MemberOptOuts(change.New),
-                        after.Count == 1 ? PyBool.True : PyBool.False);
+                recipient.SendNotification(notice);
             }
         }
 

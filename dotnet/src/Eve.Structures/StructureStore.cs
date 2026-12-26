@@ -115,6 +115,18 @@ public sealed partial class StructureStore
         return await GetAsync(connection, null, structureId, false, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<StructureRecord>> GetManyAsync(long[] ids, CancellationToken token)
+    {
+        if (ids.Length == 0) return [];
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Sql.Command(connection, null,
+            Q($"SELECT {Columns} FROM {{schema}}.structures s WHERE s.structure_id = ANY($1)"), ids);
+        var records = new List<StructureRecord>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) records.Add(Read(reader));
+        return records;
+    }
+
     /// <summary>Every structure that is not gone, by id.</summary>
     /// <summary>Whether an owner has a live deployed structure of one of the supplied eligible SDE types.</summary>
     public async Task<bool> HasEligibleStructureAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,

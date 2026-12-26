@@ -2045,8 +2045,11 @@ private static int MemberFieldInteger(PyValue value)
               new PyInt(corporation.FriendlyFire ? 1 : 0),new PyInt(FriendlyFireLegalAt(updated,nowFiletime) ? 1 : 0));
           var payload = AggressionSettingsPayload(updated);
           if (characterSessions is not null)
+          {
+              var notice = new ClientNotification.Prepared("OnCorpAggressionSettingsChange", "corpid", payload);
               foreach (var session in characterSessions.OfCorporation(corporation.Id))
-                  session.SendNotification("OnCorpAggressionSettingsChange", "corpid", payload);
+                  session.SendNotification(notice);
+          }
           return payload;
       }
 

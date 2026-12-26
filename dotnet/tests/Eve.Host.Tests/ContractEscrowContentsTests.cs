@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Corporations;
 using Eve.Data;
@@ -16,6 +17,7 @@ public sealed class ContractEscrowContentsTests
     {
         public const long Station = 60003760;
         public NpgsqlDataSource Source => source;
+        public string Schema => "k" + s;
         public PgItemStore Items { get; } = new(source, "i" + s);
         public PgCharacterStore Characters { get; } = new(source, "c" + s);
         public PgWalletStore Wallets { get; } = new(source, "w" + s);
@@ -46,6 +48,44 @@ public sealed class ContractEscrowContentsTests
     private static CreateItemExchangeRequest Req(long issuer, short type, ContractOfferedItem[] offered, ContractRequestedItem[] wanted) =>
         new(issuer, 200, false, Rig.Station, ItemFlags.Hangar, 0, 0, 1440, 0, 0, 0, 0, 0, 1000, "", "", offered, 5,
             ContractType: type, EndStationId: type == 3 ? Rig.Station : 0, NumDays: type == 3 ? 1 : 0, RequestedItems: wanted);
+
+    [PgFact]
+    public async Task Exchange_requests_store_all_types_and_quantities_with_one_insert()
+    {
+        await using var r = await Rig.CreateAsync();
+        var issuer = await r.Pilot();
+        foreach (var count in new[] { 2, 32 })
+        {
+            var wanted = Enumerable.Range(1, count).Select(i => new ContractRequestedItem(33 + i, i)).ToArray();
+            var inserts = 0;
+            using var trace = new Activity("contract request").Start();
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Npgsql",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == trace.TraceId && activity.GetTagItem("db.query.text") is string sql &&
+                        sql.Contains($"INSERT INTO {r.Schema}.contract_requested_items", StringComparison.Ordinal))
+                        Interlocked.Increment(ref inserts);
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+            var created = await r.Writer.CreateContractAsync(Req(issuer, 1, [], wanted), default);
+            Assert.Equal(1, inserts);
+            await using var query = r.Source.CreateCommand(
+                $"SELECT type_id, quantity FROM {r.Schema}.contract_requested_items WHERE contract_id=$1 ORDER BY type_id");
+            query.Parameters.AddWithValue(created.ContractId);
+            await using var reader = await query.ExecuteReaderAsync();
+            foreach (var item in wanted)
+            {
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal((long)item.TypeId, Convert.ToInt64(reader[0]));
+                Assert.Equal((long)item.Quantity, Convert.ToInt64(reader[1]));
+            }
+            Assert.False(await reader.ReadAsync());
+        }
+    }
 
     [PgFact]
     public async Task The_ship_a_pilot_flies_cannot_be_offered()

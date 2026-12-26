@@ -133,25 +133,39 @@ internal sealed partial class CharacterServicesComposition
             StarbaseTowerId: tower.DeployableId, StarbaseAssemblyTypeId: module.TypeId);
     }
 
-    async ValueTask<bool?> StarbaseAssemblyFacilityOnlineAsync(long facilityId, CancellationToken token)
+    async ValueTask<IReadOnlyDictionary<long, (long Tower, bool Online)>> ReadIndustryStarbasesAsync(
+        ServiceCall call, long ownerId, long[] componentIds)
     {
-        if (facilityId <= 0 || await deployedStore.GetAsync(facilityId, token) is not
-            { Kind: "starbase_module" } module || module.ControlTowerId <= 0 ||
-            module.GroupId is not (PosAssemblyArrayGroupId or PosLaboratoryGroupId) ||
-            !StarbaseAssemblyProfiles.TryGet(module.TypeId, out var profile))
-            return false;
-        if (profile.Capital && !await StarbaseCapitalAssemblyRestrictionsMetAsync(module, profile, token))
-            return false;
-        if (module.ActivateAtMs == long.MaxValue || module.ActivateAtMs > now())
-            return false;
-        if (await deployedStore.GetAsync(module.ControlTowerId, token) is not
-            { Kind: "control_tower" } tower || tower.OwnerId != module.OwnerId ||
-            tower.CorporationId != module.CorporationId || tower.SolarSystemId != module.SolarSystemId ||
-            tower.ActivateAtMs == long.MaxValue || tower.ActivateAtMs > now())
-            return false;
-        var moduleState = await deployedStore.TowerStateAsync(module.DeployableId, token);
-        var towerState = await deployedStore.TowerStateAsync(tower.DeployableId, token);
-        return moduleState == "online" && towerState == "online";
+        var result = new Dictionary<long, (long, bool)>();
+        var token = call.Cancellation;
+        if (call.Session.CharacterId is not { } characterId || characterId <= 0 || ownerId <= 0 ||
+            call.Session.GetInt("corpid") != ownerId || await corporations.MemberAsync(characterId, token) is not { } member ||
+            member.CorporationId != ownerId) return result;
+
+        var components = await deployedStore.StarbaseComponentsAsync(componentIds, token);
+        var time = now();
+        var restrictions = new Dictionary<(int System, int Type), bool>();
+        foreach (var (module, online) in components.Values)
+        {
+            if (module.Kind != "starbase_module" || module.ControlTowerId <= 0 ||
+                module.GroupId is not (PosAssemblyArrayGroupId or PosLaboratoryGroupId) ||
+                !StarbaseAssemblyProfiles.TryGet(module.TypeId, out var profile) ||
+                module.OwnerId != ownerId || module.CorporationId != ownerId ||
+                module.ActivateAtMs == long.MaxValue || module.ActivateAtMs > time ||
+                !components.TryGetValue(module.ControlTowerId, out var parent) ||
+                parent.Record is not { Kind: "control_tower" } tower || tower.OwnerId != ownerId ||
+                tower.CorporationId != ownerId || tower.SolarSystemId != module.SolarSystemId ||
+                tower.ActivateAtMs == long.MaxValue || tower.ActivateAtMs > time) continue;
+            var active = online && parent.Online;
+            if (active && profile.Capital)
+            {
+                var key = (module.SolarSystemId, module.TypeId);
+                if (!restrictions.TryGetValue(key, out active))
+                    restrictions[key] = active = await StarbaseCapitalAssemblyRestrictionsMetAsync(module, profile, token);
+            }
+            result.Add(module.DeployableId, (module.ControlTowerId, active));
+        }
+        return result;
     }
 
     async ValueTask<bool> StarbaseCapitalAssemblyRestrictionsMetAsync(
@@ -1156,11 +1170,8 @@ internal sealed partial class CharacterServicesComposition
             return [];
 
         var accessibleFlags = eligibleRoots.Select(root => root.FlagId).ToHashSet();
-        var candidates = new List<Eve.Inventory.Item>();
-        foreach (var inventoryRootId in inventoryRootIds.Where(id => id > 0).Distinct())
-            candidates.AddRange(await items.InContainerAsync(inventoryRootId, token));
-        candidates = candidates.Where(item => item.OwnerId == ownerId && item.Singleton &&
-            accessibleFlags.Contains(item.Flag)).DistinctBy(item => item.Id).ToList();
+        var contents = await items.InLocationsAsync(inventoryRootIds.Where(id => id > 0), ownerId, token);
+        var candidates = contents.Where(item => item.Singleton && accessibleFlags.Contains(item.Flag)).ToList();
         if (candidates.Count == 0)
             return [];
 

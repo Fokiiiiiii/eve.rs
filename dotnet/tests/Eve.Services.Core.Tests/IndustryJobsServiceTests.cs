@@ -189,6 +189,43 @@ public sealed class IndustryJobsServiceTests
         Assert.Empty(denied.Entries);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(128)]
+    public async Task Counting_active_jobs_never_reads_each_facility(int count)
+    {
+        var rows = Enumerable.Range(1, count).Select(i =>
+            ((long)i, Job(i, activityId: 1, endDate: Now - 1, starbaseTowerId: 9000 + i))).ToArray();
+        var reads = 0;
+        var service = Service(Table(rows), isStarbaseFacilityOnline: _ => { reads++; return false; });
+        var counts = Assert.IsType<PyDict>(await service.CallAsync(Call("GetJobCounts")));
+        Assert.Equal(new PyInt(count), DictValue(counts, 1));
+        Assert.Equal(0, reads);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(128)]
+    public async Task Starbase_jobs_share_one_component_read_and_hide_wrong_towers(int count)
+    {
+        var table = Table(Enumerable.Range(1, count).Select(i =>
+            ((long)i, Job(i, endDate: Now - 1, starbaseTowerId: i == count ? 9002 : 9001))).ToArray());
+        var reads = 0;
+        var service = new IndustryJobsService((_, _) => ValueTask.FromResult<JsonObject?>(table),
+            new RecordingIndustryJobOperations(), () => Now, readStarbases: (_, owner, ids) =>
+            {
+                Assert.Equal(1001, owner);
+                Assert.Equal(new long[] { 9001, 9002, 70001 }, ids.Order());
+                reads++;
+                return ValueTask.FromResult<IReadOnlyDictionary<long, (long Tower, bool Online)>>(
+                    new Dictionary<long, (long, bool)> { [70001] = (9001, false) });
+            });
+        var rows = Assert.IsType<PyList>(await service.CallAsync(Call("GetJobsByOwner", [new PyInt(1001)])));
+        Assert.Equal(count - 1, rows.Items.Count);
+        Assert.All(rows.Items, row => Assert.Equal(new PyInt(2), Field(row, "status")));
+        Assert.Equal(1, reads);
+    }
+
     [Fact]
     public async Task Starbase_jobs_require_access_and_offline_facilities_remain_paused()
     {

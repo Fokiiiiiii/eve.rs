@@ -61,19 +61,31 @@ public static class ClientNotification
     /// </summary>
     public static PyValue Build(long userId, int nodeId, string name, string idType, IReadOnlyList<PyValue> args, int sequence)
     {
-        var inner = MarshalCodec.Encode(new PyTuple([new PyInt(0), new PyTuple([new PyInt(1), new PyTuple(args)])]));
-        var destination = new MachoAddress(AddressKind.Broadcast, BroadcastId: name, IdType: idType);
-        return BuildPacket(userId, nodeId, destination, inner, sequence);
+        return BuildPacket(userId, nodeId, new MachoAddress(AddressKind.Broadcast, BroadcastId: name, IdType: idType),
+            EncodeArguments(args), sequence);
+    }
+
+    private static PyBuffer EncodeArguments(IReadOnlyList<PyValue> args) =>
+        new(MarshalCodec.Encode(new PyTuple([new PyInt(0), new PyTuple([new PyInt(1), new PyTuple(args)])])));
+
+    /// <summary>The immutable body of one event. Only its envelope varies across recipients.</summary>
+    public sealed class Prepared(string name, string idType, params PyValue[] args)
+    {
+        private readonly MachoAddress _destination = new(AddressKind.Broadcast, BroadcastId: name, IdType: idType);
+        private readonly PyBuffer _body = EncodeArguments(args);
+
+        internal PyValue Build(long userId, int nodeId, int sequence) =>
+            BuildPacket(userId, nodeId, _destination, _body, sequence);
     }
 
     /// <summary>Builds a notification addressed to a client-side service method.</summary>
     public static PyValue BuildService(long userId, int nodeId, string service, string method, IReadOnlyList<PyValue> args, int sequence)
     {
         var inner = MarshalCodec.Encode(new PyTuple([new PyInt(1), new PyStr(method), new PyTuple(args)]));
-        return BuildPacket(userId, nodeId, MachoAddress.Any(service), inner, sequence);
+        return BuildPacket(userId, nodeId, MachoAddress.Any(service), new PyBuffer(inner), sequence);
     }
 
-    private static PyValue BuildPacket(long userId, int nodeId, MachoAddress destination, byte[] inner, int sequence)
+    private static PyValue BuildPacket(long userId, int nodeId, MachoAddress destination, PyBuffer inner, int sequence)
     {
         var source = new MachoAddress(AddressKind.Node, NodeId: new PyInt(nodeId));
         PyValue[] packet =
@@ -82,7 +94,7 @@ public static class ClientNotification
             source.Encode(),
             destination.Encode(),
             userId != 0 ? new PyInt(userId) : PyNone.Instance,
-            new PyTuple([new PyTuple([new PyInt(0), new PyBuffer(inner)])]),
+            new PyTuple([new PyTuple([new PyInt(0), inner])]),
             Py.Dict(("sn", new PyInt(sequence))),
             .. Enumerable.Repeat<PyValue>(PyNone.Instance, 8),
         ];

@@ -30,6 +30,23 @@ public sealed partial class PersistenceStore
         _notificationIdsReady = true;
     }
 
+    public async Task<long[]> NextNotificationIdsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int count, CancellationToken token)
+    {
+        if (count == 0) return [];
+        await using var command = Command(connection, transaction,
+            "SELECT nextval(CAST(@sequence AS regclass)) FROM generate_series(1, @count)",
+            ("sequence", NpgsqlDbType.Text, Qualified(NotificationIdSequence)), ("count", NpgsqlDbType.Integer, count));
+        var ids = new long[count];
+        await using var reader = await command.ExecuteReaderAsync(token);
+        for (var i = 0; i < count; i++)
+        {
+            if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Missing notification id.");
+            ids[i] = reader.GetInt64(0);
+        }
+        return ids;
+    }
+
     public async Task<long> NextNotificationIdAsync(CancellationToken token)
     {
         await using var connection = await _source.OpenConnectionAsync(token);

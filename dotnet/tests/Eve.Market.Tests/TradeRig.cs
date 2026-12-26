@@ -135,6 +135,9 @@ internal sealed class TestStructureMarket(MarketLocation location, long owner, d
     public ValueTask<bool> CanAccessMarketAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
         ValueTask.FromResult(Allowed && structureId == location.StationId);
 
+    public ValueTask<IReadOnlySet<long>> AccessibleMarketsAsync(long characterId, long[] structureIds, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<IReadOnlySet<long>>(structureIds.Where(id => Allowed && id == location.StationId).ToHashSet());
+
     public ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
         ValueTask.FromResult<double?>(brokerPercent);
 }

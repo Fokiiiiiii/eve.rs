@@ -130,6 +130,7 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
             _log($"online-status watchlist read failed: {error.Message}");
             return change with { Recipients = recipients };
         }
+        ClientNotification.Prepared? loggedOn = null, loggedOff = null;
         List<(long CharacterId, ClientSession Session)>? failed = null;
         foreach (var (observerId, session) in recipients)
         {
@@ -154,10 +155,9 @@ internal sealed class OnlineStatusNotifications : IAsyncDisposable
                     : change.Online);
                 if (change.WatchObserver is not null && !change.RemovedWatch && !online)
                     continue;
-                session.SendNotification(
-                    online ? "OnContactLoggedOn" : "OnContactLoggedOff",
-                    "clientID",
-                    new PyLong(change.CharacterId));
+                session.SendNotification(online
+                    ? loggedOn ??= new("OnContactLoggedOn", "clientID", new PyLong(change.CharacterId))
+                    : loggedOff ??= new("OnContactLoggedOff", "clientID", new PyLong(change.CharacterId)));
             }
             catch (Exception error)
             {

@@ -26,17 +26,26 @@ pub fn filetime_now() -> i64 {
     UNIX_EPOCH_TICKS + (since_epoch.as_nanos() / 100) as i64
 }
 
-async fn write_all<W: AsyncWrite + Unpin>(writer: &mut W, messages: &[Message]) -> io::Result<()> {
-    let mut bytes = Vec::new();
+async fn write_all<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    messages: &[Message],
+    bytes: &mut Vec<u8>,
+) -> io::Result<()> {
+    bytes.clear();
     for message in messages {
-        message.encode_into(&mut bytes);
+        message.encode_into(bytes);
     }
     if bytes.is_empty() {
         return Ok(());
     }
-    timeout(WRITE_TIMEOUT, writer.write_all(&bytes))
+    timeout(WRITE_TIMEOUT, writer.write_all(bytes))
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing to the host"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing to the host"))??;
+    // Do not pin a one-off oversized batch for the rest of the connection.
+    if bytes.capacity() > MAX_FRAME {
+        *bytes = Vec::new();
+    }
+    Ok(())
 }
 
 /// Handles one host stream until it closes or sends an invalid message.
@@ -136,9 +145,10 @@ where
     C: Fn() -> i64,
 {
     let mut sim = Sim::new(universe);
+    let mut send_buffer = Vec::new();
     let replies =
         sim.handle(Message::Hello { version: PROTOCOL_VERSION }, clock()).map_err(io::Error::other)?;
-    write_all(&mut writer, &replies).await?;
+    write_all(&mut writer, &replies, &mut send_buffer).await?;
     let mut poll = tokio::time::interval(Duration::from_millis(1000 / u64::from(POLL_HZ)));
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -157,7 +167,7 @@ where
                 let replies = sim.handle_with_frame_len(message, clock(), payload.len() + 4).map_err(io::Error::other)?;
                 note_slow(started, || format!("handling a message of kind {kind}"));
                 let started = Instant::now();
-                write_all(&mut writer, &replies).await?;
+                write_all(&mut writer, &replies, &mut send_buffer).await?;
                 note_slow(started, || format!("writing the replies to kind {kind}"));
             }
             _ = poll.tick() => {
@@ -165,7 +175,7 @@ where
                 let due = sim.poll(clock());
                 note_slow(poll_started, || "the poll".to_owned());
                 let started = Instant::now();
-                write_all(&mut writer, &due).await?;
+                write_all(&mut writer, &due, &mut send_buffer).await?;
                 note_slow(started, || "writing the poll's messages".to_owned());
                 give_host_time_after_poll(&mut poll, poll_started);
             }
@@ -195,6 +205,33 @@ fn note_slow(started: Instant, what: impl FnOnce() -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn successive_crowded_writes_reuse_storage_without_replaying_a_previous_frame() {
+        let mut buffer = Vec::new();
+        let mut output = Vec::new();
+        for count in [2, 2048] {
+            let messages: Vec<_> = (1..=count)
+                .map(|session_id| Message::Notify {
+                    session_id,
+                    name: "DoDestinyUpdate".into(),
+                    id_type: "clientID".into(),
+                    args: vec![0; 256].into(),
+                })
+                .collect();
+            let expected: Vec<_> = messages.iter().flat_map(Message::encode).collect();
+            write_all(&mut output, &messages, &mut buffer).await.unwrap();
+            assert_eq!(output, expected);
+            let allocation = buffer.as_ptr();
+            output.clear();
+            write_all(&mut output, &[], &mut buffer).await.unwrap();
+            assert!(output.is_empty());
+            write_all(&mut output, &messages, &mut buffer).await.unwrap();
+            assert_eq!(allocation, buffer.as_ptr());
+            assert_eq!(output, expected);
+            output.clear();
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_overrun_leaves_time_for_a_waiting_host_frame() {

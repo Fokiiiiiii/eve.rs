@@ -274,6 +274,25 @@ public sealed class FittingMgrServicesTests : IAsyncLifetime
     }
 
     [FittingPgFact]
+    public async Task Bulk_fittings_resolve_types_once_and_return_every_id_in_input_order()
+    {
+        var (store, host, calls) = await SetUpAsync();
+        var session = SessionOf(new Sink(), Character);
+        IService service = new CharFittingMgrService(calls);
+        foreach (var count in new[] { 2, 64 })
+        {
+            var before = host.CategoryReads;
+            var entries = new PyDict([.. Enumerable.Range(1, count).Select(i =>
+                new KeyValuePair<PyValue, PyValue>(new PyInt(-i), Fitting($"Fit {i}")))]);
+            var result = await service.CallAsync(Call("SaveManyFittings", session, new PyInt(Character), entries));
+            Assert.Equal(count, Assert.IsType<PyList>(result).Items.Count);
+            Assert.Equal(before + 1, host.CategoryReads);
+            var saved = await store.ListAsync(FittingOwnerScope.Character, Character);
+            Assert.Equal(Enumerable.Range(1, count).Select(i => $"Fit {i}"), saved.TakeLast(count).Select(f => f.Draft.Name));
+        }
+    }
+
+    [FittingPgFact]
     public async Task Bulk_saving_refuses_malformed_rows_without_persisting_any_fit_or_notifying()
     {
         var (_, _, calls) = await SetUpAsync();

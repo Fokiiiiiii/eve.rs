@@ -170,6 +170,19 @@ public sealed partial class SpaceSessions
         Console.Error.WriteLine($"eve-host: NoCharges source={source} module={moduleId} slot={module?.Flag} found={found} sent={packaged}");
     }
 
+    public Func<long, CancellationToken, Task<bool>>? IsSystemFullyCorruptedAsync { get; set; }
+
+    public async ValueTask<string?> CheckModuleSecurityAsync(long solarSystemId, SecurityClass securityClass,
+        Func<int, double> attribute, CancellationToken cancellationToken)
+    {
+        var refusal = ModuleRestrictions.Check(securityClass, attribute);
+        if (refusal is not null && IsSystemFullyCorruptedAsync is { } fullyCorrupted
+            && ModuleRestrictions.Check(securityClass, attribute, fullyCorrupted: true) is null
+            && await fullyCorrupted(solarSystemId, cancellationToken))
+            return null;
+        return refusal;
+    }
+
     public async Task<ModuleResult?> ActivateAsync(ClientSession session, long moduleId, string effectName, long targetId, int repeat, CancellationToken cancellationToken, IReadOnlyList<double>? aim = null, IReadOnlyList<double>? aimEnd = null)
     {
         RequirePublicMoveSettled(session);
@@ -203,7 +216,8 @@ public sealed partial class SpaceSessions
         // where the module may be used (the client's dogmaLM refuses before it works out anything)
         if (snapshot.Fitted.Any(m => m.Id == moduleId)
             && _systems.Get(pilot.SolarSystemId) is { } place
-            && ModuleRestrictions.Check(Security.ClassFromLevel(place.Security), attribute => snapshot.World.Get(moduleId, attribute)) is { } forbidden)
+            && await CheckModuleSecurityAsync(pilot.SolarSystemId, Security.ClassFromLevel(place.Security),
+                attribute => snapshot.World.Get(moduleId, attribute), cancellationToken) is { } forbidden)
         {
             throw MachoErrors.ThrowUserError(forbidden);
         }

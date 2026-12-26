@@ -131,7 +131,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             candidate.DestinationSolarSystemId == source.SolarSystemId) : null;
 
         var profiles = await readTable("structureProfiles", cancellationToken);
-        var groups = await readTable("accessGroups", cancellationToken);
+        var groups = await ReadStructureAccessGroupsAsync(profiles, access, cancellationToken);
         var ownerCorporationId = Integer(source.Value["ownerCorpID"]);
         if (ownerCorporationId <= 0)
             ownerCorporationId = Integer(source.Value["ownerID"]);
@@ -157,7 +157,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         var structures = await readTable("structures", call.Cancellation);
         var bridges = ReadBridges(structures);
         var profiles = await readTable("structureProfiles", call.Cancellation);
-        var groups = await readTable("accessGroups", call.Cancellation);
+        var groups = await ReadStructureAccessGroupsAsync(profiles, access, call.Cancellation);
         var pairs = ReciprocalPairs(bridges);
         var pairsWire = new List<PyValue>();
         var accessIDs = new HashSet<long>();
@@ -278,7 +278,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
             if (affiliation.Corporation == ownerCorporationId)
             {
                 var profiles = await readTable("structureProfiles", cancellationToken);
-                var accessGroups = await readTable("accessGroups", cancellationToken);
+                var accessGroups = await ReadStructureAccessGroupsAsync(profiles, (characterId, affiliation), cancellationToken);
                 var services = CharacterDirectoryServices(
                     structure,
                     ownerCorporationId,
@@ -398,7 +398,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
             .OrderBy(entry => entry.Id)
             .ToArray();
         var profiles = await readTable("structureProfiles", cancellationToken);
-        var accessGroups = await readTable("accessGroups", cancellationToken);
+        var accessGroups = await ReadStructureAccessGroupsAsync(profiles, (characterId, affiliation), cancellationToken);
         var snapshots = await BuildDockingAccessSnapshotsAsync(
             characterId, corporationId, allianceId, candidateRows.Select(entry => entry.Id).ToArray(),
             state, profiles, dockingAccessGroups is null ? accessGroups : new JsonObject(), cancellationToken);
@@ -622,7 +622,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
 
         var state = await readTable("structures", call.Cancellation);
         var profiles = await readTable("structureProfiles", call.Cancellation);
-        var groups = await readTable("accessGroups", call.Cancellation);
+        var groups = await ReadStructureAccessGroupsAsync(profiles, access, call.Cancellation);
         var rows = new List<(long Id, PyValue Row)>();
         foreach (var (key, node) in state)
         {
@@ -902,8 +902,9 @@ public async ValueTask<bool> IsValidWarHQAsync(
         var visible = new HashSet<long>();
         if (characterId <= 0 || ids.Length == 0) return visible;
         var structures = await readTable("structures", token);
-        var shared = (await readTable("structureProfiles", token), await readTable("accessGroups", token),
-            await affiliationOf(characterId, token));
+        var profiles = await readTable("structureProfiles", token);
+        var affiliation = await affiliationOf(characterId, token);
+        var shared = (profiles, await ReadStructureAccessGroupsAsync(profiles, (characterId, affiliation), token), affiliation);
         foreach (var id in ids)
         {
             if (structures[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonObject row) continue;
@@ -913,6 +914,40 @@ public async ValueTask<bool> IsValidWarHQAsync(
                 visible.Add(id);
         }
         return visible;
+    }
+
+    private async Task<JsonObject> ReadStructureAccessGroupsAsync(JsonObject profileState,
+        (long CharacterId, Eve.Relations.Affiliation Affiliation) access, CancellationToken cancellationToken)
+    {
+        var legacy = await readTable("accessGroups", cancellationToken);
+        if (dockingAccessGroups is null || access.CharacterId <= 0)
+            return legacy;
+
+        var profiles = profileState["profilesByID"] as JsonObject ?? profileState;
+        var groupIds = profiles.Select(pair => pair.Value).OfType<JsonObject>()
+            .Select(profile => profile["settingsBySettingID"]).OfType<JsonObject>()
+            .SelectMany(settings => settings.Select(pair => pair.Value).OfType<JsonArray>())
+            .SelectMany(entries => entries.OfType<JsonObject>())
+            .Select(entry => Integer(entry["groupID"])).Where(id => id > 0).Distinct().ToArray();
+        var members = await dockingAccessGroups.ApplicableMembersAsync(
+            new Eve.AccessGroups.Affiliation(access.CharacterId, access.Affiliation.Corporation ?? 0, access.Affiliation.Alliance ?? 0),
+            groupIds, cancellationToken, includeDeleted: true);
+        if (members.Count == 0)
+            return legacy;
+
+        var effective = (JsonObject)legacy.DeepClone();
+        foreach (var (id, entries) in members)
+        {
+            effective[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
+            {
+                ["members"] = new JsonArray(entries.Select(member => (JsonNode)new JsonObject
+                {
+                    ["memberID"] = member.MemberId,
+                    ["membershipType"] = (int)member.Type,
+                }).ToArray()),
+            };
+        }
+        return effective;
     }
 
     internal async ValueTask<StructureSettingsContext?> ReadStructureSettingsContextAsync(
@@ -969,8 +1004,8 @@ public async ValueTask<bool> IsValidWarHQAsync(
             profile["settingsBySettingID"] = new JsonObject();
         }
 
-        var accessGroupState = shared?.Groups ?? await readTable("accessGroups", cancellationToken);
         var affiliation = shared?.Affiliation ?? await affiliationOf(characterId, cancellationToken);
+        var accessGroupState = shared?.Groups ?? await ReadStructureAccessGroupsAsync(profileState, (characterId, affiliation), cancellationToken);
         return new StructureSettingsContext(
             structure,
             profile,

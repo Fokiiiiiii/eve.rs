@@ -117,7 +117,12 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        var operationKey = $"asset-safety:auto:{wrapId}";
+        var wrap = await ReadWrapForUpdateAsync(connection, transaction, wrapId, cancellationToken);
+        if (wrap is null || wrap.State != Stored || wrap.DeliveredAtMs is null && _now() - wrap.CreatedAtMs < 20 * DayMs)
+            return;
+        var operationKey = wrap.DestinationId is { } priorDestination
+            ? $"asset-safety:redeliver:{wrapId}:{priorDestination}"
+            : $"asset-safety:auto:{wrapId}";
         var replay = await BeginReceiptAsync(connection, transaction, operationKey, "auto-delivery", cancellationToken);
         if (replay is not null)
         {
@@ -125,12 +130,6 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return;
         }
 
-        var wrap = await ReadWrapForUpdateAsync(connection, transaction, wrapId, cancellationToken);
-        if (wrap is null || wrap.State != Stored || _now() - wrap.CreatedAtMs < 20 * DayMs)
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            return;
-        }
         var station = DefaultStation(wrap.SourceSystemId, wrap.SourceTypeId, data);
         if (station is null)
         {
@@ -138,24 +137,9 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return;
         }
 
-        var contents = await LockItemTreeAsync(connection, transaction, wrapId, wrap.OwnerId, cancellationToken);
-        var fee = await FeeAsync(contents, wrap.SourceSystemId == station.SolarSystemId, cancellationToken);
-        decimal? balance = null;
-        if (fee > 0)
-        {
-            balance = await _wallets.AdjustAsync(
-                connection, transaction, wrap.OwnerId, -fee, station.Id, AssetSafetyRecoveryTaxRefTypeId,
-                "Asset Safety automatic recovery", _now(), $"asset-safety-wrap:{wrapId}", cancellationToken, wrapId);
-        }
-        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
-        foreach (var item in contents.Where(i => i.LocationId == wrapId && i.OwnerId == wrap.OwnerId))
-            await _items.RelocateAsync(connection, transaction, item.Id, station.Id, item.Flag, cancellationToken);
-
-        await _items.DeleteAsync(connection, transaction, wrapId, cancellationToken);
-        await SetDeliveredAsync(connection, transaction, wrapId, station.Id, _now(), cancellationToken);
-        await FinishReceiptAsync(connection, transaction, operationKey, Eve.Services.Core.AssetSafetyActionState.WrapDelivered, wrapId, cancellationToken);
-        if (balance is { } committedBalance)
-            _wallets.AnnounceCommitted(new(wrap.OwnerId, 1000, committedBalance));
+        var change = await PlaceDeliveredWrapAsync(connection, transaction, wrap, station.Id, cancellationToken);
+        await FinishReceiptAsync(connection, transaction, operationKey, AssetSafetyActionState.WrapDelivered, wrapId, cancellationToken);
+        DeliveredWrapCommitted?.Invoke(null, change, wrap.Scope == Corporation);
     }
 
     private async System.Threading.Tasks.Task<DestinationCheck> ValidateDestinationAsync(
@@ -575,7 +559,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         await using var command = new Npgsql.NpgsqlCommand(
             $"""
             SELECT wrap_id, scope, owner_id, source_structure_id, source_system_id, source_type_id,
-                   source_name, system_name, wrap_name, created_at_ms, state
+                   source_name, system_name, wrap_name, created_at_ms, state, destination_id, delivered_at_ms
             FROM {_schema}.asset_safety_wraps
             WHERE wrap_id = $1
             FOR UPDATE
@@ -586,7 +570,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             ? new WrapRecord(
                 reader.GetInt64(0), reader.GetInt16(1), reader.GetInt64(2), reader.GetInt64(3),
                 reader.GetInt32(4), reader.GetInt32(5), reader.GetString(6), reader.GetString(7),
-                reader.GetString(8), reader.GetInt64(9), reader.GetInt16(10))
+                reader.GetString(8), reader.GetInt64(9), reader.GetInt16(10),
+                reader.IsDBNull(11) ? null : reader.GetInt64(11), reader.IsDBNull(12) ? null : reader.GetInt64(12))
             : null;
     }
 
@@ -611,7 +596,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return null;
 
         await using var read = new Npgsql.NpgsqlCommand(
-            $"SELECT action, result_state FROM {_schema}.asset_safety_operation_receipts WHERE operation_key = $1",
+            $"SELECT action, result_state, recovered_item_id FROM {_schema}.asset_safety_operation_receipts WHERE operation_key = $1",
             connection, transaction);
         read.Parameters.Add(new Npgsql.NpgsqlParameter { Value = operationKey });
         await using var reader = await read.ExecuteReaderAsync(cancellationToken);
@@ -619,7 +604,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return null;
         if (!reader.GetString(0).Equals(action, System.StringComparison.Ordinal))
             throw new System.InvalidOperationException("ASSET_SAFETY_RECEIPT_CONFLICT");
-        return new ReceiptReplay((Eve.Services.Core.AssetSafetyActionState)reader.GetInt32(1));
+        return new ReceiptReplay((Eve.Services.Core.AssetSafetyActionState)reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt64(2));
     }
 
     private async System.Threading.Tasks.Task<Eve.Services.Core.AssetSafetyActionState> FinishReceiptAsync(
@@ -628,17 +613,19 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         string operationKey,
         Eve.Services.Core.AssetSafetyActionState state,
         long wrapId,
-        System.Threading.CancellationToken cancellationToken)
+        System.Threading.CancellationToken cancellationToken,
+        long? recoveredItemId = null)
     {
         await using var command = new Npgsql.NpgsqlCommand(
             $"""
             UPDATE {_schema}.asset_safety_operation_receipts
-            SET result_state = $2, wrap_id = $3
+            SET result_state = $2, wrap_id = $3, recovered_item_id = $4
             WHERE operation_key = $1
             """, connection, transaction);
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = operationKey });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = (int)state });
         command.Parameters.Add(new Npgsql.NpgsqlParameter { Value = wrapId });
+        command.Parameters.Add(new Npgsql.NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)recoveredItemId ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return state;
@@ -754,8 +741,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
     private sealed record SystemInfo(int Id, string Name, int RegionId, double Security, double[] Position, bool Pochven, bool Wormhole);
     private sealed record StructureRow(long Id, int TypeId, int SystemId, long OwnerCorporationId, long OwnerAllianceId, string Name, double[]? Position);
     private sealed record TypeDetails(decimal BasePrice, double Radius);
-    private sealed record WrapRecord(long Id, short Scope, long OwnerId, long SourceStructureId, int SourceSystemId, int SourceTypeId, string SourceName, string SystemName, string WrapName, long CreatedAtMs, short State);
-    private sealed record ReceiptReplay(Eve.Services.Core.AssetSafetyActionState State);
+    private sealed record WrapRecord(long Id, short Scope, long OwnerId, long SourceStructureId, int SourceSystemId, int SourceTypeId, string SourceName, string SystemName, string WrapName, long CreatedAtMs, short State, long? DestinationId, long? DeliveredAtMs);
+    private sealed record ReceiptReplay(Eve.Services.Core.AssetSafetyActionState State, long? RecoveredItemId);
     private sealed record DestinationCheck(Eve.Services.Core.AssetSafetyActionState State, long SystemId);
     private sealed record StaticData(
         System.Collections.Generic.Dictionary<int, Eve.Sde.SdeTypeSummary> Types,

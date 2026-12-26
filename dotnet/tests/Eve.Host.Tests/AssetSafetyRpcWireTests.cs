@@ -2,6 +2,7 @@ using System.Text;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Services.Inventory;
 
 namespace Eve.Host.Tests;
 
@@ -28,7 +29,9 @@ public partial class HostServerTests
         const long corporationId = 980001;
         await rig.CreateCorporationAsync(corporationId, 910001, characterId, 910003);
         var structureId = rig.AddStructure(rig.SameSystemStation.SolarSystemId, "Asset safety wire source");
-        var personalItemId = await rig.AddAssetAsync(characterId, structureId, 1);
+        var firstDestination = rig.AddStructure(rig.SameSystemStation.SolarSystemId, "Asset safety wire destination");
+        var personalItemId = await rig.AddAssetAsync(characterId, structureId, 10);
+        var secondPersonalItemId = await rig.AddAssetAsync(characterId, structureId, 20);
         var corporationItemId = await rig.AddAssetAsync(corporationId, structureId, 2);
         await rig.OpenWalletAsync(characterId, 1_000_000_000m);
         await rig.OpenWalletAsync(corporationId, 1_000_000_000m);
@@ -47,12 +50,22 @@ public partial class HostServerTests
                     recipient.SendNotification(name, "clientID", args);
             }
         }
+        var statics = new Eve.Dogma.DogmaStatic([], [], [], sde: rig.Sde);
+        var ships = new Eve.Ships.CharacterShips(rig.Source, statics, new Eve.Characters.PgCharacterStore(rig.Source),
+            rig.Items, new Eve.Skills.PgSkillStore(rig.Source), new Eve.Fitting.PgModuleStateStore(rig.Source));
+        var inventory = new InvBrokerService(rig.Items, new Eve.Inventory.ItemTypeCatalog(rig.Sde), rig.Stations,
+            ships, statics, () => rig.Now) { AssetSafety = rig.Store };
         Start(
-            configure: registry => registry.Register(new StructureAssetSafetyService(rig.Store, NotifyOwner)),
+            configure: registry =>
+            {
+                registry.Register(new StructureAssetSafetyService(rig.Store, NotifyOwner));
+                registry.Register(inventory);
+            },
             sessionOpened: session =>
             {
                 session.CharacterId = characterId;
                 session.Set("corpid", new PyLong(corporationId));
+                session.Set("stationid", new PyLong(rig.SameSystemStation.Id));
                 session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
                 connected.Add(session);
             });
@@ -112,7 +125,8 @@ public partial class HostServerTests
             new PyInt(rig.SameSystemStation.SolarSystemId), new PyInt(rig.StructureTypeId)));
         var target = Assert.Single(targets.Items, row => WireInteger(WireField(row, "itemID")) == rig.SameSystemStation.Id);
         var system = WireField(target, "solarSystemID");
-        var destination = WireField(target, "itemID");
+        var destination = new PyLong(firstDestination);
+        Assert.Contains(targets.Items, row => WireInteger(WireField(row, "itemID")) == firstDestination);
         Assert.Equal(rig.SameSystemStation.SolarSystemId, WireInteger(system));
 
         Assert.Same(PyNone.Instance, await Call(5, "MoveEjectTimeGM",
@@ -132,7 +146,88 @@ public partial class HostServerTests
         var deliveredNotice = ReadNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
         Assert.Equal("OnAssetSafetyDelivered", deliveredNotice.Name);
         Assert.Equal(characterId, Number(deliveredNotice.Args[0]));
-        Assert.Equal(1, await rig.ItemLocationCountAsync(personalItemId, rig.SameSystemStation.Id, characterId));
+        Assert.Equal(1_000_000_000m, (await rig.WalletStore.GetAsync(characterId))!.Isk);
+        var deliveredWrap = Assert.IsType<Eve.Inventory.Item>(await rig.Items.GetAsync(personalWrapId));
+        Assert.Equal(InvBrokerService.AssetSafetyWrapTypeId, deliveredWrap.TypeId);
+        Assert.Equal(Eve.Inventory.ItemFlags.AssetSafety, deliveredWrap.Flag);
+        Assert.Equal(firstDestination, deliveredWrap.LocationId);
+        Assert.Equal(1, await rig.ItemLocationCountAsync(personalItemId, personalWrapId, characterId));
+
+        rig.MarkStructureDestroyed(firstDestination);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Store.WrapDestroyedOwnerAsync(connection, transaction, firstDestination,
+                rig.SameSystemStation.SolarSystemId, characterId, false, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(0, await rig.ItemLocationAsync(personalWrapId));
+        await rig.Store.ProcessDueAutomaticDeliveriesAsync(CancellationToken.None);
+        var finalStation = Assert.IsType<Eve.Universe.Station>(rig.Stations.Get(await rig.WrapDestinationAsync(personalWrapId)));
+        Assert.Equal(finalStation.Id, await rig.ItemLocationAsync(personalWrapId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(personalItemId, personalWrapId, characterId));
+        Assert.Equal(1_000_000_000m, (await rig.WalletStore.GetAsync(characterId))!.Isk);
+        Assert.Single(connected.Snapshot()).Set("stationid", new PyLong(finalStation.Id));
+        var tax = finalStation.SolarSystemId == rig.SameSystemStation.SolarSystemId ? 0.005m : 0.15m;
         Assert.Equal(1, await rig.ItemLocationCountAsync(corporationItemId, corporationWrapId, corporationId));
+
+        var deliveredNames = Assert.IsType<PyDict>(await Call(10, "GetWrapNames", new PyList([new PyLong(personalWrapId)])));
+        Assert.Equal(Assert.Single(deliveredNames.Entries).Value,
+            Assert.Single(names.Entries, entry => WireInteger(entry.Key) == personalWrapId).Value);
+
+        async Task<string> BindInventory(long id, string method, long argument)
+        {
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+                open, id, "invbroker", method, new PyTuple([new PyLong(argument)]), transport))));
+            var packet = Assert.IsType<Send>(await front.ReceiveAsync());
+            var bound = Assert.IsType<PySubStruct>(Result(MarshalCodec.Decode(packet.Payload)));
+            var data = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bound.Value).Decoded);
+            return Encoding.UTF8.GetString(Assert.IsType<PyBytes>(data.Items[0]).Value.Span);
+        }
+        var notices = new List<string>();
+        async Task<PyValue> BoundCall(long id, string objectId, string method, PyValue kwargs, params PyValue[] args)
+        {
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
+                open, id, objectId, method, new PyTuple(args), kwargs))));
+            while (true)
+            {
+                var packet = Assert.IsType<Send>(await front.ReceiveAsync());
+                var value = MarshalCodec.Decode(packet.Payload);
+                var message = Assert.IsType<Eve.Macho.MachoPacket>(Eve.Macho.MachoPacket.Decode(value));
+                if (message.Type == Eve.Macho.MachoMessage.Notification)
+                {
+                    notices.Add(ReadNotification(packet).Name);
+                    continue;
+                }
+                Assert.Equal(Eve.Macho.MachoMessage.CallRsp, message.Type);
+                return Assert.IsAssignableFrom<PyValue>(Result(value));
+            }
+        }
+
+        var wrapInventory = await BindInventory(11, "GetInventoryFromId", personalWrapId);
+        var hangar = await BindInventory(12, "GetInventory", InvBrokerService.ContainerHangar);
+        Assert.Single(Assert.IsType<PyList>(await BoundCall(13, hangar, "List", transport,
+            new PyInt(Eve.Inventory.ItemFlags.AssetSafety))).Items);
+        Assert.Equal(2, Assert.IsType<PyList>(await BoundCall(14, wrapInventory, "List", transport)).Items.Count);
+        Assert.Equal(new PyReal((double)(100m * tax)), await BoundCall(15, wrapInventory, "GetPriceForItems", transport,
+            new PyList([new PyLong(personalItemId)])));
+
+        var partialArgs = Py.Dict(("machoVersion", new PyInt(1)), ("qty", new PyInt(4)), ("flag", new PyInt(4)));
+        var split = WireInteger(await BoundCall(16, hangar, "Add", partialArgs,
+            new PyLong(personalItemId), new PyLong(personalWrapId)));
+        Assert.Equal(4, (await rig.Items.GetAsync(split))!.Quantity);
+        Assert.Equal(6, (await rig.Items.GetAsync(personalItemId))!.Quantity);
+        Assert.Equal(1, await rig.ItemLocationCountAsync(split, finalStation.Id, characterId));
+        Assert.Equal(1_000_000_000m - 40m * tax, (await rig.WalletStore.GetAsync(characterId))!.Isk);
+        Assert.NotNull(await rig.Items.GetAsync(personalWrapId));
+
+        Assert.True(Assert.IsType<PyBool>(await BoundCall(17, hangar, "MultiAdd",
+            Py.Dict(("machoVersion", new PyInt(1)), ("flag", new PyInt(4))),
+            new PyList([new PyLong(personalItemId), new PyLong(secondPersonalItemId)]), new PyLong(personalWrapId))).Value);
+        Assert.Null(await rig.Items.GetAsync(personalWrapId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(personalItemId, finalStation.Id, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(secondPersonalItemId, finalStation.Id, characterId));
+        Assert.Equal(1_000_000_000m - 300m * tax, (await rig.WalletStore.GetAsync(characterId))!.Isk);
+        Assert.Contains("OnItemChange", notices);
     }
 }

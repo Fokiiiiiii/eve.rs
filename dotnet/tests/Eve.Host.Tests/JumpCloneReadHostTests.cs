@@ -14,21 +14,96 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
-    public void Clone_bay_capacity_uses_the_piloted_ship_attribute_and_truncates_like_the_client()
+    public void Clone_bay_requires_an_online_module_and_uses_the_live_hull_capacity()
     {
         const long characterId = 101, shipId = 102;
-        const int shipType = 103, capacityAttribute = 979;
-        var hull = new TypeDef(shipType, 1, 6, new Dictionary<int, double> { [capacityAttribute] = 6 }, []);
-        var statics = new DogmaStatic([], [], [hull]);
+        const int shipType = 103, capacityAttribute = 979, vatType = 23735;
+        const long bayId = 104;
+        var hull = new TypeDef(shipType, 1, 6, new Dictionary<int, double> { [capacityAttribute] = 6, [982] = 1 }, []);
+        var vat = new TypeDef(vatType, 1, 7, new Dictionary<int, double>(), []);
+        var statics = new DogmaStatic([], [], [hull, vat]);
         var character = new Character(characterId, 1, "", 0, 1, 1, 1, 1, 1373, 1, null, null,
             600_001, 600_001, 30_000_001, 20_000_001, 10_000_001, shipId, DateTimeOffset.UnixEpoch, null, null);
         var ship = new Item(shipId, shipType, characterId, 600_001, ItemFlags.Hangar, 1, true, null);
         var world = new DogmaWorld(statics, characterId, shipId);
         world.Add(new DogmaItem(shipId, shipType, characterId, 600_001));
         world.SetValue(shipId, capacityAttribute, 10.5);
-        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [], Skills = [], World = world };
+        var bay = new Item(bayId, vatType, characterId, shipId, ItemFlags.HiSlot0, 1, true, null);
+        world.Add(new DogmaItem(bayId, vatType, characterId, shipId));
+        world.SetState(bayId, ItemState.Offline);
+        var snapshot = new ShipSnapshot { Character = character, Ship = ship, Fitted = [bay], Skills = [], World = world };
 
-        Assert.Equal(10, HostJumpCloneSpace.CloneBayOf(snapshot, hull).Capacity);
+        Assert.False(HostJumpCloneSpace.CloneBayOf(snapshot, hull).HasCloneVatBay);
+        world.SetState(bayId, ItemState.Online);
+        var online = HostJumpCloneSpace.CloneBayOf(snapshot, hull);
+        Assert.True(online.HasCloneVatBay);
+        Assert.Equal(10, online.Capacity);
+    }
+
+    [Fact]
+    public async Task Clone_installation_cancels_through_the_host_when_the_bay_goes_offline()
+    {
+        var space = new CloneInstallSpace();
+        var next = 0;
+        Start(configure: registry => registry.Register(new JumpCloneService(() => FixedNowMs,
+            spaceLink: new JumpCloneSpaceLink { Space = space })), sessionOpened: session =>
+        {
+            if (next++ == 0)
+            {
+                session.CharacterId = 900001;
+                space.Captain = session;
+            }
+            else
+            {
+                session.CharacterId = 900002;
+                space.Passenger = session;
+            }
+            session.Set("fleetid", new PyLong(20001));
+        });
+
+        var captain = await Handshaken(await ConnectAsync());
+        var captainOpen = Open();
+        await captain.SendAsync(captainOpen);
+        _ = await captain.ReceiveAsync();
+        var passenger = await Handshaken(await ConnectAsync());
+        var passengerOpen = Open();
+        await passenger.SendAsync(passengerOpen);
+        _ = await passenger.ReceiveAsync();
+
+        await captain.SendAsync(new Packet(captainOpen.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+            captainOpen, 1, "jumpCloneSvc", "OfferShipCloneInstallation", new PyTuple([new PyLong(900002)]), MachoVersion()))));
+        Assert.Same(PyNone.Instance, Result(MarshalCodec.Decode(Assert.IsType<Send>(await captain.ReceiveAsync()).Payload)));
+        Assert.Equal("OnShipJumpCloneInstallationOffered", Envelope(Assert.IsType<Send>(await passenger.ReceiveAsync())).Dest.BroadcastId);
+        space.BayOnline = false;
+
+        await passenger.SendAsync(new Packet(passengerOpen.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+            passengerOpen, 2, "jumpCloneSvc", "AcceptShipCloneInstallation", new PyTuple([]), MachoVersion()))));
+        var refusal = Assert.IsType<Send>(await passenger.ReceiveAsync());
+        Assert.Equal(MachoMessage.ErrorResponse, Envelope(refusal).Type);
+        Assert.Contains("InviteClone1", System.Text.Encoding.ASCII.GetString(refusal.Payload.Span));
+        Assert.Equal("OnShipJumpCloneInstallationCanceled", Envelope(Assert.IsType<Send>(await captain.ReceiveAsync())).Dest.BroadcastId);
+    }
+
+    private sealed class CloneInstallSpace : IJumpCloneSpace
+    {
+        public ClientSession? Captain { get; set; }
+        public ClientSession? Passenger { get; set; }
+        public bool BayOnline { get; set; } = true;
+
+        public ValueTask<ShipCloneBay?> ActiveShipAsync(ClientSession session, CancellationToken token) =>
+            ValueTask.FromResult<ShipCloneBay?>(ReferenceEquals(session, Captain)
+                ? new ShipCloneBay(920001, true, BayOnline, 10, 10000)
+                : new ShipCloneBay(920002, false, false, 0, 0));
+
+        public ValueTask<double?> DistanceAsync(ClientSession first, long firstShipId, ClientSession second, long secondShipId,
+            CancellationToken token) => ValueTask.FromResult<double?>(100);
+
+        public ClientSession? SessionOf(long characterId) => characterId == Captain?.CharacterId ? Captain : Passenger;
+
+        public ClientSession? PilotOf(long shipId) => shipId == 920001 ? Captain : Passenger;
+
+        public ValueTask<StructureCloneBay?> StructureBayAsync(long characterId, long structureId, CancellationToken token) =>
+            ValueTask.FromResult<StructureCloneBay?>(null);
     }
 
     [Theory]

@@ -23,6 +23,8 @@ internal sealed partial class CharacterServicesComposition
         var schema = Env("EVE_INSURGENCY_SCHEMA", Ins.InsurgencyStore.DefaultSchema);
         await Ins.InsurgencyStore.MigrateAsync(source, schema);
         insurgencyStore = new Ins.InsurgencyStore(source, schema);
+        if (spaceSessions is { } space)
+            space.IsSystemFullyCorruptedAsync = (system, token) => insurgencyStore.IsSystemFullyScoredAsync(system, Ins.Side.Pirate, token);
         insurgencyCampaigns = new Ins.InsurgencyCampaigns(insurgencyStore, foundations.Scheduler, foundations.Events, loyaltyPoints, id => solarSystems.Get((int)id)?.FactionId ?? 0,
             MemberLpTermsAsync);
         insurgencyCampaigns.Register();
@@ -34,15 +36,31 @@ internal sealed partial class CharacterServicesComposition
             await sites.AttachAsync();
         }
         foundations.Events.Subscribe("insurgency.campaign-notices", [Ins.InsurgencyCampaigns.CampaignChangedTopic],
-            (context, cancellation) =>
+            async (context, cancellation) =>
             {
-                NotifyCampaignChanged(context.Event.Payload<Ins.CampaignChanged>()!);
-                return Task.CompletedTask;
+                var change = context.Event.Payload<Ins.CampaignChanged>()!;
+                NotifyCampaignChanged(change);
+                if (change.To != Ins.CampaignStates.Terminal)
+                    return;
+
+                var resets = await insurgencyStore.SystemsLosingProgressAsync(context.Connection, context.Transaction, change.CampaignId, cancellation);
+                context.AfterCommit(_ =>
+                {
+                    foreach (var (system, side) in resets)
+                        PublishInsurgencyProgress(system, side, complete: false);
+                    return Task.CompletedTask;
+                });
             });
         foundations.Events.Subscribe("insurgency.point-notices", [Ins.InsurgencyCampaigns.PointScoredTopic],
             (context, cancellation) =>
             {
-                NotifyPointScored(context.Event.Payload<Ins.PointScored>()!);
+                var point = context.Event.Payload<Ins.PointScored>()!;
+                NotifyPointScored(point);
+                context.AfterCommit(_ =>
+                {
+                    PublishInsurgencyProgress(point.SolarSystemId, point.Side, complete: true);
+                    return Task.CompletedTask;
+                });
                 return Task.CompletedTask;
             });
         await using var connection = await source.OpenConnectionAsync();
@@ -116,6 +134,20 @@ internal sealed partial class CharacterServicesComposition
             SendToEverySession("OnSystemFullySuppressedForFaction", new PyInt(point.SolarSystemId), new PyInt(campaign.AntipiratePointsScored),
                 new PyInt(campaign.AntipiratePointsRequired));
         SendAtSystems(campaign.CoveredSolarSystemIds, "OnInsurgencyCampaignUpdatedForLocation", SnapshotPayload(campaign));
+    }
+
+    private void PublishInsurgencyProgress(long solarSystemId, Ins.Side side, bool complete)
+    {
+        var system = new PublicGateway.ProtoWriter();
+        system.Uint(1, (ulong)solarSystemId);
+        var payload = new PublicGateway.ProtoWriter();
+        payload.Message(1, system.ToArray());
+        payload.Message(2, PublicGateway.ClientReadGateway.InsurgencyFraction(complete));
+        var domain = side == Ins.Side.Pirate ? "corruption" : "suppression";
+        var notice = complete ? "SetNotice" : "ResetNotice";
+        var message = payload.ToArray();
+        foreach (var character in notices.ConnectedCharacters())
+            notices.Publish($"eve_public.pirate.{domain}.api.{notice}", message, character);
     }
 
     private void SendAtSystems(IEnumerable<long> systems, string name, params PyValue[] args)

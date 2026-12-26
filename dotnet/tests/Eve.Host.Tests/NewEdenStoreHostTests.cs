@@ -424,6 +424,39 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Character_selection_redeems_to_the_offline_characters_current_station()
+    {
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var host = await BuildHostAsync();
+        var stations = (await StationCatalog.LoadAsync(new SdeReader(source))).All.Take(2).ToArray();
+        var actor = await CreatePilotAsync(source, stations[0], _prefix + "1");
+        var recipient = await CreatePilotAsync(source, stations[1], _prefix + "2");
+        var outsiders = await CreatePilotAsync(source, stations[0], _prefix + "3", accountId: 2);
+        var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+        Assert.Equal(HomeStationChangeResult.Changed, await characters.TryChangeHomeStationAsync(
+            recipient, stations[0].Id, false, DateTime.UtcNow.ToFileTimeUtc()));
+        var session = new ClientSession { SessionId = 408, UserId = 1 };
+        var redeem = Assert.IsAssignableFrom<IService>(host.Registry.Lookup("userSvc"));
+        var tokenId = await CreateQaRedeemTokenAsync(redeem, session, CertificateTypeId, ("quantity", new PyInt(2)));
+        var request = new PyList([Py.Dict(
+            ("tokenID", new PyLong(tokenId)), ("massTokenID", PyNone.Instance), ("typeID", new PyInt(CertificateTypeId)))]);
+
+        var result = Assert.IsType<PyDict>(await redeem.CallAsync(Call(session, "ClaimRedeemTokens", 801,
+            [request, new PyLong(recipient)], Py.Dict(("useHomeStation", PyBool.False)))));
+        var created = Assert.IsType<PyDict>(Assert.Single(Assert.IsType<PyList>(ValueField(result, "itemsCreated")).Items));
+        var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        var item = Assert.IsType<Item>(await inventory.GetAsync(Integer(ValueField(created, "itemID"))));
+        Assert.Equal(recipient, item.OwnerId);
+        Assert.Equal(stations[1].Id, item.LocationId);
+        Assert.Equal(ItemFlags.Hangar, item.Flag);
+        Assert.Equal(2, item.Quantity);
+        Assert.Empty(await inventory.OwnedByAsync(actor));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await redeem.CallAsync(Call(session, "ClaimRedeemTokens", 802, [request, new PyLong(outsiders)])));
+        Assert.Empty(await inventory.OwnedByAsync(outsiders));
+    }
+
+    [PgFact]
     public async Task Expired_and_unavailable_redeem_tokens_return_the_client_error_rows()
     {
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

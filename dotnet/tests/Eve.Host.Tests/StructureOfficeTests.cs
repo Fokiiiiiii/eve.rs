@@ -82,6 +82,98 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         foreach (var (name, value) in _saved) Environment.SetEnvironmentVariable(name, value);
     }
 
+    [PgFact]
+    public async Task Vault_withdrawals_use_station_structure_and_office_hangars_without_double_debit()
+    {
+        const int plexType = 44992;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+        var actor = await SeedPilotAsync(_prefix + "1", Outsider);
+        await SeedWorldAsync(source, actor, CorporationRoles.Director, Balance);
+        var wallets = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, actor, 0, 30);
+            await transaction.CommitAsync();
+        }
+
+        var npcStation = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+            var offices = new CorporationOfficeStore(source, Schema("EVE_CORPORATIONS_SCHEMA"));
+            var office = await offices.WriteAsync(async (connection, transaction) =>
+            {
+                var folder = await inventory.CreateAsync(connection, transaction,
+                    new NewItem(OfficeFolderType, Outsider, StructureId, ItemFlags.Hangar, Singleton: true));
+                return await offices.RentAsync(connection, transaction, Outsider, folder,
+                    new CorporationOfficeStation(StructureId, Astrahus, Corporation, Jita, 0),
+                    OwnerRent, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), creditorId: Corporation);
+            });
+
+            var sink = new WithdrawalSink();
+            var session = new ClientSession(sink) { SessionId = 501, CharacterId = actor, UserId = 1 };
+            session.Set("corpid", new PyLong(Outsider));
+            session.Set("stationid", new PyLong(npcStation.Id));
+            var broker = Assert.IsAssignableFrom<IService>(host.Registry.Lookup("invbroker"));
+            async Task<PyStr> Withdraw(long id, long quantity, long destination, int flag) =>
+                Assert.IsType<PyStr>(await broker.CallAsync(Call(session, "WithdrawPlexFromVault", id, new PyLong(quantity),
+                    new PyLong(destination), new PyStr("VaultToInventory"), new PyInt(flag), PyNone.Instance)));
+
+            var stationReference = await Withdraw(1, 4, npcStation.Id, ItemFlags.Hangar);
+            Assert.False(sink.Packets.Reader.TryRead(out _));
+            session.RunAfterResponse();
+            await sink.ExpectAsync("OnPlexItemAddedToInventory");
+            Assert.Equal(stationReference, await Withdraw(1, 4, npcStation.Id, ItemFlags.Hangar));
+            session.RunAfterResponse();
+            await sink.ExpectAsync("OnPlexItemAddedToInventory");
+
+            session.Set("stationid", PyNone.Instance);
+            session.Set("structureid", new PyLong(StructureId));
+            await Withdraw(2, 5, StructureId, ItemFlags.Hangar);
+            session.RunAfterResponse();
+            await sink.ExpectAsync("OnPlexItemAddedToInventory");
+            await Withdraw(3, 6, office.OfficeId, ItemFlags.CorpSAG1);
+            session.RunAfterResponse();
+            await sink.ExpectAsync("OnPlexItemAddedToInventory");
+
+            Assert.Equal(4, Assert.Single(await inventory.InLocationAsync(npcStation.Id, actor),
+                item => item.TypeId == plexType && item.Flag == ItemFlags.Hangar).Quantity);
+            Assert.Equal(5, Assert.Single(await inventory.InLocationAsync(StructureId, actor),
+                item => item.TypeId == plexType && item.Flag == ItemFlags.Hangar).Quantity);
+            Assert.Equal(6, Assert.Single(await inventory.InLocationAsync(office.HangarLocationId, Outsider),
+                item => item.TypeId == plexType && item.Flag == ItemFlags.CorpSAG1).Quantity);
+
+            await Withdraw(4, 16, StructureId, ItemFlags.Hangar);
+            session.RunAfterResponse();
+            await sink.ExpectAsync("OnPlexWithdrawFailed");
+            Assert.Equal(15, await wallets.ReadPlexVaultBalanceAsync([actor]));
+            Assert.Equal(3, (await wallets.ReadPlexLogIdsAsync(1)).Count);
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
+    private sealed class WithdrawalSink : IPacketSink
+    {
+        public System.Threading.Channels.Channel<PyValue> Packets { get; } =
+            System.Threading.Channels.Channel.CreateUnbounded<PyValue>();
+
+        public void Send(PyValue packet) => Packets.Writer.TryWrite(packet);
+
+        public async Task ExpectAsync(string name)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (await Packets.Reader.WaitToReadAsync(timeout.Token))
+                if (Packets.Reader.TryRead(out var packet) && MachoPacket.Decode(packet)?.Dest.BroadcastId == name)
+                    return;
+            throw new InvalidOperationException($"Expected {name}.");
+        }
+    }
+
     private sealed class Sink : IPacketSink
     {
         public List<PyValue> Packets { get; } = [];

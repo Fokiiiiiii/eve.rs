@@ -190,7 +190,11 @@ public sealed class MailService(
             title,
             body,
             OptionalPositiveId(call.Arg(5)),
-            OptionalPositiveId(call.Arg(6)));
+            OptionalPositiveId(call.Arg(6)),
+            CheckContactCost: true,
+            ApprovedContactCost: OptionalPositiveId(call.Kwarg("approvedCost") ?? PyNone.Instance),
+            ContactCostRequestId: OptionalPositiveId(call.CallId) is { } id
+                ? FormattableString.Invariant($"{call.Session.SessionId}:{id}") : null);
         var messageId = await _sendMail(request, call.Session, call.Cancellation);
         return messageId is > 0 ? new PyLong(messageId.Value) : PyNone.Instance;
     }
@@ -768,7 +772,10 @@ public sealed record MailSendRequest(
     long? ForwardedFromMessageId,
     bool SaveSenderCopy = true,
     long? MailingListWelcomeRecipientId = null,
-    bool MailingListWelcomeBroadcast = false);
+    bool MailingListWelcomeBroadcast = false,
+    bool CheckContactCost = false,
+    long? ApprovedContactCost = null,
+    string? ContactCostRequestId = null);
 
 public static class MailStatusMasks
 {

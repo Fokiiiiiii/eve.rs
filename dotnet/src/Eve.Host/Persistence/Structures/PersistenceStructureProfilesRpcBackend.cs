@@ -161,13 +161,43 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             var systems = (await readProfileSystemsAsync(corporationId, profileId, isDefault, cancellationToken)
                 .ConfigureAwait(false)).ToHashSet();
             if (systems.Count > 0)
-                foreach (var session in characterSessions.All())
-                    if (session.CharacterId is not null &&
-                        (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is { } system && system is > 0 and <= int.MaxValue &&
-                        systems.Contains((int)system))
-                        session.SendNotification("OnDockingAccessChangedForCurrentSolarSystem", "*solarsystemid");
+                NotifyDockingSystems(systems);
         }
         return isDefault;
+    }
+
+    public async Task AccessListDeletedAsync(ClientSession actor, long groupId, CancellationToken cancellationToken)
+    {
+        if (readProfileSystemsAsync is null)
+            return;
+        var root = await ReadRootAsync(cancellationToken).ConfigureAwait(false);
+        if (root["profilesByID"] is not JsonObject profiles)
+            return;
+
+        var systems = new HashSet<int>();
+        foreach (var (key, entry) in profiles)
+        {
+            if (entry is not JsonObject profile || profile["settingsBySettingID"] is not JsonObject settings ||
+                !settings.Select(pair => pair.Value).OfType<JsonArray>()
+                    .Any(rows => rows.OfType<JsonObject>().Any(row => Integer(row["groupID"]) == groupId)))
+                continue;
+            var corporationId = Integer(profile["corporationID"]);
+            var profileId = ProfileId(profile, key);
+            systems.UnionWith(await readProfileSystemsAsync(corporationId, profileId, Truthy(profile["isDefault"]), cancellationToken)
+                .ConfigureAwait(false));
+        }
+
+        if (systems.Count > 0)
+            actor.AfterResponse(() => NotifyDockingSystems(systems));
+    }
+
+    private void NotifyDockingSystems(IReadOnlySet<int> systems)
+    {
+        foreach (var session in characterSessions.All())
+            if (session.CharacterId is not null &&
+                (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) is { } system && system is > 0 and <= int.MaxValue &&
+                systems.Contains((int)system))
+                session.SendNotification("OnDockingAccessChangedForCurrentSolarSystem", "*solarsystemid");
     }
 
     public async ValueTask SetDefaultProfileAsync(

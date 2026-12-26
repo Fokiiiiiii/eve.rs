@@ -74,6 +74,72 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Mail_contact_cost_requires_approval_and_the_unread_count_survives_relog()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var sender = await rig.CreateCharacterAsync();
+        var recipient = await rig.CreateCharacterAsync();
+        await rig.Characters.SetCorporationAsync(recipient, 1000044);
+        var payer = OpenMailSession(rig, sender, 88_071);
+        var receiver = OpenMailSession(rig, recipient, 88_072);
+        var wallets = new Eve.Wallet.PgWalletStore(rig.Source, rig.WalletSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, sender, 100m, 0);
+            await transaction.CommitAsync();
+        }
+
+        var account = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("account"));
+        await account.CallAsync(new ServiceCall { Session = receiver, Method = "SetContactCost", Args = [new PyInt(25)] });
+
+        var mail = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("mailMgr"));
+        var args = new PyValue[]
+        {
+            new PyList([new PyLong(recipient)]), PyNone.Instance, PyNone.Instance,
+            new PyStr("Message"), new PyStr("Body"), PyNone.Instance, PyNone.Instance,
+        };
+
+        var unapproved = new ServiceCall { Session = payer, Method = "SendMail", Args = args, CallId = new PyInt(1) };
+        var confirmation = await Assert.ThrowsAsync<MachoWrappedException>(async () => await mail.CallAsync(unapproved));
+        Assert.Equal("ContactCostNotApproved", confirmation.Error.UserErrorMessage);
+        Assert.Equal(100m, (await wallets.GetAsync(sender))!.Isk);
+        Assert.Equal(0, await UnreadAsync());
+
+        var approved = new ServiceCall
+        {
+            Session = payer, Method = "SendMail", Args = args, CallId = new PyInt(2),
+            Kwargs = Py.Dict(("approvedCost", new PyLong(25))),
+        };
+        var messageId = Assert.IsType<PyLong>(await mail.CallAsync(approved));
+        Assert.Equal(messageId, await mail.CallAsync(approved));
+        Assert.Equal(75m, (await wallets.GetAsync(sender))!.Isk);
+
+        await rig.RestartAsync();
+        Assert.Equal(1, await UnreadAsync());
+        var rejoined = OpenMailSession(rig, recipient, 88_073);
+        var afterRestart = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("mailMgr"));
+        Assert.IsType<PyBuffer>(await afterRestart.CallAsync(new ServiceCall
+        {
+            Session = rejoined, Method = "GetBody", Args = [messageId, PyBool.True],
+        }));
+        await rig.RestartAsync();
+        Assert.Equal(0, await UnreadAsync());
+
+        async Task<long> UnreadAsync()
+        {
+            var selection = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charUnboundMgr"));
+            var data = Assert.IsType<PyTuple>(await selection.CallAsync(new ServiceCall
+            {
+                Session = new ClientSession { UserId = 1 }, Method = "GetCharacterSelectionData", Args = [],
+            }));
+            var row = Assert.Single(Assert.IsType<PyList>(data.Items[2]).Items,
+                value => Integer(Field(value, "characterID")) == recipient);
+            return Integer(Field(row, "unreadMailCount"));
+        }
+    }
+
+    [PgFact]
     public async Task Body_lookup_checks_the_receiving_mailbox_and_persists_its_read_bit()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

@@ -47,11 +47,13 @@ internal sealed class AchievementCatalog(IEnumerable<AchievementDefinition> achi
         }
     }
 
-    public static void ValidateTitles(byte[] content)
+    public static IReadOnlySet<Guid> ReadTitleIds(byte[] content)
     {
         var root = new Table(content, Root(content, "TITL"u8));
-        if (!root.Vector(0).Any())
+        var ids = root.Vector(0).Select(title => title.Id(0)).ToHashSet();
+        if (ids.Count == 0)
             throw new InvalidDataException("The title asset has no definitions.");
+        return ids;
     }
 
     private static AchievementMilestone[] ReadMilestones(Table parent, int slot, bool achievement) =>

@@ -127,6 +127,27 @@ public sealed class InsurgencyStore
             """), cancellationToken, solarSystemId, side == Side.Pirate ? "pirate" : "antipirate") is true;
     }
 
+    public async Task<IReadOnlyList<(long SystemId, Side Side)>> SystemsLosingProgressAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction, Q("""
+            SELECT p.solar_system_id, p.side
+            FROM {schema}.insurgency_points p
+            WHERE p.campaign_id = $1 AND NOT EXISTS (
+                SELECT 1 FROM {schema}.insurgency_points other
+                JOIN {schema}.insurgency_campaigns c USING (campaign_id)
+                WHERE other.campaign_id <> p.campaign_id AND other.solar_system_id = p.solar_system_id
+                  AND other.side = p.side AND c.state IN (3, 4, 5, 6)
+            )
+            ORDER BY p.solar_system_id, p.side
+            """), campaignId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var points = new List<(long, Side)>();
+        while (await reader.ReadAsync(cancellationToken))
+            points.Add((reader.GetInt64(0), reader.GetString(1) == "pirate" ? Side.Pirate : Side.Antipirate));
+        return points;
+    }
+
     /// <summary>Makes a character a contributor of the campaign (once).</summary>
     public async Task AddContributorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, long characterId, long nowMs, CancellationToken cancellationToken = default)
     {

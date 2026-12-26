@@ -9,7 +9,7 @@ internal sealed class CharacterTitleRewardService(CharacterTitleStore store, IRe
     private const string GrantedNoticeType = "eve_public.cosmetic.character.title.api.GrantedNotice";
     private const string RevokedNoticeType = "eve_public.cosmetic.character.title.api.RevokedNotice";
 
-    /// <summary>Grants a known SDE title once. A duplicate grant does not emit another notice.</summary>
+    /// <summary>Grants a known title once. A duplicate grant does not emit another notice.</summary>
     public async Task<bool> GrantAsync(long characterId, Guid titleId, CancellationToken cancellationToken = default)
     {
         if (characterId <= 0 || !knownTitles.Contains(titleId))

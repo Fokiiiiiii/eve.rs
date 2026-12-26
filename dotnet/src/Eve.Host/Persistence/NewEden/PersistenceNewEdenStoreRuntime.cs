@@ -430,7 +430,9 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
             throw new UnauthorizedAccessException("The requested character does not belong to this account.");
         var stationId = useHomeStation
             ? character.HomeStationId
-            : sessions.Of(characterId)?.GetInt("stationid") ?? sessions.Of(characterId)?.GetInt("structureid") ?? 0;
+            : sessions.Of(characterId) is { } active
+                ? active.DockedLocationId ?? 0
+                : character.StructureId ?? character.StationId;
         if (stationId <= 0)
             throw new InvalidOperationException("Redeem items can only be claimed at a station or structure.");
         var requested = TokenPairs(tokens);

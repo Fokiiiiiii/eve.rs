@@ -145,7 +145,8 @@ public sealed class StructureControlBackend
         }
         var system = systems.Get(checked((int)structure.Ship.LocationId));
         if (system is not null
-            && ModuleRestrictions.Check(Security.ClassFromLevel(system.Security), id => type.Attributes.GetValueOrDefault(id)) is { } error)
+            && await _space.CheckModuleSecurityAsync(structure.Ship.LocationId, Security.ClassFromLevel(system.Security),
+                id => type.Attributes.GetValueOrDefault(id), token) is { } error)
             throw MachoErrors.ThrowUserError(error);
         if (StructureServiceIds.ServicesByModuleTypeName.TryGetValue(type.Name, out var services)
             && services.Any(id => id is >= StructureServiceIds.ReactionsComposite and <= StructureServiceIds.ReactionsHybrid)

@@ -12,6 +12,7 @@ internal sealed class DefinitionGateway
     private readonly GatewayCdnAsset? _achievementAsset;
     private readonly GatewayCdnAsset? _titleAsset;
     public AchievementCatalog? Achievements { get; }
+    public IReadOnlySet<Guid> TitleIds { get; } = new HashSet<Guid>();
 
     public DefinitionGateway(string achievementFile, string titleFile)
     {
@@ -24,7 +25,7 @@ internal sealed class DefinitionGateway
         if (titleFile.Length > 0)
         {
             var content = File.ReadAllBytes(titleFile);
-            AchievementCatalog.ValidateTitles(content);
+            TitleIds = AchievementCatalog.ReadTitleIds(content);
             _titleAsset = new GatewayCdnAsset("/elysian-eve/character-titles/latest.chti", content);
         }
     }

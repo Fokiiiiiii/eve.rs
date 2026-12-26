@@ -27,6 +27,8 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
             return null;
         if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.Id != shipId)
             return null;
+        if (space is not null)
+            await space.PrepareFlownShipDogmaAsync(session, snapshot, cancellationToken);
         return CloneBayOf(snapshot, dogma.Type(snapshot.Ship.TypeId));
     }
 
@@ -36,12 +38,10 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
 
     internal static ShipCloneBay CloneBayOf(ShipSnapshot snapshot, TypeDef? hull)
     {
-        // shortcut: a fitted Clone Vat Bay counts whether or not it is online (EVE.js isEffectivelyOnlineModule); the fittings keep no
-        // online state outside a space scene. Upgrade: read the module state from DogmaIM when it is needed.
         return new ShipCloneBay(
             snapshot.Ship.Id,
             hull?.Attributes.GetValueOrDefault(CanReceiveCloneJumpsAttribute) > 0,
-            snapshot.Fitted.Any(module => module.TypeId == CloneVatBayI),
+            snapshot.Fitted.Any(module => module.TypeId == CloneVatBayI && snapshot.StateOf(module.Id) >= ItemState.Online),
             (int)Math.Max(0, snapshot.World.Get(snapshot.Ship.Id, MaxJumpClonesAttribute)),
             hull?.Attributes.GetValueOrDefault(MaxOperationalDistanceAttribute) ?? 0);
     }

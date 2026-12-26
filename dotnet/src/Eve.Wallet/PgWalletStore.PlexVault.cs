@@ -157,6 +157,38 @@ public sealed partial class PgWalletStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public async Task<(string Arguments, long EntryId, long ItemId)?> ReadPlexWithdrawalAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, string request, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT inventory_arguments, id, withdrawal_item_id FROM {_schema}.plex_vault_log
+            WHERE account_id = $1 AND withdrawal_request = $2
+            """, connection, transaction)
+        {
+            Parameters = { new() { Value = accountId }, new() { Value = request } },
+        };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? (reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2)) : null;
+    }
+
+    public async Task SavePlexWithdrawalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long accountId, long entryId, string request, string arguments, long itemId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.plex_vault_log SET withdrawal_request = $3, withdrawal_item_id = $4, inventory_arguments = $5
+            WHERE account_id = $1 AND id = $2
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = accountId }, new() { Value = entryId }, new() { Value = request },
+                new() { Value = itemId }, new() { Value = arguments },
+            },
+        };
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+            throw new InvalidOperationException("The PLEX withdrawal ledger entry is missing.");
+    }
+
     public async Task<IReadOnlyList<long>> ReadPlexLogIdsAsync(long accountId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand(

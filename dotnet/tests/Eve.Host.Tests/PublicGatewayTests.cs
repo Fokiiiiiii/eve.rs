@@ -30,6 +30,7 @@ public sealed class PublicGatewayTests
     private const string UserLicenseResponseType = "eve_public.user.license.api.GetResponse";
     private const string OmegaLicenseType = "eve_clonestate_omega";
     private const int Gunnery = 3300;
+    private const string OperatorTitleDefinition = "EAAAAFRJVEwGAAgABAAAAAgAAAAEAAAAAQAAAAwAAAAGAAgABAAAAAgAAAAEAAAAJAAAADAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwNQAAAAA=";
 
     // Short-lived login tokens for the two accounts used by the gateway ownership checks.
     private static string UserToken => GatewayTokens.Issue(1, null, DateTimeOffset.UtcNow);
@@ -1312,6 +1313,38 @@ public sealed class PublicGatewayTests
     }
 
     [PgFact]
+    public async Task Operator_title_definitions_are_served_and_their_owned_titles_can_be_equipped()
+    {
+        const string setting = "EVE_TITLE_DEFINITIONS";
+        const string titleApi = "eve_public.cosmetic.character.title.api.";
+        var previous = Environment.GetEnvironmentVariable(setting);
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String(OperatorTitleDefinition));
+            Environment.SetEnvironmentVariable(setting, path);
+            await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+            var character = await rig.CreateCharacterAsync();
+            var titleId = Guid.Parse("00000000-0000-0000-0000-000000000005");
+            var titles = new CharacterTitleStore(rig.Source, rig.CharactersSchema);
+            Assert.True(await titles.GrantAsync(character, titleId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
+
+            var checkpoint = await SendOneAsync(server.Port,
+                "eve_public.cosmetic.character.title.definition.api.GetLatestRequest", character, []);
+            Assert.Equal(200u, checkpoint.Status);
+            Assert.Equal(200u, (await SendOneAsync(server.Port, titleApi + "EquipRequest", character,
+                IdentifierField(1, titleId))).Status);
+            Assert.Equal(titleId, await titles.EquippedAsync(character));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(setting, previous);
+            File.Delete(path);
+        }
+    }
+
+    [PgFact]
     public async Task A_request_without_a_token_or_with_a_mismatched_account_or_character_is_refused()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
@@ -1733,6 +1766,9 @@ public sealed class PublicGatewayTests
         Assert.Equal(7u, milestone.Points);
         var reward = Assert.Single(milestone.Rewards);
         Assert.Equal(Guid.Parse("00000000-0000-0000-0000-000000000005"), reward.TitleId);
+        var titleAsset = Convert.FromBase64String(OperatorTitleDefinition);
+        Assert.Equal(reward.TitleId, Assert.Single(AchievementCatalog.ReadTitleIds(titleAsset)));
+        Assert.Throws<InvalidDataException>(() => AchievementCatalog.ReadTitleIds(titleAsset[..40]));
         Assert.Throws<InvalidDataException>(() => AchievementCatalog.Read(asset[..24]));
     }
 

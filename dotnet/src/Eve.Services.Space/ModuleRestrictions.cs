@@ -5,7 +5,7 @@ namespace Eve.Services.Space;
 /// <summary>
 /// Where a module may be used. A port, as it is, of <c>dogma/moduleRestrictions.py</c> of the client (V24.01, <c>Fokiiiiiii/eve-logic</c>): a module whose
 /// type says it is not allowed in empire space (<c>disallowInEmpireSpace</c>) or in high security (<c>disallowInHighSec</c>) cannot be activated there, unless
-/// the system is fully corrupted (a Triglavian invasion) and the type says it may be used in such a system.
+/// the system is fully corrupted and the type permits activation there.
 /// </summary>
 public static class ModuleRestrictions
 {

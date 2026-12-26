@@ -417,12 +417,12 @@ internal static class HostComposition
                 new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema), corporationPlans: true),
                 skillCatalog, contractCharacters, contractCorporations, notices))
                 gateway[name] = handler;
-            // the character titles: the SDE's title ids, and the owned and worn titles of the characters schema
-            var titles = await LoadCharacterTitleIdsAsync(source, Eve.Sde.SdeReader.DefaultSchema);
+            var definitions = new PublicGateway.DefinitionGateway(Env("EVE_ACHIEVEMENT_DEFINITIONS", ""), Env("EVE_TITLE_DEFINITIONS", ""));
+            var sdeTitles = await LoadCharacterTitleIdsAsync(source, Eve.Sde.SdeReader.DefaultSchema);
+            var titles = sdeTitles.Concat(definitions.TitleIds).ToHashSet();
             var titleSchema = Env("EVE_CHARACTERS_SCHEMA", PgCharacterStore.DefaultSchema);
             var titleStore = new CharacterTitleStore(source, titleSchema);
             var titleRewards = new PublicGateway.CharacterTitleRewardService(titleStore, titles, notices);
-            var definitions = new PublicGateway.DefinitionGateway(Env("EVE_ACHIEVEMENT_DEFINITIONS", ""), Env("EVE_TITLE_DEFINITIONS", ""));
             definitions.Register(gateway);
             var warpAchievement = Guid.TryParse(Env("EVE_ACHIEVEMENT_WARP_ID", ""), out var documentedWarp) ? documentedWarp : (Guid?)null;
             var legacyAchievements = JsonSerializer.Deserialize<Dictionary<Guid, int>>(Env("EVE_ACHIEVEMENT_TRACKER_BINDINGS", "{}")) ?? [];

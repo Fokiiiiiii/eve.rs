@@ -3,6 +3,7 @@ using Eve.Data;
 using Eve.Identity;
 using Eve.Macho;
 using Eve.Insurgency;
+using Eve.Host.PublicGateway;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Events;
@@ -226,6 +227,97 @@ public sealed class InsurgencyCompositionTests : IAsyncLifetime
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{schedulerSchema}\" CASCADE", connection))
                 await command.ExecuteNonQueryAsync();
             await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Scored_systems_publish_progress_to_the_registered_gateway_and_reset_at_cleanup()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var host = await HostComposition.BuildAsync(Settings());
+        var schedulerSchema = Schema("EVE_INSURGENCY_SCHEMA") + "_clock";
+        var notices = host.PublicGateway.Notices;
+        var subscriber = notices.Subscribe(1);
+        subscriber.Character = 90_000_001;
+        DurableScheduler? scheduler = null;
+        try
+        {
+            await PumpAsync(host.Events!);
+            await DurableScheduler.MigrateAsync(source, schedulerSchema);
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            scheduler = new DurableScheduler(source, () => now, schema: schedulerSchema);
+            var store = new InsurgencyStore(source, Schema("EVE_INSURGENCY_SCHEMA"));
+            var campaigns = new InsurgencyCampaigns(store, scheduler, host.Events!);
+            campaigns.Register();
+            var campaign = await StartOnHostAsync(source, campaigns);
+            now = campaign.StateExpiresMs;
+            await scheduler.RunDueAsync();
+            await PumpAsync(host.Events!);
+
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var tx = await connection.BeginTransactionAsync())
+            {
+                Assert.Equal(ScoreOutcome.Scored, await campaigns.ScorePointAsync(connection, tx, campaign.CampaignId,
+                    Side.Pirate, Jita, _ => { }));
+                Assert.Equal(ScoreOutcome.Scored, await campaigns.ScorePointAsync(connection, tx, campaign.CampaignId,
+                    Side.Antipirate, Perimeter, _ => { }));
+                await tx.CommitAsync();
+            }
+            await PumpAsync(host.Events!);
+
+            AssertProgressNotices("SetNotice", 1);
+            await AssertStageAsync("corruption", Jita, 4, 5);
+            await AssertStageAsync("suppression", Perimeter, 2, 5);
+
+            now = campaign.MaxEndsMs + InsurgencyRules.WindDownMs + 1;
+            await scheduler.RunDueAsync();
+            await PumpAsync(host.Events!);
+
+            AssertProgressNotices("ResetNotice", 0);
+            await AssertStageAsync("corruption", Jita, 4, 0);
+            await AssertStageAsync("suppression", Perimeter, 2, 0);
+
+            void AssertProgressNotices(string kind, long progress)
+            {
+                var actual = new Dictionary<string, long>(StringComparer.Ordinal);
+                while (subscriber.Frames.Reader.TryRead(out var frame))
+                {
+                    var envelope = ProtoReader.Fields(Assert.Single(GatewayEnvelope.TakeFrames([.. frame])));
+                    var any = ProtoReader.Fields(Assert.Single(envelope, field => field.Number == 5).Bytes);
+                    var url = System.Text.Encoding.UTF8.GetString(Assert.Single(any, field => field.Number == 1).Bytes.Span);
+                    var payload = Assert.Single(any, field => field.Number == 2).Bytes;
+                    var system = SkillPlanWire.Message(payload, 1)!.Value;
+                    var fraction = SkillPlanWire.Message(payload, 2)!.Value;
+                    Assert.Equal(progress, SkillPlanWire.VarintOf(fraction, 1));
+                    Assert.Equal(1, SkillPlanWire.VarintOf(fraction, 2));
+                    actual.Add(url[(url.LastIndexOf('/') + 1)..], SkillPlanWire.VarintOf(system, 1));
+                }
+                Assert.Equal(Jita, actual[$"eve_public.pirate.corruption.api.{kind}"]);
+                Assert.Equal(Perimeter, actual[$"eve_public.pirate.suppression.api.{kind}"]);
+                Assert.Equal(2, actual.Count);
+            }
+
+            async Task AssertStageAsync(string domain, long systemId, int field, long stage)
+            {
+                var identifier = new ProtoWriter();
+                identifier.Uint(1, (ulong)systemId);
+                var request = new ProtoWriter();
+                request.Message(1, identifier.ToArray());
+                var type = $"eve_public.pirate.{domain}.api.GetSystemInfoRequest";
+                var response = await host.PublicGateway.Handlers[type](new GatewayRequest([], type, request.ToArray(),
+                    subscriber.Character), CancellationToken.None);
+                Assert.Equal(200u, response.StatusCode);
+                Assert.Equal(stage, SkillPlanWire.VarintOf(response.Payload, field));
+            }
+        }
+        finally
+        {
+            notices.Unsubscribe(subscriber);
+            if (scheduler is not null)
+                await scheduler.StopAsync();
+            await host.ShutdownAsync();
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE");
+            await command.ExecuteNonQueryAsync();
         }
     }
 

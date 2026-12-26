@@ -63,19 +63,25 @@ internal sealed partial class CharacterServicesComposition
         var docked = call.Session.DockedLocationId;
         var activeShip = call.Session.GetInt("shipid");
         var cargo = location == activeShip && activeShip is > 0 && flag == CharacterShips.CargoFlag;
+        var officeDestination = !deposit && invoice == "VaultToInventory" && docked is > 0
+            && location is > 0 && flag is >= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7;
         var trade = !deposit && invoice == "VaultToDirectTrade";
         var tradeDestination = trade && location is > 0 && docked is > 0 && otherParty is > 0
             && characterSessions.Of(otherParty.Value)?.DockedLocationId == docked && tradeAuthority is not null;
         if (deposit
             ? invoice != "InventoryToVault" || docked != location
             : !tradeDestination && (invoice is not ("VaultToInventory" or "VaultToMarket")
-                || !(cargo || docked is > 0 && location == docked && flag == ItemFlags.Hangar)))
+                || !(cargo || officeDestination || docked is > 0 && location == docked && flag == ItemFlags.Hangar)))
             return Failed("InternalError");
 
         var token = call.Cancellation;
         var sessionId = call.Session.SessionId;
         var callId = Number(call.CallId) ?? 0;
+        var inventoryReceipt = sessionId != 0 && callId > 0;
         var arguments = FormattableString.Invariant($"{character}:{invoice}:{location}:{itemId}:{amount}:{flag}:{otherParty}");
+        var withdrawalReceipt = !deposit && !inventoryReceipt
+            ? FormattableString.Invariant($"{sessionId}:{(callId == 0 && call.CallId is not PyStr ? arguments : call.CallId.ToString())}")
+            : null;
         try
         {
             await using var connection = await source.OpenConnectionAsync(token);
@@ -86,12 +92,17 @@ internal sealed partial class CharacterServicesComposition
             var owners = await characters.IdsForAccountAsync(connection, transaction, (int)account, token);
             if (!owners.Contains(character))
                 return Failed("AccountNotFound");
-            if (sessionId != 0 && callId > 0 &&
+            if (inventoryReceipt &&
                 await wallets.ReadPlexInventoryTransferAsync(connection, transaction, account, sessionId, callId, token) is { } replay)
                 return replay.Arguments == arguments ? new(replay.EntryId, replay.ItemId) : Failed("InternalError");
 
+            if (withdrawalReceipt is not null &&
+                await wallets.ReadPlexWithdrawalAsync(connection, transaction, account, withdrawalReceipt, token) is { } prior)
+                return prior.Arguments == arguments ? new(prior.EntryId, prior.ItemId) : Failed("InternalError");
+
             PlexVaultEntry entry;
             ItemChanged? change = null;
+            NpcCorporationOffice? office = null;
             TradeChange? tradeChange = null;
             if (deposit)
             {
@@ -129,8 +140,28 @@ internal sealed partial class CharacterServicesComposition
                 }
                 else
                 {
-                    itemId = await items.CreateAsync(connection, transaction, new NewItem(PlexType, character, docked!.Value, ItemFlags.Hangar, amount), token);
-                    change = new(new Item(itemId, PlexType, character, docked.Value, ItemFlags.Hangar, amount, false, null), 0, 0, amount);
+                    var destination = docked!.Value;
+                    if (call.Session.DockedLocationId != destination || stations.Get(destination) is null &&
+                        await structureStore.GetAsync(connection, transaction, destination, true, token) is not { Snapshot.DestroyedMs: <= 0 })
+                        return Failed("InternalError");
+
+                    var owner = character;
+                    if (officeDestination)
+                    {
+                        var corporation = call.Session.GetInt("corporationID") is > 0 and var sessionCorporation
+                            ? sessionCorporation : call.Session.GetInt("corpid") ?? 0;
+                        if (corporation <= 0 ||
+                            await corporations.GetForUpdateAsync(connection, transaction, corporation, token) is not { IsNpc: false, Deleted: false } ||
+                            await corporations.MemberAsync(character, token) is not { CorporationId: var membership } || membership != corporation ||
+                            await corporationOfficeStore.GetAsync(connection, transaction, corporation, destination, true, token) is not { } rented ||
+                            location != rented.OfficeId && location != rented.OfficeFolderId)
+                            return Failed("InternalError");
+                        office = new(rented.OfficeId, rented.OfficeFolderId, corporation, destination);
+                        owner = corporation;
+                    }
+
+                    itemId = await items.CreateAsync(connection, transaction, new NewItem(PlexType, owner, destination, (int)flag, amount), token);
+                    change = new(new Item(itemId, PlexType, owner, destination, (int)flag, amount, false, null), 0, 0, amount);
                 }
                 entry = await wallets.DebitPlexVaultAsync(connection, transaction, account, owners, character, amount, now(), token);
             }
@@ -138,15 +169,17 @@ internal sealed partial class CharacterServicesComposition
             itemId = change?.After.Id ?? itemId;
             _ = checked(entry.ResultingBalance * 100);
             _ = checked(entry.Amount * 100);
-            if (sessionId != 0 && callId > 0)
+            if (inventoryReceipt)
                 await wallets.RecordPlexInventoryTransferAsync(connection, transaction, entry.Id, sessionId, callId,
                     arguments, itemId, token);
+            else if (withdrawalReceipt is not null)
+                await wallets.SavePlexWithdrawalAsync(connection, transaction, account, entry.Id, withdrawalReceipt, arguments, itemId, token);
             await transaction.CommitAsync(token);
             notices.Publish(PublicGateway.PlexVaultGateway.BalanceChangedNotice,
                 PublicGateway.PlexVaultGateway.EncodeBalanceChanged(entry), account: account);
             if (tradeChange is not null && tradeMgrService is { } manager)
                 await manager.AnnouncePlexWithdrawalAsync(tradeChange, CancellationToken.None);
-            return new(entry.Id, itemId, change);
+            return new(entry.Id, itemId, change, Office: office);
         }
         catch (TradeRefusedException)
         {

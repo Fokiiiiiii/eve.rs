@@ -342,7 +342,13 @@ internal sealed partial class CharacterServicesComposition
                 else
                     recipientSession.SendNotification("OnMailSent", "clientID", args);
             }, mailCache.WriteObjectFields,
-            (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnMailSent", "clientID", args));
+            (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnMailSent", "clientID", args))
+        {
+            ContactCosts = new Eve.Host.Persistence.Mail.PersistenceMailContactCosts(source, mailStore, mailStoreOwner, mailCache,
+                new Eve.Services.Core.CalendarCspaBilling(ReadContactCostAsync, (senderId, token) =>
+                    CalendarRulesForSender(senderId, token, charMgrReadModel.ReadAsync,
+                        async (id, ct) => (await characters.GetAsync(id, ct))?.CorporationId ?? 0), economyWallets), now),
+        };
         await mailSendWriter.InitializeMailIdsAsync(CancellationToken.None);
         CrimewatchKillRightEvents.Subscribe(foundations.Events, mailSendWriter, characterSessions);
         SubscribeMoonOwnerNotifications();

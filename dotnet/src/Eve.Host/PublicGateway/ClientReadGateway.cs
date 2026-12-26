@@ -100,24 +100,24 @@ internal static class ClientReadGateway
             return new GatewayAnswer(400, "invalid solar system", responseType, []);
         var scored = insurgency is not null && await insurgency.IsSystemFullyScoredAsync(systemId, side, ct);
         var suppression = side == Side.Antipirate;
-        var eveProgress = Fraction(scored);
+        var eveProgress = InsurgencyFraction(scored);
         var payload = new ProtoWriter();
         payload.Message(1, eveProgress);
         payload.Message(suppression ? 3 : 2, eveProgress);
-        payload.Message(suppression ? 4 : 3, Fraction(false));
+        payload.Message(suppression ? 4 : 3, InsurgencyFraction(false));
         if (scored)
             payload.Uint(suppression ? 2 : 4, 5);
         return new GatewayAnswer(200, "", responseType, payload.ToArray());
-
-        static byte[] Fraction(bool complete)
-        {
-            var fraction = new ProtoWriter();
-            if (complete)
-                fraction.Uint(1, 1);
-            fraction.Uint(2, 1);
-            return fraction.ToArray();
-        }
     };
+
+    internal static byte[] InsurgencyFraction(bool complete)
+    {
+        var fraction = new ProtoWriter();
+        if (complete)
+            fraction.Uint(1, 1);
+        fraction.Uint(2, 1);
+        return fraction.ToArray();
+    }
 
     private static GatewayHandler StageThresholds(string responseType) => (request, _) =>
     {

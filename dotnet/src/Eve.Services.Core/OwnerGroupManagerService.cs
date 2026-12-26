@@ -14,6 +14,8 @@ namespace Eve.Services.Core;
 public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Func<long, ValueTask<MemberKind?>> kindOf, CharacterSessions? sessions,
     SharedFolderNotifier? folders = null, Func<long, CancellationToken, ValueTask<string?>>? playerCorporationName = null)
 {
+    public Func<ClientSession, long, CancellationToken, Task>? AccessListDeleted { get; init; }
+
     private const int MaxBulkIds = 500;
     private const int MaxManagedGroups = 1_000;
     private const int MaxGroupEntries = 10_000;
@@ -73,6 +75,8 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     {
         var groupId = Integral(call.Arg(0)) ?? 0;
         Broadcast(call, (await store.DeleteAsync(Who(call), groupId, call.Cancellation)).Changes);
+        if (AccessListDeleted is { } accessListDeleted)
+            await accessListDeleted(call.Session, groupId, call.Cancellation);
         await AccessChanged(call, groupId);
         return PyNone.Instance;
     }

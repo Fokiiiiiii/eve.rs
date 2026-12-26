@@ -133,7 +133,7 @@ public sealed partial class AccessGroupStore
 
     /// <summary>Entries applicable to a pilot in the requested lists, including exclusions and empty existing lists.</summary>
     public async Task<IReadOnlyDictionary<long, List<AccessMember>>> ApplicableMembersAsync(
-        Affiliation who, long[] groupIds, CancellationToken token = default)
+        Affiliation who, long[] groupIds, CancellationToken token = default, bool includeDeleted = false)
     {
         var result = new Dictionary<long, List<AccessMember>>();
         if (groupIds.Length == 0)
@@ -141,13 +141,18 @@ public sealed partial class AccessGroupStore
 
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var command = new NpgsqlCommand($"""
-            SELECT g.group_id, g.corp_built_in, g.creator_id, m.member_id, m.member_kind, m.membership_type
-            FROM {_schema}.groups g
+            SELECT requested.group_id, COALESCE(g.corp_built_in, false), g.creator_id, m.member_id, m.member_kind, m.membership_type
+            FROM (SELECT DISTINCT unnest($1::bigint[]) AS group_id) requested
+            LEFT JOIN {_schema}.groups g ON g.group_id = requested.group_id
             LEFT JOIN {_schema}.members m ON m.group_id = g.group_id AND m.member_id = ANY($2)
-            WHERE g.group_id = ANY($1)
+            WHERE g.group_id IS NOT NULL OR ($3 AND EXISTS (
+                SELECT 1 FROM {_schema}.logs l WHERE l.group_id = requested.group_id AND l.action_id = $4
+            ))
             """, connection);
         command.Parameters.AddWithValue(groupIds);
         command.Parameters.AddWithValue(new[] { who.CharacterId, who.CorporationId, who.AllianceId, 0L });
+        command.Parameters.AddWithValue(includeDeleted);
+        command.Parameters.AddWithValue(AccessGroupChanges.Deleted);
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
         {

@@ -2984,8 +2984,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.InRange(allocated, 0, 64L * 1024 * 1024);
     }
 
-    [Fact]
-    public async Task Asset_safety_manual_personal_delivery_enforces_five_days_half_percent_and_call_replay()
+    [PgFact]
+    public async Task Asset_safety_manual_personal_delivery_enforces_five_days_and_leaves_one_wrap_on_replay()
     {
         await using var rig = await AssetSafetyPgRig.CreateAsync();
         const long characterId = 900001;
@@ -3045,18 +3045,16 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             await rig.Store.MoveSafetyWrapToStructureAsync(
                 release, wrapId, rig.SameSystemStation.SolarSystemId, rig.SameSystemStation.Id, CancellationToken.None));
 
-        const decimal fee = 50m;
-        Assert.Equal(before - fee, (await rig.WalletStore.GetAsync(characterId))!.Isk);
-        Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
+        Assert.Equal(before, (await rig.WalletStore.GetAsync(characterId))!.Isk);
         Assert.Equal(Eve.Services.Core.AssetSafetyActionState.WrapDelivered,
             await rig.Store.MoveSafetyWrapToStructureAsync(
                 release, wrapId, rig.SameSystemStation.SolarSystemId, rig.SameSystemStation.Id, CancellationToken.None));
-        Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
-        Assert.Equal(1, await rig.ItemLocationCountAsync(itemId, rig.SameSystemStation.Id, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(wrapId, rig.SameSystemStation.Id, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(itemId, wrapId, characterId));
     }
 
-    [Fact]
-    public async Task Asset_safety_auto_delivery_waits_twenty_days_and_charges_fifteen_percent_cross_system()
+    [PgFact]
+    public async Task Asset_safety_auto_delivery_waits_twenty_days_and_quotes_fifteen_percent_cross_system()
     {
         await using var rig = await AssetSafetyPgRig.CreateAsync();
         const long characterId = 900002;
@@ -3085,12 +3083,13 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.NotNull(destination);
         Assert.NotEqual(sourceSystem, destination!.SolarSystemId);
 
-        const decimal fee = 1_500m;
-        Assert.Equal(before - fee, (await rig.WalletStore.GetAsync(characterId))!.Isk);
-        Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
+        Assert.Equal(before, (await rig.WalletStore.GetAsync(characterId))!.Isk);
         await rig.Store.ProcessDueAutomaticDeliveriesAsync(CancellationToken.None);
-        Assert.Equal(-fee, await rig.JournalAmountAsync(characterId, $"asset-safety-wrap:{wrapId}"));
-        Assert.Equal(1, await rig.ItemLocationCountAsync(itemId, destinationId, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(wrapId, destinationId, characterId));
+        Assert.Equal(1, await rig.ItemLocationCountAsync(itemId, wrapId, characterId));
+        var session = new ClientSession { CharacterId = characterId };
+        session.Set("stationid", new PyLong(destinationId));
+        Assert.Equal(1_500m, await rig.Store.QuoteAsync(session, wrapId, [itemId], CancellationToken.None));
     }
 
     [PgFact]
@@ -3129,7 +3128,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         rig.Now += 20 * AssetSafetyPgRig.DayMs;
         await rig.Store.ProcessDueAutomaticDeliveriesAsync(CancellationToken.None);
         Assert.Equal(station, await rig.WrapDestinationAsync(wrap));
-        Assert.Equal(station, await rig.ItemLocationAsync(item));
+        Assert.Equal(station, await rig.ItemLocationAsync(wrap));
+        Assert.Equal(wrap, await rig.ItemLocationAsync(item));
         Assert.Equal(1000m, (await rig.WalletStore.GetAsync(owner))!.Isk);
     }
 
@@ -3164,8 +3164,8 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
         Assert.Single((await rig.Store.GetWrapNamesAsync(ceoId, corporationId, [wrapId], CancellationToken.None)).Entries);
     }
 
-    [Fact]
-    public async Task Asset_safety_release_failure_rolls_back_wallet_items_wrap_and_receipt()
+    [PgFact]
+    public async Task Asset_safety_release_failure_rolls_back_the_wrap_and_receipt()
     {
         await using var rig = await AssetSafetyPgRig.CreateAsync();
         const long characterId = 900004;
@@ -3454,6 +3454,9 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             return id;
         }
 
+        public void MarkStructureDestroyed(long id) =>
+            _structures[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["destroyedAt"] = Now;
+
         public async Task<long> AddAssetAsync(long ownerId, long structureId, long quantity)
         {
             await using var connection = await Source.OpenConnectionAsync();
@@ -3621,7 +3624,7 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             var ddl = $"""
                 CREATE FUNCTION {AssetSafetySchema}.{functionName}() RETURNS trigger LANGUAGE plpgsql AS $body$
                 BEGIN
-                    IF OLD.location_id = {wrapId} AND NEW.location_id = {destinationId} THEN
+                    IF OLD.id = {wrapId} AND NEW.location_id = {destinationId} THEN
                         RAISE EXCEPTION 'forced Asset Safety rollback';
                     END IF;
                     RETURN NEW;

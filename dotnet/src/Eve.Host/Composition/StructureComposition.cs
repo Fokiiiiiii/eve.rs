@@ -590,11 +590,16 @@ internal sealed partial class CharacterServicesComposition
             UpdateReinforceTimesFromClientAsync = (call, structureIds, weekday, hour) =>
                 new ValueTask(structureDeployment.UpdateReinforceTimesAsync(call, structureIds, weekday, hour, call.Cancellation)),
         };
+        await dogma.EnsureTypesAsync([Eve.Services.Inventory.InvBrokerService.AssetSafetyWrapTypeId]);
         structureAssetSafetyReadModel = new PersistenceStructureAssetSafetyReadModel(
             source, items, new PgSpaceItemStore(source, spaceSchema), economyWallets, sde,
             ReadGameStoreTableAsync, AffiliationOfAsync, now, inventorySchema, corporationSchema,
             assetSafetySchema, structureDirectoryReadModel, (ids, ct) => market.LatestAverageSalesAsync(ids, ct),
-            message => Console.Error.WriteLine($"eve-host: asset safety: {message}"));
+            message => Console.Error.WriteLine($"eve-host: asset safety: {message}"))
+        {
+            DeliveredWrapCommitted = NotifyDeliveredSafetyWrap,
+            DeliveryStructures = structureStore,
+        };
         foundations.Scheduler.Register(
             PersistenceStructureAssetSafetyReadModel.DueJobKind,
             (_, cancellation) => structureAssetSafetyReadModel.ProcessDueAutomaticDeliveriesAsync(cancellation).AsTask());
@@ -613,6 +618,28 @@ internal sealed partial class CharacterServicesComposition
         developmentIndex.Attach(foundations.Events);
         sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex,
             systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
+    }
+
+    private void NotifyDeliveredSafetyWrap(ClientSession? actor, ItemChanged change, bool corporation)
+    {
+        foreach (var recipient in connected.Snapshot())
+        {
+            var ownerId = change.After.OwnerId;
+            if (corporation ? recipient.GetInt("corpid") != ownerId || ((recipient.GetInt("corprole") ?? 0) & Eve.Corporations.CorporationRoles.Director) == 0
+                : recipient.CharacterId != ownerId)
+                continue;
+            void Send()
+            {
+                if (recipient.DockedLocationId == change.After.LocationId || recipient.GetInt("structureid") == change.After.LocationId)
+                    marketInventoryBroker.NotifyAssetSafetyWrap(recipient, change);
+                if (actor is null)
+                    recipient.SendNotification("OnAssetSafetyDelivered", "clientID", new PyLong(ownerId));
+            }
+            if (ReferenceEquals(recipient, actor))
+                recipient.AfterResponse(Send);
+            else
+                Send();
+        }
     }
 
     private void NotifyAssetSafetyOwner(

@@ -49,6 +49,7 @@ public sealed class PersistenceMailSendHostAdapter(
     Action<long, Eve.Marshal.PyValue[]>? sendServerMail = null)
 {
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    internal Eve.Host.Persistence.Mail.PersistenceMailContactCosts? ContactCosts { get; init; }
 
 
 
@@ -110,6 +111,17 @@ public sealed class PersistenceMailSendHostAdapter(
             var mailState = readCacheTable("mail");
             var messages = mailState["messages"] as JsonObject ?? new JsonObject();
             var mailboxes = mailState["mailboxes"] as JsonObject ?? new JsonObject();
+            if (request.ContactCostRequestId is { } requestId)
+            {
+                foreach (var (_, row) in messages)
+                    if (row is JsonObject sent && Number(sent["senderID"]) == request.SenderCharacterId &&
+                        Text(sent["contactCostRequestID"]) == requestId)
+                        return Number(sent["messageID"]);
+            }
+
+            var charges = request.CheckContactCost && ContactCosts is { } billing
+                ? await billing.CheckAsync(request, cancellationToken)
+                : [];
             var messageId = NextMailId(mailState);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var messageKey = Key(messageId);
@@ -140,6 +152,9 @@ public sealed class PersistenceMailSendHostAdapter(
                 ["replied"] = false,
                 ["forwarded"] = false,
             };
+
+            if (request.ContactCostRequestId is { } receipt)
+                message["contactCostRequestID"] = receipt;
 
             var statuses = new Dictionary<(long CharacterId, long MessageId), JsonObject>();
             foreach (var recipientId in recipients.CharacterIds.Distinct().Where(id => joinedList is not null || id != mailSenderId))
@@ -189,12 +204,19 @@ public sealed class PersistenceMailSendHostAdapter(
                 fields[$"/mailingLists/{Key(mailSenderId)}"] = joinedList;
             foreach (var ((characterId, statusMessageId), status) in statuses)
                 fields[$"/mailboxes/{Key(characterId)}/statuses/{Key(statusMessageId)}"] = status;
-            var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
-            save("mail", fields);
+            if (charges.Count > 0)
+            {
+                await ContactCosts!.CommitAsync(request, messageId, message, mailState, statuses, charges, cancellationToken);
+            }
+            else
+            {
+                var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
+                save("mail", fields);
+            }
 
             if (joinedList is not null)
                 await flushTableAsync("mail", cancellationToken);
-            else
+            else if (charges.Count == 0)
             {
                 await FlushUntilVisibleAsync("mail", persisted =>
                 {

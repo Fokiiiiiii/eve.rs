@@ -53,7 +53,6 @@ public sealed partial class InvBrokerService(
         CorporationOffice,
 
         PlasticWrap,
-
         AssetSafetyWrap,
 
         CustomsOffice,
@@ -237,6 +236,8 @@ public sealed partial class InvBrokerService(
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The character skill inventory is read-only.")));
         if (!allowStructure && ContextOf(call)?.Kind == Kind.Structure)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The controlled structure inventory is read-only.")));
+        if (ContextOf(call)?.Kind == Kind.AssetSafetyWrap)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         if (ContextOf(call)?.Kind == Kind.CapsuleerDeliveries)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Capsuleer Deliveries does not accept items.")));
     }
@@ -385,6 +386,14 @@ public sealed partial class InvBrokerService(
         var contents = stations.Get(locationId) is not null
             ? await StationItemsAsync(session, character, locationId, cancellationToken)
             : await items.InLocationAsync(locationId, character, cancellationToken);
+        var corporation = CorporationIdOf(session);
+        if (AssetSafety is { } safety && corporation > 0 && corporation != character)
+        {
+            var delivered = (await items.InLocationAsync(locationId, corporation, cancellationToken))
+                .Where(item => item.Flag == ItemFlags.AssetSafety).ToArray();
+            if (delivered.Length > 0 && await safety.CanOpenAsync(session, delivered[0], cancellationToken))
+                contents = [.. contents, .. delivered];
+        }
         return await RowsAsync(contents, cancellationToken);
     }
 
@@ -505,6 +514,15 @@ public sealed partial class InvBrokerService(
             return await OfficeContentsAsync(context, session, cancellationToken);
         if (context.Kind == Kind.CapsuleerDeliveries)
             return await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken);
+        if (context.Kind == Kind.AssetSafetyWrap)
+        {
+            if (AssetSafety is not { } safety || await FindSafetyWrapAsync(context.ItemId, cancellationToken) is not { } wrap
+                || DockedLocationOf(session) != wrap.LocationId || !await safety.CanOpenAsync(session, wrap, cancellationToken))
+                return [];
+            await RequireSecureVisibilityAsync(session, context.ItemId, cancellationToken);
+            return await RowsAsync((await items.InContainerAsync(context.ItemId, cancellationToken))
+                .Where(item => item.OwnerId == wrap.OwnerId), cancellationToken);
+        }
 
         if (context.Kind is Kind.Structure or Kind.Hangar)
         {
@@ -634,6 +652,10 @@ public sealed partial class InvBrokerService(
         {
             return null;
         }
+        if (context.Kind == Kind.AssetSafetyWrap && (AssetSafety is not { } safety
+            || await FindSafetyWrapAsync(context.ItemId, cancellationToken) is not { } wrap
+            || DockedLocationOf(session) != wrap.LocationId || !await safety.CanOpenAsync(session, wrap, cancellationToken)))
+            return null;
         if (await items.GetAsync(context.ItemId, cancellationToken) is not { } item)
             return null;
         await RequireSecureVisibilityAsync(session, item.LocationId, cancellationToken);
@@ -670,7 +692,7 @@ public sealed partial class InvBrokerService(
                 : None;
         }
 
-        if (StationOf(call.Session) is not { } station)
+        if (DockedLocationOf(call.Session) is not { } station)
             return None;
         return container is null || container == ContainerHangar || container == station
             ? Bind(new Context(Kind.Hangar, station, 0), call.Session)
@@ -742,6 +764,12 @@ public sealed partial class InvBrokerService(
             || await items.GetAsync(id, call.Cancellation) is not { } item)
         {
             result = None;
+        }
+        else if (AssetSafety is { } safety && await FindSafetyWrapAsync(id, call.Cancellation) is { } wrap)
+        {
+            result = wrap.LocationId == station && await safety.CanOpenAsync(call.Session, wrap, call.Cancellation)
+                ? Bind(new Context(Kind.AssetSafetyWrap, id, 0), call.Session)
+                : None;
         }
         else if (item.LocationId == station
             && await types.GetAsync(item.TypeId, call.Cancellation) is { CategoryId: ShipCategory })
@@ -1791,6 +1819,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (flag == ItemFlags.StructureDeed)
             return await InstallCoreAsync(call, context, source, [itemId]) is { } core ? InventoryWire.Id(core) : None;
         long? quantity = (call.Kwarg("qty") ?? call.Kwarg("quantity")) is { } asked ? IdOf(asked) : null;
+        if (await RecoverAssetSafetyAsync(call, context, source, [itemId], quantity, flag, bulk: false) is { } recovered)
+            return recovered;
         if (context.Kind == Kind.CustomsOffice)
             return Customs is not null && flag is null or ItemFlags.Hangar
                 ? await AddToCustomsOfficeAsync(call, character, itemId, source, context.ItemId, quantity)
@@ -1834,6 +1864,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (context.Kind == Kind.SharedShip || DockedLocationOf(call.Session) is not { } dockedLocation
             || (context.Kind is Kind.Hangar or Kind.Structure && context.ItemId != dockedLocation)
             || await items.GetAsync(itemId, call.Cancellation) is not { } item)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        if (item.Flag == ItemFlags.AssetSafety)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         var fromOffice = false;
         if (item.LocationId != source || item.OwnerId != character && source != dockedLocation
@@ -1991,6 +2023,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             throw MachoErrors.ThrowUserError("INVENTORY_BULK_LIMIT_EXCEEDED");
         IReadOnlyList<long> ids = [.. requestedIds.Select(IdOf).OfType<long>().Distinct()];
         if (ids.Count == 0) return None;
+        var safetyQuantity = IdOf(call.Kwarg("qty") ?? call.Kwarg("quantity") ?? None);
+        if (await RecoverAssetSafetyAsync(call, context, source, ids, safetyQuantity, explicitFlag, bulk: true) is { } recovered)
+            return recovered;
         if (fitting && explicitFlag != ItemFlags.Hangar && call.Session.CharacterId is { } fitter)
         {
             var fitted = false;
@@ -2141,7 +2176,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         var moved = false;
         foreach (var itemId in ids)
         {
-            if (await items.GetAsync(itemId, call.Cancellation) is not { } item
+            if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.Flag == ItemFlags.AssetSafety
                 || (fromOffice ? !MatchesOfficeSource(item, office!) : item.LocationId != source))
                 continue;
             if (fitting && flag == ItemFlags.Hangar && Eve.Fitting.Slots.IsSlotFlag(item.Flag))

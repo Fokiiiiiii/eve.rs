@@ -5,7 +5,8 @@ using Eve.Ships;
 
 namespace Eve.Services.Inventory;
 
-public sealed record PlexInventoryTransfer(long EntryId, long ItemId, ItemChanged? Change = null, string? Error = null);
+public sealed record PlexInventoryTransfer(long EntryId, long ItemId, ItemChanged? Change = null, string? Error = null,
+    NpcCorporationOffice? Office = null);
 
 public sealed partial class InvBrokerService
 {
@@ -27,7 +28,15 @@ public sealed partial class InvBrokerService
         if (result.Change is { } change)
         {
             await statics.EnsureTypesAsync([change.After.TypeId], call.Cancellation);
-            ShipNotifications.SendItemChange(call.Session, change, DogmaRow);
+            if (deposit)
+                ShipNotifications.SendItemChange(call.Session, change, DogmaRow);
+            else
+            {
+                var wireChange = result.Office is { } office ? ProjectOfficeChange(change, office) : change;
+                call.Session.AfterResponse(() => ShipNotifications.SendItemChange(call.Session, wireChange, DogmaRow));
+                if (result.Office is not null)
+                    await NotifyCorporationHangarObserversAsync([change], call.Session);
+            }
         }
 
         var reference = result.EntryId > 0

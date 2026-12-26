@@ -105,6 +105,7 @@ internal sealed partial class CharacterServicesComposition
             foundations.LocalTimers.Set($"plex.inventory:{reference}", TimeSpan.FromMilliseconds(50), notify);
         marketInventoryBroker.ClearFittedChargesAsync = (session, shipId, flag, token) =>
             dogmaService.ClearFittedChargesAsync(session, shipId, flag, token);
+        marketInventoryBroker.AssetSafety = structureAssetSafetyReadModel;
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 

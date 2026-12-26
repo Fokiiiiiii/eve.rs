@@ -29,7 +29,7 @@ public sealed class JumpCloneInstallRefusedException(string reason) : Exception(
 
 public sealed record StructureCloneBay(long StructureId, long OwnerCorporationId, decimal Fee);
 
-/// <summary>The active ship of a pilot and its clone bay: the hull's clone capacity and operational range, and whether a Clone Vat Bay is fitted.</summary>
+/// <summary>The active ship of a pilot and its clone bay: the hull's clone capacity and operational range, and whether a fitted Clone Vat Bay is online.</summary>
 public sealed record ShipCloneBay(long ShipId, bool CanReceiveCloneJumps, bool HasCloneVatBay, int Capacity, double MaxOperationalDistance);
 
 /// <summary>The authoritative pose of a ship clone destination in space.</summary>
@@ -405,6 +405,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         {
             CancelFailedAcceptance(offer, offeringSession);
             throw MachoErrors.ThrowUserError("InviteClone2");
+        }
+
+        if (!offeringShip.CanReceiveCloneJumps || !offeringShip.HasCloneVatBay)
+        {
+            CancelFailedAcceptance(offer, offeringSession);
+            throw MachoErrors.ThrowUserError("InviteClone1");
         }
 
         var snapshot = await Snapshot(call);

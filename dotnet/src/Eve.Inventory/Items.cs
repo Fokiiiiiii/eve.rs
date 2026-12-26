@@ -20,6 +20,7 @@ public static class ItemFlags
     /// <summary>The construction-material bay on a planetary orbital (eve-logic inventorycommon/const.py).</summary>
     public const int SpecializedMaterialBay = 151;
 
+    public const int AssetSafety = 36;
     public const int CorpDeliveries = 62;
     public const int Locked = 63;
     public const int Deliveries = 184;

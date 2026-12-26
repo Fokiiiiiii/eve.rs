@@ -522,10 +522,15 @@ public class SpaceCargoTests
         var (c, can) = await InSpaceWithACanAsync(rig);
         var inCan = await InAsync(rig, c.CharacterId, can.Id, CharacterShips.ContainerFlag, Tritanium, 5);
 
-        Assert.NotNull(await rig.Ships.RemoveContainerAsync(can.Id, withContents: false));
-        Assert.Null(await rig.Items.GetAsync(can.Id));
-        Assert.NotNull(await rig.Items.GetAsync(inCan)); // left where it was: nothing sees it any more, which is what a can that is emptied has
-        Assert.Null(await rig.Ships.RemoveContainerAsync(can.Id, withContents: true));
+        // goods that are still in it keep the can: without it nobody could reach them
+        Assert.Null(await rig.Ships.RemoveContainerAsync(can.Id, withContents: false));
+        Assert.NotNull(await rig.Items.GetAsync(can.Id));
+        Assert.Equal(can.Id, (await rig.Items.GetAsync(inCan))!.LocationId);
+
+        var emptyCan = await rig.Ships.CreateCanAsync(c.CharacterId, checked((int)can.LocationId));
+        Assert.NotNull(await rig.Ships.RemoveContainerAsync(emptyCan.Id, withContents: false));
+        Assert.Null(await rig.Items.GetAsync(emptyCan.Id));
+        Assert.Null(await rig.Ships.RemoveContainerAsync(emptyCan.Id, withContents: true));
 
         var populatedCan = await rig.Ships.CreateCanAsync(c.CharacterId, checked((int)can.LocationId));
         var inPopulatedCan = await InAsync(rig, c.CharacterId, populatedCan.Id, CharacterShips.ContainerFlag, Tritanium, 5);

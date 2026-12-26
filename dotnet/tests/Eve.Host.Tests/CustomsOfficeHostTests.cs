@@ -280,6 +280,32 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
                 Assert.Equal(-Assert.IsType<PyReal>(JournalField(ownerDebit, "amount")).Value,
                     Assert.IsType<PyReal>(JournalField(corporateCredit, "amount")).Value, 2);
             }
+
+            // only what lies in a hold goes into the office: a fitted module leaves the ship by being unfitted
+            const int medSlot = 19;
+            long fitted, hold, filler;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                fitted = await items.CreateAsync(connection, transaction, new NewItem(waterType, pilot, shipId, medSlot));
+                hold = await items.CreateAsync(connection, transaction, new NewItem(waterType, pilot, shipId, ItemFlags.Cargo));
+                await transaction.CommitAsync();
+            }
+            Assert.Equal(0, await customs.MoveToOfficeAsync(session, officeId, fitted, 1, default));
+            Assert.Equal((shipId, medSlot), ((await items.GetAsync(fitted))!.LocationId, (await items.GetAsync(fitted))!.Flag));
+            Assert.NotEqual(0, await customs.MoveToOfficeAsync(session, officeId, hold, 1, default));
+            // an export does not fill the office over its capacity
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                filler = await items.CreateAsync(connection, transaction, new NewItem(waterType, pilot, officeId, 4, Quantity: 1_000_000));
+                await transaction.CommitAsync();
+            }
+            var stockBefore = (await items.GetAsync(stockId))!.Quantity;
+            var full = await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(async () => await customs.ImportExportAsync(
+                session, officeId, padId, new Dictionary<long, long> { [stockId] = 1 }, new Dictionary<int, long> { [waterType] = 1 }, rate, default));
+            Assert.Equal("NotEnoughSpace", full.Error.UserErrorMessage);
+            Assert.Equal((stockBefore, 1_000_000L), ((await items.GetAsync(stockId))!.Quantity, (await items.GetAsync(filler))!.Quantity));
             await host.ShutdownAsync();
 
             host = await HostComposition.BuildAsync(Settings());

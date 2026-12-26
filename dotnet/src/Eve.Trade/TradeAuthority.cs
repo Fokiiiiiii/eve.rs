@@ -523,8 +523,11 @@ public sealed class TradeAuthority
         {
             var item = await _items.LockAndGetAsync(connection, transaction, staged.ItemId, cancellationToken)
                 ?? throw new InvalidOperationException("a staged item vanished");
+            // first out of the custody, whose items nothing may change, then into the stack it was split from
+            await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, staged.OriginLocationId, staged.OriginFlag, cancellationToken);
             var merged = staged.SourceItemId is { } source
-                ? await _items.MergeAsync(connection, transaction, item.Id, source, item.Quantity, staged.OriginOwnerId, tradeId, staged.OriginLocationId, cancellationToken)
+                ? await _items.MergeAsync(connection, transaction, item.Id, source, item.Quantity, staged.OriginOwnerId,
+                    staged.OriginLocationId, staged.OriginLocationId, cancellationToken)
                 : null;
             if (merged is not null)
             {
@@ -532,7 +535,6 @@ public sealed class TradeAuthority
                 moves.Add(new TradeItemMove(item with { Quantity = 0 }, staged.OwnerId, tradeId, ItemFlags.Hangar, item.Quantity, Removed: true));
                 continue;
             }
-            await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, staged.OriginLocationId, staged.OriginFlag, cancellationToken);
             var returned = await _items.LockAndGetAsync(connection, transaction, item.Id, cancellationToken) ?? throw new InvalidOperationException("a returned item vanished");
             moves.Add(new TradeItemMove(returned, staged.OwnerId, tradeId, ItemFlags.Hangar, item.Quantity));
         }

@@ -28,7 +28,7 @@ public partial class HostServerTests
         ]);
         Start(
             configure: registry => registry.Register(service),
-            sessionOpened: session => session.Set("accountRole", new PyLong(1L << 51)));
+            sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Programmer | GameMasterRoles.Qa)));
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
         await front.SendAsync(open);

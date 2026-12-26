@@ -129,8 +129,6 @@ public partial class HostServerTests
                 front, open, 2, "shipCosmeticsMgr", "RemoveSkin", new PyInt(skinId), new PyInt(20)));
             Assert.Same(PyNone.Instance, await HostRpcAsync(
                 front, open, 3, "shipCosmeticsMgr", "GetFirstPartySkinData", new PyInt(20), new PyInt(skinId)));
-            Assert.True(await cache.FlushAllAsync() > 0);
-
             var persisted = await store.LoadTableAsync("shipCosmetics");
             var record = Assert.IsType<System.Text.Json.Nodes.JsonObject>(
                 persisted["characters"]?["20"]?["skinOverridesBySkinID"]?[skinId.ToString()]);

@@ -165,7 +165,8 @@ public partial class HostServerTests
     {
         IReadOnlyList<PyValue>? auditedArguments = null;
         Start(configure: registry => registry.Register(new SeasonManagerService(
-            auditReloadFsdData: (_, arguments) => auditedArguments = arguments.ToArray())));
+            auditReloadFsdData: (_, arguments) => auditedArguments = arguments.ToArray())),
+            sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Qa)));
         var (front, open) = await OpenFrontAsync();
 
         Assert.Equal(PyBool.False, await HostRpcAsync(front, open, 1,

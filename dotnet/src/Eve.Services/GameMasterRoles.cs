@@ -9,6 +9,11 @@ namespace Eve.Services;
 public static class GameMasterRoles
 {
     public const long PinkChat = 1L << 6;      // ROLE_PINKCHAT
+    public const long Petitionee = 1L << 8;   // ROLE_PETITIONEE
+    public const long Tournament = 1L << 36;  // ROLE_TOURNAMENT
+    public const long Spawn = 1L << 33;       // ROLE_SPAWN
+    public const long HealSelf = 1L << 22;    // ROLE_HEALSELF
+    public const long HealOthers = 1L << 23;  // ROLE_HEALOTHERS
     public const long ChatAdministrator = 1L << 21; // ROLE_CHTADMINISTRATOR
     public const long Centurion = 1L << 11;    // ROLE_CENTURION
     public const long WorldMod = 1L << 12;    // ROLE_WORLDMOD
@@ -26,12 +31,14 @@ public static class GameMasterRoles
     public const long Content = 1L << 55;     // ROLE_CONTENT
     public const long Admin = 1L << 56;       // ROLE_ADMIN
 
-    /// <summary>Every staff role that may use the in-game GM tools (the slash commands, the QA helpers).</summary>
+    /// <summary>The legacy aggregate used by staff tools that do not specify a role of their own.</summary>
     public const long Staff = Admin | Content | Gml | Gmh | Qa | ExtGm1 | ExtGm2 | ExtGm3 | ExtGm4;
 
     private static readonly Dictionary<string, long> RoleNames = new(StringComparer.OrdinalIgnoreCase)
     {
         ["CHTADMINISTRATOR"] = ChatAdministrator, ["GML"] = Gml, ["GMH"] = Gmh, ["QA"] = Qa, ["PROGRAMMER"] = Programmer, ["CONTENT"] = Content, ["ADMIN"] = Admin,
+        ["WORLDMOD"] = WorldMod, ["TOURNAMENT"] = Tournament, ["LEGIONEER"] = Legioneer, ["PETITIONEE"] = Petitionee,
+        ["SPAWN"] = Spawn, ["HEALSELF"] = HealSelf, ["HEALOTHERS"] = HealOthers,
         ["EXT_GM1"] = ExtGm1, ["EXT_GM2"] = ExtGm2, ["EXT_GM3"] = ExtGm3, ["EXT_GM4"] = ExtGm4,
     };
 
@@ -54,6 +61,12 @@ public static class GameMasterRoles
             grants.Add((parts[0].Trim(), mask));
         }
         return grants;
+    }
+
+    public static void Require(ClientSession session, long mask)
+    {
+        if (!Has(session, mask))
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new Eve.Marshal.PyStr("This action requires a staff role.")));
     }
 
     /// <summary>True when the session's account holds any bit of <paramref name="mask"/>.</summary>

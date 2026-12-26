@@ -161,16 +161,18 @@ public sealed class UnportedFeatureRpcServicesTests
         Assert.Equal("Superweapon activation is not wired on this server.", NotifyText(slash));
 
         var tourney = (IService)new TourneyMgrService();
-        var setup = Assert.IsType<PyTuple>(await tourney.CallAsync(Call("GetTourneySetup")));
+        var referee = new ClientSession();
+        referee.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
+        var setup = Assert.IsType<PyTuple>(await tourney.CallAsync(Call("GetTourneySetup", referee)));
         Assert.Equal(3, setup.Items.Count);
         Assert.Empty(Assert.IsType<PyDict>(setup.Items[0]).Entries);
         Assert.Empty(Assert.IsType<PyDict>(setup.Items[1]).Entries);
         Assert.Empty(Assert.IsType<PyList>(setup.Items[2]).Items);
         var shipList = Assert.IsType<PyDict>(await tourney.CallAsync(Call("QueryShipList", args: [new PyInt(9)])));
         Assert.Empty(Assert.IsType<PyList>(Field(shipList, "allowedShipList")).Items);
-        Assert.Empty(Assert.IsType<PyDict>(await tourney.CallAsync(Call("GetPotentialMatches", args: [new PyInt(9)]))).Entries);
-        Assert.Empty(Assert.IsType<PyDict>(await tourney.CallAsync(Call("GetAllCurrentSeriesMatchDetails", args: [new PyInt(9)]))).Entries);
-        var details = Assert.IsType<PyDict>(await tourney.CallAsync(Call("QueryTournamentDetails", args: [new PyInt(9)])));
+        Assert.Empty(Assert.IsType<PyDict>(await tourney.CallAsync(Call("GetPotentialMatches", referee, args: [new PyInt(9)]))).Entries);
+        Assert.Empty(Assert.IsType<PyDict>(await tourney.CallAsync(Call("GetAllCurrentSeriesMatchDetails", referee, args: [new PyInt(9)]))).Entries);
+        var details = Assert.IsType<PyDict>(await tourney.CallAsync(Call("QueryTournamentDetails", referee, args: [new PyInt(9)])));
         Assert.Empty(Assert.IsType<PyList>(Field(details, "allowedShipList")).Items);
         Assert.Equal(new PyInt(0), Field(details, "maximumPointsMatch"));
         Assert.Equal(new PyInt(600), Field(details, "matchLength"));
@@ -372,6 +374,7 @@ public sealed class UnportedFeatureRpcServicesTests
         Assert.Equal(new PyStr("start"), slashRequest.StartPoint);
         Assert.Equal(new PyStr("end"), slashRequest.EndPoint);
 
+        session.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
         Assert.Equal(new PyStr("tournament details"), await byName["tourneyMgr"].CallAsync(Call("QueryTournamentDetails", session, new PyInt(12))));
         Assert.Equal(TourneyQuery.QueryTournamentDetails, tourneyRequest!.Query);
         Assert.Equal(12, tourneyRequest.TournamentId);

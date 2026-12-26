@@ -229,6 +229,7 @@ public sealed partial class SeasonManagerService(
     public PyValue ReloadFsdData(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Qa);
         if (auditReloadFsdData is { } audit)
             audit(call.Session, call.Args);
         else

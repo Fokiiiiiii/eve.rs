@@ -1,4 +1,5 @@
 using Eve.Marshal;
+using Eve.Services;
 using Eve.Services.Core;
 
 namespace Eve.Host.Tests;
@@ -21,7 +22,7 @@ public partial class HostServerTests
     [Fact]
     public async Task Tournament_setup_and_matches_use_the_mappings_consumed_by_the_client_through_host_dispatch()
     {
-        Start();
+        Start(sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Tournament)));
         var (front, open) = await OpenFrontAsync();
 
         var setup = Assert.IsType<PyTuple>(

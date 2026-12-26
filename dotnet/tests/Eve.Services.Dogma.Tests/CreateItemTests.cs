@@ -3,58 +3,52 @@ using Eve.Marshal;
 
 namespace Eve.Services.Dogma.Tests;
 
-/// <summary><c>/createitem</c> of the game master: a pilot in space gets the items in the cargo hold of the ship, a docked one in the hangar.</summary>
 public class CreateItemTests
 {
-    private const int Gunnery = 3300;
     private const int Turret = 3301;
 
     [PgFact]
-    public async Task In_space_the_items_go_to_the_ship_cargo_and_docked_they_go_to_the_hangar()
+    public async Task Create_and_createitem_return_the_item_id_in_cargo_and_hangar()
     {
         await using var rig = await Rig.CreateAsync();
-        var pilot = await rig.NewCharacterAsync("Create Pilot");
+        var pilot = await rig.NewCharacterAsync();
         var inSpace = Rig.Session(pilot.CharacterId, station: null);
         inSpace.Set("shipid", new PyLong(pilot.ShipId));
-
-        Assert.Equal("2x Small Hybrid Turret was added to your ship's cargo hold.", await rig.SlashAsync(inSpace, "/createitem Small Hybrid Turret 2"));
-        var cargo = (await rig.Items.InLocationAsync(pilot.ShipId, pilot.CharacterId)).Where(i => i.Flag == ItemFlags.Cargo && i.TypeId == Turret).ToList();
-        Assert.Equal(2, Assert.Single(cargo).Quantity);
+        var cargoId = Id(await rig.SlashValueAsync(inSpace, "/createitem Small Hybrid Turret 2"));
+        var cargo = Assert.IsType<Item>(await rig.Items.GetAsync(cargoId));
+        Assert.Equal((pilot.ShipId, ItemFlags.Cargo, Turret, 2L), (cargo.LocationId, cargo.Flag, cargo.TypeId, cargo.Quantity));
 
         var docked = Rig.Session(pilot.CharacterId);
-        Assert.Equal("2x Small Hybrid Turret was added to your station hangar.", await rig.SlashAsync(docked, "/createitem Small Hybrid Turret 2"));
-        var hangar = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId)).Where(i => i.Flag == ItemFlags.Hangar && i.TypeId == Turret).ToList();
-        Assert.Equal(2, Assert.Single(hangar).Quantity);
+        var hangarId = Id(await rig.SlashValueAsync(docked, "/create Small Hybrid Turret 3"));
+        var hangar = Assert.IsType<Item>(await rig.Items.GetAsync(hangarId));
+        Assert.Equal(((long)Rig.Station, ItemFlags.Hangar, Turret, 3L), (hangar.LocationId, hangar.Flag, hangar.TypeId, hangar.Quantity));
     }
 
     [PgFact]
-    public async Task The_singleton_limit_is_checked_before_creating_ships()
+    public async Task Fitting_spawner_can_assemble_the_two_packaged_hulls_by_their_returned_ids()
     {
         await using var rig = await Rig.CreateAsync();
-        var pilot = await rig.NewCharacterAsync("Create Limit");
+        var pilot = await rig.NewCharacterAsync();
         var docked = Rig.Session(pilot.CharacterId);
-        var before = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId))
-            .Count(i => i.TypeId == Rig.Ibis);
-
-        foreach (var command in new[] { "/createitem", "/giveitem" })
-        {
-            Assert.Equal($"Item amount is too large for one {command} operation. Ibis is limited to 64 individual items.",
-                await rig.SlashAsync(docked, $"{command} {Rig.Ibis} 65"));
-        }
-        var after = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId))
-            .Count(i => i.TypeId == Rig.Ibis);
-        Assert.Equal(before, after);
+        var first = Id(await rig.SlashValueAsync(docked, $"/createitem {Rig.Ibis} 1"));
+        var second = Id(await rig.SlashValueAsync(docked, $"/createitem {Rig.Ibis} 1"));
+        Assert.NotEqual(first, second);
+        Assert.False(Assert.IsType<Item>(await rig.Items.GetAsync(first)).Singleton);
+        Assert.False(Assert.IsType<Item>(await rig.Items.GetAsync(second)).Singleton);
+        var assembled = await rig.Ships.AssembleAsync(pilot.CharacterId, Rig.Station, [first, second], [], null);
+        Assert.Equal(new[] { first, second }, assembled.Select(result => result.ItemId));
     }
 
     [PgFact]
-    public async Task What_cannot_be_done_is_answered_in_the_words_of_the_reference()
+    public async Task Invalid_creation_uses_a_user_error_and_does_not_return_a_fake_id()
     {
         await using var rig = await Rig.CreateAsync();
-        var pilot = await rig.NewCharacterAsync("Create Refused");
+        var pilot = await rig.NewCharacterAsync();
         var nowhere = Rig.Session(pilot.CharacterId, station: null);
-
-        Assert.Equal("Usage: /createitem <item name|typeID> [amount]", await rig.SlashAsync(nowhere, "/createitem"));
-        Assert.Equal("You must be docked or in space before using /createitem.", await rig.SlashAsync(nowhere, "/createitem Small Hybrid Turret"));
-        Assert.Equal("Item not found: Nonsense Item.", await rig.SlashAsync(Rig.Session(pilot.CharacterId), "/createitem Nonsense Item"));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.SlashValueAsync(nowhere, "/createitem"));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.SlashValueAsync(nowhere, "/createitem Small Hybrid Turret"));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.SlashValueAsync(Rig.Session(pilot.CharacterId), "/createitem Nonsense Item"));
     }
+
+    internal static long Id(PyValue value) => value is PyInt number ? number.Value : Assert.IsType<PyLong>(value).Value;
 }

@@ -18,11 +18,12 @@ public sealed class SkillBulkCommands(
     public const string SkillCopyUsage = "Usage: /skillscopy \"<from character>\" \"<to character>\"";
     private readonly Random _random = random ?? Random.Shared;
 
-    public async Task<string> GiveStarterAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    public async Task<string> GiveStarterAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayChangeOthers = true)
     {
         var token = argument.Trim().Trim('"', '\'');
         var (id, error) = await ResolveAsync(session, token.Length == 0 ? "me" : token, cancellationToken);
         if (id is not { } character) return error!;
+        if (character != session.CharacterId && !mayChangeOthers) return SlashService.NotGameMaster;
         var pilot = await characters.GetAsync(character, cancellationToken);
         if (pilot is null) return $"Character not found: {token}.";
         var starter = catalog.StartingSet(pilot.RaceId);

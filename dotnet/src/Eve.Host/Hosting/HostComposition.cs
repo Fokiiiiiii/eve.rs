@@ -178,12 +178,15 @@ internal static class HostComposition
             Console.Error.WriteLine($"eve-host: accounts in PostgreSQL, schema {schema}{(applied.Count > 0 ? "; applied " + string.Join(", ", applied) : "")}");
             var directory = new PgAccountDirectory(source, accountOptions, schema);
             accounts = directory;
+            var configuredGmAccounts = new HashSet<long>();
             if (Env("EVE_GM_ACCOUNTS", "") is { Length: > 0 } gmGrants)
             {
                 foreach (var (user, mask) in Eve.Services.GameMasterRoles.ParseGrants(gmGrants))
                 {
-                    var granted = await directory.GrantRolesAsync(user, mask);
-                    Console.Error.WriteLine(HostConfiguration.GmAccountGrantLog(granted));
+                    var accountId = await directory.GrantRolesAndGetIdAsync(user, mask);
+                    if (accountId is { } id)
+                        configuredGmAccounts.Add(id);
+                    Console.Error.WriteLine(HostConfiguration.GmAccountGrantLog(accountId is not null));
                 }
             }
             var configSchema = Env("EVE_GLOBAL_CONFIG_SCHEMA", PgGlobalConfigPersistence.DefaultSchema);
@@ -222,7 +225,7 @@ internal static class HostComposition
                 receiveMercenaryDens: service => mercenaryDens = service,
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game,
-                raffles: raffleProxyStore);
+                raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);

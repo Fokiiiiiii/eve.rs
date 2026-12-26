@@ -126,6 +126,8 @@ public sealed class JumpCloneSpaceLink
 {
     public IJumpCloneSpace? Space { get; set; }
 
+    public StaffActionAudit? StaffAudit { get; set; }
+
     /// <summary>Notifies observers after the pilot's docked location changes.</summary>
     public Action<ClientSession, long, long>? DockedLocationChanged { get; set; }
 
@@ -320,9 +322,16 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         if (call.Session.CharacterId is not { } characterId ||
             !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff | GameMasterRoles.Programmer))
             return PyNone.Instance;
-        await Store().ResetLastJumpAsync(characterId, call.Cancellation);
-        Invalidate(call.Session, DockedLocation(call.Session), characterId);
-        return PyNone.Instance;
+        return spaceLink?.StaffAudit is { } audit
+            ? await audit(call, "jumpCloneSvc.ResetLastCloneJumpTime", FormattableString.Invariant($"character:{characterId}"), ResetAsync)
+            : await ResetAsync();
+
+        async ValueTask<PyValue> ResetAsync()
+        {
+            await Store().ResetLastJumpAsync(characterId, call.Cancellation);
+            Invalidate(call.Session, DockedLocation(call.Session), characterId);
+            return PyNone.Instance;
+        }
     }
 
     /// <summary>

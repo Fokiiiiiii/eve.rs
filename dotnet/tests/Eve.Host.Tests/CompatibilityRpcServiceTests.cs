@@ -340,6 +340,7 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
             await wiredCosmetics.CallAsync(Call("ApplySkinToShip", session, new PyInt(shipItemId), new PyInt(license.SkinId)));
             Assert.Equal((long?)license.SkinId, appliedSkinId);
             Assert.True(cache.Read("shipCosmetics", $"/ships/{shipItemId}").Success);
+            session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
             await wiredCosmetics.CallAsync(Call("RemoveSkin", session, new PyInt(license.SkinId), new PyInt(20)));
             Assert.IsType<PyNone>(await wiredCosmetics.CallAsync(Call("GetFirstPartySkinData", session, new PyInt(20), new PyInt(license.SkinId))));
             var ordinaryGiveSkinSession = Session(20);

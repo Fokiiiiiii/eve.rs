@@ -939,7 +939,7 @@ public sealed partial class CharacterShips
     /// Puts items in the character's hangar (what <c>/giveitem</c> does): a stack joins the first stack of its kind there, an item that is a singleton is made
     /// <paramref name="quantity"/> times. Null when the character is not in a station. The client is told each stack that changed or came.
     /// </summary>
-    public async Task<IReadOnlyList<ItemChanged>?> GrantAsync(long characterId, int typeId, long quantity, bool singleton, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ItemChanged>?> GrantAsync(long characterId, int typeId, long quantity, bool singleton, CancellationToken cancellationToken = default, bool merge = true)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -958,7 +958,7 @@ public sealed partial class CharacterShips
                 changes.Add(new ItemChanged(new Item(await items.CreateAsync(connection, transaction, item, cancellationToken), typeId, characterId, station, ItemFlags.Hangar, 1, true, null), 0, 0, 1));
             }
         }
-        else if ((await items.InLocationAsync(station, characterId, cancellationToken)).Where(i => i.Flag == ItemFlags.Hangar && !i.Singleton && i.TypeId == typeId).OrderBy(i => i.Id).FirstOrDefault() is { } read
+        else if (merge && (await items.InLocationAsync(station, characterId, cancellationToken)).Where(i => i.Flag == ItemFlags.Hangar && !i.Singleton && i.TypeId == typeId).OrderBy(i => i.Id).FirstOrDefault() is { } read
             && await items.LockAndGetAsync(connection, transaction, read.Id, cancellationToken) is { } stack
             && (stack.TypeId, stack.OwnerId, stack.LocationId, stack.Flag, stack.Singleton) == (typeId, characterId, station, ItemFlags.Hangar, false))
         {

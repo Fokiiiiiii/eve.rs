@@ -24,7 +24,7 @@ public class SlashCatalogTests
 
     private static ClientSession Gm(ClientSession session)
     {
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Admin));
         return session;
     }
 
@@ -59,23 +59,23 @@ public class SlashCatalogTests
     [InlineData(" \t/ ")]
     public async Task Catalog_uses_the_clients_user_error_reason_and_bare_names(string command)
     {
-        Assert.Equal("Commands: ['dmg', 'heal', 'repair']", await CatalogAsync(Service(), command));
+        Assert.Equal("Commands: ['dmg', 'heal', 'repair', 'repairmodules']", await CatalogAsync(Service(), command));
     }
 
     [Fact]
     public async Task Catalog_lists_only_commands_with_wired_handlers()
     {
         var service = Service(death: true, suicide: true, npcs: true, items: true, skills: true);
-        Assert.Equal("Commands: ['createitem', 'deathtest', 'dmg', 'fit', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'npc', 'online', 'removeskill', 'repair', 'ship', 'suicide', 'unfit', 'unload']",
+        Assert.Equal("Commands: ['copyship', 'create', 'createitem', 'deathtest', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'npc', 'online', 'removeskill', 'repair', 'repairmodules', 'ship', 'suicide', 'unfit', 'unload']",
             await CatalogAsync(service));
     }
 
     [Theory]
-    [InlineData(true, false, false, false, false, "Commands: ['deathtest', 'dmg', 'heal', 'repair']")]
-    [InlineData(false, true, false, false, false, "Commands: ['dmg', 'heal', 'repair', 'suicide']")]
-    [InlineData(false, false, true, false, false, "Commands: ['dmg', 'heal', 'npc', 'repair']")]
-    [InlineData(false, false, false, true, false, "Commands: ['createitem', 'dmg', 'fit', 'giveitem', 'giveme', 'heal', 'load', 'online', 'repair', 'ship', 'unfit', 'unload']")]
-    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveskill', 'heal', 'removeskill', 'repair']")]
+    [InlineData(true, false, false, false, false, "Commands: ['deathtest', 'dmg', 'heal', 'repair', 'repairmodules']")]
+    [InlineData(false, true, false, false, false, "Commands: ['dmg', 'heal', 'repair', 'repairmodules', 'suicide']")]
+    [InlineData(false, false, true, false, false, "Commands: ['dmg', 'heal', 'npc', 'repair', 'repairmodules']")]
+    [InlineData(false, false, false, true, false, "Commands: ['copyship', 'create', 'createitem', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'heal', 'load', 'online', 'repair', 'repairmodules', 'ship', 'unfit', 'unload']")]
+    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveskill', 'heal', 'removeskill', 'repair', 'repairmodules']")]
     public async Task Catalog_follows_each_optional_registration(bool death, bool suicide, bool npcs, bool items, bool skills, string expected)
     {
         Assert.Equal(expected, await CatalogAsync(Service(death, suicide, npcs, items, skills)));
@@ -137,6 +137,46 @@ public class SlashCatalogTests
         var service = Service(skills: true);
         Assert.Equal("Select a character before using /dmg.",
             Assert.IsType<PyStr>(await CallAsync(service, "/DMG Heavy")).Value);
+    }
+
+    [Theory]
+    [InlineData(GameMasterRoles.Gml, "/dmg", "Select a character before using /dmg.")]
+    [InlineData(GameMasterRoles.Gml, "/giveitem", SlashService.NotGameMaster)]
+    [InlineData(GameMasterRoles.Gmh, "/giveitem", "Usage: /giveitem <item name|typeID> [amount]")]
+    [InlineData(GameMasterRoles.Gmh, "/create", SlashService.NotGameMaster)]
+    [InlineData(GameMasterRoles.WorldMod, "/giveitem", SlashService.NotGameMaster)]
+    [InlineData(GameMasterRoles.WorldMod, "/online", "Select a character before using /online.")]
+    [InlineData(GameMasterRoles.Qa, "/giveskill", "Usage: /giveskill <target> <skill name|typeID|all|super> [level]")]
+    [InlineData(GameMasterRoles.Content, "/giveskill", SlashService.NotGameMaster)]
+    [InlineData(GameMasterRoles.Legioneer, "/giveitem", SlashService.NotGameMaster)]
+    public async Task Command_role_is_evaluated_from_the_login_account(long role, string command, string expected)
+    {
+        var session = new ClientSession();
+        session.Set("accountRole", new PyLong(role));
+        session.Set("role", new PyLong(GameMasterRoles.Admin));
+        Assert.Equal(new PyStr(expected), await CallAsync(Service(items: true, skills: true), command, session));
+    }
+
+    [Fact]
+    public async Task Operator_granted_legacy_access_preserves_commands_and_mod_staff_rules()
+    {
+        var service = new SlashService(new ShipHealthCommands(null!, null!, () => 0),
+            items: new ItemCommands(null!, null!, null!, () => 0), hasLegacyAccess: session => session.UserId == 3);
+        Assert.True(service.TryAdd("example", (_, _) => Task.FromResult("mod result")));
+
+        var legacy = new ClientSession { UserId = 3 };
+        legacy.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        Assert.Equal(new PyStr("Usage: /giveitem <item name|typeID> [amount]"), await CallAsync(service, "/giveitem", legacy));
+        Assert.Equal(new PyStr("mod result"), await CallAsync(service, "/example", legacy));
+        var ordinaryQa = new ClientSession { UserId = 4 };
+        ordinaryQa.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/giveitem", ordinaryQa));
+        ordinaryQa.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
+        Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/example", ordinaryQa));
+        Assert.Same(PyNone.Instance, await service.PublicQaSlashCmd(new ServiceCall
+        {
+            Method = "SlashCmd", Session = legacy, Args = [new PyStr("/dmg")],
+        }));
     }
 
     [Fact]

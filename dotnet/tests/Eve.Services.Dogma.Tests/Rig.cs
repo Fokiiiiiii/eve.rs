@@ -101,7 +101,7 @@ internal sealed class Rig : IAsyncDisposable
         Bus = new Eve.Events.EventBus(source, Scheduler, null, _schemas[6]);
         Relations = new Eve.Relations.RelationStore(source, Scheduler, Bus, _schemas[7]);
         Crimewatch = new Eve.Crimewatch.PgCrimewatchStore(source, _schemas[8]);
-        Slash = new SlashService(new ShipHealthCommands(Ships, statics, () => ClockMs, Health), items: new ItemCommands(new ItemTypeNames(sde), Ships, statics, () => ClockMs),
+        Slash = new SlashService(new ShipHealthCommands(Ships, statics, () => ClockMs, Health), items: new ItemCommands(new ItemTypeNames(sde), Ships, statics, () => ClockMs, inventory: Items),
             skills: new SkillCommands(catalog, Characters, Training, Announcer, SessionFor),
             isk: new IskCommands(Transactions, source, () => ClockMs, Wallets, Loyalty),
             loyalty: new LoyaltyCommands(Loyalty, StandingDirectory, () => ClockMs),
@@ -271,7 +271,7 @@ internal sealed class Rig : IAsyncDisposable
     public static ClientSession Session(long? character, long id = 1, long? station = Station)
     {
         var session = new ClientSession(new Sink()) { SessionId = id, ClientId = id, UserId = 34, NodeId = 65450 };
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml)); // the slash commands are the game masters' tools
+        session.Set("accountRole", new PyLong(GameMasterRoles.Admin));
         if (station is { } s)
         {
             session.Set("stationid", new PyInt(s));
@@ -288,7 +288,10 @@ internal sealed class Rig : IAsyncDisposable
 
     /// <summary>Runs a slash command and answers with its message.</summary>
     public async Task<string> SlashAsync(ClientSession session, string command) =>
-        JsSemantics.StringValue(await ((IService)Slash).CallAsync(new ServiceCall { Method = "SlashCmd", Args = [new PyStr(command)], Session = session, CallId = new PyInt(1) }))!;
+        JsSemantics.StringValue(await SlashValueAsync(session, command))!;
+
+    public ValueTask<PyValue> SlashValueAsync(ClientSession session, string command) =>
+        ((IService)Slash).CallAsync(new ServiceCall { Method = "SlashCmd", Args = [new PyStr(command)], Session = session, CallId = new PyInt(1) });
 
     public async Task<PyValue> InventoryAsync(ClientSession session, string method, string? bound = null, PyValue[]? args = null, PyValue? kwargs = null) =>
         await ((IService)Inventory).CallAsync(new ServiceCall { Method = method, Args = args ?? [], Kwargs = kwargs ?? PyNone.Instance, Session = session, CallId = new PyInt(1), BoundObjectId = bound });

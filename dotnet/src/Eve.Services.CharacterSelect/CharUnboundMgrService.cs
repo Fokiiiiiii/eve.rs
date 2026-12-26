@@ -148,11 +148,11 @@ public sealed partial class CharUnboundMgrService(
     public PyValue GetCohortsForUser(ServiceCall call) => new PyList([]);
 
     [Method("GetQAStarterSystemIDs")]
-    public PyValue GetQAStarterSystemIDs(ServiceCall call) => new PyList([
-        .. catalog.QaStarterSystemIds
-            .Order()
-            .Select(systemId => (PyValue)new PyInt(systemId)),
-    ]);
+    public PyValue GetQAStarterSystemIDs(ServiceCall call)
+    {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Qa);
+        return new PyList([.. catalog.QaStarterSystemIds.Order().Select(systemId => (PyValue)new PyInt(systemId))]);
+    }
 
     [Method("GetCharacterLockType")]
     public PyValue GetCharacterLockType(ServiceCall call) => None;

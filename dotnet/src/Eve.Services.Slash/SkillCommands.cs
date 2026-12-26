@@ -32,7 +32,7 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
             : (pilot, null);
     }
 
-    public async Task<string> GiveAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    public async Task<string> GiveAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayChangeOthers = true)
     {
         var tokens = PilotTokens.Operands(argument);
         if (tokens.Count < 2)
@@ -56,6 +56,8 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
         var (pilot, targetError) = await ResolveTargetAsync(session, tokens[0], "/giveskill", cancellationToken);
         if (pilot is null) return targetError!;
         var character = pilot.Id;
+        if (character != session.CharacterId && !mayChangeOthers)
+            return SlashService.NotGameMaster;
 
         var query = Normalize(skillToken);
         var all = query == "all";
@@ -139,7 +141,7 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
     }
 
     /// <summary>Removes a target character's skill rows and clears its persisted training queue.</summary>
-    public async Task<string> RemoveAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    public async Task<string> RemoveAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayChangeOthers = true)
     {
         var tokens = PilotTokens.Operands(argument);
         if (tokens.Count < 2) return RemoveUsage;
@@ -147,6 +149,8 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
         var (pilot, targetError) = await ResolveTargetAsync(session, tokens[0], "/removeskill", cancellationToken);
         if (pilot is null) return targetError!;
         var character = pilot.Id;
+        if (character != session.CharacterId && !mayChangeOthers)
+            return SlashService.NotGameMaster;
 
         var all = Normalize(skillToken) == "all";
         SkillType? single = null;

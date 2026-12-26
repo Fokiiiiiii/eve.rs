@@ -222,7 +222,7 @@ internal sealed partial class CharacterServicesComposition
                     characterId, structureId, Eve.Structures.StructureServiceIds.LoyaltyStore, token),
                 inventoryChanged: RefreshLpStoreIndustryMaterialsAsync),
             allianceRegistry,
-            publicQaSlashService = new SlashService(new ShipHealthCommands(ships, dogma, now, spaceSessions), spaceSessions is null ? null : new DeathTestCommands(spaceSessions, new ShipTypeNames(sde)), spaceSessions is null ? null : new SuicideCommands(spaceSessions), spaceSessions is null ? null : new NpcCommands(spaceSessions), new ItemCommands(new ItemTypeNames(sde), ships, dogma, now, spaceSessions, industryMonitor.InventoryChangedAsync), new SkillCommands(skillCatalog, characters, training, announcer, characterSessions.Of), new IskCommands(economyWallets, source, now, wallets, loyaltyPoints),
+            publicQaSlashService = new SlashService(new ShipHealthCommands(ships, dogma, now, spaceSessions), spaceSessions is null ? null : new DeathTestCommands(spaceSessions, new ShipTypeNames(sde)), spaceSessions is null ? null : new SuicideCommands(spaceSessions), spaceSessions is null ? null : new NpcCommands(spaceSessions), new ItemCommands(new ItemTypeNames(sde), ships, dogma, now, spaceSessions, industryMonitor.InventoryChangedAsync, items, spaceContainers), new SkillCommands(skillCatalog, characters, training, announcer, characterSessions.Of), new IskCommands(economyWallets, source, now, wallets, loyaltyPoints),
                 new LoyaltyCommands(loyaltyPoints, new HostStandingDirectory(dogma, corporations, agentMissionAgentById, characters), now),
                 new StandingCommands(new HostStandingDirectory(dogma, corporations, agentMissionAgentById, characters), foundations.Relations,
                     (character, owner, standing) => StandingSetNotification.Send(
@@ -248,7 +248,8 @@ internal sealed partial class CharacterServicesComposition
                     () => sovereigntyWriteGate).SetStateAsync),
                 spaceSessions is null ? null : new EntityCommands(new ItemTypeNames(sde), spaceSessions),
                 spaceSessions is null ? null : new EssCommands(new ShipTypeNames(sde), dogma, ships, (session, token) => EssMgr.AttemptLinkToMainBank(new ServiceCall { Method = "AttemptLinkToMainBank", Args = [], Session = session, Cancellation = token })),
-                structureGm: new StructureGmCommands(structureGm.ExecuteAsync)),
+                structureGm: new StructureGmCommands(structureGm.ExecuteAsync), hasLegacyAccess: HasLegacySlashAccess,
+                audit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
             .. spaceSessions is null
                 ? new IService[] { new ShipFittingInfoOnlyService(new ShipService(null!, now, getShipFittingInfo: ShipFittingInfoOf)) }
                 : new IService[] { new ShipService(spaceSessions, now, spaceContainers, spaceDrones, getShipFittingInfo: ShipFittingInfoOf, ships: ships,

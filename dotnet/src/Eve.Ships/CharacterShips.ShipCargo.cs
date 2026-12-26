@@ -10,17 +10,19 @@ public sealed partial class CharacterShips
     /// otherwise one is made. Answers what the client is told changed; null when the ship is not the character's, so nothing is put in.
     /// </summary>
     public async Task<IReadOnlyList<ItemChanged>?> GrantToShipCargoAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken, bool merge = true)
     {
         if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
         {
             return null;
         }
         var changes = new List<ItemChanged>();
-        var existing = (await items.InLocationAsync(shipId, characterId, cancellationToken))
-            .Where(i => i.Flag == CargoFlag && !i.Singleton && i.TypeId == typeId)
-            .OrderBy(i => i.Id)
-            .FirstOrDefault();
+        var existing = merge
+            ? (await items.InLocationAsync(shipId, characterId, cancellationToken))
+                .Where(i => i.Flag == CargoFlag && !i.Singleton && i.TypeId == typeId)
+                .OrderBy(i => i.Id)
+                .FirstOrDefault()
+            : null;
         if (existing is not null && await items.LockAndGetAsync(connection, transaction, existing.Id, cancellationToken) is { } stack
             && (stack.TypeId, stack.OwnerId, stack.LocationId, stack.Flag, stack.Singleton) == (typeId, characterId, shipId, CargoFlag, false))
         {
@@ -40,12 +42,24 @@ public sealed partial class CharacterShips
     /// <summary>
     /// the character's. shortcut: the hold's volume is not checked (EveJS refuses an item that does not fit), upgrade with the fitting volume rules.
     /// </summary>
-    public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default, bool merge = true, bool checkCapacity = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
-        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity, cancellationToken);
+        if (checkCapacity)
+        {
+            if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot ||
+                statics.Type(typeId) is not { } type || CapacityAttributeOf(CargoFlag) is not { } capacityAttribute)
+                return null;
+            var volume = ItemVolumeOf(type);
+            var packagedVolume = ItemVolumes.Packaged(typeId, type.GroupId, volume, type.PackagedVolume);
+            var cargo = (await items.InLocationAsync(shipId, characterId, cancellationToken)).Where(item => item.Flag == CargoFlag);
+            if (await VolumeOfAsync(cargo, cancellationToken) + packagedVolume * quantity >
+                snapshot.World.Get(shipId, capacityAttribute) + RoomTolerance)
+                return null;
+        }
+        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity, cancellationToken, merge);
         if (changes is null) return null;
         await transaction.CommitAsync(cancellationToken);
         return changes;

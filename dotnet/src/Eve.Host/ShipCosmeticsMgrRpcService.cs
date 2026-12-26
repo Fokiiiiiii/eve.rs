@@ -26,10 +26,11 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     private readonly Func<long, Item, long, CancellationToken, ValueTask>? _inventoryItemConsumed;
     private readonly Func<CancellationToken, Task<bool>>? _flushSkinCosmetics;
     private readonly string _inventorySchema;
+    private readonly StaffActionAudit? _staffAudit;
 
     public ShipCosmeticsMgrRpcService(GameStoreCache? store = null, GameStoreCache? logoStore = null, PgItemStore? items = null,
         NpgsqlDataSource? source = null, ShipCosmeticsCatalog? catalog = null, Func<long>? nowUnixMs = null, Action<long, long, long?>? shipSkinChanged = null, Action<long, long>? skinLicenseActivated = null, Func<long, Item, long, CancellationToken, ValueTask>? inventoryItemConsumed = null,
-        Func<CancellationToken, Task<bool>>? flushSkinCosmetics = null, string inventorySchema = PgItemStore.DefaultSchema)
+        Func<CancellationToken, Task<bool>>? flushSkinCosmetics = null, string inventorySchema = PgItemStore.DefaultSchema, StaffActionAudit? staffAudit = null)
     {
         _store = store;
         _logoStore = logoStore ?? store;
@@ -42,6 +43,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         _inventoryItemConsumed = inventoryItemConsumed;
         _flushSkinCosmetics = flushSkinCosmetics;
         _inventorySchema = inventorySchema;
+        _staffAudit = staffAudit;
     }
 
     public string Name => "shipCosmeticsMgr";
@@ -57,9 +59,9 @@ public sealed class ShipCosmeticsMgrRpcService : IService
             "GetFirstPartySkinData" => GetFirstPartySkinData(call),
             "GetLicencedSkins" => GetLicencedSkins(call),
             "GetLicencedSkinsForShipType" => GetLicencedSkinsForShipType(call),
-            "GiveSkin" => GiveSkin(call),
-            "RemoveSkin" => RemoveSkin(call),
-            "GMExpireSkinLicense" => GMExpireSkinLicense(call),
+            "GiveSkin" => await ChangeStaffLicenseAsync(call, GiveSkin),
+            "RemoveSkin" => await ChangeStaffLicenseAsync(call, RemoveSkin),
+            "GMExpireSkinLicense" => await ChangeStaffLicenseAsync(call, GMExpireSkinLicense),
             "ApplySkinToShip" => await ApplySkinToShipAsync(call),
             "ActivateSkinLicense" => await ActivateSkinLicenseAsync(call),
             _ => PyNone.Instance,
@@ -115,11 +117,26 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         return record is null ? PyNone.Instance : LicenseKeyVal(Positive(call.Arg(1)), record);
     }
 
+    private async ValueTask<PyValue> ChangeStaffLicenseAsync(ServiceCall call, Func<ServiceCall, PyValue> change)
+    {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Gml);
+        var owner = call.Method == "RemoveSkin" ? Positive(call.Arg(1)) : call.Session.CharacterId ?? 0;
+        var target = FormattableString.Invariant($"character:{owner} skin:{Positive(call.Arg(0))}");
+        return _staffAudit is { } audit
+            ? await audit(call, Name + "." + call.Method, target, ChangeAsync)
+            : await ChangeAsync();
+
+        async ValueTask<PyValue> ChangeAsync()
+        {
+            var result = change(call);
+            if (_store is not null)
+                await _store.FlushTableAndWaitAsync("shipCosmetics");
+            return result;
+        }
+    }
+
     private PyValue GiveSkin(ServiceCall call)
     {
-        if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Staff))
-            throw MachoErrors.ThrowUserError(
-                "CustomNotify", ("notify", new PyStr("ROLE_STAFF_REQUIRED")));
         var characterId = call.Session.CharacterId ?? 0;
         var skinId = Positive(call.Arg(0));
         if (characterId <= 0 || skinId <= 0 || _store is null) return PyNone.Instance;
@@ -154,9 +171,6 @@ public sealed class ShipCosmeticsMgrRpcService : IService
 
     private PyValue GMExpireSkinLicense(ServiceCall call)
     {
-        if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Gml))
-            throw MachoErrors.ThrowUserError(
-                "CustomNotify", ("notify", new PyStr("ROLE_GML is required")));
         var characterId = call.Session.CharacterId ?? 0;
         var skinId = Positive(call.Arg(0));
         var path = OverridePath(characterId, skinId);

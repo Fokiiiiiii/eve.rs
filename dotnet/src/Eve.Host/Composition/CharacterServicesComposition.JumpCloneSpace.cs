@@ -20,6 +20,7 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>The clone installs read the space side on every server; without a space scene no ship is in space (its distance is none).</summary>
     private void LinkJumpCloneSpace()
     {
+        jumpCloneSpace.StaffAudit = new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync;
         jumpCloneSpace.Space = new HostJumpCloneSpace(spaceSessions, ships, dogma, characterSessions, StructureCloneBayAsync, items);
         jumpCloneSpace.LearningChanged = (characterId, update) => announcer.AnnounceLearningChangedAsync(characterId, update);
     }

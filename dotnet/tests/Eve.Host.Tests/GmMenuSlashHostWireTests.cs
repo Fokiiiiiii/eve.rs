@@ -41,7 +41,7 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = GmCharacterId;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml | GameMasterRoles.Gmh | GameMasterRoles.Qa));
                 session.Set("structureid", new PyLong(GmStructureId));
                 session.Set("shipid", new PyLong(GmStructureId));
                 session.Set("corpid", new PyLong(GmCorporationId));
@@ -115,7 +115,7 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = GmCharacterId;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml | GameMasterRoles.Gmh | GameMasterRoles.Qa));
                 session.Set("structureid", new PyLong(GmStructureId));
                 session.Set("shipid", new PyLong(GmStructureId));
                 session.Set("corpid", new PyLong(GmCorporationId));
@@ -169,7 +169,7 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = owner.CharacterId;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml | GameMasterRoles.Gmh | GameMasterRoles.Qa));
                 session.Set("stationid", new PyLong(GmHealthRoute.StationId));
                 session.Sink = sink.Attach(session.Sink!);
                 gmSession = session;
@@ -217,7 +217,7 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = owner.CharacterId;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml | GameMasterRoles.Gmh | GameMasterRoles.Qa));
                 session.Set("shipid", new PyLong(owner.ShipId));
                 session.Set("solarsystemid", new PyLong(GmHealthRoute.SolarSystemId));
                 session.Sink = sink.Attach(session.Sink!);
@@ -248,7 +248,7 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = owner.CharacterId;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml | GameMasterRoles.Gmh | GameMasterRoles.Qa));
                 session.Set("stationid", new PyLong(GmHealthRoute.StationId));
                 session.Sink = sink.Attach(session.Sink!);
             });

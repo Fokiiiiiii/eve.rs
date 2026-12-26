@@ -63,6 +63,7 @@ public sealed class DungeonService(
         if (!HasMethod(call.Method))
             return PyNone.Instance;
 
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Content);
         if (call.Method == "DEGetRoomObjectPaletteData" && readRoomObjectPalette is not null)
             return await readRoomObjectPalette(call.Cancellation).ConfigureAwait(false);
 

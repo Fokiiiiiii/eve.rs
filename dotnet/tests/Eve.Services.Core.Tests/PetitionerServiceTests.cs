@@ -77,11 +77,18 @@ public sealed class PetitionerServiceTests
         Assert.Same(request, received);
     }
 
+    private static ClientSession Petitionee()
+    {
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Petitionee));
+        return session;
+    }
+
     private static ServiceCall Call(string method, PyValue[]? args = null, PyValue? kwargs = null) => new()
     {
         Method = method,
         Args = args ?? [],
         Kwargs = kwargs ?? PyNone.Instance,
-        Session = new ClientSession { CharacterId = 42 },
+        Session = Petitionee(),
     };
 }

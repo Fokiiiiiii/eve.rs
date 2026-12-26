@@ -13,6 +13,7 @@ public sealed partial class TourneyMgrService
 
     private ValueTask<PyValue> CameraDetails(ServiceCall call, bool fancy)
     {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
             !ReferenceEquals(binding.Session, call.Session) || call.Session.CharacterId is not > 0 ||
             call.Session.DockedLocationId is not null || call.Session.GetInt("solarsystemid") != binding.SystemId ||
@@ -49,6 +50,7 @@ public sealed partial class TourneyMgrService
     [Method("GetActiveMatchForCamera")]
     public ValueTask<PyValue> GetActiveMatchForCamera(ServiceCall call)
     {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
             !ReferenceEquals(binding.Session, call.Session) ||
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||

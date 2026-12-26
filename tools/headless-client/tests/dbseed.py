@@ -72,9 +72,11 @@ def seed_qa_arsenal(ship: int, type_id: int = QA_SMARTBOMB) -> list:
     used = {int(flag) for flag in sql(f"select flag from {schema('INVENTORY')}.items where location_id = {int(ship)}").split()}
     return [new_item(type_id, owner=owner, location=ship, flag=slot, singleton=True) for slot in slots if slot not in used]
 
-ROLE_GML = 1 << 54  # the client's game master role (serviceConst ROLE_GML): the slash commands are refused to an account without a staff role
+ROLE_QA = 1 << 52
+ROLE_GMH = 1 << 53
+ROLE_GML = 1 << 54
 
-def grant_roles(user_name: str, roles: int = ROLE_GML) -> None:
+def grant_roles(user_name: str, roles: int = ROLE_GML | ROLE_GMH | ROLE_QA) -> None:
     """The role bits of an account (identity.accounts.role, the same grant EVE_GM_ACCOUNTS makes). The bits are read at a login."""
     rows = sql(f"update {schema('IDENTITY')}.accounts set role = role | {int(roles)} where user_name = '{user_name}' returning id")
     if not rows:

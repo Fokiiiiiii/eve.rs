@@ -31,6 +31,7 @@ public sealed class PetitionerHostWireTests
         var dispatcher = new PacketDispatcher(registry, () => NowMs);
         var sink = new Sink();
         var session = new ClientSession(sink);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Petitionee));
         var open = new SessionOpen((ulong)NowMs * 15, 42_000_042, 42, 0, "127.0.0.1", "EN", "US");
 
         async Task<PyValue> Call(string method, PyValue[]? args = null, PyValue? kwargs = null)

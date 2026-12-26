@@ -94,7 +94,7 @@ public sealed partial class AbyssalHostFlowTests
             var store = new PersistenceTournamentMatches(rig.Source, arenas, rig.Items, deployed, rig.Foundations.Events,
                 simulation, rig.Sde, schema, rig.Foundations.Scheduler, rig.Sessions, space: rig.Space);
             store.RegisterActionHandlers(); await store.InitializeMetricsRecoveryAsync(); await rig.Foundations.Events.PumpAsync();
-            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Qa | GameMasterRoles.Tournament));
             var queries = new PersistenceTournamentStore(rig.Source,rig.Sde,arenas.ReadSystemsAsync,includeActiveMatches:true,schema:schema);
             var service = new TourneyMgrService(query: queries.QueryAsync,matches: new TourneyMatchCallbacks(store.CreateAsync, store.ReleaseAsync, store.ActionAsync,
                 CameraDetailsAsync: store.CameraDetailsAsync, OtherMatchAsync: store.OtherMatchAsync, ActiveCameraAsync: store.ActiveCameraAsync,

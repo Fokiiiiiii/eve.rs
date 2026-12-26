@@ -94,7 +94,7 @@ public sealed class TeleportCommands(
     /// place (<c>me</c> is the caller's), a station, or an item in the caller's system. <c>noblock</c> is ignored. A station destination docks the pilot;
     /// other destinations place the ship in space (no gate, range or timer rule applies).
     /// </summary>
-    public async Task<string> TrAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    public async Task<string> TrAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayMoveOthers = true)
     {
         if (session.CharacterId is not { } self) return "Select a character before using /tr.";
         var tokens = argument.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)
@@ -105,6 +105,7 @@ public sealed class TeleportCommands(
             ? new GmPilot(self, session)
             : await relocation.FindPilotAsync(tokens[0], cancellationToken);
         if (pilot is null) return $"Transport target not found: {tokens[0]}.";
+        if (pilot.CharacterId != self && !mayMoveOthers) return SlashService.NotGameMaster;
         if (pilot.Session is not { } target) return $"Character {pilot.CharacterId} is not currently connected.";
         var targetLabel = target == session ? "me" : $"character {pilot.CharacterId}";
 

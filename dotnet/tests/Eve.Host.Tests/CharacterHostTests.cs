@@ -292,7 +292,8 @@ public sealed partial class CharacterHostTests
         var station = await CloneFacilityStationAsync(rig);
         var character = await rig.CreateCharacterAsync();
         var sink = new RecordingPacketSink();
-        var session = new ClientSession { CharacterId = character, Sink = sink };
+        var session = new ClientSession { CharacterId = character, Sink = sink, UserId = (await rig.Characters.GetAsync(character))!.AccountId };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
         session.Set("charid", new PyLong(character));
         session.Set("stationid", new PyLong(station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
@@ -498,6 +499,7 @@ public sealed partial class CharacterHostTests
         await BoundAsync(restarted, session, "ResetLastCloneJumpTime");
         Assert.NotEqual(new PyLong(0), Field(await BoundAsync(restarted, session, "GetCloneState"), "timeLastJump"));
         session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.UserId = (await rig.Characters.GetAsync(character))!.AccountId;
         await BoundAsync(restarted, session, "ResetLastCloneJumpTime");
         await FundAsync(rig, character, -(await BalanceAsync(rig, character)));
         await Assert.ThrowsAsync<MachoWrappedException>(() => BoundAsync(restarted, session, "CloneJump", new PyLong(rig.Station), new PyLong(replacement), new PyReal(900000.0), PyBool.False));

@@ -922,6 +922,7 @@ public class CharUnboundMgrTests
     {
         await using var h = await Harness.CreateAsync();
         var (session, _) = await h.LoginAsync("qa-starters");
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
 
         var ids = (PyList)await h.CallAsync(session, "GetQAStarterSystemIDs");
         Assert.Equal(new PyList([new PyInt(30000001), new PyInt(30002775)]), ids);

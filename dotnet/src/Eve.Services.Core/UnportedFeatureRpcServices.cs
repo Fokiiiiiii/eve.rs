@@ -30,7 +30,7 @@ public sealed partial class AbyssalContentManagerService(AbyssalSpawnReportCallb
     public async ValueTask<PyValue> GenerateAbyssNpcSpawnReport(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
-        if (!PublicQaToolsServerService.HasStaffAccountRole(call.Session))
+        if (!GameMasterRoles.Has(call.Session, GameMasterRoles.Qa))
             throw MachoErrors.ThrowUserError("ABYSSAL_SPAWN_REPORT_STAFF_ONLY");
         if (call.Args.Count != 3 || call.Kwargs is not PyNone)
             throw MachoErrors.ThrowUserError("ABYSSAL_SPAWN_REPORT_ARGUMENTS_INVALID");
@@ -48,6 +48,7 @@ public sealed partial class AbyssalContentManagerService(AbyssalSpawnReportCallb
     private static PyValue RejectedClientMethod(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Qa);
         return PyNone.Instance;
     }
 
@@ -260,7 +261,7 @@ public sealed partial class NodeGraphService(NodeGraphRpcCallback? callback = nu
     {
         if (!messageKeyAllowed)
             return ValueTask.FromResult(result);
-        if (IsQaOperation(operation) && !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff))
+        if (IsQaOperation(operation) && !GameMasterRoles.Has(call.Session, GameMasterRoles.Qa))
             return ValueTask.FromResult(result);
         if (callback is { } handler)
             return ForwardAsync(handler, new NodeGraphRequest(operation, call.Args, call.Kwargs, call.Session), result, call.Cancellation);
@@ -381,6 +382,9 @@ public sealed partial class PublicQaToolsServerService(PublicQaToolsRpcCallbacks
     public async ValueTask<PyValue> SlashCmd(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        if (JsSemantics.StringValue(call.Arg(0))?.Trim().Equals("/mycharid", StringComparison.OrdinalIgnoreCase) == true &&
+            call.Session.CharacterId is { } character)
+            return Py.Number(character);
         if (!HasStaffAccountRole(call.Session) || callbacks?.IsStaff?.Invoke(call.Session) == false ||
             callbacks?.SlashCmdAsync is not { } slash)
             return PyNone.Instance;
@@ -665,6 +669,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
     [Method("GetMatchSystem")]
     public PyValue GetMatchSystem(ServiceCall call)
     {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
             !ReferenceEquals(binding.Session, call.Session))
             throw MachoErrors.ThrowUserError("UnMachoDestination");
@@ -700,6 +705,8 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
     private ValueTask<PyValue> QueryAsync(ServiceCall call, TourneyQuery queryType, long? tournamentId, PyValue fallback)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        if (queryType != TourneyQuery.QueryShipList)
+            GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         return query is { } callback
             ? CompleteAsync(callback, new TourneyQueryRequest(queryType, tournamentId, call.Session), call.Cancellation, fallback)
             : ValueTask.FromResult(fallback);

@@ -59,6 +59,9 @@ public sealed partial class PetitionerService
     private async ValueTask<PyValue> RespondAsync(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
+        if (call.Method is "ClaimPetition" or "ClosePetition" or "EscalatePetition" or "GetClaimedPetitions" or
+            "GetLog" or "GetPetitionQueue" or "GetQueues" or "PetitioneeChat" or "UnClaimPetition")
+            GameMasterRoles.Require(call.Session, GameMasterRoles.Petitionee);
         if (_callback is not null && await _callback(call).ConfigureAwait(false) is { } response)
             return response;
         return DefaultResponse(call);

@@ -230,10 +230,18 @@ public sealed class DungeonRpcServiceTests
     {
         Method = method,
         Args = args ?? [],
-        Session = new ClientSession(),
+        Session = DungeonSession(method),
         Kwargs = new PyDict(kwargs.Select(pair =>
             new KeyValuePair<PyValue, PyValue>(new PyStr(pair.Key), pair.Value)).ToArray()),
     };
+
+    private static ClientSession DungeonSession(string method)
+    {
+        var session = new ClientSession();
+        if (method.StartsWith("DEGet", StringComparison.Ordinal))
+            session.Set("accountRole", new PyLong(GameMasterRoles.Content));
+        return session;
+    }
 
     private static Dictionary<string, PyValue> Fields(PyObject value) =>
         Assert.IsType<PyDict>(value.Args).Entries.ToDictionary(entry => String(entry.Key), entry => entry.Value);

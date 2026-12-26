@@ -83,6 +83,25 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         return $"Repaired module {moduleId}.";
     }
 
+    public async Task<string> RepairModulesAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        if (session.CharacterId is not { } character || await ships.LoadAsync(character, cancellationToken) is not { } snapshot)
+            return "Select a character and board a ship before using /repairmodules.";
+        var repaired = 0;
+        foreach (var module in snapshot.Fitted)
+        {
+            var changed = await ships.HealModuleAsync(character, module.Id,
+                session.DockedLocationId is null ? snapshot.Ship.Id : null, cancellationToken);
+            if (changed is null)
+                continue;
+            var attributes = ModuleDamageAttributes(changed, statics.Type(changed.Module.TypeId));
+            if (attributes.Count > 0)
+                session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList(attributes));
+            repaired++;
+        }
+        return $"Repaired {Words(repaired, "fitted module", "fitted modules")}.";
+    }
+
     private async Task<string> HealShipAsync(ClientSession session, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } characterId)

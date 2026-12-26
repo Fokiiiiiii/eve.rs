@@ -86,6 +86,6 @@ public class SubscriptionTransitionsTests
         Assert.Equal("type.evetech.net/eve_public.user.license.api.ExpiryDateExtendedNotice",
             System.Text.Encoding.UTF8.GetString(any.Single(field => field.Number == 1).Bytes.Span));
         var target = Eve.Host.PublicGateway.ProtoReader.Fields(envelope.Single(field => field.Number == 6).Bytes);
-        Assert.Equal((ulong)accountId, target.Single(field => field.Number == 3).Scalar);
+        Assert.Equal((ulong)accountId << 1, target.Single(field => field.Number == 3).Scalar); // sint32
     }
 }

@@ -6,14 +6,16 @@ namespace Eve.Host.Tests;
 public sealed class AirGraphTests
 {
     [Fact]
-    public void The_embedded_void_space_rooms_all_load()
+    public void The_embedded_void_space_rooms_load_for_every_player_filament()
     {
         var catalog = VoidSpaceCatalog.Installed();
         using var json = System.Text.Json.JsonDocument.Parse(
             Eve.Universe.ClientStaticData.OpenJson(typeof(VoidSpaceCatalog).Assembly, null, "void-space.json"));
         var keys = json.RootElement.GetProperty("encounters").EnumerateObject().Select(e => int.Parse(e.Name)).ToArray();
         Assert.NotEmpty(keys);
-        Assert.All(keys, key => Assert.NotEmpty(catalog.Load(key).Room.Objects));
+        const int qaFilament = 62448; // CCP's own test filament: its room has no exit gate
+        Assert.Throws<Eve.Services.MachoWrappedException>(() => catalog.Load(qaFilament));
+        Assert.All(keys.Where(key => key != qaFilament), key => Assert.NotEmpty(catalog.Load(key).Room.Objects));
     }
 
     [Fact]

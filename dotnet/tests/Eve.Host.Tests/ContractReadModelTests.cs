@@ -1595,7 +1595,10 @@ public sealed class ContractReadModelTests
                 itemId = await itemStore.CreateAsync(connection, transaction,
                     new NewItem(protectedContainer ? 17363 : 34, 100, 600, ItemFlags.Hangar, 1, protectedContainer));
                 if (protectedContainer)
+                {
+                    await itemStore.SetSecureConfigurationAsync(connection, transaction, itemId, 1, default);
                     await itemStore.SetSecurePasswordAsync(connection, transaction, itemId, 1, new byte[48], revision, true, default);
+                }
                 await transaction.CommitAsync();
             }
             const long createdAt = 1_800_000_000_000;

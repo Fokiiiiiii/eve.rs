@@ -292,6 +292,7 @@ public class DeathTests
         var cargo = await rig.GiveAsync(victim.CharacterId, 34, false, 1, container, ItemFlags.Locked);
         await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
         {
+            await rig.Items.SetSecureConfigurationAsync(connection, transaction, container, 1, default);
             await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
             return true;
         });
@@ -318,6 +319,7 @@ public class DeathTests
         var cargo = await rig.GiveAsync(character.CharacterId, 34, false, 4, container, ItemFlags.Hangar);
         await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
         {
+            await rig.Items.SetSecureConfigurationAsync(connection, transaction, container, 1, default);
             await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
             return true;
         });

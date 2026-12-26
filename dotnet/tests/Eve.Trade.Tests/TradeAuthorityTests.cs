@@ -65,6 +65,7 @@ public sealed class TradeAuthorityTests
         var revision = Guid.NewGuid();
         await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
         {
+            await rig.Items.SetSecureConfigurationAsync(connection, transaction, container, 1, default);
             await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], revision, true, default);
             return true;
         });

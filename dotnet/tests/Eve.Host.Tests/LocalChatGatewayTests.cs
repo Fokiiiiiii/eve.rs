@@ -69,6 +69,7 @@ public sealed class LocalChatGatewayTests
         Assert.True(second.Frames.Reader.TryRead(out _));
         hub.Unsubscribe(first);
         first.Character = 10;
+        second.Character = 12;
 
         var payload = new byte[64 * 1024];
         var before = GC.GetAllocatedBytesForCurrentThread();

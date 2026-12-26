@@ -227,7 +227,9 @@ public sealed partial class CharacterHostTests
     {
         var previousMode = Environment.GetEnvironmentVariable("EVE_NEW_CHARACTER_EXPERIENCE_MODE");
         var previousDirectory = Environment.GetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable);
-        Environment.SetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable, null);
+        var export = Directory.CreateTempSubdirectory();
+        await File.WriteAllTextAsync(Path.Combine(export.FullName, "node-graphs.json"), "{}");
+        Environment.SetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable, export.FullName);
         Environment.SetEnvironmentVariable("EVE_NEW_CHARACTER_EXPERIENCE_MODE", "tutorial");
         try
         {
@@ -269,6 +271,7 @@ public sealed partial class CharacterHostTests
         {
             Environment.SetEnvironmentVariable("EVE_NEW_CHARACTER_EXPERIENCE_MODE", previousMode);
             Environment.SetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable, previousDirectory);
+            export.Delete(true);
         }
     }
 }

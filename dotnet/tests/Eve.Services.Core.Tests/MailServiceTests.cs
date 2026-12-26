@@ -9,6 +9,18 @@ namespace Eve.Services.Core.Tests;
 public sealed class MailServiceTests
 {
     [Fact]
+    public void A_label_named_with_the_clients_unicode_text_is_created()
+    {
+        var state = new JsonObject();
+        var request = new MailboxMutationRequest(42, "CreateLabel", [new PyWString("会社"), PyNone.Instance], new ClientSession());
+
+        var result = MailboxMutation.Apply(state, request);
+
+        Assert.True(result.CreatedLabelId > 0);
+        Assert.Equal("会社", result.CreatedLabelName);
+    }
+
+    [Fact]
     public async Task Headers_preserve_client_recipient_shape_and_exact_filetime()
     {
         var data = JsonNode.Parse("""

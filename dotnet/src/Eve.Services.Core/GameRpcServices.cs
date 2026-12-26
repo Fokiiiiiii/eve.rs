@@ -903,6 +903,7 @@ public sealed partial class ContractProxyService(
     {
         null or PyNone => null,
         PyStr text => text.Value,
+        PyWString text => text.Value,
         PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span),
         _ => null,
     };

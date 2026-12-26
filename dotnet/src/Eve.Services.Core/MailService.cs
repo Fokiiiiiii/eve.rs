@@ -662,6 +662,7 @@ public static class MailboxMutation
     private static string StringValue(PyValue value) => value switch
     {
         PyStr text => text.Value,
+        PyWString text => text.Value,
         PyBytes bytes => Encoding.UTF8.GetString(bytes.Value.Span),
         _ => "",
     };

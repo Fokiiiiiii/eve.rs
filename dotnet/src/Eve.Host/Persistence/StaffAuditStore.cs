@@ -54,6 +54,7 @@ internal sealed class StaffAuditStore(NpgsqlDataSource source, string schema)
     private static string Describe(PyValue value) => value switch
     {
         PyStr text => text.Value,
+        PyWString text => text.Value,
         PyInt number => number.Value.ToString(CultureInfo.InvariantCulture),
         PyLong number => number.Value.ToString(CultureInfo.InvariantCulture),
         PyList list => $"[{string.Join(", ", list.Items.Select(Describe))}]",

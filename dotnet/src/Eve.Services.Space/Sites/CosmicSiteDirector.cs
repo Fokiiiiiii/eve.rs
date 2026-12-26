@@ -119,7 +119,7 @@ public sealed class CosmicSiteDirector
         var caches = await hacks.DetonateAsync(job.Connection, job.Transaction, site.InstanceId, token);
         job.AfterCommit(_ =>
         {
-            hacks.PublishExplosions(caches);
+            hacks.RemoveDetonatedCaches(caches);
             return Task.CompletedTask;
         });
     }

@@ -853,7 +853,7 @@ public sealed partial class SpaceSessions
                 OwnerId = profile.CorporationId, CorporationId = (int)profile.CorporationId, AllianceId = (int)profile.AllianceId, WarFactionId = profile.FactionId,
                 SecurityStatus = profile.SecurityStatus,
                 // QA `/npc ... still`: no top speed, so it holds its place (a Pochven sentry has none either)
-                MaxVelocity = stationary ? 0 : hull.MaxVelocity,
+                MaxVelocity = stationary || profile.EntityType == "killableStructure" ? 0 : hull.MaxVelocity,
                 // an entity type has no lock range (it has `entityAttackRange` instead) and sometimes no lock count: with 0 of either it could never lock what it
                 // attacks, so it locks as far as it attacks and holds at least one (`applyNativeNpcHullCombatOverrides` of the reference)
                 MaxTargetRange = Math.Max(hull.MaxTargetRange, aggression),

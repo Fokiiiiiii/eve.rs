@@ -1,3 +1,4 @@
+using Eve.Dungeons;
 using Eve.Npc;
 
 namespace Eve.Services.Space.Waves;
@@ -8,6 +9,24 @@ namespace Eve.Services.Space.Waves;
 /// </summary>
 public static class WaveComposition
 {
+    public static DungeonSpawn[]? AuthoredMissionSpawns(DungeonWave wave) =>
+        wave.Amount == wave.Spawns.Count && wave.Spawns.Any(spawn => spawn.EntityKind == "killableStructure") &&
+        wave.Spawns.All(spawn => spawn.TypeID is > 0 and <= int.MaxValue && spawn.EntityKind is "npc" or "killableStructure")
+            ? [.. wave.Spawns] : null;
+
+    internal static NpcSelection ResolveAuthored(NpcSelector selector, string query, IEnumerable<DungeonSpawn> spawns)
+    {
+        var profiles = selector.Authority.Profiles.Where(profile => profile.EntityType == "npc").ToLookup(profile => profile.ShipTypeId);
+        var candidates = spawns.Select(spawn =>
+        {
+            var type = checked((int)spawn.TypeID!.Value);
+            var profile = profiles[type].FirstOrDefault() ?? new NpcProfile(
+                $"dungeon-type:{type}", "", [], "npc", type, 0, 0, 0, NpcAuthority.RetailEmptyLoadoutId, "", "", 0, 0, 0);
+            return spawn.EntityKind == "killableStructure" ? profile with { EntityType = "killableStructure" } : profile;
+        }).ToArray();
+        return new NpcSelection(NpcSelection.AuthoredKind, query, query, candidates, []);
+    }
+
     public static (NpcSelection? Selection, string? Refusal) Resolve(NpcSelector selector, string spawnQuery)
     {
         if (spawnQuery.StartsWith('='))

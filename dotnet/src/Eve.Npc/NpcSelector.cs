@@ -9,6 +9,7 @@ public sealed record NpcSelection(string Kind, string Id, string Name, IReadOnly
     public const string ProfileKind = "profile";
     public const string PoolKind = "pool";
     public const string ExactKind = "exact";
+    public const string AuthoredKind = "authored";
 
     /// <summary>The ship types of what may be rolled.</summary>
     public IEnumerable<int> ShipTypes => Candidates.Select(profile => profile.ShipTypeId).Where(type => type > 0).Distinct();
@@ -134,6 +135,13 @@ public sealed class NpcSelector(NpcAuthority authority)
                 return new NpcPlan(selection, [], ProfileHullNotDamageable, []);
             }
             return new NpcPlan(selection, [.. Enumerable.Repeat(profile, amount)], null, []);
+        }
+
+        if (selection.Kind == NpcSelection.AuthoredKind)
+        {
+            return selection.Candidates.Count == amount && selection.Candidates.All(profile => damageable(profile.ShipTypeId))
+                ? new NpcPlan(selection, selection.Candidates, null, [])
+                : new NpcPlan(selection, [], ProfileHullNotDamageable, []);
         }
 
         if (selection.Kind == NpcSelection.ExactKind)

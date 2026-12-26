@@ -2529,6 +2529,30 @@ private static void WriteStructureDamageCorrelation(
                     w.Text(m.Error ?? "");
                 }
                 break;
+            case SimDetonateGhostSite m:
+                if (m.SiteId == 0 || m.SolarSystemId <= 0 || m.Positions.Count is 0 or > ushort.MaxValue || !m.Positions.All(IsVector))
+                    throw new SimLinkException(SimLinkError.BadValue, "ghost site detonation");
+                w.U8(Kind.DetonateGhostSite);
+                w.U64(m.SiteId);
+                w.I32(m.SolarSystemId);
+                w.U16((ushort)m.Positions.Count);
+                foreach (var position in m.Positions)
+                    WriteVector(w, position);
+                break;
+            case SimDetonateGhostSiteReply m:
+                if (m.SiteId == 0 || m.Survivors.Count > ushort.MaxValue || (!m.Applied && m.Survivors.Count > 0) ||
+                    m.Survivors.Any(ship => ship.ShipId <= 0 || !ValidGhostCondition(ship.Condition)))
+                    throw new SimLinkException(SimLinkError.BadValue, "ghost site detonation reply");
+                w.U8(Kind.DetonateGhostSiteReply);
+                w.U64(m.SiteId);
+                w.U8(m.Applied ? (byte)1 : (byte)0);
+                w.U16((ushort)m.Survivors.Count);
+                foreach (var ship in m.Survivors)
+                {
+                    w.I64(ship.ShipId);
+                    WriteCondition(w, ship.Condition);
+                }
+                break;
             case SimGhostExplosion m:
                 if (m.SolarSystemId <= 0 || m.Position.Count != 3 || !m.Position.All(double.IsFinite))
                     throw new SimLinkException(SimLinkError.BadValue, "ghost explosion");

@@ -1561,6 +1561,16 @@ pub enum Message {
         access_difficulty_bonus: f64,
         roll: f64,
     },
+    DetonateGhostSite {
+        site_id: u64,
+        solar_system_id: i32,
+        positions: Vec<[f64; 3]>,
+    },
+    DetonateGhostSiteReply {
+        site_id: u64,
+        applied: bool,
+        survivors: Vec<(i64, Condition)>,
+    },
     GhostExplosion {
         solar_system_id: i32,
         position: [f64; 3],
@@ -2089,6 +2099,8 @@ impl Message {
             Self::FighterLanded { .. } => kind::FIGHTER_LANDED,
             Self::FighterReleased { .. } => kind::FIGHTER_RELEASED,
             Self::DroneWorkCycle { .. } => kind::DRONE_WORK_CYCLE,
+            Self::DetonateGhostSite { .. } => kind::DETONATE_GHOST_SITE,
+            Self::DetonateGhostSiteReply { .. } => kind::DETONATE_GHOST_SITE_REPLY,
             Self::GhostExplosion { .. } => kind::GHOST_EXPLOSION,
             Self::IncursionPenalty { .. } => kind::INCURSION_PENALTY,
             Self::Destroy { .. } => kind::DESTROY,

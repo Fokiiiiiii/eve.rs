@@ -123,8 +123,10 @@ public sealed class SiteContainerTests
         Assert.All(ghosts, site => Assert.NotEmpty(site.Response));
     }
 
-    [PgFact]
-    public async Task First_failed_ghost_hack_detonates_only_secure_research_caches_of_this_site_once()
+    [PgTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Ghost_detonation_retries_on_the_new_host_with_only_this_sites_secure_research_caches(bool failedHack)
     {
         await using var rig = await SiteContainerRig.CreateAsync();
         var cache = Secure(rig.Now + 86_400_000) with { Role = "research_cache" };
@@ -134,17 +136,67 @@ public sealed class SiteContainerTests
         var hacks = rig.Hacks();
         var ghost = Sites.SiteTemplates.Load().All.First(site => site.Pool == "ghost");
         hacks.CanOf = record => new Sites.SiteCan(ghost, "", record.Role, false, null);
-        var blasts = new List<double[]>();
-        hacks.Explode = (_, point) => blasts.Add(point);
-        var target = (await hacks.FindAsync(Container, CancellationToken.None))!;
-        var reservation = Guid.NewGuid();
-        Assert.True(await hacks.TryReserveAsync(target, reservation, Character, 1, CancellationToken.None));
-        for (int i = 0; i < 2; i++)
-            await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None);
-        Assert.Equal(2, blasts.Count);
+        var blasts = new List<(ulong Site, int System, int CacheCount)>();
+        hacks.AttachGhostDetonations(rig.Scheduler, (_, _, _, _, _) =>
+            Task.FromException<bool>(new Eve.Space.SimUnavailableException("link dropped")));
+        if (failedHack)
+        {
+            var target = (await hacks.FindAsync(Container, CancellationToken.None))!;
+            var reservation = Guid.NewGuid();
+            Assert.True(await hacks.TryReserveAsync(target, reservation, Character, 1, CancellationToken.None));
+            for (int i = 0; i < 2; i++)
+                await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None);
+        }
+        else
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var caches = await hacks.DetonateAsync(connection, transaction, Site, CancellationToken.None);
+            await transaction.CommitAsync();
+            hacks.RemoveDetonatedCaches(caches);
+        }
+        Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+        Assert.Empty(blasts);
+        rig.Start();
+        rig.Hacks().AttachGhostDetonations(rig.Scheduler, (_, site, system, positions, _) =>
+        {
+            blasts.Add((site, system, positions.Count));
+            return Task.FromResult(true);
+        });
+        rig.Now += 5_000;
+        Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+        Assert.Equal(0, await rig.Scheduler.RunDueAsync());
+        Assert.Equal(((ulong)Site, SiteContainerRig.SolarSystemId, 2), Assert.Single(blasts));
         Assert.Equal([Container, Container + 1], rig.Removed.Order());
         Assert.NotNull(await hacks.FindAsync(Container + 2, CancellationToken.None));
         Assert.NotNull(await hacks.FindAsync(Container + 3, CancellationToken.None));
+    }
+
+    [PgFact]
+    public async Task A_ghost_blast_that_was_held_up_does_not_hit_a_pilot_who_comes_later()
+    {
+        await using var rig = await SiteContainerRig.CreateAsync();
+        await rig.InsertAsync(Secure(rig.Now + 86_400_000) with { Role = "research_cache" });
+        var hacks = rig.Hacks();
+        var attempts = 0;
+        hacks.AttachGhostDetonations(rig.Scheduler, (_, _, _, _, _) =>
+        {
+            attempts++;
+            return Task.FromResult(false);
+        });
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await hacks.DetonateAsync(connection, transaction, Site, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+        Assert.Equal(1, attempts);
+        rig.Now += 31_000;
+        Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+        rig.Now += 60_000;
+        Assert.Equal(0, await rig.Scheduler.RunDueAsync());
+        Assert.Equal(1, attempts);
     }
 
     [PgFact]

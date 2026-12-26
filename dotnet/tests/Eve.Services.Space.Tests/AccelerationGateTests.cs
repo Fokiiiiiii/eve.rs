@@ -33,6 +33,7 @@ public sealed class AccelerationGateTests
     {
         public List<(long GateId, double[] Point)> Transits { get; } = [];
         public List<(long Instance, string Room, long RoomId)> Rooms { get; } = [];
+        public List<(long DungeonId, string Room)> RestrictionRooms { get; } = [];
         /// <summary>The rooms whose waves are done (the first room of dungeon 283 is cleared by default).</summary>
         public HashSet<string> Cleared { get; set; } = new(StringComparer.Ordinal) { "room:13849", "room:entry" };
         public ClientSession Session { get; } = new(new Sink());
@@ -42,9 +43,9 @@ public sealed class AccelerationGateTests
         public List<(int TypeId, int GroupId, int CategoryId)> Fitted { get; } = [];
         public Action? CheckingFittedTypes { get; set; }
 
-        public void Build(DungeonLayout? layout = null, long? archetypeId = null, int pocketSystem = SolarSystem)
+        public void Build(DungeonLayout? layout = null, long? archetypeId = null, int pocketSystem = SolarSystem, long dungeonId = 0)
         {
-            var pockets = new List<DungeonPocket> { new(Instance, pocketSystem, Origin, layout ?? LayoutOf(Dungeon283), archetypeId) };
+            var pockets = new List<DungeonPocket> { new(Instance, pocketSystem, Origin, layout ?? LayoutOf(Dungeon283), archetypeId, DungeonId: dungeonId) };
             Gates = new SpaceAccelerationGates(
                 _ => Task.FromResult<IReadOnlyList<DungeonPocket>>(pockets),
                 _ => SolarSystem,
@@ -70,7 +71,14 @@ public sealed class AccelerationGateTests
                 {
                     CheckingFittedTypes?.Invoke();
                     return Task.FromResult<IReadOnlyList<(int, int, int)>>(Fitted);
-                });
+                })
+            {
+                TellRestrictionRoom = (_, pocket, room, _) =>
+                {
+                    RestrictionRooms.Add((pocket.DungeonId, room.Key));
+                    return ValueTask.CompletedTask;
+                },
+            };
         }
     }
 
@@ -84,6 +92,29 @@ public sealed class AccelerationGateTests
         Assert.True(id < 9_007_199_254_740_992L, "the simulation takes an id only below 2^53");
         Assert.Equal((9_999_999L, 255), SpaceAccelerationGates.GateOf(id));
         Assert.Null(SpaceAccelerationGates.GateOf(7L));
+    }
+
+    [Fact]
+    public async Task Only_the_restricted_gate_refuses_the_hull_and_reports_its_dungeon_room()
+    {
+        const long dungeonId = 47;
+        var layout = LayoutOf(dungeonId);
+        var restricted = Assert.Single(layout.Gates, gate => gate.TypeLists.Ships.HasValue);
+        var unrestricted = layout.Gates.First(gate => !gate.TypeLists.Ships.HasValue);
+        var rig = new Rig(new ShipClass(324, 4) { TypeId = 11365 }, new CommandReply(true, 0, null));
+        rig.Build(layout, dungeonId: dungeonId);
+        using var list = System.Text.Json.JsonDocument.Parse("""{"includedGroupIDs":[25]}""");
+        rig.TypeLists[restricted.TypeLists.Ships!.Value] = SdeTypeList.Of(list.RootElement);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Gates.ActivateAsync(
+            rig.Session, SpaceContainers.AccelerationGateDeployableId(Instance, restricted.GateIndex), CancellationToken.None));
+        Assert.Equal("DunShipCannotWarp", UserError(error).Name);
+        Assert.Equal((dungeonId, restricted.SourceRoomKey), Assert.Single(rig.RestrictionRooms));
+        Assert.Empty(rig.Transits);
+
+        await rig.Gates.ActivateAsync(rig.Session, SpaceContainers.AccelerationGateDeployableId(Instance, unrestricted.GateIndex), CancellationToken.None);
+        Assert.Single(rig.Transits);
+        Assert.Single(rig.RestrictionRooms);
     }
 
     [Fact]

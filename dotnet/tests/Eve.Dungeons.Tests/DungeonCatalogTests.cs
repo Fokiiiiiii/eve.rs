@@ -87,7 +87,21 @@ public sealed class DungeonCatalogTests
         Assert.Equal([(531632L, 459)], Found(47).Gates.Where(gate => gate.TypeLists.Ships is not null).Select(gate => (gate.FromObjectID!.Value, gate.TypeLists.Ships!.Value)));
         // a factional warfare gate also bars warp core stabilizers (list 984)
         Assert.All(Found(9596).Gates, gate => Assert.Equal((511, 984), gate.TypeLists));
-        Assert.Equal(1272 + 16 + 6, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+        Assert.Equal(1272 + 16 + 6 + 8, Catalog.Dungeons.Sum(dungeon => dungeon.Gates.Count(gate => gate.TypeLists.Ships is not null)));
+    }
+
+    [Theory]
+    [InlineData(2596, 900635, 370)]
+    [InlineData(2638, 888245, 463)]
+    [InlineData(283, 583225, null)]
+    public void A_catalog_gate_key_recovers_the_client_object_and_its_own_restrictions(long dungeonId, long objectId, int? ships)
+    {
+        var dungeon = Assert.IsType<DungeonFound>(Catalog.GetDungeon(dungeonId)).Dungeon;
+        var gate = Assert.Single(dungeon.Gates);
+        var layout = DungeonRoomLayout.Build(dungeon, [0, 0, 0], new Dictionary<long, double> { [gate.TypeID!.Value] = 1 });
+        var placed = Assert.Single(layout.Gates);
+        Assert.Equal(objectId, placed.DungeonObjectId);
+        Assert.Equal(ships, placed.TypeLists.Ships);
     }
 
     [Fact]

@@ -53,7 +53,10 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
 
 /// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
 public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount, double[]? Origin = null,
-    int? AfterClear = null, int? OnAttack = null);
+    int? AfterClear = null, int? OnAttack = null)
+{
+    public IReadOnlyList<DungeonSpawn>? AuthoredSpawns { get; init; }
+}
 
 /// <summary>The answer of <see cref="DungeonWaveDirector.StartAsync"/>: started (or the instance the pilot already has), or refused with the reason.</summary>
 public sealed record DungeonStart(bool Started, long? InstanceId, string? Refusal);
@@ -93,6 +96,7 @@ public sealed class DungeonWaveDirector
     public Func<IReadOnlyList<(long Owner, string MissionKey)>, CancellationToken,
         Task<IReadOnlySet<(long Owner, string MissionKey)>>>? MissionKeysStillNeeded { get; set; }
     public Func<CancellationToken, Task<IReadOnlyList<ContentInstance>>>? ClearedSharedSitesAsync { get; set; }
+    public Func<IReadOnlyList<int>, CancellationToken, Task<IReadOnlySet<int>>>? DamageableMissionTypesAsync { get; set; }
 
     /// <summary>How long a dungeon lasts when it is not finished (its content expires then, and its NPCs are taken out by the sweep).</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
@@ -163,7 +167,10 @@ public sealed class DungeonWaveDirector
 
     /// <summary>Creates the director's tables in the schema (the space schema of the host). Applied once; a second start changes nothing.</summary>
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema, CancellationToken cancellationToken = default) =>
-        Eve.Data.Migrations.ApplyAsync(source, schema, [new Eve.Data.Migration("001_dungeon_waves", MigrationText)], cancellationToken);
+        Eve.Data.Migrations.ApplyAsync(source, schema, [
+            new Eve.Data.Migration("001_dungeon_waves", MigrationText),
+            new Eve.Data.Migration("002_dungeon_wave_spawn_order", "ALTER TABLE dungeon_wave_npcs ADD COLUMN spawn_ordinal integer"),
+        ], cancellationToken);
 
     /// <summary>
     /// Registers the objective type, the jobs and the subscriber, and defines the content of every dungeon the wave planner can run. Call it before the content runtime attaches
@@ -216,6 +223,8 @@ public sealed class DungeonWaveDirector
         {
             MissionKey = missionKey, StartedBy = editorRoomId is null ? null : "levelEditor",
         };
+        if (missionKey is not null)
+            data = await WithAuthoredMissionSpawnsAsync(data, cancellationToken);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, editorRoomId is null
@@ -397,6 +406,26 @@ public sealed class DungeonWaveDirector
         };
     }
 
+    private async Task<DungeonInstanceData> WithAuthoredMissionSpawnsAsync(DungeonInstanceData data, CancellationToken token)
+    {
+        if (DamageableMissionTypesAsync is not { } damageable || _catalog.GetDungeon(data.DungeonID) is not DungeonFound { Dungeon: var dungeon })
+            return data;
+        var authored = dungeon.Waves
+            .Select(wave => (wave.WaveIndex, Spawns: WaveComposition.AuthoredMissionSpawns(wave)))
+            .Where(wave => wave.WaveIndex.HasValue && wave.Spawns is not null)
+            .ToDictionary(wave => wave.WaveIndex!.Value, wave => wave.Spawns!);
+        if (authored.Count == 0)
+            return data;
+
+        var types = await damageable([.. authored.Values.SelectMany(spawns => spawns).Select(spawn => (int)spawn.TypeID!.Value).Distinct()], token);
+        return data with
+        {
+            Waves = [.. data.Waves.Select(wave => authored.TryGetValue(wave.WaveIndex, out var spawns) &&
+                spawns.All(spawn => types.Contains((int)spawn.TypeID!.Value))
+                    ? wave with { AuthoredSpawns = spawns } : wave)],
+        };
+    }
+
     /// <summary>The waves of a dungeon, checked against the planner and the NPC authority: the plan, or why there is none (nothing starts then).</summary>
     private string? ValidatedPlan(long dungeonID, out WavePlan? plan)
     {
@@ -501,7 +530,9 @@ public sealed class DungeonWaveDirector
             return;
         }
         DungeonWaveData wave = data.Waves.Single(w => w.WaveIndex == due.WaveIndex);
-        var (selection, refusal) = WaveComposition.Resolve(_selector, wave.SpawnQuery);
+        (NpcSelection? selection, string? refusal) = wave.AuthoredSpawns is { } spawns
+            ? (WaveComposition.ResolveAuthored(_selector, wave.SpawnQuery, spawns), null)
+            : WaveComposition.Resolve(_selector, wave.SpawnQuery);
         if (selection is null)
         {
             await _content.FailAsync(context.Connection, context.Transaction, instance.Id, $"wave {due.WaveIndex}: {refusal}", cancellationToken);
@@ -544,10 +575,10 @@ public sealed class DungeonWaveDirector
         }
         await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("INSERT INTO {schema}.dungeon_wave_spawns (instance_id, wave_index, spawned_ms, npc_count) VALUES ($1, $2, $3, $4)"),
             cancellationToken, instance.Id, due.WaveIndex, context.NowMs, result.ShipIds.Count);
-        foreach (long ship in result.ShipIds)
+        for (var ordinal = 0; ordinal < result.ShipIds.Count; ordinal++)
         {
-            await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("INSERT INTO {schema}.dungeon_wave_npcs (ship_id, instance_id, wave_index) VALUES ($1, $2, $3)"),
-                cancellationToken, ship, instance.Id, due.WaveIndex);
+            await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("INSERT INTO {schema}.dungeon_wave_npcs (ship_id, instance_id, wave_index, spawn_ordinal) VALUES ($1, $2, $3, $4)"),
+                cancellationToken, result.ShipIds[ordinal], instance.Id, due.WaveIndex, ordinal);
         }
         WatchAttacks(instance.Id, data, wave.WaveIndex, result.ShipIds);
         if (result.Error is not null || result.ShipIds.Count < wave.Amount)
@@ -607,24 +638,26 @@ public sealed class DungeonWaveDirector
 
         try
         {
-            var missing = new List<(long ShipId, int WaveIndex)>();
+            var missing = new List<(long ShipId, int WaveIndex, int? SpawnOrdinal)>();
             await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
             await using (var command = Sql.Command(connection, null,
-                Q("SELECT ship_id, wave_index FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId))
+                Q("SELECT ship_id, wave_index, spawn_ordinal FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1"), instanceId))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 while (await reader.ReadAsync(cancellationToken))
                 {
                     var shipId = reader.GetInt64(0);
                     if (!_spawner.IsNpcTracked(data.SolarSystemId, shipId))
-                        missing.Add((shipId, reader.GetInt32(1)));
+                        missing.Add((shipId, reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2)));
                 }
             }
 
             foreach (var group in missing.GroupBy(npc => npc.WaveIndex))
             {
                 var wave = data.Waves.Single(wave => wave.WaveIndex == group.Key);
-                var (selection, refusal) = WaveComposition.Resolve(_selector, wave.SpawnQuery);
+                (NpcSelection? selection, string? refusal) = wave.AuthoredSpawns is { } spawns
+                    ? (WaveComposition.ResolveAuthored(_selector, wave.SpawnQuery, group.Select(npc => spawns[npc.SpawnOrdinal!.Value])), null)
+                    : WaveComposition.Resolve(_selector, wave.SpawnQuery);
                 if (selection is null)
                 {
                     _log?.Invoke($"dungeon {instanceId} wave {group.Key} could not be restored: {refusal}");

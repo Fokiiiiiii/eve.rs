@@ -2232,6 +2232,23 @@ impl Message {
                 out.extend_from_slice(&(*structure_id as u64).to_le_bytes());
                 out.push(u8::from(*repairing));
             }
+            Self::DetonateGhostSite { site_id, solar_system_id, positions } => {
+                out.extend_from_slice(&site_id.to_le_bytes());
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&(positions.len() as u16).to_le_bytes());
+                for position in positions {
+                    put_vector(&mut out, position);
+                }
+            }
+            Self::DetonateGhostSiteReply { site_id, applied, survivors } => {
+                out.extend_from_slice(&site_id.to_le_bytes());
+                out.push(u8::from(*applied));
+                out.extend_from_slice(&(survivors.len() as u16).to_le_bytes());
+                for (ship, condition) in survivors {
+                    out.extend_from_slice(&ship.to_le_bytes());
+                    put_condition(&mut out, condition);
+                }
+            }
             Self::GhostExplosion { solar_system_id, position } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 put_vector(&mut out, position);

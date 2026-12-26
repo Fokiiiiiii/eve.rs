@@ -664,8 +664,8 @@ fn ghost_cache_explodes_at_ten_km_and_spares_npcs() {
     let (rat, _) = scene.spawn_npc(rat_spec(), rat_identity(15_000.0), place, LATER);
     let p = scene.pilots[&PLAYER].ship.position;
     let before = scene.pilots[&rat].ship.health.layers_at(LATER);
-    assert!(scene.ghost_explosion([p.x + 10_001.0, p.y, p.z], LATER).is_empty());
-    let told = scene.ghost_explosion([p.x + 10_000.0, p.y, p.z], LATER);
+    assert!(scene.ghost_explosion(&[[p.x + 10_001.0, p.y, p.z]], LATER).0.is_empty());
+    let (told, _) = scene.ghost_explosion(&[[p.x + 10_000.0, p.y, p.z]], LATER);
     assert!(told.iter().any(|event| matches!(event, Out::Destroyed { session: PLAYER, .. })));
     assert_eq!(before, scene.pilots[&rat].ship.health.layers_at(LATER));
 }

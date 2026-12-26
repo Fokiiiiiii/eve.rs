@@ -1,9 +1,29 @@
+using Eve.Dungeons;
+using Eve.Marshal;
+using Eve.Services.Space.Waves;
 using Eve.Space;
 
 namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    public async ValueTask TellGateRestrictionRoomAsync(ClientSession session, DungeonPocket pocket, RoomPlacement room, CancellationToken token)
+    {
+        if (pocket.ArchetypeId == Homefront.HomefrontCatalog.ArchetypeId ||
+            !_pilots.TryGetValue((ulong)session.SessionId, out var pilot) || IsWarping(session))
+            return;
+        if (await PositionOfAsync(session, pilot.ShipId, token) is not { } at || at.SolarSystemId != pocket.SolarSystemId ||
+            Math.Pow(at.X - room.Anchor[0], 2) + Math.Pow(at.Y - room.Anchor[1], 2) + Math.Pow(at.Z - room.Anchor[2], 2) >
+                Math.Pow(DungeonRoomLayout.RoomBaseDistanceMeters / 4, 2))
+            return;
+
+        var previous = Interlocked.Exchange(ref pilot.GateRestrictionDungeon, pocket.DungeonId);
+        if (previous != 0 && previous != pocket.DungeonId)
+            session.SendNotification("OnExitingDungeon", "shipid", new PyInt(previous));
+        session.SendNotification("OnEnteringDungeonRoom", "shipid", new PyInt(pocket.DungeonId), new PyInt(room.RoomId ?? 0),
+            new PyTuple([.. room.Anchor.Select(value => (PyValue)new PyReal(value))]), new PyInt(pocket.InstanceId), new PyDict([]));
+    }
+
     public void PrepareHomefrontGateArrival(ClientSession session, Action arrived)
     {
         if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot))

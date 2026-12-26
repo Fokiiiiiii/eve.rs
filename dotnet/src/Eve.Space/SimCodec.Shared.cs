@@ -5,6 +5,10 @@ namespace Eve.Space;
 
 public static partial class SimCodec
 {
+    private static bool ValidGhostCondition(SimCondition condition) =>
+        condition.Damage is >= 0 and <= 1 && condition.ArmorDamage is >= 0 and <= 1 &&
+        condition.ShieldCharge is >= 0 and <= 1 && condition.Charge is >= 0 and <= 1;
+
     private static bool IsPublicMoveId(string? value) => value is { Length: 36 } &&
         value.Select((c, i) => i is 8 or 13 or 18 or 23 ? c == '-' : char.IsAsciiHexDigit(c)).All(valid => valid);
 
@@ -113,6 +117,8 @@ public static partial class SimCodec
         public const byte ModuleOffline = 43;
         public const byte RackOverheat = 44;
         public const byte GhostExplosion = 200;
+        public const byte DetonateGhostSite = 202;
+        public const byte DetonateGhostSiteReply = 203;
         public const byte IncursionPenalty = 199;
         public const byte Destroy = 24;
         public const byte Respawn = 25;

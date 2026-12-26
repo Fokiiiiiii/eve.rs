@@ -1525,6 +1525,10 @@ public sealed record SimCredit(long CharacterId, long CorporationId, long Allian
     public static SimCredit Nobody { get; } = new(0, 0, 0, 0);
 }
 
+public sealed record SimDetonateGhostSite(ulong SiteId, int SolarSystemId, IReadOnlyList<IReadOnlyList<double>> Positions) : SimMessage;
+public sealed record SimDetonateGhostSiteReply(ulong SiteId, bool Applied, IReadOnlyList<SimGhostSiteSurvivor> Survivors) : SimMessage;
+public sealed record SimGhostSiteSurvivor(long ShipId, SimCondition Condition);
+
 public sealed record SimGhostExplosion(int SolarSystemId, IReadOnlyList<double> Position) : SimMessage;
 
 public sealed record SimIncursionPenalty(int SolarSystemId, double Penalty) : SimMessage;

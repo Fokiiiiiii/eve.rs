@@ -38,7 +38,7 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
          "SetForceFieldAccess": 184, "ShipForceFieldPassword": 185, "ShipForceFieldHarmonic": 186,
          "BatteryFire": 190, "BatteryFired": 191,
           "SentryPolicy": 192, "SentryBattery": 193, "SentryPilot": 194,
-         "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198, "IncursionPenalty": 199, "GhostExplosion": 200, "TractorWreck": 201}
+         "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198, "IncursionPenalty": 199, "GhostExplosion": 200, "TractorWreck": 201, "DetonateGhostSite": 202, "DetonateGhostSiteReply": 203}
 
 def slim_value(v):  # a tagged dynamic slim-item field
     tag = v["tag"]
@@ -950,6 +950,13 @@ def build(m):
                      + struct.pack("<I", len(m["targets"]))
                      + b"".join(i64(t["shipId"]) + i64(t["characterId"]) + struct.pack("<i", t["typeId"])
                                  for t in m["targets"]))
+    if k == "DetonateGhostSite":
+        return frame(k, u64(m["siteId"]) + struct.pack("<iH", m["systemId"], len(m["positions"]))
+                     + b"".join(struct.pack("<3d", *position) for position in m["positions"]))
+    if k == "DetonateGhostSiteReply":
+        return frame(k, u64(m["siteId"]) + bytes([m["applied"]]) + struct.pack("<H", len(m["survivors"]))
+                     + b"".join(i64(ship["shipId"]) + struct.pack("<4d", *(ship["condition"][key] for key in
+                                ("damage", "armorDamage", "shieldCharge", "charge"))) for ship in m["survivors"]))
     if k == "GhostExplosion":
         return frame(k, struct.pack("<i3d", m["systemId"], *m["position"]))
     if k == "IncursionPenalty":
@@ -980,6 +987,10 @@ valid = [
     {"name": "hello ack", "kind": "HelloAck", "version": PROTOCOL_VERSION, "pollHz": 4},
     {"name": "partial incursion control", "kind": "IncursionPenalty", "systemId": 30000001, "penalty": 0.125},
     {"name": "research cache explosion", "kind": "GhostExplosion", "systemId": 30000001, "position": [1.0, 2.0, 3.0]},
+    {"name": "detonate one ghost site", "kind": "DetonateGhostSite", "siteId": "123", "systemId": 30000001,
+     "positions": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]},
+    {"name": "ghost site detonation acknowledged", "kind": "DetonateGhostSiteReply", "siteId": "123", "applied": True,
+     "survivors": [{"shipId": "456", "condition": {"damage": 0.125, "armorDamage": 0.25, "shieldCharge": 0.5, "charge": 0.75}}]},
     {"name": "mobile tractor collects a wreck", "kind": "TractorWreck", "solarSystemId": 30000142,
      "wreckId": "990000000012", "position": [1000.0, -2.0, 3.0], "isEmpty": True},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",

@@ -50,29 +50,37 @@ impl Scene {
         }
     }
 
-    /// Ghost caches hit piloted ships within ten kilometres of the cache centre.
-    pub(crate) fn ghost_explosion(&mut self, [x, y, z]: [f64; 3], now: i64) -> Vec<Out> {
+    /// Each eligible piloted ship takes one hit, including where cache blast radii overlap.
+    pub(crate) fn ghost_explosion(&mut self, positions: &[[f64; 3]], now: i64) -> (Vec<Out>, Vec<(i64, Condition)>) {
         let mut out = Vec::new();
+        let mut survivors = Vec::new();
         for session in self.player_sessions() {
             let Some(pilot) = self.pilots.get(&session) else { continue };
             let ship = &pilot.ship;
             if self.unpiloted.contains_key(&ship.spec.ship_id)
                 || pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
-                || (ship.position.x - x).powi(2)
-                    + (ship.position.y - y).powi(2)
-                    + (ship.position.z - z).powi(2)
-                    > 10_000.0_f64.powi(2)
+                || !positions.iter().any(|&[x, y, z]| {
+                    (ship.position.x - x).powi(2)
+                        + (ship.position.y - y).powi(2)
+                        + (ship.position.z - z).powi(2)
+                        <= 10_000.0_f64.powi(2)
+                })
             {
                 continue;
             }
             let explosive = 6_000.0 + (self.rng.random() * 6_001.0).floor();
-            let (changes, applied) = self.damage(ship.spec.ship_id, [0.0, 0.0, 0.0, explosive], now);
+            let ship_id = ship.spec.ship_id;
+            let (changes, applied) = self.damage(ship_id, [0.0, 0.0, 0.0, explosive], now);
             out.extend(changes);
-            if applied.is_some_and(|hit| hit.destroyed) {
-                out.extend(self.destroy(session, None, now));
+            if let Some(hit) = applied {
+                if hit.destroyed {
+                    out.extend(self.destroy(session, None, now));
+                } else if let Some(pilot) = self.pilots.get(&session) {
+                    survivors.push((ship_id, Self::condition_of(pilot, now)));
+                }
             }
         }
-        out
+        (out, survivors)
     }
 
     /// A hit of `raw` damage lands on the ship `ship_id` at `now`: its layers take it, the pilot is told the attributes that changed and everyone who

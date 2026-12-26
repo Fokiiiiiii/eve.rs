@@ -36,6 +36,8 @@ public sealed class SpaceAccelerationGates(
     /// <summary>Why a pilot may not go into an instance that is another pilot's (the text the client shows), or null.</summary>
     public Func<long, long, CancellationToken, Task<string?>>? RefusalAsync { get; init; }
 
+    public Func<ClientSession, DungeonPocket, RoomPlacement, CancellationToken, ValueTask>? TellRestrictionRoom { get; init; }
+
     /// <summary>Prepares a room notification to accompany the simulation's arrival.</summary>
     public Action<ClientSession, DungeonPocket, RoomPlacement, RoomPlacement>? PrepareHomefrontArrival { get; init; }
 
@@ -79,7 +81,10 @@ public sealed class SpaceAccelerationGates(
         if (await shipClassOf(session, cancellationToken) is not { } ship)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (pocket.ArchetypeId == 68 && !MayEnterBattlefield(ship))
+        {
+            await TellRestrictionRoomAsync(session, pocket, gate, cancellationToken);
             throw await ShipCannotWarpAsync(ship, MayEnterBattlefield, cancellationToken);
+        }
         var ships = await TypeListAsync(gate.TypeLists.Ships, cancellationToken);
         if (ships is not null || gate.AllowedRaces.Count > 0)
         {
@@ -87,10 +92,14 @@ public sealed class SpaceAccelerationGates(
             bool Takes(ShipClass hull) => ships?.Names(hull.TypeId, hull.GroupId, ShipCategory) != false
                 && (gate.AllowedRaces.Count == 0 || hull.RaceId == 0 || gate.AllowedRaces.Contains(hull.RaceId));
             if (!Takes(ship))
+            {
+                await TellRestrictionRoomAsync(session, pocket, gate, cancellationToken);
                 throw await ShipCannotWarpAsync(ship, Takes, cancellationToken);
+            }
         }
         else if (BlacklistedGroups.ContainsKey(ship.GroupId))
         {
+            await TellRestrictionRoomAsync(session, pocket, gate, cancellationToken);
             throw MachoErrors.ThrowUserError("DunBlacklistCannotWarp", ("ship", new PyInt(ship.TypeId)), ("list", new PyWString(string.Join(", ", BlacklistedGroups.Values))));
         }
         if (fittedTypesOf is not null && await TypeListAsync(gate.TypeLists.Fitted, cancellationToken) is { } barred
@@ -115,6 +124,12 @@ public sealed class SpaceAccelerationGates(
             await EnteredAsync(where.InstanceId, pilot, CancellationToken.None, sourceRoom);
         await recordRoom(where.InstanceId, room.Key, room.RoomId ?? 0, cancellationToken);
         return PyNone.Instance;
+    }
+
+    private async ValueTask TellRestrictionRoomAsync(ClientSession session, DungeonPocket pocket, GatePlacement gate, CancellationToken token)
+    {
+        if (pocket.DungeonId > 0 && pocket.Layout?.Room(gate.SourceRoomKey) is { } room && TellRestrictionRoom is { } tell)
+            await tell(session, pocket, room, token);
     }
 
     private static bool MayEnterBattlefield(ShipClass ship) => ship.BattlefieldAllowed && !BlacklistedGroups.ContainsKey(ship.GroupId);

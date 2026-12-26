@@ -561,7 +561,8 @@ impl Sim {
                 Message::MovePublicParticipant { source, destination, .. } => {
                     Some(vec![*source, *destination])
                 }
-                Message::GhostExplosion { solar_system_id, .. }
+                Message::DetonateGhostSite { solar_system_id, .. }
+                | Message::GhostExplosion { solar_system_id, .. }
                 | Message::IncursionPenalty { solar_system_id, .. }
                 | Message::RemoveSpawnedShip { solar_system_id, .. } => {
                     Some(vec![SceneKey::solar_system(*solar_system_id)])
@@ -874,6 +875,7 @@ impl Sim {
             | Message::CrimewatchFlagActive { .. }
             | Message::EmpireSentryOffense { .. }
             | Message::Spawn(..)
+            | Message::DetonateGhostSite { .. }
             | Message::GhostExplosion { .. }
             | Message::IncursionPenalty { .. }
             | Message::Destroy { .. }
@@ -1318,10 +1320,35 @@ impl Sim {
                 now,
             ),
             Message::Spawn(spawn) => return Ok(self.spawn(*spawn, now)),
+            Message::DetonateGhostSite { site_id, solar_system_id, positions } => {
+                if let Some(survivors) = self.ghost_detonations.get(&site_id) {
+                    return Ok(vec![Message::DetonateGhostSiteReply {
+                        site_id,
+                        applied: true,
+                        survivors: survivors.clone(),
+                    }]);
+                }
+                let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id))
+                    .filter(|scene| !scene.player_sessions().is_empty())
+                else {
+                    return Ok(vec![Message::DetonateGhostSiteReply {
+                        site_id,
+                        applied: false,
+                        survivors: Vec::new(),
+                    }]);
+                };
+
+                let (hits, survivors) = scene.ghost_explosion(&positions, now);
+                self.forget_the_destroyed(&hits);
+                let mut messages = Self::messages(hits);
+                self.ghost_detonations.insert(site_id, survivors.clone());
+                messages.push(Message::DetonateGhostSiteReply { site_id, applied: true, survivors });
+                return Ok(messages);
+            }
             Message::GhostExplosion { solar_system_id, position } => self
                 .scenes
                 .get_mut(&SceneKey::solar_system(solar_system_id))
-                .map_or_else(Vec::new, |scene| scene.ghost_explosion(position, now)),
+                .map_or_else(Vec::new, |scene| scene.ghost_explosion(&[position], now).0),
             Message::IncursionPenalty { solar_system_id, penalty } => {
                 if let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id)) {
                     scene.incursion_penalty = penalty;

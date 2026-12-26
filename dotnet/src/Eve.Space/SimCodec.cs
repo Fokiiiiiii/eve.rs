@@ -1311,6 +1311,36 @@ public static partial class SimCodec
             case Kind.ModuleActivityRefresh:
                 message = new SimModuleActivityRefresh(r.U64(), r.I64());
                 break;
+            case Kind.DetonateGhostSite:
+                {
+                    var site = r.U64();
+                    var system = r.I32();
+                    var positions = new IReadOnlyList<double>[r.U16()];
+                    for (var index = 0; index < positions.Length; index++)
+                        positions[index] = ReadVector(ref r);
+                    if (site == 0 || system <= 0 || positions.Length == 0 || !positions.All(IsVector))
+                        throw new SimLinkException(SimLinkError.BadValue, "ghost site detonation");
+                    message = new SimDetonateGhostSite(site, system, positions);
+                    break;
+                }
+            case Kind.DetonateGhostSiteReply:
+                {
+                    var site = r.U64();
+                    var applied = r.U8();
+                    var survivors = new SimGhostSiteSurvivor[r.U16()];
+                    if (site == 0 || applied > 1 || (applied == 0 && survivors.Length != 0))
+                        throw new SimLinkException(SimLinkError.BadValue, "ghost site detonation reply");
+                    for (var index = 0; index < survivors.Length; index++)
+                    {
+                        var shipId = r.I64();
+                        var condition = ReadCondition(ref r);
+                        if (shipId <= 0 || !ValidGhostCondition(condition))
+                            throw new SimLinkException(SimLinkError.BadValue, "ghost site survivor");
+                        survivors[index] = new SimGhostSiteSurvivor(shipId, condition);
+                    }
+                    message = new SimDetonateGhostSiteReply(site, applied == 1, survivors);
+                    break;
+                }
             case Kind.GhostExplosion:
                 {
                     var system = r.I32();

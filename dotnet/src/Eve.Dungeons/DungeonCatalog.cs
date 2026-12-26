@@ -191,16 +191,28 @@ public sealed class DungeonCatalog
         foreach (Dungeon dungeon in _dungeons.Values.ToList())
         {
             var access = restrictions.Of(dungeon.DungeonID).ToDictionary(gate => gate.ObjectID);
-            if (dungeon.Gates.Any(gate => access.ContainsKey(gate.FromObjectID ?? 0)))
+            if (access.Count == 0)
+                continue;
+            _dungeons[dungeon.DungeonID] = dungeon with
             {
-                _dungeons[dungeon.DungeonID] = dungeon with
-                {
-                    Gates = [.. dungeon.Gates.Select(gate => access.TryGetValue(gate.FromObjectID ?? 0, out DungeonGateAccess? taken)
-                        ? gate with { TypeLists = (taken.Ships, taken.Fitted), AllowedRaces = taken.Races ?? [] }
-                        : gate)],
-                };
-            }
+                Gates = [.. dungeon.Gates.Select(gate => ApplyGateAccess(gate, access))],
+            };
         }
+    }
+
+    private static DungeonGate ApplyGateAccess(DungeonGate gate, IReadOnlyDictionary<long, DungeonGateAccess> access)
+    {
+        var objectId = gate.FromObjectID;
+        if (objectId is null &&
+            (gate.Key.StartsWith("gate:", StringComparison.Ordinal) || gate.Key.StartsWith("client-gate:", StringComparison.Ordinal)) &&
+            long.TryParse(gate.Key.AsSpan(gate.Key.IndexOf(':') + 1), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var keyedId))
+        {
+            objectId = keyedId;
+        }
+        return objectId is { } id && access.TryGetValue(id, out var authored)
+            ? gate with { FromObjectID = id, TypeLists = (authored.Ships, authored.Fitted), AllowedRaces = authored.Races ?? [] }
+            : gate;
     }
 
     private static void ValidatePosition(DungeonPosition? position, string file, long dungeonId, string key)

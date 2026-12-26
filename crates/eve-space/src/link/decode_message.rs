@@ -2939,6 +2939,45 @@ impl Message {
                 }
                 Message::ShipForceFieldHarmonic { session_id, ship_id, harmonic }
             }
+            kind::DETONATE_GHOST_SITE => {
+                let site_id = r.u64()?;
+                let solar_system_id = r.i32()?;
+                let count = r.u16()?;
+                if site_id == 0 || solar_system_id <= 0 || count == 0 {
+                    return Err(DecodeError::BadValue("ghost site detonation"));
+                }
+                let mut positions = Vec::with_capacity(usize::from(count));
+                for _ in 0..count {
+                    let position = read_vector(&mut r)?;
+                    if position.iter().any(|v| !v.is_finite()) {
+                        return Err(DecodeError::BadValue("ghost site detonation position"));
+                    }
+                    positions.push(position);
+                }
+                Message::DetonateGhostSite { site_id, solar_system_id, positions }
+            }
+            kind::DETONATE_GHOST_SITE_REPLY => {
+                let site_id = r.u64()?;
+                let applied = r.u8()?;
+                let count = r.u16()?;
+                if site_id == 0 || applied > 1 || (applied == 0 && count != 0) {
+                    return Err(DecodeError::BadValue("ghost site detonation reply"));
+                }
+                let mut survivors = Vec::with_capacity(usize::from(count));
+                for _ in 0..count {
+                    let ship_id = r.i64()?;
+                    let condition = read_condition(&mut r)?;
+                    if ship_id <= 0
+                        || [condition.damage, condition.armor_damage, condition.shield_charge, condition.charge]
+                            .iter()
+                            .any(|value| !(0.0..=1.0).contains(value))
+                    {
+                        return Err(DecodeError::BadValue("ghost site survivor"));
+                    }
+                    survivors.push((ship_id, condition));
+                }
+                Message::DetonateGhostSiteReply { site_id, applied: applied == 1, survivors }
+            }
             kind::GHOST_EXPLOSION => {
                 let solar_system_id = r.i32()?;
                 let position = read_vector(&mut r)?;

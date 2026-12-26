@@ -590,7 +590,26 @@ internal sealed partial class CharacterServicesComposition
                 ? new SiteCan(site, containerRows.FirstOrDefault(row => row.TypeId == record.TypeId).Name ?? "", record.Role, record.Relic,
                     cosmicSites?.BandOf(record.SolarSystemId), cosmicSites?.WormholeClassOf(record.SolarSystemId) ?? 0)
                 : null;
-            siteContainerHacks.Explode = sim.ExplodeGhostCache;
+            siteContainerHacks.AttachGhostDetonations(foundations.Scheduler, async (job, site, system, positions, token) =>
+            {
+                if (!sim.IsConnected)
+                    return false;
+                var revisions = new Dictionary<long, long>();
+                foreach (var session in siteSessions.SessionsInSystem(system))
+                    if (siteSessions.ShipIdOf(session) is > 0 and var shipId)
+                        revisions[shipId] = await modules.ShipConditionRevisionAsync(shipId, token);
+
+                var reply = await sim.DetonateGhostSiteAsync(site, system, positions, token);
+                foreach (var survivor in reply.Survivors.OrderBy(ship => ship.ShipId))
+                {
+                    if (!revisions.TryGetValue(survivor.ShipId, out var revision))
+                        continue;
+                    var condition = survivor.Condition;
+                    await modules.TrySetShipConditionAsync(job.Connection, job.Transaction, survivor.ShipId, revision,
+                        new ShipCondition(condition.Damage, condition.Charge, condition.ShieldCharge, condition.ArmorDamage, false), token);
+                }
+                return true; // not applied means that no pilot was in the system
+            });
             cosmicSites.GhostSpace = spaceSessions;
             cosmicSites.GhostHacks = siteContainerHacks;
             spaceSessions.HackableContainers = siteContainerHacks;
@@ -683,6 +702,11 @@ internal sealed partial class CharacterServicesComposition
             // every type of the gate group (ancient gates, rifts): a gate whose type is not here is not placed, and the rooms behind it cannot be entered
             dungeonWaves.GateRadii = (await sde.ReadByFieldAsync("types", "groupID", [Eve.Dungeons.DungeonRoomLayout.AccelerationGateGroupId]))
                 .Where(row => row.Doc.TryGetProperty("radius", out _)).ToDictionary(row => row.Key, row => row.Doc.GetProperty("radius").GetDouble());
+            dungeonWaves.DamageableMissionTypesAsync = async (types, token) =>
+            {
+                await dogma.EnsureTypesAsync(types, token);
+                return types.Where(type => NpcHull.HasHitPoints(dogma.Type(type))).ToHashSet();
+            };
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
             await StartHomefrontAsync(spaceSessions, spaceContainers!, siteAnchors, dungeonWaves.GateRadii, npcAuthority);
@@ -732,6 +756,7 @@ internal sealed partial class CharacterServicesComposition
                     : [])
             {
                 RefusalAsync = homefront!.RefusalAsync, EnteredAsync = homefront.EnteredAsync,
+                TellRestrictionRoom = spaceSessions.TellGateRestrictionRoomAsync,
                 PrepareHomefrontArrival = (session, pocket, lobby, destination) =>
                 {
                     if (session.CharacterId is { } characterId)

@@ -52,6 +52,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimGetAbyssalParticipantPoseReply>> _abyssalParticipantPoses = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimGetSceneBodyReply>> _sceneBodies = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimGetVisibleShipsReply>> _visibleShips = new();
+    private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimDetonateGhostSiteReply>> _ghostDetonations = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimGetDeploymentBallsReply>> _deploymentBalls = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<SimBatteryPlaced>> _batteryPlacements = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimBatteryTargets>> _batteryTargets = new();
@@ -454,6 +455,11 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimGetVisibleShipsReply:
                 break;
+            case SimDetonateGhostSiteReply reply when _ghostDetonations.TryRemove(reply.SiteId, out var detonation):
+                detonation.TrySetResult(reply);
+                break;
+            case SimDetonateGhostSiteReply:
+                break;
             case SimGetDeploymentBallsReply reply when _deploymentBalls.TryRemove(reply.RequestId, out var deploymentRequest):
                 deploymentRequest.TrySetResult(reply);
                 break;
@@ -694,6 +700,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         }
         foreach (var request in _deploymentBalls.Keys)
             if (_deploymentBalls.TryRemove(request, out var pending)) pending.TrySetException(new SimUnavailableException("the link to the simulation broke"));
+        foreach (var request in _ghostDetonations.Keys)
+            if (_ghostDetonations.TryRemove(request, out var detonation)) detonation.TrySetException(new SimUnavailableException("the link to the simulation broke"));
         foreach (var request in _visibleShips.Keys)
             if (_visibleShips.TryRemove(request, out var pending)) pending.TrySetException(new SimUnavailableException("the link to the simulation broke"));
         foreach (var session in _entering.Keys)
@@ -991,7 +999,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     /// <summary>How many requests are waiting for an answer, across every kind.</summary>
     private int PendingRequestCount() =>
-        _answered.Count + _entering.Count + _spawning.Count + _abyssal.Count + _abyssalParticipantPoses.Count + _sceneBodies.Count + _visibleShips.Count + _deploymentBalls.Count +
+        _answered.Count + _entering.Count + _spawning.Count + _abyssal.Count + _abyssalParticipantPoses.Count + _sceneBodies.Count + _visibleShips.Count + _deploymentBalls.Count + _ghostDetonations.Count +
         _batteryPlacements.Count + _batteryTargets.Count + _batteryFires.Count + _forceFieldPlacements.Count + _forceFieldRemovals.Count +
         _publicEnters.Count + _publicMoves.Count + _cutoffReads.Count + _cutoffRegistrations.Count + _cutoffReleases.Count +
         _metricsRegistrations.Count + _metricsReads.Count + _metricsV2Reads.Count + _metricsReleases.Count + _tournamentWreckQueries.Count +
@@ -1454,7 +1462,9 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     public void RemoteDecloakPing(int solarSystemId, long observatoryId) => Send(new SimRemoteDecloakPing(solarSystemId, observatoryId));
 
-    public void ExplodeGhostCache(int systemId, double[] position) => Send(new SimGhostExplosion(systemId, position));
+    public Task<SimDetonateGhostSiteReply> DetonateGhostSiteAsync(ulong siteId, int systemId,
+        IReadOnlyList<IReadOnlyList<double>> positions, CancellationToken token) =>
+        AwaitAsync(_ghostDetonations, siteId, new SimDetonateGhostSite(siteId, systemId, positions), token);
 
     public void SetIncursionPenalty(int systemId, double penalty) => Send(new SimIncursionPenalty(systemId, penalty));
 

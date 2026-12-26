@@ -2375,6 +2375,26 @@ fn message_of(case: &Value) -> Message {
                 })
                 .collect(),
         },
+        "DetonateGhostSite" => Message::DetonateGhostSite {
+            site_id: wide(case, "siteId") as u64,
+            solar_system_id: case["systemId"].as_i64().unwrap() as i32,
+            positions: case["positions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|position| std::array::from_fn(|axis| position[axis].as_f64().unwrap()))
+                .collect(),
+        },
+        "DetonateGhostSiteReply" => Message::DetonateGhostSiteReply {
+            site_id: wide(case, "siteId") as u64,
+            applied: case["applied"].as_bool().unwrap(),
+            survivors: case["survivors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|ship| (wide(ship, "shipId"), condition_of(&ship["condition"])))
+                .collect(),
+        },
         "GhostExplosion" => Message::GhostExplosion {
             solar_system_id: case["systemId"].as_i64().unwrap() as i32,
             position: vector_of(case, "position"),

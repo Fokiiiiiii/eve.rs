@@ -1,5 +1,7 @@
 using Eve.Events;
 using Eve.Inventory;
+using Eve.Scheduler;
+using Eve.Space;
 using Eve.Services.Space.Sites;
 using Npgsql;
 
@@ -18,24 +20,58 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
 
     public Func<SiteContainerRecord, SiteCan?>? CanOf { get; set; }
 
-    public Action<int, double[]>? Explode { get; set; }
+    private const string DetonationJob = "site.ghost.detonate";
+    // A blast that could not be carried out by then hits nobody: whoever is there now came after it.
+    private const long DetonationLimitMs = 30_000;
+    private sealed record Detonation(long Site, int System, double[][] Positions, long AtMs);
+    private DurableScheduler? _scheduler;
+
+    public void AttachGhostDetonations(DurableScheduler scheduler,
+        Func<JobContext, ulong, int, IReadOnlyList<IReadOnlyList<double>>, CancellationToken, Task<bool>> detonate)
+    {
+        _scheduler = scheduler;
+        scheduler.Register(DetonationJob, async (job, token) =>
+        {
+            var blast = job.Payload<Detonation>()!;
+            if (job.NowMs - blast.AtMs > DetonationLimitMs)
+                return;
+            try
+            {
+                if (await detonate(job, (ulong)blast.Site, blast.System, blast.Positions, token))
+                    return;
+            }
+            catch (SimUnavailableException)
+            {
+                // The pending job is retained when the link goes away with no reply.
+            }
+            job.RunAgainAt(job.NowMs + 5_000);
+        });
+    }
 
     internal async Task<IReadOnlyList<SiteContainerRecord>> DetonateAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId, CancellationToken token, long failedId = 0)
     {
         var caches = await store.DestroyResearchCachesAsync(connection, transaction, siteId, failedId, token);
+        if (caches.Count == 0)
+            return caches;
+        var scheduler = _scheduler ?? throw new InvalidOperationException("Ghost detonation jobs are not attached.");
+        await scheduler.ScheduleAsync(connection, transaction, new JobSpec(DetonationJob, scheduler.Now)
+        {
+            Key = $"ghost-detonation:{siteId}",
+            Payload = new Detonation(siteId, caches[0].SolarSystemId, [.. caches.Select(cache => cache.Position)], scheduler.Now),
+            OnDuplicate = OnDuplicate.Keep,
+        }, token);
         foreach (var cache in caches)
             await PublishClearedAsync(connection, transaction, cache, token);
         return caches;
     }
 
-    internal void PublishExplosions(IReadOnlyList<SiteContainerRecord> caches)
+    internal void RemoveDetonatedCaches(IReadOnlyList<SiteContainerRecord> caches)
     {
         foreach (var cache in caches)
-        {
-            Explode?.Invoke(cache.SolarSystemId, cache.Position);
             removeFromScene(cache.ContainerId);
-        }
+        if (caches.Count > 0)
+            _scheduler?.Wake();
     }
 
     /// <summary>The seed is the container's id, so an attempt that is settled again finds the same loot.</summary>
@@ -150,7 +186,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         if (!await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "lost", [], nowMs(), cancellationToken))
             throw new InvalidOperationException($"hacking reservation {reservationId} was already settled");
         await transaction.CommitAsync(cancellationToken);
-        PublishExplosions(caches);
+        RemoveDetonatedCaches(caches);
         if (destroyed)
         {
             removeFromScene(record.ContainerId);

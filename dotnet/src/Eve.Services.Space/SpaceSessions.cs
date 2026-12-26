@@ -85,6 +85,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public long LinkInterruptions;
         public long LastHackingReachCheckAt;
         public Action? PendingGateArrival;
+        public long GateRestrictionDungeon;
         public int PreparedNaturalBeltsSystem;
         public bool InspectContrabandOnJumpArrival;
         public long PendingStructureJump;
@@ -1434,6 +1435,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                         // Track accepted pilot warps even during structure observation, in link order with warp exits.
                         _warping[accepted.SessionId] = 0;
                         // The node graph of the client compares the room once, when its warp ends: a room told at the dropout comes too late.
+                        var gateDungeon = Interlocked.Exchange(ref mover.GateRestrictionDungeon, 0);
+                        if (gateDungeon != 0)
+                            mover.Session.SendNotification("OnExitingDungeon", "shipid", new PyInt(gateDungeon));
                         if (accepted.Command == SimCommands.AccelerationGateTransit)
                             Interlocked.Exchange(ref mover.PendingGateArrival, null)?.Invoke();
                         Interlocked.Increment(ref mover.LinkInterruptions);

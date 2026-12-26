@@ -43,6 +43,17 @@ public sealed class WaveCompositionTests
     }
 
     [Fact]
+    public void Mission_wave_uses_named_batteries_and_structures_only_when_the_data_names_every_spawn()
+    {
+        var dungeon = Assert.IsType<DungeonFound>(DungeonCatalog.LoadEmbedded().GetDungeon(209)).Dungeon;
+        var wave = Assert.Single(dungeon.Waves);
+        var authored = Assert.IsType<DungeonSpawn[]>(WaveComposition.AuthoredMissionSpawns(wave));
+        Assert.Equal(new long?[] { 18028, 16852 }, authored.Where(spawn => spawn.EntityKind == "killableStructure").Select(spawn => spawn.TypeID));
+        Assert.Null(WaveComposition.AuthoredMissionSpawns(wave with { Amount = wave.Amount + 1 }));
+        Assert.Null(WaveComposition.AuthoredMissionSpawns(wave with { Spawns = [.. authored.Skip(1), new DungeonSpawn(null, "npc")] }));
+    }
+
+    [Fact]
     public void The_catalog_spawn_queries_resolve_exactly_or_are_listed_as_unresolved()
     {
         var catalog = DungeonCatalog.LoadEmbedded();
@@ -307,6 +318,32 @@ public sealed class DungeonWaveTests
         await rig.KillAsync([ships[7]]);
         Assert.Equal(new[] { "content.dungeon.completed" }, rig.Completions.Select(completion => completion.Topic).ToArray());
         Assert.Single(rig.Spawner.Batches);
+    }
+
+    [PgFact]
+    public async Task A_mission_keeps_its_living_structure_and_requires_its_destruction_after_restart()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        rig.Director.DamageableMissionTypesAsync = (types, _) => Task.FromResult<IReadOnlySet<int>>(types.ToHashSet());
+        var started = await rig.Director.StartAsync(Pilot, SystemId, Origin, 209, missionKey: "test-mission");
+        Assert.True(started.Started, started.Refusal);
+        await rig.RunDueAndDeliverAsync();
+        var ships = Assert.Single(rig.Spawner.Batches).Ships;
+        var profiles = Assert.Single(rig.Spawner.Selections).Candidates;
+        Assert.Equal(8, ships.Count);
+        Assert.Equal(new[] { 18028, 16852 }, profiles.Where(profile => profile.EntityType == "killableStructure").Select(profile => profile.ShipTypeId));
+        var surviving = profiles.Select((profile, index) => (profile, index)).Single(entry => entry.profile.ShipTypeId == 16852).index;
+        await rig.KillAsync(ships.Where((_, index) => index != surviving));
+        Assert.Empty(rig.Completions);
+
+        rig.Spawner.ForgetScene();
+        await rig.RestartAsync();
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(16852, Assert.Single(rig.Spawner.Selections[1].Candidates).ShipTypeId);
+        await rig.KillAsync(rig.Spawner.Batches[1].Ships);
+        Assert.Single(rig.Completions);
+        Assert.Equal("completed", (await rig.Content.GetAsync(started.InstanceId!.Value))!.State);
     }
 
     [PgFact]
@@ -692,6 +729,7 @@ public sealed class DungeonWaveTests
         public int? MakeAtMost { get; set; }
 
         public bool SceneUnavailable { get; set; }
+        public List<NpcSelection> Selections { get; } = [];
 
         public async Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount,
             CancellationToken cancellationToken, Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
@@ -707,6 +745,7 @@ public sealed class DungeonWaveTests
             {
                 _systems.Add(solarSystemId);
                 Batches.Add((amount, selection.Name, ships));
+                Selections.Add(selection);
                 Origins.Add(origin);
             }
             if (register is not null && OnRestored is { } onRestored)

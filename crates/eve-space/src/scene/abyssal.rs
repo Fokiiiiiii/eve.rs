@@ -530,9 +530,13 @@ impl Scene {
         pilot.entered = self.next_entry();
         self.pilots.insert(session, pilot);
         self.boxes.clear();
-        self.take_in_view(session);
         told.extend(self.announce_arrival(session, now));
-        told.extend(self.update_state(session, now));
+        // A move can beat the first bind. Taking a view would subscribe the pilot to deltas
+        // that can precede the bind's SetState at the same stamp (michelle.py RealFlushState).
+        if self.is_bound(session) {
+            self.take_in_view(session);
+            told.extend(self.update_state(session, now));
+        }
         Ok(told)
     }
 

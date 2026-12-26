@@ -1205,6 +1205,68 @@ fn cargo_measure_reaches_only_local_site_containers_and_stops_after_ball_removal
     assert!(matches!(measure(&mut sim, id).as_slice(), [Message::Measured { distance: None, .. }]));
 }
 
+fn site_beacon(solar_system_id: i32) -> crate::link::DeployedPlacement {
+    crate::link::DeployedPlacement {
+        solar_system_id,
+        deployable_id: 7_000_000_000_000_001,
+        name: "Override Transfer Array".to_string(),
+        type_id: 10_645,
+        group_id: 310,
+        position: [4.0e12, 0.0, 0.0],
+        radius: 1.0,
+        owner_id: 500_019,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: 0,
+        lifetime_ms: 600_000.0,
+    }
+}
+
+#[test]
+fn an_in_system_move_before_bind_leaves_the_first_state_to_the_ballpark() {
+    let mut sim = undocked();
+    let system = SceneKey::solar_system(SYSTEM);
+    let at = NOON + SECOND;
+    sim.handle(Message::Deployed(Box::new(site_beacon(SYSTEM))), at).unwrap();
+    let movement = |request_id, position| Message::MovePublicParticipant {
+        request_id,
+        operation_id: format!("00000000-0000-0000-0000-{request_id:012}"),
+        session_id: SESSION,
+        ship_id: spec().ship_id,
+        source: system,
+        destination: system,
+        use_anchor: false,
+        position,
+        direction: [1.0, 0.0, 0.0],
+    };
+    let moved = sim.handle(movement(1, [1.0e9, 2.0e9, 3.0e9]), at).unwrap();
+    assert!(matches!(moved.first(), Some(Message::MovePublicParticipantReply { outcome: Ok(()), .. })));
+
+    // Michelle drops updates until AddBallpark creates the park. A poll can then beat its remote bind.
+    let updates = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| matches!(m, Message::Notify { session_id: SESSION, name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(stamped_destiny_actions)
+            .collect::<Vec<_>>()
+    };
+    let polled = updates(&sim.poll(at + SECOND / 4));
+    let bound = updates(&sim.handle(Message::Bind { session_id: SESSION }, at + SECOND / 2).unwrap());
+    let (stamp, name, args) = bound.first().expect("bind state");
+    assert_eq!(name, "SetState");
+    assert_eq!(object_field(&args[0], "ego").and_then(wire_integer), Some(spec().ship_id));
+
+    // FlushState appends equal stamps. RealFlushState only installs a SetState at the head of the tick.
+    let first = polled.iter().chain(&bound).find(|(tick, _, _)| tick == stamp).unwrap();
+    assert_eq!(first.1, "SetState", "first action at stamp {stamp}");
+    assert!(updates(&moved).is_empty() && polled.is_empty(), "the move cannot assume the park exists");
+    assert!(updates(&sim.poll(at + SECOND)).iter().any(|(_, name, _)| name == "AddBalls2"));
+
+    // A bound park is retained in the same system, so the next move must refresh it without another bind.
+    let again = sim.handle(movement(2, [3.0e9, 2.0e9, 1.0e9]), at + 2 * SECOND).unwrap();
+    assert_eq!(updates(&again).first().unwrap().1, "SetState");
+}
+
 #[test]
 fn a_pilot_moved_to_a_system_with_a_site_beacon_gets_its_set_state_first_and_the_beacon_at_every_visit() {
     let mut other = (*system()).clone();
@@ -1223,20 +1285,7 @@ fn a_pilot_moved_to_a_system_with_a_site_beacon_gets_its_set_state_first_and_the
     (stay.ship, stay.how, stay.station_id) = (resident, How::InSpace, 0);
     (stay.position, stay.direction) = (Some([9.0e11, 0.0, 0.0]), Some([1.0, 0.0, 0.0]));
     sim.handle(Message::Enter(stay), NOON).unwrap();
-    let beacon = crate::link::DeployedPlacement {
-        solar_system_id: SYSTEM + 1,
-        deployable_id: 7_000_000_000_000_001,
-        name: "Override Transfer Array".to_string(),
-        type_id: 10_645,
-        group_id: 310,
-        position: [4.0e12, 0.0, 0.0],
-        radius: 1.0,
-        owner_id: 500_019,
-        corporation_id: 0,
-        alliance_id: 0,
-        ship_id: 0,
-        lifetime_ms: 600_000.0,
-    };
+    let beacon = site_beacon(SYSTEM + 1);
     sim.handle(Message::Deployed(Box::new(beacon)), NOON).unwrap();
     let names = |out: &[Message]| -> Vec<String> {
         out.iter()
@@ -3862,6 +3911,10 @@ fn names(messages: &[Message]) -> Vec<String> {
 }
 
 fn destiny_actions(message: &Message) -> Vec<(String, Vec<Value>)> {
+    stamped_destiny_actions(message).into_iter().map(|(_, name, args)| (name, args)).collect()
+}
+
+fn stamped_destiny_actions(message: &Message) -> Vec<(i64, String, Vec<Value>)> {
     let Message::Notify { name, args, .. } = message else { panic!("expected a notification: {message:?}") };
     assert_eq!(name, "DoDestinyUpdate");
     let Value::Tuple(arguments) = eve_marshal::decode_exact(args).unwrap() else {
@@ -3880,7 +3933,7 @@ fn destiny_actions(message: &Message) -> Vec<(String, Vec<Value>)> {
             let Value::Tuple(args) = &call[1] else {
                 panic!("Destiny action arguments must be a tuple: {call:?}")
             };
-            (name, args.clone())
+            (wire_integer(&action[0]).expect("Destiny stamp"), name, args.clone())
         })
         .collect()
 }

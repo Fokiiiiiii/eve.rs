@@ -84,6 +84,7 @@ public sealed partial class SpaceSessions
         var id = (ulong)session.SessionId;
         var gate = _relocationGates.GetValue(session, _ => new SemaphoreSlim(1, 1));
         if (!await gate.WaitAsync(0, cancellationToken)) return "A space relocation is still being resolved.";
+        using var locationChange = session.BeginLocationChange();
         try
         {
             if (_pendingDockedEntries.TryGetValue(id, out var pending))
@@ -526,12 +527,14 @@ public sealed partial class SpaceSessions
 
     private async Task AnnounceSpaceRelocationAsync(ClientSession session, Item ship, int origin, SolarSystemInfo destination)
     {
-        if (origin == destination.Id)
+        var clientSystem = session.GetInt("solarsystemid");
+        if (origin == destination.Id && clientSystem == destination.Id)
             return;
+        var previousLocation = clientSystem ?? origin;
         var type = _statics.Type(ship.TypeId);
-        var row = InventoryWire.PackedRow(ShipRow(ship, type), new PyStr($"Undocking:{origin}"));
+        var row = InventoryWire.PackedRow(ShipRow(ship, type), new PyStr($"Undocking:{previousLocation}"));
         session.SendNotification("OnItemChange", "clientID", row,
-            new PyDict([new(new PyInt(3), InventoryWire.Id(origin))]), None);
+            new PyDict([new(new PyInt(3), InventoryWire.Id(previousLocation))]), None);
         var releases = DetachRelocationBindings(session);
         // Publish only after settlement: the client's immediate MachoBindObject must find an active destination pilot.
         var system = new PyInt(destination.Id);

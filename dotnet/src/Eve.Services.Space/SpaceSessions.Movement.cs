@@ -599,7 +599,8 @@ public sealed partial class SpaceSessions
                     BeginCynoTetherProtection(arrived);
                     Background(() => RefreshShipLogosAsync(session));
                     SystemEntered?.Invoke(jumped.ToSystem);
-                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
+                    await CompleteBoundObjectReleasesAsync(
+                        DetachLocationBindings(session, moved.Ship.Id, structureSystem: null), CancellationToken.None);
                     var type = _statics.Type(moved.Ship.TypeId);
                     session.SendNotification(
                         "OnItemChange", "clientID",
@@ -753,7 +754,8 @@ public sealed partial class SpaceSessions
                         return false;
                     session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
                     pilot.End();
-                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
+                    await CompleteBoundObjectReleasesAsync(
+                        DetachLocationBindings(session, pilot.ShipId, inStructure ? pilot.SolarSystemId : null), CancellationToken.None);
                     var moved = result.Moved!;
                     var type = _statics.Type(moved.Ship.TypeId);
                     session.SendNotification(

@@ -24,6 +24,9 @@ public sealed class IndustryInventoryChangePublisher(IService inner, IndustryMon
     public bool IsShipInventory(string oid, ClientSession session, long shipId) =>
         inner is IShipInventoryBinding inventory && inventory.IsShipInventory(oid, session, shipId);
 
+    public bool IsSolarSystemInventory(string oid, ClientSession session, long solarSystemId) =>
+        inner is IShipInventoryBinding inventory && inventory.IsSolarSystemInventory(oid, session, solarSystemId);
+
     public async ValueTask<PyValue> CallAsync(ServiceCall call)
     {
         var result = await inner.CallAsync(call);

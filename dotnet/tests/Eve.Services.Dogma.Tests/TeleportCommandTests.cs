@@ -25,6 +25,8 @@ public sealed class TeleportCommandTests
         /// <summary>What a move is answered with: null (done) or the words of a refusal.</summary>
         public string? Refusal { get; set; }
 
+        public bool PublishSpaceSession { get; init; }
+
         public List<(long Session, GmDestination Destination)> Moves { get; } = [];
 
         public Task<GmSolarSystem?> FindSolarSystemAsync(string token, CancellationToken cancellationToken) =>
@@ -52,6 +54,10 @@ public sealed class TeleportCommandTests
         public Task<string?> MoveAsync(ClientSession session, GmDestination destination, CancellationToken cancellationToken)
         {
             Moves.Add((session.SessionId, destination));
+            if (Refusal is null && PublishSpaceSession)
+                session.Change(("stationid", Eve.Marshal.PyNone.Instance),
+                    ("structureid", Eve.Marshal.PyNone.Instance),
+                    ("solarsystemid", new Eve.Marshal.PyInt(destination.SolarSystemId)));
             return Task.FromResult(Refusal);
         }
     }
@@ -68,7 +74,7 @@ public sealed class TeleportCommandTests
     [InlineData("/moveme 1dq1-a")]
     public async Task Move_me_dispatch_accepts_the_ID_and_name_of_a_listed_system(string command)
     {
-        var relocation = new FakeRelocation();
+        var relocation = new FakeRelocation { PublishSpaceSession = true };
         var system = new GmSolarSystem(30004759, "1DQ1-A");
         relocation.Systems["30004759"] = system;
         relocation.Systems[system.Name] = system;
@@ -87,6 +93,21 @@ public sealed class TeleportCommandTests
 
         Assert.Equal(new Eve.Marshal.PyStr("Moved to 1DQ1-A."), answer);
         Assert.Equal((session.SessionId, new GmDestination(system.Id, system.Name)), Assert.Single(relocation.Moves));
+    }
+
+    [Fact]
+    public async Task Move_me_refuses_when_the_destination_space_session_was_not_published()
+    {
+        var relocation = WithJita();
+        var session = Rig.Session(1001);
+        session.Set("solarsystemid", new Eve.Marshal.PyInt(30002544));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            new TeleportCommands(relocation, moveMeLocations: () => ["Jita"]).MoveMeAsync(session, "Jita", default));
+
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.Equal(30002544, session.GetInt("solarsystemid"));
+        Assert.Single(relocation.Moves);
     }
 
     [Fact]

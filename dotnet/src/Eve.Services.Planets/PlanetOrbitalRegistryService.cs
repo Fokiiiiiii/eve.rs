@@ -127,7 +127,13 @@ public sealed partial class PlanetOrbitalRegistryService(
     }
 
     private static bool Boolean(PyValue value) =>
-        value is PyBool flag ? flag.Value : throw InvalidSettings();
+        value switch
+        {
+            PyBool flag => flag.Value,
+            PyInt { Value: 0 } or PyLong { Value: 0 } => false,
+            PyInt { Value: 1 } or PyLong { Value: 1 } => true,
+            _ => throw InvalidSettings(),
+        };
 
     private static long? AccessGroupId(PyValue value) => value switch
     {

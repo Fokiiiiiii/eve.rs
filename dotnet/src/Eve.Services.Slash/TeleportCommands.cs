@@ -67,6 +67,8 @@ public sealed class TeleportCommands(
         var target = new GmDestination(system.Id, system.Name, system.Position, system.Direction);
         if (await relocation.MoveAsync(session, target, token) is { } error)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(error)));
+        if (session.DockedLocationId is not null || session.GetInt("solarsystemid") != system.Id)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The destination space session could not be established.")));
         return $"Moved to {system.Name}.";
     }
 

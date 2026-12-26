@@ -908,8 +908,8 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         session.Set("corprole", new PyLong(roles));
         var wireArgs = RoundTrip(Py.Tuple(
             new PyLong(orbitalId), new PyInt(reinforceHour), rates, new PyInt(standingLevel),
-            allowAlliance ? PyBool.True : PyBool.False,
-            allowStandings ? PyBool.True : PyBool.False,
+            new PyInt(allowAlliance ? 1 : 0),
+            new PyInt(allowStandings ? 1 : 0),
             accessGroupId is { } groupId ? new PyLong(groupId) : PyNone.Instance));
         if (rates is PyObject)
         {

@@ -111,6 +111,10 @@ public sealed partial class InvBrokerService(
         _bound.TryGetValue(oid, out var context) && context.Kind == Kind.Ship
         && context.SessionId == session.SessionId && context.ItemId == shipId;
 
+    public bool IsSolarSystemInventory(string oid, ClientSession session, long solarSystemId) =>
+        _bound.TryGetValue(oid, out var context) && context.Kind == Kind.Space
+        && context.SessionId == session.SessionId && context.ItemId == solarSystemId;
+
     /// <summary>Tell online members who listed an authorized division that its rows changed.</summary>
     public async Task NotifyCorporationHangarObserversAsync(IReadOnlyList<ItemChanged> changes, ClientSession? actorSession)
     {

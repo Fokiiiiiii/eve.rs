@@ -165,7 +165,7 @@ public sealed partial class SpaceSessions
                     ChangedFrom(moved), None);
                 // The ship inventory follows this hull from the hangar into space.
                 await CompleteBoundObjectReleasesAsync(
-                    DetachBoundObjects(session, oid => !IsShipInventory(session, oid, moved.Ship.Id)), CancellationToken.None);
+                    DetachLocationBindings(session, moved.Ship.Id, inStructure ? systemId : null), CancellationToken.None);
 
                 // server value is cleared (characterState: session.stationid2 = null); a later docking announces it from nothing (a pod's death does)
                 session.Set("stationid2", None);
@@ -174,6 +174,10 @@ public sealed partial class SpaceSessions
                     : InventoryWire.Id(moved.Ship.Id);
                 session.Change(("shipid", shipId), (placeKey, None), ("locationid", new PyInt(systemId)), ("solarsystemid", new PyInt(systemId)));
                 DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
+                // The structure exterior and inflight views can share a ballpark. Its existing
+                // moniker will not bind again when the simulator takes the undocked ship.
+                if (inStructure && session.BoundOids.Any(oid => IsSolarSystemBallpark(session, oid, systemId)))
+                    await BindAsync(session, CancellationToken.None).ConfigureAwait(false);
                 session.SendNotification("OnInvulunOnUndockingUpdated", "shipid", InventoryWire.Id(pilot!.ShipId),
                     new PyLong(pilot.InvulnerableUntil), new PyLong(UndockInvulnerabilityTicks));
                 try
@@ -622,6 +626,18 @@ public sealed partial class SpaceSessions
 
     private bool IsShipInventory(ClientSession session, string oid, long shipId) =>
         Registry?.Lookup(oid, session) is IShipInventoryBinding inventory && inventory.IsShipInventory(oid, session, shipId);
+
+    private bool IsSolarSystemBallpark(ClientSession session, string oid, int system) =>
+        Registry is { } registry && registry.Lookup(oid, session) is BeyonceService &&
+        Binding.PlaceOf(registry.GetBoundObjectParams(oid) ?? None) == system;
+
+    private List<Func<CancellationToken, ValueTask>> DetachLocationBindings(ClientSession session, long shipId, int? structureSystem) =>
+        DetachBoundObjects(session, oid =>
+            !IsShipInventory(session, oid, shipId) &&
+            !(structureSystem is { } system &&
+                (IsSolarSystemBallpark(session, oid, system) ||
+                 Registry?.Lookup(oid, session) is IShipInventoryBinding inventory &&
+                     inventory.IsSolarSystemInventory(oid, session, system))));
 
     public Task ReleasePodBindingsAsync(ClientSession session, bool notify) =>
         CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, notify: notify), CancellationToken.None);

@@ -119,7 +119,7 @@ public sealed class PacketDispatcher
         var call = CallRequest.Decode(packet.Payload);
         if (call is null)
         {
-            SendError(packet, MachoErrors.UserError("UnMachoDestination"), session, serviceName);
+            SendError(packet, MachoErrors.UserError("UnMachoDestination", ("what", new PyStr("Invalid call request."))), session, serviceName);
             return true;
         }
 
@@ -143,7 +143,7 @@ public sealed class PacketDispatcher
                 FailStrictly(packet, session, null, call, "unknown service", "the call names no service");
                 return true;
             }
-            SendError(packet, MachoErrors.UserError("UnMachoDestination"), session, null);
+            SendError(packet, MachoErrors.UserError("UnMachoDestination", ("what", new PyStr("The call has no destination."))), session, null);
             return true;
         }
 
@@ -170,7 +170,7 @@ public sealed class PacketDispatcher
                 // A released bound object. Answering None would be read as the call's result (a colony
                 // that dies on None.level); UnMachoDestination makes the client unresolve, rebind and
                 // retry once.
-                SendError(packet, MachoErrors.UserError("UnMachoDestination"), session, serviceName);
+                SendError(packet, MachoErrors.UserError("UnMachoDestination", ("what", new PyStr($"The specified object ({serviceName}) is not a member of this session."))), session, serviceName);
                 return true;
             }
             if (StrictRpc)

@@ -43,6 +43,8 @@ public sealed partial class CharacterHostTests
             _ = process.StandardOutput.ReadToEndAsync();
 
             await using var rig = await CharacterHostRig.CreateAsync(simSocket: $"tcp:{endpoint}");
+            const long citadelId = 1_000_000_010_001;
+            await rig.AddStructureAsync(citadelId, Eve.Structures.StructureServiceIds.Medical);
             await rig.WaitForSimulationConnectionAsync();
             var account = await rig.CreateAccountAsync();
 
@@ -141,7 +143,7 @@ public sealed partial class CharacterHostTests
             await new PgSpaceItemStore(rig.Source, rig.SpaceSchema).SaveAsync(new SpaceItem(
                 shipId,
                 systemId,
-                [100_000, 200_000, 300_000],
+                [1_000, 2_000, 3_000],
                 [0, 0, 1],
                 shipRadius,
                 shipType.GroupId,
@@ -185,9 +187,26 @@ public sealed partial class CharacterHostTests
             var beforeInventoryCount = packets.Count;
             Assert.True(sessionChangeIndex < beforeInventoryCount,
                 "The space session change is sent before the active-ship inventory request can race ballpark binding.");
-            await CallAsync(inventory, "MachoBindObject", session,
-                Py.Tuple(new PyLong(shipId)), inventoryList);
-            session.RunAfterResponse();
+            var role = GameMasterRoles.Qa;
+            session.Set("accountRole", new PyLong(role));
+            var open = new SessionOpen((ulong)session.SessionId, (ulong)session.ClientId, (uint)account, (ulong)role, "", "EN", "US");
+            var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+            async Task<PyValue> DispatchAsync(PyValue request)
+            {
+                var before = packets.Count;
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+                var response = Assert.Single(packets.Skip(before), packet =>
+                    PacketType(packet) is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
+                var macho = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
+                Assert.Equal(MachoMessage.CallRsp, macho.Type);
+                var value = Assert.Single(Assert.IsType<PyTuple>(macho.Payload).Items);
+                return value is PySubStream stream ? stream.Decoded! : value;
+            }
+
+            var inventoryBind = Assert.IsType<PyTuple>(await DispatchAsync(Packets.Call(open, 1, "invbroker",
+                "MachoBindObject", Py.Tuple(new PyLong(shipId)), inventoryList)));
+            var inventoryOid = BoundObjects.ExtractName(inventoryBind.Items[0]);
+            Assert.NotNull(inventoryOid);
             var afterInventory = packets.Skip(beforeInventoryCount).ToArray();
             Assert.DoesNotContain(afterInventory, packet => NotificationName(packet) is "OnSetTimeDilation" or "DoSimClockRebase" or "DoDestinyUpdate");
             Assert.DoesNotContain(DestinyActions(afterInventory), action => action.Name == "AddBalls2");
@@ -195,9 +214,10 @@ public sealed partial class CharacterHostTests
             var entryBeyonce = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("beyonce"));
             Assert.NotSame(PyNone.Instance, await CallAsync(entryBeyonce, "GetFormations", session));
             Assert.Equal(new PyInt(MachoMessage.ProxyNodeId), await CallAsync(entryBeyonce, "MachoResolveObject", session, new PyInt(systemId)));
-            var bind = Assert.IsType<PyTuple>(await CallAsync(entryBeyonce, "MachoBindObject", session,
-                Py.Tuple(new PyInt(systemId), new PyInt(5)), PyNone.Instance));
-            Assert.IsType<PySubStruct>(bind.Items[0]);
+            var bind = Assert.IsType<PyTuple>(await DispatchAsync(Packets.Call(open, 2, "beyonce",
+                "MachoBindObject", new PyInt(systemId), PyNone.Instance)));
+            var ballparkOid = BoundObjects.ExtractName(bind.Items[0]);
+            Assert.NotNull(ballparkOid);
             var afterBindPackets = packets.Skip(beforeBindCount).ToArray();
             Assert.Contains(DestinyActions(afterBindPackets), action => action.Name == "SetState");
             var afterBindActions = DestinyActions(afterBindPackets).ToArray();
@@ -219,6 +239,53 @@ public sealed partial class CharacterHostTests
             Assert.True(dilation >= 0 && dilation < rebase && rebase < firstDestiny,
                 $"Clock setup precedes the bound SetState: {string.Join(" | ", notificationNames)}");
             Assert.Equal("SetState", afterBindActions.First().Name);
+
+            var systemInventory = Assert.IsType<PyTuple>(await DispatchAsync(Packets.Call(open, 3, "invbroker",
+                "MachoBindObject", Py.Tuple(new PyInt(systemId), new PyInt(5)), inventoryList)));
+            var systemInventoryOid = BoundObjects.ExtractName(systemInventory.Items[0]);
+            Assert.NotNull(systemInventoryOid);
+            await rig.Space.PlaceStructuresAsync!(systemId, CancellationToken.None);
+            Assert.IsType<PyNone>(await DispatchAsync(Packets.Call(open, 4, "structureDocking", "Dock",
+                new PyLong(citadelId), new PyLong(shipId))));
+            await WaitUntilAsync(() => session.GetInt("structureid") == citadelId);
+            Assert.IsType<PyList>(await DispatchAsync(Packets.BoundCall(open, 5, systemInventoryOid, "List", Py.Tuple(), PyNone.Instance)));
+
+            var beforeCitadelUndock = packets.Count;
+            Assert.IsType<PyNone>(await DispatchAsync(Packets.Call(open, 6, "structureDocking", "Undock",
+                new PyLong(citadelId), new PyLong(shipId))));
+            Assert.Null(session.GetInt("structureid"));
+            Assert.Contains(DestinyActions(packets.Skip(beforeCitadelUndock)), action => action.Name == "SetState");
+            var beforeSteering = packets.Count;
+            Assert.IsType<PyNone>(await DispatchAsync(Packets.BoundCall(open, 7, ballparkOid, "CmdGotoDirection",
+                Py.Tuple(new PyReal(1), new PyReal(0), new PyReal(0)), PyNone.Instance)));
+            await WaitUntilAsync(() => DestinyActions(packets.Skip(beforeSteering)).Any(action =>
+                action.Name == "GotoDirection" && IntegerValue(action.Arguments.Items[0]) == shipId));
+
+            const int destination = 30002544;
+            var beforeMove = packets.Count;
+            Assert.Equal("Moved to Pator.", JsSemantics.StringValue(await DispatchAsync(Packets.Call(open, 8,
+                "publicQaToolsServer", "SlashCmd", new PyStr("/moveme Pator")))));
+            var movePackets = packets.Skip(beforeMove).ToArray();
+            var change = Array.FindIndex(movePackets, packet => PacketType(packet) == MachoMessage.SessionChangeNotification);
+            var reply = Array.FindIndex(movePackets, packet => PacketType(packet) == MachoMessage.CallRsp);
+            Assert.True(change >= 0 && change < reply);
+            Assert.Equal(destination, session.GetInt("solarsystemid"));
+            Assert.True(rig.Space.IsInPublicSystem(session, destination));
+            Assert.Equal(destination, (await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(shipId))?.LocationId);
+            Assert.IsType<PyList>(await DispatchAsync(Packets.BoundCall(open, 9, inventoryOid, "List", Py.Tuple(), PyNone.Instance)));
+
+            var beforeDestinationBind = packets.Count;
+            var destinationBind = Assert.IsType<PyTuple>(await DispatchAsync(Packets.Call(open, 10, "beyonce",
+                "MachoBindObject", new PyInt(destination), PyNone.Instance)));
+            var destinationOid = BoundObjects.ExtractName(destinationBind.Items[0]);
+            Assert.NotNull(destinationOid);
+            var destinationState = Assert.Single(DestinyActions(packets.Skip(beforeDestinationBind)), action => action.Name == "SetState");
+            Assert.Equal(shipId, IntegerValue(Field(Assert.Single(destinationState.Arguments.Items), "ego")));
+            var beforeDestinationSteering = packets.Count;
+            Assert.IsType<PyNone>(await DispatchAsync(Packets.BoundCall(open, 11, destinationOid, "CmdGotoDirection",
+                Py.Tuple(new PyReal(0), new PyReal(1), new PyReal(0)), PyNone.Instance)));
+            await WaitUntilAsync(() => DestinyActions(packets.Skip(beforeDestinationSteering)).Any(action =>
+                action.Name == "GotoDirection" && IntegerValue(action.Arguments.Items[0]) == shipId));
         }
         finally
         {

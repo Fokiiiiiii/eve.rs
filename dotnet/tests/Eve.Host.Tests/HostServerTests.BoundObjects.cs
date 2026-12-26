@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -75,7 +74,17 @@ public partial class HostServerTests
             Packets.BoundCall(secondSession, 1, SharedBoundService.Oid, "ReadBound", new PyTuple([]), PyNone.Instance))));
         var foreignCall = Assert.IsType<Send>(await second.ReceiveAsync());
         Assert.Equal(MachoMessage.ErrorResponse, Command(foreignCall));
-        Assert.Contains("UnMachoDestination", Encoding.Latin1.GetString(foreignCall.Payload.Span));
+        var foreignPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(foreignCall.Payload)));
+        var errorArguments = Assert.IsType<PyTuple>(foreignPacket.Payload);
+        var wrapped = Assert.IsType<PyTuple>(errorArguments.Items[2]);
+        var exception = Assert.IsType<PySubStream>(Assert.Single(wrapped.Items));
+        var userError = Assert.IsType<PyObjectEx>(exception.Decoded);
+        Assert.Equal("UnMachoDestination", new MachoError(MachoErrorType.WrappedException, userError).UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(userError.Header);
+        var arguments = Assert.IsType<PyTuple>(header.Items[1]);
+        var substitution = Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries);
+        Assert.Equal("what", JsSemantics.StringValue(substitution.Key));
+        Assert.Contains(SharedBoundService.Oid, JsSemantics.StringValue(substitution.Value));
         Assert.Equal(0, service.BoundCalls);
 
         await second.SendAsync(new Packet(secondSession.SessionId, MarshalCodec.Encode(

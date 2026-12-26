@@ -38,6 +38,7 @@ public class DispatchGoldenTests
         ("packets:malformed", "not a call body"),
         ("bound:release", "call the released object"),
         ("bound:release-remote-object", "first is gone"),
+        ("bound:release-remote-object", "second is gone"),
         ("bound:lifecycle", "a call to an unknown bound object"),
     ];
 

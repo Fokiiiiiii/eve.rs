@@ -114,6 +114,19 @@ public sealed class InsurgencyStore
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
+    /// <summary>Whether this system scored a point for the side in an ongoing or winding-down campaign.</summary>
+    public async Task<bool> IsSystemFullyScoredAsync(long solarSystemId, Side side, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await Sql.ScalarAsync(connection, null, Q("""
+            SELECT EXISTS (
+                SELECT 1 FROM {schema}.insurgency_points p
+                JOIN {schema}.insurgency_campaigns c USING (campaign_id)
+                WHERE p.solar_system_id = $1 AND p.side = $2 AND c.state IN (3, 4, 5, 6)
+            )
+            """), cancellationToken, solarSystemId, side == Side.Pirate ? "pirate" : "antipirate") is true;
+    }
+
     /// <summary>Makes a character a contributor of the campaign (once).</summary>
     public async Task AddContributorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long campaignId, long characterId, long nowMs, CancellationToken cancellationToken = default)
     {

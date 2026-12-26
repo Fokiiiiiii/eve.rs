@@ -206,7 +206,7 @@ public partial class HostServerTests
         Assert.False(redeemCallbacks.LastClaimUseHomeStation);
         Assert.Equal(PyBool.True, await Call("ReverseRedeem", [new PyLong(456)]));
         Assert.Equal(PyBool.True, await Call("TrashRedeemTokens", [claimTokens]));
-        Assert.Equal(PyBool.True, await Call("ReportBot", [new PyLong(43)]));
+        Assert.Equal(PyBool.False, await Call("ReportBot", [new PyLong(43)]));
         Assert.Equal(new PyLong(132_000_000_000_000_000L), await Call("GetCreateDate", []));
         Assert.Equal(new PyInt(0), await Call("GetSessionPlaytimeMinutes", []));
         Assert.Equal("user-7", System.Text.Encoding.ASCII.GetString(

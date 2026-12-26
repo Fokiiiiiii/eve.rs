@@ -5,7 +5,8 @@ namespace Eve.Host.PublicGateway;
 
 internal sealed class AchievementGateway(AchievementCatalog? catalog, AchievementTrackerStore tracker, CharacterTitleStore titles,
     CharacterTitleRewardService titleRewards, IReadOnlySet<Guid> knownTitles, Guid? warpAchievement,
-    IReadOnlyDictionary<Guid, int> legacyBindings, Func<long> now, Func<long, bool>? hasOmega = null)
+    IReadOnlyDictionary<Guid, int> legacyBindings, Func<long> now, Func<long, bool>? hasOmega = null,
+    AchievementRewardGrants? otherGrants = null)
 {
     private const string Achievement = "eve_public.achievement.api.";
     private const string Category = "eve_public.achievement.category.api.";
@@ -100,7 +101,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
             var claimed = await titles.ClaimedAchievementRewardsAsync(character, ct);
             var sources = snapshot.Reached.OrderBy(r => r.Kind).ThenBy(r => r.Source).ThenBy(r => r.Milestone.Id)
                 .Where(r => (r.Kind, r.Source, r.Milestone.Id).CompareTo(after) > 0)
-                .Select(r => (Source: r, Rewards: r.Milestone.Rewards.Where(reward => UsableTitle(reward)
+                .Select(r => (Source: r, Rewards: r.Milestone.Rewards.Where(reward => UsableReward(reward)
                     && !claimed.Contains((r.Kind, r.Source, r.Milestone.Id, reward.Id))).ToArray()))
                 .Where(r => r.Rewards.Length > 0).ToList();
             var writer = new ProtoWriter();
@@ -110,7 +111,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
                 row.Message(entry.Source.Kind, EncodeSource(entry.Source));
                 foreach (var reward in entry.Rewards)
                     row.Message(3, SkillPlanWire.EncodeIdentifier(reward.Id));
-                // The supported title grants have no configured claim deadline.
+                // The definition has no configured claim deadline.
                 row.Message(4, Timestamp(int.MaxValue * 1000L));
                 writer.Message(1, row.ToArray());
             }
@@ -140,7 +141,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
             var state = await ReadAsync(character, true, ct);
             if (state.Reached.FirstOrDefault(r => r.Kind == kind && r.Source == id && r.Milestone.Id == milestone) is not { } reached)
                 return (404, []);
-            var available = reached.Milestone.Rewards.Where(UsableTitle).ToDictionary(r => r.Id);
+            var available = reached.Milestone.Rewards.Where(UsableReward).ToDictionary(r => r.Id);
             var selected = all ? available.Values.Where(reward => omega || !reward.RequiresOmega).Select(reward => reward.Id).ToArray() : SkillPlanWire.Messages(selection!.Value, 1).Select(SkillPlanWire.IdentifierOf).Distinct().ToArray();
             if (selected.Length == 0)
                 return (all ? 404u : 400u, []);
@@ -149,7 +150,7 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
             if (selected.Any(reward => available[reward].RequiresOmega && !omega))
                 return (403, []);
             var claimed = await titleRewards.ClaimAsync(character, kind, id, milestone,
-                selected.Select(reward => (reward, available[reward].TitleId!.Value)).ToArray(), all, now(), ct);
+                selected.Select(reward => available[reward]).ToArray(), all, now(), otherGrants, ct);
             return (claimed ? 200u : 410u, []);
         });
 
@@ -173,8 +174,8 @@ internal sealed class AchievementGateway(AchievementCatalog? catalog, Achievemen
         }
     }
 
-    private bool UsableTitle(AchievementReward reward) =>
-        reward.TitleId is { } title && knownTitles.Contains(title);
+    private bool UsableReward(AchievementReward reward) =>
+        reward.TitleId is { } title ? knownTitles.Contains(title) : otherGrants?.Supports(reward) == true;
 
     private async Task<Snapshot> ReadAsync(long character, bool authoritativeOnly, CancellationToken ct)
     {

@@ -1,4 +1,5 @@
 using Eve.Characters;
+using Npgsql;
 
 namespace Eve.Host.PublicGateway;
 
@@ -20,14 +21,32 @@ internal sealed class CharacterTitleRewardService(CharacterTitleStore store, IRe
     }
 
     public async Task<bool> ClaimAsync(long characterId, short sourceKind, Guid sourceId, Guid milestoneId,
-        IReadOnlyList<(Guid RewardId, Guid TitleId)> rewards, bool all, long nowMs, CancellationToken cancellationToken)
+        IReadOnlyList<AchievementReward> rewards, bool all, long nowMs, AchievementRewardGrants? otherGrants, CancellationToken cancellationToken)
     {
-        var granted = await store.ClaimAchievementTitlesAsync(characterId, sourceKind, sourceId, milestoneId, rewards, all, nowMs, cancellationToken);
-        if (granted is null)
+        var afterCommit = new List<Action>();
+        var byId = rewards.ToDictionary(reward => reward.Id);
+        if (!await store.ClaimAchievementRewardsAsync(characterId, sourceKind, sourceId, milestoneId, [.. byId.Keys], all,
+            ApplyAsync, cancellationToken))
             return false;
-        foreach (var title in granted)
-            Publish(GrantedNoticeType, characterId, title);
+
+        foreach (var publish in afterCommit)
+            publish();
         return true;
+
+        async Task ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Guid rewardId, CancellationToken ct)
+        {
+            var reward = byId[rewardId];
+            if (reward.TitleId is { } title)
+            {
+                if (await store.GrantAsync(connection, transaction, characterId, title, nowMs, ct))
+                    afterCommit.Add(() => Publish(GrantedNoticeType, characterId, title));
+            }
+            else
+            {
+                var key = $"achievement:{sourceKind}:{sourceId:N}:{milestoneId:N}:{rewardId:N}";
+                afterCommit.Add(await otherGrants!.GrantAsync(connection, transaction, characterId, reward, sourceKind, nowMs, key, ct));
+            }
+        }
     }
 
     private void Publish(string type, long characterId, Guid titleId)

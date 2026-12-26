@@ -60,6 +60,21 @@ public sealed class PersistenceInGameReportStore(NpgsqlDataSource source, string
                 sent_at timestamptz NOT NULL DEFAULT now()
             );
             CREATE INDEX petition_messages_thread ON petition_messages (petition_id, id);
+            """),
+         new Migration("0003_petition_ratings", """
+            ALTER TABLE petitions
+                ADD COLUMN response_time_rating integer,
+                ADD COLUMN helpfulness_rating integer,
+                ADD COLUMN attitude_rating integer,
+                ADD COLUMN rating_comment text,
+                ADD COLUMN rating_datetime bigint;
+            """),
+         new Migration("0004_bot_reports", """
+            ALTER TABLE ingame_reports DROP CONSTRAINT ingame_reports_method_name_check;
+            ALTER TABLE ingame_reports ADD CHECK (method_name IN (
+                'report_inappropriate_language', 'report_offensive_mail', 'report_macro_use',
+                'report_questionable_transaction', 'report_inappropriate_character_name',
+                'report_exploit_abuse', 'report_gambling', 'report_other', 'ReportBot'));
             """)], cancellationToken);
 
     /// <summary>Stores the report once before the service acknowledges the client's submission.</summary>

@@ -524,6 +524,7 @@ internal sealed partial class CharacterServicesComposition
                 return new Eve.Services.Space.SpaceContainers.SentryPilotFacts(corporationId, allianceId, securityStatus, standing, war.ActiveWar);
             };
             new Eve.Services.Space.ControlTowerFuelNotifications(characterSessions, dogma).Subscribe(foundations.Events);
+            SubscribeControlTowerFuelCalendar();
 
             // Tournament beacons are durable deployed items; restore them when their system scene opens.
             var tournamentSimulation = sim ?? throw new InvalidOperationException("Tournament beacon restoration requires simulation.");
@@ -592,10 +593,12 @@ internal sealed partial class CharacterServicesComposition
             foundations.Events.Subscribe("site.container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], siteContainerHacks.OnItemLeftAsync);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ControlTowerFuelJob, async (context, token) =>
             {
+                var towerId = context.Payload<Eve.Services.Space.SpaceContainers.ControlTowerFuelDue>()!.DeployableId;
                 if (await spaceContainers.ControlTowerFuelAsync(context.Connection, context.Transaction,
-                    context.Payload<Eve.Services.Space.SpaceContainers.ControlTowerFuelDue>()!.DeployableId, context.ScheduledForMs, token))
+                    towerId, context.ScheduledForMs, token))
                 {
-                    var towerId = context.Payload<Eve.Services.Space.SpaceContainers.ControlTowerFuelDue>()!.DeployableId;
+                    await ReconcileControlTowerFuelCalendarAsync(context.Connection, context.Transaction, towerId,
+                        context.Id, context.AfterCommit, token);
                     context.AfterCommit(async afterCommitToken =>
                     {
                         await spaceContainers.SynchronizeControlTowerSlimStateAsync(towerId, afterCommitToken);
@@ -610,11 +613,15 @@ internal sealed partial class CharacterServicesComposition
             {
                 var due = context.Payload<Eve.Services.Space.SpaceContainers.ControlTowerOnlineDue>()!;
                 if (await spaceContainers.CompleteControlTowerOnlineAsync(context.Connection, context.Transaction, due.DeployableId, due.StartedAtMs, token))
+                {
+                    await ReconcileControlTowerFuelCalendarAsync(context.Connection, context.Transaction, due.DeployableId,
+                        null, context.AfterCommit, token);
                     context.AfterCommit(async afterCommitToken =>
                     {
                         await spaceContainers.SynchronizeControlTowerSlimStateAsync(due.DeployableId, afterCommitToken);
                         foundations.Events.Wake();
                     });
+                }
             });
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.StarbaseModuleOnlineJob, async (context, token) =>
             {
@@ -628,8 +635,20 @@ internal sealed partial class CharacterServicesComposition
                     afterCommit: publish => context.AfterCommit(_ => publish())));
             spaceSessions.ControlTowerUnanchor = spaceContainers.UnanchorControlTowerAsync;
             spaceSessions.ControlTowerAnchor = spaceContainers.AnchorControlTowerAsync;
-            spaceSessions.ControlTowerModuleOperation = spaceContainers.ControlTowerModuleOperationAsync;
-            spaceSessions.PosMgrControlTowerOperation = spaceContainers.PosMgrControlTowerOperationAsync;
+            spaceSessions.ControlTowerModuleOperation = async (session, towerId, online, ct) =>
+            {
+                var result = await spaceContainers.ControlTowerModuleOperationAsync(session, towerId, online, ct);
+                if (!online && result is not null)
+                    await RefreshControlTowerFuelCalendarAsync(towerId, ct);
+                return result;
+            };
+            spaceSessions.PosMgrControlTowerOperation = async call =>
+            {
+                var result = await spaceContainers.PosMgrControlTowerOperationAsync(call);
+                if (call.Method == "SetTowerNotifications")
+                    await RefreshControlTowerFuelCalendarAsync(Eve.Macho.JsSemantics.ToPositiveInteger(call.Arg(0)), call.Cancellation);
+                return result;
+            };
             spaceSessions.ReleaseBatteryControl = spaceContainers.ReleaseBatteryControlAsync;
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.AnchorJob, async (context, token) =>
             {

@@ -42,8 +42,16 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
     /// <summary>Grants an owned title (a reward's effect). Granting a title the character owns changes nothing.</summary>
     public async Task<bool> GrantAsync(long characterId, Guid titleId, long nowMs, CancellationToken cancellationToken = default)
     {
-        await using var command = source.CreateCommand(
-            $"INSERT INTO {schema}.character_titles (character_id, title_id, granted_ms) VALUES ($1, $2, $3) ON CONFLICT (character_id, title_id) DO NOTHING");
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        return await GrantAsync(connection, null, characterId, titleId, nowMs, cancellationToken);
+    }
+
+    public async Task<bool> GrantAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long characterId,
+        Guid titleId, long nowMs, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand(
+            $"INSERT INTO {schema}.character_titles (character_id, title_id, granted_ms) VALUES ($1, $2, $3) ON CONFLICT (character_id, title_id) DO NOTHING",
+            connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         command.Parameters.Add(new NpgsqlParameter { Value = titleId });
         command.Parameters.Add(new NpgsqlParameter { Value = nowMs });
@@ -62,9 +70,10 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
         return result;
     }
 
-    /// <summary>Claims title rewards in one transaction. Null means a required reward was already claimed, or no reward remained.</summary>
-    public async Task<IReadOnlyList<Guid>?> ClaimAchievementTitlesAsync(long characterId, short sourceKind, Guid sourceId, Guid milestoneId,
-        IReadOnlyList<(Guid RewardId, Guid TitleId)> rewards, bool all, long nowMs, CancellationToken cancellationToken = default)
+    /// <summary>Records claims and applies their grants in one transaction. False means a required reward was already claimed, or no reward remained.</summary>
+    public async Task<bool> ClaimAchievementRewardsAsync(long characterId, short sourceKind, Guid sourceId, Guid milestoneId,
+        IReadOnlyList<Guid> rewards, bool all,
+        Func<NpgsqlConnection, NpgsqlTransaction, Guid, CancellationToken, Task> grant, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -73,12 +82,11 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
         {
             character.Parameters.Add(new NpgsqlParameter { Value = characterId });
             if (await character.ExecuteScalarAsync(cancellationToken) is null)
-                return null;
+                return false;
         }
 
         var claimed = false;
-        var granted = new List<Guid>();
-        foreach (var (reward, title) in rewards)
+        foreach (var reward in rewards)
         {
             await using var claim = new NpgsqlCommand($"""
                 INSERT INTO {schema}.achievement_title_claims (character_id, source_kind, source_id, milestone_id, reward_id)
@@ -89,24 +97,17 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
             if (await claim.ExecuteNonQueryAsync(cancellationToken) == 0)
             {
                 if (!all)
-                    return null;
+                    return false;
                 continue;
             }
 
+            await grant(connection, transaction, reward, cancellationToken);
             claimed = true;
-            await using var grant = new NpgsqlCommand($"""
-                INSERT INTO {schema}.character_titles (character_id, title_id, granted_ms)
-                VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
-                """, connection, transaction);
-            grant.Parameters.Add(new NpgsqlParameter { Value = characterId });
-            grant.Parameters.Add(new NpgsqlParameter { Value = title });
-            grant.Parameters.Add(new NpgsqlParameter { Value = nowMs });
-            if (await grant.ExecuteNonQueryAsync(cancellationToken) != 0)
-                granted.Add(title);
         }
 
-        await transaction.CommitAsync(cancellationToken);
-        return claimed ? granted : null;
+        if (claimed)
+            await transaction.CommitAsync(cancellationToken);
+        return claimed;
     }
 
     /// <summary>Revokes an owned title and removes it from the worn slot in the same transaction.</summary>

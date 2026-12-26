@@ -6,6 +6,9 @@ using System.Net.Sockets;
 using Eve.Characters;
 using Eve.FactionWarfare;
 using Eve.Identity;
+using Eve.Inventory;
+using Eve.Sde;
+using Eve.Wallet;
 using Eve.Host;
 using Eve.Host.PublicGateway;
 using Eve.Skills;
@@ -375,7 +378,8 @@ public sealed class PublicGatewayTests
     {
         var requestType = $"eve_public.pirate.{kind}.api.GetSystemInfoRequest";
         var handler = ClientReadGateway.Handlers(3724492)[requestType];
-        var answer = await handler(new GatewayRequest([], requestType, [], 90000001), CancellationToken.None);
+        var payload = Message(1, Varint(1, 30_000_001));
+        var answer = await handler(new GatewayRequest([], requestType, payload, 90000001), CancellationToken.None);
         Assert.Equal(200u, answer.StatusCode);
         Assert.Equal($"eve_public.pirate.{kind}.api.GetSystemInfoResponse", answer.ResponseTypeName);
         var fields = ProtoReader.Fields(answer.Payload);
@@ -389,6 +393,55 @@ public sealed class PublicGatewayTests
             Assert.Equal(1L, SkillPlanWire.VarintOf(fraction.Bytes, 2));
         }
         Assert.Equal(400u, (await handler(new GatewayRequest([], requestType, [], null), CancellationToken.None)).StatusCode);
+    }
+
+    [PgFact]
+    public async Task Pirate_system_info_reads_progress_for_the_requested_system_and_side()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var schema = "system_info_" + Guid.NewGuid().ToString("N");
+        await Eve.Insurgency.InsurgencyStore.MigrateAsync(rig.Source, schema);
+        try
+        {
+            const long system = 30_000_001;
+            const long other = 30_000_002;
+            var store = new Eve.Insurgency.InsurgencyStore(rig.Source, schema);
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var active = Eve.Insurgency.CampaignMachine.Start(500010, 1, system, [system, other], 0, 1000, 2, 2)
+                    with { State = Eve.Insurgency.CampaignStates.Active };
+                var campaign = await store.InsertAsync(connection, transaction, active);
+                Assert.True(await store.TryScorePointAsync(connection, transaction, campaign.CampaignId, system, Eve.Insurgency.Side.Pirate, 2000));
+                Assert.True(await store.TryScorePointAsync(connection, transaction, campaign.CampaignId, other, Eve.Insurgency.Side.Antipirate, 2000));
+                await transaction.CommitAsync();
+            }
+
+            var routes = ClientReadGateway.Handlers(3724492, insurgency: new Eve.Insurgency.InsurgencyStore(rig.Source, schema));
+            await Check("corruption", system, 4, 2, 3, 1);
+            await Check("corruption", other, 4, 2, 3, 0);
+            await Check("suppression", system, 2, 3, 4, 0);
+            await Check("suppression", other, 2, 3, 4, 1);
+
+            async Task Check(string side, long id, int stage, int eve, int vanguard, long progress)
+            {
+                var type = $"eve_public.pirate.{side}.api.GetSystemInfoRequest";
+                var answer = await routes[type](new GatewayRequest([], type, Message(1, Varint(1, id)), 90000001), default);
+                Assert.Equal(200u, answer.StatusCode);
+                Assert.Equal(progress * 5, SkillPlanWire.VarintOf(answer.Payload, stage));
+                foreach (var field in new[] { 1, eve, vanguard })
+                {
+                    var fraction = SkillPlanWire.Message(answer.Payload, field)!.Value;
+                    Assert.Equal(field == vanguard ? 0L : progress, SkillPlanWire.VarintOf(fraction, 1));
+                    Assert.Equal(1L, SkillPlanWire.VarintOf(fraction, 2));
+                }
+            }
+        }
+        finally
+        {
+            await using var drop = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [Theory]
@@ -1555,7 +1608,7 @@ public sealed class PublicGatewayTests
     }
 
     [PgFact]
-    public async Task A_recorded_warp_unlocks_a_title_reward_and_concurrent_claims_grant_it_once()
+    public async Task A_recorded_warp_unlocks_milestone_rewards_and_concurrent_claims_grant_each_once()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         var character = await rig.CreateCharacterAsync();
@@ -1569,15 +1622,33 @@ public sealed class PublicGatewayTests
         var milestone = Guid.NewGuid();
         var categoryMilestone = Guid.NewGuid();
         var reward = Guid.NewGuid();
+        var iskReward = Guid.NewGuid();
+        var skillReward = Guid.NewGuid();
+        var itemReward = Guid.NewGuid();
+        var unsupported = Guid.NewGuid();
         var title = Guid.NewGuid();
         var catalog = new AchievementCatalog(
-            [new(achievement, category, 0, 0, [new(milestone, 1, 5, [new(reward, title, false)])])],
+            [new(achievement, category, 0, 0, [new(milestone, 1, 5,
+                [new(reward, title, false), new(iskReward, null, false, AchievementRewardKind.Isk, 500),
+                    new(skillReward, null, false, AchievementRewardKind.SkillPoints, 300),
+                    new(itemReward, null, false, AchievementRewardKind.Item, 2, 34),
+                    new(unsupported, null, false, AchievementRewardKind.Unsupported)])])],
             [new(category, null, true, [new(categoryMilestone, 5, 0, [])])]);
         const long now = 1_800_000_000_123;
         var known = new HashSet<Guid> { title };
         var service = new CharacterTitleRewardService(titles, known, notices);
+        var characters = new PgCharacterStore(rig.Source, rig.CharactersSchema);
+        var wallets = new PgWalletStore(rig.Source, rig.WalletSchema);
+        var skills = new PgSkillStore(rig.Source, rig.SkillsSchema);
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var grants = new AchievementRewardGrants(characters, new WalletTransactions(rig.Source, rig.WalletSchema),
+            skills, items, new ItemTypeCatalog(new SdeReader(rig.Source)), null);
+        var station = (await characters.GetAsync(character))!.StationId;
+        var iskBefore = (await wallets.GetAsync(character))?.Isk ?? 0;
+        var spBefore = await skills.FreeSkillPointsAsync(character);
+        var itemsBefore = await ItemsAtStation();
         var gateway = new AchievementGateway(catalog, tracker, titles, service, known, achievement,
-            new Dictionary<Guid, int> { [achievement] = 23 }, () => now);
+            new Dictionary<Guid, int> { [achievement] = 23 }, () => now, otherGrants: grants);
         var handlers = gateway.Handlers();
         const string get = "eve_public.achievement.api.GetRequest";
         const string categoryGet = "eve_public.achievement.category.api.GetRequest";
@@ -1610,11 +1681,15 @@ public sealed class PublicGatewayTests
         var score = await Send(categoryGet, IdentifierField(1, category));
         Assert.Equal(5L, SkillPlanWire.VarintOf(score.Payload, 1));
         var row = Assert.Single(SkillPlanWire.Messages((await Send(unclaimed, [])).Payload, 1));
-        Assert.Equal(reward, SkillPlanWire.IdentifierOf(SkillPlanWire.Message(row, 3)!.Value));
+        Assert.Equal(new[] { reward, iskReward, skillReward, itemReward },
+            SkillPlanWire.Messages(row, 3).Select(SkillPlanWire.IdentifierOf));
 
         var outcomes = await Task.WhenAll(Send(claim, claimPayload), Send(claim, claimPayload));
         Assert.Equal(new[] { 200u, 410u }, outcomes.Select(result => result.StatusCode).Order());
         Assert.Single(await titles.OwnedAsync(character, 0, 10));
+        Assert.Equal(iskBefore + 500, (await wallets.GetAsync(character))!.Isk);
+        Assert.Equal(spBefore + 300, await skills.FreeSkillPointsAsync(character));
+        Assert.Equal(itemsBefore + 2, await ItemsAtStation());
         Assert.Empty((await Send(unclaimed, [])).Payload);
         var frames = Assert.IsType<byte[]>(subscriber.Frames.Reader.TryRead(out var frame) ? frame : null);
         var any = SkillPlanWire.Message(frames.AsMemory(5), 5)!.Value;
@@ -1626,6 +1701,10 @@ public sealed class PublicGatewayTests
         var revokeAny = SkillPlanWire.Message(revoke!.AsMemory(5), 5)!.Value;
         Assert.EndsWith(".RevokedNotice", SkillPlanWire.StringOf(revokeAny, 1));
         Assert.Equal(410u, (await Send(claim, claimPayload)).StatusCode);
+
+        async Task<long> ItemsAtStation() => (await items.OwnedByAsync(character))
+            .Where(item => item.TypeId == 34 && item.LocationId == station && item.Flag == ItemFlags.Hangar)
+            .Sum(item => item.Quantity);
 
         Task<GatewayAnswer> Send(string type, byte[] payload) =>
             handlers[type](new GatewayRequest([], type, payload, character), CancellationToken.None);

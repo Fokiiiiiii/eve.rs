@@ -58,6 +58,8 @@ public sealed record CalendarEvent(
 
 public sealed record CalendarResponse(long EventId, long CharacterId, short Status);
 
+public sealed record ControlTowerFuelEventChange(long EventId, long CorporationId, long? OldDateTime, long? NewDateTime);
+
 public sealed record CalendarEventInput(
     long OwnerId,
     long CreatorId,
@@ -122,6 +124,50 @@ public sealed class CalendarStore : ICalendarStore
         Migrations.ApplyAsync(source, DefaultSchema, MigrationSet(), cancellationToken);
 
     private string Q(string sql) => Sql.In(_schema, sql);
+
+    public const int PosFuelAutoEventType = 1;
+    public const string PosFuelEventTitle = "Control tower fuel expires";
+
+    /// <summary>Maintains the corporation calendar event keyed to the tower's forecast.</summary>
+    public async Task<ControlTowerFuelEventChange?> SetControlTowerFuelEventAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, long towerId, long corporationId, string towerName, long? deadline, long modified,
+        CancellationToken ct = default)
+    {
+        long? oldDate = null;
+        long eventId = 0;
+        long owner = 0;
+        await using (var existing = Sql.Command(connection, transaction, Q("""
+            SELECT event_id, owner_id, event_date_time FROM {schema}.events WHERE fuel_tower_id = $1 FOR UPDATE
+            """), towerId))
+        await using (var reader = await existing.ExecuteReaderAsync(ct))
+        {
+            if (await reader.ReadAsync(ct))
+            {
+                eventId = reader.GetInt64(0);
+                owner = reader.GetInt64(1);
+                oldDate = reader.GetInt64(2);
+            }
+        }
+
+        if (deadline == oldDate && (deadline is null || owner == corporationId))
+            return null;
+        if (deadline is null)
+        {
+            await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.events WHERE event_id = $1"), ct, eventId);
+            return new(eventId, owner, oldDate, null);
+        }
+
+        var saved = await Sql.ScalarAsync(connection, transaction, Q("""
+            INSERT INTO {schema}.events (owner_id, creator_id, tag, event_date_time, title, event_text,
+                date_modified, auto_event_type, fuel_tower_id)
+            VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (fuel_tower_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, creator_id = EXCLUDED.creator_id,
+                event_date_time = EXCLUDED.event_date_time, event_text = EXCLUDED.event_text, date_modified = EXCLUDED.date_modified
+            RETURNING event_id
+            """), ct, corporationId, CalendarTags.Corporation, deadline, PosFuelEventTitle,
+            $"The fuel reserves for {towerName} cannot pay for another cycle at this time.", modified, PosFuelAutoEventType, towerId);
+        return new((long)saved!, corporationId, oldDate, deadline);
+    }
 
     public async Task<IReadOnlyList<CalendarEvent>> ListMonthAsync(
         long characterId, long corporationId, long allianceId, int month, int year, CancellationToken cancellationToken = default)

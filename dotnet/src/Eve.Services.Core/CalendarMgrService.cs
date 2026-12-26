@@ -430,7 +430,7 @@ public sealed partial class CalendarMgrService
 
     private async Task<bool> CanManageAsync(CalendarEvent calendarEvent, ServiceCall call)
     {
-        if (!CalendarWire.CanManage(calendarEvent, call)) return false;
+        if (calendarEvent.AutoEventType is not null || !CalendarWire.CanManage(calendarEvent, call)) return false;
         if (calendarEvent.Tag == CalendarTags.Personal) return true;
         var actorId = call.Session.CharacterId ?? 0;
         return actorId > 0 && _canManageGroupEvent is not null &&

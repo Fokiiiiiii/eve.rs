@@ -249,7 +249,17 @@ public sealed class DurableScheduler : IAsyncDisposable
     public async Task<JobInfo?> FindAsync(string kind, string key, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var command = Sql.Command(connection, null, Q($"SELECT {Columns} FROM {{schema}}.jobs WHERE kind = $1 AND key = $2 AND state <> 'failed' ORDER BY state DESC, id LIMIT 1"), kind, key);
+        return await FindAsync(connection, null, kind, key, cancellationToken);
+    }
+
+    public async Task<JobInfo?> FindAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string kind,
+        string key, CancellationToken cancellationToken = default, long? exceptJobId = null)
+    {
+        await using var command = Sql.Command(connection, transaction, Q($$"""
+            SELECT {{Columns}} FROM {schema}.jobs
+            WHERE kind = $1 AND key = $2 AND state <> 'failed' AND id IS DISTINCT FROM $3::bigint
+            ORDER BY state DESC, id LIMIT 1
+            """), kind, key, exceptJobId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }

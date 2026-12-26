@@ -129,9 +129,24 @@ public sealed partial class RedeemService
         await OverrideUserCallAsync(call, PyBool.True);
 
 
+    public SubmitInGameReportCallback? SubmitBotReport { get; set; }
+
     [Method("ReportBot")]
-    public async ValueTask<PyValue> ReportBot(ServiceCall call) =>
-        await OverrideUserCallAsync(call, PyBool.True);
+    public async ValueTask<PyValue> ReportBot(ServiceCall call)
+    {
+        if (SubmitBotReport is not { } submit)
+            return await OverrideUserCallAsync(call, PyBool.False);
+
+        var target = Positive(call.Arg(0));
+        if (call.Session.CharacterId is not (> 0 and var reporter) || target <= 0)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A character is required to submit a report.")));
+        if (target == reporter)
+            throw MachoErrors.ThrowUserError("ReportBotCannotReportYourself");
+
+        await submit(new InGameReportSubmission("ReportBot", "macro_use", reporter,
+            call.Session.UserId is > 0 ? call.Session.UserId : null, target, ""), call.Cancellation);
+        return PyBool.True;
+    }
 
 
     [Method("ReportISKSpammer")]

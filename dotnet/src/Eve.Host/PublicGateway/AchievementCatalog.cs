@@ -3,7 +3,17 @@ using System.Text;
 
 namespace Eve.Host.PublicGateway;
 
-internal sealed record AchievementReward(Guid Id, Guid? TitleId, bool RequiresOmega);
+internal enum AchievementRewardKind : byte
+{
+    Unsupported = 0,
+    Isk = 1,
+    SkillPoints = 2,
+    Item = 3,
+    Title = 4,
+}
+
+internal sealed record AchievementReward(Guid Id, Guid? TitleId, bool RequiresOmega,
+    AchievementRewardKind Kind = AchievementRewardKind.Title, long Quantity = 0, int ItemTypeId = 0);
 internal sealed record AchievementMilestone(Guid Id, ulong Target, uint Points, AchievementReward[] Rewards);
 internal sealed record AchievementDefinition(Guid Id, Guid CategoryId, long ReleasedMs, long ExpiresMs, AchievementMilestone[] Milestones);
 internal sealed record AchievementCategory(Guid Id, Guid? ParentId, bool ContributesToTotal, AchievementMilestone[] Milestones);
@@ -50,8 +60,22 @@ internal sealed class AchievementCatalog(IEnumerable<AchievementDefinition> achi
             milestone.Vector(achievement ? 3 : 2).Select(ReadReward).ToArray()))
             .OrderBy(milestone => milestone.Target).ThenBy(milestone => milestone.Id).ToArray();
 
-    private static AchievementReward ReadReward(Table reward) =>
-        new(reward.Id(0), reward.Byte(1) == 4 && reward.Child(2) is { } title ? title.Id(0) : null, reward.Byte(4) != 0);
+    private static AchievementReward ReadReward(Table reward)
+    {
+        var id = reward.Id(0);
+        var omega = reward.Byte(4) != 0;
+        var kind = (AchievementRewardKind)reward.Byte(1);
+        if (reward.Child(2) is not { } payload)
+            return new(id, null, omega, AchievementRewardKind.Unsupported);
+
+        return kind switch
+        {
+            AchievementRewardKind.Title => new(id, payload.Id(0), omega),
+            AchievementRewardKind.Isk or AchievementRewardKind.SkillPoints => new(id, null, omega, kind, payload.Long(0)),
+            AchievementRewardKind.Item when payload.Uint(0) <= int.MaxValue => new(id, null, omega, kind, payload.Long(1), (int)payload.Uint(0)),
+            _ => new(id, null, omega, AchievementRewardKind.Unsupported),
+        };
+    }
 
     private static int Root(byte[] data, ReadOnlySpan<byte> fileId)
     {

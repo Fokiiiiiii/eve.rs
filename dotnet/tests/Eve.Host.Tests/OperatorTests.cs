@@ -329,6 +329,61 @@ public sealed class OperatorTests
     }
 
     [PgFact]
+    public async Task Petition_rating_requires_the_closed_owner_and_round_trips_after_update()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var support = "rating_" + Guid.NewGuid().ToString("N");
+        var sessions = new ConnectedSessions();
+        var audit = new StaffAuditStore(source, "identity");
+        var petitions = new Petitions(source, support, sessions, audit);
+        var owner = new ClientSession { UserId = 1, CharacterId = 42 };
+        var other = new ClientSession { UserId = 2, CharacterId = 43 };
+
+        try
+        {
+            await PersistenceInGameReportStore.MigrateAsync(source, support);
+            IService service = new Eve.Services.Core.PetitionerService(petitions.InvokeAsync);
+            Task<PyValue> Call(ClientSession pilot, string method, params PyValue[] args) =>
+                service.CallAsync(new ServiceCall { Method = method, Session = pilot, Args = args }).AsTask();
+            await Call(owner, "CreatePetition", new PyStr("subject"), new PyStr("body"), new PyInt(1));
+
+            var id = new PyInt(1);
+            var at = new PyLong(133000000000000000L);
+            PyValue[] add = [id, new PyInt(0), new PyInt(80), new PyInt(100), new PyWString(""), at];
+            PyValue[] update = [id, new PyInt(90), new PyInt(60), new PyInt(70), new PyWString("updated")];
+            await Assert.ThrowsAsync<MachoWrappedException>(() => Call(owner, "AddPetitionRating", add));
+            await petitions.CloseAsync(1, default);
+            await Assert.ThrowsAsync<MachoWrappedException>(() => Call(other, "AddPetitionRating", add));
+            await Assert.ThrowsAsync<MachoWrappedException>(() => Call(owner, "UpdatePetitionRating", update));
+            Assert.Same(PyNone.Instance, await Call(owner, "AddPetitionRating", add));
+            Assert.Equal(new PyInt(0), (await History())["responseTimeRating"]);
+            await Assert.ThrowsAsync<MachoWrappedException>(() => Call(other, "UpdatePetitionRating", update));
+            Assert.Same(PyNone.Instance, await Call(owner, "UpdatePetitionRating", update));
+            Assert.Same(PyNone.Instance, await Call(owner, "AddPetitionRating", add));
+
+            service = new Eve.Services.Core.PetitionerService(new Petitions(source, support, sessions, audit).InvokeAsync);
+            var rating = await History();
+            Assert.Equal(new PyInt(90), rating["responseTimeRating"]);
+            Assert.Equal(new PyInt(60), rating["helpfulnessRating"]);
+            Assert.Equal(new PyInt(70), rating["attitudeRating"]);
+            Assert.Equal(new PyWString("updated"), rating["ratingComment"]);
+            Assert.Equal(at, rating["ratingDateTime"]);
+
+            async Task<Dictionary<string, PyValue>> History()
+            {
+                var list = Assert.IsType<PyList>(await Call(owner, "GetMyPetitionsEx"));
+                var row = Assert.IsType<PyObject>(Assert.Single(list.Items));
+                return Assert.IsType<PyDict>(row.Args).Entries.ToDictionary(entry => Assert.IsType<PyStr>(entry.Key).Value, entry => entry.Value);
+            }
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {support} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Account_changes_survive_reopening_and_expired_bans_allow_login()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

@@ -277,7 +277,8 @@ internal static class HostComposition
                     paintSessions, notices, clock, paintPrice);
                 await paintworks.RegisterExpiryAsync(foundations.Scheduler);
             }
-            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks))
+            var insurgency = new Eve.Insurgency.InsurgencyStore(source, Env("EVE_INSURGENCY_SCHEMA", Eve.Insurgency.InsurgencyStore.DefaultSchema));
+            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks, insurgency))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))
@@ -426,7 +427,9 @@ internal static class HostComposition
             var legacyAchievements = JsonSerializer.Deserialize<Dictionary<Guid, int>>(Env("EVE_ACHIEVEMENT_TRACKER_BINDINGS", "{}")) ?? [];
             var achievements = new PublicGateway.AchievementGateway(definitions.Achievements,
                 new AchievementTrackerStore(source, titleSchema), titleStore, titleRewards, titles, warpAchievement, legacyAchievements, clock,
-                account => gatewayOmega.ActiveStoredLicense(account) is not null);
+                account => gatewayOmega.ActiveStoredLicense(account) is not null,
+                new PublicGateway.AchievementRewardGrants(contractCharacters, contractWallets, contractSkills, contractItems,
+                    new ItemTypeCatalog(sde), characterSessions));
             foreach (var (name, handler) in achievements.Handlers())
                 gateway[name] = handler;
             if (space is not null && definitions.Achievements is not null && warpAchievement is not null)
@@ -718,6 +721,8 @@ internal static class HostComposition
         }
         foreach (var service in characterServices)
         {
+            if (service is RedeemService userService && inGameReportStore is { } botReports)
+                userService.SubmitBotReport = botReports.SubmitAsync;
             registry.Register(service);
         }
         if (characterServices.Count == 0)

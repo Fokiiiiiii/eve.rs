@@ -43,7 +43,8 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         }
 
         if (call.Method is not ("CreatePetition" or "MarkAsRead" or "PetitionerChat" or "PetitioneeChat" or
-            "ClosePetition" or "ClaimPetition" or "UnClaimPetition" or "CancelPetition" or "DeletePetition")) return null;
+            "ClosePetition" or "ClaimPetition" or "UnClaimPetition" or "CancelPetition" or "DeletePetition" or
+            "AddPetitionRating" or "UpdatePetitionRating")) return null;
         if (character is not > 0) throw Error("Select a character first.");
         try
         {
@@ -64,6 +65,31 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
             }
 
             var id = Id(call);
+            if (call.Method is "AddPetitionRating" or "UpdatePetitionRating")
+            {
+                var responseTime = Rating(call, 1);
+                var helpfulness = Rating(call, 2);
+                var attitude = Rating(call, 3);
+                var comment = JsSemantics.StringValue(call.Arg(4)) ?? throw Error("Invalid rating comment.");
+                var adding = call.Method == "AddPetitionRating";
+                // A FILETIME is above the safe integers of ToPositiveInteger.
+                long? date = adding ? call.Arg(5) is PyLong { Value: > 0 } at ? (long)at.Value : 0 : null;
+                if (date is 0) throw Error("Invalid rating date.");
+
+                await using var connection = await source.OpenConnectionAsync(ct);
+                if (await Sql.ExecuteAsync(connection, null, $"""
+                    UPDATE {_support}.petitions
+                    SET response_time_rating = CASE WHEN $7::bigint IS NULL OR rating_datetime IS NULL THEN $3 ELSE response_time_rating END,
+                        helpfulness_rating = CASE WHEN $7::bigint IS NULL OR rating_datetime IS NULL THEN $4 ELSE helpfulness_rating END,
+                        attitude_rating = CASE WHEN $7::bigint IS NULL OR rating_datetime IS NULL THEN $5 ELSE attitude_rating END,
+                        rating_comment = CASE WHEN $7::bigint IS NULL OR rating_datetime IS NULL THEN $6 ELSE rating_comment END,
+                        rating_datetime = COALESCE(rating_datetime, $7::bigint)
+                    WHERE id = $1 AND owner_id = $2 AND closed AND NOT deleted
+                        AND ($7::bigint IS NOT NULL OR rating_datetime IS NOT NULL)
+                    """, ct, id, character, responseTime, helpfulness, attitude, comment, date) == 0)
+                    throw Error("Petition rating unavailable.");
+                return PyNone.Instance;
+            }
             if (call.Method == "MarkAsRead")
             {
                 await using var connection = await source.OpenConnectionAsync(ct);
@@ -118,7 +144,8 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
     {
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var command = Sql.Command(connection, null, $"""
-            SELECT id, owner_id, subject, body, created_at, touched_at, closed, assignee IS NOT NULL, waiting
+            SELECT id, owner_id, subject, body, created_at, touched_at, closed, assignee IS NOT NULL, waiting,
+                response_time_rating, helpfulness_rating, attitude_rating, rating_comment, rating_datetime
             FROM {_support}.petitions WHERE NOT deleted AND CASE $1
                 WHEN 'GetMyPetitionsEx' THEN owner_id = $2
                 WHEN 'GetClaimedPetitions' THEN assignee = $2 AND NOT closed
@@ -131,7 +158,12 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                 ("subject", new PyWString(reader.GetString(2))), ("petition", new PyWString(reader.GetString(3))),
                 ("createDate", new PyLong(reader.GetDateTime(4).ToFileTimeUtc())), ("touchDate", new PyLong(reader.GetDateTime(5).ToFileTimeUtc())),
                 ("closed", Flag(reader.GetBoolean(6))), ("claimed", Flag(reader.GetBoolean(7))), ("updated", Flag(reader.GetBoolean(8))),
-                ("deleted", new PyInt(0)), ("categoryID", new PyInt(1)), ("properties", PyNone.Instance)));
+                ("deleted", new PyInt(0)), ("categoryID", new PyInt(1)), ("properties", PyNone.Instance),
+                ("responseTimeRating", reader.IsDBNull(9) ? PyNone.Instance : new PyInt(reader.GetInt32(9))),
+                ("helpfulnessRating", reader.IsDBNull(10) ? PyNone.Instance : new PyInt(reader.GetInt32(10))),
+                ("attitudeRating", reader.IsDBNull(11) ? PyNone.Instance : new PyInt(reader.GetInt32(11))),
+                ("ratingComment", reader.IsDBNull(12) ? PyNone.Instance : new PyWString(reader.GetString(12))),
+                ("ratingDateTime", reader.IsDBNull(13) ? PyNone.Instance : new PyLong(reader.GetInt64(13)))));
         return new PyList(rows);
     }
 
@@ -222,6 +254,13 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         foreach (var session in sessions.Snapshot().Where(s => s.CharacterId == character))
             session.SendNotification(name, "clientID", args);
     }
+
+    private static int Rating(ServiceCall call, int index) => call.Arg(index) switch
+    {
+        PyInt { Value: >= 0 and <= 100 } value => (int)value.Value,
+        PyLong { Value: >= 0 and <= 100 } value => (int)value.Value,
+        _ => throw Error("Invalid rating score."),
+    };
 
     private static PyInt Flag(bool flag) => new(flag ? 1 : 0);
     private static int Id(ServiceCall call) => JsSemantics.ToPositiveInteger(call.Arg(0)) is > 0 and <= int.MaxValue

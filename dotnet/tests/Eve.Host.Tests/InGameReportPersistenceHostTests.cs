@@ -88,6 +88,33 @@ public sealed class InGameReportPersistenceHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task ReportBot_is_committed_before_success_and_appears_in_the_open_staff_inbox()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        _host = await HostComposition.BuildAsync(Settings());
+        var service = _host.Registry.Lookup("userSvc") ?? throw new InvalidOperationException("userSvc is not registered");
+        var reporter = new ClientSession { UserId = 77, CharacterId = 42 };
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            service.CallAsync(Call(reporter, "ReportBot", new PyLong(42))).AsTask());
+
+        Assert.Same(PyBool.True, await service.CallAsync(Call(reporter, "ReportBot", new PyLong(43))));
+        Assert.Equal(1L, await ReportCountAsync(source));
+
+        var identity = Schema("EVE_IDENTITY_SCHEMA");
+        var support = Schema("EVE_SUPPORT_SCHEMA");
+        var accounts = new PgAccountDirectory(source, new AccountOptions(), identity);
+        var sessions = new ConnectedSessions();
+        var petitions = new Petitions(source, support, sessions, new StaffAuditStore(source, identity));
+        var operators = new OperatorCommands(source, accounts, support, sessions, new ServerLifecycle(null!, sessions), petitions);
+        using var report = System.Text.Json.JsonDocument.Parse(await operators.ExecuteAsync("reports", "open", null, null, default));
+        Assert.Equal("ReportBot", report.RootElement.GetProperty("method_name").GetString());
+        Assert.Equal("macro_use", report.RootElement.GetProperty("report_type").GetString());
+        Assert.Equal(42L, report.RootElement.GetProperty("reporter_character_id").GetInt64());
+        Assert.Equal(77L, report.RootElement.GetProperty("reporter_account_id").GetInt64());
+        Assert.Equal(43L, report.RootElement.GetProperty("target_character_id").GetInt64());
+    }
+
+    [PgFact]
     public async Task Registered_ingame_reports_are_durable_and_preserve_the_client_payload()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;

@@ -466,25 +466,14 @@ public class StationServiceTests
     }
 
     [PgFact]
-    public async Task Map_security_modified_systems_and_station_counts_use_read_side()
+    public async Task Map_station_counts_use_read_side()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(PgFactAttribute.Url!));
         var reads = new Eve.ReadSide.ReadSide(source);
         var service = new MapService(reads, () => Data.ClockMs);
         var (session, _) = Data.Session(null);
 
-        Assert.Contains("map.securityModifiedSystems", reads.Names);
         Assert.Contains("map.stationCount", reads.Names);
-
-        var modified = Assert.IsType<PyObject>(
-            await Data.CallAsync(service, session, "GetSecurityModifiedSystems"));
-        Assert.Equal("eve.common.script.sys.rowset.Rowset", JsSemantics.StringValue(modified.Name));
-        var modifiedFields = Data.Fields(modified);
-        Assert.Equal(
-            ["solarSystemID"],
-            ((PyList)modifiedFields["header"]).Items.Select(JsSemantics.StringValue));
-        Assert.Equal("util.Row", JsSemantics.StringValue(modifiedFields["RowClass"]));
-        Assert.Empty(((PyList)modifiedFields["lines"]).Items);
 
         var answer = Assert.IsType<PyList>(
             await Data.CallAsync(service, session, "GetStationCount"));

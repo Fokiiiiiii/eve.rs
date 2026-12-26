@@ -75,6 +75,17 @@ public sealed class PersistenceInGameReportStore(NpgsqlDataSource source, string
                 'report_inappropriate_language', 'report_offensive_mail', 'report_macro_use',
                 'report_questionable_transaction', 'report_inappropriate_character_name',
                 'report_exploit_abuse', 'report_gambling', 'report_other', 'ReportBot'));
+            """),
+         new Migration("0005_isk_spam_reports", """
+            ALTER TABLE ingame_reports DROP CONSTRAINT ingame_reports_method_name_check;
+            ALTER TABLE ingame_reports DROP CONSTRAINT ingame_reports_report_type_check;
+            ALTER TABLE ingame_reports ADD CHECK (method_name IN (
+                'report_inappropriate_language', 'report_offensive_mail', 'report_macro_use',
+                'report_questionable_transaction', 'report_inappropriate_character_name',
+                'report_exploit_abuse', 'report_gambling', 'report_other', 'ReportBot', 'ReportISKSpammer'));
+            ALTER TABLE ingame_reports ADD CHECK (report_type IN (
+                'inappropriate_language', 'offensive_mail', 'macro_use', 'questionable_transaction',
+                'inappropriate_character_name', 'exploit_abuse', 'gambling', 'other', 'isk_spam'));
             """)], cancellationToken);
 
     /// <summary>Stores the report once before the service acknowledges the client's submission.</summary>

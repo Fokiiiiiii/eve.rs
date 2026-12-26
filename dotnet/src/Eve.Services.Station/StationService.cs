@@ -252,8 +252,6 @@ public sealed partial class StationService(StationCatalog stations, PgCharacterS
 public sealed partial class MapService
 {
     private const string StationInfoQuery = "map.stationInfo";
-    // The pinned EVE.js handler returns no modified systems; do not infer overrides from base SDE security.
-    private const string SecurityModifiedSystemsQuery = "map.securityModifiedSystems";
     private const string StationCountQuery = "map.stationCount";
     private readonly Eve.ReadSide.ReadSide _reads;
     private readonly Func<long> _nowUnixMs;
@@ -288,17 +286,6 @@ public sealed partial class MapService
             ])
         {
             OrderBy = "\"stationID\"",
-            Cache = true,
-        });
-        reads.Register(new Eve.ReadSide.RowsetQuery(
-            SecurityModifiedSystemsQuery,
-            "{sde}.\"mapSolarSystems\"",
-            [
-                Eve.ReadSide.Column.Of("solarSystemID", Eve.ReadSide.ColumnType.Int, "key::integer"),
-            ])
-        {
-            Where = "false",
-            OrderBy = "\"solarSystemID\"",
             Cache = true,
         });
         reads.Register(new Eve.ReadSide.RowsetQuery(
@@ -337,8 +324,8 @@ public sealed partial class MapService
     {
         if (ReadDataHook is { } hook && await hook(call) is { } result)
             return result;
-        var rows = await _reads.RowsAsync(SecurityModifiedSystemsQuery, cancellationToken: call.Cancellation);
-        return rows.ToRowset();
+        // Character selection calls Index itself. Only security overrides belong here, never base SDE rows.
+        return Py.CRowset(Core.SecurityMgrService.ModifiedSystemsDescriptor, []);
     }
 
     public Func<ServiceCall, ValueTask<PyValue?>>? ReadDataHook { get; init; }

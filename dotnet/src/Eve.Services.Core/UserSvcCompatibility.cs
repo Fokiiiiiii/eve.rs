@@ -129,12 +129,12 @@ public sealed partial class RedeemService
         await OverrideUserCallAsync(call, PyBool.True);
 
 
-    public SubmitInGameReportCallback? SubmitBotReport { get; set; }
+    public SubmitInGameReportCallback? SubmitInGameReport { get; set; }
 
     [Method("ReportBot")]
     public async ValueTask<PyValue> ReportBot(ServiceCall call)
     {
-        if (SubmitBotReport is not { } submit)
+        if (SubmitInGameReport is not { } submit)
             return await OverrideUserCallAsync(call, PyBool.False);
 
         var target = Positive(call.Arg(0));
@@ -150,8 +150,38 @@ public sealed partial class RedeemService
 
 
     [Method("ReportISKSpammer")]
-    public async ValueTask<PyValue> ReportISKSpammer(ServiceCall call) =>
-        await OverrideUserCallAsync(call, PyBool.False);
+    public async ValueTask<PyValue> ReportISKSpammer(ServiceCall call)
+    {
+        if (SubmitInGameReport is not { } submit)
+            return await OverrideUserCallAsync(call, PyBool.False);
+
+        var target = Positive(call.Arg(0));
+        if (call.Session.CharacterId is not (> 0 and var reporter))
+            throw MachoErrors.ThrowUserError("INGAME_REPORT_REPORTER_REQUIRED");
+        if (target <= 0)
+            throw MachoErrors.ThrowUserError("INGAME_REPORT_TARGET_INVALID");
+        if (target == reporter)
+            throw MachoErrors.ThrowUserError("ReportISKSpammerCannotReportYourself");
+        if (call.Args.Count != 3 || call.Arg(2) is not PyList entries)
+            throw MachoErrors.ThrowUserError("INGAME_REPORT_ARGUMENTS_INVALID");
+
+        var channel = call.Arg(1) switch
+        {
+            PyInt id => id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            PyLong id => id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            var value when InGameReportService.TryText(value, out var text) => text,
+            _ => throw MachoErrors.ThrowUserError("INGAME_REPORT_ARGUMENTS_INVALID"),
+        };
+        var messages = new string[entries.Items.Count];
+        for (var index = 0; index < messages.Length; index++)
+            if (!InGameReportService.TryText(entries.Items[index], out messages[index]))
+                throw MachoErrors.ThrowUserError("INGAME_REPORT_TEXT_INVALID");
+
+        await submit(new InGameReportSubmission("ReportISKSpammer", "isk_spam", reporter,
+            call.Session.UserId is > 0 ? call.Session.UserId : null, target, "",
+            ChatChannel: channel, ChatContent: string.Join('\n', messages)), call.Cancellation);
+        return PyBool.True;
+    }
 
     /// <summary>
     /// The character logs off in the host (<c>CharacterLogoff</c>). Without that callback no session can be logged off, so the
@@ -163,15 +193,15 @@ public sealed partial class RedeemService
 
     [Method("GetSessionPlaytimeMinutes")]
     public async ValueTask<PyValue> GetSessionPlaytimeMinutes(ServiceCall call) =>
-        await OverrideUserCallAsync(call, new PyInt(0));
+        await OverrideUserCallAsync(call, new PyInt(call.Session.Elapsed.Ticks / TimeSpan.TicksPerMinute));
 
     [Method("GetCreateDate")]
     public async ValueTask<PyValue> GetCreateDate(ServiceCall call)
     {
         if (await UserOverrideAsync(call).ConfigureAwait(false) is { } overridden) return overridden;
-        var characterId = call.Session.CharacterId ?? 0;
-        var fileTime = characterId > 0 && readCharacterCreateFileTime is not null
-            ? await readCharacterCreateFileTime(characterId, call.Cancellation).ConfigureAwait(false)
+        var userId = call.Session.UserId ?? 0;
+        var fileTime = userId > 0 && readAccountCreateFileTime is not null
+            ? await readAccountCreateFileTime(userId, call.Cancellation).ConfigureAwait(false)
             : null;
         return Py.FileTimeLong(fileTime ?? OldAccountCreateFileTime);
     }

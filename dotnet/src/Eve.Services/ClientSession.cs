@@ -28,7 +28,19 @@ public sealed class ClientSession
     private TaskCompletionSource? _locationChange;
     private int _locationChanges;
 
-    public ClientSession(IPacketSink? sink = null) => Sink = sink;
+    private readonly TimeProvider _clock;
+    private readonly long _openedAt;
+
+    public ClientSession(IPacketSink? sink = null) : this(sink, TimeProvider.System) { }
+
+    public ClientSession(IPacketSink? sink, TimeProvider timeProvider)
+    {
+        Sink = sink;
+        _clock = timeProvider;
+        _openedAt = _clock.GetTimestamp();
+    }
+
+    public TimeSpan Elapsed => _clock.GetElapsedTime(_openedAt);
 
     public IReadOnlySet<Guid> SecureContainerGrants()
     {

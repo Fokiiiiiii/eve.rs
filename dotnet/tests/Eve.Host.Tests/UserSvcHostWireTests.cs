@@ -11,6 +11,27 @@ namespace Eve.Host.Tests;
 public sealed class UserSvcHostWireTests
 {
     [PgFact]
+    public async Task Registered_login_reads_use_the_account_and_the_unindexed_security_descriptor()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var userId = await rig.CreateAccountAsync();
+        var session = new ClientSession { UserId = userId };
+        var accounts = new Eve.Identity.PgAccountDirectory(rig.Source, new Eve.Identity.AccountOptions(), rig.IdentitySchema);
+        var account = Assert.IsType<Eve.Identity.AccountInfo>(await accounts.FindAsync(checked((uint)userId), default));
+        var user = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("userSvc"));
+        var created = new PyLong(account.CreatedAt.UtcDateTime.ToFileTimeUtc());
+        Assert.Equal(created, await Call(user, session, "GetCreateDate"));
+        Assert.Equal(new PyInt(0), await Call(user, session, "GetSessionPlaytimeMinutes"));
+
+        var map = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("map"));
+        var changes = await Call(map, session, "GetSecurityModifiedSystems");
+        Assert.Equal(Py.CRowset(Eve.Services.Core.SecurityMgrService.ModifiedSystemsDescriptor, []), changes);
+
+        session.CharacterId = await rig.CreateCharacterAsync();
+        Assert.Equal(created, await Call(user, session, "GetCreateDate"));
+    }
+
+    [PgFact]
     public async Task Registered_user_service_replies_match_the_v24_consumers()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
@@ -84,7 +105,7 @@ public sealed class UserSvcHostWireTests
         var token = Assert.IsType<PyStr>(await Call(userSvc, session, "GetUserToken"));
         Assert.NotEmpty(token.Value);
         Assert.Equal(PyBool.True, await Call(userSvc, session, "ReportBot", new PyLong(characterId + 1)));
-        Assert.Equal(PyBool.False, await Call(userSvc, session, "ReportISKSpammer",
+        Assert.Equal(PyBool.True, await Call(userSvc, session, "ReportISKSpammer",
             new PyLong(characterId + 1), new PyStr("local"), new PyList([])));
 
         Assert.Equal(PyBool.True, await Call(userSvc, session, "UserLogOffCharacter"));

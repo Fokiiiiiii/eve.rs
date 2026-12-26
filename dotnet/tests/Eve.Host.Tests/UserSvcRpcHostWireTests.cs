@@ -338,6 +338,80 @@ public partial class HostServerTests
         Assert.Equal(2, problems.Count);
     }
 
+    [Fact]
+    public async Task User_service_reports_account_age_and_elapsed_minutes_across_character_changes()
+    {
+        const long created = 133_801_234_567_890_123;
+        var clock = new PlaytimeClock();
+        var registry = new ServiceRegistry();
+        registry.Register(new RedeemService(new WireRedeemCallbacks(),
+            readAccountCreateFileTime: (id, _) => ValueTask.FromResult<long?>(id == 7 ? created : null)));
+        var service = Assert.IsAssignableFrom<IService>(registry.Lookup("userSvc"));
+        var session = new ClientSession(null, clock) { UserId = 7 };
+
+        async Task<PyValue> Read(string method)
+        {
+            var result = await service.CallAsync(new ServiceCall { Session = session, Method = method, Args = [] });
+            return MarshalCodec.Decode(MarshalCodec.Encode(result));
+        }
+
+        Assert.Equal(new PyLong(created), await Read("GetCreateDate"));
+        clock.Seconds = 59;
+        session.CharacterId = 42;
+        Assert.Equal(new PyInt(0), await Read("GetSessionPlaytimeMinutes"));
+        clock.Seconds = 60;
+        Assert.Equal(new PyInt(1), await Read("GetSessionPlaytimeMinutes"));
+        session.CharacterId = 43;
+        clock.Seconds = 7_259;
+        Assert.Equal(new PyInt(120), await Read("GetSessionPlaytimeMinutes"));
+        Assert.Equal(new PyLong(created), await Read("GetCreateDate"));
+        session = new ClientSession(null, clock) { UserId = 7 };
+        Assert.Equal(new PyInt(0), await Read("GetSessionPlaytimeMinutes"));
+    }
+
+    [Fact]
+    public async Task Chat_spam_reports_wait_for_storage_and_preserve_the_channel_and_messages()
+    {
+        var saved = new List<InGameReportSubmission>();
+        var registry = new ServiceRegistry();
+        var user = new RedeemService(new WireRedeemCallbacks());
+        registry.Register(user);
+        var service = Assert.IsAssignableFrom<IService>(registry.Lookup("userSvc"));
+        var session = new ClientSession { UserId = 7, CharacterId = 42 };
+        ValueTask<PyValue> Report(long target, PyValue channel, params PyValue[] messages) =>
+            service.CallAsync(new ServiceCall
+            {
+                Session = session, Method = "ReportISKSpammer",
+                Args = [new PyLong(target), channel, new PyList(messages)],
+            });
+
+        Assert.Same(PyBool.False, await Report(43, new PyStr("local")));
+        user.SubmitInGameReport = (_, _) => throw new IOException("Storage unavailable");
+        await Assert.ThrowsAsync<IOException>(() => Report(43, new PyStr("local")).AsTask());
+        user.SubmitInGameReport = (report, _) =>
+        {
+            saved.Add(report);
+            return ValueTask.CompletedTask;
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Report(42, new PyStr("local")).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Report(43, new PyStr("local"), new PyInt(1)).AsTask());
+        Assert.Empty(saved);
+        Assert.Same(PyBool.True, await Report(43, new PyStr("local"),
+            new PyWString("latest \u2605"), new PyBytes("earlier"u8.ToArray())));
+        Assert.Equal(new InGameReportSubmission("ReportISKSpammer", "isk_spam", 42, 7, 43, "",
+            ChatChannel: "local", ChatContent: "latest \u2605\nearlier"), Assert.Single(saved));
+        Assert.Same(PyBool.True, await Report(44, new PyLong(123)));
+        Assert.Equal("123", saved[1].ChatChannel);
+        Assert.Equal("", saved[1].ChatContent);
+    }
+
+    private sealed class PlaytimeClock : TimeProvider
+    {
+        public long Seconds { get; set; }
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Seconds;
+    }
+
     private sealed class WireRedeemCallbacks : IRedeemCallbacks
     {
         public PyValue? LastClaimTokens { get; private set; }

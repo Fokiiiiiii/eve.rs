@@ -98,7 +98,7 @@ public sealed partial class InGameReportService(SubmitInGameReportCallback? subm
         return result > 0;
     }
 
-    private static bool TryText(PyValue value, out string text)
+    internal static bool TryText(PyValue value, out string text)
     {
         switch (value)
         {

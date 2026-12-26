@@ -12,17 +12,18 @@ namespace Eve.Services.Core;
 [Service("securityMgr")]
 public sealed partial class SecurityMgrService
 {
-    private static PyValue EmptyModifiedSystems()
-    {
-        var descriptorHeader = new PyObjectEx(ObjectExKind.Ex1,
+    public static Descriptor ModifiedSystemsDescriptor { get; } = Descriptor.FromHeader(
+        new PyObjectEx(ObjectExKind.Ex1,
             Py.Tuple(new PyToken("blue.DBRowDescriptor"), Py.Tuple(Py.Tuple(
                 Py.Tuple(new PyStr("solarSystemID"), new PyInt(0x03)),
                 Py.Tuple(new PyStr("security"), new PyInt(0x05)),
-                Py.Tuple(new PyStr("modifiedSecurity"), new PyInt(0x05))))), [], []);
-        var descriptor = Descriptor.FromHeader(descriptorHeader);
+                Py.Tuple(new PyStr("modifiedSecurity"), new PyInt(0x05))))), [], []));
+
+    private static PyValue EmptyModifiedSystems()
+    {
         return new PyObjectEx(ObjectExKind.Ex2,
             Py.Tuple(Py.Tuple(new PyToken("carbon.common.script.sys.crowset.CIndexedRowset")),
-                Py.Dict(("header", descriptor.Header), ("columnName", new PyStr("solarSystemID")))), [], []);
+                Py.Dict(("header", ModifiedSystemsDescriptor.Header), ("columnName", new PyStr("solarSystemID")))), [], []);
     }
 
     [Method("get_modified_systems")]

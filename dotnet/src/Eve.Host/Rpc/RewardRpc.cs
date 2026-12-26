@@ -104,10 +104,10 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.Core.RedeemService(
                 storeRuntime,
                 async (userId, ct) => (await accounts.FindAsync(checked((uint)userId), ct))?.UserName,
-                async (characterId, ct) =>
+                async (userId, ct) =>
                 {
-                    var character = await characters.GetAsync(characterId, ct);
-                    return character?.CreatedAt.UtcDateTime.ToFileTimeUtc();
+                    var account = await accounts.FindAsync(checked((uint)userId), ct);
+                    return account is null || account.CreatedAt == default ? null : account.CreatedAt.UtcDateTime.ToFileTimeUtc();
                 },
                 async (call, ct) =>
                 {

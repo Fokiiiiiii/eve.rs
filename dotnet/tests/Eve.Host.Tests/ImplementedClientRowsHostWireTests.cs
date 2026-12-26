@@ -26,34 +26,55 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task Character_selection_indexes_the_map_security_rowset_by_system_before_character_entry()
+    {
+        await using var source = NpgsqlDataSource.Create("Host=localhost;Timeout=1");
+        var service = SecurityMap(source);
+        var registry = new ServiceRegistry();
+        registry.Register(service);
+        var registered = Assert.IsAssignableFrom<IService>(registry.Lookup("map"));
+        Assert.True(registered.HasMethod("GetSecurityModifiedSystems"));
+        var value = await registered.CallAsync(new ServiceCall
+        {
+            Session = new ClientSession { UserId = 7 },
+            Method = "GetSecurityModifiedSystems",
+            Args = [],
+        });
+        AssertSecurityChanges(MarshalCodec.Decode(MarshalCodec.Encode(value)));
+    }
+
+    [Fact]
     public async Task Map_security_modified_systems_returns_the_empty_indexable_client_rowset_through_the_host()
     {
         await using var source = NpgsqlDataSource.Create("Host=localhost;Timeout=1");
-        var map = new MapService(new Eve.ReadSide.ReadSide(source), () => FixedNowMs)
-        {
-            ReadDataHook = call => ValueTask.FromResult<PyValue?>(
-                call.Method == "GetSecurityModifiedSystems"
-                    ? Py.Rowset(["solarSystemID"], [])
-                    : null),
-        };
-        var service = new IncursionAnomalyService(
+        var service = SecurityMap(source);
+        Start(configure: registry => registry.Register(service), strictRpc: true);
+        var (front, open) = await OpenFrontAsync();
+        AssertSecurityChanges(await HostRpcAsync(front, open, 1, "map", "GetSecurityModifiedSystems"));
+    }
+
+    private static IService SecurityMap(NpgsqlDataSource source) =>
+        new MapAccessGuardService(new IncursionAnomalyService(
             "map",
             _ => ValueTask.FromResult<IReadOnlyList<JsonObject>>([]),
             (_, _) => ValueTask.FromResult<IReadOnlyList<JsonObject>>([]),
-            fallback: map,
-            nowUnixMs: () => FixedNowMs);
-        Start(configure: registry => registry.Register(service), strictRpc: true);
-        var front = await Handshaken(await ConnectAsync());
-        var open = Open();
-        await front.SendAsync(open);
-        _ = await front.ReceiveAsync();
+            fallback: new MapService(new Eve.ReadSide.ReadSide(source), () => FixedNowMs),
+            nowUnixMs: () => FixedNowMs), _ => false);
 
-        var result = Assert.IsType<PyObject>(
-            await HostRpcAsync(front, open, 1, "map", "GetSecurityModifiedSystems"));
-        Assert.Equal("eve.common.script.sys.rowset.Rowset", WireText(result.Name));
-        Assert.Equal(["solarSystemID"], Assert.IsType<PyList>(WireField(result, "header")).Items.Select(WireText));
-        Assert.Equal(new PyToken("util.Row"), WireField(result, "RowClass"));
-        Assert.Empty(Assert.IsType<PyList>(WireField(result, "lines")).Items);
+    private static void AssertSecurityChanges(PyValue? value)
+    {
+        var result = Assert.IsType<PyObjectEx>(value);
+        Assert.Equal(ObjectExKind.Ex2, result.Kind);
+        var header = Assert.IsType<PyTuple>(result.Header).Items;
+        Assert.Equal(new PyToken("carbon.common.script.sys.crowset.CRowset"),
+            Assert.Single(Assert.IsType<PyTuple>(header[0]).Items));
+        var entry = Assert.Single(Assert.IsType<PyDict>(header[1]).Entries);
+        Assert.Equal("header", WireText(entry.Key));
+        var columns = Descriptor.FromHeader(entry.Value).Columns;
+        Assert.Equal(["solarSystemID", "security", "modifiedSecurity"], columns.Select(column => column.Name));
+        Assert.Equal([3L, 5L, 5L], columns.Select(column => column.DbType));
+        Assert.Empty(result.List);
+        Assert.Empty(result.Dict);
     }
 
     [Fact]

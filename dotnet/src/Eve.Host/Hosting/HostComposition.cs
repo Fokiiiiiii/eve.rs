@@ -726,8 +726,8 @@ internal static class HostComposition
         }
         foreach (var service in characterServices)
         {
-            if (service is RedeemService userService && inGameReportStore is { } botReports)
-                userService.SubmitBotReport = botReports.SubmitAsync;
+            if (service is RedeemService userService && inGameReportStore is { } reports)
+                userService.SubmitInGameReport = reports.SubmitAsync;
             registry.Register(service);
         }
         if (characterServices.Count == 0)

@@ -21,7 +21,7 @@ public sealed class RedeemUserSvcCompatibilityTests
         var service = (IService)(object)new RedeemService(
             new FakeCallbacks(),
             (userId, _) => ValueTask.FromResult<string?>(userId == 35 ? "capsuleer" : null),
-            (characterId, _) => ValueTask.FromResult<long?>(characterId == 90000003 ? 133801234567890123 : null),
+            (userId, _) => ValueTask.FromResult<long?>(userId == 35 ? 133801234567890123 : null),
             (call, _) => ValueTask.FromResult<PyValue?>(call.Method == "GetUserToken" ? new PyStr("issued-token") : null));
         string[] methods =
         [

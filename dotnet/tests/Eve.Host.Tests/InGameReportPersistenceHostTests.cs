@@ -115,6 +115,36 @@ public sealed class InGameReportPersistenceHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Registered_spam_report_survives_restart_with_the_original_evidence()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        _host = await HostComposition.BuildAsync(Settings());
+        var service = Assert.IsAssignableFrom<IService>(_host.Registry.Lookup("userSvc"));
+        var reporter = new ClientSession { UserId = 77, CharacterId = 42 };
+        var entries = new PyList([new PyWString("newest"), new PyStr("earlier")]);
+        Assert.Same(PyBool.True, await service.CallAsync(Call(reporter, "ReportISKSpammer",
+            new PyInt(43), new PyStr("local"), entries)));
+        Assert.Equal(1L, await ReportCountAsync(source));
+        await _host.ShutdownAsync();
+        _host = null;
+        _host = await HostComposition.BuildAsync(Settings());
+        var schema = Schema("EVE_SUPPORT_SCHEMA");
+        await using var command = source.CreateCommand($"""
+            SELECT reporter_character_id, reporter_account_id, target_character_id, chat_channel, chat_content
+            FROM "{schema}".ingame_reports
+            WHERE method_name = 'ReportISKSpammer' AND report_type = 'isk_spam' AND state = 'open'
+            """);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(42L, reader.GetInt64(0));
+        Assert.Equal(77L, reader.GetInt64(1));
+        Assert.Equal(43L, reader.GetInt64(2));
+        Assert.Equal("local", reader.GetString(3));
+        Assert.Equal("newest\nearlier", reader.GetString(4));
+        Assert.False(await reader.ReadAsync());
+    }
+
+    [PgFact]
     public async Task Registered_ingame_reports_are_durable_and_preserve_the_client_payload()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;

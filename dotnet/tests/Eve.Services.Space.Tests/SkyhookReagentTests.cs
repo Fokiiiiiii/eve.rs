@@ -314,7 +314,7 @@ public sealed class SkyhookReagentTests
         var settings = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, registry, "GetSettingsInfo", new PyLong(id)));
         Assert.Equal(6, settings.Items.Count);
         Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, registry, "UpdateSettings", new PyLong(id),
-            new PyInt(17), settings.Items[1], settings.Items[2], settings.Items[3], settings.Items[4], settings.Items[5]));
+            new PyInt(17), new PyObject(new PyStr("utillib.KeyVal"), Assert.IsType<PyObject>(settings.Items[1]).Args), settings.Items[2], settings.Items[3], settings.Items[4], settings.Items[5]));
         Assert.Equal(17, service.Get(id)!.Settings!.ReinforceHour);
 
         rig.Now += 1_800_000 + 3_600_000;

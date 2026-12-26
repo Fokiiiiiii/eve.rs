@@ -140,7 +140,7 @@ public sealed partial class PlanetOrbitalRegistryService(
     private static Customs.OwnerTaxRates TaxRates(PyValue value)
     {
         if (value is not PyObject { Args: PyDict rates } keyVal ||
-            JsSemantics.StringValue(keyVal.Name) != "util.KeyVal")
+            JsSemantics.StringValue(keyVal.Name) is not ("utillib.KeyVal" or "util.KeyVal"))
             throw InvalidSettings();
         return new Customs.OwnerTaxRates(
             Rate(rates, "corporation"), Rate(rates, "alliance"), Rate(rates, "standingHigh"),

@@ -371,6 +371,42 @@ fn a_lit_cynosural_field_is_told_to_the_host_with_its_place_and_its_whole_life()
 }
 
 #[test]
+fn a_restored_needlejack_is_a_local_owned_trace_with_a_single_removal() {
+    let (mut scene, t) = crowd();
+    let ship = &scene.pilots[&A].ship;
+    let owner = ship.spec.character_id;
+    let p = ship.position;
+    let id = DEPLOYABLE_ID_BASE + 901;
+    let trace = crate::link::DeployedPlacement {
+        solar_system_id: scene.solar_system_id(),
+        deployable_id: id,
+        name: "Needlejack Trace".to_string(),
+        type_id: 53_451,
+        group_id: 1_991,
+        position: [p.x, p.y, p.z],
+        radius: 500.0,
+        owner_id: owner,
+        corporation_id: 0,
+        alliance_id: 0,
+        ship_id: ship.spec.ship_id,
+        lifetime_ms: 90_000.0,
+    };
+    let shown = scene.restore_field(trace.clone(), t);
+    assert!(shown.iter().any(|out| format!("{out:?}").contains("AddBalls2")));
+    let ball = &scene.deployables[&id];
+    assert_eq!(ball.role, Role::FilamentTrace);
+    assert_eq!(category_of(ball), 2);
+    assert_eq!(ball.owner_id, owner);
+    assert!(scene.restore_field(trace, t + SECOND).is_empty());
+    assert_eq!(scene.deployables[&id].ends_at, t + 90 * SECOND);
+    let active = SlimValue::Tuple(vec![SlimValue::Bool(true), SlimValue::None]);
+    let update = scene.set_slim_field(id, "component_activate".into(), active, t + 30 * SECOND);
+    assert!(update.iter().any(|out| format!("{out:?}").contains("component_activate")));
+    assert!(!scene.remove_field(id, t + 31 * SECOND).is_empty());
+    assert!(scene.remove_field(id, t + 32 * SECOND).is_empty());
+}
+
+#[test]
 fn a_field_the_host_puts_back_after_a_restart_lives_what_was_left_and_is_removed_on_request() {
     let (mut scene, t) = crowd();
     let a = scene.pilots[&A].ship.position;

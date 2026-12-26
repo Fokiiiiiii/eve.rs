@@ -64,6 +64,8 @@ pub enum Role {
     },
     /// A cynosural field (the field types of the generators, group 2020 or 897): it lives until its lifetime is up, and does nothing else. Lit where its ship is.
     CynoField,
+    /// A local filament gate. The host owns its activation, traversal and expiry.
+    FilamentTrace,
     /// A hackable container belonging to a persisted cosmic site.
     SiteContainer,
     /// The beacon of a site every pilot of the system may warp to (an incursion's sites): the client finds the site by this ball, wherever its ship is.
@@ -145,6 +147,7 @@ impl Role {
             | Self::JumpBridge { .. }
             | Self::Beacon => true,
             Self::CynoField
+            | Self::FilamentTrace
             | Self::SiteContainer
             | Self::SiteBeacon
             | Self::MobileWarpSource { .. }
@@ -265,7 +268,7 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::WarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::Bomb { .. } => (Kind::Missile, LegacyMode::Stop),
         Role::Beacon | Role::SiteContainer => (Kind::Container, LegacyMode::Stop),
-        Role::CynoField | Role::SiteBeacon => (Kind::Other, LegacyMode::Stop),
+        Role::CynoField | Role::FilamentTrace | Role::SiteBeacon => (Kind::Other, LegacyMode::Stop),
         Role::ScanProbe => (Kind::Other, LegacyMode::Stop),
         Role::MobileWarpSource { .. } => (Kind::WarpDisruptionProbe, LegacyMode::Stop),
         Role::MobileUtility { .. }
@@ -342,7 +345,7 @@ pub(crate) fn slim_value(value: &SlimValue) -> Value {
 /// The category of a deployable's ball (EVE.js: a mobile deployable is category 22, a beacon and a field keep their own).
 fn category_of(deployable: &Deployable) -> i32 {
     match &deployable.role {
-        Role::Beacon | Role::SiteBeacon => BEACON_CATEGORY,
+        Role::Beacon | Role::FilamentTrace | Role::SiteBeacon => BEACON_CATEGORY,
         Role::CynoField => CYNO_FIELD_CATEGORY,
         Role::SiteContainer => {
             site_container_category(deployable.spec.group_id).expect("site container group")
@@ -1161,6 +1164,8 @@ impl Scene {
             },
             role: if site_container_category(placement.group_id).is_some() {
                 Role::SiteContainer
+            } else if placement.group_id == 1991 {
+                Role::FilamentTrace
             } else if is_site_beacon_group(placement.group_id) {
                 Role::SiteBeacon
             } else {

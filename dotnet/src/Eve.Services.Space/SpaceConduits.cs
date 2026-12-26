@@ -10,7 +10,7 @@ using Npgsql;
 namespace Eve.Services.Space;
 
 /// <summary>
-/// radius through to a cynosural field of its fleet; a conduit jump costs isotopes a light year, not by mass). The numbers are the SDE's (the hull's 3131, 3133 and
+/// A fleet conduit uses the anchor hull for fuel and capacity and its generator for passenger eligibility.
 /// </summary>
 public sealed class SpaceConduits(
     CharacterShips ships,
@@ -32,15 +32,15 @@ public sealed class SpaceConduits(
     /// <c>CmdGroupJumpToFleetModuleBeacon</c>, or the deployable variant by the field's id).
     /// </summary>
     public Task<PyValue> GroupJumpAsync(
-        ClientSession session, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken) =>
-        GroupJumpCoreAsync(session, fieldId, destinationSystem, boundObjectId, null, cancellationToken);
+        ClientSession session, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken, long? lighterId = null) =>
+        GroupJumpCoreAsync(session, fieldId, destinationSystem, boundObjectId, null, cancellationToken, lighterId);
 
     public Task<PyValue> GroupJumpToStructureBeaconAsync(
         ClientSession session, long structureId, int structureTypeId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken) =>
         GroupJumpCoreAsync(session, structureId, destinationSystem, boundObjectId, structureTypeId, cancellationToken);
 
     private async Task<PyValue> GroupJumpCoreAsync(
-        ClientSession session, long fieldId, int destinationSystem, string? boundObjectId, int? structureTypeId, CancellationToken cancellationToken)
+        ClientSession session, long fieldId, int destinationSystem, string? boundObjectId, int? structureTypeId, CancellationToken cancellationToken, long? lighterId = null)
     {
         if (session.CharacterId is not { } character || session.GetInt("shipid") is not { } shipId || shipId <= 0)
             throw Refusal("DeniedShipChanged");
@@ -60,6 +60,7 @@ public sealed class SpaceConduits(
         {
             if (await deployed.GetAsync(fieldId, cancellationToken) is not { } field
                 || !SpaceContainers.IsLitField(field, nowUnixMs())
+                || lighterId is { } lighter && (field.Kind != SpaceContainers.CynoFieldKind || field.OwnerId != lighter || field.ActivateAtMs > nowUnixMs())
                 || field.SolarSystemId != destinationSystem
                 || field.SolarSystemId == origin)
                 throw Notify("That cynosural field is not lit.");
@@ -87,11 +88,14 @@ public sealed class SpaceConduits(
             throw Notify("Your ship is not capable of performing a conduit jump.");
 
         var passengerAttribute = (int)hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute);
-        if (hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitEnableAttribute) <= 0 || passengerAttribute <= 0)
+        var industrial = hull.GroupId == JumpDriveRules.CapitalIndustrialGroup;
+        if (industrial || hull.Attributes.GetValueOrDefault(JumpDriveRules.ConduitEnableAttribute) <= 0 || passengerAttribute <= 0)
         {
             var fitted = await ships.FittedModulesAsync(character, shipId, cancellationToken);
             var moduleStatesById = await moduleStates.StatesAsync(fitted.Select(module => module.ItemId), cancellationToken);
             var generator = fitted.FirstOrDefault(module => moduleStatesById[module.ItemId] == ItemState.Online
+                && (!industrial || module.TypeId == JumpDriveRules.IndustrialGeneratorType
+                    && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute) == Effects.ModuleAttributes.IsIndustrialJumpConduitPassenger)
                 && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitEnableAttribute) > 0
                 && module.Attributes.GetValueOrDefault(JumpDriveRules.ConduitPassengerRequirementAttribute) > 0
                 && (module.Attributes.GetValueOrDefault(1298) == hull.GroupId || module.Attributes.GetValueOrDefault(1299) == hull.GroupId));
@@ -114,7 +118,7 @@ public sealed class SpaceConduits(
         var calibration = await LevelAsync(JumpDriveRules.CalibrationSkill, character, cancellationToken);
         if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
             throw Notify("That cynosural field is out of your jump drive's range.");
-        var quantity = JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear);
+        var quantity = Math.Max(1, JumpDriveRules.FuelQuantity(lightYears, fuelPerLightYear));
         if (await ships.FuelHeldAsync(character, shipId, (int)fuelType, cancellationToken) < quantity)
             throw Notify("Your ship does not have enough jump fuel.");
 

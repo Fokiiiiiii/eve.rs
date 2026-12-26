@@ -717,6 +717,8 @@ internal static class HostComposition
             localizationTextChanges: HostConfiguration.ParseLocalizationTextChanges(Env("EVE_LOCALIZATION_TEXT_CHANGES", "")),
             calendarCspaBilling: calendarCspaBilling))
         {
+            if (service is NodeGraphService graphs && characterServices.Count != 0)
+                CharacterServicesComposition.SingleRegisteredService<AirNpeService>(characterServices).Graphs = graphs;
             registry.Register(service);
         }
         foreach (var service in characterServices)

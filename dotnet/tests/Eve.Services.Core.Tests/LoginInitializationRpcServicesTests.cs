@@ -112,6 +112,64 @@ public sealed class LoginInitializationRpcServicesTests
     }
 
     [Fact]
+    public async Task Active_air_graph_routes_the_owned_blackboard_and_stops_after_a_persisted_skip()
+    {
+        var sink = new PacketSink();
+        var session = new ClientSession(sink) { CharacterId = 42, UserId = 1, ClientId = 2 };
+        session.Set("solarsystemid2", new PyInt(30000001));
+        var messages = new List<NodeGraphRequest>();
+        var graphs = new NodeGraphService((request, _) =>
+        {
+            messages.Add(request);
+            return ValueTask.CompletedTask;
+        });
+        var service = new AirNpeService(() => "tutorial",
+            (_, _) => Task.FromResult<AirNpeCharacterState?>(new("tutorial", 1, 60000001, 30000001)),
+            (_, _, _) => Task.FromResult<int?>(3)) { Graphs = graphs };
+
+        IReadOnlyList<PyValue> Args(int index, string name)
+        {
+            var packet = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(sink.Packets[index]).Args).Items;
+            var destination = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet[2]).Args).Items;
+            Assert.Contains(new PyStr(name), destination);
+            Assert.Contains(new PyStr("charid"), destination);
+            var body = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyTuple>(packet[4]).Items));
+            var notification = Assert.IsType<PyTuple>(MarshalCodec.DecodeExact(Assert.IsType<PyBuffer>(body.Items[1]).Value));
+            return Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(notification.Items[1]).Items[1]).Items;
+        }
+
+        await service.CallAsync(Call("get_air_npe_state", session));
+        await service.CallAsync(Call("get_air_npe_state", session));
+        Assert.Equal(2, sink.Packets.Count);
+        var start = Args(0, "OnStartClientNodeGraph");
+        Assert.Equal(new PyInt(716), start[0]);
+        var client = start[1];
+        var server = Field(Assert.IsType<PyDict>(start[2]), "server_graph_instance_id");
+        Assert.NotEqual(server, client);
+        var message = Args(1, "OnClientNodeGraphMessage");
+        Assert.Equal(client, message[0]);
+        Assert.Equal("server_start_scene", Eve.Macho.JsSemantics.StringValue(message[1]));
+        Assert.Equal("1.1", Eve.Macho.JsSemantics.StringValue(message[2]));
+        session.ChangeLocally(("solarsystemid2", new PyInt(30000002)));
+        var update = Args(2, "OnClientNodeGraphUpdate");
+        Assert.Equal(client, update[0]);
+        Assert.Equal(new PyInt(30000002), Field(Assert.IsType<PyDict>(update[1]), "solar_system_id"));
+
+        ValueTask<PyValue> Read(PyValue instance) => graphs.ProcessClientBlackboardRequest(
+            Call("process_client_blackboard_request", session, start[0], instance, new PyStr("solar_system_id")));
+        Assert.Equal(new PyInt(30000002), await Read(server));
+        Assert.Same(PyNone.Instance, await Read(client));
+        messages.Clear();
+        foreach (var instance in new[] { client, server })
+            await graphs.ProcessClientGraphMessage(Call("process_client_graph_message", session, start[0], instance,
+                new PyBytes("client_action"u8.ToArray()), new PyStr("warp")));
+        Assert.Single(messages);
+        await service.CallAsync(Call("skip_air_npe", session));
+        Assert.Equal(client, Assert.Single(Args(3, "OnStopClientNodeGraph")));
+        Assert.Same(PyNone.Instance, await Read(server));
+    }
+
+    [Fact]
     public async Task Air_npe_cinematic_mode_is_enabled_and_reports_completed_state()
     {
         var service = new AirNpeService(

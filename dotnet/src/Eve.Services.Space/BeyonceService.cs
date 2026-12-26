@@ -1011,13 +1011,13 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
     }
 
     /// <summary>
-    /// <c>CmdGroupJumpToFleetModuleBeacon(charID, beaconID, solarsystemID)</c>: the Black Ops makes a conduit jump to the cynosural field a fleet member lit,
+    /// <c>CmdGroupJumpToFleetModuleBeacon(charID, beaconID, solarsystemID)</c>: the anchor makes a conduit jump to the cynosural field a fleet member lit,
     /// and the fleet ships in its 10 km go with it.
     /// </summary>
     [Method("CmdGroupJumpToFleetModuleBeacon")]
     public async ValueTask<PyValue> CmdGroupJumpToFleetModuleBeacon(ServiceCall call) =>
-        _binding.Owns(call) && space.Conduits is { } conduits && Number(call.Arg(1)) is { } beacon && Number(call.Arg(2)) is { } system
-            ? await conduits.GroupJumpAsync(call.Session, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation)
+        _binding.Owns(call) && space.Conduits is { } conduits && Number(call.Arg(0)) is { } lighter && Number(call.Arg(1)) is { } beacon && Number(call.Arg(2)) is { } system
+            ? await conduits.GroupJumpAsync(call.Session, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation, (long)lighter)
             : None;
 
     /// <summary>

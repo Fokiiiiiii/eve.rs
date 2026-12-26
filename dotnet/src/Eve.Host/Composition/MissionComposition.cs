@@ -87,7 +87,11 @@ internal sealed partial class CharacterServicesComposition
     async Task<AirNpeCharacterState?> ReadAirNpeCharacterStateAsync(long characterId, CancellationToken cancellationToken)
     {
         var character = await characters.GetAsync(characterId, cancellationToken);
-        return character is null ? null : new AirNpeCharacterState(character.TutorialEntryMode, character.AirNpeState);
+        if (character is null)
+            return null;
+        var birth = character.AirNpeState == 1 && catalog.SchoolFor(character.SchoolId, character.RaceId) is { } school
+            ? catalog.StarterForSchool(school) : null;
+        return new AirNpeCharacterState(character.TutorialEntryMode, character.AirNpeState, birth?.StationId, birth?.SolarSystemId);
     }
 
     async ValueTask<Eve.Services.Core.ShipStanceChange?> SetShipStanceAsync(

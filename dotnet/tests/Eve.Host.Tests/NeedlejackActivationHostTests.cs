@@ -30,7 +30,7 @@ public sealed class NeedlejackActivationHostTests
     private const int CapitalSizeAttributeId = 1785;
 
     [PgFact]
-    public async Task Host_registration_uses_noise_and_signal_activity_and_moves_the_consumed_stack_once()
+    public async Task Host_registration_opens_one_owned_trace_before_moving_the_linked_fleet()
     {
         await using var rig = await AbyssalHostFlowTests.Rig.Create();
         using var fixture = await SetupAsync(rig);
@@ -46,7 +46,7 @@ public sealed class NeedlejackActivationHostTests
             var linkedRun = await rig.CreateRun(enter: false);
             var linkedSession = await rig.ConnectPublic(linkedRun);
             var linkedCharacterId = linkedRun.Data.CreatorCharacterId;
-            var sourceSystemId = run.Data.SpaceLocationId;
+            var sourceSystemId = checked((int)session.GetInt("solarsystemid")!.Value);
             var activityCandidates = candidates.Where(system => system.Id != sourceSystemId).ToArray();
             Assert.True(activityCandidates.Length > 2);
             var activeSystem = activityCandidates[^1];
@@ -68,6 +68,21 @@ public sealed class NeedlejackActivationHostTests
             var call = ActivateCall(session, filamentId, 10 + mode);
             Assert.Equal(PyNone.Instance, await fixture.Service.CallAsync(call));
 
+            var opened = rig.Now;
+            var trace = await TraceAsync(rig, session);
+            Assert.Equal(53451, trace.TypeId);
+            Assert.Equal(opened + (long)fixture.Dogma.Type(filamentTypeId)!.Attributes[5783] * 1000, trace.ActivateAtMs);
+            Assert.Equal(sourceSystemId, session.GetInt("solarsystemid"));
+            Assert.Equal(sourceSystemId, linkedSession.GetInt("solarsystemid"));
+            Assert.Equal(1, (await rig.Items.GetAsync(filamentId))!.Quantity);
+            Assert.Equal(new[] { "OnItemChange", "OnPvpTimerUpdate", "OnPvpTimerUpdate" }, rig.MessageOrder);
+            AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, session, trace)), 22);
+            rig.Now = trace.ActivateAtMs;
+            AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, linkedSession, trace)), 3);
+            Assert.Equal(PyNone.Instance, await Jump(rig, session, trace));
+            Assert.Null(await new PgDeployedStore(rig.Source, rig.Schemas[4]).GetAsync(trace.DeployableId));
+            AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, session, trace)), 22);
+
             var ship = (await rig.Items.GetAsync(run.Data.CreatorShipId))!;
             var linkedShip = (await rig.Items.GetAsync(linkedRun.Data.CreatorShipId))!;
             var item = (await rig.Items.GetAsync(filamentId))!;
@@ -78,16 +93,76 @@ public sealed class NeedlejackActivationHostTests
             Assert.Equal(expectedDestination, linkedShip.LocationId);
             Assert.Equal(expectedDestination, linkedSession.GetInt("solarsystemid"));
             Assert.Equal(1, item.Quantity);
-            Assert.Equal(rig.Now + CombatState.PvpDurationMs, timer.PvpUntilMs);
+            Assert.Equal(opened + CombatState.PvpDurationMs, timer.PvpUntilMs);
             Assert.Equal(expectedDestination, timer.SolarSystemId);
-            Assert.Equal(rig.Now + CombatState.PvpDurationMs, linkedTimer.PvpUntilMs);
+            Assert.Equal(opened + CombatState.PvpDurationMs, linkedTimer.PvpUntilMs);
             Assert.Equal(expectedDestination, linkedTimer.SolarSystemId);
             Assert.Equal(new[] { "OnItemChange", "OnItemChange", "SessionChange", "OnItemChange", "SessionChange" }, rig.Order.Take(5));
             Assert.Equal("OnItemChange", rig.ClientNotifications[0]);
-            Assert.Equal(new[] { "OnItemChange", "OnItemChange", "SessionChange", "OnPvpTimerUpdate",
-                "OnItemChange", "SessionChange", "OnPvpTimerUpdate" }, rig.MessageOrder);
+            Assert.Equal(new[] { "OnItemChange", "OnPvpTimerUpdate", "OnPvpTimerUpdate",
+                "OnItemChange", "SessionChange", "OnItemChange", "SessionChange" }, rig.MessageOrder);
             Assert.Equal((ulong)linkedSession.SessionId, fixture.Simulation!.PositionSessions[linkedShip.Id]);
         }
+    }
+
+    [PgFact]
+    public async Task Restored_trace_keeps_its_deadlines_and_rejects_out_of_range_and_expired_component_calls()
+    {
+        await using var rig = await AbyssalHostFlowTests.Rig.Create();
+        using var fixture = await SetupAsync(rig);
+        var run = await rig.CreateRun(enter: false);
+        var session = await rig.ConnectPublic(run);
+        var owner = run.Data.CreatorCharacterId;
+        var ship = run.Data.CreatorShipId;
+        await AddFleetMemberAsync(rig, owner, ship);
+        await fixture.CrimewatchStore.SetSafetyAsync(owner, SafetyLevel.Partial, rig.Now);
+        var type = await FilamentTypeAsync(rig, fixture.Dogma, 0);
+        var item = await CreateFilamentAsync(rig, owner, ship, type, 1);
+        await fixture.Service.CallAsync(ActivateCall(session, item, 81));
+        var trace = await TraceAsync(rig, session);
+        var sim = fixture.Simulation!;
+        Assert.Equal(trace.DeployableId, Assert.Single(sim.Traces).DeployableId);
+        Assert.Equal(new SimSlimInt(Py.FileTimeFromUnixMs(trace.ExpiresAtMs)), sim.Fields["component_decay"]);
+        Assert.Equal(new SimSlimBool(false), Assert.IsType<SimSlimTuple>(sim.Fields["component_activate"]).Items[0]);
+        sim.Traces.Clear();
+        sim.Fields.Clear();
+        var store = new PgDeployedStore(rig.Source, rig.Schemas[4]);
+        using (var containers = new SpaceContainers((ISimulation)rig.Simulator, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.Schemas[4]), new EventBusFacts(rig.Foundations.Events), fixture.Dogma,
+            rig.Space, () => rig.Now, deployed: store, scheduler: rig.Foundations.Scheduler, source: rig.Source))
+        {
+            rig.Now = trace.ActivateAtMs - 1;
+            await containers.RestoreDeployedAsync(trace.SolarSystemId);
+            Assert.Equal((double)(trace.ExpiresAtMs - rig.Now), Assert.Single(sim.Traces).LifetimeMs);
+            Assert.Equal(new SimSlimInt(Py.FileTimeFromUnixMs(trace.ActivateAtMs)),
+                Assert.IsType<SimSlimTuple>(sim.Fields["component_activate"]).Items[1]);
+            rig.Now++;
+            await containers.AnchorAsync(trace.DeployableId);
+            Assert.Equal(new SimSlimBool(true), Assert.IsType<SimSlimTuple>(sim.Fields["component_activate"]).Items[0]);
+        }
+        var park = new BeyonceService(rig.Space, () => rig.Now);
+        var binding = Assert.IsType<PyTuple>(await park.MachoBindObject(new ServiceCall
+        {
+            Session = session, Method = "MachoBindObject", Args = [new PyInt(trace.SolarSystemId), PyNone.Instance],
+        }));
+        var stream = Assert.IsType<PySubStream>(Assert.IsType<PySubStruct>(binding.Items[0]).Value);
+        var oid = Assert.IsType<PyStr>(Assert.IsType<PyTuple>(stream.Decoded).Items[0]).Value;
+        Task<PyValue> Traverse() => park.CallComponentFromClient(new ServiceCall
+        {
+            Session = session, Method = "CallComponentFromClient", BoundObjectId = oid,
+            Args = [new PyLong(trace.DeployableId), new PyStr("filamentSpoolup"), new PyStr("JumpThroughRandomFilamentGate")],
+        }).AsTask();
+        sim.Positions[ship] = [trace.Position[0] + 20_000, trace.Position[1], trace.Position[2]];
+        AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(Traverse), 25);
+        sim.Positions[ship] = trace.Position;
+        rig.Now = trace.ExpiresAtMs;
+        AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(Traverse), 22);
+        using var sweep = new SpaceContainers((ISimulation)rig.Simulator, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.Schemas[4]), new EventBusFacts(rig.Foundations.Events), fixture.Dogma,
+            rig.Space, () => rig.Now, deployed: store);
+        await sweep.ExpireDueAsync(rig.Now);
+        Assert.Null(await store.GetAsync(trace.DeployableId));
+        Assert.Empty(sim.Moves);
     }
 
     [PgFact]
@@ -150,6 +225,9 @@ public sealed class NeedlejackActivationHostTests
 
         Assert.Equal(PyNone.Instance, await fixture.Service.CallAsync(ActivateCall(session, filamentId, 20)));
 
+        var trace = await TraceAsync(rig, session);
+        rig.Now = trace.ActivateAtMs;
+        await Jump(rig, session, trace);
         Assert.Equal(candidates[0].Id, session.GetInt("solarsystemid"));
         Assert.Null(await rig.Items.GetAsync(filamentId));
     }
@@ -278,8 +356,8 @@ public sealed class NeedlejackActivationHostTests
         var linkedShipId = linkedRun.Data.CreatorShipId;
         var sourceSystemId = checked((int)session.GetInt("solarsystemid")!.Value);
         var station = rig.Stations.InSystem(sourceSystemId).First();
-        fixture.Simulation!.Positions[shipId] = [station.X + 1_020_000, station.Y, station.Z];
-        fixture.Simulation.Positions[linkedShipId] = [station.X + 990_000, station.Y, station.Z];
+        fixture.Simulation!.Positions[shipId] = [station.X + 1_002_000, station.Y, station.Z];
+        fixture.Simulation.Positions[linkedShipId] = [station.X + 996_000, station.Y, station.Z];
         await fixture.CrimewatchStore.SetSafetyAsync(characterId, SafetyLevel.Partial, rig.Now);
         await fixture.CrimewatchStore.SetSafetyAsync(linkedCharacterId, SafetyLevel.Partial, rig.Now);
         await AddFleetMemberAsync(rig, characterId, shipId, 3, FleetStore.Leader);
@@ -289,6 +367,9 @@ public sealed class NeedlejackActivationHostTests
 
         Assert.Equal(PyNone.Instance, await fixture.Service.CallAsync(ActivateCall(session, filamentId, 41)));
 
+        var trace = await TraceAsync(rig, session);
+        rig.Now = trace.ActivateAtMs;
+        await Jump(rig, session, trace);
         Assert.Equal(session.GetInt("solarsystemid"), linkedSession.GetInt("solarsystemid"));
         Assert.NotEqual(sourceSystemId, session.GetInt("solarsystemid"));
         Assert.Equal((ulong)linkedSession.SessionId, fixture.Simulation.PositionSessions[linkedShipId]);
@@ -315,19 +396,22 @@ public sealed class NeedlejackActivationHostTests
         fixture.Simulation!.MoveEntered = entered;
         fixture.Simulation.MoveRelease = release;
         var call = ActivateCall(session, filamentId, 46);
-        var first = fixture.Service.CallAsync(call).AsTask();
+        await Task.WhenAll(fixture.Service.CallAsync(call).AsTask(), fixture.Service.CallAsync(call).AsTask());
+        var trace = await TraceAsync(rig, session);
+        rig.Now = trace.ActivateAtMs;
+        var first = Jump(rig, session, trace);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var second = fixture.Service.CallAsync(call).AsTask();
+        var second = Jump(rig, session, trace);
         try
         {
-            await Task.Delay(100);
+            AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => second), 22);
             Assert.Single(fixture.Simulation.Moves);
         }
         finally
         {
             release.TrySetResult(true);
         }
-        Assert.Equal(new PyValue[] { PyNone.Instance, PyNone.Instance }, await Task.WhenAll(first, second));
+        Assert.Equal(PyNone.Instance, await first);
         Assert.Single(fixture.Simulation.Moves);
         Assert.Equal(1, (await rig.Items.GetAsync(filamentId))!.Quantity);
         Assert.Equal(1, await ActivationCountAsync(rig));
@@ -362,6 +446,10 @@ public sealed class NeedlejackActivationHostTests
             $"session={session.GetInt("solarsystemid")}; problems={string.Join(" | ", rig.Problems)}");
         Assert.Equal(PyNone.Instance, activationResult);
         Assert.Equal(1, (await rig.Items.GetAsync(filamentId))!.Quantity);
+        var started = rig.Now;
+        var trace = await TraceAsync(rig, session);
+        rig.Now = trace.ActivateAtMs;
+        await Jump(rig, session, trace);
         Assert.True(!sessionClosed, "The public session closed after a lost simulation reply.");
 
         var committedDestination = await ActivationDestinationAsync(rig);
@@ -381,7 +469,7 @@ public sealed class NeedlejackActivationHostTests
         Assert.NotNull(snapshot);
         Assert.Equal((committedDestination, CharacterShips.InSpaceFlag), (snapshot.Ship.LocationId, snapshot.Ship.Flag));
         var persisted = await fixture.CrimewatchStore.StateOfAsync(characterId);
-        Assert.Equal(rig.Now + CombatState.PvpDurationMs, persisted.PvpUntilMs);
+        Assert.Equal(started + CombatState.PvpDurationMs, persisted.PvpUntilMs);
 
         PyValue? retryResult = null;
         var retryFailure = await Record.ExceptionAsync(async () => retryResult = await fixture.Service.CallAsync(call));
@@ -402,6 +490,13 @@ public sealed class NeedlejackActivationHostTests
         Assert.Contains("OnPvpTimerUpdate", rig.ClientNotifications);
         Assert.Equal(1, (await rig.Items.GetAsync(filamentId))!.Quantity);
     }
+
+    private static async Task<DeployedRecord> TraceAsync(AbyssalHostFlowTests.Rig rig, ClientSession session) =>
+        Assert.Single(await new PgDeployedStore(rig.Source, rig.Schemas[4]).InSystemAsync((int)session.GetInt("solarsystemid")!),
+            record => record.Kind == SpaceContainers.FilamentTraceKind && record.OwnerId == session.CharacterId);
+
+    private static Task<PyValue> Jump(AbyssalHostFlowTests.Rig rig, ClientSession session, DeployedRecord trace) =>
+        rig.Space.JumpThroughFilament!(session, trace.DeployableId, CancellationToken.None);
 
     private static async Task<ActivationFixture> SetupAsync(AbyssalHostFlowTests.Rig rig)
     {
@@ -614,6 +709,8 @@ public sealed class NeedlejackActivationHostTests
     public class NeedlejackSimulation : DispatchProxy
     {
         public ConcurrentQueue<SimMovePublicParticipant> Moves { get; } = new();
+        public ConcurrentQueue<SimDeployed> Traces { get; } = new();
+        public ConcurrentDictionary<string, SimSlimValue> Fields { get; } = new();
         public List<SimEffect> Activations { get; } = [];
         public ConcurrentDictionary<long, double[]> Positions { get; } = new();
         public ConcurrentDictionary<long, ulong> PositionSessions { get; } = new();
@@ -626,6 +723,14 @@ public sealed class NeedlejackActivationHostTests
             if (method.Name == "get_IsConnected") return true;
             if (method.Name.StartsWith("add_") || method.Name.StartsWith("remove_")) return null;
             if (method.Name == nameof(ISimulation.EnterAsync)) return Task.FromResult<string?>(null);
+            if (method.Name == nameof(ISimulation.BindAsync))
+                return Task.FromResult(new CommandReply(true, 0, null));
+            if (method.Name == nameof(ISimulation.QueueOneWayAsync) && args![0] is SimDeployed trace)
+                Traces.Enqueue(trace);
+            if (method.Name == nameof(ISimulation.TrySetSlimFieldAsync))
+                Fields[(string)args![1]!] = (SimSlimValue)args[2]!;
+            if (method.Name is nameof(ISimulation.QueueOneWayAsync) or nameof(ISimulation.TrySetSlimFieldAsync) or nameof(ISimulation.RemoveDeployedAsync))
+                return Task.FromResult(true);
             if (method.Name == nameof(ISimulation.ActivateAsync))
             {
                 Activations.Add((SimEffect)args![1]!);

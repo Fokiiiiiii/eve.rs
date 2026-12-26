@@ -13,6 +13,8 @@ public sealed partial class SpaceContainers
     /// <summary>The record kind of a cynosural field (the only kind the simulation says it lit).</summary>
     internal const string CynoFieldKind = "cyno_field";
 
+    public const string FilamentTraceKind = "needlejack_trace";
+
     /// <summary>The restore entries of the record kinds that have their own runtime (a CRAB): put back in space when a ship comes into the system, with what is left of the record's life.</summary>
     private readonly Dictionary<string, Func<DeployedRecord, long, Task>> _deployedRestore = new();
 

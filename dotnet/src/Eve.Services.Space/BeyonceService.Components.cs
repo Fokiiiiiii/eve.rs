@@ -16,7 +16,7 @@ public sealed partial class BeyonceService
 
     /// <summary>
     /// <c>CallComponentFromClient(itemID, componentName, methodName)</c> (eve-logic <c>remoteBallpark.CallComponentFromClient</c>): the host currently serves
-    /// CRAB linking and extraction from orbital skyhooks and mercenary dens; component calls without a host provider return None.
+    /// filament gates, CRAB linking and extraction from orbital skyhooks and mercenary dens; component calls without a host provider return None.
     /// </summary>
     [Method("CallComponentFromClient")]
     public async ValueTask<PyValue> CallComponentFromClient(ServiceCall call)
@@ -26,6 +26,8 @@ public sealed partial class BeyonceService
         {
             return None;
         }
+        if (component == "filamentSpoolup" && method == "JumpThroughRandomFilamentGate" && space.JumpThroughFilament is { } jump)
+            return await jump(call.Session, (long)itemId, call.Cancellation);
         if (component == "microJumpDriver" && method == "StartMicroJumpDriveForShip")
         {
             await space.StartMobileJumpAsync(call.Session, (long)itemId, call.Cancellation);

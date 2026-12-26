@@ -3,7 +3,7 @@ using Eve.Services;
 
 namespace Eve.Services.Core;
 
-public sealed record AirNpeCharacterState(string EntryMode, int StoredState)
+public sealed record AirNpeCharacterState(string EntryMode, int StoredState, long? BirthStationId = null, int? BirthSystemId = null)
 {
     public int EffectiveState(string mode) =>
         mode == "tutorial" && EntryMode == "tutorial" ? StoredState : 2;
@@ -14,6 +14,8 @@ public sealed class AirNpeService(
     Func<long, CancellationToken, Task<AirNpeCharacterState?>> readCharacterState,
     Func<long, bool, CancellationToken, Task<int?>> markTutorialSkipped) : IService
 {
+    public NodeGraphService? Graphs { get; set; }
+
     public string Name => "air_npe";
 
     public bool HasMethod(string method) => method is
@@ -45,7 +47,15 @@ public sealed class AirNpeService(
             ? await readCharacterState(characterId, call.Cancellation)
             : null;
         var mode = newCharacterExperienceMode();
-        return new PyInt(characterState?.EffectiveState(mode) ?? 2);
+        var state = characterState?.EffectiveState(mode) ?? 2;
+        if (characterState is not null && call.Session.CharacterId == characterId)
+        {
+            if (state == 1)
+                Graphs?.StartAir(call.Session, characterId, characterState);
+            else
+                Graphs?.StopAir(call.Session);
+        }
+        return new PyInt(state);
     }
 
     private async ValueTask<PyValue> SkipAsync(ServiceCall call)
@@ -55,6 +65,7 @@ public sealed class AirNpeService(
         if (characterId > 0 && mode is "tutorial" or "cinematic" &&
             await markTutorialSkipped(characterId, mode == "tutorial", call.Cancellation) is { } state)
         {
+            Graphs?.StopAir(call.Session);
             call.Session.SendNotification("OnTutorialSkipped", "clientID");
             call.Session.SendNotification("OnAirNpeStateChanged", "clientID", new PyInt(characterId), new PyInt(state));
         }

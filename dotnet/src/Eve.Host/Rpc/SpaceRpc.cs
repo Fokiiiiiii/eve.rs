@@ -82,7 +82,9 @@ internal sealed partial class CharacterServicesComposition
             : ValueTask.FromResult<IReadOnlyList<HackingLootItem>>([]);
         var randomJump = spaceSessions is null ? null : new NeedlejackActivation(
             source, spaceSchema, items, itemTypes, ships, fleetStore, characterSessions, spaceSessions, solarSystems, stations,
-            dogma, crimewatchStore, crimewatchRuntime, structureStore, deployedStore, bountyStore, now);
+            dogma, crimewatchStore, crimewatchRuntime, structureStore, deployedStore, bountyStore, sde, foundations.Scheduler, now);
+        if (spaceSessions is not null && randomJump is not null)
+            spaceSessions.JumpThroughFilament = randomJump.JumpAsync;
         Func<ServiceCall, SpaceRpcItem, CancellationToken, ValueTask<PyValue?>>? activateRandomJump =
             randomJump is null ? null : randomJump.ActivateAsync;
         Func<ServiceCall, long, CancellationToken, ValueTask<PyValue?>>? replayRandomJump =

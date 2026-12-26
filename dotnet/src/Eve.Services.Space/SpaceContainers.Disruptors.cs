@@ -493,8 +493,15 @@ public sealed partial class SpaceContainers
     /// </summary>
     public async Task AnchorAsync(long deployableId, CancellationToken cancellationToken = default)
     {
-        if (_deployed is null || await _deployed.GetAsync(deployableId, cancellationToken) is not { Kind: MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind or DisruptorKind or InhibitorKind or BeaconKind or ObservatoryKind or ControlTowerKind or StarbaseModuleKind } record)
+        if (_deployed is null || await _deployed.GetAsync(deployableId, cancellationToken) is not { Kind: FilamentTraceKind or MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind or DisruptorKind or InhibitorKind or BeaconKind or ObservatoryKind or ControlTowerKind or StarbaseModuleKind } record)
         {
+            return;
+        }
+        if (record.Kind == FilamentTraceKind)
+        {
+            var now = _nowUnixMs();
+            if (record.ActivateAtMs <= now && now < record.ExpiresAtMs)
+                await _space.SetFilamentActiveAsync(record, now, cancellationToken);
             return;
         }
         if (record.Kind is MobileDepotKind or TractorKind or JumpUnitKind or ScanInhibitorKind)

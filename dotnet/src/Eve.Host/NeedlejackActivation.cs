@@ -11,6 +11,8 @@ using Eve.Npc;
 using Eve.Services;
 using Eve.Services.Space;
 using Eve.Ships;
+using Eve.Scheduler;
+using Eve.Sde;
 using Eve.Structures;
 using Eve.Universe;
 using Eve.Services.Crimewatch;
@@ -35,6 +37,8 @@ public sealed class NeedlejackActivation(
     StructureStore structures,
     PgDeployedStore deployed,
     PgBountyStore bounties,
+    SdeReader sde,
+    DurableScheduler scheduler,
     Func<long> now)
 {
     private const int NeedlejackGroupId = 4041;
@@ -42,14 +46,16 @@ public sealed class NeedlejackActivation(
     private const int ActiveSystemJumpAttributeId = 3025;
     private const int CapitalSizeAttributeId = 1785;
     private const double FilamentProximityMeters = 1_000_000;
-    private const double FleetLinkMeters = 30_000;
+    private const int SpoolSecondsAttribute = 5783;
+    private const int FleetRadiusAttribute = 2067;
+    private const int GateRangeMeters = 2500;
 
     private sealed record ActivationRecord(
         string SessionKey, long CallId, long ItemId, long CharacterId, int ItemTypeId, long ItemOwnerId,
         long ItemLocationId, int ItemFlag, long QuantityBefore, long QuantityAfter, int SourceSystemId,
-        int DestinationSystemId, long[] PilotCharacterIds, long CreatedMs);
+        int DestinationSystemId, long[] PilotCharacterIds, long CreatedMs, long TraceId, long FleetId, long[] ShipIds);
 
-    private sealed record LinkedPilot(ClientSession Session, long CharacterId, long ShipId, int ShipTypeId, WarpCoordinates Position);
+    private sealed record LinkedPilot(long CharacterId, long ShipId, long FleetId, WarpCoordinates Position);
 
     private string Q(string sql) => Sql.In(spaceSchema, sql);
 
@@ -73,7 +79,12 @@ public sealed class NeedlejackActivation(
                 pilot_character_ids bigint[],
                 created_ms bigint NOT NULL,
                 PRIMARY KEY (session_key, call_id)
-            )
+            );
+            ALTER TABLE {schema}.needlejack_activations
+                ADD COLUMN IF NOT EXISTS trace_id bigint,
+                ADD COLUMN IF NOT EXISTS fleet_id bigint,
+                ADD COLUMN IF NOT EXISTS ship_ids bigint[];
+            CREATE UNIQUE INDEX IF NOT EXISTS needlejack_trace_id ON {schema}.needlejack_activations (trace_id)
             """), connection);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -103,6 +114,7 @@ public sealed class NeedlejackActivation(
             throw ErrorList(22);
 
         var sessionKey = SessionKey(call.Session);
+        var lifetime = await SpaceSessions.FilamentLifetimeMsAsync();
         var currentTime = now();
         ActivationRecord? committed = null;
 
@@ -141,11 +153,13 @@ public sealed class NeedlejackActivation(
                     !filamentDogma.Attributes.TryGetValue(MaximumShipCandidatesAttributeId, out var maximumShipsValue) ||
                     maximumShipsValue < 1 || maximumShipsValue > int.MaxValue ||
                     !filamentDogma.Attributes.TryGetValue(ActiveSystemJumpAttributeId, out var activityMode) ||
-                    activityMode is not (0 or 1))
+                    activityMode is not (0 or 1) ||
+                    !filamentDogma.Attributes.TryGetValue(SpoolSecondsAttribute, out var spoolSeconds) || spoolSeconds <= 0 ||
+                    !filamentDogma.Attributes.TryGetValue(FleetRadiusAttribute, out var radius) || radius <= 0)
                     throw ErrorList(22);
                 var maximumShips = (int)maximumShipsValue;
 
-                var activation = await ValidateFleetAsync(connection, transaction, call.Session, characterId, cancellationToken);
+                var activation = await ValidateFleetAsync(connection, transaction, call.Session, characterId, radius, cancellationToken);
                 if (activation.Errors.Count > 0)
                     throw ErrorList(activation.Errors);
                 if (activation.SourceSystem is not { } sourceSystem || activation.Pilots.Count == 0)
@@ -170,7 +184,7 @@ public sealed class NeedlejackActivation(
                             : state with
                             {
                                 PvpUntilMs = currentTime + CombatState.PvpDurationMs,
-                                SolarSystemId = destinationSystem.Id,
+                                SolarSystemId = sourceSystem.Id,
                             }, currentTime, cancellationToken);
                     if (timer.Before.PvpUntilMs > currentTime)
                         timerErrors.Add(Error(8, new PyLong(participant.CharacterId)));
@@ -178,14 +192,22 @@ public sealed class NeedlejackActivation(
                 if (timerErrors.Count > 0)
                     throw ErrorList(timerErrors);
 
-                var moves = activation.Pilots.Select(pilot => new SpaceRelocationRequest(
-                    pilot.CharacterId, pilot.ShipId, sourceSystem.Id, destinationSystem.Id,
-                    destinationSystem.ConstellationId, destinationSystem.RegionId)).ToArray();
-                var persistedMoves = await ships.RelocateFleetInTransactionAsync(connection, transaction, moves, cancellationToken);
-                if (persistedMoves is null)
-                    throw ErrorList(22);
-
                 var participants = activation.Pilots.OrderBy(pilot => pilot.CharacterId).ToArray();
+                var owner = participants.Single(pilot => pilot.CharacterId == characterId);
+                var type = await itemTypes.GetAsync(SpaceSessions.NeedlejackTraceType, cancellationToken) ?? throw ErrorList(22);
+                var traceType = (await sde.ReadAsync("types", [SpaceSessions.NeedlejackTraceType], cancellationToken)).Single();
+                var traceId = await items.AllocateItemIdAsync(connection, transaction, cancellationToken);
+                var trace = new DeployedRecord(traceId, SpaceContainers.FilamentTraceKind, sourceSystem.Id, type.Name,
+                    type.TypeId, type.GroupId, [owner.Position.X, owner.Position.Y, owner.Position.Z],
+                    traceType.Doc.GetProperty("radius").GetDouble(), characterId,
+                    (int)(call.Session.GetInt("corpid") ?? 0), (int)(call.Session.GetInt("allianceid") ?? 0), owner.ShipId,
+                    currentTime + lifetime, currentTime + checked((long)(spoolSeconds * 1000)), radius);
+                await deployed.SaveAsync(connection, transaction, trace, cancellationToken);
+                await scheduler.ScheduleAsync(connection, transaction, new JobSpec(SpaceContainers.AnchorJob, trace.ActivateAtMs)
+                {
+                    Key = $"deployable:{traceId}",
+                    Payload = new SpaceContainers.DisruptorAnchorDue(traceId),
+                }, cancellationToken);
 
                 if (filament.Quantity == 1)
                     await items.DeleteAsync(connection, transaction, filament.Id, cancellationToken);
@@ -194,7 +216,8 @@ public sealed class NeedlejackActivation(
 
                 var record = new ActivationRecord(sessionKey, callId, filament.Id, characterId, filament.TypeId,
                     filament.OwnerId, filament.LocationId, filament.Flag, filament.Quantity, filament.Quantity - 1,
-                    sourceSystem.Id, destinationSystem.Id, [.. participants.Select(pilot => pilot.CharacterId)], currentTime);
+                    sourceSystem.Id, destinationSystem.Id, [.. participants.Select(pilot => pilot.CharacterId)], currentTime,
+                    traceId, owner.FleetId, [.. participants.Select(pilot => pilot.ShipId)]);
                 await CompleteActivationRowAsync(connection, transaction, record, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
                 committed = record;
@@ -208,7 +231,8 @@ public sealed class NeedlejackActivation(
     }
 
     private async Task<(SolarSystemInfo? SourceSystem, IReadOnlyList<LinkedPilot> Pilots, IReadOnlyList<PyValue> Errors)> ValidateFleetAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, ClientSession activator, long characterId, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, ClientSession activator, long characterId, double radius, CancellationToken cancellationToken,
+        DeployedRecord? trace = null, ActivationRecord? original = null)
     {
         List<PyValue> errors = [];
         var sourceSystemId = spaceSessions.SolarSystemOf(activator);
@@ -225,18 +249,6 @@ public sealed class NeedlejackActivation(
             errors.Add(Error(21));
             return (null, [], errors);
         }
-        if (spaceSessions.IsCloaked(activator))
-            errors.Add(Error(15, new PyLong(characterId)));
-        if (spaceSessions.Transitions.SessionChangeActive((ulong)activator.SessionId))
-            errors.Add(Error(10, new PyLong(characterId)));
-        if (spaceSessions.IsWarping(activator))
-            errors.Add(Error(14, new PyLong(characterId)));
-        if (spaceSessions.IsInvulnerable(activator))
-            errors.Add(Error(17, new PyLong(characterId)));
-        if (spaceSessions.IsTethered(activator))
-            errors.Add(Error(19, new PyLong(characterId)));
-        if (await spaceSessions.IsSelfDestructingAsync(activator, cancellationToken))
-            errors.Add(Error(18, new PyLong(characterId)));
         if (solarSystems.Get(systemId)?.Name.Equals("Zarzakh", StringComparison.OrdinalIgnoreCase) == true)
             errors.Add(Error(35));
 
@@ -246,6 +258,8 @@ public sealed class NeedlejackActivation(
             errors.Add(Error(23));
             return (solarSystems.Get(systemId), [], errors);
         }
+        if (original is not null && original.FleetId != membership.FleetId)
+            throw ErrorList(37, new PyLong(characterId));
         var members = await fleets.LockMembersInTransactionAsync(connection, transaction, membership.FleetId, cancellationToken);
         if (!members.Any(member => member.CharacterId == characterId))
         {
@@ -259,7 +273,7 @@ public sealed class NeedlejackActivation(
             errors.Add(Error(21));
             return (solarSystems.Get(systemId), [], errors);
         }
-        if (await ProximityBlockerAsync(systemId, anchor, cancellationToken) is { } blocker)
+        if (trace is null && await ProximityBlockerAsync(systemId, anchor, cancellationToken) is { } blocker)
             errors.Add(Error(7, new PyInt(blocker), new PyLong(characterId)));
 
         List<LinkedPilot> pilots = [];
@@ -267,15 +281,28 @@ public sealed class NeedlejackActivation(
         {
             var pilotSession = characterSessions.Of(member.CharacterId);
             if (pilotSession is null || !spaceSessions.IsInPublicSystem(pilotSession, systemId) ||
-                spaceSessions.ShipIdOf(pilotSession) is not { } shipId)
+                spaceSessions.ShipIdOf(pilotSession) is not { } shipId || pilotSession.GetInt("shipid") != shipId ||
+                member.CharacterId == characterId && !ReferenceEquals(pilotSession, activator))
                 continue;
+            if (original is not null)
+            {
+                var index = Array.IndexOf(original.PilotCharacterIds, member.CharacterId);
+                if (index < 0 || index >= original.ShipIds.Length || original.ShipIds[index] != shipId)
+                    continue;
+            }
             var position = member.CharacterId == characterId
                 ? ownPosition
                 : await spaceSessions.PositionOfAsync(pilotSession, shipId, cancellationToken);
-            if (position is not { } shipPosition || shipPosition.SolarSystemId != systemId ||
-                Distance(anchor.X, anchor.Y, anchor.Z, shipPosition.X, shipPosition.Y, shipPosition.Z) > FleetLinkMeters)
+            if (position is not { } shipPosition || shipPosition.SolarSystemId != systemId)
                 continue;
-            if (member.CharacterId != characterId && spaceSessions.IsCloaked(pilotSession))
+            var distance = trace is null
+                ? Distance(anchor.X, anchor.Y, anchor.Z, shipPosition.X, shipPosition.Y, shipPosition.Z)
+                : Distance(trace.Position[0], trace.Position[1], trace.Position[2], shipPosition.X, shipPosition.Y, shipPosition.Z)
+                    - trace.Radius - (shipPosition.Radius ?? 0);
+            var range = trace is not null && member.CharacterId == characterId ? GateRangeMeters : radius;
+            if (!double.IsFinite(distance) || distance > range)
+                continue;
+            if (spaceSessions.IsCloaked(pilotSession))
                 errors.Add(Error(15, new PyLong(member.CharacterId)));
             var shipTypeId = spaceSessions.ShipTypeIdOf(pilotSession);
             if (shipTypeId is not { } hullTypeId)
@@ -287,7 +314,7 @@ public sealed class NeedlejackActivation(
             if (dogma.Type(hullTypeId) is not { CategoryId: 6 } hull ||
                 hull.Attributes.TryGetValue(CapitalSizeAttributeId, out var capitalSize) && capitalSize > 0)
                 errors.Add(Error(4, new PyLong(member.CharacterId)));
-            if (spaceSessions.Transitions.SessionChangeActive((ulong)pilotSession.SessionId))
+            if (trace is not null && spaceSessions.Transitions.SessionChangeActive((ulong)pilotSession.SessionId))
                 errors.Add(Error(10, new PyLong(member.CharacterId)));
             if (spaceSessions.IsWarping(pilotSession))
                 errors.Add(Error(14, new PyLong(member.CharacterId)));
@@ -299,11 +326,11 @@ public sealed class NeedlejackActivation(
                 errors.Add(Error(18, new PyLong(member.CharacterId)));
             if (await crimewatchStore.SafetyOfAsync(connection, transaction, member.CharacterId, cancellationToken) == SafetyLevel.Full)
                 errors.Add(Error(9, new PyLong(member.CharacterId)));
-            pilots.Add(new LinkedPilot(pilotSession, member.CharacterId, shipId, hullTypeId, shipPosition));
+            pilots.Add(new LinkedPilot(member.CharacterId, shipId, membership.FleetId, shipPosition));
         }
 
         if (!pilots.Any(pilot => pilot.CharacterId == characterId))
-            errors.Add(Error(25, new PyLong(characterId), new PyInt((int)FleetLinkMeters)));
+            errors.Add(Error(25, new PyLong(characterId), new PyInt(trace is null ? (int)radius : GateRangeMeters)));
         return (solarSystems.Get(systemId), pilots, errors);
     }
 
@@ -331,7 +358,7 @@ public sealed class NeedlejackActivation(
         foreach (var structure in await structures.ListInSystemAsync(connection, null, solarSystemId, cancellationToken))
             Check(structure.TypeId, structure.X, structure.Y, structure.Z);
         foreach (var record in await deployed.InSystemAsync(solarSystemId, cancellationToken))
-            if (record.Position.Length >= 3)
+            if (record.ExpiresAtMs > now() && record.Position.Length >= 3)
                 Check(record.TypeId, record.Position[0], record.Position[1], record.Position[2], record.Radius);
 
         return closestDistance <= FilamentProximityMeters ? closestTypeId : null;
@@ -358,6 +385,75 @@ public sealed class NeedlejackActivation(
     private async Task CompleteCommittedAsync(ClientSession activator, ActivationRecord record, CancellationToken cancellationToken)
     {
         await NotifyConsumedAsync(activator, record, cancellationToken);
+        if (record.TraceId == 0 || await deployed.GetAsync(record.TraceId, cancellationToken) is not { } trace ||
+            trace.ExpiresAtMs <= now())
+            return;
+        scheduler.Wake();
+        await spaceSessions.ShowFilamentAsync(trace, now(), cancellationToken);
+        foreach (var id in record.PilotCharacterIds)
+            await crimewatchRuntime.SyncAsync(id, cancellationToken);
+    }
+
+    public async Task<PyValue> JumpAsync(ClientSession activator, long traceId, CancellationToken cancellationToken)
+    {
+        if (activator.CharacterId is not { } owner)
+            throw ErrorList(21);
+        ActivationRecord record;
+        await using (var connection = await source.OpenConnectionAsync(cancellationToken))
+        await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+        {
+            var trace = await deployed.LockAndGetAsync(connection, transaction, traceId, cancellationToken);
+            var time = now();
+            if (trace is not { Kind: SpaceContainers.FilamentTraceKind } || trace.ExpiresAtMs <= time ||
+                trace.ActivateAtMs > time || trace.SolarSystemId != spaceSessions.SolarSystemOf(activator))
+                throw ErrorList(22);
+            if (trace.OwnerId != owner)
+                throw ErrorList(3, new PyLong(owner));
+            if (trace.ShipId != spaceSessions.ShipIdOf(activator))
+                throw ErrorList(4, new PyLong(owner));
+
+            await using var command = new NpgsqlCommand(Q("""
+                SELECT session_key, call_id FROM {schema}.needlejack_activations WHERE trace_id = $1
+                """), connection, transaction);
+            command.Parameters.AddWithValue(traceId);
+            string key;
+            long callId;
+            await using (var row = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await row.ReadAsync(cancellationToken))
+                    throw ErrorList(22);
+                key = row.GetString(0);
+                callId = row.GetInt64(1);
+            }
+            record = await ReadActivationAsync(connection, transaction, key, callId, cancellationToken) ?? throw ErrorList(22);
+            if (record.CharacterId != owner || record.SourceSystemId != trace.SolarSystemId ||
+                solarSystems.Get(record.DestinationSystemId) is not { } destination)
+                throw ErrorList(22);
+
+            var fleet = await ValidateFleetAsync(connection, transaction, activator, owner, trace.RangeMeters, cancellationToken, trace, record);
+            if (fleet.Errors.Count != 0)
+                throw ErrorList(fleet.Errors);
+            var moves = fleet.Pilots.Select(pilot => new SpaceRelocationRequest(pilot.CharacterId, pilot.ShipId,
+                trace.SolarSystemId, destination.Id, destination.ConstellationId, destination.RegionId)).ToArray();
+            foreach (var pilot in fleet.Pilots)
+                await crimewatchStore.UpdateAsync(connection, transaction, pilot.CharacterId,
+                    state => state with { SolarSystemId = destination.Id }, time, cancellationToken);
+            if (trace.ExpiresAtMs <= now() || await ships.RelocateFleetInTransactionAsync(connection, transaction, moves, cancellationToken) is null)
+                throw ErrorList(22);
+            record = record with { PilotCharacterIds = [.. fleet.Pilots.Select(pilot => pilot.CharacterId)] };
+            // Leave a due record for the sweep if the simulation goes away after commit.
+            await deployed.SaveAsync(connection, transaction, trace with { ExpiresAtMs = time }, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        await CompleteMovesAsync(record, CancellationToken.None);
+        await spaceSessions.RemoveFilamentAsync(traceId);
+        await deployed.RemoveAsync(traceId, CancellationToken.None);
+        return PyNone.Instance;
+    }
+
+    private async Task CompleteMovesAsync(ActivationRecord record, CancellationToken cancellationToken)
+    {
         foreach (var characterId in record.PilotCharacterIds)
         {
             var session = characterSessions.Of(characterId);
@@ -417,7 +513,7 @@ public sealed class NeedlejackActivation(
             UPDATE {schema}.needlejack_activations
             SET item_type_id = $3, item_owner_id = $4, item_location_id = $5, item_flag = $6,
                 quantity_before = $7, quantity_after = $8, source_system_id = $9, destination_system_id = $10,
-                pilot_character_ids = $11
+                pilot_character_ids = $11, trace_id = $12, fleet_id = $13, ship_ids = $14
             WHERE session_key = $1 AND call_id = $2
             """), connection, transaction);
         command.Parameters.AddWithValue(record.SessionKey);
@@ -431,6 +527,9 @@ public sealed class NeedlejackActivation(
         command.Parameters.AddWithValue(record.SourceSystemId);
         command.Parameters.AddWithValue(record.DestinationSystemId);
         command.Parameters.AddWithValue(record.PilotCharacterIds);
+        command.Parameters.AddWithValue(record.TraceId);
+        command.Parameters.AddWithValue(record.FleetId);
+        command.Parameters.AddWithValue(record.ShipIds);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -445,7 +544,8 @@ public sealed class NeedlejackActivation(
     {
         await using var command = new NpgsqlCommand(Q("""
             SELECT item_id, character_id, item_type_id, item_owner_id, item_location_id, item_flag,
-                   quantity_before, quantity_after, source_system_id, destination_system_id, pilot_character_ids, created_ms
+                   quantity_before, quantity_after, source_system_id, destination_system_id, pilot_character_ids, created_ms,
+                   COALESCE(trace_id, 0), COALESCE(fleet_id, 0), COALESCE(ship_ids, ARRAY[]::bigint[])
             FROM {schema}.needlejack_activations WHERE session_key = $1 AND call_id = $2
             """), connection, transaction);
         command.Parameters.AddWithValue(sessionKey);
@@ -456,7 +556,7 @@ public sealed class NeedlejackActivation(
         return new ActivationRecord(sessionKey, callId, reader.GetInt64(0), reader.GetInt64(1),
             reader.GetInt32(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt32(5),
             reader.GetInt64(6), reader.GetInt64(7), reader.GetInt32(8), reader.GetInt32(9),
-            reader.GetFieldValue<long[]>(10), reader.GetInt64(11));
+            reader.GetFieldValue<long[]>(10), reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13), reader.GetFieldValue<long[]>(14));
     }
 
     private static string SessionKey(ClientSession session) => session.SessionId.ToString(CultureInfo.InvariantCulture);

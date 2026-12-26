@@ -759,6 +759,42 @@ public class CynoJumpHostTests
     private const int IndustrialGenerator = 63_140, IndustrialField = 52_696, Porpoise = 42_244;
 
     [PgFact]
+    public async Task Rorqual_module_conduit_checks_the_lighter_and_generator_and_only_carries_industrial_passengers()
+    {
+        using var timers = Rig.CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
+        var (session, pilot, ship, _) = await JumperAsync(rig, 50_000, hull: Rorqual, fuelType: Oxygen, generator: IndustrialGenerator);
+        await FleetOfAsync(rig, pilot.CharacterId);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(pilot.CharacterId))!.Value;
+        var (miner, passenger, passengerShip, _) = await JumperAsync(rig, 0, hull: Porpoise, account: 2, name: "Passenger", sessionId: 2);
+        var (other, covert, _, _) = await JumperAsync(rig, 0, hull: Redeemer, account: 3, name: "Ineligible", sessionId: 3);
+        await JoinFleetAsync(rig, fleet, pilot.CharacterId, passenger.CharacterId);
+        await JoinFleetAsync(rig, fleet, pilot.CharacterId, covert.CharacterId);
+        await LightAsync(rig, Field, pilot.CharacterId, ship, IndustrialField);
+        rig.Space.Conduits = Conduits(rig, id => id == passenger.CharacterId ? miner : id == covert.CharacterId ? other : null);
+        var bound = await rig.BindBeyonceAsync(session);
+        var module = (await rig.Ships.FittedModulesAsync(pilot.CharacterId, ship)).Single(item => item.TypeId == IndustrialGenerator);
+        rig.Sim.Heard.Clear();
+
+        async Task Jump(long lighter) => await rig.RegisteredCallAsync(session, bound, "CmdGroupJumpToFleetModuleBeacon",
+            new PyLong(lighter), new PyLong(Field), new PyInt(Destination));
+
+        await Assert.ThrowsAnyAsync<MachoWrappedException>(() => Jump(passenger.CharacterId));
+        await SetModuleStateAsync(rig, module.ItemId, Eve.Dogma.ItemState.Offline);
+        await Assert.ThrowsAnyAsync<MachoWrappedException>(() => Jump(pilot.CharacterId));
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(pilot.CharacterId, ship, Oxygen));
+        await SetModuleStateAsync(rig, module.ItemId, Eve.Dogma.ItemState.Online);
+        await Jump(pilot.CharacterId);
+
+        var jump = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.ConduitJump);
+        Assert.Equal(new double[] { Field, Destination, 10_000, passengerShip }, jump.Args.ToArray());
+        Assert.Equal(45_000, await rig.Ships.FuelHeldAsync(pilot.CharacterId, ship, Oxygen));
+        Assert.Contains(Events.Of(miner), e => e.Name == "OnGroupJumpedPassenger");
+        Assert.DoesNotContain(Events.Of(other), e => e.Name == "OnGroupJumpedPassenger");
+        Assert.Contains(Events.Of(session), e => e.Name == "OnGroupJumpAnchorActivated");
+    }
+
+    [PgFact]
     public async Task A_rorqual_bridges_to_an_industrial_field_and_a_porpoise_passes_through_for_the_isotopes_and_the_fatigue()
     {
         await using var rig = await Rig.CreateAsync();

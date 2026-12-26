@@ -55,6 +55,7 @@ impl Scene {
             let scannable = matches!(
                 deployable.role,
                 Role::CynoField
+                    | Role::FilamentTrace
                     | Role::CynoInhibitor { .. }
                     | Role::MobileWarpSource { .. }
                     | Role::MobileUtility { .. }

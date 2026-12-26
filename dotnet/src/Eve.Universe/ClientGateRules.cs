@@ -79,6 +79,22 @@ public static class ClientGateRules
         return blockers;
     }
 
+    // The reduced embedded export omits filament components. A full export includes decay.durationSeconds.
+    public static async Task<long?> FilamentDecayMsAsync(string? directory, int typeId)
+    {
+        await using var file = ClientStaticData.OpenSpaceComponents(directory);
+        await foreach (var row in RowsAsync(file, CancellationToken.None))
+        {
+            if (!row.TryGetProperty("_key", out var key) || key.ValueKind != JsonValueKind.Number || key.GetInt32() != typeId)
+                continue;
+            if (row.TryGetProperty("filamentSpoolup", out _) && row.TryGetProperty("decay", out var decay)
+                && decay.ValueKind == JsonValueKind.Object && Number(decay, "durationSeconds") is > 0 and var seconds)
+                return checked((long)(seconds * 1000));
+            break;
+        }
+        return null;
+    }
+
     private static double Range(JsonElement blocker, string name) =>
         blocker.TryGetProperty(name, out var block) && block.TryGetProperty("range", out var range) && range.ValueKind == JsonValueKind.Number ? range.GetDouble() : 0d;
 

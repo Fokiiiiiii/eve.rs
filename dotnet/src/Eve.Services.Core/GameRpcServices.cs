@@ -5,7 +5,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Eve.Inventory;
 using Eve.Macho;
+using Npgsql;
 using Eve.Marshal;
 using Eve.Services;
 
@@ -285,8 +287,17 @@ public sealed partial class ContractProxyService(
 
         try
         {
+            using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
             var created = await writer.CreateContractAsync(request, call.Cancellation);
             return new PyList([new PyInt(created.ContractId)]);
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)
+        {
+            throw MachoErrors.ThrowUserError("SCGeneralPasswordRequired");
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
+        {
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unlock the item in the secure container first.")));
         }
         catch (ContractUserErrorException error)
         {
@@ -434,6 +445,7 @@ public sealed partial class ContractProxyService(
                 throw MachoErrors.ThrowUserError("ConNotContractManager");
             var acceptorWalletKey = (int)walletKeyValue;
             var currentStationId = call.Session.GetInt("stationid") ?? call.Session.GetInt("stationid2") ?? 0;
+            using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
             var accepted = await writer.AcceptContractAsync(contractId, characterId, corporationId, allianceId,
                 acceptForCorporation, acceptorWalletKey, currentStationId, call.Cancellation);
             if (readModel is not null &&
@@ -453,6 +465,14 @@ public sealed partial class ContractProxyService(
                 ("numDays", new PyInt(accepted.NumDays)),
                 ("startStationID", new PyInt(accepted.StartStationId)),
                 ("endStationID", new PyInt(accepted.EndStationId)));
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)
+        {
+            throw MachoErrors.ThrowUserError("SCGeneralPasswordRequired");
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
+        {
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unlock the item in the secure container first.")));
         }
         catch (ContractUserErrorException error)
         {

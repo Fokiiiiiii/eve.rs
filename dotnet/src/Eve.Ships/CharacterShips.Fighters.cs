@@ -321,6 +321,7 @@ public sealed partial class CharacterShips
         {
             return null;
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await items.DeleteAsync(connection, transaction, fighter.Id, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return fighter;

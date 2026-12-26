@@ -363,6 +363,7 @@ public sealed partial class PersistenceContractWriteModel(
             }
         }
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await ContractContents.ReleaseAsync(items, _schema, connection, transaction, contractId, EscrowOwnerId, acceptorId, cancellationToken);
         var offeredItems = new List<(long ItemId, int TypeId, long Quantity)>();
         await using (var command = new NpgsqlCommand($"""
@@ -674,6 +675,7 @@ public sealed partial class PersistenceContractWriteModel(
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) contentIds.Add(reader.GetInt64(0));
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var itemId in contentIds)
         {
             var content = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
@@ -879,10 +881,12 @@ public sealed partial class PersistenceContractWriteModel(
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) offered.Add(reader.GetInt64(0));
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var itemId in offered)
         {
-            var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
-                ?? throw new InvalidOperationException("Contract escrow item is missing.");
+            var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+            if (item is null || item.OwnerId != EscrowOwnerId || item.LocationId != checked(EscrowLocationBase + contractId))
+                throw new InvalidOperationException("Contract escrow item is missing.");
             await items.MoveToOwnerAsync(connection, transaction, itemId, issuerOwner, startStationId, issuerItemFlag, cancellationToken);
             if (contractType == 3)
                 await ContractContents.SettleTreeAsync(items, connection, transaction, itemId, issuerOwner, cancellationToken);

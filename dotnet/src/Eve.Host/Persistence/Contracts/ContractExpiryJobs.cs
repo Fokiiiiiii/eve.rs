@@ -347,6 +347,7 @@ public sealed class ContractExpiryJobs(
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken)) courierItems.Add(reader.GetInt64(0));
             }
+            await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
             foreach (var itemId in courierItems)
             {
                 var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
@@ -474,8 +475,10 @@ public sealed class ContractExpiryJobs(
     private async Task MoveAndNotifyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long contractId,
         long itemId, long ownerId, long locationId, int flag, bool corporation, CancellationToken cancellationToken)
     {
-        var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
-            ?? throw new InvalidOperationException("Contract escrow item is missing.");
+        var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+        if (item is null || item.OwnerId != EscrowOwnerId || item.LocationId != checked(EscrowLocationBase + contractId))
+            throw new InvalidOperationException("Contract escrow item is missing.");
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await items.MoveToOwnerAsync(connection, transaction, itemId, ownerId, locationId, flag, cancellationToken);
         await PublishItemChangeAsync(connection, transaction, contractId, ownerId,
             item with { OwnerId = ownerId, LocationId = locationId, Flag = flag }, item, corporation, cancellationToken);

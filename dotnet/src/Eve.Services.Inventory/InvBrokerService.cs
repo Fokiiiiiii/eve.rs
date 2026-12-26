@@ -54,6 +54,8 @@ public sealed partial class InvBrokerService(
 
         PlasticWrap,
 
+        AssetSafetyWrap,
+
         CustomsOffice,
 
         /// <summary>The current corporation's one-way Capsuleer Deliveries inventory.</summary>
@@ -524,7 +526,7 @@ public sealed partial class InvBrokerService(
         {
             if (context.ItemId != character)
                 return [];
-            return await RowsAsync(await items.OwnedByAsync(character, cancellationToken), cancellationToken);
+            return await RowsAsync(await VisibleOwnedItemsAsync(session, character, cancellationToken), cancellationToken);
         }
         if (context.Kind == Kind.Character)
         {
@@ -546,6 +548,7 @@ public sealed partial class InvBrokerService(
         if (container.CustomInfo?.StartsWith("analysis_beacon_loot:", StringComparison.Ordinal) == true
             && (space is null || await space.OpenAsync(session, container.Id, cancellationToken) is null))
             return [];
+        await RequireSecureVisibilityAsync(session, context.ItemId, cancellationToken);
         var contents = await items.InContainerAsync(context.ItemId, cancellationToken);
         if (context.Kind == Kind.Ship && space?.IsInSpace(session) == true && droneBays is not null)
             contents = contents.Where(item => item.Flag != CharacterShips.DroneBayFlag || !droneBays.IsScoopPending(item.Id)).ToArray();
@@ -620,7 +623,10 @@ public sealed partial class InvBrokerService(
         {
             return null;
         }
-        return await items.GetAsync(context.ItemId, cancellationToken) is { } item ? (await RowsAsync([item], cancellationToken)).FirstOrDefault() : null;
+        if (await items.GetAsync(context.ItemId, cancellationToken) is not { } item)
+            return null;
+        await RequireSecureVisibilityAsync(session, item.LocationId, cancellationToken);
+        return (await RowsAsync([item], cancellationToken)).FirstOrDefault();
     }
 
     /// <summary>The descriptor the client reads item rows through.</summary>
@@ -733,6 +739,11 @@ public sealed partial class InvBrokerService(
                 || await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Query, call.Cancellation)
                 ? Bind(new Context(Kind.Ship, item.Id, 0, CharacterShips.CargoFlag), call.Session)
                 : None;
+        }
+        else if (item is { TypeId: 60, Singleton: true } && AssetSafetySelectionPriceAsync is { } safetyPrice
+            && await safetyPrice(call, id, null) is not null)
+        {
+            result = Bind(new Context(Kind.AssetSafetyWrap, id, 0), call.Session);
         }
         else if (OpenContractPackageAsync is not null && item is
                  { TypeId: ItemVolumes.PlasticWrapTypeId, Singleton: true, Flag: ItemFlags.Hangar }
@@ -872,7 +883,7 @@ public sealed partial class InvBrokerService(
                 : await ContentsAsync(context, call.Session, call.Cancellation);
             if (context.Kind == Kind.GlobalAssets && call.Session.CharacterId is { } character)
             {
-                var owned = await items.OwnedByAsync(character, call.Cancellation);
+                var owned = await VisibleOwnedItemsAsync(call.Session, character, call.Cancellation);
                 var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
                 contents = contents.Where(row => roots.LocationIds.Contains(row.LocationId)).ToArray();
             }
@@ -978,7 +989,7 @@ public sealed partial class InvBrokerService(
             || statics.AttributeId("crystalsGetDamaged") is not { } damageAttributeId)
             return new PyDict([]);
 
-        var ownedItems = (await items.OwnedByAsync(characterId, call.Cancellation))
+        var ownedItems = (await VisibleOwnedItemsAsync(call.Session, characterId, call.Cancellation))
             .Where(item => itemIds.Contains(item.Id))
             .ToArray();
         await statics.EnsureTypesAsync(ownedItems.Select(item => item.TypeId), call.Cancellation);
@@ -1207,7 +1218,7 @@ public sealed partial class InvBrokerService(
                 ["stationID", "solarSystemID", "typeID", "itemCount", "upkeepState"],
                 []);
 
-        var owned = await items.OwnedByAsync(characterId, call.Cancellation);
+        var owned = await VisibleOwnedItemsAsync(call.Session, characterId, call.Cancellation);
         var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
         var itemCounts = owned.Where(item => item.Quantity != 0)
             .GroupBy(item => item.LocationId)
@@ -1272,7 +1283,7 @@ public sealed partial class InvBrokerService(
         {
             if (context.ItemId != character) return new PyList([]);
             // OwnedByAsync includes nested items in ID order. Only IDs from that set can have a personal asset root.
-            var owned = await items.OwnedByAsync(character, call.Cancellation);
+            var owned = await VisibleOwnedItemsAsync(call.Session, character, call.Cancellation);
             var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
             var assets = await RowsAsync(owned.Where(item => roots.ItemIds.Contains(item.Id)), call.Cancellation);
             return new PyList([.. assets.Select(row => InventoryWire.PackedRow(row))]);
@@ -1285,6 +1296,8 @@ public sealed partial class InvBrokerService(
         {
             if (!seen.Add(row.ItemId)) continue;
             rows.Add(row);
+            if (!await items.CanReadSecureContainerAsync(row.ItemId, call.Session.SecureContainerGrants(), call.Cancellation))
+                continue;
             var contents = await items.InContainerAsync(row.ItemId, call.Cancellation);
             var visible = new List<Item>();
             foreach (var item in contents)
@@ -1310,7 +1323,7 @@ public sealed partial class InvBrokerService(
         if (character is not { } characterId)
             return Py.Tuple([Py.Number(0d), Py.Number(0d)]);
 
-        var owned = await items.OwnedByAsync(characterId, call.Cancellation);
+        var owned = await VisibleOwnedItemsAsync(call.Session, characterId, call.Cancellation);
         var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
         var typesById = await types.GetAsync(owned.Select(item => item.TypeId).Append(PlexTypeId), call.Cancellation);
         decimal assetWorth = 0m;
@@ -1465,6 +1478,7 @@ public sealed partial class InvBrokerService(
         {
             if (await items.GetAsync(context.ItemId, call.Cancellation) is not { } container)
                 return None;
+            await RequireSecureVisibilityAsync(call.Session, context.ItemId, call.Cancellation);
             if (flag == 122 && space?.IsInSpace(call.Session) == true && statics.Type(container.TypeId) is { GroupId: 365 } tower)
             {
                 if (!await space.MayViewFromAsync(call.Session, container, call.Cancellation)) return None;
@@ -1519,7 +1533,9 @@ public sealed partial class InvBrokerService(
     /// is told each stack that grew and each that went.
     /// </summary>
 [Method("SetLabel")]
-    public async ValueTask<PyValue> SetLabel(ServiceCall call)
+    public ValueTask<PyValue> SetLabel(ServiceCall call) => WithSecureMoveAsync(call, SetLabelCoreAsync);
+
+    private async ValueTask<PyValue> SetLabelCoreAsync(ServiceCall call)
     {
         space?.RequirePublicMoveSettled(call.Session);
         if (call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } itemId
@@ -1571,7 +1587,9 @@ public sealed partial class InvBrokerService(
     }
 
 [Method("MultiMerge")]
-    public async ValueTask<PyValue> MultiMerge(ServiceCall call)
+    public ValueTask<PyValue> MultiMerge(ServiceCall call) => WithSecureMoveAsync(call, MultiMergeCoreAsync);
+
+    private async ValueTask<PyValue> MultiMergeCoreAsync(ServiceCall call)
     {
         RequireMutableInventory(call);
         if (ContextOf(call) is not { } context || call.Session.CharacterId is not { } character
@@ -1657,7 +1675,9 @@ public sealed partial class InvBrokerService(
     }
 
     [Method("StackAll")]
-    public async ValueTask<PyValue> StackAll(ServiceCall call)
+    public ValueTask<PyValue> StackAll(ServiceCall call) => WithSecureMoveAsync(call, StackAllCoreAsync);
+
+    private async ValueTask<PyValue> StackAllCoreAsync(ServiceCall call)
     {
         RequireMutableInventory(call);
         if (ContextOf(call) is not { } context || context.Kind is Kind.Structure or Kind.SharedShip
@@ -1678,10 +1698,14 @@ public sealed partial class InvBrokerService(
         {
             return None;
         }
+        if (context.Kind == Kind.Container)
+            await RequireSecureVisibilityAsync(call.Session, place, call.Cancellation);
         var flag = FlagOf(call) ?? context.Kind switch
         {
             Kind.Hangar or Kind.CustomsOffice => ItemFlags.Hangar,
-            Kind.Container => CharacterShips.ContainerFlag,
+            Kind.Container => await items.GetAsync(place, call.Cancellation) is { } stackContainer
+                && await types.GetAsync(stackContainer.TypeId, call.Cancellation) is { GroupId: AuditContainerGroup }
+                ? (int?)null : CharacterShips.ContainerFlag,
             _ => CharacterShips.CargoFlag,
         };
         var ownerId = character;
@@ -1722,7 +1746,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     [Method("Add")]
-    public async ValueTask<PyValue> Add(ServiceCall call)
+    public ValueTask<PyValue> Add(ServiceCall call) => WithSecureMoveAsync(call, AddCoreAsync);
+
+    private async ValueTask<PyValue> AddCoreAsync(ServiceCall call)
     {
         var flagValue = call.Kwarg("flag");
         var flag = flagValue is not null ? Flag(flagValue) : null;
@@ -1928,7 +1954,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     [Method("MultiAdd")]
-    public async ValueTask<PyValue> MultiAdd(ServiceCall call)
+    public ValueTask<PyValue> MultiAdd(ServiceCall call) => WithSecureMoveAsync(call, MultiAddCoreAsync);
+
+    private async ValueTask<PyValue> MultiAddCoreAsync(ServiceCall call)
     {
         var flagValue = call.Kwarg("flag");
         var explicitFlag = flagValue is not null ? Flag(flagValue) : null;
@@ -2153,7 +2181,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     [Method("AssembleCargoContainer")]
-    public async ValueTask<PyValue> AssembleCargoContainer(ServiceCall call)
+    public ValueTask<PyValue> AssembleCargoContainer(ServiceCall call) => WithSecureMoveAsync(call, AssembleCargoContainerCoreAsync);
+
+    private async ValueTask<PyValue> AssembleCargoContainerCoreAsync(ServiceCall call)
     {
         var session = call.Session;
         if (session.CharacterId is not { } character || DockedLocationOf(session) is not { } docked || docked <= 0
@@ -2173,7 +2203,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return true;
         }
 
-        switch (await ships.AssembleCargoContainerAsync(character, docked, itemId, CanTakeCorporationItem, call.Cancellation))
+        switch (await ships.AssembleCargoContainerAsync(character, docked, itemId, CanTakeCorporationItem, call.Cancellation, nowUnixMs()))
         {
             case ShipChanged changed:
                 await SendDockedMoveAsync(session, character, changed, office);
@@ -2190,7 +2220,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     // ── binding by the inventory's own name ──────────────────────────────────
 
     /// <summary>Processes station-hangar repackaging requests.</summary>
-    internal async ValueTask<PyValue> RepackageItems(ServiceCall call)
+    internal ValueTask<PyValue> RepackageItems(ServiceCall call) => WithSecureMoveAsync(call, RepackageItemsCoreAsync);
+
+    private async ValueTask<PyValue> RepackageItemsCoreAsync(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } characterId
             || StationOf(call.Session) is not { } dockedStation

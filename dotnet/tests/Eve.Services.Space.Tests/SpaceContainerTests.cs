@@ -438,6 +438,38 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task A_password_protected_container_and_its_locked_contents_expire_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, jetcan) = await WithACanAsync(rig);
+        var placement = (await rig.SpaceItems.GetAsync(jetcan))!;
+        var owner = flying.Character.CharacterId;
+        long container;
+        long contents;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            container = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(17363, owner, placement.SolarSystemId, CharacterShips.InSpaceFlag, 1, true));
+            contents = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Tritanium, owner, container, ItemFlags.Locked, 1, false));
+            await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
+            await rig.SpaceItems.SaveAsync(connection, transaction, placement with { ItemId = container, GroupId = 448 });
+            await transaction.CommitAsync();
+        }
+
+        await rig.Containers.ExpireDueAsync(placement.ExpiresAtMs - 1);
+        Assert.NotNull(await rig.Items.GetAsync(container));
+        await rig.Containers.ExpireDueAsync(placement.ExpiresAtMs);
+        await rig.Containers.ExpireDueAsync(placement.ExpiresAtMs);
+
+        Assert.Null(await rig.Items.GetAsync(container));
+        Assert.Null(await rig.Items.GetAsync(contents));
+        Assert.Null(await rig.SpaceItems.GetAsync(container));
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveWreck>(), message => message == new SimRemoveWreck(container, 0));
+    }
+
+    [PgFact]
     public async Task A_can_the_simulation_lost_is_put_back_when_a_ship_comes_into_the_scene_of_its_system_and_only_once()
     {
         await using var rig = await Rig.CreateAsync();

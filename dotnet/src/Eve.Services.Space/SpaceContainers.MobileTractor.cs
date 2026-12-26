@@ -63,6 +63,7 @@ public sealed partial class SpaceContainers
             var moved = new List<ItemChanged>();
             if (gap <= OpenRange)
             {
+                await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
                 foreach (var stack in loot)
                 {
                     var volume = await _ships.VolumeOfAsync([stack], ct);

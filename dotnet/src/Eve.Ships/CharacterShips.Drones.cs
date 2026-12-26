@@ -184,6 +184,7 @@ public sealed partial class CharacterShips
         {
             return null;
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await items.DeleteAsync(connection, transaction, drone.Id, cancellationToken);
         await modules.SetModuleConditionsAsync(connection, transaction, new Dictionary<long, ModuleCondition> { [drone.Id] = ModuleCondition.Untouched }, cancellationToken);
         await transaction.CommitAsync(cancellationToken);

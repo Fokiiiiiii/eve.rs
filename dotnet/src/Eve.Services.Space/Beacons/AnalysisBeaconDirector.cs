@@ -502,6 +502,7 @@ public sealed class AnalysisBeaconDirector
         if (access is not { Length: 3 } || access[0] != "analysis_beacon_loot"
             || !long.TryParse(access[2], out var accessUntil) || _nowUnixMs() < accessUntil)
             return;
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         var contents = await _items.InContainerAsync(connection, transaction, deployableId, cancellationToken);
         var wreckId = await _items.CreateAsync(connection, transaction,
             new NewItem(beacon.TypeId, beacon.OwnerId, deployed.SolarSystemId, CharacterShips.InSpaceFlag, 1, true, CustomInfo: "analysis_beacon_wreck"), cancellationToken);

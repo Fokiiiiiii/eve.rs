@@ -185,6 +185,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
 
     private async Task ClearAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await store.SetStateAsync(connection, transaction, record.ContainerId, "cleared", cancellationToken);
         await items.DeleteAsync(connection, transaction, record.ContainerId, cancellationToken);
         await PublishClearedAsync(connection, transaction, record, cancellationToken);

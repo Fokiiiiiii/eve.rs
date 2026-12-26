@@ -96,6 +96,7 @@ public sealed class SkillBoosterLapse(
         var active = await skillStore.ActiveSkillBoostersAsync(connection, transaction, characterId, nowFileTime, cancellationToken);
         await dogma.EnsureTypesAsync(active.Select(booster => booster.BoosterTypeId).ToArray(), cancellationToken);
         var normal = active.Where(booster => !SurvivesCloneJump(dogma.Type(booster.BoosterTypeId))).ToList();
+        await using var secureWrite = Eve.Inventory.PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var booster in normal)
         {
             var item = await items.LockAndGetAsync(connection, transaction, booster.ItemId, cancellationToken);

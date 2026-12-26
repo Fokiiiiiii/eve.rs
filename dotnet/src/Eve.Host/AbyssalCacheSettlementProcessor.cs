@@ -159,6 +159,7 @@ public sealed class AbyssalCacheSettlementProcessor(
     private async Task SuppressAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Item source, AbyssalCacheReceipt receipt, CancellationToken ct)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         if (receipt.WreckItemId is { } wreckId)
         {
             foreach (var id in receipt.LootItemIds)

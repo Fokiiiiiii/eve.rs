@@ -74,6 +74,7 @@ public sealed partial class PgItemStore
     public async Task RelocateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, long locationId, int flag,
         CancellationToken cancellationToken = default, bool keepLock = true, long? newOwnerId = null)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null) return;
         if (item.BlueprintLocked)

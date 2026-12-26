@@ -3012,6 +3012,26 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
             characterId, 0, rig.SameSystemStation.SolarSystemId, rig.StructureTypeId, CancellationToken.None);
         Assert.NotEmpty(targets.Items);
 
+        var quoteSession = trigger.Session;
+        quoteSession.Set("stationid", new PyLong(rig.SameSystemStation.Id));
+        var dogma = await Eve.Dogma.DogmaStatic.LoadAsync(rig.Sde);
+        IService broker = new Eve.Services.Inventory.InvBrokerService(rig.Items,
+            new Eve.Inventory.ItemTypeCatalog(rig.Sde), rig.Stations, null!, dogma, () => rig.Now)
+        {
+            AssetSafetySelectionPriceAsync = rig.Store.AssetSafetySelectionPriceAsync,
+        };
+        var bound = Assert.IsType<PySubStruct>(await broker.CallAsync(new ServiceCall
+        {
+            Method = "GetInventoryFromId", Args = [new PyLong(wrapId)], Session = quoteSession,
+        }));
+        var oid = Assert.IsType<PyStr>(Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bound.Value).Decoded).Items[0]).Value;
+        var quote = await broker.CallAsync(new ServiceCall
+        {
+            Method = "GetPriceForItems", BoundObjectId = oid, Session = quoteSession,
+            Args = [new PyList([new PyLong(itemId), new PyLong(itemId)])],
+        });
+        Assert.Equal(Py.Number(50d), quote);
+
         rig.Now = createdAt + 5 * AssetSafetyPgRig.DayMs - 1;
         Assert.Equal(Eve.Services.Core.AssetSafetyActionState.DeliveryNotReady,
             await rig.Store.MoveSafetyWrapToStructureAsync(

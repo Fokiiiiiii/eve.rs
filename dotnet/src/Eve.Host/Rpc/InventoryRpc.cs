@@ -73,12 +73,19 @@ internal sealed partial class CharacterServicesComposition
                 || !EncodedItemsRpcService.IsInTypeList(list.Doc, type));
         };
         marketInventoryBroker.CanDockForContractsAsync = StructureDockingAllowedAsync;
+        marketInventoryBroker.TransferPlexAsync = TransferInventoryPlexAsync;
+        marketInventoryBroker.AssetSafetySelectionPriceAsync = (call, wrapId, selected) =>
+            structureAssetSafetyReadModel.AssetSafetySelectionPriceAsync(call, wrapId, selected);
+        marketInventoryBroker.DelayPlexResult = (reference, notify) =>
+            foundations.LocalTimers.Set($"plex.inventory:{reference}", TimeSpan.FromMilliseconds(50), notify);
+        marketInventoryBroker.ClearFittedChargesAsync = (session, shipId, flag, token) =>
+            dogmaService.ClearFittedChargesAsync(session, shipId, flag, token);
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);
 
         return
         [
-            new I2Service(items, itemTypes, now),
+            new I2Service(items, itemTypes, now, marketInventoryBroker.CanReadSecureLocationAsync),
             inventoryBroker,
             new Eve.Services.Core.CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings)),
             new Eve.Host.ShipCosmeticsMgrRpcService(mailCache, mailCache, items, source, skinCosmeticsCatalog, now,

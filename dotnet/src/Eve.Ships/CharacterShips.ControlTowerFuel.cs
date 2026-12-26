@@ -99,6 +99,7 @@ public sealed partial class CharacterShips
                 return new TowerResourcePayment(false, []);
         }
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         var changes = new List<ItemChanged>();
         foreach (var (typeId, required) in requirements)
         {

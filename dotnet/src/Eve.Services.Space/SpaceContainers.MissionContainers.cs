@@ -51,6 +51,7 @@ public sealed partial class SpaceContainers
         // a pilot's move into or out of the container locks it first, too
         if (await _items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is null)
             return [];
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         var taken = new List<(long CharacterId, long Quantity)>();
         foreach (var item in await _items.InContainerAsync(connection, transaction, containerId, cancellationToken))
         {

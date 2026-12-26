@@ -132,6 +132,7 @@ public sealed partial class CharacterShips
         if (await items.LockAndGetAsync(connection, transaction, containerId, cancellationToken) is not { } container)
             return null;
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         if (withContents)
             await RemoveContainerContentsAsync(connection, transaction, containerId, new HashSet<long>(), cancellationToken);
         else if ((await items.InContainerAsync(connection, transaction, containerId, cancellationToken)).Count > 0)
@@ -337,7 +338,8 @@ public sealed partial class CharacterShips
                 return nesting;
             await items.LockContainerAsync(connection, transaction, target.Id, cancellationToken);
             container = target;
-            destinationFlag = ContainerFlag;
+            destinationFlag = targetType.GroupId == 448
+                ? await items.AuditDepositFlagAsync(connection, transaction, target.Id, cancellationToken) : ContainerFlag;
         }
 
         if (quantity is { } asked && !item.Singleton && (asked <= 0 || asked > item.Quantity))
@@ -414,7 +416,9 @@ public sealed partial class CharacterShips
             return nestingRefusal;
         var splits = quantity is { } some && !item.Singleton && some < item.Quantity;
         var moving = splits ? quantity!.Value : item.Quantity;
-        var destinationFlag = toShip ? requestedFlag ?? CargoFlag : ContainerFlag;
+        var destinationFlag = toShip ? requestedFlag ?? CargoFlag
+            : statics.Type(container.TypeId) is { GroupId: 448 }
+                ? await items.AuditDepositFlagAsync(connection, transaction, container.Id, cancellationToken) : ContainerFlag;
         if (toShip && !IsShipHoldFlag(destinationFlag))
             return new NothingHappened();
         if (toShip && statics.Type(item.TypeId) is { } type
@@ -438,10 +442,11 @@ public sealed partial class CharacterShips
         Item? split = null;
         if (splits)
             split = await items.MoveStackAsync(connection, transaction, item, moving, owner, destinationId, destinationFlag, cancellationToken);
+        else if (toShip && IsWreck(container) && IsAssembledCargoContainer(item))
+            await items.MoveWreckContainerToOwnerAsync(connection, transaction, item, owner, destinationId, destinationFlag, cancellationToken);
         else
         {
-            if ((authorizeMaintenanceArray is not null && owner != item.OwnerId) ||
-                (toShip && IsWreck(container) && IsAssembledCargoContainer(item)))
+            if (authorizeMaintenanceArray is not null && owner != item.OwnerId)
                 await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
             await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
         }
@@ -551,8 +556,9 @@ public sealed partial class CharacterShips
             else
             {
                 if (fromWreck && IsAssembledCargoContainer(item))
-                    await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
-                await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, ship.Id, destinationFlag, cancellationToken);
+                    await items.MoveWreckContainerToOwnerAsync(connection, transaction, item, owner, ship.Id, destinationFlag, cancellationToken);
+                else
+                    await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, ship.Id, destinationFlag, cancellationToken);
                 moved = item with { OwnerId = owner, LocationId = ship.Id, Flag = destinationFlag };
                 stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity, item.OwnerId));
             }

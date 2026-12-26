@@ -157,6 +157,7 @@ internal sealed partial class CharacterServicesComposition
 
                     if (traceItem is not null)
                     {
+                        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
                         ValidatePersistedTraceItem(traceItem, data);
                         await items.DeleteAsync(connection, transaction, traceItem.Id, cancellationToken).ConfigureAwait(false);
                     }

@@ -843,7 +843,7 @@ public class InvBrokerTests
             ActivitySource.AddActivityListener(listener);
             var all = Rows(await rig.CallAsync(session, "ListIncludingContainers", oid));
             Assert.Equal(new[] { ship, cargo, secondShip }, all.Select(PackedItemId));
-            Assert.Equal(1, commands);
+            Assert.Equal(2, commands); // the items, and which of their places need a password
         }
         Assert.Equal(2, Assert.IsType<PyTuple>(await rig.CallAsync(session, "GetAssetWorth", oid)).Items.Count);
         Assert.Equal(PyNone.Instance, await rig.CallAsync(Rig.Session(id: 2), "List", oid));

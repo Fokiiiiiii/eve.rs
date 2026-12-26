@@ -116,6 +116,7 @@ internal sealed class HostCharacterDeletionPurge(
             iskBalance = await wallets.DestroyIskAsync(connection, transaction, characterId, cancellationToken);
         }
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var root in roots)
         {
             var tree = Tree(root, children);

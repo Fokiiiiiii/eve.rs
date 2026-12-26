@@ -322,8 +322,8 @@ public sealed class UndockContraband
         }
 
         // the items still in the hold are the ones confiscated (an item moved since the inspection is left alone, and not fined)
-        var inHold = (await _items.InLocationAsync(settlement.ShipId, settlement.CharacterId, ct))
-            .Where(item => item.Flag == ItemFlags.Cargo)
+        var inHold = (await _items.LockHoldAsync(connection, transaction, settlement.ShipId, ItemFlags.Cargo, ct))
+            .Where(item => item.OwnerId == settlement.CharacterId)
             .Select(item => item.Id)
             .ToHashSet();
         var taken = settlement.Lines.Where(line => inHold.Contains(line.ItemId)).ToArray();
@@ -370,6 +370,7 @@ public sealed class UndockContraband
         {
             await record.ExecuteNonQueryAsync(ct);
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var line in taken)
         {
             await _items.DeleteAsync(connection, transaction, line.ItemId, ct);

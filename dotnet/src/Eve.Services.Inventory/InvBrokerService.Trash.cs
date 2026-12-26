@@ -11,7 +11,9 @@ public sealed partial class InvBrokerService
     public Func<int, CancellationToken, ValueTask<bool>>? CanTrashTypeAsync { get; set; }
 
     [Method("TrashItems")]
-    public async ValueTask<PyValue> TrashItems(ServiceCall call)
+    public ValueTask<PyValue> TrashItems(ServiceCall call) => WithSecureMoveAsync(call, TrashItemsCoreAsync);
+
+    private async ValueTask<PyValue> TrashItemsCoreAsync(ServiceCall call)
     {
         static PyList Refusals(int count) => new(Enumerable.Repeat<PyValue>(new PyStr("CannotTrashItem"), count).ToArray());
 

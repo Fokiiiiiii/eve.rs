@@ -10,15 +10,20 @@ The client calls were collected from eve-logic by matching remote service and mo
 | `repackagingSvc`, `reprocessingSvc` · Inventory Repackage and Reprocessing | `RepackageItems`, `GetQuotes`, `Reprocess`. The separate in-flight refinery call is listed below. |
 | `industryManager`, `industryMonitor`, `blueprintManager`, `facilityManager` · Industry Jobs, Blueprints, Facilities | Job lookup, listing, counts, installation, completion and cancellation. Monitor connect and disconnect, blueprint data and limits, and facility lookup, modifiers, taxes and inventory locations are registered. |
 
-## Unregistered calls
+## Calls checked against eve-logic
 
-| Service | Methods | Client window or entry point |
+The inspected client files identify themselves as V24.02. Station and structure reprocessing already use `reprocessingSvc`. The separate flight context menu only tests for `groupReprocessingArray` (311), a starbase array, in `menucheckers/itemCheckers.py::OfferReprocess`. It has no ship path and no bound RPC was added for it.
+
+| Service | Methods | Client entry point and implementation |
 | --- | --- | --- |
-| `invbroker` | `DepositPlexToVault`, `WithdrawPlexFromVault` | PLEX Vault, inventory menu, and multi-sell. See `plexVault.py` and `sellMulti.py`. |
-| Bound inventory | `ALSCConfigGet`, `ALSCConfigSet`, `ALSCLockItems`, `ALSCUnlockItems`, `ALSCLogGet`, `HasExistingPasswordSet`, `SetPassword`, `EnterPassword`, `RetrievePassword` | Secure and audit-log container configuration, lock/unlock actions, password prompts, and Audit Log window. See `menuFunctions.py`, `invItemFunctions.py`, `invCache.py` and `AuditLogSecureContainerLogViewer.py`. |
-| Bound inventory | `GetPriceForItems` | Asset Safety Recovery Confirmation, where `invCache.py` requests the tax on selected items in a wrap. |
-| Bound inventory | `Reprocess` | In-flight refinery/context menu, where `menusvc.py` calls the refinery inventory object. |
-| Bound inventory | `ClearCharges` | Developer charge menu and slash commands. See `menu_charge.py` and `svc_slash.py`. |
+| `invbroker` | `DepositPlexToVault`, `WithdrawPlexFromVault` | `plexVault.py`, `invControllers.py` and `sellMulti.py` pass an invoice and listen for a reference-specific result. Inventory and account wallet updates, the ledger entry and the successful request receipt share a transaction. Withdrawal targets the personal hangar, the active ship's cargo hold or the current direct trade. |
+| Bound inventory | `ALSCConfigGet`, `ALSCConfigSet`, `ALSCLockItems`, `ALSCUnlockItems`, `ALSCLogGet`, `HasExistingPasswordSet`, `SetPassword`, `EnterPassword`, `RetrievePassword` | `menuFunctions.py`, `invItemFunctions.py`, `invCache.py` and `AuditLogSecureContainerLogViewer.py` define the prompts, item flags and log fields. General password authorization is tied to the character session and the stored password revision. PostgreSQL guards inventory mutations independently of the service that initiated them. See [DEVIATIONS.md](DEVIATIONS.md) for retrieval. |
+| Bound inventory | `GetPriceForItems` | `invCache.py::AcceptPossibleRemovalTax` asks the wrap for the selected items. The bound quote for a stored wrap uses the same market price and rounding code as recovery and counts each selected subtree once. The existing delivery still releases the full wrap directly. Delivered-wrap drag-out and its confirmation window remain unverified and require a wrapped delivery and selected-item recovery flow. |
+| Bound inventory | `ClearCharges` | `menu_charge.py` and `svc_slash.py` pass the fitted slot flag. `insider.py` gates the Charges menu on `ROLE_GML`. The RPC uses the authenticated account role, acts on the active ship and clears the fitted bank through the ammunition and Dogma paths. |
+
+A PLEX transport retry reuses the receipt for the same account, session and Macho call ID. The client does not send an operation identifier that survives reconnects. Additional withdrawal destinations supported by client inventory controllers require their own destination integration.
+
+The Host dispatch regressions cover secure container access and locks, concurrent PLEX replays, `ROLE_GML`, and a wrap quote compared with the recovery charge. PostgreSQL and graphical-client verification are pending. Coverage of every secondary route and runtime verification of the recorded audit actions are also pending.
 
 ## Trash wire behavior
 

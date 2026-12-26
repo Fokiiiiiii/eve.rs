@@ -10,7 +10,8 @@ namespace Eve.Services.Inventory;
 /// character's current station or solar system and emits the same client row used by inventory reads.
 /// </summary>
 [Service("i2")]
-public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTypes, Func<long> nowUnixMs)
+public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTypes, Func<long> nowUnixMs,
+    Func<ClientSession, long, CancellationToken, Task<bool>>? canReadSecureLocation = null)
 {
     // V24.01 inventorycommon/const.py:910, 926.
     private const int SolarSystemGroup = 5;
@@ -65,6 +66,7 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
 
         var item = await items.GetAsync(itemId, call.Cancellation);
         return item is not null && await BelongsToLocationAsync(item, locationId, call.Cancellation)
+            && await CanReadAsync(call, item)
             ? PyBool.True
             : PyBool.False;
     }
@@ -76,7 +78,7 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
         if (!TryBoundLocation(call, out var locationId, out var locationGroup) ||
             !IsCurrentLocation(call.Session, locationId, locationGroup) || !TryId(call.Arg(0), out var itemId) ||
             await items.GetAsync(itemId, call.Cancellation) is not { } item ||
-            !await BelongsToLocationAsync(item, locationId, call.Cancellation))
+            !await BelongsToLocationAsync(item, locationId, call.Cancellation) || !await CanReadAsync(call, item))
             return PyNone.Instance;
 
         if (await itemTypes.GetAsync(item.TypeId, call.Cancellation) is not { } type)
@@ -86,6 +88,10 @@ public sealed partial class I2Service(PgItemStore items, ItemTypeCatalog itemTyp
             item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity,
             type.GroupId, type.CategoryId));
     }
+
+    private Task<bool> CanReadAsync(ServiceCall call, Item item) =>
+        canReadSecureLocation is { } read ? read(call.Session, item.LocationId, call.Cancellation)
+            : items.CanReadSecureContainerAsync(item.LocationId, new HashSet<Guid>(), call.Cancellation);
 
     private static bool TryBoundLocation(ServiceCall call, out long locationId, out int locationGroup) =>
         TryLocation(call.BoundObjectParameters, out locationId, out locationGroup);

@@ -58,6 +58,7 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
         var itemChanges = new List<ItemChanged>();
         var fuelChanges = new List<StructureFuelItemChange>();
         var left = lockedStacks.ToDictionary(stack => stack.Id, stack => stack.Quantity);
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var locked in lockedStacks)
         {
             if (remaining <= 0)

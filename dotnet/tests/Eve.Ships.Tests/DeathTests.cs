@@ -259,6 +259,103 @@ public class DeathTests
     }
 
     [PgFact]
+    public async Task Ship_death_destroys_password_protected_and_locked_cargo_once()
+    {
+        var (rig, character) = await InSpaceAsync();
+        await using var _ = rig;
+        var container = await rig.GiveAsync(character.CharacterId, 17363, true, 1, character.ShipId, CharacterShips.CargoFlag);
+        var locked = await rig.GiveAsync(character.CharacterId, 34, false, 1, container, ItemFlags.Locked);
+        await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
+        {
+            await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
+            return true;
+        });
+
+        var seed = SeedWhere((container, false), (locked, false));
+        var death = await rig.Ships.DestroyShipAsync(character.CharacterId, character.ShipId, FrigateWreck, seed);
+        Assert.NotNull(death?.Wreck);
+        Assert.Contains(death.Destroyed, item => item.Id == container);
+        Assert.Contains(death.Destroyed, item => item.Id == locked);
+        Assert.Null(await rig.Items.GetAsync(container));
+        Assert.Null(await rig.Items.GetAsync(locked));
+        Assert.Null(await rig.Ships.DestroyShipAsync(character.CharacterId, character.ShipId, FrigateWreck, seed));
+    }
+
+    [PgFact]
+    public async Task A_surviving_wreck_container_keeps_its_password_until_looted()
+    {
+        var (rig, victim) = await InSpaceAsync();
+        await using var _ = rig;
+        var looter = await rig.NewCharacterAsync("Wreck Looter", shipTypeId: Ibis);
+        await rig.Ships.UndockAsync(looter.CharacterId);
+        var container = await rig.GiveAsync(victim.CharacterId, 3467, true, 1, victim.ShipId, CharacterShips.CargoFlag);
+        var cargo = await rig.GiveAsync(victim.CharacterId, 34, false, 1, container, ItemFlags.Locked);
+        await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
+        {
+            await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
+            return true;
+        });
+
+        var death = await rig.Ships.DestroyShipAsync(victim.CharacterId, victim.ShipId, FrigateWreck,
+            SeedWhere((container, true), (cargo, true)));
+        Assert.NotNull(death?.Wreck);
+        Assert.Equal(victim.CharacterId, (await rig.Items.GetAsync(container))!.OwnerId);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAllInSpaceAsync(looter.CharacterId, [container], death.Wreck.Id));
+        Assert.Equal(looter.CharacterId, (await rig.Items.GetAsync(container))!.OwnerId);
+        var acquiredCargo = (await rig.Items.GetAsync(cargo))!;
+        Assert.Equal((looter.CharacterId, container, ItemFlags.Locked), (acquiredCargo.OwnerId, acquiredCargo.LocationId, acquiredCargo.Flag));
+        Assert.True(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+    }
+
+    [PgFact]
+    public async Task Server_inventory_authority_is_limited_to_its_scope_and_transaction()
+    {
+        var (rig, character) = await InSpaceAsync();
+        await using var _ = rig;
+        var container = await rig.GiveAsync(character.CharacterId, 17363, true, 1, character.ShipId, CharacterShips.CargoFlag);
+        var cargo = await rig.GiveAsync(character.CharacterId, 34, false, 4, container, ItemFlags.Hangar);
+        await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
+        {
+            await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], Guid.NewGuid(), true, default);
+            return true;
+        });
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using (PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction))
+        {
+            await using (var otherConnection = await rig.Source.OpenConnectionAsync())
+            await using (var otherTransaction = await otherConnection.BeginTransactionAsync())
+            {
+                var outside = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+                    rig.Items.SetQuantityAsync(otherConnection, otherTransaction, cargo, 3));
+                Assert.Equal(PgItemStore.SecurePasswordRequired, outside.SqlState);
+            }
+
+            await rig.Items.SetQuantityAsync(connection, transaction, cargo, 3);
+            await transaction.SaveAsync("pilot");
+            using (PgItemStore.AuthorizeSecureContainerItems([]))
+            {
+                var nested = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+                    rig.Items.SetQuantityAsync(connection, transaction, cargo, 2));
+                Assert.Equal(PgItemStore.SecurePasswordRequired, nested.SqlState);
+            }
+            await transaction.RollbackAsync("pilot");
+            await rig.Items.SetQuantityAsync(connection, transaction, cargo, 2);
+        }
+
+        await transaction.SaveAsync("after_override");
+        var cleared = await Assert.ThrowsAsync<Npgsql.PostgresException>(() =>
+            rig.Items.SetQuantityAsync(connection, transaction, cargo, 1));
+        Assert.Equal(PgItemStore.SecurePasswordRequired, cleared.SqlState);
+        await transaction.RollbackAsync("after_override");
+        await transaction.CommitAsync();
+        Assert.Equal(2L, (await rig.Items.GetAsync(cargo))!.Quantity);
+    }
+
+    [PgFact]
     public async Task A_ship_that_is_docked_or_not_the_characters_active_ship_or_already_destroyed_is_not_destroyed()
     {
         await using var rig = await Rig.CreateAsync();

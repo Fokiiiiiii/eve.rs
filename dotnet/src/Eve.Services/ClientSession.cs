@@ -23,10 +23,32 @@ public sealed class ClientSession
     private readonly object _gate = new();
     private readonly Dictionary<long, Action<PyValue?>> _clientCalls = new();
     private readonly AsyncLocal<NotificationBatch?> _notificationBatch = new();
+    private Dictionary<(long CharacterId, long ItemId, int Type), Guid>? _secureContainerGrants;
     private TaskCompletionSource? _locationChange;
     private int _locationChanges;
 
     public ClientSession(IPacketSink? sink = null) => Sink = sink;
+
+    public IReadOnlySet<Guid> SecureContainerGrants()
+    {
+        lock (_gate)
+            return _secureContainerGrants?.Where(grant => grant.Key.CharacterId == CharacterId)
+                .Select(grant => grant.Value).ToHashSet() ?? [];
+    }
+
+    public bool HasSecureContainerGrant(long itemId, int type, Guid revision)
+    {
+        lock (_gate)
+            return CharacterId is { } character && _secureContainerGrants is not null
+                && _secureContainerGrants.TryGetValue((character, itemId, type), out var current) && current == revision;
+    }
+
+    public void GrantSecureContainerAccess(long itemId, int type, Guid revision)
+    {
+        lock (_gate)
+            if (CharacterId is { } character)
+                (_secureContainerGrants ??= new())[(character, itemId, type)] = revision;
+    }
 
     /// <summary>Holds new RPCs until this server-side location change has been applied and announced.</summary>
     public IDisposable BeginLocationChange()

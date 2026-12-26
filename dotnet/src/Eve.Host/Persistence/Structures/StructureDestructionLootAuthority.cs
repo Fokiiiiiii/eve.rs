@@ -63,6 +63,7 @@ public sealed class StructureDestructionLootAuthority(
         }
 
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var rig in await LockedAtStructureAsync(connection, transaction, structureId, IsRigFlag, cancellationToken))
         {
             await items.DeleteAsync(connection, transaction, rig.Id, cancellationToken);

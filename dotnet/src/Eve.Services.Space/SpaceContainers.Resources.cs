@@ -108,10 +108,8 @@ public sealed partial class SpaceContainers
             {
                 _log?.Invoke($"resource {spaceItem.ItemId} of site {siteId} could not be taken out of the scene: {error.Message}");
             }
-            foreach (var held in await _items.InContainerAsync(connection, transaction, spaceItem.ItemId))
-                await _items.DeleteAsync(connection, transaction, held.Id);
+            await _ships.RemoveContainerAsync(connection, transaction, spaceItem.ItemId, withContents: true);
             await _spaceItems.RemoveAsync(connection, transaction, spaceItem.ItemId);
-            await _items.DeleteAsync(connection, transaction, spaceItem.ItemId);
         }
     }
 

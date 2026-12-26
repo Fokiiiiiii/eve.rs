@@ -106,6 +106,7 @@ public sealed class StructureUnanchorDropAuthority(
             InSpace(hullId, structure, hullType, position, direction), cancellationToken);
 
         long fittingsId = 0;
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         if (needsFittingsContainer)
         {
             var containerType = fittingsType!;

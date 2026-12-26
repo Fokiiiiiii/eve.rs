@@ -109,6 +109,7 @@ public sealed partial class SpaceContainers
         await _statics.EnsureTypesAsync([tower.TypeId], ct);
         var period = ControlTowerFuelRules.PeriodMs(_statics.Type(tower.TypeId)!);
         var changes = new List<ItemChanged>();
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var stack in fuel)
         {
             await _items.DeleteAsync(connection, transaction, stack.Id, ct);

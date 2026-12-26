@@ -6892,3 +6892,24 @@ The QA picker sends an optional starting system as the tenth creation argument (
 - **What is built.** Each running site of a Sansha incursion has the beacon the client finds it by: an item of the site's entry type with `dungeonID`, `dungeonNameID` and `archetypeID`, which every pilot of the system holds wherever the ship is. It comes and goes with its site within ten seconds, and the pilots of the system are then told to read the incursion again.
 - **Until now** the sites were in space but no pilot could find them, because the client lists them from these beacons and not from the scanner.
 - **Tests.** `AccelerationGateContainersTests` and `a_site_beacon_is_held_by_a_pilot_anywhere_in_the_system_until_the_host_takes_it_out`. Not checked in the client at the time of writing.
+
+## Secure container password retrieval
+
+`menuFunctions.py::RetrievePasswordALSC` shows a dialog for choosing the general or configuration password and discards the RPC's return value. The server stores a random-salt PBKDF2-SHA256 verifier for each password. The RPC responds with the client-supported `CustomNotify` dialog indicating whether a password is set and directs the operator to `SetPassword` for a change with the current password. General password checks protect container contents even after the opening-password configuration bit changes.
+
+### Secure container custody and settlement
+
+V24.01 `createContractWnd.py::FinishStep1` recognizes secure and audit-log containers and prompts before including their contents. The inventory RPCs use separate general and configuration passwords. Neither the contract confirmation nor a transfer gives the recipient the previous owner's password. EveJS `tradeItemCustody.js` and `contractItemCustody.js` distinguish staging, return, and final ownership transfer.
+
+A container that survives a ship loss retains its owner and passwords in the wreck. The inventory binding cannot submit a password for a container inside a wreck. Normal wreck loot checks allow taking the sealed container as a unit. The looted container moves with its surviving contents, including locked entries in their existing locations. Its former passwords clear in the same commit if the owner changes. A tractor acts under its normal wreck loot rights. While the item stays with the same owner, or is held for a trade, contract, or asset safety, the passwords are preserved. Staging a trade or contract requires the offerer's inventory authority and password grants. A final transfer to another owner discards the former owner's password records and invalidates their grants. A failed, cancelled, or expired offer that returns an item to the original owner preserves those records. Audit configuration, audit history, and existing item lock flags remain with the container.
+
+Server-owned item mutations use the transaction-scoped `AuthorizeServerSecureContainerItems` scope. Its call sites cover these inventory transitions:
+
+- Ship, pod, abandoned hull, starbase and deployable losses through `CharacterShips.Death` and `CharacterShips.Containers`, and deployed or timed removals through `SpaceContainers`.
+- Control tower fuel, strontium, force fields, structure fuel and destroyed or unanchoring structure inventory through `CharacterShips.ControlTowerFuel`, `SpaceContainers.StarbaseCombat`, `SpaceContainers.ControlTowers`, `StructureFuelBay`, `StructureDestructionLootAuthority`, and `StructureUnanchorDropAuthority`.
+- Asset safety and gone structures or offices through `PersistenceStructureAssetSafetyReadModel` and `PgItemStore.RelocateAsync`, including `GoneStructureGoods` and `StationOfficeImpound`.
+- Character deletion and confiscation through `CharacterDeletionPurge` and `UndockContraband`.
+- Trade completion and abort through `TradeAuthority`, contract manifest repair, escrow delivery, return and expiry through `ContractContents`, `PersistenceContractWriteModel`, and `ContractExpiryJobs`, raffle escrow release through `PgItemStore.ReleaseRaffleEscrowAsync`, and market escrow returns through `MarketTrading`.
+- Abyssal settlement and cleanup, drone and fighter losses, disruptor expiry, moon chunk and field decay, mobile tractor recovery, beacon rewards, Homefront and site-container cleanup, mission cargo disposal, facility job cancellation and booster expiry through their corresponding job or settlement handlers.
+
+The direct customs-office upsert provisions a fixed solar-system item. Other provisioning writes target their authoritative station, system, or newly created inventory. Ordinary moves, stacking, trashing, repackaging and custody staging use the pilot's grants.

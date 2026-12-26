@@ -813,7 +813,8 @@ private sealed record ShipHoldRule(
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         var stacks = (await items.InContainerAsync(containerId, cancellationToken))
-            .Where(i => i.OwnerId == stackOwnerId && !i.Singleton && !Slots.IsSlotFlag(i.Flag) && (flag is null || i.Flag == flag))
+            .Where(i => i.OwnerId == stackOwnerId && !i.Singleton && i.Flag != ItemFlags.Locked
+                && !Slots.IsSlotFlag(i.Flag) && (flag is null || i.Flag == flag))
             .GroupBy(i => (i.TypeId, i.Flag));
         var changes = new List<ItemChanged>();
         foreach (var group in stacks)

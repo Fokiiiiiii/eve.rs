@@ -4449,6 +4449,155 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.True(state[character.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["otherField"]!.GetValue<bool>());
     }
 
+    private static async Task<string> OpenInventoryAsync(IService service, ClientSession session, long id)
+    {
+        var binding = Assert.IsType<PySubStruct>(await CallAsync(service, "GetInventoryFromId", session, new PyLong(id)));
+        var value = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(binding.Value).Decoded);
+        return Assert.IsType<PyStr>(value.Items[0]).Value;
+    }
+
+    private static Task<PyValue> CallInventoryAsync(IService service, ClientSession session, string oid, string method, params PyValue[] args) =>
+        service.CallAsync(new ServiceCall { BoundObjectId = oid, Method = method, Args = args, Session = session }).AsTask();
+
+    [PgFact]
+    public async Task Secure_inventory_requires_a_fresh_password_and_persists_item_locks()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var container = await GiveItemAsync(rig, character, 17363, rig.Station, ItemFlags.Hangar, singleton: true);
+        var item = await PutItemAsync(rig, character, 34, container, CharacterShips.ContainerFlag, quantity: 12, singleton: false);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+        ClientSession NewSession(long id)
+        {
+            var session = new ClientSession { UserId = 1, CharacterId = character, SessionId = id };
+            session.Set("stationid", new PyLong(rig.Station));
+            return session;
+        }
+        var first = NewSession(1);
+        var firstOid = await OpenInventoryAsync(service, first, container);
+        Assert.Equal(PyBool.False, await CallInventoryAsync(service, first, firstOid, "HasExistingPasswordSet", new PyInt(1)));
+        await CallInventoryAsync(service, first, firstOid, "SetPassword", new PyInt(1), PyNone.Instance, new PyStr("test-pass"));
+        await CallInventoryAsync(service, first, firstOid, "ALSCConfigSet", new PyInt(16));
+        Assert.Equal(new PyInt(16), await CallInventoryAsync(service, first, firstOid, "ALSCConfigGet"));
+        await CallInventoryAsync(service, first, firstOid, "ALSCLockItems", new PyList([new PyLong(item)]));
+        var store = new PgItemStore(rig.Source, rig.InventorySchema);
+        Assert.Equal(ItemFlags.Locked, (await store.GetAsync(item))!.Flag);
+
+        var second = NewSession(2);
+        var secondOid = await OpenInventoryAsync(service, second, container);
+        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(
+            () => CallInventoryAsync(service, second, secondOid, "List"))).Error.UserErrorMessage);
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallInventoryAsync(service, second, secondOid, "EnterPassword", new PyInt(1), new PyStr("wrong")));
+        Assert.Equal(PyBool.True, await CallInventoryAsync(service, second, secondOid, "EnterPassword", new PyInt(1), new PyStr("test-pass")));
+        Assert.Single(Assert.IsType<PyList>(await CallInventoryAsync(service, second, secondOid, "List")).Items);
+        var stationOid = await OpenInventoryAsync(service, second, rig.Station);
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallInventoryAsync(service, second, stationOid, "Add", new PyLong(item), new PyLong(container)));
+        Assert.Equal(container, (await store.GetAsync(item))!.LocationId);
+        await CallInventoryAsync(service, second, secondOid, "ALSCUnlockItems", new PyList([new PyLong(item)]));
+        Assert.Equal(PgItemStore.SecureUnlockedFlag, (await store.GetAsync(item))!.Flag);
+
+        var fresh = NewSession(3);
+        var freshContainer = await OpenInventoryAsync(service, fresh, container);
+        var freshHangar = await OpenInventoryAsync(service, fresh, rig.Station);
+        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallInventoryAsync(service, fresh, freshHangar, "Add", new PyLong(item), new PyLong(container)))).Error.UserErrorMessage);
+        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallInventoryAsync(service, fresh, freshContainer, "StackAll"))).Error.UserErrorMessage);
+        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallAsync(service, "TrashItems", fresh, Py.List(new PyLong(item)), new PyLong(container)))).Error.UserErrorMessage);
+        var empty = await GiveItemAsync(rig, character, 17363, rig.Station, ItemFlags.Hangar, singleton: true);
+        var emptyBinding = await OpenInventoryAsync(service, first, empty);
+        await CallInventoryAsync(service, first, emptyBinding, "SetPassword", new PyInt(1), PyNone.Instance, new PyStr("test-pass"));
+        var repackage = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("repackagingSvc"));
+        var request = new PyDict([new(new PyLong(rig.Station), Py.List(Py.Tuple(new PyLong(empty), new PyLong(rig.Station))))]);
+        Assert.Equal("SCGeneralPasswordRequired", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallAsync(repackage, "RepackageItems", fresh, request))).Error.UserErrorMessage);
+        Assert.True((await store.GetAsync(empty))!.Singleton);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var guarded = await Assert.ThrowsAsync<PostgresException>(() => store.SetQuantityAsync(connection, transaction, item, 1));
+            Assert.Equal(PgItemStore.SecurePasswordRequired, guarded.SqlState);
+        }
+        await CallInventoryAsync(service, second, stationOid, "Add", new PyLong(item), new PyLong(container));
+        Assert.Equal(rig.Station, (await store.GetAsync(item))!.LocationId);
+        Assert.IsType<PyObject>(await CallInventoryAsync(service, second, secondOid, "ALSCLogGet", PyNone.Instance, new PyInt(1), new PyInt(1)));
+        await using var log = rig.Source.CreateCommand($"""
+            SELECT count(*) FROM {rig.InventorySchema}.secure_container_log
+            WHERE item_id = $1 AND ((action = 9 AND NOT success) OR (action IN (4, 7, 8) AND success))
+            """);
+        log.Parameters.AddWithValue(container);
+        Assert.Equal(4L, (long)(await log.ExecuteScalarAsync())!);
+        Assert.Equal("CustomNotify", (await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            CallInventoryAsync(service, second, secondOid, "RetrievePassword", new PyInt(1)))).Error.UserErrorMessage);
+    }
+
+    [PgFact]
+    public async Task Plex_inventory_requests_replay_without_debiting_the_item_or_wallet_again()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var stack = await PutItemAsync(rig, character, 44992, rig.Station, ItemFlags.Hangar, quantity: 25, singleton: false);
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        var wallet = new PgWalletStore(rig.Source, rig.WalletSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallet.OpenAsync(connection, transaction, character, 0m, 0);
+            await transaction.CommitAsync();
+        }
+        var before = await wallet.ReadPlexVaultBalanceAsync([character]);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+        var session = new ClientSession { CharacterId = character, UserId = 1, SessionId = 202 };
+        session.Set("stationid", new PyLong(rig.Station));
+
+        Task<PyValue> Transfer(string method, int callId, params PyValue[] args) =>
+            service.CallAsync(new ServiceCall { Method = method, Args = args, Session = session, CallId = new PyInt(callId) }).AsTask();
+
+        var deposits = await Task.WhenAll(
+            Transfer("DepositPlexToVault", 10, new PyLong(rig.Station), new PyLong(stack), new PyInt(10), new PyStr("InventoryToVault")),
+            Transfer("DepositPlexToVault", 10, new PyLong(rig.Station), new PyLong(stack), new PyInt(10), new PyStr("InventoryToVault")));
+        Assert.Equal(deposits[0], deposits[1]);
+        Assert.Equal(15, (await inventory.GetAsync(stack))!.Quantity);
+        Assert.Equal(before + 10, await wallet.ReadPlexVaultBalanceAsync([character]));
+
+        var withdrawals = await Task.WhenAll(
+            Transfer("WithdrawPlexFromVault", 11, new PyInt(7), new PyLong(rig.Station), new PyStr("VaultToInventory"), new PyInt(ItemFlags.Hangar), PyNone.Instance),
+            Transfer("WithdrawPlexFromVault", 11, new PyInt(7), new PyLong(rig.Station), new PyStr("VaultToInventory"), new PyInt(ItemFlags.Hangar), PyNone.Instance));
+        Assert.Equal(withdrawals[0], withdrawals[1]);
+        Assert.Equal(before + 3, await wallet.ReadPlexVaultBalanceAsync([character]));
+        Assert.Equal(22, (await inventory.InLocationAsync(rig.Station, character)).Where(i => i.TypeId == 44992).Sum(i => i.Quantity));
+    }
+
+    [PgFact]
+    public async Task Clear_charges_requires_gml_and_removes_only_the_bound_slots_charge()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var ship = await GiveItemAsync(rig, character, 587, rig.Station, ItemFlags.Hangar, singleton: true);
+        await SetShipAsync(rig, character, ship);
+        await GiveItemAsync(rig, character, 10678, ship, 28, singleton: true);
+        await GiveItemAsync(rig, character, 10678, ship, 29, singleton: true);
+        var charge = await PutItemAsync(rig, character, 222, ship, 28, quantity: 40, singleton: false);
+        var other = await PutItemAsync(rig, character, 222, ship, 29, quantity: 10, singleton: false);
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+        var session = new ClientSession { CharacterId = character, UserId = 1, SessionId = 203 };
+        session.Set("stationid", new PyLong(rig.Station));
+        session.Set("shipid", new PyLong(ship));
+        var oid = await OpenInventoryAsync(service, session, ship);
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => CallInventoryAsync(service, session, oid, "ClearCharges", new PyInt(28)));
+        Assert.NotNull(await inventory.GetAsync(charge));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        await CallInventoryAsync(service, session, oid, "ClearCharges", new PyInt(28));
+        Assert.Null(await inventory.GetAsync(charge));
+        Assert.Equal(10, (await inventory.GetAsync(other))!.Quantity);
+    }
+
     private static async Task<PyValue> CallAsync(IService service, string method, ClientSession session, params PyValue[] args) =>
         await service.CallAsync(new ServiceCall { Method = method, Args = args, Session = session });
 

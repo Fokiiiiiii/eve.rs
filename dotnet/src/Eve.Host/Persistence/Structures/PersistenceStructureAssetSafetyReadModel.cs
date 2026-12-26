@@ -147,6 +147,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 connection, transaction, wrap.OwnerId, -fee, station.Id, AssetSafetyRecoveryTaxRefTypeId,
                 "Asset Safety automatic recovery", _now(), $"asset-safety-wrap:{wrapId}", cancellationToken, wrapId);
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var item in contents.Where(i => i.LocationId == wrapId && i.OwnerId == wrap.OwnerId))
             await _items.RelocateAsync(connection, transaction, item.Id, station.Id, item.Flag, cancellationToken);
 

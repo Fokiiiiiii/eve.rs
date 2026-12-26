@@ -956,6 +956,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                     else
                         returnLocation=office.HangarLocationId;
                 }
+                await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(c, tx);
                 var moved=await items.MoveStackAsync(c,tx,item,item.Quantity,order.SourceOwner,returnLocation,returnFlag,token);
                 if (venue is null && returnFromGone && ReturnFromGoneStructure is { } returnGoods)
                 {

@@ -482,6 +482,7 @@ public sealed partial class PgItemStore
     /// <summary>Lock an inventory fact in the caller's transaction before deciding custody or quantity.</summary>
     public async Task<Item?> LockAndGetAsync(NpgsqlConnection connection,NpgsqlTransaction transaction,long id,CancellationToken cancellationToken = default)
     {
+        await ApplySecureAccessAsync(connection, transaction, cancellationToken);
         await using var command = new NpgsqlCommand($"SELECT {Columns} FROM {_schema}.items WHERE id=$1 FOR UPDATE",connection,transaction)
         {
             Parameters = { new() { Value=id } },
@@ -659,6 +660,8 @@ public sealed partial class PgItemStore
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null || item.Flag != ItemFlags.RaffleEscrow || item.OwnerId != expectedOwnerId || item.LocationId != expectedStationId)
             throw new InvalidOperationException("RAFFLE_ITEM_CHANGED");
+        await using var secureWrite = AuthorizeServerSecureContainerItems(connection, transaction);
+        await ApplySecureAccessAsync(connection, transaction, cancellationToken);
         await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.items SET owner_id=$2,location_id=$3,flag=$4 WHERE id=$1 RETURNING {Columns}", connection, transaction)
         {
@@ -1114,6 +1117,7 @@ public sealed partial class PgItemStore
         long ownerId, long locationId, CancellationToken cancellationToken = default)
     {
         if (ids.Length == 0) return;
+        await ApplySecureAccessAsync(connection, transaction, cancellationToken);
         const string matches = "owner_id = $1 AND location_id = $2 AND id = ANY($3)";
         var rows = new List<Item>();
         await using (var select = Sql.Command(connection, transaction,

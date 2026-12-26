@@ -224,6 +224,7 @@ public sealed class SpaceMoonFields(
         {
             return;
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(context.Connection, context.Transaction);
         foreach (var rock in rocks)
         {
             if (rock.SolarSystemId != decayed.SolarSystemId || rock.MoonStructureId != decayed.StructureId)

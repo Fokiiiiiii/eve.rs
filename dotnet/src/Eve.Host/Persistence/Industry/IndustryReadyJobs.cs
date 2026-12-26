@@ -128,6 +128,7 @@ public sealed class IndustryReadyJobs(NpgsqlDataSource source, string schema, Ev
                 jobs.Add(new IndustryJobChangedEvent(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
                     StatusCancelled, reader.GetInt64(4), key));
         }
+        await using var secureWrite = Eve.Inventory.PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var job in jobs)
             if (await items.LockAndGetAsync(connection, transaction, job.BlueprintId, token) is { BlueprintLocked: true } blueprint)
                 await items.SetJobBlueprintLockedAsync(connection, transaction, blueprint.OwnerId, blueprint.Id, blueprint.TypeId,

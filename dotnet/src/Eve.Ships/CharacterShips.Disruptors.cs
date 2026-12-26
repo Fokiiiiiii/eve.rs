@@ -76,6 +76,7 @@ public sealed partial class CharacterShips
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await items.DeleteAsync(connection, transaction, itemId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }

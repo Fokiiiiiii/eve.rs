@@ -4,6 +4,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Trade;
 using Eve.Universe;
+using Npgsql;
 
 namespace Eve.Services.Station;
 
@@ -171,7 +172,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         if (sourceLocationId <= 0)
             throw Notify("The source inventory could not be resolved.");
         var quantity = IdOf(Kwarg(call.Kwargs, "qty")) ?? 0;
-        await StageAsync(view, CharacterOf(call.Session), itemId, quantity, sourceLocationId, ActiveShipId(call.Session), call.Cancellation).ConfigureAwait(false);
+        await StageAsync(view, call, itemId, quantity, sourceLocationId).ConfigureAwait(false);
         return PyBool.True;
     }
 
@@ -188,9 +189,18 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             throw Notify("The source inventory could not be resolved.");
         try
         {
+            using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
             var change = await trades!.StageManyAsync(view.TradeId, CharacterOf(call.Session), ids,
                 sourceLocationId, ActiveShipId(call.Session), call.Cancellation).ConfigureAwait(false);
             await AnnounceAsync(change, call.Cancellation, announceOffer: true, primeItems: true).ConfigureAwait(false);
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)
+        {
+            throw MachoErrors.ThrowUserError("SCGeneralPasswordRequired");
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
+        {
+            throw Notify("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -266,12 +276,22 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         return PyBool.True;
     }
 
-    private async Task StageAsync(TradeView view, long characterId, long itemId, long quantity, long sourceLocationId, long activeShipId, CancellationToken cancellationToken)
+    private async Task StageAsync(TradeView view, ServiceCall call, long itemId, long quantity, long sourceLocationId)
     {
+        var cancellationToken = call.Cancellation;
         TradeChange change;
         try
         {
-            change = await trades!.StageAsync(view.TradeId, characterId, itemId, quantity, sourceLocationId, activeShipId, cancellationToken).ConfigureAwait(false);
+            using var access = PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants());
+            change = await trades!.StageAsync(view.TradeId, CharacterOf(call.Session), itemId, quantity, sourceLocationId, ActiveShipId(call.Session), cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)
+        {
+            throw MachoErrors.ThrowUserError("SCGeneralPasswordRequired");
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
+        {
+            throw Notify("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -297,7 +317,16 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
         TradeChange change;
         try
         {
+            using var access = PgItemStore.AuthorizeSecureContainerItems(actor.SecureContainerGrants());
             change = await trades.StageFittedChargesAsync(tradeId, CharacterOf(actor), shipId, fittedCharges, cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)
+        {
+            throw MachoErrors.ThrowUserError("SCGeneralPasswordRequired");
+        }
+        catch (PostgresException error) when (error.SqlState == PgItemStore.SecureItemLocked)
+        {
+            throw Notify("Unlock the item in the secure container first.");
         }
         catch (TradeRefusedException refused)
         {
@@ -315,6 +344,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     {
         "PeopleAboardShip" => MachoErrors.ThrowUserError("PeopleAboardShip"),
         "CannotTradeAssetSafety" => MachoErrors.ThrowUserError("CannotTradeAssetSafety"),
+        "SCGeneralPasswordRequired" => MachoErrors.ThrowUserError("SCGeneralPasswordRequired"),
         "ItemCannotBeTraded" => MachoErrors.ThrowUserError("ItemCannotBeTraded",
             ("type_ids", PyValue.PythonSet(refused.TypeIds.Order().Select(id => (PyValue)new PyInt(id))))),
         _ => Notify(refused.Message),
@@ -375,6 +405,9 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
     }
 
     /// <summary>After a change: the item moves, the priming of the items, the ISK offers and the acceptances, to both pilots.</summary>
+    public Task AnnouncePlexWithdrawalAsync(TradeChange change, CancellationToken cancellationToken) =>
+        AnnounceAsync(change, cancellationToken, announceOffer: true, primeItems: true);
+
     private async Task AnnounceAsync(TradeChange change, CancellationToken cancellationToken,
         bool announceMoney = false, bool announceOffer = false, bool primeItems = false)
     {

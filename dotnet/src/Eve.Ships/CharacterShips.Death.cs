@@ -72,6 +72,7 @@ public sealed partial class CharacterShips
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         var character = await characters.GetAsync(characterId, cancellationToken);
@@ -274,6 +275,7 @@ public sealed partial class CharacterShips
     public async Task<AbandonedShipDeath> DestroySpaceItemAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Item ship, int? wreckTypeId, string seed, CancellationToken cancellationToken)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         var ownerCharacterId = ship.OwnerId;
         Item? wreck = null;
         if (wreckTypeId is { } type)
@@ -398,6 +400,7 @@ public sealed partial class CharacterShips
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         if (training is not null)

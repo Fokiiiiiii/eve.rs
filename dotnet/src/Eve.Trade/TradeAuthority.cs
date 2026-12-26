@@ -220,9 +220,28 @@ public sealed class TradeAuthority
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var staged = await StageItemsAsync(connection, transaction, tradeId, characterId, requested, sourceLocationId,
+            activeShipId, cancellationToken, fittedSourceModules);
+        await transaction.CommitAsync(cancellationToken);
+        return staged;
+    }
+
+    public Task<TradeChange> StagePlexWithdrawalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long tradeId, long characterId, long otherPartyId, long stationId, long itemId, CancellationToken cancellationToken) =>
+        StageItemsAsync(connection, transaction, tradeId, characterId, [(itemId, 0L)], stationId, 0, cancellationToken,
+            expectedTrade: (stationId, otherPartyId));
+
+    private async Task<TradeChange> StageItemsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId,
+        long characterId, IReadOnlyList<(long ItemId, long Quantity)> requested, long sourceLocationId, long activeShipId,
+        CancellationToken cancellationToken, IReadOnlyDictionary<long, long>? fittedSourceModules = null,
+        (long StationId, long OtherPartyId)? expectedTrade = null)
+    {
         var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken)
             ?? throw new TradeRefusedException("Trade session is no longer available.");
         RequireOpenParticipant(view, characterId);
+        if (expectedTrade is { } expected && (view.LocationId != expected.StationId
+            || (view.InitiatorId == characterId ? view.TargetId : view.InitiatorId) != expected.OtherPartyId))
+            throw new TradeRefusedException("The trade destination changed.");
 
         var selected = new List<(Item Item, long Quantity, HashSet<long> SourceChain, long OriginLocationId)>(requested.Count);
         foreach (var (itemId, quantity) in requested)
@@ -232,6 +251,8 @@ public sealed class TradeAuthority
             var chain = fittedSourceModules is not null && fittedSourceModules.TryGetValue(itemId, out var moduleId)
                 ? await ValidateFittedChargeAsync(connection, transaction, view, characterId, item, moduleId, sourceLocationId, activeShipId, cancellationToken)
                 : await ValidateOfferedItemAsync(connection, transaction, view, characterId, item, sourceLocationId, activeShipId, cancellationToken);
+            if (item.Singleton && !await _items.CanOfferSecureItemTreeAsync(connection, transaction, item.Id, cancellationToken))
+                throw new TradeRefusedException("Secure container password required.", "SCGeneralPasswordRequired");
             var originLocationId = item.OwnerId != characterId && ItemFlags.IsCorporationHangar(item.Flag)
                 ? view.LocationId
                 : item.LocationId;
@@ -290,7 +311,6 @@ public sealed class TradeAuthority
         await ClearAcceptanceAsync(connection, transaction, tradeId, cancellationToken);
         var after = await ReadViewAsync(connection, transaction, tradeId, cancellationToken)
             ?? throw new InvalidOperationException("the trade vanished");
-        await transaction.CommitAsync(cancellationToken);
         return new TradeChange(after, moves);
     }
 
@@ -432,6 +452,7 @@ public sealed class TradeAuthority
             return new TradeOfferResult(TradeOfferOutcome.Pending, new TradeChange(pending, []));
         }
 
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         // both accepted: complete in this transaction
         var moves = new List<TradeItemMove>();
         foreach (var staged in await StagedRowsAsync(connection, transaction, tradeId, cancellationToken))
@@ -523,6 +544,7 @@ public sealed class TradeAuthority
         {
             var item = await _items.LockAndGetAsync(connection, transaction, staged.ItemId, cancellationToken)
                 ?? throw new InvalidOperationException("a staged item vanished");
+            await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
             // first out of the custody, whose items nothing may change, then into the stack it was split from
             await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, staged.OriginLocationId, staged.OriginFlag, cancellationToken);
             var merged = staged.SourceItemId is { } source

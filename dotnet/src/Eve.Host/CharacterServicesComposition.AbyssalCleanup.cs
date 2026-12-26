@@ -106,7 +106,10 @@ internal sealed partial class CharacterServicesComposition
         Console.Error.WriteLine($"eve-host: abyssal.cleanup trace_ack content={data.ContentId} instance={instance.Id} source={data.SourceSolarSystemId} trace={data.TraceItemId} result={(removed.Succeeded ? removed.AlreadyAbsent ? "already_absent" : "removed" : removed.Error)}");
         if (!removed.Succeeded) throw new InvalidOperationException(removed.Error ?? "Abyssal trace removal failed.");
         if (trace is not null)
+        {
+            await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(context.Connection, context.Transaction);
             await items.DeleteAsync(context.Connection, context.Transaction, trace.Id, ct).ConfigureAwait(false);
+        }
         if (!await foundations.Content.UpdateDataAsync(context.Connection, context.Transaction, instance.Id,
                 data with { TerminalCleanupCompletedAtMs = foundations.Scheduler.Now }, ct).ConfigureAwait(false))
             throw new InvalidOperationException("The terminal Abyssal cleanup receipt could not be saved.");
@@ -194,6 +197,7 @@ internal sealed partial class CharacterServicesComposition
                 settledLootIds.ToArray(), ct).ConfigureAwait(false);
         Console.Error.WriteLine($"eve-host: abyssal.cleanup scene_ack content={data.ContentId} instance={instanceId} location={data.SpaceLocationId} room={room.LocationId} result={error ?? "success_or_already_absent"}");
         if (error is not null) throw new InvalidOperationException($"Abyssal room cleanup requires confirmed scene removal: {error}");
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var id in containers)
             await ships.RemoveContainerAsync(connection, transaction, id, withContents: true, cancellationToken: ct).ConfigureAwait(false);
         foreach (var id in deletions)

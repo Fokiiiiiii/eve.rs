@@ -97,6 +97,7 @@ public sealed partial class PersistenceContractWriteModel
                 unresolved++;
                 continue;
             }
+            await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, tx);
             decimal? volume = null;
             if (type == 3)
             {

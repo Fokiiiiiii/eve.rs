@@ -1158,6 +1158,7 @@ internal sealed partial class CharacterServicesComposition
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var stack in await items.LockOwnedOfTypeAsync(connection, transaction, characterId, typeId, cancellationToken))
         {
             if (stack.CustomInfo == cargoTag) await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);

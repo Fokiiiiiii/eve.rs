@@ -654,6 +654,7 @@ public sealed partial class SpaceContainers
         var existing = await _spaceItems.ForceFieldAsync(connection, transaction, towerId, cancellationToken).ConfigureAwait(false);
         if (existing is null)
             return null;
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await _items.DeleteAsync(connection, transaction, existing.ItemId, cancellationToken).ConfigureAwait(false);
         await _spaceItems.RemoveAsync(connection, transaction, existing.ItemId, cancellationToken).ConfigureAwait(false);
         return existing;

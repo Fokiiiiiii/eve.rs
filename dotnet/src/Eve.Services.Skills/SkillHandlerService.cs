@@ -127,6 +127,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
         CancellationToken cancellationToken)
     {
         var expired = await skillStore.ExpiredSkillBoostersAsync(connection, transaction, characterId, nowFileTime, cancellationToken);
+        await using var secureWrite = Eve.Inventory.PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var booster in expired)
         {
             var item = await itemStore.LockAndGetAsync(connection, transaction, booster.ItemId, cancellationToken);

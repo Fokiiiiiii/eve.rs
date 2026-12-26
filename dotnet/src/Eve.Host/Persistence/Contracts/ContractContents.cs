@@ -35,6 +35,7 @@ internal static class ContractContents
     public static async Task SettleTreeAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
         long rootId, long ownerId, CancellationToken token)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var child in await items.TreeAsync(connection, transaction, rootId, token))
             if (child.Id != rootId && child.OwnerId != ownerId)
                 await items.MoveToOwnerAsync(connection, transaction, child.Id, ownerId, child.LocationId, child.Flag, token);
@@ -44,6 +45,7 @@ internal static class ContractContents
     public static async Task DestroyTreeAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
         long rootId, CancellationToken token)
     {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var item in (await items.TreeAsync(connection, transaction, rootId, token)).Reverse())
             await items.DeleteAsync(connection, transaction, item.Id, token);
     }
@@ -79,6 +81,7 @@ internal static class ContractContents
             while (await reader.ReadAsync(token))
                 contents.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt64(4)));
         }
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         foreach (var (id, parent, flag, type, quantity) in contents)
         {
             var child = await items.LockAndGetAsync(connection, transaction, id, token);

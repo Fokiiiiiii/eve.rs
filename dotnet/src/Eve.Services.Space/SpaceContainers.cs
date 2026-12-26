@@ -773,6 +773,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     return false;
                 await _statics.EnsureTypesAsync([item.TypeId], token);
                 if (_statics.Type(item.TypeId) is not { } type) return false;
+                await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
                 await _ships.TransferContainerContentsAsync(connection, transaction, itemId, owner.Id, token);
                 await _items.MoveToOwnerAsync(connection, transaction, itemId, owner.Id, system, item.Flag, token);
                 row = row with { CharacterId = owner.Id, CorporationId = owner.CorporationId,

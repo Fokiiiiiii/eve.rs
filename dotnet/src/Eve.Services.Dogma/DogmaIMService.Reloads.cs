@@ -54,6 +54,23 @@ public sealed partial class DogmaIMService
         return await LoadInSpaceAsync(session, owner, shipId, [moduleId], [chargeId.Value], shipId, token);
     }
 
+    public async Task ClearFittedChargesAsync(ClientSession session, long shipId, int flag, CancellationToken token)
+    {
+        if (session.CharacterId is not { } owner || session.GetInt("shipid") != shipId)
+            return;
+
+        bool Busy(long moduleId) => _reloads.ContainsKey(moduleId)
+            || modules?.ActiveEffects(session, shipId)?.Contains(moduleId) == true;
+
+        var outcome = await ships.ClearFittedChargesAsync(owner, shipId, flag, Busy, token);
+        if (outcome is ShipRefused)
+            throw MachoErrors.ThrowUserError("CustomNotify",
+                ("notify", new PyStr("Stop the module and finish its reload before clearing charges.")));
+        TellAmmo(session, owner, outcome);
+        if (outcome is AmmoChanged { Events.Count: > 0 } && session.DockedLocationId is null && modules is not null)
+            await modules.RefreshShipAsync(session, CancellationToken.None);
+    }
+
     private async Task<bool> LoadInSpaceAsync(
         ClientSession session, long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
         CancellationToken cancellationToken, long? sourceOwnerId = null)

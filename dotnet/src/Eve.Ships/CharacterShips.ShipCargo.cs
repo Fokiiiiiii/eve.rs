@@ -10,12 +10,14 @@ public sealed partial class CharacterShips
     /// otherwise one is made. Answers what the client is told changed; null when the ship is not the character's, so nothing is put in.
     /// </summary>
     public async Task<IReadOnlyList<ItemChanged>?> GrantToShipCargoAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken, bool merge = true, int flag = CargoFlag)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken, bool merge = true, int flag = CargoFlag, bool checkCapacity = false)
     {
         if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
         {
             return null;
         }
+        if (checkCapacity && !await HasRoomForCargoGrantAsync(characterId, shipId, typeId, quantity, flag, cancellationToken))
+            return null;
         var changes = new List<ItemChanged>();
         var existing = merge
             ? (await items.InLocationAsync(shipId, characterId, cancellationToken))
@@ -39,6 +41,20 @@ public sealed partial class CharacterShips
         return changes;
     }
 
+    private async Task<bool> HasRoomForCargoGrantAsync(long characterId, long shipId, int typeId, long quantity, int flag,
+        CancellationToken cancellationToken)
+    {
+        if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot ||
+            statics.Type(typeId) is not { } type || flag == DroneBayFlag && type.CategoryId != 18 ||
+            CapacityAttributeOf(flag) is not { } capacityAttribute)
+            return false;
+
+        var packagedVolume = ItemVolumes.Packaged(typeId, type.GroupId, ItemVolumeOf(type), type.PackagedVolume);
+        var cargo = (await items.InLocationAsync(shipId, characterId, cancellationToken)).Where(item => item.Flag == flag);
+        return await VolumeOfAsync(cargo, cancellationToken) + packagedVolume * quantity <=
+            snapshot.World.Get(shipId, capacityAttribute) + RoomTolerance;
+    }
+
     /// <summary>Grants a stack to the cargo hold or drone bay, checking the selected hold when requested.</summary>
     public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default, bool merge = true, bool checkCapacity = false, int flag = CargoFlag)
     {
@@ -46,20 +62,8 @@ public sealed partial class CharacterShips
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
         if (flag is not (CargoFlag or DroneBayFlag)) return null;
-        if (checkCapacity || flag == DroneBayFlag)
-        {
-            if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot ||
-                statics.Type(typeId) is not { } type || flag == DroneBayFlag && type.CategoryId != 18 ||
-                CapacityAttributeOf(flag) is not { } capacityAttribute)
-                return null;
-            var volume = ItemVolumeOf(type);
-            var packagedVolume = ItemVolumes.Packaged(typeId, type.GroupId, volume, type.PackagedVolume);
-            var cargo = (await items.InLocationAsync(shipId, characterId, cancellationToken)).Where(item => item.Flag == flag);
-            if (await VolumeOfAsync(cargo, cancellationToken) + packagedVolume * quantity >
-                snapshot.World.Get(shipId, capacityAttribute) + RoomTolerance)
-                return null;
-        }
-        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity, cancellationToken, merge, flag);
+        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity,
+            cancellationToken, merge, flag, checkCapacity || flag == DroneBayFlag);
         if (changes is null) return null;
         await transaction.CommitAsync(cancellationToken);
         return changes;

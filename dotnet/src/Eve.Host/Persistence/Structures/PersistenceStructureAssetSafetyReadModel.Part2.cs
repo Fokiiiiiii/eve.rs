@@ -304,6 +304,53 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         return TriggerAssetsAsync(call, solarSystemId, structureId, Corporation, corporationId, cancellationToken);
     }
 
+    internal async Task<decimal?> AssetSafetySelectionPriceAsync(
+        Eve.Services.ServiceCall call, long wrapId, IReadOnlySet<long>? selected)
+    {
+        if (call.Session.CharacterId is not { } character || call.Session.DockedLocationId is not { } location)
+            return null;
+        var token = call.Cancellation;
+        var data = await CatalogAsync(token);
+        var destinationSystem = data.Stations.Get(location)?.SolarSystemId
+            ?? (await ReadPersistedStructureAsync(location, data, token))?.SystemId;
+        if (destinationSystem is null)
+            return null;
+
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var wrap = await ReadWrapForUpdateAsync(connection, transaction, wrapId, token);
+        if (wrap is not { State: Stored })
+            return null;
+        var allowed = wrap.Scope == Personal ? wrap.OwnerId == character
+            : wrap.Scope == Corporation && call.Session.GetInt("corpid") == wrap.OwnerId
+                && await IsCorporationExecutiveAsync(connection, transaction, character, wrap.OwnerId, token);
+        if (!allowed)
+            return null;
+        if (selected is null)
+            return 0m;
+
+        var contents = await LockItemTreeAsync(connection, transaction, wrapId, wrap.OwnerId, token);
+        var byId = contents.Where(item => item.OwnerId == wrap.OwnerId).ToDictionary(item => item.Id);
+        if (!selected.All(byId.ContainsKey))
+            return null;
+
+        bool IsSelected(Eve.Inventory.Item item)
+        {
+            var seen = new HashSet<long>();
+            while (seen.Add(item.Id))
+            {
+                if (selected.Contains(item.Id))
+                    return true;
+                if (!byId.TryGetValue(item.LocationId, out var parent))
+                    return false;
+                item = parent;
+            }
+            return false;
+        }
+
+        return await FeeAsync(byId.Values.Where(IsSelected).ToArray(), wrap.SourceSystemId == destinationSystem, token);
+    }
+
     public async System.Threading.Tasks.ValueTask<Eve.Services.Core.AssetSafetyActionState> MoveSafetyWrapToStructureAsync(
         Eve.Services.ServiceCall call,
         long assetWrapId,
@@ -373,6 +420,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                     "Asset Safety recovery", _now(), $"asset-safety-wrap:{assetWrapId}", cancellationToken, assetWrapId);
             }
 
+            await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
             foreach (var item in contents.Where(i => i.LocationId == assetWrapId && i.OwnerId == wrap.OwnerId))
                 await _items.RelocateAsync(connection, transaction, item.Id, destinationId, item.Flag, cancellationToken);
 

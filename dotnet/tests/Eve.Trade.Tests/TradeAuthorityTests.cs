@@ -57,6 +57,40 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task A_password_protected_container_keeps_its_password_until_a_trade_changes_ownership()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+        var trade = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        var container = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, singleton: true, typeId: 17363);
+        var revision = Guid.NewGuid();
+        await rig.Items.WithSecureContainerAsync(container, default, async (connection, transaction, _) =>
+        {
+            await rig.Items.SetSecurePasswordAsync(connection, transaction, container, 1, new byte[48], revision, true, default);
+            return true;
+        });
+
+        var refused = await Assert.ThrowsAsync<TradeRefusedException>(() => rig.Trades.StageAsync(trade.TradeId, Alice, container, 0));
+        Assert.Equal("Secure container password required.", refused.Message);
+        Assert.Equal(TradeRig.Station, (await rig.Items.GetAsync(container))!.LocationId);
+
+        using (PgItemStore.AuthorizeSecureContainerItems([revision]))
+            await rig.Trades.StageAsync(trade.TradeId, Alice, container, 0);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+        Assert.NotNull(await rig.Trades.AbortAsync(trade.TradeId));
+        Assert.Equal(TradeRig.Station, (await rig.Items.GetAsync(container))!.LocationId);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+
+        var next = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        using (PgItemStore.AuthorizeSecureContainerItems([revision]))
+            await rig.Trades.StageAsync(next.TradeId, Alice, container, 0);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+        Assert.Equal(TradeOfferOutcome.Pending, (await rig.Trades.OfferAsync(next.TradeId, Alice, [0m, 0m], new HashSet<long> { container })).Outcome);
+        Assert.Equal(TradeOfferOutcome.Completed, (await rig.Trades.OfferAsync(next.TradeId, Bob, [0m, 0m], new HashSet<long> { container })).Outcome);
+        Assert.Equal(Bob, (await rig.Items.GetAsync(container))!.OwnerId);
+        Assert.True(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+    }
+
+    [PgFact]
     public async Task Stage_splits_a_partial_stack_and_abort_merges_it_back_into_the_source()
     {
         await using var rig = await RigWithTwoPilotsAsync();

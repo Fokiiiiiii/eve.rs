@@ -463,6 +463,44 @@ public sealed partial class CharacterShips
         return Finish(work);
     }
 
+    public Task<ShipOutcome> ClearFittedChargesAsync(long characterId, long shipId, int flag,
+        Func<long, bool> busy, CancellationToken cancellationToken) =>
+        WithFreshRowsAsync(async () =>
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            if (await BeginAmmoAsync(connection, transaction, characterId, shipId, shipId, AmmoWhere.Either, cancellationToken) is not { } work
+                || work.Snapshot.Ship.OwnerId != characterId
+                || work.Snapshot.Fitted.FirstOrDefault(module => module.Flag == flag) is not { } selected)
+                return new NothingHappened();
+
+            var bank = work.Snapshot.WeaponBanks.FirstOrDefault(entry => entry.Key == selected.Id || entry.Value.Contains(selected.Id));
+            long[] moduleIds = bank.Key == 0 ? [selected.Id] : bank.Value.Prepend(bank.Key).ToArray();
+            var fitted = work.Snapshot.Fitted.Where(module => moduleIds.Contains(module.Id)).ToArray();
+            var charges = fitted.Select(module => work.Charges.GetValueOrDefault(module.Flag)).OfType<Item>().ToArray();
+            await work.LockAsync(fitted.Concat(charges));
+            foreach (var module in fitted)
+            {
+                if (busy(module.Id))
+                    return new ShipRefused(ShipRefusal.CannotMoveChargesBetweenModules);
+            }
+
+            foreach (var module in fitted)
+            {
+                if (!work.Charges.TryGetValue(module.Flag, out var charge))
+                    continue;
+                var attributes = new Dictionary<int, double>(work.World.Attributes(module.Id));
+                await work.DeleteAsync(charge);
+                work.Events.Add(new ItemChanged(charge with { LocationId = JunkLocation }, shipId, charge.Flag, charge.Quantity, charge.OwnerId));
+                work.Hold(module, null);
+                work.TouchesFitting = true;
+                TellTransition(work, module, StateOf(charge), default, null, attributes);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return Finish(work);
+        });
+
     private static AmmoChanged Finish(AmmoWork work)
     {
         if (work.TouchesFitting && work.Docked)

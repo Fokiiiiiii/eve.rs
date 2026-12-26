@@ -94,6 +94,69 @@ public sealed partial class PgWalletStore
         return new PlexVaultEntry(id, timestampMs, -cost, balance - cost);
     }
 
+    public async Task<PlexVaultEntry> CreditPlexVaultAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, IReadOnlyCollection<long> ownerIds,
+        long actor, long amount, long timestampMs, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
+        var balances = await ReadPlexBalancesAsync(connection, transaction, ownerIds, cancellationToken);
+        if (!balances.TryGetValue(actor, out var actorBalance))
+            throw new WalletNotFoundException(actor);
+        var balance = checked(SumPlex(balances) + amount);
+        await using var command = new NpgsqlCommand($"""
+            WITH credit AS (
+                UPDATE {_schema}.balances SET plex = $1 WHERE owner_id = $2 AND account_key = 1000
+                RETURNING owner_id
+            )
+            INSERT INTO {_schema}.plex_vault_log (account_id, timestamp_ms, amount, resulting_balance)
+            SELECT $3, $4, $5, $6 FROM credit RETURNING id
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = checked(actorBalance + amount) }, new() { Value = actor },
+                new() { Value = accountId }, new() { Value = timestampMs },
+                new() { Value = amount }, new() { Value = balance },
+            },
+        };
+        var id = (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+        return new PlexVaultEntry(id, timestampMs, amount, balance);
+    }
+
+    public async Task<(string Arguments, long EntryId, long ItemId)?> ReadPlexInventoryTransferAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, long sessionId, long callId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT inventory_arguments, id, inventory_item_id FROM {_schema}.plex_vault_log
+            WHERE account_id = $1 AND inventory_session_id = $2 AND inventory_call_id = $3
+            """, connection, transaction)
+        {
+            Parameters = { new() { Value = accountId }, new() { Value = sessionId }, new() { Value = callId } },
+        };
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? (reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2)) : null;
+    }
+
+    public async Task RecordPlexInventoryTransferAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long entryId, long sessionId, long callId,
+        string arguments, long itemId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.plex_vault_log
+            SET inventory_session_id = $2, inventory_call_id = $3, inventory_arguments = $4, inventory_item_id = $5
+            WHERE id = $1
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = entryId }, new() { Value = sessionId }, new() { Value = callId },
+                new() { Value = arguments }, new() { Value = itemId },
+            },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<long>> ReadPlexLogIdsAsync(long accountId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand(

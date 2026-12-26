@@ -34,7 +34,7 @@ public sealed partial class CharacterShips
 
     /// <summary>Assembles one container from a docked stack while keeping the other units in place.</summary>
     public async Task<ShipOutcome> AssembleCargoContainerAsync(long characterId, long dockedLocation, long itemId,
-        Func<Item, CancellationToken, ValueTask<bool>> canTakeCorporationItem, CancellationToken token)
+        Func<Item, CancellationToken, ValueTask<bool>> canTakeCorporationItem, CancellationToken token, long? auditTimeMs = null)
     {
         await using var connection = await source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
@@ -76,6 +76,13 @@ public sealed partial class CharacterShips
             ? await items.MoveStackAsync(connection, transaction, item, 1, item.OwnerId, item.LocationId, item.Flag, token)
             : item;
         await items.MakeSingletonAsync(connection, transaction, unit.Id, token);
+        if (auditTimeMs is { } time && type.GroupId == 448)
+        {
+            var config = await items.ReadSecureConfigurationAsync(connection, transaction, unit.Id, token);
+            await items.SetSecureConfigurationAsync(connection, transaction, unit.Id, config, token);
+            await items.AppendSecureLogAsync(connection, transaction, unit.Id,
+                new(0, time, dockedLocation, unit.LocationId, unit.Flag, characterId, 1, unit.OwnerId, unit.TypeId, true), token);
+        }
         await transaction.CommitAsync(token);
 
         var changes = new List<ItemChanged>();

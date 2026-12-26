@@ -1556,8 +1556,10 @@ public sealed class ContractReadModelTests
         }
     }
 
-    [Fact]
-    public async Task Expired_item_exchange_returns_escrow_and_reward_and_marks_the_contract_expired()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Expired_item_exchange_returns_escrow_and_reward_and_marks_the_contract_expired(bool protectedContainer)
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
@@ -1585,12 +1587,15 @@ public sealed class ContractReadModelTests
                 await seed.ExecuteNonQueryAsync();
                 await transaction.CommitAsync();
             }
+            var revision = Guid.NewGuid();
             long itemId;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 itemId = await itemStore.CreateAsync(connection, transaction,
-                    new NewItem(34, 100, 600, ItemFlags.Hangar, Quantity: 1), CancellationToken.None);
+                    new NewItem(protectedContainer ? 17363 : 34, 100, 600, ItemFlags.Hangar, 1, protectedContainer));
+                if (protectedContainer)
+                    await itemStore.SetSecurePasswordAsync(connection, transaction, itemId, 1, new byte[48], revision, true, default);
                 await transaction.CommitAsync();
             }
             const long createdAt = 1_800_000_000_000;
@@ -1598,12 +1603,25 @@ public sealed class ContractReadModelTests
             var events = new Eve.Events.EventBus(source, scheduler, schema: eventsSchema);
             var jobs = new ContractExpiryJobs(source, itemStore, wallets, scheduler, contractsSchema, events);
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets, () => createdAt, contractsSchema, jobs, events);
-            var created = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
+            var request = new Eve.Services.Core.CreateItemExchangeRequest(
                 IssuerCharacterId: 100, IssuerCorporationId: 200, IsCorporationIssued: false,
                 StartStationId: 600, StartStationDivision: ItemFlags.Hangar, Availability: 0, AssigneeId: 0,
                 ExpiryMinutes: 1440, Price: 0, Reward: 50, BrokerFee: 0, Deposit: 0, SalesTax: 0,
                 WalletAccountKey: 1000, Title: "Expiry", Description: "", OutstandingLimit: 500,
-                Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)]), CancellationToken.None);
+                Items: [new Eve.Services.Core.ContractOfferedItem(itemId, 1)]);
+            if (protectedContainer)
+            {
+                var refused = await Assert.ThrowsAsync<PostgresException>(async () =>
+                {
+                    await writer.CreateContractAsync(request, CancellationToken.None);
+                });
+                Assert.Equal(PgItemStore.SecurePasswordRequired, refused.SqlState);
+                Assert.Equal(600L, (await itemStore.GetAsync(itemId))!.LocationId);
+            }
+
+            Eve.Services.Core.CreatedContract created;
+            using (PgItemStore.AuthorizeSecureContainerItems(protectedContainer ? [revision] : []))
+                created = await writer.CreateContractAsync(request, CancellationToken.None);
             var scheduled = await scheduler.ListAsync(ContractExpiryJobs.JobKind, "pending", cancellationToken: CancellationToken.None);
             Assert.Contains(scheduled, job => job.Key == created.ContractId.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 && job.RunAtMs == createdAt + 86_400_000);
@@ -1617,6 +1635,7 @@ public sealed class ContractReadModelTests
             var returned = await itemStore.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
             Assert.NotNull(returned);
             Assert.Equal((100L, 600L, ItemFlags.Hangar), (returned.OwnerId, returned.LocationId, returned.Flag));
+            Assert.Equal(!protectedContainer, await itemStore.CanReadSecureContainerAsync(itemId, new HashSet<Guid>(), default));
             Assert.Equal(1000m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             await using var read = source.CreateCommand($"SELECT status, reward_escrow FROM {contractsSchema}.contract_records WHERE contract_id=$1");
             read.Parameters.AddWithValue(created.ContractId);

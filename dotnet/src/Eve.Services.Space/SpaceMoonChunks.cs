@@ -227,6 +227,7 @@ public sealed class SpaceMoonChunks
         var chunk = await _spaceItems.MoonChunkAsync(connection, transaction, extractionId, cancellationToken);
         if (chunk is null)
             return;
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await _items.DeleteAsync(connection, transaction, chunk.ItemId, cancellationToken);
         await _spaceItems.RemoveAsync(connection, transaction, chunk.ItemId, cancellationToken);
         context.AfterCommit(_ =>

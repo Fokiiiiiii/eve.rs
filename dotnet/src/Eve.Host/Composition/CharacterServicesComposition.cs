@@ -121,6 +121,7 @@ internal sealed partial class CharacterServicesComposition
         await CorporationStores();
         await MarketSeed();
         await SpaceSimulation();
+        await InitializeRoamingWeatherAsync();
         await Alliances();
         await NpcAgents();
         await Structures();

@@ -10,6 +10,21 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
     private MapTelemetry? mapTelemetry;
+    private RoamingWeather? roamingWeather;
+
+    private async Task InitializeRoamingWeatherAsync()
+    {
+        stargateGraph ??= await Eve.Universe.StargateGraph.LoadAsync(sde);
+        roamingWeather = await RoamingWeather.StartAsync(foundations.Scheduler,
+            HostConfiguration.Env("EVE_ROAMING_WEATHER_PLAN", ""), stargateGraph, solarSystems,
+            async ids =>
+            {
+                await dogma.EnsureTypesAsync(ids);
+                return ids.ToDictionary(id => id, id => Eve.Dogma.SystemEnvironment.EffectOf(dogma, id)
+                    ?? throw new InvalidDataException($"Missing system effect on storm beacon {id}."));
+            },
+            (systems, token) => spaceSessions?.RefreshSystemEnvironmentsAsync(systems, token) ?? Task.CompletedTask);
+    }
     private readonly MapKillHistory mapKills = new();
     private readonly object mapHistoryStaticDataGate = new();
     private Task<MapHistoryStaticData>? mapHistoryStaticData;
@@ -51,6 +66,8 @@ internal sealed partial class CharacterServicesComposition
                     ? ReadTelemetry(state => MapTelemetryState.JumpHistory(state, hours, timestamp))
                     : MapTelemetryState.HistoryRows([]);
             }
+            case "GetAllRoamingWeatherSystems" when roamingWeather is not null:
+                return roamingWeather.MapRows();
             case "GetBeaconCount":
                 return await ReadMapBeaconCountsAsync(call.Cancellation);
             default:

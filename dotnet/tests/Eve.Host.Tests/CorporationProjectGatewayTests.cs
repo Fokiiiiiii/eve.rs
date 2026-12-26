@@ -98,6 +98,101 @@ public sealed class CorporationProjectGatewayTests
     }
 
     [PgFact]
+    public async Task Npc_projects_require_broadcast_for_discovery_and_close_removes_them_from_active_reads()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var issuer = await rig.CreateCharacterAsync();
+        var viewer = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(issuer);
+        var corporation = (await rig.Characters.GetAsync(issuer))!.CorporationId;
+        await rig.AddCorporationOfficeAsync(corporation);
+        await rig.FundAsync(corporation, 10_000_000m);
+        var wallet = new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema);
+        const int system = 30000142;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        {
+            await using var roles = new Npgsql.NpgsqlCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles=$1 WHERE character_id=$2", connection);
+            roles.Parameters.AddWithValue(CorporationRoles.Director);
+            roles.Parameters.AddWithValue(issuer);
+            await roles.ExecuteNonQueryAsync();
+        }
+
+        var config = Write(w =>
+        {
+            w.Message(1, Write(id => id.String(1, "KillNPC")));
+            w.Message(2, FreelanceProjectWire.Version);
+        });
+        async Task<byte[]> Request(string method, long character, byte[] data)
+        {
+            var type = $"{FreelanceProjectWire.Api}{method}Request";
+            var answer = await rig.Gateway.Handlers[type](new GatewayRequest(
+                Guid.NewGuid().ToByteArray(bigEndian: true), type, data, character), default);
+            Assert.Equal(200u, answer.StatusCode);
+            return answer.Payload;
+        }
+        async Task<Guid> Create(bool broadcast)
+        {
+            var fee = broadcast ? FreelanceTerms.DailyBroadcast : 0;
+            var response = await Request("Create", issuer, Write(w =>
+            {
+                w.String(1, "NPC contract");
+                w.Uint(3, 2);
+                w.Message(5, Time(rig.NowUnixMs + 3_600_000));
+                w.Message(6, config);
+                w.Message(8, Write(r => r.Uint(2, 10)));
+                if (broadcast) w.Message(9, Write(b => b.Message(1, EncodeTypeId(system))));
+                w.Message(10, Write(r => r.Message(1, Money(1_000_000m))));
+                w.Message(11, Write(c =>
+                {
+                    c.Message(1, Money(FreelanceTerms.DailyFee));
+                    c.Message(2, Money(fee));
+                    c.Message(3, Money(2_000_000m));
+                    c.Message(4, Money(2_000_000m + FreelanceTerms.DailyFee + fee));
+                }));
+                w.Bool(13, true);
+            }));
+            return IdentifierOf(Field(Field(response, 1), 1));
+        }
+        static byte[] Project(Guid id) => Write(w => w.Message(1, EncodeIdentifier(id)));
+        async Task<Guid[]> Broadcast(long character)
+        {
+            var response = await Request("GetAllBroadcasted", character, Write(w => w.Message(1, EncodeTypeId(system))));
+            var group = Assert.Single(Messages(response, 1));
+            Assert.Equal(system, VarintOf(Field(group, 1), 1));
+            return [.. Messages(group, 2).Select(IdentifierOf)];
+        }
+        async Task<Guid[]> Managed() => [.. Messages(await Request("GetAllActive", issuer, []), 1).Select(IdentifierOf)];
+
+        var unlisted = await Create(false);
+        Assert.Empty(await Broadcast(viewer));
+        var listed = await Create(true);
+        Assert.Equal(listed, Assert.Single(await Broadcast(viewer)));
+        Assert.Equal(listed, Assert.Single(await Broadcast(issuer)));
+        Assert.Contains(unlisted, await Managed());
+        Assert.Contains(listed, await Managed());
+
+        var details = Field(await Request("Get", viewer, Project(listed)), 1);
+        Assert.Equal((long)ProjectState.Active, VarintOf(details, 3));
+        Assert.Equal(2, VarintOf(details, 11));
+        Assert.Equal(system, VarintOf(Field(Field(details, 18), 1), 1));
+        Assert.Equal(Money(1_000_000m), Field(Field(details, 19), 1).ToArray());
+        Assert.Equal(config, Field(details, 20).ToArray());
+
+        var balance = await wallet.AccountBalanceAsync(new(corporation));
+        await Request("Close", issuer, Project(listed));
+        Assert.Equal(balance + 2_000_000m, await wallet.AccountBalanceAsync(new(corporation)));
+        Assert.Equal(unlisted, Assert.Single(await Managed()));
+        var corporationList = await Request("GetAllActiveForCorporation", viewer,
+            Write(w => w.Message(1, EncodeTypeId(corporation))));
+        Assert.Equal(unlisted, IdentifierOf(Assert.Single(Messages(corporationList, 1))));
+        Assert.Empty(await Broadcast(viewer));
+        var closed = await Request("GetForManager", issuer, Project(listed));
+        Assert.Equal((long)ProjectState.Closed, VarintOf(Field(closed, 1), 3));
+        Assert.Equal(1, VarintOf(Field(closed, 2), 1));
+    }
+
+    [PgFact]
     public async Task Only_the_projects_division_add_credits_the_corporation_delivery_goal()
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();

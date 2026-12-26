@@ -298,7 +298,11 @@ internal sealed partial class CharacterServicesComposition
                     environments[system.Id] = [environment];
                 }
             }
-            spaceSessions.SystemEnvironment = id => environments.GetValueOrDefault(id) ?? [];
+            spaceSessions.SystemEnvironment = id =>
+            {
+                var storms = roamingWeather?.EffectsFor(id) ?? [];
+                return environments.TryGetValue(id, out var environment) ? [.. environment, .. storms] : storms;
+            };
 
             // (embedded; EVE_WORMHOLES=off turns the wormholes off). The ends of a system are placed with its scene (SpaceSessions); a collapse or an opening is published to it
             if (Env("EVE_WORMHOLES", "on") is not ("off" or "0" or "false"))
@@ -758,7 +762,7 @@ internal sealed partial class CharacterServicesComposition
             analysisBeacons = beacons;
             // the Sansha incursions (B-L1): their lifecycle, and their staging sites on the dungeon waves (B-S1); the map and the rewards read them
             await Eve.Services.Space.Incursions.IncursionDirector.MigrateAsync(source, spaceSchema);
-            stargateGraph = await Eve.Universe.StargateGraph.LoadAsync(sde);
+            stargateGraph ??= await Eve.Universe.StargateGraph.LoadAsync(sde);
             var incursions = new Eve.Services.Space.Incursions.IncursionDirector(source, foundations.Content, foundations.Scheduler, dungeonWaves, foundations.Events, solarSystems,
                 stargateGraph, spaceSchema, ReadIncursionCelestialEdgesAsync) { Rewards = IncursionPayout(spaceSchema) };
             await incursions.AttachAsync();

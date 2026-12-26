@@ -66,6 +66,22 @@ public sealed partial class SpaceSessions
         }
     }
 
+    public async Task RefreshSystemEnvironmentsAsync(IReadOnlySet<int> systems, CancellationToken cancellationToken)
+    {
+        foreach (var pilot in _pilots.Values.Where(pilot => pilot.SimulationScene.InstanceId == 0
+                     && systems.Contains(pilot.SimulationScene.LocationId)))
+        {
+            try
+            {
+                await BuffedAsync(pilot.Session, cancellationToken);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _log?.Invoke($"the environment of ship {pilot.ShipId} could not be refreshed: {error.Message}");
+            }
+        }
+    }
+
     /// <summary>The wormhole world, or null when the host has no client data for it (then no wormhole exists).</summary>
     public WormholeWorld? Wormholes { get; private set; }
 

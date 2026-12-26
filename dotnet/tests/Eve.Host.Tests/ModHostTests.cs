@@ -160,6 +160,7 @@ public sealed class ModHostTests : IDisposable
         var pilot = await rig.CreateCharacterAsync(accountId: account);
         var session = new ClientSession { SessionId = 84_001, ClientId = 84_002, UserId = account };
         await rig.Registry.Lookup("charUnboundMgr")!.CallAsync(new ServiceCall { Method = "SelectCharacterID", Args = [new PyLong(pilot)], Session = session });
+        Assert.Equal(ModHost.GameMasterOnly, await ChatAsync(rig.Mods!, pilot, "!huntplace"));
         Assert.Equal(ModHost.GameMasterOnly, await ChatAsync(rig.Mods!, pilot, "!huntsite 1"));
         var sink = new ModWindowTests.Sink(rendererOnly: true);
         session.Sink = sink;
@@ -393,9 +394,9 @@ public sealed class ModHostTests : IDisposable
     {
         AddSample("{}");
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(nowUnixMs: Now, modsDirectory: _mods);
-        await EventuallyAsync("3", async () =>
+        await EventuallyAsync("4", async () =>
             (await rig.Events.StatusAsync()).Count(subscriber => subscriber.Name.StartsWith("mod.hunting.", StringComparison.Ordinal)).ToString());
-        var others = (await rig.Events.StatusAsync()).Count - 3;
+        var others = (await rig.Events.StatusAsync()).Count - 4;
 
         File.WriteAllText(Path.Combine(_mods, "hunting", "mod.json"), File.ReadAllText(Path.Combine(SampleOutput, "mod.json")).Replace("\"apiVersion\"", "\"enabled\": false, \"apiVersion\""));
         await rig.RestartAsync();

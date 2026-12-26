@@ -64,8 +64,13 @@ impl Scene {
 
     /// Every client that currently has a scene view, ordered by pilot arrival then observer session.
     pub(crate) fn view_sessions(&self) -> Vec<SessionId> {
-        let mut sessions: Vec<_> =
-            self.pilots.in_entry_order().iter().copied().filter(|session| self.pilots[session].bound).collect();
+        let mut sessions: Vec<_> = self
+            .pilots
+            .in_entry_order()
+            .iter()
+            .copied()
+            .filter(|session| self.pilots[session].bound)
+            .collect();
         sessions.extend(
             self.controlled_structures
                 .iter()

@@ -151,25 +151,66 @@ public delegate ValueTask ProcessSeasonClientEventCallback(
 [Service("seasonManager")]
 public sealed partial class SeasonManagerService(
     ProcessSeasonClientEventCallback? processEvent = null,
-    Action<ClientSession, IReadOnlyList<PyValue>>? auditReloadFsdData = null)
+    Action<ClientSession, IReadOnlyList<PyValue>>? auditReloadFsdData = null,
+    string? seasonFile = null)
 {
 
+    private readonly object _reload = new();
+    private volatile SeasonData? _season = string.IsNullOrWhiteSpace(seasonFile) ? null : Load(seasonFile);
+
+    private sealed record SeasonData(int SeasonId, int TemplateId, int Title, int News, long StartTime, long EndTime,
+        int MaxActiveChallenges, int MaxSeasonalPoints, string BackgroundNoLogo = "", string NavigationCardPicturePath = "",
+        string ContentCardPicturePath = "", bool IsAutoClaimEnabled = false);
+
+    private static readonly System.Text.Json.JsonSerializerOptions SeasonJson = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+    };
+
+    private static SeasonData Load(string path)
+    {
+        var data = System.Text.Json.JsonSerializer.Deserialize<SeasonData>(File.ReadAllText(path), SeasonJson);
+        if (data is not { SeasonId: > 0, TemplateId: > 0, Title: > 0, News: > 0 })
+            throw new InvalidDataException("Season, template, title and news IDs must be positive.");
+        if (data.StartTime <= 0 || data.EndTime <= data.StartTime || data.EndTime > DateTime.MaxValue.ToFileTimeUtc())
+            throw new InvalidDataException("Expected ordered start_time and end_time in FILETIME ticks.");
+        if (data.MaxActiveChallenges < 0 || data.MaxSeasonalPoints <= 0 ||
+            data.BackgroundNoLogo is null || data.NavigationCardPicturePath is null || data.ContentCardPicturePath is null)
+            throw new InvalidDataException("Invalid season challenge count, point maximum or artwork path.");
+        return data;
+    }
+
+    private SeasonData? ActiveSeason
+    {
+        get
+        {
+            var now = DateTime.UtcNow.ToFileTimeUtc();
+            return _season is { } data && data.StartTime <= now && now < data.EndTime ? data : null;
+        }
+    }
+
     [Method("get_season_data_for_character")]
-    public PyValue GetSeasonDataForCharacter(ServiceCall _) => PyNone.Instance;
+    public PyValue GetSeasonDataForCharacter(ServiceCall _) => ActiveSeason is { } data
+        ? Py.KeyVal(("season_id", new PyInt(data.SeasonId)), ("template_id", new PyInt(data.TemplateId)),
+            ("title", new PyInt(data.Title)), ("news", new PyInt(data.News)),
+            ("start_time", new PyLong(data.StartTime)), ("end_time", new PyLong(data.EndTime)),
+            ("multiple_season_running", PyBool.False), ("tracked_event_types", new PyList([])),
+            ("is_auto_claim_enabled", data.IsAutoClaimEnabled ? PyBool.True : PyBool.False),
+            ("background_no_logo", new PyStr(data.BackgroundNoLogo)),
+            ("navigation_card_picture_path", new PyStr(data.NavigationCardPicturePath)),
+            ("content_card_picture_path", new PyStr(data.ContentCardPicturePath)))
+        : PyNone.Instance;
 
 
     [Method("select_season")]
     public PyValue SelectSeason(ServiceCall _) => PyNone.Instance;
 
     [Method("get_season_end_time")]
-    public PyValue GetSeasonEndTime(ServiceCall _) => new PyLong(DateTime.UtcNow.ToFileTimeUtc());
+    public PyValue GetSeasonEndTime(ServiceCall _) => new PyLong(ActiveSeason?.EndTime ?? DateTime.UtcNow.ToFileTimeUtc());
 
-    /// <summary>
-
-    /// challenge expiry, no rewards to claim. Progress and claims need the season definitions, which no source here carries.
-    /// </summary>
     [Method("get_max_active_challenges")]
-    public PyValue GetMaxActiveChallenges(ServiceCall _) => new PyInt(0);
+    public PyValue GetMaxActiveChallenges(ServiceCall _) => new PyInt(ActiveSeason?.MaxActiveChallenges ?? 0);
 
     [Method("get_challenge")]
     public PyValue GetChallenge(ServiceCall _) => PyNone.Instance;
@@ -181,7 +222,7 @@ public sealed partial class SeasonManagerService(
     public PyValue GetChallengeExpirationDate(ServiceCall _) => PyNone.Instance;
 
     [Method("fill_up_and_return_challenges_for_character")]
-    public PyValue FillUpAndReturnChallengesForCharacter(ServiceCall _) => new PyDict([]);
+    public PyValue FillUpAndReturnChallengesForCharacter(ServiceCall call) => ActiveSeason is { } data ? Progress(call, data) : new PyDict([]);
 
     [Method("get_loot_table_by_typeID")]
     public PyValue GetLootTableByTypeId(ServiceCall _) => new PyList([]);
@@ -194,11 +235,13 @@ public sealed partial class SeasonManagerService(
 
 
     [Method("get_character_progress_by_character_id")]
-    public PyValue GetCharacterProgressByCharacterId(ServiceCall call) => Py.KeyVal(
+    public PyValue GetCharacterProgressByCharacterId(ServiceCall call) => Progress(call, ActiveSeason);
+
+    private static PyValue Progress(ServiceCall call, SeasonData? data) => Py.KeyVal(
         ("character_id", call.Session.CharacterId is { } characterId ? new PyLong(characterId) : PyNone.Instance),
-        ("season_id", PyNone.Instance),
+        ("season_id", data is null ? PyNone.Instance : new PyInt(data.SeasonId)),
         ("seasonal_points", new PyInt(0)),
-        ("max_seasonal_points", new PyInt(1)),
+        ("max_seasonal_points", new PyInt(data?.MaxSeasonalPoints ?? 1)),
         ("seasonal_goals", new PyDict([])),
         ("next_seasonal_goal", PyNone.Instance),
         ("last_seasonal_goal", PyNone.Instance),
@@ -221,20 +264,25 @@ public sealed partial class SeasonManagerService(
         return PyNone.Instance;
     }
 
-    /// <summary>
-    /// The V24 Insider button records the request and reports that this server
-    /// did not reload its static data, matching EveJS v0.12.9.
-    /// </summary>
     [Method("reload_fsd_data")]
     public PyValue ReloadFsdData(ServiceCall call)
     {
         call.Cancellation.ThrowIfCancellationRequested();
         GameMasterRoles.Require(call.Session, GameMasterRoles.Qa);
-        if (auditReloadFsdData is { } audit)
-            audit(call.Session, call.Args);
-        else
-            Console.Error.WriteLine(
-                $"eve-host: seasonManager.reload_fsd_data requested by character {call.Session.CharacterId?.ToString() ?? "?"}; static data reload is unavailable.");
-        return PyBool.False;
+        auditReloadFsdData?.Invoke(call.Session, call.Args);
+        if (string.IsNullOrWhiteSpace(seasonFile))
+            return PyBool.False;
+        try
+        {
+            lock (_reload)
+                _season = Load(seasonFile);
+            return PyBool.True;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
+        {
+            var reason = error is IOException or UnauthorizedAccessException ? "Cannot read the season file." : error.Message;
+            Console.Error.WriteLine($"Season reload failed: {error.Message}");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(reason)));
+        }
     }
 }

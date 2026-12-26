@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 127;
+pub const PROTOCOL_VERSION: u16 = 128;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
 

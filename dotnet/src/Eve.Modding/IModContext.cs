@@ -274,12 +274,20 @@ public sealed record ModNpcSpawn(string Name, int Spawned);
 public sealed record ModPosition(double X, double Y, double Z);
 public sealed record ModSite(long InstanceId, string Code, string Name, long ExpiresMs);
 
+public sealed record ModSiteDefinition(string Name, Eve.Dungeons.DungeonDesign Design);
+public sealed record ModSiteEvent(long InstanceId, int SolarSystemId, string Code, string Name, string State);
+
 public interface IModSpace
 {
     /// <summary>Places one existing NPC profile at the given coordinates in metres. Returns its ship id.</summary>
     Task<long> PlaceNpcAsync(int systemId, string profile, ModPosition position, CancellationToken cancellationToken = default);
     Task<long> PlaceNearAsync(int systemId, string profile, long celestialId, CancellationToken cancellationToken = default);
     Task<bool> RemoveNpcAsync(long shipId, CancellationToken cancellationToken = default);
+
+    /// <summary>Places a private definition on the system scanner. Events arrive on Events.TopicOf("site").</summary>
+    Task<ModSite> PlaceSiteAsync(int systemId, ModSiteDefinition definition, long expiresMs, CancellationToken cancellationToken = default);
+
+    Task<bool> RemoveSiteAsync(long instanceId, CancellationToken cancellationToken = default);
 
     /// <summary>Publishes a dungeon from the scanner site catalog. Expiry is absolute Unix time in milliseconds.</summary>
     Task<ModSite> PublishSiteAsync(int systemId, int dungeonId, string name, long expiresMs, CancellationToken cancellationToken = default);

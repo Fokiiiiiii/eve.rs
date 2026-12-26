@@ -124,7 +124,7 @@ public static class CoreServices
                 GetTaskAsync: gameRpcCallbacks.GetProjectDiscoveryTask,
                 SubmitClassificationAsync: gameRpcCallbacks.SubmitProjectDiscoveryClassification)),
               new LocalizationServerService(localizationTextChanges),
-              new SeasonManagerService(),
+              new SeasonManagerService(seasonFile: Environment.GetEnvironmentVariable("EVE_SEASON_FILE")),
             authentication ?? new AuthenticationRpcService(),
             infoGatheringMgr ?? new InfoGatheringMgrService(),
             eveguardReport ?? new EveguardReportService(),

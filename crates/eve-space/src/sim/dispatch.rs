@@ -1328,7 +1328,9 @@ impl Sim {
                         survivors: survivors.clone(),
                     }]);
                 }
-                let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id))
+                let Some(scene) = self
+                    .scenes
+                    .get_mut(&SceneKey::solar_system(solar_system_id))
                     .filter(|scene| !scene.player_sessions().is_empty())
                 else {
                     return Ok(vec![Message::DetonateGhostSiteReply {
@@ -1689,6 +1691,29 @@ impl Sim {
                     (None, _) => {
                         vec![Out::Refused { session: session_id, command: 16, reason: "NO_SHIP_IN_SPACE" }]
                     }
+                }
+            }
+            Message::Command { session_id, command: 39, args } => {
+                let pilot = self.scene_of(session_id).and_then(|scene| scene.pilots.get_mut(&session_id));
+                match (pilot, args.as_slice()) {
+                    (Some(pilot), [ship, instance, seconds])
+                        if is_id(*ship)
+                            && pilot.ship.spec.ship_id == *ship as i64
+                            && is_id(*instance)
+                            && *instance > 0.0
+                            && seconds.is_finite()
+                            && *seconds >= 0.0 =>
+                    {
+                        let id = *instance as i64;
+                        if *seconds > 0.0 {
+                            let until = now.saturating_add((*seconds * 10_000_000.0) as i64);
+                            pilot.editor_protection = Some((id, until));
+                        } else if pilot.editor_protection.is_some_and(|(current, _)| current == id) {
+                            pilot.editor_protection = None;
+                        }
+                        vec![Out::Accepted { session: session_id, command: 39, at: now }]
+                    }
+                    _ => vec![Out::Refused { session: session_id, command: 39, reason: "NO_SHIP_IN_SPACE" }],
                 }
             }
             Message::Command { session_id, command: 18, .. } => match self.scene_of(session_id) {

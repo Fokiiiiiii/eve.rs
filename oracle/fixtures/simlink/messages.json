@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 127,
-   "hex": "03000000017f00"
+   "version": 128,
+   "hex": "03000000018000"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 127,
+   "version": 128,
    "pollHz": 4,
-   "hex": "07000000027f0004000000"
+   "hex": "0700000002800004000000"
   },
   {
    "name": "partial incursion control",
@@ -1699,6 +1699,18 @@
     0.5
    ],
    "hex": "13000000074f2c3859955c06000101000000000000e03f"
+  },
+  {
+   "name": "editor protection",
+   "kind": "Command",
+   "sessionId": "1790646377000015",
+   "command": 39,
+   "args": [
+    1001.0,
+    42.0,
+    1800.0
+   ],
+   "hex": "23000000074f2c3859955c060027030000000000488f4000000000000045400000000000209c40"
   },
   {
    "name": "command with three arguments",

@@ -67,10 +67,12 @@ public sealed partial class SpaceSessions
 
     internal async Task<bool> IsNearRoomAsync(long owner, int systemId, double[] point, double meters, CancellationToken token)
     {
-        var pilot = _pilots.Values.FirstOrDefault(p => p.CharacterId == owner && p.SolarSystemId == systemId);
-        return pilot is not null && await PositionOfAsync(pilot.Session, pilot.ShipId, token) is { } at
-            && at.SolarSystemId == systemId
-            && Math.Pow(at.X - point[0], 2) + Math.Pow(at.Y - point[1], 2) + Math.Pow(at.Z - point[2], 2) <= meters * meters;
+        foreach (var pilot in _pilots.Values)
+            if ((owner == DungeonWaveDirector.NoPilotOwner || pilot.CharacterId == owner) && pilot.SolarSystemId == systemId
+                && await PositionOfAsync(pilot.Session, pilot.ShipId, token) is { } at && at.SolarSystemId == systemId
+                && Math.Pow(at.X - point[0], 2) + Math.Pow(at.Y - point[1], 2) + Math.Pow(at.Z - point[2], 2) <= meters * meters)
+                return true;
+        return false;
     }
 
     public bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>

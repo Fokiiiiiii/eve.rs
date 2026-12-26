@@ -37,6 +37,26 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private Eve.Services.Space.Waves.DungeonWaveDirector EditorDirector() => dungeonWavesDirector ??
+        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Dungeon storage is unavailable.")));
+
+    private static IReadOnlyList<DungeonEditorRoom> EditorRooms(Eve.Dungeons.DungeonDesign design) =>
+        [.. design.Rooms.Select(room => new DungeonEditorRoom(room.Id, room.Name,
+            design.Objects.Where(o => o.RoomId == room.Id).Select(o => o.Id)
+                .Concat(design.Gates.Where(g => g.RoomId == room.Id).Select(g => g.Id)).ToHashSet()))];
+
+    private async ValueTask<DungeonEditorCatalog> ReadEditorRoomsAsync(CancellationToken token)
+    {
+        var catalog = await dungeonReadModel.ReadEditorCatalogAsync(token);
+        if (dungeonWavesDirector is not { } director) return catalog;
+        var published = await director.PublishedAsync(token);
+        if (published.Count == 0) return catalog;
+        var rooms = catalog.RoomsByDungeonId.ToDictionary();
+        foreach (var (id, design) in published)
+            rooms[id] = EditorRooms(design);
+        return catalog with { RoomsByDungeonId = rooms };
+    }
+
     private Task IncursionsDungeonsKeeper()
     {
         incursionAnomalyReadModel = new PersistenceIncursionAnomalyReadModel(
@@ -63,15 +83,21 @@ internal sealed partial class CharacterServicesComposition
             readFwSites: token => ReadGatedSitesAsync(0, token));
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
-            ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,
-            PlayEditorAsync: async (session, dungeonId, roomId, token) =>
+            ReadEditorCatalogAsync: ReadEditorRoomsAsync,
+            SaveDesignAsync: (id, json, author, token) => EditorDirector().SaveDesignAsync(id, json, author, token),
+            LoadDesignAsync: async (id, revision, token) => await EditorDirector().ReadDesignAsync(id, revision, token) is { } saved
+                ? new EditorRevision(saved.Revision, saved.Design.ToJson(), EditorRooms(saved.Design)) : null,
+            PublishDesignAsync: (id, revision, token) => EditorDirector().PublishDesignAsync(id, revision, token),
+            PlayEditorAsync: async (session, dungeonId, roomId, revision, godmode, token) =>
             {
                 if (dungeonWavesDirector is not { } waves || spaceSessions is not { } space ||
                     session.CharacterId is not { } owner || space.ShipIdOf(session) is not { } ship ||
                     await space.PositionOfAsync(session, ship, token) is not { } at ||
                     !space.IsInPublicSystem(session, at.SolarSystemId) || space.IsWarping(session))
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Stop in a solar system before playing a dungeon.")));
-                var result = await waves.StartAsync(owner, at.SolarSystemId, [at.X, at.Y, at.Z], dungeonId, token, editorRoomId: roomId);
+                var result = await waves.StartAsync(owner, at.SolarSystemId, [at.X, at.Y, at.Z], dungeonId, token,
+                    editorRoomId: roomId, revision: revision, editorSession: godmode ? (long)session.SessionId : null,
+                    editorShip: godmode ? ship : null);
                 if (!result.Started || result.InstanceId is not { } instance)
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(result.Refusal ?? "The dungeon could not start.")));
                 return instance;

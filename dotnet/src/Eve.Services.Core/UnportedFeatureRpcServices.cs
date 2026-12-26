@@ -104,7 +104,10 @@ public sealed record KeeperRpcCallbacks(
     Func<long, long, CancellationToken, ValueTask<long?>>? ReadOperationSpawnpointSolarSystemAsync = null,
     Func<ClientSession, long, long, CancellationToken, ValueTask<bool>>? IsOperationSiteAsync = null,
     Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? ReadEditorCatalogAsync = null,
-    Func<ClientSession, long, long, CancellationToken, Task<long>>? PlayEditorAsync = null,
+    Func<ClientSession, long, long, long?, bool, CancellationToken, Task<long>>? PlayEditorAsync = null,
+    Func<long, string, long, CancellationToken, Task<long>>? SaveDesignAsync = null,
+    Func<long, long?, CancellationToken, Task<EditorRevision?>>? LoadDesignAsync = null,
+    Func<long, long?, CancellationToken, Task>? PublishDesignAsync = null,
     Func<long, long?, CancellationToken, ValueTask>? StopEditorAsync = null);
 
 [Service("keeper")]

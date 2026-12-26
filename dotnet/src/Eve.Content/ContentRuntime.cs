@@ -424,6 +424,13 @@ public sealed class ContentRuntime
         {
             throw new ArgumentException($"unknown content definition '{definitionId}'", nameof(definitionId));
         }
+        return await StartSnapshotAsync(connection, transaction, definition, owner, data, uniqueKey, durationMs, cancellationToken);
+    }
+
+    /// <summary>Persist a resolved plan using already attached objective types. No global definition is replaced.</summary>
+    public async Task<StartResult> StartSnapshotAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ContentDefinition definition, long owner, object? data, string? uniqueKey, long? durationMs, CancellationToken cancellationToken)
+    {
         var now = _scheduler.Now;
         long? expires = (durationMs ?? definition.DurationMs) is { } span ? now + span : null;
         var id = await Sql.ScalarAsync(connection, transaction, Q("""

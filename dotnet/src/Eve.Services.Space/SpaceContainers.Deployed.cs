@@ -96,6 +96,9 @@ public sealed partial class SpaceContainers
         }
         try
         {
+            foreach (var (body, prop) in _designBodies.Values)
+                if (body.SolarSystemId == system)
+                    await GiveObjectAsync(body, prop, CancellationToken.None);
             await SweepBatteryControlsOnceAsync(CancellationToken.None);
             var now = _nowUnixMs();
             foreach (var record in await _deployed.InSystemAsync(system))

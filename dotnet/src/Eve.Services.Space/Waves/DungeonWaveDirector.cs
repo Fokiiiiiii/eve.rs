@@ -49,6 +49,11 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
 
     /// <summary>What started the dungeon, for the feature that waits for its end, or null.</summary>
     public string? StartedBy { get; init; }
+    public DungeonDesign? Design { get; init; }
+    public long? Revision { get; init; }
+    public string? ModId { get; init; }
+    public long? EditorSession { get; init; }
+    public long? EditorShip { get; init; }
 }
 
 /// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
@@ -70,7 +75,8 @@ public sealed record DungeonPocket(
     long? ArchetypeId = null,
     long OwnerId = 0,
     long DungeonId = 0,
-    long? EntryObjectTypeId = null);
+    long? EntryObjectTypeId = null,
+    IReadOnlyList<DesignObject>? Objects = null);
 
 /// <summary>
 /// Runs the NPC waves of a dungeon in order, on the shared content runtime (<c>Eve.Content</c>): one definition per dungeon, one sequential objective per wave whose target is the
@@ -80,8 +86,17 @@ public sealed record DungeonPocket(
 /// The sweep restores surviving NPCs when a pilot returns to a recreated scene.
 /// A sweep job ends the instance when its pilot is no longer in space in its system, and takes out the NPCs of every instance that has ended (completed, failed, abandoned or expired).
 /// </summary>
-public sealed class DungeonWaveDirector
+public sealed partial class DungeonWaveDirector
 {
+    public Func<long, long, long, double, CancellationToken, Task<bool>>? EditorProtectionAsync { get; set; }
+
+    private async Task ProtectAsync(DungeonInstanceData data, long id, double seconds, CancellationToken token)
+    {
+        if (data is not { StartedBy: "levelEditor", EditorSession: long session, EditorShip: long ship }) return;
+        if (EditorProtectionAsync is not { } protect || (!await protect(session, ship, id, seconds, token) && seconds > 0))
+            throw new InvalidDataException("The simulation could not protect the editor ship.");
+    }
+
     public const string Kind = "dungeon";
     public const string DefinitionPrefix = "dungeon.";
     public const string WaveObjectiveName = "dungeon.wave";
@@ -170,6 +185,7 @@ public sealed class DungeonWaveDirector
         Eve.Data.Migrations.ApplyAsync(source, schema, [
             new Eve.Data.Migration("001_dungeon_waves", MigrationText),
             new Eve.Data.Migration("002_dungeon_wave_spawn_order", "ALTER TABLE dungeon_wave_npcs ADD COLUMN spawn_ordinal integer"),
+            new Eve.Data.Migration("003_dungeon_designs", DesignMigration),
         ], cancellationToken);
 
     /// <summary>
@@ -188,6 +204,16 @@ public sealed class DungeonWaveDirector
                 _content.Define(Definition(plan));
             }
         }
+        _bus.Subscribe("dungeon.editor.end", ["content.dungeon.completed", "content.dungeon.failed",
+            "content.dungeon.expired", "content.dungeon.abandoned"], async (context, token) =>
+        {
+            var ended = context.Event.Json();
+            if (ended.TryGetProperty("data", out var data) && data.TryGetProperty("editorShip", out var ship)
+                && ship.ValueKind == JsonValueKind.Number && data.GetProperty("startedBy").GetString() == "levelEditor"
+                && EditorProtectionAsync is { } protect)
+                await protect(data.GetProperty("editorSession").GetInt64(), ship.GetInt64(),
+                    ended.GetProperty("instanceId").GetInt64(), 0, token);
+        });
         _bus.Subscribe(KillSubscriber, [NpcKilledTopic], (context, token) => OnKilledAsync(context, token));
         await _scheduler.EnsureRecurringAsync(SweepJob, "sweep", Sweep);
     }
@@ -198,9 +224,11 @@ public sealed class DungeonWaveDirector
     /// </summary>
     public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
         string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null,
-        long? editorRoomId = null)
+        long? editorRoomId = null, long? revision = null, long? editorSession = null, long? editorShip = null)
     {
-        if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
+        var saved = await ReadDesignAsync(dungeonID, revision, cancellationToken);
+        var authored = saved?.Design.Build(Installed(dungeonID));
+        if (ValidatedPlan(dungeonID, out var plan, authored) is { } refusal)
         {
             // a refused start is retried by every sweep of its mission: the reason is logged once per pilot and dungeon
             if (_refusalsLogged.TryAdd($"{characterId}:{dungeonID}", true))
@@ -213,13 +241,15 @@ public sealed class DungeonWaveDirector
         }
         if (editorRoomId is { } selected)
         {
-            if (_catalog.GetDungeon(dungeonID) is not DungeonFound found ||
-                DungeonRoomLayout.Build(found.Dungeon, [0, 0, 0], GateRadii).Rooms.FirstOrDefault(room => room.RoomId == selected) is not { } room)
+            if (DungeonRoomLayout.Build(authored ?? Installed(dungeonID), [0, 0, 0], GateRadii).Rooms.FirstOrDefault(room => room.RoomId == selected) is not { } room)
                 return Refused("the requested room is not installed");
             // Place the requested room's entry at the pilot, preserving the layout of the entire site.
             origin = [origin[0] - room.EntryPoint[0], origin[1] - room.EntryPoint[1], origin[2] - room.EntryPoint[2]];
         }
-        var data = InRooms(InstanceOf(dungeonID, solarSystemId, origin, plan!)) with
+        var data = InRooms(InstanceOf(dungeonID, solarSystemId, origin, plan!) with
+        {
+            Design = saved?.Design, Revision = saved?.Revision, EditorSession = editorSession, EditorShip = editorShip,
+        }) with
         {
             MissionKey = missionKey, StartedBy = editorRoomId is null ? null : "levelEditor",
         };
@@ -227,12 +257,25 @@ public sealed class DungeonWaveDirector
             data = await WithAuthoredMissionSpawnsAsync(data, cancellationToken);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, editorRoomId is null
+        StartResult started = await _content.StartSnapshotAsync(connection, transaction, Definition(plan!), characterId, data, editorRoomId is null
             ? $"dungeon:{characterId}:{dungeonID}" : $"levelEditor:{characterId}",
             (long)(lifetime ?? Lifetime).TotalMilliseconds, cancellationToken);
         if (started.Created && bindMission is not null && !await bindMission(connection, transaction, started.Id, cancellationToken))
             return Refused("the mission no longer needs a dungeon");
-        await transaction.CommitAsync(cancellationToken);
+        if (started.Created && data.EditorShip.HasValue)
+        {
+            try
+            {
+                await ProtectAsync(data, started.Id, (lifetime ?? Lifetime).TotalSeconds, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                await ProtectAsync(data, started.Id, 0, CancellationToken.None);
+                throw;
+            }
+        }
+        else await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the pilot already has this dungeon running");
     }
@@ -243,9 +286,9 @@ public sealed class DungeonWaveDirector
         foreach (var instance in await _content.ActiveOfAsync(Kind, owner, token))
         {
             if (instance.Data<DungeonInstanceData>() is not { StartedBy: "levelEditor" } data ||
-                data.SolarSystemId != system || _catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
+                data.SolarSystemId != system || Snapshot(data) is not { } snapshot)
                 continue;
-            var rooms = DungeonRoomLayout.Build(found.Dungeon, data.Origin, GateRadii).Rooms;
+            var rooms = DungeonRoomLayout.Build(snapshot, data.Origin, GateRadii).Rooms;
             static double DistanceSquared(double[] a, double[] b) =>
                 Math.Pow(a[0] - b[0], 2) + Math.Pow(a[1] - b[1], 2) + Math.Pow(a[2] - b[2], 2);
             var nearest = rooms.MinBy(room => DistanceSquared(room.Anchor, position));
@@ -277,6 +320,7 @@ public sealed class DungeonWaveDirector
             while (await reader.ReadAsync(token)) ships.Add(reader.GetInt64(0));
         await transaction.CommitAsync(token);
         if (ships.Count != 0) _spawner.Remove(ships);
+        await ProtectAsync(instance.Data<DungeonInstanceData>()!, id, 0, CancellationToken.None);
         _absentSince.TryRemove(id, out _);
     }
 
@@ -287,18 +331,18 @@ public sealed class DungeonWaveDirector
     {
         var instance = await _content.GetAsync(instanceId, cancellationToken);
         if (instance is not { Kind: Kind, State: "active" or "completed" }
-            || instance.Data<DungeonInstanceData>() is not { } data || _catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
+            || instance.Data<DungeonInstanceData>() is not { } data || Snapshot(data) is not { } snapshot)
         {
             return new HashSet<string>(StringComparer.Ordinal);
         }
-        var layout = Eve.Dungeons.DungeonRoomLayout.Build(found.Dungeon, data.Origin, GateRadii);
+        var layout = Eve.Dungeons.DungeonRoomLayout.Build(snapshot, data.Origin, GateRadii);
         var objectives = await _content.ObjectivesOfAsync(instanceId, cancellationToken);
         var planned = objectives.Where(o => o.Type == WaveObjectiveName).Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var done = objectives.Where(o => o.Type == WaveObjectiveName && o.State == "done").Select(o => o.Id).ToHashSet(StringComparer.Ordinal);
         var cleared = new HashSet<string>(StringComparer.Ordinal);
         foreach (var room in layout.Rooms)
         {
-            var waves = found.Dungeon.Waves.Where(wave => wave.WaveIndex is { } index && planned.Contains(ObjectiveOf(index))
+            var waves = snapshot.Waves.Where(wave => wave.WaveIndex is { } index && planned.Contains(ObjectiveOf(index))
                 && (wave.RoomKey ?? layout.Rooms[0].Key) == room.Key);
             if (waves.All(wave => done.Contains(ObjectiveOf(wave.WaveIndex!.Value))))
             {
@@ -323,14 +367,19 @@ public sealed class DungeonWaveDirector
         {
             if (instance.Data<DungeonInstanceData>() is { } data)
             {
-                var dungeon = _catalog.GetDungeon(data.DungeonID) is DungeonFound found ? found.Dungeon : null;
+                var dungeon = Snapshot(data);
                 var layout = dungeon is null ? null : Eve.Dungeons.DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii);
                 pockets.Add(new DungeonPocket(instance.Id, data.SolarSystemId, data.Origin, layout, dungeon?.ArchetypeID,
-                    instance.Owner, data.DungeonID, dungeon?.EntryObjectTypeID));
+                    instance.Owner, data.DungeonID, dungeon?.EntryObjectTypeID, data.Design?.Objects));
             }
         }
         return pockets;
     }
+
+    internal Task<bool> HasVisitorAsync(int system, double[] origin, CancellationToken token) =>
+        _spawner is IDungeonRoomActivity activity
+            ? activity.IsNearAsync(NoPilotOwner, system, origin, DungeonRoomLayout.RoomBaseDistanceMeters / 4, token)
+            : Task.FromResult(false);
 
     public const long NoPilotOwner = 0;
 
@@ -341,17 +390,12 @@ public sealed class DungeonWaveDirector
     /// </summary>
     public async Task<DungeonStart> StartForSystemAsync(int solarSystemId, double[] origin, long dungeonID, string uniqueKey, TimeSpan lifetime, CancellationToken cancellationToken = default)
     {
-        if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
-        {
-            return Refused(refusal);
-        }
-        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), NoPilotOwner, data, uniqueKey, (long)lifetime.TotalMilliseconds, cancellationToken);
+        var result = await StartForSystemAsync(solarSystemId, origin, dungeonID, uniqueKey, lifetime, connection, transaction, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
-        return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
+        return result;
     }
 
     /// <summary>The dungeon instance an NPC's ship came in a wave of, in the caller's transaction, or null. Its kill ends that: after <c>npc.killed</c> there is none.</summary>
@@ -359,12 +403,15 @@ public sealed class DungeonWaveDirector
         await Sql.ScalarAsync(connection, transaction, Q("SELECT instance_id FROM {schema}.dungeon_wave_npcs WHERE ship_id = $1"), cancellationToken, shipId) as long?;
 
     /// <summary>The dungeon an NPC's ship came in a wave of, or null.</summary>
-    public async Task<long?> DungeonOfShipAsync(long shipId, CancellationToken cancellationToken = default)
+    public async Task<long?> DungeonOfShipAsync(long shipId, CancellationToken cancellationToken = default) =>
+        (await DataOfShipAsync(shipId, cancellationToken))?.DungeonID;
+
+    public async Task<DungeonInstanceData?> DataOfShipAsync(long shipId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = Sql.Command(connection, null, Q("SELECT instance_id FROM {schema}.dungeon_wave_npcs WHERE ship_id = $1"), shipId);
         return await command.ExecuteScalarAsync(cancellationToken) is long instanceId && await _content.GetAsync(instanceId, cancellationToken) is { } instance
-            ? instance.Data<DungeonInstanceData>()?.DungeonID
+            ? instance.Data<DungeonInstanceData>()
             : null;
     }
 
@@ -374,25 +421,31 @@ public sealed class DungeonWaveDirector
     /// at the anchor of its room; so do the waves of a dungeon with <paramref name="startedBy"/>, which its end carries (<see cref="DungeonInstanceData.StartedBy"/>).
     /// </summary>
     public async Task<DungeonStart> StartForSystemAsync(int solarSystemId, double[] origin, long dungeonID, string uniqueKey, TimeSpan lifetime, NpgsqlConnection connection,
-        NpgsqlTransaction transaction, CancellationToken cancellationToken = default, long? siteId = null, string? startedBy = null)
+        NpgsqlTransaction transaction, CancellationToken cancellationToken = default, long? siteId = null, string? startedBy = null,
+        DungeonDesign? design = null, string? modId = null)
     {
-        if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
+        var saved = design is null ? await ReadDesignAsync(connection, transaction, dungeonID, null, cancellationToken) : null;
+        design ??= saved?.Design;
+        if (ValidatedPlan(dungeonID, out var plan, design?.Build(Installed(dungeonID))) is { } refusal)
         {
             return Refused(refusal);
         }
-        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!);
-        if (siteId is not null || startedBy is not null)
+        var data = InstanceOf(dungeonID, solarSystemId, origin, plan!) with
+        {
+            Design = design, Revision = saved?.Revision, ModId = modId,
+        };
+        if (siteId is not null || startedBy is not null || design is not null)
         {
             data = InRooms(data) with { SiteId = siteId, StartedBy = startedBy };
         }
-        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), NoPilotOwner, data, uniqueKey, (long)lifetime.TotalMilliseconds, cancellationToken);
+        StartResult started = await _content.StartSnapshotAsync(connection, transaction, Definition(plan!), NoPilotOwner, data, uniqueKey, (long)lifetime.TotalMilliseconds, cancellationToken);
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the dungeon is already running");
     }
 
     /// <summary>The waves at the anchors of their rooms. A room no placed gate leads to cannot be entered: its waves come at the dungeon's origin.</summary>
     private DungeonInstanceData InRooms(DungeonInstanceData data)
     {
-        if (_catalog.GetDungeon(data.DungeonID) is not DungeonFound { Dungeon: var dungeon })
+        if (Snapshot(data) is not { } dungeon)
         {
             return data;
         }
@@ -427,14 +480,14 @@ public sealed class DungeonWaveDirector
     }
 
     /// <summary>The waves of a dungeon, checked against the planner and the NPC authority: the plan, or why there is none (nothing starts then).</summary>
-    private string? ValidatedPlan(long dungeonID, out WavePlan? plan)
+    private string? ValidatedPlan(long dungeonID, out WavePlan? plan, Dungeon? authored = null)
     {
         plan = null;
         if (_catalog.GetDungeon(dungeonID) is not DungeonFound found)
         {
             return $"dungeon {dungeonID} is not in the catalog";
         }
-        WavePlanAnswer answer = WavePlanner.Plan(found.Dungeon, _rules);
+        WavePlanAnswer answer = WavePlanner.Plan(authored ?? found.Dungeon, authored is null ? _rules : null);
         if (answer.Plan is not { } checkedPlan)
         {
             return answer.Refusal!;
@@ -547,10 +600,10 @@ public sealed class DungeonWaveDirector
             context.RunAgainAt(context.NowMs + WaveRetryMs);
             return;
         }
-        if (data.StartedBy == "levelEditor" &&
+        if ((data.StartedBy == "levelEditor" || data.ModId is not null) &&
             await _content.GetForUpdateAsync(context.Connection, context.Transaction, instance.Id, cancellationToken) is not { State: "active" })
             return;
-        if (due.Range is { } range && instance.Owner != NoPilotOwner)
+        if (due.Range is { } range && (instance.Owner != NoPilotOwner || data.Design is not null))
         {
             if (_spawner is not IDungeonRoomActivity activity || !await activity.IsNearAsync(instance.Owner, data.SolarSystemId, wave.Origin ?? data.Origin, range, cancellationToken))
             {

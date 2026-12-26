@@ -2968,9 +2968,14 @@ impl Message {
                     let ship_id = r.i64()?;
                     let condition = read_condition(&mut r)?;
                     if ship_id <= 0
-                        || [condition.damage, condition.armor_damage, condition.shield_charge, condition.charge]
-                            .iter()
-                            .any(|value| !(0.0..=1.0).contains(value))
+                        || [
+                            condition.damage,
+                            condition.armor_damage,
+                            condition.shield_charge,
+                            condition.charge,
+                        ]
+                        .iter()
+                        .any(|value| !(0.0..=1.0).contains(value))
                     {
                         return Err(DecodeError::BadValue("ghost site survivor"));
                     }

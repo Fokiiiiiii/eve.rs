@@ -1737,11 +1737,8 @@ fn undocked() -> Sim {
 #[test]
 fn ghost_site_detonation_hits_each_ship_once_and_acknowledges_a_repeated_request() {
     let mut sim = sim();
-    let request = Message::DetonateGhostSite {
-        site_id: 55,
-        solar_system_id: SYSTEM,
-        positions: vec![[0.0; 3]],
-    };
+    let request =
+        Message::DetonateGhostSite { site_id: 55, solar_system_id: SYSTEM, positions: vec![[0.0; 3]] };
     assert_eq!(
         sim.handle(request, NOON).unwrap(),
         [Message::DetonateGhostSiteReply { site_id: 55, applied: false, survivors: Vec::new() }]
@@ -1759,10 +1756,13 @@ fn ghost_site_detonation_hits_each_ship_once_and_acknowledges_a_repeated_request
         entry.ship.vitals.resonances.shield = [1.0; 4];
         sim.handle(Message::Enter(entry), NOON).unwrap();
     }
-    let positions: Vec<_> = sessions.into_iter().map(|session| {
-        let at = sim.scenes[&key].pilots[&session].ship.position;
-        [at.x, at.y, at.z]
-    }).collect();
+    let positions: Vec<_> = sessions
+        .into_iter()
+        .map(|session| {
+            let at = sim.scenes[&key].pilots[&session].ship.position;
+            [at.x, at.y, at.z]
+        })
+        .collect();
     let request = Message::DetonateGhostSite {
         site_id: 55,
         solar_system_id: SYSTEM,
@@ -1771,7 +1771,9 @@ fn ghost_site_detonation_hits_each_ship_once_and_acknowledges_a_repeated_request
 
     let reply = sim.handle(request.clone(), NOON).unwrap();
     let receipt = reply.last().unwrap();
-    assert!(matches!(receipt, Message::DetonateGhostSiteReply { site_id: 55, applied: true, survivors } if survivors.len() == 2));
+    assert!(
+        matches!(receipt, Message::DetonateGhostSiteReply { site_id: 55, applied: true, survivors } if survivors.len() == 2)
+    );
     for session in sessions {
         let shield = sim.scenes[&key].pilots[&session].ship.health.layers_at(NOON).shield;
         assert!((18_000.0..=24_000.0).contains(&shield), "remaining shield {shield}");

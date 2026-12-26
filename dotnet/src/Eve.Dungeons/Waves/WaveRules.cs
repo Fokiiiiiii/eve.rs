@@ -132,7 +132,7 @@ public static class WavePlanner
     /// <summary>The completion mode of a dungeon without waves whose feature ends it (a factional warfare complex: its capture point does).</summary>
     public const string CaptureCompletion = "capture";
 
-    public static WavePlanAnswer Plan(Dungeon dungeon, WaveRules rules)
+    public static WavePlanAnswer Plan(Dungeon dungeon, WaveRules? rules)
     {
         if (dungeon.Waves.Count == 0 && dungeon.CompletionMode == CaptureCompletion)
         {
@@ -143,7 +143,7 @@ public static class WavePlanner
             return Refuse(dungeon.DungeonID, "the owner data has no NPC waves for this dungeon");
         }
         var ordered = dungeon.Waves.OrderBy(wave => wave.WaveIndex ?? int.MaxValue).ToList();
-        DungeonWaveRule? rule = rules.For(dungeon.DungeonID);
+        DungeonWaveRule? rule = rules?.For(dungeon.DungeonID);
         foreach (WaveRule named in rule?.Waves ?? [])
         {
             if (named.WaveIndex > ordered.Count)

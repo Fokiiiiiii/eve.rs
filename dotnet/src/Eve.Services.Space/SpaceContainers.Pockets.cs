@@ -96,12 +96,20 @@ public sealed partial class SpaceContainers
             await PlacePocketAsync(pocket.SolarSystemId, PocketDeployableId(pocket.InstanceId), pocket.Origin, true, cancellationToken);
             if (pocket.Layout is { } layout)
             {
+                await PlaceObjectsAsync(pocket, layout, running, cancellationToken);
                 await PlaceLayoutAsync(pocket, layout, running, true, cancellationToken);
             }
             if (await PlaceSiteBeaconAsync(pocket, running, cancellationToken))
             {
                 beaconSystems.Add(pocket.SolarSystemId);
             }
+        }
+        foreach (var (key, value) in _designBodies.Where(pair => !running.Contains(pair.Value.Body.DeployableId)).ToArray())
+        {
+            var id = value.Body.DeployableId;
+            await _sim.RemoveDeployedAsync(id, cancellationToken);
+            _placed.TryRemove(id, out _);
+            _designBodies.TryRemove(key, out _);
         }
         foreach (var kind in new[] { DeadspacePocketKind, AccelerationGateKind, SiteBeaconKind })
         {
@@ -124,6 +132,39 @@ public sealed partial class SpaceContainers
             await changed([.. beaconSystems], cancellationToken);
         }
     }
+
+    // Object identities belong to the active simulation. The immutable layout is stored with the instance.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(long Instance, long Object),
+        (SimDeployed Body, DesignObject Prop)> _designBodies = new();
+    private long _nextDesignBody = 6_500_000_000_000_000L;
+
+    private async Task PlaceObjectsAsync(DungeonPocket pocket, DungeonLayout layout, HashSet<long> running, CancellationToken token)
+    {
+        if (pocket.Objects is not { Count: > 0 } objects) return;
+        await _statics.EnsureTypesAsync(objects.Select(o => o.TypeId).Distinct().ToArray(), token);
+        var anchors = layout.Rooms.Where(room => room.RoomId.HasValue).ToDictionary(room => room.RoomId!.Value, room => room.Anchor);
+        foreach (var prop in objects)
+        {
+            if (_statics.Type(prop.TypeId) is not { } type || !anchors.TryGetValue(prop.RoomId, out var anchor))
+                throw new InvalidDataException($"Missing dungeon object type or room for {prop.Id}.");
+            var (body, _) = _designBodies.GetOrAdd((pocket.InstanceId, prop.Id), _ =>
+            {
+                var offset = prop.Position;
+                double[] point = [anchor[0] + offset.X!.Value, anchor[1] + offset.Y!.Value, anchor[2] + offset.Z!.Value];
+                return (new SimDeployed(pocket.SolarSystemId, Interlocked.Increment(ref _nextDesignBody), type.Name,
+                    type.TypeId, type.GroupId, point, type.Attributes.GetValueOrDefault(162, 1), 0, 0, 0, 0, AgentInSpaceLifetimeMs), prop);
+            });
+            running.Add(body.DeployableId);
+            await GiveBodyAsync(body.DeployableId, true, () => GiveObjectAsync(body, prop, token));
+        }
+    }
+
+    private async Task<bool> GiveObjectAsync(SimDeployed body, DesignObject prop, CancellationToken token) =>
+        await _sim.QueueOneWayAsync(body, token)
+        && await _sim.TrySetSlimFieldAsync(body.DeployableId, "dunObjectID", new SimSlimInt(prop.Id), token)
+        && await _sim.TrySetSlimFieldAsync(body.DeployableId, "dunX", new SimSlimReal(prop.Position.X!.Value), token)
+        && await _sim.TrySetSlimFieldAsync(body.DeployableId, "dunY", new SimSlimReal(prop.Position.Y!.Value), token)
+        && await _sim.TrySetSlimFieldAsync(body.DeployableId, "dunZ", new SimSlimReal(prop.Position.Z!.Value), token);
 
     private async Task PlaceLayoutAsync(DungeonPocket pocket, DungeonLayout layout, HashSet<long> running, bool periodic, CancellationToken cancellationToken)
     {

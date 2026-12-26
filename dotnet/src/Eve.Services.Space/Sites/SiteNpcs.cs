@@ -18,6 +18,7 @@ public sealed class SiteNpcs
     [
         "npc.killed", "content.anomaly.objective_completed", "content.signature.objective_completed",
         "content.anomaly.completed", "content.anomaly.expired", "content.signature.completed", "content.signature.expired",
+        "content.anomaly.abandoned", "content.signature.abandoned",
     ];
 
     private const string WavePrefix = "wave";

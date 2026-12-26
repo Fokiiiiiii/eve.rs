@@ -34,7 +34,7 @@ public sealed record SiteRecord(long InstanceId, int SolarSystemId, string Kind,
 /// counted by an objective of <c>npc.killed</c>. The director keeps every slot of a system filled: a recurring job <see cref="SpawnJob"/> per system fills what is missing, and a
 /// of its own exists; the instance is the site and its data say where it is.
 /// </summary>
-public sealed class CosmicSiteDirector
+public sealed partial class CosmicSiteDirector
 {
     public const string SpawnJob = "site.spawn";
     public const string RespawnSubscriber = "site.respawn";
@@ -152,13 +152,19 @@ public sealed class CosmicSiteDirector
         _systems.Get(system) is null ? null : (await _anchors.OfAsync(system, token)).FirstOrDefault(anchor => anchor.Id == id);
 
     /// <summary>Additional sites use the upper half of the scanner's slot range, outside the normal and sovereignty draws.</summary>
-    public async Task<SiteRecord?> PublishAsync(int system, int dungeonId, string name, long expiresMs, CancellationToken token = default)
+    public async Task<SiteRecord?> PublishAsync(int system, int dungeonId, string name, long expiresMs, CancellationToken token = default, string? modId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (expiresMs <= Now || dungeonId <= 0 || (BandOf(system) is null && WormholeClassOf(system) is null)
             || _templates.All.FirstOrDefault(t => t.DungeonId == dungeonId && (!t.Gated || Rooms is not null)) is not { } template)
             return null;
 
+        return await PublishAsync(system, template, name, expiresMs, token, modId, null);
+    }
+
+    private async Task<SiteRecord?> PublishAsync(int system, SiteTemplate template, string name, long expiresMs,
+        CancellationToken token, string? modId, Eve.Dungeons.DungeonDesign? design)
+    {
         var anchors = await _anchors.OfAsync(system, token);
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
@@ -170,7 +176,7 @@ public sealed class CosmicSiteDirector
             return null;
         var key = $"system:{system}:published:{Guid.NewGuid():N}";
         var id = await StartSiteAsync(connection, transaction, template, system, slot, key, key, anchors,
-            active.Select(site => site.Code).ToHashSet(StringComparer.Ordinal), token, name, expiresMs);
+            active.Select(site => site.Code).ToHashSet(StringComparer.Ordinal), token, name, expiresMs, modId, design);
         var site = SiteRecord.Of((await _content.GetForUpdateAsync(connection, transaction, id, token))!)!;
         await transaction.CommitAsync(token);
         _scheduler.Wake();
@@ -222,6 +228,7 @@ public sealed class CosmicSiteDirector
         {
             content.Define(definition);
         }
+        AttachModSites(events);
         _scheduler.Register(GhostJob, GhostAsync);
         _scheduler.Register(SpawnJob, async (job, _) =>
             await FillAsync(job.Connection, job.Transaction, job.Payload<SpawnDue>()!.SolarSystemId));
@@ -506,7 +513,7 @@ public sealed class CosmicSiteDirector
     /// <summary>Starts one site of a template in its slot: placed beside a celestial by the seed, its code unique in the system, its containers in the same transaction.</summary>
     private async Task<long> StartSiteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteTemplate template,
         int solarSystemId, int index, string uniqueKey, string seed, IReadOnlyList<SiteAnchor> anchors, HashSet<string> codes, CancellationToken cancellationToken,
-        string? name = null, long? expiresMs = null)
+        string? name = null, long? expiresMs = null, string? modId = null, Eve.Dungeons.DungeonDesign? design = null)
     {
         var (anchor, position) = SitePlacement.Place(anchors, seed);
         var code = SiteSeed.Code(seed);
@@ -518,12 +525,27 @@ public sealed class CosmicSiteDirector
         if (name is not null)
             data["name"] = name;
         var duration = expiresMs - Now;
-        var started = await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, data, uniqueKey, duration, cancellationToken);
+        if (modId is not null) data["modId"] = modId;
+        var started = design is null
+            ? await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, data, uniqueKey, duration, cancellationToken)
+            : await _content.StartSnapshotAsync(connection, transaction, Definition(template), solarSystemId, data, uniqueKey, duration, cancellationToken);
+        if (started.Created && modId is not null)
+            await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(EntryJob, Now)
+            {
+                Key = started.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), Payload = started.Id,
+            }, cancellationToken);
         if (started.Created && expiresMs is not null)
             await _content.UpdateDataAndDeadlineAsync(connection, transaction, started.Id, data, expiresMs, cancellationToken);
         if (started.Created && template.Pool == "ghost")
             await ScheduleGhostAsync(connection, transaction, started.Id, cancellationToken);
-        if (started.Created && template.Gated && Rooms is { } rooms)
+        if (started.Created && design is not null && Rooms is SiteRooms authored)
+        {
+            var start = await authored.Director.StartForSystemAsync(solarSystemId, position, template.DungeonId,
+                $"site:{started.Id}", TimeSpan.FromMilliseconds(duration!.Value), connection, transaction, cancellationToken,
+                siteId: started.Id, design: design, modId: modId);
+            if (!start.Started) throw new InvalidDataException(start.Refusal);
+        }
+        else if (started.Created && template.Gated && Rooms is { } rooms)
         {
             await rooms.StartAsync(connection, transaction, template.DungeonId, solarSystemId, position, started.Id,
                 duration is { } ms ? TimeSpan.FromMilliseconds(ms) : Lifetime, cancellationToken);

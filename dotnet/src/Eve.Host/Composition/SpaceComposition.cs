@@ -707,9 +707,20 @@ internal sealed partial class CharacterServicesComposition
                 await dogma.EnsureTypesAsync(types, token);
                 return types.Where(type => NpcHull.HasHitPoints(dogma.Type(type))).ToHashSet();
             };
+            dungeonWaves.EditorProtectionAsync = async (sessionId, shipId, instanceId, seconds, token) =>
+                (await sim.CommandAsync((ulong)sessionId, SimCommands.EditorProtection, [shipId, instanceId, seconds], token)).Accepted;
+            dungeonWaves.KnownTypesAsync = async (ids, token) =>
+                (await sde.ReadAsync("types", ids.Select(id => (long)id).ToArray(), token)).Select(row => (int)row.Key).ToHashSet();
             await dungeonWaves.AttachAsync();
             dungeonWavesDirector = dungeonWaves;
             await StartHomefrontAsync(spaceSessions, spaceContainers!, siteAnchors, dungeonWaves.GateRadii, npcAuthority);
+            var otherCargo = npcWrecks.CargoOf;
+            npcWrecks.CargoOf = async (system, ship, token) =>
+            {
+                if (await dungeonWaves.DataOfShipAsync(ship, token) is { Design: { } design })
+                    return [.. design.Loot.Select(item => new WreckContent(item.TypeId, item.Quantity, false))];
+                return otherCargo is null ? [] : await otherCargo(system, ship, token);
+            };
             var dedSites = templates.All.Where(site => site.Rating is not null).ToLookup(site => (long)site.DungeonId);
             npcWrecks.PlaceOf = async (system, ship, token) =>
             {

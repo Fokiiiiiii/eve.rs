@@ -10,6 +10,7 @@
     </ProjectReference>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Eve.Dungeons/Eve.Dungeons.csproj" ExcludeAssets="runtime" />
     <ProjectReference Include="../../src/Eve.Modding/Eve.Modding.csproj" ExcludeAssets="runtime" />
   </ItemGroup>
   <ItemGroup>

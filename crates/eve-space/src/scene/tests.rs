@@ -5297,6 +5297,17 @@ fn tether_fighter_launch_breaks_and_only_nonabandoned_deployed_fighters_block_re
 }
 
 #[test]
+fn editor_protection_stops_damage_only_during_the_playtest() {
+    let mut scene = tether_scene();
+    let ship = spec().ship_id;
+    scene.pilots.get_mut(&SESSION).unwrap().editor_protection = Some((42, NOON + SECOND));
+    assert!(scene.damage(ship, [100.0; 4], NOON).1.is_none());
+    assert!(scene.damage_unresisted(ship, [100.0; 4], NOON).1.is_none());
+    assert!(scene.damage_resolved(ship, 100.0, NOON).1.is_none());
+    assert!(scene.damage(ship, [100.0; 4], NOON + SECOND).1.is_some());
+}
+
+#[test]
 fn tether_blocks_direct_unresisted_and_area_damage_but_expired_permission_protects_nothing() {
     let mut scene = tether_scene();
     let (other, _) = tether_other(&mut scene, 2_000.0);

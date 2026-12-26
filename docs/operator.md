@@ -64,6 +64,56 @@ The six war controls use the bound `warRegistry` and require GML. The two partie
 
 The staff contracts come from `warEntry.py` (433–495), `warAllyEntry.py` (141–151), `war_cso.py` (260–288), `publicQaToolsClient.py` (20–34), `sovSvc.py` (129–135), `mapMarkerSovHub.py` (96–127) and `sovereignty/workforce/client/external_messenger.py`. The client lists `/boostsov` without defining its effect. The server uses its existing public QA roles and `SovIndexRules`. Defender timings follow the normal contract in `WarRegistryNegotiations.cs`. The workforce reads use the client protobuf definitions and the active skyhook and transit behavior of EveJS `sovModernState.js` and `sovWorkforceNetwork.js`.
 
+### Dungeon revisions
+
+The keeper binding requires the content role and the same user, character and session on every call.
+After `GetLevelEditor`, bind and select an installed dungeon with `EditDungeon(dungeonID, roomID=...)`.
+The following bound methods extend the calls in `parklife/scenarioMgr.py`. The supplied client's
+`_SaveBall` does not send the edited values. A tool must submit the complete layout explicitly.
+
+* `SaveRoom(json)` validates and saves a new immutable revision and returns its number. The JSON uses
+  the [combat site design](design/MODDING.md#authored-combat-sites) in camel case. Supply all five arrays.
+* `LoadRevision(number)` returns the number and JSON and selects that draft for play. Omit the number
+  to select the published revision. A null response means the shipped layout is selected.
+* `PublishRevision(number)` selects a saved layout for subsequent starts. `RestoreShipped()` removes
+  that choice. Neither rewrites a running dungeon or deletes saved revisions.
+* `PlayDungeon(dungeonID, roomID=..., godmode=1)` protects the test ship from damage for this run.
+  Reset or release the binding to stop the run. The simulation also expires protection at the time limit.
+
+Example layout with a group that appears on entry and one triggered by its defeat:
+
+```json
+{
+  "rooms": [{"id":1,"name":"Entry"}],
+  "objects": [{"id":2,"typeId":1231,"roomId":1,"position":{"x":5000,"y":0,"z":0}}],
+  "gates": [],
+  "groups": [
+    {"roomId":1,"query":"npc_hostiles","count":2},
+    {"roomId":1,"query":"npc_hostiles","count":1,"trigger":"wave_cleared","prerequisite":1}
+  ],
+  "loot": []
+}
+```
+
+### Reloading season metadata
+
+Set `EVE_SEASON_FILE` to a JSON file when starting the host. Use UTC FILETIME ticks and client localization
+IDs. With the QA role, use Insider's `seasonManager.reload_fsd_data` after replacing the file.
+A successful reload returns true. A read or validation failure leaves the previous snapshot active and
+reports the reason. With no configured file the method returns false. Clients see changes on the next fetch.
+This configures season metadata and limits. It does not create challenges, grant rewards or change login campaigns.
+
+```json
+{
+  "season_id":1, "template_id":1, "title":1, "news":2,
+  "start_time":134116992000000000, "end_time":134432352000000000,
+  "max_active_challenges":0, "max_seasonal_points":100
+}
+```
+
+Use actual message and template IDs from the installed client. Optional fields are `background_no_logo`,
+`navigation_card_picture_path`, `content_card_picture_path` and `is_auto_claim_enabled`.
+
 ## Compatibility
 
 The client contract comes from `machobase.py` (PasswordHash), `machoNet.py` (connection refusal and shutdown), `gameui.py` (OnServerMessage and shutdown timer), and `petition.py` and `petitionWindow.py` (lists, replies and creation). The supplied client sources identify V24.02. The local inbox replaces the disabled creation path in EveJS `services/support/petitionerService.js`. Announcements use the client server-message dialog instead of EveJS chat broadcasts. Validate localization and the full flow on the target V24.01 client before deployment.

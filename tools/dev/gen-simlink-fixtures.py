@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 127
+PROTOCOL_VERSION = 128
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -1190,6 +1190,8 @@ valid = [
     {"name": "update state", "kind": "UpdateState", "sessionId": "1790646377000015"},
     {"name": "command with one argument", "kind": "Command", "sessionId": "1790646377000015", "command": 1,
      "args": [0.5]},
+    {"name": "editor protection", "kind": "Command", "sessionId": "1790646377000015", "command": 39,
+     "args": [1001.0, 42.0, 1800.0]},
     {"name": "command with three arguments", "kind": "Command", "sessionId": "1790646377000015", "command": 2,
      "args": [-0.8191520442889917, 0.0, 0.5735764363510462]},
     {"name": "command with none", "kind": "Command", "sessionId": "1790646377000015", "command": 3, "args": []},

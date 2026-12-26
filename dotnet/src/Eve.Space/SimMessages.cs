@@ -337,6 +337,8 @@ public static class SimCommands
     /// <summary>Removes an untackled NPC from a public scene. The session field correlates the host request.</summary>
     public const byte DepartNpcIfNotTackled = 38;
 
+    public const byte EditorProtection = 39;
+
     /// <summary>Walks the ship through an acceleration gate of a dungeon room to a point of the other room (protocol 75): args are the gate, then x, y, z.</summary>
     public const byte AccelerationGateTransit = 34;
     public const byte ControlStructure = 33;

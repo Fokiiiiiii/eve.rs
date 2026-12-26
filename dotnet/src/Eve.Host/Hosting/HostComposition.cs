@@ -523,6 +523,8 @@ internal static class HostComposition
             {
                 await foundations.Events.ForgetUnregisteredAsync(Eve.Host.Modding.ModHost.NamePrefix);
             }
+            if (modGame?.Sites is { } modSites)
+                await modSites.RemoveMissingModsAsync(mods?.Loaded.Select(m => m.Id).ToHashSet(StringComparer.Ordinal) ?? [], CancellationToken.None);
             // every feature has registered its job handlers by now: the scheduler may start running jobs
             await foundations.StartAsync();
         }

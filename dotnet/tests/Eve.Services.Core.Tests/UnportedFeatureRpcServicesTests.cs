@@ -86,6 +86,52 @@ public sealed class UnportedFeatureRpcServicesTests
     }
 
     [Fact]
+    public async Task Editor_revisions_require_the_bound_content_role_and_use_the_selected_dungeon()
+    {
+        var catalog = DungeonEditorCatalog.Empty with
+        {
+            RoomsByDungeonId = new Dictionary<long, IReadOnlyList<DungeonEditorRoom>> { [12] = [new(24, "Entry")] },
+        };
+        var published = new List<long?>();
+        var service = new KeeperService(new KeeperRpcCallbacks(ReadEditorCatalogAsync: _ => ValueTask.FromResult(catalog),
+            SaveDesignAsync: (id, json, author, _) =>
+            {
+                Assert.Equal((12L, "layout", 42L), (id, json, author));
+                return Task.FromResult(8L);
+            },
+            LoadDesignAsync: (_, revision, _) => Task.FromResult<EditorRevision?>(revision == 8
+                ? new EditorRevision(8, "layout", [new(25, "Annex", new HashSet<long> { 9 })]) : null),
+            PublishDesignAsync: (id, revision, _) =>
+            {
+                Assert.Equal(12, id);
+                published.Add(revision);
+                return Task.CompletedTask;
+            }));
+        var session = new ClientSession { UserId = 1, CharacterId = 42 };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Content));
+        var oid = Assert.Single(BoundObjects.Registrations(service.GetLevelEditor(Call("GetLevelEditor", session)))).Oid;
+        ServiceCall Request(string method, params PyValue[] args) => new()
+        {
+            Session = session, Method = method, BoundObjectId = oid, Args = args,
+        };
+        IService rpc = service;
+        await rpc.CallAsync(Request("EditDungeon", new PyInt(12)));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rpc.CallAsync(Request("SaveRoom")).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rpc.CallAsync(Request("PublishRevision", new PyInt(-1))).AsTask());
+        Assert.Equal(Py.Number(8), await rpc.CallAsync(Request("SaveRoom", new PyStr("layout"))));
+        Assert.Equal(Py.Tuple(Py.Number(8), new PyStr("layout")), await rpc.CallAsync(Request("LoadRevision", new PyInt(8))));
+        Assert.Equal(Py.Number(25), await rpc.CallAsync(Request("GetCurrentlyEditedRoomID")));
+        await rpc.CallAsync(Request("ObjectSelection", new PyList([new PyInt(9)])));
+        await rpc.CallAsync(Request("PublishRevision", new PyInt(8)));
+        await rpc.CallAsync(Request("RestoreShipped"));
+        Assert.Equal(Py.Number(24), await rpc.CallAsync(Request("GetCurrentlyEditedRoomID")));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        foreach (var method in new[] { "SaveRoom", "LoadRevision", "PublishRevision", "RestoreShipped" })
+            await Assert.ThrowsAsync<MachoWrappedException>(() => rpc.CallAsync(Request(method, new PyInt(8))).AsTask());
+        Assert.Equal(new long?[] { 8, null }, published);
+    }
+
+    [Fact]
     public async Task Editor_play_checks_the_room_and_role_then_releases_only_the_owned_instance()
     {
         var catalog = DungeonEditorCatalog.Empty with
@@ -96,8 +142,10 @@ public sealed class UnportedFeatureRpcServicesTests
         long? running = 99;
         var started = 0;
         var service = new KeeperService(new KeeperRpcCallbacks(ReadEditorCatalogAsync: _ => ValueTask.FromResult(catalog),
-            PlayEditorAsync: (_, dungeon, room, _) =>
+            PlayEditorAsync: (_, dungeon, room, revision, godmode, _) =>
             {
+                Assert.True(godmode);
+                Assert.Null(revision);
                 Assert.Equal((12L, 24L), (dungeon, room));
                 Assert.Null(running);
                 var instance = 100L + ++started;

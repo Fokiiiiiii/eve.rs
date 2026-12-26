@@ -176,10 +176,42 @@ PostgreSQL before spawning. A space host schedules removal of previous placement
 
 `Space.PublishSiteAsync(systemId, dungeonId, name, expiresMs, token)` returns an instance ID, scanner code,
 event name and absolute Unix expiry in milliseconds. Choose an existing dungeon with a scanner template in
-`SiteTemplates`. It uses the site's normal anomaly or probe path, objectives, rooms and expiry jobs. It survives
-a restart and can end early on completion. The event name is stored with the site. V24.01 localizes scanner labels
+`SiteTemplates`. It uses the site's normal anomaly or probe path, objectives, rooms and expiry jobs. It survives a restart and can end early on completion. The event name is stored with the site. V24.01 localizes scanner labels
 by `dungeonNameID` (`sensorsuite` scripts `anomalies.py` and `signatures.py`). Use the returned code to point
 players to the site, as the sample's game-master-only `!huntsite <dungeon-id>` does.
+
+### Authored combat sites
+
+The sample's GM command `!huntplace` places a two-room anomaly. Use `!huntplace <instance-id>` to remove it.
+See `HuntingMod.cs` for a complete `ModSiteDefinition`. The sample references the shared `Eve.Dungeons` records
+with runtime assets excluded. Do not distribute a second copy of the server's assembly.
+
+Pass the definition, system and absolute Unix expiry in milliseconds to
+`Space.PlaceSiteAsync(systemId, definition, expiresMs, token)`. The host takes a snapshot for this placement.
+The name is available through the API and events. The scanner uses an installed localization ID and the
+returned code distinguishes the placement. A design has five lists.
+
+* `Rooms` starts with the entrance. Give each room a unique positive ID and name. Optional positions are
+  offsets from the site origin in metres. Omit them to use the normal room spacing.
+* `Objects` places scenery by object ID, SDE type ID, room ID and XYZ offset from its room.
+* `Gates` uses the same ID space as objects. Specify an acceleration gate type, source and destination room IDs
+  and a position in the source room. Every room must be reachable from the entrance.
+* `Groups` names an exact NPC profile or pool, a room and a positive count. The default trigger is
+  `room_entered`. Use `on_load`, `timer` or `room_timer` (positive delay in seconds for timers),
+  `proximity` (range in metres), `attacked` or `wave_cleared` (earlier group number, starting at one).
+  Combat sites require a group. Gate clearance follows the room's groups.
+* `Loot` adds stacks of existing type IDs and positive quantities to each NPC wreck.
+
+Subscribe to `mod.Events.TopicOf("site")` using `mod.Events.On<ModSiteEvent>` during initialization.
+The payload includes the instance ID, system, code, name and state. `entered` records the first observed
+pilot within 250 km of the site origin. The host samples positions once per second. `cleared` follows
+completion of the site's objectives and precedes `ended`. Removal, failure and expiry emit only `ended`
+after any entry event. Use the event transaction for durable effects.
+
+`Space.RemoveSiteAsync(instanceId, token)` returns false for another mod's site or an inactive instance.
+Both publication methods associate the site with the calling mod. Sites survive a restart of the host. At startup
+the host removes the sites of mods that are no longer loaded. The normal dungeon sweep and pocket reconciliation remove remaining
+ships, scenery and gates. Removing an assembly on disk takes effect when the host next loads mods.
 
 ### Gameplay multipliers
 

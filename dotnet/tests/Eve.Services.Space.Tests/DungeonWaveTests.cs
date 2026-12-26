@@ -114,6 +114,115 @@ public sealed class DungeonWaveTests
         Assert.Empty(rig.Spawner.Removed);
     }
 
+    private static DungeonDesign TwoRooms() => new(
+        [new(1, "Entrance"), new(2, "Vault", new(2000000, 0, 0))],
+        [new(7, 1231, 2, new(-10, 20, 30))],
+        [new(8, 17831, 1, 2, new(5000, 0, 0))],
+        [new(1, "npc_hostiles", 1, "on_load"), new(2, "npc_hostiles", 2, "wave_cleared", Prerequisite: 1)],
+        [new(34, 3)]);
+
+    [Fact]
+    public void Authored_design_round_trips_and_rejects_invalid_objects_gates_and_groups()
+    {
+        var basis = Assert.IsType<DungeonFound>(DungeonCatalog.LoadEmbedded().GetDungeon(213)).Dungeon;
+        var design = DungeonDesign.Parse(TwoRooms().ToJson());
+        var built = design.Build(basis);
+        Assert.Equal("Vault", Assert.Single(built.Props).RoomKey);
+        Assert.Equal(-10, built.Props[0].PositionOffset!.X);
+        Assert.Equal(1, WavePlanner.Plan(built, null).Plan!.Waves[1].Prerequisite);
+        Assert.Throws<InvalidDataException>(() => (design with { Gates = [] }).Build(basis));
+        Assert.Throws<InvalidDataException>(() => (design with { Objects = [new(8, 34, 1, new(0, 0, 0))] }).Build(basis));
+        Assert.Throws<InvalidDataException>(() => (design with { Objects = [new(7, 34, 1, new(0, double.NaN, 0))] }).Build(basis));
+        Assert.Throws<InvalidDataException>(() => (design with { Groups = [new(1, "npc_hostiles", 1, "bad")] }).Build(basis));
+        Assert.Throws<InvalidDataException>(() => (design with { Loot = [new(34, -1)] }).Build(basis));
+    }
+
+    [PgFact]
+    public async Task Saved_design_is_private_until_published_and_running_instances_keep_their_revision()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        var token = CancellationToken.None;
+        var design = TwoRooms();
+        rig.Director.KnownTypesAsync = (_, _) => Task.FromResult<IReadOnlySet<int>>(new HashSet<int> { 34, 1231 });
+        var revision = await rig.Director.SaveDesignAsync(213, design.ToJson(), Pilot, token);
+        Assert.Null(await rig.Director.ReadDesignAsync(213, null, token));
+        Assert.Equal(design.ToJson(), (await rig.Director.ReadDesignAsync(213, revision, token))!.Design.ToJson());
+        await Assert.ThrowsAsync<InvalidDataException>(() => rig.Director.PublishDesignAsync(213, revision + 1, token));
+        await rig.Director.PublishDesignAsync(213, revision, token);
+        await rig.RestartAsync();
+        var first = await rig.Director.StartAsync(Pilot, SystemId, Origin, 213);
+        Assert.True(first.Started, first.Refusal);
+        await rig.Director.PublishDesignAsync(213, null, token);
+        var next = await rig.Director.StartAsync(Pilot + 1, SystemId, Origin, 213);
+        Assert.True(next.Started, next.Refusal);
+        var pockets = await rig.Director.ActivePocketsAsync();
+        var pinned = pockets.Single(p => p.InstanceId == first.InstanceId);
+        Assert.Equal(7, Assert.Single(pinned.Objects!).Id);
+        Assert.Equal("Vault", Assert.Single(pinned.Layout!.Gates).DestinationRoomKey);
+        Assert.Null(pockets.Single(p => p.InstanceId == next.InstanceId).Objects);
+    }
+
+    [PgFact]
+    public async Task Mod_site_checks_types_ownership_visits_clear_and_removal()
+    {
+        var template = SiteTemplates.Load().All.First(t => t.Gated);
+        await using var rig = await WaveRig.CreateAsync(template);
+        var sites = rig.Sites!;
+        var token = CancellationToken.None;
+        var design = TwoRooms() with { Groups = [new(1, "npc_hostiles", 1)] };
+        var until = sites.Now + 60000;
+        rig.Director.KnownTypesAsync = (_, _) => Task.FromResult<IReadOnlySet<int>>(new HashSet<int> { 34, 1231 });
+        Task<SiteRecord?> Place(DungeonDesign value) => sites.PlaceDesignAsync("test", SystemId, "Vault", value, until, token);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Place(design with { Loot = [new(999999, 1)] }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Place(design with { Groups = [new(1, "unknown-pool", 1)] }));
+        Assert.Null(await sites.PlaceDesignAsync("test", SystemId, "Vault", design, sites.Now, token));
+        rig.Spawner.InRoom = false;
+        var first = (await Place(design))!;
+        Assert.Null(await sites.RemoveModSiteAsync("another", first.InstanceId, token));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Spawner.Batches);
+        Assert.Empty(rig.SiteEvents);
+        rig.Spawner.InRoom = true;
+        rig.Advance(TimeSpan.FromSeconds(2));
+        await rig.RunDueAndDeliverAsync();
+        var ships = Assert.Single(rig.Spawner.Batches).Ships;
+        Assert.Equal(34, Assert.Single((await rig.Director.DataOfShipAsync(ships[0]))!.Design!.Loot).TypeId);
+        await rig.KillAsync(ships);
+        Assert.Equal(new[] { "entered", "cleared", "ended" }, rig.SiteEvents);
+        var second = (await Place(design))!;
+        Assert.Equal(SystemId, await sites.RemoveModSiteAsync("test", second.InstanceId, token));
+        Assert.Null(await sites.RemoveModSiteAsync("test", second.InstanceId, token));
+        var third = (await Place(design))!;
+        await sites.RemoveMissingModsAsync(new HashSet<string>(), token);
+        Assert.DoesNotContain(await sites.ActiveAsync(SystemId), site => site.InstanceId == third.InstanceId);
+    }
+
+    [PgFact]
+    public async Task Editor_protection_is_bound_to_the_ship_and_ends_on_reset_or_expiry()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        var protectedRuns = new HashSet<long>();
+        rig.Director.EditorProtectionAsync = (session, ship, id, seconds, _) =>
+        {
+            Assert.Equal((123L, 456L), (session, ship));
+            if (seconds > 0) protectedRuns.Add(id);
+            else protectedRuns.Remove(id);
+            return Task.FromResult(true);
+        };
+        Task<DungeonStart> Start() => rig.Director.StartAsync(Pilot, SystemId, Origin, 213,
+            lifetime: TimeSpan.FromSeconds(2), editorRoomId: 2710, editorSession: 123, editorShip: 456);
+        var first = (await Start()).InstanceId!.Value;
+        Assert.Contains(first, protectedRuns);
+        await rig.Director.StopEditorAsync(Pilot, first, CancellationToken.None);
+        Assert.Empty(protectedRuns);
+        var second = (await Start()).InstanceId!.Value;
+        await rig.RunDueAndDeliverAsync();
+        Assert.Contains(second, protectedRuns);
+        rig.Advance(TimeSpan.FromSeconds(3));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(protectedRuns);
+    }
+
     [PgFact]
     public async Task Editor_room_uses_live_waves_and_only_its_owner_can_reset_the_instance()
     {
@@ -805,6 +914,7 @@ public sealed class DungeonWaveTests
         /// <summary>What the bus says: a subscriber that threw is only told of here.</summary>
         public System.Collections.Concurrent.ConcurrentQueue<string> BusLog { get; } = new();
         public DurableScheduler Scheduler { get; private set; }
+        public List<string> SiteEvents { get; } = [];
         public EventBus Bus { get; private set; }
         public ContentRuntime Content { get; private set; }
         public DungeonWaveDirector Director { get; private set; }
@@ -858,6 +968,11 @@ public sealed class DungeonWaveTests
             Sites = SiteTemplate is { } template ? NewSites(template) : null;
             Sites?.Attach(Content, Bus);
             await Director.AttachAsync();
+            Bus.Subscribe("test.site.record", ["mod.test.site"], (context, _) =>
+            {
+                SiteEvents.Add(context.Event.Json().GetProperty("state").GetString()!);
+                return Task.CompletedTask;
+            });
             Bus.Subscribe("test.waves.record", ["content.dungeon.completed", "content.dungeon.failed", "content.dungeon.abandoned", "content.dungeon.expired"], (context, _) =>
             {
                 lock (_completions)

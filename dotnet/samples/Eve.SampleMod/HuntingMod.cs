@@ -56,6 +56,29 @@ public sealed class HuntingMod : IMod
                 return Task.CompletedTask;
             });
 
+        mod.Events.On<ModSiteEvent>("site-events", mod.Events.TopicOf("site"), (message, _) =>
+        {
+            var site = message.Payload;
+            mod.Log.Info($"Site {site.InstanceId} ({site.Code}) {site.State}");
+            return Task.CompletedTask;
+        });
+        mod.Commands.Add(new ModCommand("huntplace", "Open a two-room hunt or remove it by instance ID.", async (call, token) =>
+        {
+            if (long.TryParse(call.Argument, out var id))
+                return await mod.Space.RemoveSiteAsync(id, token) ? "Site removed." : "No active site owned by this mod.";
+            if (call.Player.SolarSystemId is not { } system || !string.IsNullOrWhiteSpace(call.Argument))
+                return "Use !huntplace in space or !huntplace <instance-id>.";
+            var definition = new ModSiteDefinition("Hunting grounds", new(
+                [new(1, "Approach"), new(2, "Hideout")],
+                [new(1, 1231, 1, new(5000, 0, 0))],
+                [new(2, 17831, 1, 2, new(22000, 0, 0))],
+                [new(1, "npc_deadspace_hostiles", 2), new(2, "npc_deadspace_hostiles", 3)],
+                [new(34, 10)]));
+            var placed = await mod.Space.PlaceSiteAsync(checked((int)system), definition,
+                mod.NowMs + (long)TimeSpan.FromMinutes(_config.HuntMinutes).TotalMilliseconds, token);
+            return $"{placed.Name} is open at {placed.Code}. Instance {placed.InstanceId}.";
+        }) { Access = ModCommandAccess.GameMaster });
+
         mod.Commands.Add(new ModCommand("huntsite", "Publish a hunt site by dungeon id.", async (call, token) =>
         {
             if (call.Player.SolarSystemId is not { } system || !int.TryParse(call.Argument, out var dungeon))

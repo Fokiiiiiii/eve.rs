@@ -798,6 +798,7 @@ pub(crate) struct Pilot {
     pub(crate) modules: Modules,
     /// Until when the ship cannot be locked (the undocking protection; it ends sooner when the ship is flown or locks something).
     pub(crate) protected_until: i64,
+    pub(crate) editor_protection: Option<(i64, i64)>,
     /// The station the ship undocked from while it is still inside its sphere: the undock point lies in it, so the station does not bump the
     /// ship until it is out (`collision::spares`).
     pub(crate) leaving_station: Option<i64>,
@@ -853,6 +854,7 @@ impl Pilot {
             targeting: Targeting::default(),
             modules,
             protected_until,
+            editor_protection: None,
             leaving_station: None,
             immobile_until: 0,
             disrupted_until: 0,

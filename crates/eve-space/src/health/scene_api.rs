@@ -51,7 +51,11 @@ impl Scene {
     }
 
     /// Each eligible piloted ship takes one hit, including where cache blast radii overlap.
-    pub(crate) fn ghost_explosion(&mut self, positions: &[[f64; 3]], now: i64) -> (Vec<Out>, Vec<(i64, Condition)>) {
+    pub(crate) fn ghost_explosion(
+        &mut self,
+        positions: &[[f64; 3]],
+        now: i64,
+    ) -> (Vec<Out>, Vec<(i64, Condition)>) {
         let mut out = Vec::new();
         let mut survivors = Vec::new();
         for session in self.player_sessions() {
@@ -118,6 +122,9 @@ impl Scene {
         else {
             return (Vec::new(), None);
         };
+        if self.pilots[&session].editor_protection.is_some_and(|(_, until)| now < until) {
+            return (Vec::new(), None);
+        }
         if self.pilots[&session].objective.is_some_and(|role| {
             !matches!(
                 role,
@@ -196,6 +203,9 @@ impl Scene {
         if self.pilots.get(&session).is_some_and(|pilot| {
             pilot.ship.spec.group_id == crate::pochven_population::EMPIRE_SENTRY_GROUP_ID
         }) {
+            return (Vec::new(), None);
+        }
+        if self.pilots[&session].editor_protection.is_some_and(|(_, until)| now < until) {
             return (Vec::new(), None);
         }
         if self.pilots[&session].objective.is_some_and(|role| {

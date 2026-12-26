@@ -48,6 +48,36 @@ public sealed class StaffRpcRoleTests
     }
 
     [Fact]
+    public async Task Season_reload_swaps_only_valid_snapshots_and_requires_qa()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            const string json = """
+                {"season_id":7,"template_id":8,"title":9,"news":10,"start_time":1,"end_time":2650467743999999999,
+                 "max_active_challenges":3,"max_seasonal_points":500}
+                """;
+            File.WriteAllText(path, json);
+            IService service = new SeasonManagerService(seasonFile: path);
+            async Task<PyValue> Read() => await service.CallAsync(Call("get_max_active_challenges", 0));
+            Assert.Equal(new PyInt(3), await Read());
+            File.WriteAllText(path, json.Replace(":3,", ":5,"));
+            await RejectAsync(service, "reload_fsd_data", GameMasterRoles.Content);
+            Assert.Equal(new PyInt(3), await Read());
+            Assert.Equal(PyBool.True, await service.CallAsync(Call("reload_fsd_data", GameMasterRoles.Qa)));
+            Assert.Equal(new PyInt(5), await Read());
+            foreach (var invalid in new[] { "{", json.Replace(":3,", ":-1,"), "{}" })
+            {
+                File.WriteAllText(path, invalid);
+                await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                    await service.CallAsync(Call("reload_fsd_data", GameMasterRoles.Qa)));
+                Assert.Equal(new PyInt(5), await Read());
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task Jump_clone_reset_reaches_the_staff_action_only_for_staff()
     {
         var actions = 0;

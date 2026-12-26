@@ -163,10 +163,31 @@ internal sealed partial class ModContext
     public Task<bool> RemoveNpcAsync(long shipId, CancellationToken cancellationToken) =>
         Simulation.RemovePlacedNpcAsync(Manifest.Id, shipId, cancellationToken);
 
+    public async Task<ModSite> PlaceSiteAsync(int systemId, ModSiteDefinition definition, long expiresMs, CancellationToken cancellationToken)
+    {
+        if (definition?.Design is null || string.IsNullOrWhiteSpace(definition.Name))
+            throw new ModRefusedException("Specify a site name and design.");
+        try
+        {
+            var site = await Sites.PlaceDesignAsync(Manifest.Id, systemId, definition.Name, definition.Design, expiresMs, cancellationToken)
+                ?? throw new ModRefusedException("The system, expiry or scanner configuration is invalid.");
+            if (_services.Game.RefreshSites is { } refresh) await refresh(systemId);
+            return new(site.InstanceId, site.Code, definition.Name, site.ExpiresMs!.Value);
+        }
+        catch (InvalidDataException error) { throw new ModRefusedException(error.Message); }
+    }
+
+    public async Task<bool> RemoveSiteAsync(long instanceId, CancellationToken cancellationToken)
+    {
+        if (await Sites.RemoveModSiteAsync(Manifest.Id, instanceId, cancellationToken) is not { } system) return false;
+        if (_services.Game.RefreshSites is { } refresh) await refresh(system);
+        return true;
+    }
+
     public async Task<ModSite> PublishSiteAsync(int systemId, int dungeonId, string name, long expiresMs, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        var site = await Sites.PublishAsync(systemId, dungeonId, name, expiresMs, cancellationToken)
+        var site = await Sites.PublishAsync(systemId, dungeonId, name, expiresMs, cancellationToken, Manifest.Id)
             ?? throw new ModRefusedException("Unknown system or site dungeon, or the expiry has passed.");
         if (_services.Game.RefreshSites is { } refresh)
             await refresh(systemId);

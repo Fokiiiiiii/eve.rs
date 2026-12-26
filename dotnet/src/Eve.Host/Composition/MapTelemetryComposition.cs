@@ -23,7 +23,8 @@ internal sealed partial class CharacterServicesComposition
                 return ids.ToDictionary(id => id, id => Eve.Dogma.SystemEnvironment.EffectOf(dogma, id)
                     ?? throw new InvalidDataException($"Missing system effect on storm beacon {id}."));
             },
-            (systems, token) => spaceSessions?.RefreshSystemEnvironmentsAsync(systems, token) ?? Task.CompletedTask);
+            systems => spaceSessions?.PilotsForSystemEnvironment(systems) ?? [],
+            (session, ship, token) => spaceSessions?.RefreshSystemEnvironmentAsync(session, ship, token) ?? Task.CompletedTask);
     }
     private readonly MapKillHistory mapKills = new();
     private readonly object mapHistoryStaticDataGate = new();

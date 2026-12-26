@@ -84,7 +84,10 @@ internal sealed partial class CharacterServicesComposition
             source, spaceSchema, items, itemTypes, ships, fleetStore, characterSessions, spaceSessions, solarSystems, stations,
             dogma, crimewatchStore, crimewatchRuntime, structureStore, deployedStore, bountyStore, sde, foundations.Scheduler, now);
         if (spaceSessions is not null && randomJump is not null)
+        {
+            randomJump.RegisterJobs();
             spaceSessions.JumpThroughFilament = randomJump.JumpAsync;
+        }
         Func<ServiceCall, SpaceRpcItem, CancellationToken, ValueTask<PyValue?>>? activateRandomJump =
             randomJump is null ? null : randomJump.ActivateAsync;
         Func<ServiceCall, long, CancellationToken, ValueTask<PyValue?>>? replayRandomJump =

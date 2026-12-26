@@ -137,8 +137,13 @@ public sealed partial class SpaceContainers
     {
         if (!TryBoolean(call.Arg(1), out var showCalendar) || !TryBoolean(call.Arg(2), out var sendFuel))
             throw SettingsInvalid();
-        await UpdateTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), (_, configuration) =>
-            configuration with { Notifications = new TowerNotifications(showCalendar, sendFuel) }).ConfigureAwait(false);
+        await UpdateTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), async (tower, configuration, connection, transaction, ct) =>
+        {
+            await _events.PublishInTransactionAsync(connection, transaction, ControlTowerEligibilityChangedTopic,
+                new ControlTowerEligibilityChanged(tower.CorporationId), $"tower:{tower.DeployableId}", ct).ConfigureAwait(false);
+            return configuration with { Notifications = new TowerNotifications(showCalendar, sendFuel) };
+        }).ConfigureAwait(false);
+        _events.Wake();
         return PyNone.Instance;
     }
 

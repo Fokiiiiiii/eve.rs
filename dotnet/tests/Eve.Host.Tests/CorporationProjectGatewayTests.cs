@@ -63,6 +63,8 @@ public sealed class CorporationProjectGatewayTests
         CorporationProjectGateway.PublishFreelance(hub,
             new(project with { State = ProjectState.Completed, Progress = 10 }, 8, 5, Personal: 10, Contributors: 1), [7], viewers);
         Assert.Empty(Read(unrelated));
+        Assert.Empty(hub.FreelanceReaders(project.Id));
+        Assert.Equal([10L], hub.FreelanceReaders(otherProject.Id));
 
         foreach (var observer in new[] { manager, browser })
             Assert.Equal(["ParticipantAdded", "Progressed", "ParticipantRemoved", "Closed", "Expired", "Progressed", "Completed"], Read(observer));
@@ -132,12 +134,12 @@ public sealed class CorporationProjectGatewayTests
             Assert.Equal($"{FreelanceProjectWire.Api}{method}Response", answer.ResponseTypeName);
             return answer.Payload;
         }
-        async Task<Guid> Create(bool broadcast)
+        async Task<Guid> Create(bool broadcast, string name = "NPC contract")
         {
             var fee = broadcast ? FreelanceTerms.DailyBroadcast : 0;
             var response = await Request("Create", issuer, Write(w =>
             {
-                w.String(1, "NPC contract");
+                w.String(1, name);
                 w.Uint(3, 2);
                 w.Message(5, Time(rig.NowUnixMs + 3_600_000));
                 w.Message(6, config);
@@ -180,7 +182,11 @@ public sealed class CorporationProjectGatewayTests
         Assert.Contains(unlisted, await Managed());
         Assert.Contains(listed, await Managed());
 
+        var notices = rig.Gateway.Notices;
+        var reader = notices.Subscribe(3);
+        reader.Character = viewer;
         var details = Field(await Request("Get", viewer, Project(listed)), 1);
+        Assert.Equal(viewer, Assert.Single(notices.FreelanceReaders(listed)));
         Assert.Equal((long)ProjectState.Active, VarintOf(details, 3));
         Assert.Equal(2, VarintOf(details, 11));
         Assert.Equal(system, VarintOf(Field(Field(details, 18), 1), 1));
@@ -189,6 +195,8 @@ public sealed class CorporationProjectGatewayTests
 
         var balance = await wallet.AccountBalanceAsync(new(corporation));
         await Request("Close", issuer, Project(listed));
+        await rig.Events.PumpAsync();
+        Assert.Empty(notices.FreelanceReaders(listed));
         Assert.Equal(balance + 2_000_000m, await wallet.AccountBalanceAsync(new(corporation)));
         Assert.Equal(unlisted, Assert.Single(await Managed()));
         var corporationList = await Request("GetAllActiveForCorporation", viewer,
@@ -198,6 +206,43 @@ public sealed class CorporationProjectGatewayTests
         var closed = await Request("GetForManager", issuer, Project(listed));
         Assert.Equal((long)ProjectState.Closed, VarintOf(Field(closed, 1), 3));
         Assert.Equal(1, VarintOf(Field(closed, 2), 1));
+
+        var completing = await Create(false, "Finishing contract");
+        var worker = await rig.CreateCharacterAsync();
+        await Request("Commit", worker, Project(completing));
+        await using (var acl = rig.Source.CreateCommand(
+            $"UPDATE {rig.CorporationsSchema}.projects SET freelance=jsonb_set(freelance, '{{AccessList}}', '42') WHERE id=$1"))
+        {
+            acl.Parameters.AddWithValue(completing);
+            Assert.Equal(1, await acl.ExecuteNonQueryAsync());
+        }
+        var store = new CorporationStore(rig.Source, rig.Characters, new Eve.Wallet.PgWalletStore(rig.Source, rig.WalletSchema),
+            wallet, new Eve.Skills.PgSkillStore(rig.Source, rig.SkillsSchema), () => rig.NowUnixMs, rig.CorporationsSchema, events: rig.Events);
+        var completed = false;
+        store.ProjectAccessAsync = async (_, _, _, _, _, ct) =>
+        {
+            if (completed) return true;
+            completed = true;
+            await using var connection = await rig.Source.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            await store.ContributeAsync(connection, transaction, worker, rig.NowUnixMs,
+                draft => draft.Name == "Finishing contract" ? 2 : 0, null, ct);
+            await transaction.CommitAsync(ct);
+            await rig.Events.PumpAsync(ct);
+            return true;
+        };
+        await using var readScheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.NowUnixMs);
+        var readHandlers = new Dictionary<string, GatewayHandler>();
+        new CorporationProjectGateway(store, readScheduler, notices, new PgItemStore(rig.Source, rig.InventorySchema),
+            new ItemTypeCatalog(new Eve.Sde.SdeReader(rig.Source)), rig.Sessions)
+            .Register(readHandlers, new Eve.Events.EventBus(rig.Source, readScheduler, schema: rig.EventsSchema));
+        var detailType = FreelanceProjectWire.Api + "GetRequest";
+        var answer = await readHandlers[detailType](new GatewayRequest(Guid.NewGuid().ToByteArray(bigEndian: true),
+            detailType, Project(completing), viewer), default);
+        Assert.True(completed);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal((long)ProjectState.Completed, VarintOf(Field(answer.Payload, 1), 3));
+        Assert.Empty(notices.FreelanceReaders(completing));
     }
 
     [PgFact]

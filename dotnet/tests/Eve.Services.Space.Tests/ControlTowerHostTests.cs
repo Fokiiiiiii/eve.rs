@@ -751,7 +751,19 @@ public class ControlTowerHostTests
         Assert.Equal(PyBool.False, sentryLine.Items[3]);
         Assert.Equal(TestCorporation, Events.Number(sentryLine.Items[4]));
 
+        var calendarUpdates = new List<string>();
+        rig.Events.Subscribe("test.tower.notification_settings", [SpaceContainers.ControlTowerEligibilityChangedTopic],
+            async (context, token) =>
+            {
+                if (context.Event.Key == $"tower:{tower}")
+                    calendarUpdates.Add((await rig.Deployed.TowerConfigurationAsync(context.Connection, context.Transaction, tower, token))!);
+            });
+        await rig.Events.PumpAsync();
+        calendarUpdates.Clear();
         await Call("SetTowerNotifications", new PyLong(tower), PyBool.True, PyBool.False);
+        await rig.Events.PumpAsync();
+        using (var calendarConfiguration = System.Text.Json.JsonDocument.Parse(Assert.Single(calendarUpdates)))
+            Assert.True(calendarConfiguration.RootElement.GetProperty("notifications").GetProperty("showInCalendar").GetBoolean());
         var notifications = Assert.IsType<PyObject>(await Call("GetTowerNotificationSettings", new PyLong(tower)));
         var notificationFields = Assert.IsType<PyDict>(notifications.Args);
         Assert.Equal(PyBool.True, Field(notificationFields, "showInCalendar"));

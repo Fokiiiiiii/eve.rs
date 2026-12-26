@@ -10,6 +10,7 @@ using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services;
 using Eve.Services.Space;
+using Eve.Space;
 using Eve.Ships;
 using Eve.Scheduler;
 using Eve.Sde;
@@ -49,6 +50,12 @@ public sealed class NeedlejackActivation(
     private const int SpoolSecondsAttribute = 5783;
     private const int FleetRadiusAttribute = 2067;
     private const int GateRangeMeters = 2500;
+    private const string MoveJob = "space.needlejack.move";
+
+    private sealed record MoveDue(long CharacterId, long ShipId, int SourceSystem, int DestinationSystem, string OperationId);
+
+    internal void RegisterJobs() => scheduler.Register(MoveJob,
+        (context, ct) => CompleteMoveAsync(context.Payload<MoveDue>()!, ct));
 
     private sealed record ActivationRecord(
         string SessionKey, long CallId, long ItemId, long CharacterId, int ItemTypeId, long ItemOwnerId,
@@ -398,7 +405,7 @@ public sealed class NeedlejackActivation(
     {
         if (activator.CharacterId is not { } owner)
             throw ErrorList(21);
-        ActivationRecord record;
+        MoveDue[] completions;
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
@@ -425,7 +432,7 @@ public sealed class NeedlejackActivation(
                 key = row.GetString(0);
                 callId = row.GetInt64(1);
             }
-            record = await ReadActivationAsync(connection, transaction, key, callId, cancellationToken) ?? throw ErrorList(22);
+            var record = await ReadActivationAsync(connection, transaction, key, callId, cancellationToken) ?? throw ErrorList(22);
             if (record.CharacterId != owner || record.SourceSystemId != trace.SolarSystemId ||
                 solarSystems.Get(record.DestinationSystemId) is not { } destination)
                 throw ErrorList(22);
@@ -440,39 +447,69 @@ public sealed class NeedlejackActivation(
                     state => state with { SolarSystemId = destination.Id }, time, cancellationToken);
             if (trace.ExpiresAtMs <= now() || await ships.RelocateFleetInTransactionAsync(connection, transaction, moves, cancellationToken) is null)
                 throw ErrorList(22);
-            record = record with { PilotCharacterIds = [.. fleet.Pilots.Select(pilot => pilot.CharacterId)] };
+            completions = [.. fleet.Pilots.Select(pilot => new MoveDue(pilot.CharacterId, pilot.ShipId, trace.SolarSystemId,
+                destination.Id, MoveOperationId(record.SessionKey, record.CallId, pilot.CharacterId)))];
+            foreach (var completion in completions)
+                await scheduler.ScheduleAsync(connection, transaction, new JobSpec(MoveJob, time)
+                {
+                    Key = completion.OperationId,
+                    Payload = completion,
+                    MaxAttempts = int.MaxValue,
+                }, cancellationToken);
             // Leave a due record for the sweep if the simulation goes away after commit.
             await deployed.SaveAsync(connection, transaction, trace with { ExpiresAtMs = time }, cancellationToken);
+
+            var scene = SimSceneKey.SolarSystem(trace.SolarSystemId);
+            var poses = await Task.WhenAll(fleet.Pilots.Select(pilot =>
+                spaceSessions.GetAbyssalDeploymentPoseAsync(pilot.ShipId, scene, cancellationToken)));
+            List<PyValue> tackleErrors = [];
+            for (var i = 0; i < poses.Length; i++)
+            {
+                if (!poses[i].Found || poses[i].Deployment is not { } deployment)
+                    throw ErrorList(22);
+                if (deployment.WarpScrambled)
+                    tackleErrors.Add(Error(PvpFilamentJumpErrorCodes.ShipIsWarpScrambled, new PyLong(fleet.Pilots[i].CharacterId)));
+            }
+            if (tackleErrors.Count > 0)
+                throw ErrorList(tackleErrors);
+            if (trace.ExpiresAtMs <= now())
+                throw ErrorList(22);
             await transaction.CommitAsync(cancellationToken);
         }
 
-        await CompleteMovesAsync(record, CancellationToken.None);
+        try
+        {
+            foreach (var completion in completions)
+            {
+                try { await CompleteMoveAsync(completion, CancellationToken.None); }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"eve-host: needlejack move {completion.OperationId} will retry: {error.Message}");
+                }
+            }
+        }
+        finally { scheduler.Wake(); }
         await spaceSessions.RemoveFilamentAsync(traceId);
         await deployed.RemoveAsync(traceId, CancellationToken.None);
         return PyNone.Instance;
     }
 
-    private async Task CompleteMovesAsync(ActivationRecord record, CancellationToken cancellationToken)
+    private async Task CompleteMoveAsync(MoveDue due, CancellationToken cancellationToken)
     {
-        foreach (var characterId in record.PilotCharacterIds)
+        // A disconnected pilot enters the destination from its saved character and ship on login.
+        if (characterSessions.Of(due.CharacterId) is not { } session)
+            return;
+        if (!spaceSessions.IsInPublicSystem(session, due.DestinationSystem))
         {
-            var session = characterSessions.Of(characterId);
-            if (session is null)
-                continue;
-            if (!spaceSessions.IsInPublicSystem(session, record.DestinationSystemId))
-            {
-                if (await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot ||
-                    snapshot.Ship.LocationId != record.DestinationSystemId ||
-                    snapshot.Ship.Flag != CharacterShips.InSpaceFlag)
-                    throw ErrorList(22);
-                var move = new SpaceMove(snapshot.Ship, record.SourceSystemId, CharacterShips.InSpaceFlag, snapshot.Character);
-                var operationId = MoveOperationId(record.SessionKey, record.CallId, characterId);
-                var error = await spaceSessions.RelocatePersistedAsync(session, move, operationId, cancellationToken);
-                if (error is not null)
-                    spaceSessions.SchedulePersistedRelocationRetry(session, move, operationId, error);
-            }
-            await crimewatchRuntime.SyncAsync(characterId, cancellationToken);
+            if (await ships.LoadAsync(due.CharacterId, cancellationToken) is not { } snapshot ||
+                snapshot.Ship.Id != due.ShipId || snapshot.Ship.LocationId != due.DestinationSystem ||
+                snapshot.Ship.Flag != CharacterShips.InSpaceFlag)
+                return;
+            var move = new SpaceMove(snapshot.Ship, due.SourceSystem, CharacterShips.InSpaceFlag, snapshot.Character);
+            if (await spaceSessions.RelocatePersistedAsync(session, move, due.OperationId, cancellationToken) is { } error)
+                throw new InvalidOperationException(error);
         }
+        await crimewatchRuntime.SyncAsync(due.CharacterId, cancellationToken);
     }
 
     private async Task NotifyConsumedAsync(ClientSession session, ActivationRecord record, CancellationToken cancellationToken)

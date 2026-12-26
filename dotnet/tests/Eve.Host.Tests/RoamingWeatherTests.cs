@@ -56,7 +56,7 @@ public sealed class RoamingWeatherTests
     }
 
     [PgFact]
-    public async Task Roaming_weather_recovers_a_saved_plan_and_refreshes_ships_when_a_storm_moves_or_ends()
+    public async Task Roaming_weather_retries_only_failed_ships_with_the_effect_at_retry_time()
     {
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(
             Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -69,27 +69,37 @@ public sealed class RoamingWeatherTests
             {
                 var weather = await RoamingWeather.StartAsync(scheduler,
                     System.Text.Json.JsonSerializer.Serialize(Plan, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)),
-                    Gates, Systems, _ => Task.FromResult(Beacons()), (_, _) => Task.CompletedTask);
+                    Gates, Systems, _ => Task.FromResult(Beacons()), _ => [], (_, _, _) => Task.CompletedTask);
                 Assert.Equal(56057, Assert.Single(weather.EffectsFor(1)).Id);
             }
 
-            var changes = new List<int[]>();
-            await using var restarted = new DurableScheduler(source, () => now, schema: schema);
-            var recovered = await RoamingWeather.StartAsync(restarted, "", Gates, Systems,
-                _ => Task.FromResult(Beacons()), (systems, _) =>
+            var attempts = new System.Collections.Concurrent.ConcurrentDictionary<ulong, int>();
+            var effects = new System.Collections.Concurrent.ConcurrentDictionary<ulong, int[]>();
+            effects[1] = [56057];
+            await using var restarted = new DurableScheduler(source, () => now, new SchedulerOptions { Concurrency = 1 }, schema);
+            RoamingWeather? recovered = null;
+            recovered = await RoamingWeather.StartAsync(restarted, "", Gates, Systems,
+                _ => Task.FromResult(Beacons()), affected => [.. affected.Select(id => ((ulong)id, (long)id))],
+                (pilot, _, _) =>
                 {
-                    changes.Add([.. systems.Order()]);
+                    var attempt = attempts.AddOrUpdate(pilot, 1, (_, count) => count + 1);
+                    if (pilot == 1 && attempt == 1)
+                        throw new InvalidOperationException("Transient ship refresh failure");
+                    effects[pilot] = [.. recovered!.EffectsFor((int)pilot).Select(effect => effect.Id)];
                     return Task.CompletedTask;
                 });
             Assert.Equal(56057, Assert.Single(recovered.EffectsFor(1)).Id);
             now = 2_000;
             await restarted.RunDueAsync();
-            Assert.Equal(new[] { 1, 4, 5 }, Assert.Single(changes));
-            Assert.Equal(56064, Assert.Single(recovered.EffectsFor(1)).Id);
+            Assert.Equal(new ulong[] { 1, 4, 5 }, attempts.Keys.Order());
+            Assert.Equal(new[] { 56057 }, effects[1]);
+            Assert.Equal(new[] { 56064 }, effects[5]);
+
             now = 3_000;
             await restarted.RunDueAsync();
-            Assert.Equal(new[] { 1, 2, 3, 4, 5 }, changes[1]);
-            Assert.Empty(recovered.EffectsFor(1));
+            Assert.Equal(2, attempts[1]);
+            Assert.Equal(2, attempts[5]);
+            Assert.All(effects.Values, value => Assert.Empty(value));
         }
         finally
         {

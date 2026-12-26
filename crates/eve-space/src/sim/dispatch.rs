@@ -527,8 +527,7 @@ impl Sim {
         }
         let is_fence_control = matches!(
             &message,
-            Message::Command { command: crate::link::COMMAND_CHECK_NPC_WARP_TACKLE, .. }
-                | Message::ReadTournamentCutoff { .. }
+            Message::ReadTournamentCutoff { .. }
                 | Message::ReleaseTournamentCutoff { .. }
                 | Message::ReadTournamentMetrics { .. }
                 | Message::ReadTournamentMetricsV2 { .. }
@@ -543,6 +542,11 @@ impl Sim {
             // Unclassified mutations abort the proof rather than silently
             // stopping an unrelated system or risking a false snapshot.
             let affected = match &message {
+                Message::Command { command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args, .. } => {
+                    args.first()
+                        .filter(|&&system| is_id(system) && system <= i32::MAX as f64)
+                        .map(|&system| vec![SceneKey::solar_system(system as i32)])
+                }
                 Message::Command { session_id, .. }
                 | Message::Activate { session_id, .. }
                 | Message::ShipSpec { session_id, .. }
@@ -1636,7 +1640,7 @@ impl Sim {
         // disabled until every scene route and cross-scene timer is translated.
         let now = match &message {
             Message::Command { session_id, command, .. }
-                if *command != crate::link::COMMAND_CHECK_NPC_WARP_TACKLE =>
+                if *command != crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED =>
             {
                 self.sessions
                     .get(session_id)
@@ -1667,8 +1671,8 @@ impl Sim {
                 Some(scene) => scene.condition(session_id, now),
                 None => vec![Out::Refused { session: session_id, command: 19, reason: "NO_SHIP_IN_SPACE" }],
             },
-            Message::Command { session_id, command: crate::link::COMMAND_CHECK_NPC_WARP_TACKLE, args } => {
-                let command = crate::link::COMMAND_CHECK_NPC_WARP_TACKLE;
+            Message::Command { session_id, command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args } => {
+                let command = crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED;
                 let [system, ship] = args.as_slice() else {
                     return Ok(vec![Message::Refused {
                         session_id,
@@ -1683,22 +1687,30 @@ impl Sim {
                         reason: "UNKNOWN_COMMAND".into(),
                     }]);
                 }
-                let scene = self.scenes.get(&SceneKey::solar_system(*system as i32));
+                let scene_key = SceneKey::solar_system(*system as i32);
                 let ship_id = *ship as i64;
-                let resident = scene.and_then(|scene| {
-                    let npc = scene.session_of(ship_id).filter(|session| is_npc_session(*session))?;
-                    Some((scene, npc, scene.pilots.get(&npc)?))
-                });
-                return Ok(vec![match resident {
-                    None => Message::Refused { session_id, command, reason: "NO_SHIP_IN_SPACE".into() },
-                    Some((scene, npc, pilot))
-                        if pilot.incoming.scrambled_with(scene.scramble_status(npc))
-                            || scene.overlay(npc, ship_id, crate::modules::WARP_SCRAMBLE_STATUS) > 0.0 =>
+                let scene_now = self.scene_clocks.observe(scene_key, now);
+                let removed = (|| {
+                    let scene = self.scenes.get_mut(&scene_key).ok_or("NO_SHIP_IN_SPACE")?;
+                    let npc = scene.session_of(ship_id)
+                        .filter(|session| is_npc_session(*session) && !scene.drones.contains_key(session))
+                        .ok_or("NO_SHIP_IN_SPACE")?;
+                    let pilot = scene.pilots.get(&npc).ok_or("NO_SHIP_IN_SPACE")?;
+                    if pilot.incoming.scrambled_with(scene.scramble_status(npc))
+                        || scene.overlay(npc, ship_id, crate::modules::WARP_SCRAMBLE_STATUS) > 0.0
                     {
-                        Message::Refused { session_id, command, reason: "WARP_SCRAMBLED".into() }
+                        return Err("WARP_SCRAMBLED");
                     }
-                    Some(_) => Message::Accepted { session_id, command, at: now },
-                }]);
+                    scene.remove_npc(npc, scene_now).ok_or("NO_SHIP_IN_SPACE")
+                })();
+                return Ok(match removed {
+                    Ok(out) => {
+                        let mut messages = Self::messages(out);
+                        messages.push(Message::Accepted { session_id, command, at: now });
+                        messages
+                    }
+                    Err(reason) => vec![Message::Refused { session_id, command, reason: reason.into() }],
+                });
             }
             Message::Command { session_id, command: 37, args } => {
                 match (self.scene_of(session_id), args.as_slice()) {

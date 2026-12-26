@@ -66,20 +66,18 @@ public sealed partial class SpaceSessions
         }
     }
 
-    public async Task RefreshSystemEnvironmentsAsync(IReadOnlySet<int> systems, CancellationToken cancellationToken)
+    public IReadOnlyList<(ulong SessionId, long ShipId)> PilotsForSystemEnvironment(IReadOnlySet<int> systems) =>
+        [.. _pilots.Values.Where(pilot => pilot.SimulationScene.InstanceId == 0 && systems.Contains(pilot.SimulationScene.LocationId))
+            .Select(pilot => ((ulong)pilot.Session.SessionId, pilot.ShipId))];
+
+    public async Task RefreshSystemEnvironmentAsync(ulong sessionId, long shipId, CancellationToken cancellationToken)
     {
-        foreach (var pilot in _pilots.Values.Where(pilot => pilot.SimulationScene.InstanceId == 0
-                     && systems.Contains(pilot.SimulationScene.LocationId)))
-        {
-            try
-            {
-                await BuffedAsync(pilot.Session, cancellationToken);
-            }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                _log?.Invoke($"the environment of ship {pilot.ShipId} could not be refreshed: {error.Message}");
-            }
-        }
+        if (!_pilots.TryGetValue(sessionId, out var active) || active.ShipId != shipId ||
+            active.SimulationScene.InstanceId != 0)
+            return;
+        if (!_sim.IsConnected)
+            throw new SimUnavailableException("The simulation is disconnected during the system environment refresh.");
+        await BuffedAsync(active.Session, cancellationToken);
     }
 
     /// <summary>The wormhole world, or null when the host has no client data for it (then no wormhole exists).</summary>

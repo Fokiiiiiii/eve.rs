@@ -532,15 +532,25 @@ public sealed class HomefrontDirector
                         if (state.ElapsedMs < operation.DurationMs && state.ElapsedMs >= state.NextArrivalMs)
                             await AddTrafficAsync(state, operation, cancellationToken);
                     }
+                    var departedHaulers = new List<long>();
                     var leaving = await HomefrontRules.DepartAsync(state,
                         shipId => !_space.DeathPending(shipId) && _spawner.IsNpcTracked(state.SolarSystemId, shipId),
-                        shipId => _space.HaulerCanWarpAsync(state.SolarSystemId, shipId, cancellationToken));
-                    if (leaving.Count > 0)
+                        async shipId =>
+                        {
+                            if (!await _space.TryDepartHaulerAsync(state.SolarSystemId, shipId, cancellationToken))
+                                return false;
+                            departedHaulers.Add(shipId);
+                            return true;
+                        });
+                    if (departedHaulers.Count > 0)
+                        afterCommit.Add(() => _space.ForgetDepartedHaulers(departedHaulers));
+                    var othersLeaving = leaving.Except(departedHaulers).ToArray();
+                    if (othersLeaving.Length > 0)
                     {
                         if (operation.Family == HomefrontRules.TrafficStop)
-                            await _space.RemoveShipsAsync(leaving, cancellationToken);
+                            await _space.RemoveShipsAsync(othersLeaving, cancellationToken);
                         else
-                            afterCommit.Add(() => _spawner.Remove(leaving));
+                            afterCommit.Add(() => _spawner.Remove(othersLeaving));
                     }
                     if (state.ContainerId > 0)
                     {

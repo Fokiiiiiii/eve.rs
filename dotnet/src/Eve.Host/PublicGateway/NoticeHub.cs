@@ -44,7 +44,7 @@ internal sealed class NoticeHub
     private readonly object _gate = new();
     private readonly Dictionary<NoticeSubscriber, long?> _subscribers = [];
     private readonly Dictionary<long, NoticeSubscriber[]> _byCharacter = [];
-    private readonly Dictionary<long, HashSet<Guid>> _freelanceReads = [];
+    private readonly Dictionary<Guid, HashSet<long>> _freelanceReads = [];
     private readonly Dictionary<(string Key, int Index), DeliveryState> _deliveries = [];
     private readonly Dictionary<byte[], Receipt> _receipts = [];
 
@@ -100,7 +100,8 @@ internal sealed class NoticeHub
         if (targets.Length == 1)
         {
             _byCharacter.Remove(id);
-            _freelanceReads.Remove(id);
+            foreach (var project in _freelanceReads.Keys.ToArray())
+                UnwatchFreelance(id, project);
         }
         else
             _byCharacter[id] = [.. targets.Where(target => target != subscriber)];
@@ -131,27 +132,45 @@ internal sealed class NoticeHub
             return [.. _byCharacter.Keys];
     }
 
-    public void WatchFreelance(long character, IEnumerable<FreelanceView> projects)
+    public bool WatchFreelance(long character, IEnumerable<FreelanceView> projects)
     {
         lock (_gate)
         {
             if (!_byCharacter.ContainsKey(character))
-                return;
+                return false;
+            var watching = false;
             foreach (var row in projects)
             {
                 if (row.Project.State != ProjectState.Active)
                     continue;
-                if (!_freelanceReads.TryGetValue(character, out var ids))
-                    _freelanceReads.Add(character, ids = []);
-                ids.Add(row.Project.Id);
+                if (!_freelanceReads.TryGetValue(row.Project.Id, out var readers))
+                    _freelanceReads.Add(row.Project.Id, readers = []);
+                readers.Add(character);
+                watching = true;
             }
+            return watching;
         }
+    }
+
+    public void UnwatchFreelance(long character, Guid project)
+    {
+        lock (_gate)
+        {
+            if (_freelanceReads.TryGetValue(project, out var readers) && readers.Remove(character) && readers.Count == 0)
+                _freelanceReads.Remove(project);
+        }
+    }
+
+    public void EndFreelance(Guid project)
+    {
+        lock (_gate)
+            _freelanceReads.Remove(project);
     }
 
     public long[] FreelanceReaders(Guid project)
     {
         lock (_gate)
-            return [.. _freelanceReads.Where(pair => pair.Value.Contains(project)).Select(pair => pair.Key)];
+            return _freelanceReads.TryGetValue(project, out var readers) ? [.. readers] : [];
     }
 
     /// <summary>Sends a notice of a type to the streams of a character, or else of an account.</summary>

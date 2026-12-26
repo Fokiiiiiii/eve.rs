@@ -134,9 +134,9 @@ internal sealed partial class CorporationProjectGateway
             case "Get":
             case "GetForManager":
                 var manager = method == "GetForManager";
-                var row = (await store.FreelanceAsync(actor, manager ? FreelanceList.ManagerDetails : FreelanceList.Details, ct, [id()]))
-                    .SingleOrDefault() ?? throw new ProjectError(404, "project not found");
-                notices.WatchFreelance(actor, [row]);
+                var detailsId = id();
+                var row = (await ReadWatchedFreelanceAsync(actor, manager ? FreelanceList.ManagerDetails : FreelanceList.Details,
+                    ct, [detailsId])).SingleOrDefault() ?? throw new ProjectError(404, "project not found");
                 return Write(w =>
                 {
                     w.Message(1, FreelanceProjectWire.Attributes(row));
@@ -155,8 +155,7 @@ internal sealed partial class CorporationProjectGateway
                 })), Message(data, 2));
             case "GetAllBroadcasted":
                 var systems = Messages(data, 1).Select(s => VarintOf(s, 1)).Distinct().ToArray();
-                var broadcasts = await store.FreelanceAsync(actor, FreelanceList.Broadcast, ct, systems: systems);
-                notices.WatchFreelance(actor, broadcasts);
+                var broadcasts = await ReadWatchedFreelanceAsync(actor, FreelanceList.Broadcast, ct, systems: systems);
                 var bySystem = broadcasts.SelectMany(r => r.Project.Draft.Freelance!.Systems.Select(s => (System: s, r.Project.Id)))
                     .ToLookup(pair => pair.System, pair => pair.Id);
                 return Write(w =>
@@ -170,8 +169,7 @@ internal sealed partial class CorporationProjectGateway
                 });
             case "GetStats":
                 var ids = Messages(data, 1).Select(IdentifierOf).Distinct().ToArray();
-                var stats = await store.FreelanceAsync(actor, FreelanceList.Details, ct, ids);
-                notices.WatchFreelance(actor, stats);
+                var stats = await ReadWatchedFreelanceAsync(actor, FreelanceList.Details, ct, ids);
                 return Write(w =>
                 {
                     foreach (var r in stats)
@@ -193,7 +191,7 @@ internal sealed partial class CorporationProjectGateway
             "GetAllUnredeemed" => FreelanceList.Unredeemed,
             _ => throw new ProjectError(404, "unknown project request"),
         };
-        var rows = await store.FreelanceAsync(actor, list, ct, corporation: VarintOf(Field(data, 1), 1));
+        var rows = await ReadWatchedFreelanceAsync(actor, list, ct, corporation: VarintOf(Field(data, 1), 1));
         if (list == FreelanceList.Inactive)
         {
             var start = Milliseconds(Field(data, 1));
@@ -201,8 +199,25 @@ internal sealed partial class CorporationProjectGateway
             return Page(rows.Where(r => r.Project.FinishedMs >= start && r.Project.FinishedMs < end)
                 .Select(r => EncodeIdentifier(r.Project.Id)), Message(data, 3));
         }
-        notices.WatchFreelance(actor, rows);
         return Page(rows.Select(r => EncodeIdentifier(r.Project.Id)), list == FreelanceList.Unredeemed ? Message(data, 1) : null);
+    }
+
+    private async Task<IReadOnlyList<FreelanceView>> ReadWatchedFreelanceAsync(long actor, FreelanceList list,
+        CancellationToken ct, Guid[]? ids = null, long[]? systems = null, long corporation = 0)
+    {
+        var rows = await store.FreelanceAsync(actor, list, ct, ids, systems, corporation);
+        if (!notices.WatchFreelance(actor, rows))
+            return rows;
+
+        // The first read establishes visibility. Subscribe before taking the snapshot returned to the client.
+        var current = await store.FreelanceAsync(actor, list, ct, ids, systems, corporation);
+        var active = current.Where(row => row.Project.State == ProjectState.Active).Select(row => row.Project.Id).ToHashSet();
+        foreach (var row in rows)
+            if (row.Project.State == ProjectState.Active && !active.Contains(row.Project.Id))
+                notices.UnwatchFreelance(actor, row.Project.Id);
+        // A row can be returned only if it was visible when the subscriptions were added.
+        var previouslyVisible = rows.Select(row => row.Project.Id).ToHashSet();
+        return [.. current.Where(row => previouslyVisible.Contains(row.Project.Id))];
     }
 
     private static void PublishFreelanceProgress(NoticeHub hub, Guid project, long actor, long personal, long total,
@@ -274,5 +289,7 @@ internal sealed partial class CorporationProjectGateway
                 w.Message(3, Admin(project));
             });
         else Send(project.State == ProjectState.Expired ? "Expired" : "Closed", audience);
+        if (project.State != ProjectState.Active)
+            hub.EndFreelance(project.Id);
     }
 }

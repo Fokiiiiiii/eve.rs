@@ -524,9 +524,9 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             case SimRefused refused when _answered.TryRemove((refused.SessionId, refused.Command), out var refusing):
                 refusing.TrySetResult(new CommandReply(false, 0, refused.Reason));
                 break;
-            case SimAccepted { Command: SimCommands.CheckNpcWarpTackle }:
-            case SimRefused { Command: SimCommands.CheckNpcWarpTackle }:
-                // The session field in this host query is a request ID, even after its waiter times out.
+            case SimAccepted { Command: SimCommands.DepartNpcIfNotTackled }:
+            case SimRefused { Command: SimCommands.DepartNpcIfNotTackled }:
+                // The session field in this host command is a request ID, even after its waiter times out.
                 break;
             case SimApproaching approaching when _answered.TryRemove((approaching.SessionId, approaching.Command), out var approach):
                 approach.TrySetResult(new CommandReply(false, 0, null, approaching.Distance));

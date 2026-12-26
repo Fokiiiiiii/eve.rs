@@ -3035,6 +3035,30 @@ fn removing_a_spawned_ship_notifies_each_observer_and_only_changes_its_system() 
         assert!(sim.scenes[&scene].ships_in_view(session).iter().any(|ship| ship.spec.ship_id == ship_id));
     }
 
+    let hauler = ship_id + 2;
+    sim.handle(spawn(7, SYSTEM, hauler, at), NOON).unwrap();
+    let hauler_session = sim.scenes[&scene].session_of(hauler).unwrap();
+    sim.scenes.get_mut(&scene).unwrap().pilots.get_mut(&hauler_session).unwrap().incoming.upsert(
+        99,
+        98,
+        crate::ewar::Lasting::Scramble { strength: 100.0, blocks_mwd: true },
+        NOON + SECOND,
+    );
+    let depart = Message::Command {
+        session_id: 8,
+        command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED,
+        args: vec![f64::from(SYSTEM), hauler as f64],
+    };
+    let refused = sim.handle(depart.clone(), NOON).unwrap();
+    assert!(matches!(refused.last(), Some(Message::Refused { reason, .. }) if reason == "WARP_SCRAMBLED"));
+    assert_eq!(sim.scenes[&scene].session_of(hauler), Some(hauler_session));
+
+    sim.scenes.get_mut(&scene).unwrap().pilots.get_mut(&hauler_session).unwrap().incoming = Default::default();
+    let departed = sim.handle(depart, NOON).unwrap();
+    assert!(matches!(departed.last(), Some(Message::Accepted { session_id: 8, .. })));
+    assert!(!departed.iter().any(|message| matches!(message, Message::Destroyed { .. })));
+    assert_eq!(sim.scenes[&scene].session_of(hauler), None);
+
     let remove = |request_id, solar_system_id, ship_id| Message::RemoveSpawnedShip {
         request_id,
         solar_system_id,

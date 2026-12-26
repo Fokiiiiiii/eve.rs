@@ -54,9 +54,9 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 126;
+pub const PROTOCOL_VERSION: u16 = 127;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
-pub const COMMAND_CHECK_NPC_WARP_TACKLE: u8 = 38;
+pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
 /// occupier, 0 for none) and its next point time (a FILETIME, 0 for none) are the dynamic slim fields the client reads from it.

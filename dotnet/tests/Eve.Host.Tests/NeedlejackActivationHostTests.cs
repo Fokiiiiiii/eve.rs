@@ -79,6 +79,20 @@ public sealed class NeedlejackActivationHostTests
             AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, session, trace)), 22);
             rig.Now = trace.ActivateAtMs;
             AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, linkedSession, trace)), 3);
+            foreach (var (blockedShip, blockedPilot) in new[]
+            {
+                (run.Data.CreatorShipId, characterId), (linkedRun.Data.CreatorShipId, linkedCharacterId),
+            })
+            {
+                var before = fixture.Simulation!.Moves.Count;
+                fixture.Simulation.ScrambledShipId = blockedShip;
+                var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, session, trace));
+                AssertErrorCode(refusal, PvpFilamentJumpErrorCodes.ShipIsWarpScrambled);
+                Assert.Equal(blockedPilot, Assert.Single(ErrorCharacterIds(refusal, PvpFilamentJumpErrorCodes.ShipIsWarpScrambled)));
+                Assert.Equal(before, fixture.Simulation.Moves.Count);
+                Assert.Equal(sourceSystemId, (await rig.Items.GetAsync(blockedShip))!.LocationId);
+            }
+            fixture.Simulation!.ScrambledShipId = null;
             Assert.Equal(PyNone.Instance, await Jump(rig, session, trace));
             Assert.Null(await new PgDeployedStore(rig.Source, rig.Schemas[4]).GetAsync(trace.DeployableId));
             AssertErrorCode(await Assert.ThrowsAsync<MachoWrappedException>(() => Jump(rig, session, trace)), 22);
@@ -456,7 +470,7 @@ public sealed class NeedlejackActivationHostTests
         var committedShip = (await rig.Items.GetAsync(run.Data.CreatorShipId))!;
         var committedCharacter = (await rig.Characters.GetAsync(characterId))!;
         Assert.Equal((committedDestination, committedDestination), (committedShip.LocationId, committedCharacter.SolarSystemId));
-        await rig.Space.QuiesceAsync();
+        await rig.Foundations.Scheduler.RunDueAsync();
         Assert.False(rig.Simulator.DropNextPublicMoveReply);
         var moves = fixture.Simulation!.Moves.ToArray();
         Assert.Equal(2, moves.Length);
@@ -489,6 +503,43 @@ public sealed class NeedlejackActivationHostTests
         await fixture.CrimewatchRuntime.SyncAsync(characterId);
         Assert.Contains("OnPvpTimerUpdate", rig.ClientNotifications);
         Assert.Equal(1, (await rig.Items.GetAsync(filamentId))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task A_failed_fleet_move_does_not_block_the_other_pilot_and_the_scheduler_finishes_it()
+    {
+        await using var rig = await AbyssalHostFlowTests.Rig.Create();
+        using var fixture = await SetupAsync(rig);
+        var first = await rig.CreateRun(enter: false);
+        var leader = await rig.ConnectPublic(first);
+        var second = await rig.CreateRun(enter: false);
+        var member = await rig.ConnectPublic(second);
+        var owner = first.Data.CreatorCharacterId;
+        var wingman = second.Data.CreatorCharacterId;
+        var source = leader.GetInt("solarsystemid");
+        await fixture.CrimewatchStore.SetSafetyAsync(owner, SafetyLevel.Partial, rig.Now);
+        await fixture.CrimewatchStore.SetSafetyAsync(wingman, SafetyLevel.Partial, rig.Now);
+        await AddFleetMemberAsync(rig, owner, first.Data.CreatorShipId, role: FleetStore.Leader);
+        await AddFleetMemberAsync(rig, wingman, second.Data.CreatorShipId, role: FleetStore.Member);
+        var filament = await CreateFilamentAsync(rig, owner, first.Data.CreatorShipId, await FilamentTypeAsync(rig, fixture.Dogma, 0), 1);
+        await fixture.Service.CallAsync(ActivateCall(leader, filament, 76));
+        var trace = await TraceAsync(rig, leader);
+        rig.Now = trace.ActivateAtMs;
+        fixture.Simulation!.FailNextMoveOf = first.Data.CreatorShipId;
+
+        Assert.Equal(PyNone.Instance, await Jump(rig, leader, trace));
+        var destination = await ActivationDestinationAsync(rig);
+        Assert.Equal(source, leader.GetInt("solarsystemid"));
+        Assert.Equal(destination, member.GetInt("solarsystemid"));
+        Assert.Equal(destination, (await rig.Items.GetAsync(first.Data.CreatorShipId))!.LocationId);
+
+        await rig.Foundations.Scheduler.RunDueAsync();
+        Assert.Equal(destination, leader.GetInt("solarsystemid"));
+        Assert.Equal(destination, (await fixture.CrimewatchStore.StateOfAsync(owner)).SolarSystemId);
+        var attempts = fixture.Simulation.Moves.Where(move => move.ShipId == first.Data.CreatorShipId).ToArray();
+        Assert.Equal(2, attempts.Length);
+        Assert.Equal(attempts[0].OperationId, attempts[1].OperationId);
+        Assert.Single(fixture.Simulation.Moves, move => move.ShipId == second.Data.CreatorShipId);
     }
 
     private static async Task<DeployedRecord> TraceAsync(AbyssalHostFlowTests.Rig rig, ClientSession session) =>
@@ -714,6 +765,8 @@ public sealed class NeedlejackActivationHostTests
         public List<SimEffect> Activations { get; } = [];
         public ConcurrentDictionary<long, double[]> Positions { get; } = new();
         public ConcurrentDictionary<long, ulong> PositionSessions { get; } = new();
+        public long? ScrambledShipId { get; set; }
+        public long? FailNextMoveOf { get; set; }
         public TaskCompletionSource<bool>? MoveEntered { get; set; }
         public TaskCompletionSource<bool>? MoveRelease { get; set; }
 
@@ -739,6 +792,15 @@ public sealed class NeedlejackActivationHostTests
             if (method.Name == nameof(ISimulation.MovePublicParticipantInOrderAsync))
                 return MovePublicAsync((SimMovePublicParticipant)args![0]!,
                     (Action<SimMovePublicParticipantReply>)args[1]!);
+            if (method.Name == nameof(ISimulation.GetAbyssalParticipantPoseAsync))
+            {
+                var request = (SimGetAbyssalParticipantPose)args![0]!;
+                return Task.FromResult(new SimGetAbyssalParticipantPoseReply(request.RequestId, request.Scene, request.ShipId,
+                    [1e15, 1e15, 1e15], [0, 0, 1], null)
+                {
+                    Deployment = new(false, false, false, false, request.ShipId == ScrambledShipId, []),
+                });
+            }
             if (method.Name == "CommandAsync")
             {
                 var sessionId = (ulong)args![0]!;
@@ -767,6 +829,11 @@ public sealed class NeedlejackActivationHostTests
             SimMovePublicParticipant move, Action<SimMovePublicParticipantReply> notify)
         {
             Moves.Enqueue(move);
+            if (move.ShipId == FailNextMoveOf)
+            {
+                FailNextMoveOf = null;
+                throw new InvalidOperationException("Transient move failure");
+            }
             MoveEntered?.TrySetResult(true);
             if (MoveRelease is { } release) await release.Task.ConfigureAwait(false);
             var reply = new SimMovePublicParticipantReply(move.RequestId, null);

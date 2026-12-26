@@ -244,10 +244,29 @@ public sealed partial class SpaceSessions
         _npcShips.TryGetValue(id, out var npc) && npc.SolarSystemId == system && npc.TrafficRole is { } role
             ? (npc.TypeId, role, npc.ScannedCharge) : null;
 
-    internal async Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token)
+    // Removal notices retire the live NPC before the departure reply arrives. Keep the receipt until the director commits.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, int> _departedHomefrontHaulers = new();
+
+    internal async Task<bool> TryDepartHaulerAsync(int solarSystemId, long shipId, CancellationToken token)
     {
-        var reply = await _sim.CommandAsync(SimClient.NextRequestId(), SimCommands.CheckNpcWarpTackle, [solarSystemId, shipId], token);
+        if (_departedHomefrontHaulers.TryGetValue(shipId, out var departedFrom) && departedFrom == solarSystemId)
+            return true;
+        if (!_npcShips.TryGetValue(shipId, out var npc) || npc.SolarSystemId != solarSystemId)
+            return false;
+
+        var reply = await _sim.CommandAsync(SimClient.NextRequestId(), SimCommands.DepartNpcIfNotTackled, [solarSystemId, shipId], token);
+        if (reply.Accepted)
+            _departedHomefrontHaulers[shipId] = solarSystemId;
+        else if (reply.Reason == "NO_SHIP_IN_SPACE")
+            ForgetSpawnedShip(solarSystemId, shipId);
         return reply.Accepted;
+    }
+
+    internal void ForgetDepartedHaulers(IReadOnlyList<long> ids)
+    {
+        foreach (var id in ids)
+            if (_departedHomefrontHaulers.TryRemove(id, out var solarSystemId))
+                ForgetSpawnedShip(solarSystemId, id);
     }
 
     internal async Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token)

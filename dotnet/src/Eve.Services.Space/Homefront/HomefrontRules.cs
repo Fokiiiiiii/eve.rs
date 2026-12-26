@@ -428,14 +428,14 @@ public static class HomefrontRules
         (place.ShipId, place.LeavesMs) = (shipId, place.Role == Hauler ? state.ElapsedMs + HaulerStayMs : null);
 
     /// <summary>Due ships leave when still in space, and haulers wait until tackle lifts.</summary>
-    public static async Task<IReadOnlyList<long>> DepartAsync(HomefrontState state, Func<long, bool> isInSpace, Func<long, Task<bool>> haulerCanWarp)
+    public static async Task<IReadOnlyList<long>> DepartAsync(HomefrontState state, Func<long, bool> isInSpace, Func<long, Task<bool>> tryDepartHauler)
     {
         var gone = new List<long>();
         foreach (var place in state.Ships.Where(ship => ship.ShipId != 0 && ship.LeavesMs <= state.ElapsedMs).ToArray())
         {
             if (!isInSpace(place.ShipId))
                 continue;
-            if (place.Role == Hauler && (!await haulerCanWarp(place.ShipId) || !isInSpace(place.ShipId)))
+            if (place.Role == Hauler && !await tryDepartHauler(place.ShipId))
                 continue;
             gone.Add(place.ShipId);
             if (place.Role is Civilian or Smuggler)

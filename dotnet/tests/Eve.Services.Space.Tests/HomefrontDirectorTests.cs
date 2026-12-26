@@ -465,6 +465,7 @@ public sealed class HomefrontDirectorTests
         rig.Space.TackledHaulers.Remove(first);
         await rig.TickAsync();
         Assert.DoesNotContain(first, rig.Spawner.Alive);
+        Assert.Equal(0, Hauler((await rig.OperationAsync(AmarrSystem)).State));
         Assert.Equal(10, rig.Spawner.Alive.Count);
         for (var step = 0; step < 14; step++)
             await rig.TickAsync();
@@ -1324,11 +1325,16 @@ public sealed class HomefrontDirectorTests
         public HashSet<long> TackledHaulers { get; } = [];
         public List<long> HaulerWarpChecks { get; } = [];
 
-        public Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token)
+        public Task<bool> TryDepartHaulerAsync(int solarSystemId, long shipId, CancellationToken token)
         {
             HaulerWarpChecks.Add(shipId);
-            return Task.FromResult(!TackledHaulers.Contains(shipId));
+            if (TackledHaulers.Contains(shipId))
+                return Task.FromResult(false);
+            Spawner.Remove([shipId]);
+            return Task.FromResult(true);
         }
+
+        public void ForgetDepartedHaulers(IReadOnlyList<long> ids) { }
 
         public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token)
         {

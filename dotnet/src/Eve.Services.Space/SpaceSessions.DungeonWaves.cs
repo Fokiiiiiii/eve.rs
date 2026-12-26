@@ -74,7 +74,8 @@ public sealed partial class SpaceSessions
     }
 
     public bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>
-        (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId) || _pendingNpcKills.ContainsKey(shipId);
+        (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId) || _pendingNpcKills.ContainsKey(shipId) ||
+        (_departedHomefrontHaulers.TryGetValue(shipId, out var departedFrom) && departedFrom == solarSystemId);
 
     /// <summary>
     /// Takes NPCs out of space. The host forgets them first, so their death is not announced as a kill; the simulation destroys them (it has no other way to take a ship out).

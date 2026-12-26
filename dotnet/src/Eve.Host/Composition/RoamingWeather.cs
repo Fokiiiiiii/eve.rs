@@ -14,6 +14,8 @@ internal sealed class RoamingWeather
 {
     private const string JobKind = "space.roaming-weather.advance";
     private const string JobKey = "plan";
+    private const string RefreshJob = "space.roaming-weather.refresh-ship";
+    private sealed record RefreshDue(ulong SessionId, long ShipId);
     private const int CenterScene = 100;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -81,7 +83,8 @@ internal sealed class RoamingWeather
     internal static async Task<RoamingWeather> StartAsync(DurableScheduler scheduler, string configuredPlan,
         StargateGraph gates, SolarSystemCatalog systems,
         Func<int[], Task<IReadOnlyDictionary<int, EffectDef>>> loadBeacons,
-        Func<IReadOnlySet<int>, CancellationToken, Task> refresh)
+        Func<IReadOnlySet<int>, IReadOnlyList<(ulong SessionId, long ShipId)>> pilots,
+        Func<ulong, long, CancellationToken, Task> refresh)
     {
         var job = await scheduler.FindAsync(JobKind, JobKey);
         var plan = job is not null ? Parse(job.PayloadJson) : configuredPlan.Length == 0 ? [] : Parse(configuredPlan);
@@ -92,14 +95,25 @@ internal sealed class RoamingWeather
             return new[] { phase.StrongBeaconTypeId, weak };
         }).Distinct().ToArray();
         var weather = new RoamingWeather(plan, gates, systems, await loadBeacons(typeIds), () => scheduler.Now);
-        scheduler.Register(JobKind, (context, _) =>
+        scheduler.Register(RefreshJob, (context, ct) =>
+        {
+            var pilot = context.Payload<RefreshDue>()!;
+            return refresh(pilot.SessionId, pilot.ShipId, ct);
+        });
+        scheduler.Register(JobKind, async (context, ct) =>
         {
             var affected = weather.ChangedSystems(context.ScheduledForMs - 1, context.NowMs);
             if (weather.NextChangeAfter(context.NowMs) is { } next)
                 context.RunAgainAt(next);
-            if (affected.Count != 0)
-                context.AfterCommit(token => refresh(affected, token));
-            return Task.CompletedTask;
+            if (affected.Count == 0)
+                return;
+            foreach (var (sessionId, shipId) in pilots(affected))
+                await context.ScheduleAsync(new JobSpec(RefreshJob, context.NowMs)
+                {
+                    Key = $"session:{sessionId}:ship:{shipId}",
+                    Payload = new RefreshDue(sessionId, shipId),
+                    OnDuplicate = OnDuplicate.Keep,
+                }, ct);
         });
         if (job is null && weather.NextChangeAfter(scheduler.Now) is { } due)
             await scheduler.ScheduleAsync(new JobSpec(JobKind, due) { Key = JobKey, Payload = plan, OnDuplicate = OnDuplicate.Keep });

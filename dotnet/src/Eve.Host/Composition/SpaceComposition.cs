@@ -646,13 +646,7 @@ internal sealed partial class CharacterServicesComposition
                     await RefreshControlTowerFuelCalendarAsync(towerId, ct);
                 return result;
             };
-            spaceSessions.PosMgrControlTowerOperation = async call =>
-            {
-                var result = await spaceContainers.PosMgrControlTowerOperationAsync(call);
-                if (call.Method == "SetTowerNotifications")
-                    await RefreshControlTowerFuelCalendarAsync(Eve.Macho.JsSemantics.ToPositiveInteger(call.Arg(0)), call.Cancellation);
-                return result;
-            };
+            spaceSessions.PosMgrControlTowerOperation = spaceContainers.PosMgrControlTowerOperationAsync;
             spaceSessions.ReleaseBatteryControl = spaceContainers.ReleaseBatteryControlAsync;
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.AnchorJob, async (context, token) =>
             {

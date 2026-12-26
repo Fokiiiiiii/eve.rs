@@ -43,6 +43,16 @@ public sealed partial class CorporationStore
         else ItemLockChanged?.Invoke(change);
     }
 
+    /// <summary>A voted blueprint was moved by the server (its structure or office went away): the list follows it, or drops it when it lost its lock.</summary>
+    public async Task LockedItemRelocatedAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long itemId, long locationId, bool keepsLock,
+        CancellationToken token = default)
+    {
+        await using var command = keepsLock
+            ? Command(connection, tx, $"UPDATE {_schema}.item_locks SET location_id=$2 WHERE item_id=$1", itemId, locationId)
+            : Command(connection, tx, $"DELETE FROM {_schema}.item_locks WHERE item_id=$1", itemId);
+        await command.ExecuteNonQueryAsync(token);
+    }
+
     private void NotifyItemLockChanges(IEnumerable<ItemLockChange> changes)
     {
         foreach (var change in changes)

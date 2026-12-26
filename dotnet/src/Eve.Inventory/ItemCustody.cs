@@ -60,6 +60,44 @@ public sealed partial class PgItemStore
         return false;
     }
 
+    /// <summary>
+    /// Runs in the transaction that relocates a locked blueprint, so that what records the lock (the corporation's list, an industry job)
+    /// follows it. The arguments are the item before the move, its new place, and whether it keeps its lock.
+    /// </summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, Item, long, int, bool, CancellationToken, Task>? LockedItemRelocated { get; set; }
+
+    /// <summary>
+    /// Moves an item because its place goes away (a destroyed structure, an unpaid office) or gives it back afterwards. A blueprint lock
+    /// refuses the moves a pilot asks for, but it cannot hold a place in existence: the item moves and keeps the lock, unless
+    /// <paramref name="keepLock"/> is false or the owner changes.
+    /// </summary>
+    public async Task RelocateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, long locationId, int flag,
+        CancellationToken cancellationToken = default, bool keepLock = true, long? newOwnerId = null)
+    {
+        var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
+        if (item is null) return;
+        if (item.BlueprintLocked)
+        {
+            var owner = newOwnerId ?? item.OwnerId;
+            var keep = keepLock && owner == item.OwnerId;
+            await using (var command = new NpgsqlCommand(
+                $"UPDATE {_schema}.items SET owner_id = $2, location_id = $3, flag = $4, blueprint_locked = $5 WHERE id = $1", connection, transaction)
+            {
+                Parameters = { new() { Value = id }, new() { Value = owner }, new() { Value = locationId }, new() { Value = flag }, new() { Value = keep } },
+            })
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            if (LockedItemRelocated is { } relocated)
+                await relocated(connection, transaction, item, locationId, flag, keep, cancellationToken);
+            await AnnounceMoveAsync(connection, transaction, item, locationId, flag, cancellationToken);
+            await AnnounceOwnershipAsync(connection, transaction, item, owner, cancellationToken);
+            return;
+        }
+        if (newOwnerId is { } ownerId)
+            await MoveToOwnerAsync(connection, transaction, id, ownerId, locationId, flag, cancellationToken);
+        else
+            await MoveAsync(connection, transaction, id, locationId, flag, cancellationToken);
+    }
+
     private static void EnsureNotHeld(Item item)
     {
         if (ItemCustody.KeepsOwner(item.LocationId))

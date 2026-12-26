@@ -1001,9 +1001,9 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
         return closed.Count;
     }
 
-    /// <summary>Closes every open order a pilot placed, in the transaction that deletes the pilot: ISK and goods are back before they are settled.</summary>
+    /// <summary>Closes every open order of a pilot (not those placed for the corporation), in the transaction that deletes the pilot: ISK and goods are back before they are settled.</summary>
     public async Task<int> CloseOfDeletedPilotAsync(NpgsqlConnection c,NpgsqlTransaction tx,long characterId,CancellationToken token = default) =>
-        (await CloseOrphansAsync(c,tx,await OpenOrdersAsync(c,tx,"actor_id",characterId,token),token)).Count;
+        (await CloseOrphansAsync(c,tx,await OpenOrdersAsync(c,tx,"wallet_owner_id",characterId,token),token)).Count;
 
     private async Task<List<(long Id,long IssuedMs)>> OpenOrdersAsync(NpgsqlConnection c,NpgsqlTransaction tx,string column,long value,CancellationToken token)
     {

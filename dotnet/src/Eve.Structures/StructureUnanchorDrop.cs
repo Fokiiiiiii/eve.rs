@@ -2,7 +2,7 @@ using System;
 
 namespace Eve.Structures;
 
-public sealed record StructureUnanchorDrop(long HullItemId, long FittingsContainerItemId)
+public sealed record StructureUnanchorDrop(long HullItemId, long FittingsContainerItemId, long GoodsContainerItemId = 0)
 {
     // SDE 3396210 type 10167 is the Abandoned Container used for fitted structure assets.
     public const int FittingsContainerTypeId = 10167;

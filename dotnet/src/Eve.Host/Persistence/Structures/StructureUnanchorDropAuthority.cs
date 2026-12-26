@@ -9,7 +9,8 @@ namespace Eve.Host.Persistence.Structures;
 public sealed class StructureUnanchorDropAuthority(
     PgItemStore items,
     PgSpaceItemStore spaceItems,
-    DogmaStatic statics)
+    DogmaStatic statics,
+    StructureDestructionLootAuthority? goods = null)
 {
     private const int QuantumCoreTypeAttributeId = 3101;
     private const int StructureRadiusAttributeId = 162;
@@ -140,7 +141,8 @@ public sealed class StructureUnanchorDropAuthority(
             throw new InvalidOperationException($"Structure {structureId} still has attached assets after its unanchor handoff.");
         }
 
-        return new StructureUnanchorDrop(hullId, fittingsId);
+        var goodsId = goods is null ? 0 : await goods.CompleteUnanchorAsync(connection, transaction, structure, cancellationToken);
+        return new StructureUnanchorDrop(hullId, fittingsId, goodsId);
     }
 
     internal static SpaceItem InSpace(

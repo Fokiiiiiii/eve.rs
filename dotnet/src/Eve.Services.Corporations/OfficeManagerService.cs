@@ -198,7 +198,7 @@ public sealed partial class OfficeManagerService(
             if (office is null) return null;
 
             var impound = await StationOfficeImpound.ImpoundAsync(items, store, connection, transaction, office,
-                atStation, call.Cancellation);
+                atStation, call.Cancellation, askedByCorporation: true);
             return (office, !impound.HadAssets, impound.CancelledBill);
         }, call.Cancellation);
         if (changed is { } result && characterSessions is { } sessions && notificationType is { } type)

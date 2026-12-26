@@ -39,6 +39,7 @@ internal sealed partial class CharacterServicesComposition
 {
     private string structureSchema = "";
     private Eve.Structures.StructureStore structureStore = default!;
+    private Eve.Host.Persistence.Structures.GoneStructureGoods goneStructureGoods = default!;
     private Eve.Structures.StructurePilotStore structurePilots = default!;
     private StructureControlReadModel structureControlReadModel = default!;
     private StructureServiceModuleAuthority structureServiceModuleAuthority = default!;
@@ -264,6 +265,19 @@ internal sealed partial class CharacterServicesComposition
             completeUnanchor: unanchorDrop.CompleteAsync, completeDestruction: destructionLoot.CompleteAsync,
             moduleStates: structureModuleStates);
         var installedClones = new PgJumpCloneStore(source, characterSchema);
+        goneStructureGoods = new Eve.Host.Persistence.Structures.GoneStructureGoods(source, structureStore, items, characters, corporations,
+            () => structureAssetSafetyReadModel, () => industryReady, raffles, () => foundations.Scheduler.Now,
+            message => Console.Error.WriteLine($"eve-host: gone structures: {message}"));
+        structureTimers.ReleaseHeldItemsAsync = (connection, transaction, record, token) =>
+            goneStructureGoods.ReleaseHeldAsync(connection, transaction, record.Snapshot.StructureId, token);
+        marketTrading.ReturnFromGoneStructure = (connection, transaction, location, ownerId, token) =>
+            goneStructureGoods.ReturnAsync(connection, transaction, location.StationId, ownerId, token);
+        foundations.Events.Subscribe("market.structure_gone", [Eve.Structures.StructureTimers.StateChangedTopic], async (context, token) =>
+        {
+            var change = context.Event.Payload<Eve.Structures.StructureStateChanged>()!;
+            if (change.Removal is "destroyed" or "unanchored")
+                await marketTrading.CloseAtGoneStructureAsync(context.Connection, context.Transaction, change.StructureId, token);
+        });
         structureTimers.RemoveDependentsAsync = async (connection, transaction, record, token) =>
         {
             var structureId = record.Snapshot.StructureId;

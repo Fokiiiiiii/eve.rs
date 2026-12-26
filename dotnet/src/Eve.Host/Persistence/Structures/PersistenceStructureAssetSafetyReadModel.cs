@@ -148,7 +148,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 "Asset Safety automatic recovery", _now(), $"asset-safety-wrap:{wrapId}", cancellationToken, wrapId);
         }
         foreach (var item in contents.Where(i => i.LocationId == wrapId && i.OwnerId == wrap.OwnerId))
-            await _items.MoveAsync(connection, transaction, item.Id, station.Id, item.Flag, cancellationToken);
+            await _items.RelocateAsync(connection, transaction, item.Id, station.Id, item.Flag, cancellationToken);
 
         await _items.DeleteAsync(connection, transaction, wrapId, cancellationToken);
         await SetDeliveredAsync(connection, transaction, wrapId, station.Id, _now(), cancellationToken);

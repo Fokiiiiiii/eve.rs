@@ -55,7 +55,10 @@ public sealed class StructureTimers
     /// <summary>Updates dependents in the same transaction as a service state change.</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, long, int, bool, long, CancellationToken, Task>? ChangeServiceDependentsAsync { get; set; }
 
-    /// <summary>Removes dependent state in the same transaction as the structure.</summary>
+    /// <summary>Ends what holds items at a structure that goes away (industry jobs, raffles), before its items are handed over.</summary>
+    public Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task>? ReleaseHeldItemsAsync { get; set; }
+
+    /// <summary>Removes what cannot outlive the structure, after its items were handed over and before its removal is saved.</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task>? RemoveDependentsAsync { get; set; }
 
     public StructureTimers(
@@ -103,6 +106,8 @@ public sealed class StructureTimers
         var roll = _roll();
         var transition = StructureStateMachine.Apply(record.Snapshot, rules, e, now, roll);
         StructureUnanchorDrop? unanchorDrop = null;
+        if (transition.Changed && transition.Removal is StructureRemoval.Unanchored or StructureRemoval.Destroyed && ReleaseHeldItemsAsync is { } release)
+            await release(connection, transaction, record, cancellationToken);
         if (transition.Changed && transition.Removal == StructureRemoval.Unanchored && _completeUnanchor is { } complete)
         {
             unanchorDrop = await complete(connection, transaction, record, cancellationToken);

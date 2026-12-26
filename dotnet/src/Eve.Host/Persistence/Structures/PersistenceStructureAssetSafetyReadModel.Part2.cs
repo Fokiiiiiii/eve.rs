@@ -374,7 +374,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             }
 
             foreach (var item in contents.Where(i => i.LocationId == assetWrapId && i.OwnerId == wrap.OwnerId))
-                await _items.MoveAsync(connection, transaction, item.Id, destinationId, item.Flag, cancellationToken);
+                await _items.RelocateAsync(connection, transaction, item.Id, destinationId, item.Flag, cancellationToken);
 
             await _items.DeleteAsync(connection, transaction, assetWrapId, cancellationToken);
             await SetDeliveredAsync(connection, transaction, assetWrapId, destinationId, _now(), cancellationToken);
@@ -498,6 +498,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         System.Threading.CancellationToken cancellationToken,
         bool includeDestroyed = false)
     {
+        // An owner who asks for the wrap leaves the locked items where they are; when the place goes away they go too.
+        var leaveLockedItems = !includeDestroyed;
         var data = await CatalogAsync(cancellationToken);
         var source = await ReadPersistedStructureAsync(structureId, data, cancellationToken, includeDestroyed);
         if (source is null)
@@ -514,6 +516,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         // Installed cores stay with the structure until its destruction or unanchor drop.
         var contents = (await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken))
             .Where(item => item.LocationId != structureId || item.Flag != Eve.Inventory.ItemFlags.StructureDeed).ToArray();
+        if (leaveLockedItems)
+            contents = WithoutLockedTrees(contents, structureId);
         var roots = contents.Where(i => i.LocationId == structureId && i.OwnerId == ownerId).ToArray();
         if (roots.Length == 0)
             return (Eve.Services.Core.AssetSafetyActionState.NoItemsToMove, 0);
@@ -538,13 +542,13 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             foreach (var item in contents)
             {
                 var location = rootIds.Contains(item.Id) ? markerId : item.LocationId;
-                await _items.MoveToOwnerAsync(connection, transaction, item.Id, 0, location, item.Flag, cancellationToken);
+                await _items.RelocateAsync(connection, transaction, item.Id, location, item.Flag, cancellationToken, newOwnerId: 0);
             }
         }
         else
         {
             foreach (var item in roots)
-                await _items.MoveAsync(connection, transaction, item.Id, markerId, item.Flag, cancellationToken);
+                await _items.RelocateAsync(connection, transaction, item.Id, markerId, item.Flag, cancellationToken);
         }
 
         await using (var insert = new Npgsql.NpgsqlCommand(
@@ -567,6 +571,20 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         return (ejected ? Eve.Services.Core.AssetSafetyActionState.ItemsEjected
                     : scope == Corporation ? Eve.Services.Core.AssetSafetyActionState.CorporationWrapCreated
                                            : Eve.Services.Core.AssetSafetyActionState.PersonalWrapCreated, markerId);
+    }
+
+    /// <summary>The items at the location without the trees that hold a locked blueprint or a raffle's prize.</summary>
+    private static Eve.Inventory.Item[] WithoutLockedTrees(Eve.Inventory.Item[] contents, long locationId)
+    {
+        var byId = contents.ToDictionary(item => item.Id);
+        long RootOf(Eve.Inventory.Item item)
+        {
+            for (var depth = 0; depth < byId.Count && item.LocationId != locationId && byId.TryGetValue(item.LocationId, out var parent); depth++)
+                item = parent;
+            return item.Id;
+        }
+        var held = contents.Where(item => item.BlueprintLocked || item.Flag == Eve.Inventory.ItemFlags.RaffleEscrow).Select(RootOf).ToHashSet();
+        return held.Count == 0 ? contents : contents.Where(item => !held.Contains(RootOf(item))).ToArray();
     }
 
     /// <summary>

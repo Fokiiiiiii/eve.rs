@@ -330,6 +330,18 @@ public sealed class CorporationOfficeStore
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
+    /// <summary>The offices whose open rent bill was due at the given time or before.</summary>
+    public async Task<IReadOnlyList<long>> OverdueOfficesAsync(long nowMs, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            $"SELECT DISTINCT office_id FROM {_schema}.office_rent_bills WHERE status=0 AND creditor_id IS NOT NULL AND due_at_ms<=$1 ORDER BY office_id", nowMs);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var offices = new List<long>();
+        while (await reader.ReadAsync(cancellationToken)) offices.Add(reader.GetInt64(0));
+        return offices;
+    }
+
     public async Task<IReadOnlyList<long>> StationsWithoutCreditorAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);

@@ -35,6 +35,13 @@ public sealed partial class SpaceContainers
                 StructureUnanchorDrop.FittingsMarker(change.StructureId),
                 cancellationToken);
         }
+        if (drop.GoodsContainerItemId > 0)
+        {
+            await PlaceUnanchorDropAsync(
+                drop.GoodsContainerItemId,
+                StructureDestructionLoot.ContainerMarker(change.StructureId),
+                cancellationToken);
+        }
     }
 
     private async Task PlaceUnanchorDropAsync(long itemId, string marker, CancellationToken cancellationToken)

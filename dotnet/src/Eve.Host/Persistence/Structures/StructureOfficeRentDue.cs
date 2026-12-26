@@ -38,7 +38,20 @@ internal sealed class StructureOfficeRentDue(
 
     private sealed record Payload(long OfficeId);
 
-    public void Register() => scheduler.Register(JobKind, (job, token) => RunAsync(job.Payload<Payload>()!.OfficeId, token));
+    public void Register() => scheduler.Register(JobKind, async (job, token) =>
+    {
+        var officeId = job.Payload<Payload>()!.OfficeId;
+        try
+        {
+            await RunAsync(officeId, token);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            // the last attempt must not end the office's only job: the rent and the eviction are tried again later
+            Console.Error.WriteLine($"eve-host: office rent of office {officeId} failed and is tried again: {error.Message}");
+            await ScheduleAsync(officeId, scheduler.Now + RetryMs, token);
+        }
+    });
 
     /// <summary>One run for an office: waits for the open bill's due time, pays it by auto-pay, or gives the office up.</summary>
     public async Task RunAsync(long officeId, CancellationToken cancellationToken)
@@ -237,6 +250,15 @@ internal sealed class StructureOfficeRentDue(
             }
             await transaction.CommitAsync(cancellationToken);
         }
+    }
+
+    /// <summary>Gives every office with an overdue bill its job back, for one that ended after its last failed attempt.</summary>
+    public async Task EnsureOverdueAsync(CancellationToken cancellationToken = default)
+    {
+        var now = scheduler.Now;
+        var overdue = await offices.OverdueOfficesAsync(now, cancellationToken);
+        await scheduler.EnsureScheduledAsync(JobKind,
+            overdue.Select(officeId => ("office:" + officeId, now, new Payload(officeId))).ToArray(), cancellationToken);
     }
 
     private async Task RescheduleAsync(long officeId, CancellationToken cancellationToken)

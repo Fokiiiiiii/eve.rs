@@ -66,6 +66,7 @@ public sealed class StructurePaintworkTests
         subscription.Character = character;
         var bus = rig.Events;
         var handlers = Open();
+        await bus.PumpAsync(); // the host stores every subscriber's cursor before it accepts a request
         var slot = new ProtoWriter();
         slot.Uint(1, 2);
         var colors = new ProtoWriter();
@@ -105,7 +106,7 @@ public sealed class StructurePaintworkTests
         Assert.Single(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
         await bus.PumpAsync();
         Assert.False(subscription.Frames.Reader.TryRead(out _));
-        Assert.Single(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
+        Assert.DoesNotContain(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
         var after = await Ask(Paint + "Get", get);
         Assert.Equal(200u, after.StatusCode);
         Assert.Single(SkillPlanWire.Messages((await Ask(Paint + "GetAllInSolarSystem", new ProtoWriter())).Payload, 1));

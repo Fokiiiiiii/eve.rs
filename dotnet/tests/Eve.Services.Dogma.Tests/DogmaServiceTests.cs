@@ -721,11 +721,13 @@ public class ShipEventTests
     }
 
     [PgFact]
-    public async Task Adding_something_that_is_not_there_is_answered_with_none_and_tells_nothing()
+    public async Task Adding_something_that_is_not_there_is_refused_aloud_and_tells_nothing()
     {
         var (rig, character, session, _, hangar) = await ReadyAsync();
         await using var owned = rig;
-        Assert.Equal(PyNone.Instance, await Inventory(rig, session, hangar, "Add", [new PyLong(123456789), new PyLong(character.ShipId)], Kw("flag", 4)));
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Inventory(rig, session, hangar, "Add", [new PyLong(123456789), new PyLong(character.ShipId)], Kw("flag", 4)));
+        Assert.Equal("FakeItemNotFound", refusal.Error.UserErrorMessage);
         Assert.Equal(PyNone.Instance, await Inventory(rig, session, hangar, "Add", [PyNone.Instance, PyNone.Instance]));
         Assert.Empty(Events.Of(session));
     }

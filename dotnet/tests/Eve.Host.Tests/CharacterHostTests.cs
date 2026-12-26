@@ -4464,6 +4464,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     {
         await using var rig = await CharacterHostRig.CreateAsync();
         var character = await rig.CreateCharacterAsync();
+        await SetShipAsync(rig, character, await GiveItemAsync(rig, character, 587, rig.Station, ItemFlags.Hangar, singleton: true));
         var container = await GiveItemAsync(rig, character, 17363, rig.Station, ItemFlags.Hangar, singleton: true);
         var item = await PutItemAsync(rig, character, 34, container, CharacterShips.ContainerFlag, quantity: 12, singleton: false);
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));

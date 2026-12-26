@@ -276,7 +276,10 @@ public sealed partial class CharacterShips(
             snapshot = structure;
             destinationOwnerId = unfittingStructure ? characterId : structure.Ship.OwnerId;
         }
-        else if (selectedShipId != activeShip.Id)
+        else if (selectedShipId != activeShip.Id
+            && !(selectedShipId == sourceLocationId && dockedAt == station
+                && (destinationLocationId == station || destinationLocationId == activeShip.Id)
+                && await IsOwnedDockedContainerAsync(sourceLocationId, sourceOwnerId ?? characterId, station, cancellationToken)))
         {
             if (await items.LockAndGetAsync(connection, transaction, selectedShipId, cancellationToken) is not { } selectedShip
                 || (selectedShip.OwnerId != characterId && selectedShip.OwnerId != destinationOwnerId)

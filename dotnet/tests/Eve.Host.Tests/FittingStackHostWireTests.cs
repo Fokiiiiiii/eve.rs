@@ -20,6 +20,206 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Docked_container_and_bay_transfers_use_the_bound_inventory_and_publish_item_changes()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL is required.");
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var sde = new SdeReader(source);
+        Assert.NotNull(await sde.BuildAsync());
+        var statics = await DogmaStatic.LoadAsync(sde);
+        var stations = await StationCatalog.LoadAsync(sde);
+        var station = stations.Get(60015249) ?? throw new InvalidOperationException("The pinned SDE station is missing.");
+        const long corporation = 98_000_001;
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var office = new NpcCorporationOffice(60_010_001, 60_010_002, corporation, station.Id);
+        var schemas = new[] { $"movewire_c_{suffix}", $"movewire_i_{suffix}", $"movewire_s_{suffix}", $"movewire_m_{suffix}" };
+        try
+        {
+            await PgCharacterStore.MigrateAsync(source, schemas[0]);
+            await PgItemStore.MigrateAsync(source, schemas[1]);
+            await PgSkillStore.MigrateAsync(source, schemas[2]);
+            await PgModuleStateStore.MigrateAsync(source, schemas[3]);
+            var characters = new PgCharacterStore(source, schemas[0]);
+            var items = new PgItemStore(source, schemas[1]);
+            var skills = new PgSkillStore(source, schemas[2]);
+            var modules = new PgModuleStateStore(source, schemas[3]);
+            long pilot;
+            long ship;
+            long droneShip;
+            long from;
+            long other;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var tx = await connection.BeginTransactionAsync())
+            {
+                pilot = await characters.InsertAsync(connection, tx, new NewCharacter(
+                    1, $"Inventory wire {suffix}", 1, 1, 1, 1, 1, 1, corporation, null, station.Id,
+                    station.SolarSystemId, station.ConstellationId, station.RegionId, null, null));
+                ship = await items.CreateAsync(connection, tx, new NewItem(23757, pilot, station.Id, ItemFlags.Hangar, 1, Singleton: true));
+                droneShip = await items.CreateAsync(connection, tx, new NewItem(626, pilot, station.Id, ItemFlags.Hangar, 1, Singleton: true));
+                from = await items.CreateAsync(connection, tx, new NewItem(3293, pilot, station.Id, ItemFlags.Hangar, 1, Singleton: true));
+                other = await items.CreateAsync(connection, tx, new NewItem(3293, pilot, station.Id, ItemFlags.Hangar, 1, Singleton: true));
+                await characters.SetShipAsync(connection, tx, pilot, ship);
+                await tx.CommitAsync();
+            }
+
+            async Task<long> GiveAsync(int type, bool singleton, long quantity, long? location = null, int flag = CharacterShips.ContainerFlag)
+            {
+                await using var connection = await source.OpenConnectionAsync();
+                await using var tx = await connection.BeginTransactionAsync();
+                var id = await items.CreateAsync(connection, tx, new NewItem(
+                    type, pilot, location ?? from, flag, quantity, Singleton: singleton));
+                await tx.CommitAsync();
+                return id;
+            }
+
+            var registry = new ServiceRegistry();
+            registry.Register(new InvBrokerService(items, new ItemTypeCatalog(sde), stations,
+                new CharacterShips(source, statics, characters, items, skills, modules), statics, () => FixedNowMs,
+                corporationHangarAccess: (actor, corp, location, _, _, _) =>
+                    ValueTask.FromResult(actor == pilot && corp == corporation && location == station.Id),
+                readNpcCorporationOffice: (corp, location, _) => ValueTask.FromResult<NpcCorporationOffice?>(
+                    corp == corporation && location == station.Id ? office : null)));
+            var capture = new DockedMoveCapture();
+            var session = new ClientSession(capture) { SessionId = 44, ClientId = 44, CharacterId = pilot };
+            session.Set("charid", new PyInt(pilot));
+            session.Set("corpid", new PyInt(corporation));
+            session.Set("stationid", new PyInt(station.Id));
+            session.Set("stationid2", new PyInt(station.Id));
+            session.Set("shipid", new PyLong(ship));
+            var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+            var open = Open();
+            var callId = 0;
+            async Task<MachoPacket> DispatchAsync(PyValue request)
+            {
+                capture.Packets.Clear();
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+                return Assert.IsType<MachoPacket>(MachoPacket.Decode(capture.Packets[^1]));
+            }
+
+            async Task<string> BindAsync(string method, long id)
+            {
+                var reply = await DispatchAsync(Packets.CallWithKwargs(
+                    open, ++callId, "invbroker", method, Py.Tuple(new PyLong(id)), MachoVersion()));
+                Assert.Equal(MachoMessage.CallRsp, reply.Type);
+                var bound = Assert.IsType<PySubStruct>(Result(capture.Packets[^1]));
+                var data = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bound.Value).Decoded);
+                return Assert.IsType<string>(Eve.Macho.JsSemantics.StringValue(data.Items[0]));
+            }
+
+            var hangar = await BindAsync("GetInventory", InvBrokerService.ContainerHangar);
+            var cargo = await BindAsync("GetInventoryFromId", ship);
+            var container = await BindAsync("GetInventoryFromId", other);
+            var division = await BindAsync("GetInventoryFromId", office.OfficeId);
+            var destinations = new[]
+            {
+                (Bound: hangar, Location: (long)station.Id, Owner: pilot, Flag: ItemFlags.Hangar),
+                (Bound: cargo, Location: ship, Owner: pilot, Flag: CharacterShips.CargoFlag),
+                (Bound: container, Location: other, Owner: pilot, Flag: CharacterShips.ContainerFlag),
+                (Bound: division, Location: (long)station.Id, Owner: corporation, Flag: ItemFlags.CorpSAG3),
+            };
+
+            foreach (var (bound, location, owner, flag) in destinations)
+            {
+                foreach (var bulk in new[] { false, true })
+                {
+                    var singleton = await GiveAsync(2046, true, 1);
+                    var stack = await GiveAsync(34, false, 7);
+                    var kwargs = Py.Dict(("machoVersion", new PyInt(3396210)), ("flag",
+                        flag == CharacterShips.ContainerFlag && !bulk ? PyNone.Instance : (PyValue)new PyInt(flag)));
+                    if (bulk)
+                    {
+                        var reply = await DispatchAsync(Packets.BoundCall(open, ++callId, bound, "MultiAdd",
+                            Py.Tuple(new PyList([new PyLong(singleton), new PyLong(stack)]), new PyLong(from)), kwargs));
+                        Assert.Equal(MachoMessage.CallRsp, reply.Type);
+                        Assert.Equal(PyBool.True, Result(capture.Packets[^1]));
+                    }
+                    else
+                    {
+                        foreach (var (id, quantity) in new[] { (singleton, 1), (stack, 7) })
+                        {
+                            var reply = await DispatchAsync(Packets.BoundCall(open, ++callId, bound, "Add",
+                                Py.Tuple(new PyLong(id), new PyLong(from)),
+                                new PyDict([.. kwargs.Entries, new(new PyStr("qty"), new PyInt(quantity))])));
+                            Assert.Equal(MachoMessage.CallRsp, reply.Type);
+                            Assert.Equal(InventoryWire.Id(id), Result(capture.Packets[^1]));
+                        }
+                    }
+
+                    var movedSingleton = Assert.IsType<Item>(await items.GetAsync(singleton));
+                    var movedStack = Assert.IsType<Item>(await items.GetAsync(stack));
+                    Assert.Equal((location, owner, flag, 1L, true),
+                        (movedSingleton.LocationId, movedSingleton.OwnerId, movedSingleton.Flag, movedSingleton.Quantity, movedSingleton.Singleton));
+                    Assert.Equal((location, owner, flag, 7L, false),
+                        (movedStack.LocationId, movedStack.OwnerId, movedStack.Flag, movedStack.Quantity, movedStack.Singleton));
+                }
+            }
+
+            var remainder = await GiveAsync(34, false, 7);
+            var partial = await DispatchAsync(Packets.BoundCall(open, ++callId, cargo, "Add",
+                Py.Tuple(new PyLong(remainder), new PyLong(from)),
+                Py.Dict(("machoVersion", new PyInt(3396210)), ("flag", new PyInt(CharacterShips.CargoFlag)), ("qty", new PyInt(3)))));
+            Assert.Equal(MachoMessage.CallRsp, partial.Type);
+            var remaining = Assert.IsType<Item>(await items.GetAsync(remainder));
+            Assert.Equal((from, 4L), (remaining.LocationId, remaining.Quantity));
+            var split = Assert.Single(await items.InLocationAsync(ship, pilot), item => item.TypeId == 34 && item.Quantity == 3);
+            Assert.Equal(InventoryWire.Id(split.Id), Result(capture.Packets[^1]));
+
+            var refusal = await DispatchAsync(Packets.BoundCall(open, ++callId, hangar, "Add",
+                Py.Tuple(new PyLong(remainder), new PyLong(from)),
+                Py.Dict(("machoVersion", new PyInt(3396210)), ("flag", new PyInt(ItemFlags.Hangar)), ("qty", new PyInt(5)))));
+            Assert.Equal(MachoMessage.ErrorResponse, refusal.Type);
+            Assert.Equal(remaining, await items.GetAsync(remainder));
+
+            var droneCargo = await BindAsync("GetInventoryFromId", droneShip);
+            foreach (var (bound, hull, bay, typeId) in new[]
+            {
+                (cargo, ship, CharacterShips.FighterBayFlag, 23055),
+                (droneCargo, droneShip, CharacterShips.DroneBayFlag, 2454),
+            })
+            {
+                var stack = await GiveAsync(typeId, false, 2, hull, bay);
+                var reply = await DispatchAsync(Packets.BoundCall(open, ++callId, bound, "Add",
+                    Py.Tuple(new PyLong(stack), new PyLong(hull)),
+                    Py.Dict(("machoVersion", new PyInt(3396210)), ("flag", new PyInt(CharacterShips.CargoFlag)))));
+                Assert.Equal(MachoMessage.CallRsp, reply.Type);
+                Assert.Equal(InventoryWire.Id(stack), Result(capture.Packets[^1]));
+                var moved = Assert.IsType<Item>(await items.GetAsync(stack));
+                Assert.Equal((hull, CharacterShips.CargoFlag, 2L), (moved.LocationId, moved.Flag, moved.Quantity));
+
+                var notice = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(capture.Packets.SkipLast(1))));
+                Assert.Equal(MachoMessage.Notification, notice.Type);
+                Assert.Equal("OnItemChange", notice.Dest.BroadcastId);
+                var payload = Assert.IsType<PyTuple>(notice.Payload);
+                var bytes = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(payload.Items[0]).Items[1]);
+                var body = Assert.IsType<PyTuple>(MarshalCodec.Decode(bytes.Value));
+                var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(body.Items[1]).Items[1]);
+                var row = Assert.IsType<PyPackedRow>(args.Items[0]).Fields();
+                Assert.Contains(row, cell => cell.Key == "flagID" && cell.Value == new PyInt(CharacterShips.CargoFlag));
+                var change = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+                Assert.Equal(new PyInt(4), change.Key);
+                Assert.Equal(new PyInt(bay), change.Value);
+                Assert.IsType<PyNone>(args.Items[2]);
+            }
+        }
+        finally
+        {
+            foreach (var schema in schemas)
+            {
+                await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                await drop.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    private sealed class DockedMoveCapture : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
+    [PgFact]
     public async Task Registered_invbroker_fits_one_module_from_a_stack_and_persists_the_remaining_unit()
     {
         const int shipTypeId = 601;

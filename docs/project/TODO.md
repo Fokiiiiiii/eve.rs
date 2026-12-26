@@ -11,6 +11,9 @@
 
 The [V24 inventory RPC audit](../reference/compat/INVENTORY_RPC_AUDIT.md) records the trash, container assembly, and fighter-bay routes and the remaining client windows with unregistered calls. PostgreSQL and graphical-client verification remain open.
 
+- Docked standard-container withdrawals now use the ship snapshot for the destination when needed. The Host dispatch regression covers the station hangar, cargo, a second container and a corporation office division using the bindings in `invControllers.py`. It also checks the previous bay flag on fighter and drone stack notices. PostgreSQL and graphical-client checks remain pending.
+- Freelance discovery uses `GetAllBroadcasted` and `Get` after the Opportunities provider is enabled. The client can hide an empty feature, and a manager's `CreatedNotice` only refreshes managed projects (`jobboard/client/ui/side_navigation.py` and `freelanceprojects/client/repository.py`). In a running client both feature flags and the display setting were on, and a nearby request brought four projects into the repository; the row in the Opportunities window itself still has to be seen. The delivery type field reads the local `ItemTypeProvider` and commits a selected suggestion.
+
 Audit follow-up for support, POS, insurgency and achievement rewards:
 
 - Closed petitions expose the owner's rating fields in `GetMyPetitionsEx`, following `petition.py`'s add and update arguments. `userSvc.ReportBot` records the submission as macro use in the staff inbox before replying, matching the action in `infoContentBase.py`.

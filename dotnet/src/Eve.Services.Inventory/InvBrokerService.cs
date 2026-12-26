@@ -1797,7 +1797,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         if (context.Kind == Kind.SharedShip || DockedLocationOf(call.Session) is not { } dockedLocation
             || (context.Kind is Kind.Hangar or Kind.Structure && context.ItemId != dockedLocation)
             || await items.GetAsync(itemId, call.Cancellation) is not { } item)
-            return None;
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         var fromOffice = false;
         if (item.LocationId != source || item.OwnerId != character && source != dockedLocation
             && ItemFlags.IsCorporationHangar(item.Flag))
@@ -1811,7 +1811,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 fromOffice = true;
             }
             else if (item.LocationId != source)
-                return None;
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
         var corporationId = CorporationIdOf(call.Session);
         var bayDestination = bayFlag && context.Kind is (Kind.Hangar or Kind.Structure)
@@ -1821,7 +1821,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             throw StructureBayAccessDenied();
         var baySourceFlag = IsStructureBaySource(item, bayHull) ? item.Flag : (int?)null;
         if (withdrawFromStructure && baySourceFlag is null)
-            return None;
+            throw StructureBayAccessDenied();
         long? sourceOwnerId = null;
         if (item.OwnerId != character)
         {
@@ -1830,8 +1830,9 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                     ? await CanTakeFromOfficeAsync(character, item, office!, call.Cancellation)
                     : baySourceFlag is not null || await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)))
             {
-                if (fromOffice) throw OfficeAccessDenied();
-                return None;
+                if (fromOffice || corporationId > 0 && item.OwnerId == corporationId)
+                    throw OfficeAccessDenied();
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
             }
             sourceOwnerId = corporationId;
         }
@@ -1844,7 +1845,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         {
             if (corporationId <= 0
                 || !await CorporationAccessAsync(character, corporationId, dockedLocation, corpDivision, CorporationHangarOperation.Deposit, call.Cancellation))
-                return None;
+                throw OfficeAccessDenied();
             destinationOwnerId = corporationId;
         }
         else if (context.Kind is Kind.Container or Kind.Ship
@@ -1854,12 +1855,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             if (corporationId <= 0 || targetOwner != corporationId
                 || await items.GetAsync(context.ItemId, call.Cancellation) is not { } targetContainer
                 || !await CanAccessCorporationItemAsync(call.Session, targetContainer, CorporationHangarOperation.Deposit, call.Cancellation))
-                return None;
+                throw OfficeAccessDenied();
             destinationOwnerId = corporationId;
         }
         if (context.Kind == Kind.Ship && flag == CharacterShips.DroneBayFlag
             && !await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
-            return None;
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         (long StationId, int Flag)? officeSource = fromOffice ? (office!.StationId, item.Flag) : null;
         ShipOutcome outcome;
         if (context.Kind == Kind.Container)
@@ -1883,7 +1884,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, statics);
             default:
-                return None;
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
     }
 
@@ -2032,7 +2033,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             foreach (var itemId in ids)
             {
                 if (await items.GetAsync(itemId, call.Cancellation) is not { } item || !MatchesOfficeSource(item, sourceOffice))
-                    return None;
+                    throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 if (!await CanTakeFromOfficeAsync(character, item, sourceOffice, call.Cancellation))
                     throw OfficeAccessDenied();
             }
@@ -2053,7 +2054,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             if (corporationId <= 0
                 || !await CorporationAccessAsync(character, corporationId, dockedLocation, (int)flag,
                     CorporationHangarOperation.Deposit, call.Cancellation))
-                return None;
+                throw OfficeAccessDenied();
             destinationOwnerId = corporationId;
         }
         else if (context.Kind is Kind.Ship or Kind.Container
@@ -2061,7 +2062,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             && destination.OwnerId != character)
         {
             if (!await CanAccessCorporationItemAsync(call.Session, destination, CorporationHangarOperation.Deposit, call.Cancellation))
-                return None;
+                throw OfficeAccessDenied();
             destinationOwnerId = destination.OwnerId;
         }
 

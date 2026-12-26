@@ -129,6 +129,7 @@ public sealed class CorporationProjectGatewayTests
             var answer = await rig.Gateway.Handlers[type](new GatewayRequest(
                 Guid.NewGuid().ToByteArray(bigEndian: true), type, data, character), default);
             Assert.Equal(200u, answer.StatusCode);
+            Assert.Equal($"{FreelanceProjectWire.Api}{method}Response", answer.ResponseTypeName);
             return answer.Payload;
         }
         async Task<Guid> Create(bool broadcast)
@@ -157,10 +158,17 @@ public sealed class CorporationProjectGatewayTests
         static byte[] Project(Guid id) => Write(w => w.Message(1, EncodeIdentifier(id)));
         async Task<Guid[]> Broadcast(long character)
         {
-            var response = await Request("GetAllBroadcasted", character, Write(w => w.Message(1, EncodeTypeId(system))));
-            var group = Assert.Single(Messages(response, 1));
-            Assert.Equal(system, VarintOf(Field(group, 1), 1));
-            return [.. Messages(group, 2).Select(IdentifierOf)];
+            const int otherSystem = 30000143;
+            var response = await Request("GetAllBroadcasted", character, Write(w =>
+            {
+                w.Message(1, EncodeTypeId(system));
+                w.Message(1, EncodeTypeId(otherSystem));
+            }));
+            var bySystem = Messages(response, 1).ToDictionary(group => VarintOf(Field(group, 1), 1),
+                group => Messages(group, 2).Select(IdentifierOf).ToArray());
+            Assert.Equal(2, bySystem.Count);
+            Assert.Empty(bySystem[otherSystem]);
+            return bySystem[system];
         }
         async Task<Guid[]> Managed() => [.. Messages(await Request("GetAllActive", issuer, []), 1).Select(IdentifierOf)];
 
@@ -264,7 +272,7 @@ public sealed class CorporationProjectGatewayTests
         var deposited = (await inventory.GetAsync(contribution))!;
         Assert.Equal((corporation, rig.Station, ItemFlags.Deliveries, 4L),
             (deposited.OwnerId, deposited.LocationId, deposited.Flag, deposited.Quantity));
-        Assert.Same(PyNone.Instance, await Add(contribution, ItemFlags.Deliveries));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await Add(contribution, ItemFlags.Deliveries));
         Assert.Equal(4, await Progress());
     }
 

@@ -1316,24 +1316,25 @@ public class InvBrokerTests
             Assert.Equal(Py.Number(500_000), emptyRoom.Entries.Single(e => e.Key == new PyStr("capacity")).Value);
             Assert.Equal(Py.Number(0), emptyRoom.Entries.Single(e => e.Key == new PyStr("used")).Value);
 
-            var wrongLocation = await Call(shipInventory, "Add", [new PyLong(drones), new PyLong(Rig.OtherStation)],
-                ("flag", new PyInt(CharacterShips.DroneBayFlag)));
-            Assert.Equal(PyNone.Instance, wrongLocation);
+            var wrongLocation = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await Call(shipInventory, "Add", [new PyLong(drones), new PyLong(Rig.OtherStation)],
+                    ("flag", new PyInt(CharacterShips.DroneBayFlag))));
+            Assert.Equal("FakeItemNotFound", wrongLocation.Error.UserErrorMessage);
 
             await Assert.ThrowsAsync<MachoWrappedException>(async () =>
                 await Call(shipInventory, "Add", [new PyLong(tritanium), new PyLong(Rig.Station)],
                     ("flag", new PyInt(CharacterShips.DroneBayFlag))));
 
             var undockedSession = Rig.Session(station: null, character: created.CharacterId, id: session.SessionId);
-            var undocked = await service.Add(new ServiceCall
+            var undocked = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.Add(new ServiceCall
             {
                 Method = "Add",
                 Args = [new PyLong(drones), new PyLong(Rig.Station)],
                 Kwargs = new PyDict([new(new PyStr("flag"), new PyInt(CharacterShips.DroneBayFlag))]),
                 Session = undockedSession,
                 BoundObjectId = shipInventory,
-            });
-            Assert.Equal(PyNone.Instance, undocked);
+            }));
+            Assert.Equal("FakeItemNotFound", undocked.Error.UserErrorMessage);
 
             await Call(shipInventory, "Add", [new PyLong(drones), new PyLong(Rig.Station)],
                 ("flag", new PyInt(CharacterShips.DroneBayFlag)), ("qty", new PyInt(100_000)));

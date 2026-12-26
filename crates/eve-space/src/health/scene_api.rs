@@ -92,7 +92,8 @@ impl Scene {
                     | crate::scene::Objective::Traffic
                     | crate::scene::Objective::Fleeing
             )
-        }) || self.scoop_pending(session) {
+        }) || self.scoop_pending(session)
+        {
             return (Vec::new(), None);
         }
         let resistance_bonus = self.link_effects_active(session, now);
@@ -155,7 +156,8 @@ impl Scene {
                     | crate::scene::Objective::Traffic
                     | crate::scene::Objective::Fleeing
             )
-        }) || self.scoop_pending(session) {
+        }) || self.scoop_pending(session)
+        {
             return (Vec::new(), None);
         }
         let resistance_bonus = resisted && self.link_effects_active(session, now);
@@ -227,8 +229,8 @@ impl Scene {
             && (pilot.objective.is_some()
                 || (source != 0 && source != session && !crate::npc::is_npc_session(session)))
         {
-            let restored = (applied.after.shield - applied.before.shield)
-                + (applied.after.armor - applied.before.armor);
+            let restored =
+                (applied.after.shield - applied.before.shield) + (applied.after.armor - applied.before.armor);
             if restored > 0.0 {
                 out.push(self.objective_change(session, self.combat_owner(source), restored, now));
             }

@@ -43,6 +43,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private const int CanDestructionEffect = 3;
     private const int RemovedCanLocation = 10;
     private const int CargoFlag = CharacterShips.CargoFlag;
+    private const int ContainerFlag = CharacterShips.ContainerFlag;
     private const double CanRadiusFallback = 14;
 
     /// <summary>The drone control distance (attribute 458): how far from its pilot a drone may be sent to work.</summary>
@@ -453,7 +454,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
-            return (await MoveStrontiumAsync(session, container, [itemId], shipId, toShip, destinationFlag, quantity, cancellationToken))[0];
+            return (await MoveControlTowerBayAsync(session, container, [itemId], shipId, toShip, destinationFlag, quantity, cancellationToken))[0];
         var maintenanceArray = IsPosShipMaintenanceArray(container);
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
@@ -546,9 +547,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var flag = destinationFlag ?? CargoFlag;
         if (destinationId != shipId)
         {
-            if (flag == 122 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target
+            if (flag is ContainerFlag or 122 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target
                 && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
-                return (await MoveStrontiumAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
+                return (await MoveControlTowerBayAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, destinationId, true,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         }
@@ -571,7 +572,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
-            return (await MoveStrontiumAsync(session, container, itemIds, shipId, true, flag, quantity, cancellationToken)).Count > 0;
+            return (await MoveControlTowerBayAsync(session, container, itemIds, shipId, true, flag, quantity, cancellationToken)).Count > 0;
         if (IsPosShipMaintenanceArray(container))
             return null; // Stored hulls use the single-item move or launch and board operations.
         var customs = container.TypeId == Customs.OfficeTypeId;

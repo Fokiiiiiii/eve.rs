@@ -12,7 +12,9 @@ namespace Eve.Services.Space.Effects;
 /// </summary>
 internal sealed class WarpModifierEffect : ShipEffect
 {
-    public override IReadOnlyCollection<string> EffectNames { get; } = ["interdictionNullifierBonus", "warpCoreStabilizerActive"];
+    internal const string CloneJumpAccepting = "cloneJumpAccepting";
+
+    public override IReadOnlyCollection<string> EffectNames { get; } = [CloneJumpAccepting, "interdictionNullifierBonus", "warpCoreStabilizerActive"];
 
     protected override SimEffect Build(ModuleEffectContext module)
     {

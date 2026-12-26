@@ -146,7 +146,7 @@ public sealed class AccelerationGateTests
 
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Gates.ActivateAsync(rig.Session, GateIdOf(LayoutOf(Dungeon283)), CancellationToken.None));
-        Assert.Equal("DeniedTargetAttemptFailed", UserError(error).Name);
+        Assert.Equal(MachoErrors.CustomNotify("This gate cannot be activated.").Payload, error.Error.Payload);
         Assert.Empty(rig.Transits);
     }
 

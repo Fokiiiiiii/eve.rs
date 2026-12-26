@@ -30,7 +30,8 @@ public sealed partial class SpaceSessions
         var id = (ulong)session.SessionId;
         if (!_pilots.TryGetValue(id, out var pilot) || (shipId > 0 && shipId != pilot.ShipId))
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
-        if (await ShipAttributeAsync(pilot, Eve.Services.Space.Effects.ModuleAttributes.DisallowDocking, cancellationToken))
+        if (IsCloneVatAccepting(session, pilot.ShipId) ||
+            await ShipAttributeAsync(pilot, Effects.ModuleAttributes.DisallowDocking, cancellationToken))
             throw DockingRequestDenied("You cannot dock while a module that prevents docking is active.");
         if (StructureExistsAsync is null || !await StructureExistsAsync(structureId, cancellationToken))
             throw MachoErrors.ThrowUserError("TargetingAttemptCancelled");

@@ -814,7 +814,7 @@ public sealed class VoidSpaceMgrService(
 
         return call.Method switch
         {
-            "VoidSpaceEndGateActivation" => throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed"),
+            "VoidSpaceEndGateActivation" => throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated."))),
             "VoidSpacePlayerJump" => throw MachoErrors.ThrowUserError(
                 "VoidSpaceJumpError",
                 ("errors", new PyList([new PyList([new PyInt(22), new PyList([])])]))),

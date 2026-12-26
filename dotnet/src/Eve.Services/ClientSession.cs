@@ -187,8 +187,18 @@ public sealed class ClientSession
     {
         lock (_gate)
         {
-            _attributes[name] = value;
+            SetAttribute(name, value);
         }
+    }
+
+    private void SetAttribute(string name, PyValue value)
+    {
+        if (name == "charid" && Integer(_attributes.GetValueOrDefault(name)) != Integer(value))
+        {
+            _secureContainerGrants?.Clear();
+            _secureContainerEnteredPasswords?.Clear();
+        }
+        _attributes[name] = value;
     }
 
     public IReadOnlyDictionary<string, PyValue> SnapshotAttributes()
@@ -215,7 +225,9 @@ public sealed class ClientSession
         }
     }
 
-    public long? GetInt(string name) => Get(name) switch
+    public long? GetInt(string name) => Integer(Get(name));
+
+    private static long? Integer(PyValue? value) => value switch
     {
         PyInt number => number.Value,
         PyLong number => number.Value,
@@ -482,7 +494,7 @@ private Action<string>? _disconnectClient;
             foreach (var (name, value) in values)
             {
                 var old = _attributes.GetValueOrDefault(name) ?? PyNone.Instance;
-                _attributes[name] = value;
+                SetAttribute(name, value);
                 if (!Equals(old, value))
                 {
                     changed.Add(name);

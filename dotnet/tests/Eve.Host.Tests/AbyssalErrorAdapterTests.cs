@@ -52,15 +52,17 @@ public sealed class AbyssalErrorAdapterTests
         Assert.Equal(payload, error.Error.Payload);
     }
 
-    [Fact]
-    public void Denied_target_attempt_is_used_only_for_real_gate_validation()
+    [Theory]
+    [InlineData(AbyssalRuleCode.GateLocked)]
+    [InlineData(AbyssalRuleCode.InvalidGate)]
+    public void Gate_validation_refusal_contains_readable_text(AbyssalRuleCode rule)
     {
         var error = AbyssalErrorAdapter.FromRule(
-            new AbyssalRuleException(AbyssalRuleCode.GateLocked, "the room is not clear"),
+            new AbyssalRuleException(rule, "gate validation failed"),
             isGateActivation: true);
 
         Assert.Equal(
-            MachoErrors.UserErrorPayload("DeniedTargetAttemptFailed"),
+            MachoErrors.CustomNotify("This gate cannot be activated.").Payload,
             error.Error.Payload);
     }
 

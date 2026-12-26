@@ -274,7 +274,7 @@ public sealed class ActivityTravelRpcServicesTests
 
         var endGate = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await service.CallAsync(Call("AbyssalPVPEndGateActivation", new ClientSession(), new PyInt(1))));
-        Assert.Equal("DeniedTargetAttemptFailed", endGate.Error.UserErrorMessage);
+        Assert.Equal(MachoErrors.CustomNotify("This gate cannot be activated.").Payload, endGate.Error.Payload);
     }
 
     [Fact]

@@ -115,7 +115,7 @@ internal sealed partial class CharacterServicesComposition
                 {
                     PyInt asInt => asInt.Value,
                     PyLong asLong => asLong.Value,
-                    _ => throw Eve.Services.MachoErrors.ThrowUserError("DeniedTargetAttemptFailed"),
+                    _ => throw Eve.Services.MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated."))),
                 };
                 return await accelerationGates.ActivateAsync(session, gateId, cancellationToken);
             });

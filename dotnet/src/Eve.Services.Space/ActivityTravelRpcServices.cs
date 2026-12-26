@@ -112,7 +112,7 @@ public sealed class PvpFilamentMgrService(
                 LeaveQueue(call);
                 return PyNone.Instance;
             case "AbyssalPVPEndGateActivation":
-                throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
             default:
                 return PyNone.Instance;
         }

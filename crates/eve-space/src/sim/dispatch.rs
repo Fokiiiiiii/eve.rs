@@ -2104,7 +2104,12 @@ impl Sim {
                         rights_known: !placement.is_empty,
                         pull: None,
                         velocity: eve_destiny::Vec3::ZERO,
-                        expires_at: now + WRECK_LIFETIME,
+                        expires_at: if matches!(placement.group_id, 340 | 448) {
+                            // The host expires launched secure containers using their persisted deadline.
+                            i64::MAX
+                        } else {
+                            now + WRECK_LIFETIME
+                        },
                     };
                     scene.place_wreck(wreck, now)
                 }

@@ -1797,6 +1797,38 @@ fn a_crab_uses_deployable_combat_layers_and_its_destruction_reaches_both_watcher
 }
 
 #[test]
+fn unanchored_starbase_battery_has_pos_fields_in_its_first_slim_item() {
+    let (mut scene, now) = crowd();
+    let position = scene.pilots[&A].ship.position;
+    let placement = crate::link::DisruptorPlacement {
+        deployable_id: 990_000_000_301,
+        solar_system_id: scene.solar_system_id(),
+        name: "Small Beam Laser Battery".into(),
+        type_id: 17_167,
+        group_id: 430,
+        position: [position.x + 500.0, position.y, position.z],
+        radius: 400.0,
+        range: 0.0,
+        active: false,
+        owner_id: 980_000_001,
+        corporation_id: 980_000_001,
+        alliance_id: 0,
+        ship_id: scene.pilots[&A].ship.spec.ship_id,
+    };
+    let id = placement.deployable_id;
+    let updates = scene.place_control_tower(placement, now);
+    let wire = format!("{updates:?}");
+    assert!(wire.contains("AddBalls2"), "{wire}");
+    for field in ["posState", "posTimestamp", "controlTowerID"] {
+        assert!(wire.contains(field), "{wire}");
+    }
+    let fields = &scene.deployables[&id].slim_fields;
+    assert_eq!(fields["posState"], SlimValue::Int(0));
+    assert_eq!(fields["posTimestamp"], SlimValue::None);
+    assert_eq!(fields["controlTowerID"], SlimValue::None);
+}
+
+#[test]
 fn a_starbase_uses_one_ball_and_freezes_its_layers_until_the_host_ends_reinforcement() {
     let (mut scene, now) = crowd();
     let mut unit = crate::scene::tests::structure_placement(&scene, now);

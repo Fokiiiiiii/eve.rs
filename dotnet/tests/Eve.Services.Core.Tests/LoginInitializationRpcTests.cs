@@ -162,7 +162,7 @@ public sealed class LoginInitializationRpcTests
         if (method is "VoidSpaceEndGateActivation")
         {
             var error = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(unconnected, session, method));
-            Assert.Equal(MachoErrors.UserErrorPayload("DeniedTargetAttemptFailed"), error.Error.Payload);
+            Assert.Equal(MachoErrors.CustomNotify("This gate cannot be activated.").Payload, error.Error.Payload);
         }
         else if (method == "VoidSpacePlayerJump")
         {

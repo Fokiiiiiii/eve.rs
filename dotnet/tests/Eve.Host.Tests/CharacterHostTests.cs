@@ -3987,15 +3987,22 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                     targetStation.ConstellationId, targetStation.RegionId);
                 await transaction.CommitAsync();
             }
-            var targetShip = await GiveItemAsync(rig, targetCharacter, 587, targetStation.Id, ItemFlags.Hangar, singleton: true);
+            var targetShip = await GiveItemAsync(rig, targetCharacter, 28352, targetStation.Id, ItemFlags.Hangar, singleton: true);
             await SetShipAsync(rig, targetCharacter, targetShip);
+            await rig.SetSkillLevelAsync(targetCharacter, 24606, 1);
+            var vat = await GiveItemAsync(rig, targetCharacter, 23735, targetShip, ItemFlags.HiSlot0, singleton: true);
+            await PutItemAsync(rig, targetCharacter, 16273, targetShip, CharacterShips.FuelBayFlag, 2, singleton: false);
             var targetSink = new RecordingPacketSink();
             var targetSession = new ClientSession { SessionId = 10_001, CharacterId = targetCharacter, UserId = 1, Sink = targetSink };
             targetSession.Set("stationid", new PyLong(targetStation.Id));
             rig.Sessions.Enter(targetCharacter, targetSession);
+            var dogma = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("dogmaIM"));
+            await BoundAtAsync(dogma, targetSession, targetStation.Id, "SetModuleOnline", new PyLong(targetShip), new PyLong(vat));
             var shipService = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("ship"));
             await BoundAtAsync(shipService, targetSession, targetStation.Id, "Undock", new PyLong(targetShip), PyBool.True);
             Assert.NotNull(targetSession.GetInt("solarsystemid"));
+            Assert.Equal(new PyInt(1), await BoundAtAsync(dogma, targetSession, targetStation.SolarSystemId, "Activate",
+                new PyLong(vat), new PyStr("cloneJumpAccepting"), PyNone.Instance, new PyInt(1000)));
 
             var character = await rig.CreateCharacterAsync();
             var sink = new RecordingPacketSink();
@@ -4291,9 +4298,9 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         await rig.FundAsync(character, 1_000_000m);
         var clones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
 
-        // a structure that is not there (no clone service) refuses the install with the validation label, and installs nothing
+        // Without a clone service the install is refused before any settlement.
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => CallAsync(clones, "InstallCloneInStructure", session));
-        Assert.Equal("UI/Medical/Errors/UnknownValidationError", NotifyText(refused));
+        Assert.Equal("JumpCharNoCloneBayHere", refused.Error.UserErrorMessage);
         Assert.Empty(Rows(Field(await BoundAsync(clones, session, "GetCloneState"), "clones")));
 
         // its Medical service online: the install goes ahead, the fee moves to the owner corporation's wallet, and the clone survives a restart
@@ -4505,6 +4512,39 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Equal(Py.Number(50d), await CallInventoryAsync(broker, session, binding, "GetPriceForItems",
             Py.List(new PyLong(item))));
         Assert.Equal(wrap, (await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(item))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Logging_off_to_character_selection_clears_the_container_password_grant()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        Assert.Equal(1, await rig.CreateAccountAsync());
+        var character = await rig.CreateCharacterAsync();
+        var container = await GiveItemAsync(rig, character, 17363, rig.Station, ItemFlags.Hangar, singleton: true);
+        await PutItemAsync(rig, character, 34, container, CharacterShips.ContainerFlag, quantity: 1, singleton: false);
+        var session = new ClientSession(new RecordingPacketSink()) { UserId = 1, SessionId = 1 };
+        var selector = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("charUnboundMgr"));
+        var user = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("userSvc"));
+        var broker = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+
+        await CallAsync(selector, "SelectCharacterID", session, new PyLong(character));
+        var firstOid = await OpenInventoryAsync(broker, session, container);
+        await CallInventoryAsync(broker, session, firstOid, "SetPassword", new PyInt(1), PyNone.Instance, new PyStr("test-pass"));
+        await CallInventoryAsync(broker, session, firstOid, "ALSCConfigSet", new PyInt(1));
+        Assert.Single(Assert.IsType<PyList>(await CallInventoryAsync(broker, session, firstOid, "List")).Items);
+
+        Assert.Equal(PyBool.True, await CallAsync(user, "UserLogOffCharacter", session));
+        await CallAsync(selector, "SelectCharacterID", session, new PyLong(character));
+        var oid = await OpenInventoryAsync(broker, session, container);
+        var list = new ServiceCall
+        {
+            BoundObjectId = oid, Session = session, Method = "List", Args = [], Kwargs = Py.Dict(("flag", PyNone.Instance)),
+        };
+
+        var prompt = await Assert.ThrowsAsync<MachoWrappedException>(() => broker.CallAsync(list).AsTask());
+        Assert.Equal("SCGeneralPasswordRequired", prompt.Error.UserErrorMessage);
+        Assert.Equal(PyBool.True, await CallInventoryAsync(broker, session, oid, "EnterPassword", new PyInt(1), new PyStr("test-pass")));
+        Assert.Single(Assert.IsType<PyList>(await broker.CallAsync(list)).Items);
     }
 
     [PgFact]

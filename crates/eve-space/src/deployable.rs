@@ -927,7 +927,11 @@ impl Scene {
             module_id: 0,
             module_type: 0,
             watchers: BTreeSet::new(),
-            slim_fields: BTreeMap::new(),
+            slim_fields: BTreeMap::from([
+                ("posState".into(), SlimValue::Int(if placement.active { 1 } else { 0 })),
+                ("posTimestamp".into(), SlimValue::None),
+                ("controlTowerID".into(), SlimValue::None),
+            ]),
         };
         self.insert_deployable(deployable, now)
     }

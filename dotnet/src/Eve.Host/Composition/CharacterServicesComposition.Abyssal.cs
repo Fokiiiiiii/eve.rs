@@ -710,7 +710,7 @@ internal sealed partial class CharacterServicesComposition
     {
         var binding = await FindAbyssalRpcParticipantAsync(call.Session, cancellationToken).ConfigureAwait(false);
         if (binding?.Run.Data.Plan.VoidSpace is not null)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         if (binding is null)
             throw AbyssalErrorAdapter.FromRule(
                 new AbyssalRuleException(AbyssalRuleCode.ParticipantNotFound, "the character is not in an active Abyssal run"),
@@ -754,7 +754,7 @@ internal sealed partial class CharacterServicesComposition
         }
         var binding = await FindAbyssalRpcParticipantAsync(call.Session, cancellationToken).ConfigureAwait(false);
         if ((binding?.Run.Data.Plan.VoidSpace is not null) != isVoid || isVoid && spaceSessions?.IsWarping(call.Session) != false)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         if (binding is null)
             throw AbyssalErrorAdapter.FromRule(
                 new AbyssalRuleException(AbyssalRuleCode.ParticipantNotFound, "the character is not in an active Abyssal run"),

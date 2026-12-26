@@ -128,18 +128,22 @@ public sealed class JumpCloneServiceTests
         Assert.Equal(new JumpCloneInstall(700, "structure", 1400, 99), store.Install);
     }
 
-    [Fact]
-    public async Task Station_without_a_clone_facility_refuses_validation_and_install_before_settlement()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_docked_location_without_a_clone_facility_refuses_before_settlement(bool structure)
     {
         var store = new SettlingStore();
         var service = new JumpCloneService(() => 0, store);
         var session = new ClientSession(new Sink()) { CharacterId = 42 };
-        session.Set("stationid", new PyLong(60004723));
-        var call = new ServiceCall { Session = session, Method = "InstallCloneInStation", Args = [] };
+        session.Set(structure ? "structureid" : "stationid", new PyLong(structure ? 700 : 60004723));
+        var call = new ServiceCall { Session = session, Method = structure ? "InstallCloneInStructure" : "InstallCloneInStation", Args = [] };
 
         var problems = Assert.IsType<PyList>(await service.ValidateInstallJumpClone(call));
         Assert.Equal(new PyStr("UI/Medical/Errors/JumpCloneValidationNoCloneBay"), Assert.Single(problems.Items));
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => service.InstallCloneInStation(call).AsTask());
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => (structure
+            ? service.InstallCloneInStructure(call)
+            : service.InstallCloneInStation(call)).AsTask());
         Assert.Equal("JumpCharNoCloneBayHere", refusal.Error.UserErrorMessage);
         Assert.Null(store.Install);
     }

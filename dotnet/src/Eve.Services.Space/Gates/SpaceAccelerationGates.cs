@@ -67,14 +67,14 @@ public sealed class SpaceAccelerationGates(
     public async Task<PyValue> ActivateAsync(ClientSession session, long gateId, CancellationToken cancellationToken)
     {
         if (GateOf(gateId) is not { } where)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         if (solarSystemOf(session) is not { } solarSystemId)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         var shipId = session.GetInt("shipid");
         var pocket = (await activePockets(cancellationToken)).FirstOrDefault(p =>
             p.InstanceId == where.InstanceId && p.SolarSystemId == solarSystemId);
         if (pocket?.Layout is not { } layout || layout.Gates.FirstOrDefault(g => g.GateIndex == where.GateIndex) is not { } gate)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         var clearanceRoomKey = gate.ClearanceRoomKey ?? gate.SourceRoomKey;
         if (layout.Room(gate.DestinationRoomKey)?.Index != 0 && !(await clearedRooms(where.InstanceId, cancellationToken)).Contains(clearanceRoomKey))
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The acceleration gate is locked.")));
@@ -109,7 +109,7 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(barred.Description ?? "This site blocks certain types from being fitted to your ship.")));
         }
         if (layout.Room(gate.DestinationRoomKey) is not { } room)
-            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
         if (session.CharacterId is { } visitor && RefusalAsync is not null && await RefusalAsync(where.InstanceId, visitor, cancellationToken) is { } refusal)
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(refusal)));
         if (session.GetInt("shipid") != shipId || solarSystemOf(session) != solarSystemId)
@@ -151,6 +151,6 @@ public sealed class SpaceAccelerationGates(
         "TOO_FAR_FROM_GATE" => MachoErrors.ThrowUserError("TargetTooFar"),
         "IN_WARP" => MachoErrors.ThrowUserError("ShipInWarp"),
         "NO_SHIP_IN_SPACE" or "NOT_IN_SPACE" => MachoErrors.ThrowUserError("DeniedShipChanged"),
-        _ => MachoErrors.ThrowUserError("DeniedTargetAttemptFailed"),
+        _ => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated."))),
     };
 }

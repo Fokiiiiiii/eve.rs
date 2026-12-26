@@ -2644,6 +2644,76 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task Drop_launches_one_secure_container_and_explains_why_a_hub_cannot_launch()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int secureContainer = 11489, nullSecuritySystem = 30000903;
+        var (session, _) = await PilotWithItemsAsync(rig, [], nullSecuritySystem);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        long stack, hub;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            stack = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(secureContainer, pilot, ship, CharacterShips.CargoFlag, 2));
+            hub = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(SpaceSovHubs.TypeSovereigntyHub, pilot, ship, CharacterShips.CargoFlag, 1));
+            await transaction.CommitAsync();
+        }
+        var bound = await rig.BindShipInSpaceAsync(session);
+        var dropped = Assert.IsType<PyDict>(await rig.ShipCallAsync(session, "Drop", bound,
+            new PyList([Py.Tuple(new PyLong(stack), new PyInt(1))]), new PyLong(pilot), PyBool.False));
+        var launched = Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(Assert.Single(dropped.Entries).Value).Items)).Value;
+
+        Assert.Equal(1L, (await rig.Items.GetAsync(stack))!.Quantity);
+        Assert.True((await rig.Items.GetAsync(launched))!.Singleton);
+        Assert.Equal(nullSecuritySystem, (await rig.Items.GetAsync(launched))!.LocationId);
+        Assert.NotNull(await rig.SpaceItems.GetAsync(launched));
+        Assert.Contains(rig.Sim.Heard, message => message is SimPlaceWreck placement &&
+            placement.WreckId == launched && placement.Kind.TypeId == secureContainer);
+
+        var refused = Assert.IsType<PyDict>(await rig.ShipCallAsync(session, "Drop", bound,
+            new PyList([Py.Tuple(new PyLong(hub), new PyInt(1))]), new PyLong(TestCorporation), PyBool.False));
+        var error = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(Assert.Single(refused.Entries).Value).Items));
+        Assert.Equal("CustomNotify", Assert.IsType<PyStr>(error.Items[0]).Value);
+        Assert.Contains("Sovereignty Hubs", Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(error.Items[1]).Entries).Value).Value);
+        Assert.Equal(ship, (await rig.Items.GetAsync(hub))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Tower_fuel_bay_add_uses_flag_zero_and_keeps_strontium_separate()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var ship = session.GetInt("shipid")!.Value;
+        var towerOwner = (await rig.Deployed.GetAsync(tower))!.OwnerId;
+        long fuel, tritanium;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            fuel = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(NitrogenFuelBlock, session.CharacterId!.Value, ship, CharacterShips.CargoFlag, 4));
+            tritanium = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, session.CharacterId!.Value, ship, CharacterShips.CargoFlag, 1));
+            await rig.Items.CreateAsync(connection, transaction, new NewItem(16275, towerOwner, tower, 122, 1));
+            await transaction.CommitAsync();
+        }
+        var bound = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(tower)]));
+        var args = new PyValue[] { new PyLong(fuel), new PyLong(ship) };
+        await rig.InventoryCallAsync(session, "Add", bound, args, Py.Dict(("flag", new PyInt(0)), ("qty", new PyInt(2))));
+        await rig.InventoryCallAsync(session, "Add", bound, args);
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.InventoryCallAsync(session, "Add", bound, [new PyLong(tritanium), new PyLong(ship)]));
+
+        var contents = await rig.Items.InContainerAsync(tower);
+        Assert.Equal(4L, contents.Where(item => item.TypeId == NitrogenFuelBlock && item.Flag == 0 && item.OwnerId == towerOwner)
+            .Sum(item => item.Quantity));
+        var listed = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", bound, [], Py.Dict(("flag", new PyInt(0)))));
+        Assert.Equal(2, listed.Items.Count);
+    }
+
+    [PgFact]
     public async Task Strontium_multiadd_checks_the_whole_batch_before_changing_either_bay()
     {
         await using var rig = await Rig.CreateAsync();

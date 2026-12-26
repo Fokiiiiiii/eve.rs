@@ -32,39 +32,49 @@ public sealed partial class SpaceContainers
         await PlaceStarbaseHealthAsync(tower, ct);
     }
 
-    private async Task<IReadOnlyList<long>> MoveStrontiumAsync(ClientSession session, Item container, IReadOnlyList<long> itemIds, long shipId,
+    private async Task<IReadOnlyList<long>> MoveControlTowerBayAsync(ClientSession session, Item container, IReadOnlyList<long> itemIds, long shipId,
         bool toShip, int? flag, long? quantity, CancellationToken ct)
     {
         if (_deployed is null || _source is null || session.CharacterId is not { } pilot ||
-            (toShip ? flag is not (null or CargoFlag) : flag != 122) ||
+            (toShip ? flag is not (null or CargoFlag) : flag is not (null or ContainerFlag or 122)) ||
             await _deployed.GetAsync(container.Id, ct) is not { Kind: ControlTowerKind } preview)
-            throw Refuse("Use the strontium bay to transfer strontium clathrates.");
+            throw Refuse("That control tower bay is unavailable.");
+        var bay = flag ?? ContainerFlag;
         var sight = await PreflightControlTowerAccessAsync(session, preview, false, ct);
         await using var connection = await _source.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await CharacterShips.LockAsync(connection, transaction, pilot, ct);
         if (await _deployed.LockAndGetAsync(connection, transaction, container.Id, ct) is not { Kind: ControlTowerKind } tower ||
-            tower.ReinforcedUntilMs > _nowUnixMs() || tower.ShieldFraction < 0.5 ||
+            tower.ReinforcedUntilMs > _nowUnixMs() ||
             !await _ships.IsActiveHullInSystemAsync(pilot, shipId, tower.SolarSystemId, ct))
-            throw Refuse("The strontium bay is unavailable.");
+            throw Refuse("That control tower bay is unavailable.");
         await RequireTowerAccessUnderLockAsync(session, tower, sight, true, null, connection, transaction, ct);
+        await _statics.EnsureTypesAsync([tower.TypeId], ct);
+        var resources = await ReadTowerResourcesAsync(connection, transaction, tower.SolarSystemId, _statics.Type(tower.TypeId)!, ct);
         var stacks = new List<(Item Stack, long Count)>(itemIds.Count);
         foreach (var id in itemIds.Distinct())
         {
-            if (await _items.LockAndGetAsync(connection, transaction, id, ct) is not { TypeId: 16275 } stack ||
-                stack.LocationId != (toShip ? container.Id : shipId) || stack.Flag != (toShip ? 122 : CargoFlag) ||
+            if (await _items.LockAndGetAsync(connection, transaction, id, ct) is not { } stack ||
+                stack.LocationId != (toShip ? container.Id : shipId) ||
+                (toShip ? stack.Flag is not (ContainerFlag or 122) : stack.Flag != CargoFlag) ||
                 stack.OwnerId != (toShip ? tower.OwnerId : pilot))
                 throw Refuse("That stack is not available in the source bay.");
+            var towerFlag = toShip ? stack.Flag : bay;
+            if (towerFlag == 122 && (tower.ShieldFraction < 0.5 || stack.TypeId != 16275))
+                throw Refuse("Only strontium clathrates may use the strontium bay, and the tower must have at least half its shields.");
+            if (!toShip && towerFlag == ContainerFlag && stack.TypeId == 16275)
+                throw Refuse("Use the strontium bay to transfer strontium clathrates.");
+            if (!toShip && towerFlag == ContainerFlag && stack.TypeId != resources?.FuelTypeId && stack.TypeId != resources?.CharterTypeId)
+                throw Refuse("That control tower does not use this item as fuel.");
             var count = quantity ?? stack.Quantity;
             if (count <= 0 || count > stack.Quantity)
-                throw Refuse("Invalid strontium quantity.");
+                throw Refuse("Invalid transfer quantity.");
             stacks.Add((stack, count));
         }
-        await _statics.EnsureTypesAsync([tower.TypeId, 16275], ct);
-        var contents = await _items.LockContainerAsync(connection, transaction, container.Id, ct);
-        var room = toShip ? await _ships.RoomAsync(pilot, shipId, CargoFlag, ct)
-            : new CharacterShips.Room(_statics.Type(tower.TypeId)!.Attributes.GetValueOrDefault(1233),
-                await _ships.VolumeOfAsync(contents.Where(row => row.Flag == 122), ct));
+        var room = toShip ? await _ships.RoomAsync(pilot, shipId, CargoFlag, ct, settleTraining: false)
+            : new CharacterShips.Room(_statics.Type(tower.TypeId)!.Attributes.GetValueOrDefault(bay == 122 ? 1233 : 38),
+                await _ships.VolumeOfAsync((await _items.LockContainerAsync(connection, transaction, container.Id, ct))
+                    .Where(row => row.Flag == bay), ct));
         if (room is not { } available ||
             await _ships.VolumeOfAsync(stacks.Select(entry => entry.Stack with { Quantity = entry.Count }), ct) > available.Free)
             throw Refuse("The destination bay does not have enough room.");
@@ -73,8 +83,17 @@ public sealed partial class SpaceContainers
         var changes = new List<ItemChanged>();
         foreach (var (stack, count) in stacks)
         {
-            var moved = await _items.MoveStackAsync(connection, transaction, stack, count,
-                toShip ? pilot : tower.OwnerId, toShip ? shipId : container.Id, toShip ? CargoFlag : 122, ct);
+            var owner = toShip ? pilot : tower.OwnerId;
+            var location = toShip ? shipId : container.Id;
+            var destinationFlag = toShip ? CargoFlag : bay;
+            Item moved;
+            if (stack.Singleton)
+            {
+                await _items.MoveToOwnerAsync(connection, transaction, stack.Id, owner, location, destinationFlag, ct);
+                moved = stack with { OwnerId = owner, LocationId = location, Flag = destinationFlag };
+            }
+            else
+                moved = await _items.MoveStackAsync(connection, transaction, stack, count, owner, location, destinationFlag, ct);
             movedIds.Add(moved.Id);
             if (moved.Id != stack.Id)
             {

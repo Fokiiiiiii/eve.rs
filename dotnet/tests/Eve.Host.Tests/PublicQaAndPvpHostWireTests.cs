@@ -35,7 +35,7 @@ public partial class HostServerTests
         var send = Assert.IsType<Send>(await front.ReceiveAsync());
         var decoded = MarshalCodec.Decode(send.Payload);
         Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(MachoPacket.Decode(decoded)).Type);
-        Assert.Contains("DeniedTargetAttemptFailed", Encoding.ASCII.GetString(send.Payload.Span));
+        Assert.Contains("This gate cannot be activated.", Encoding.ASCII.GetString(send.Payload.Span));
     }
 
     [Fact]

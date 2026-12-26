@@ -177,6 +177,68 @@ public sealed partial class SpaceContainers
         }
     }
 
+    private async Task<long> LaunchCargoContainerAsync(ClientSession session, Item item, TypeDef type, CancellationToken ct)
+    {
+        if (_source is null || session.CharacterId is not { } character || session.GetInt("shipid") is not { } ship ||
+            _space.SolarSystemOf(session) is not { } system || !_space.IsInPublicSystem(session, system))
+            throw LaunchRefuse("A cargo container can only be launched from a ship in normal space.");
+        if (_space.IsWarping(session))
+            throw MachoErrors.ThrowUserError("ShipInWarp");
+        if (await _ships.CharacterAsync(character, ct) is not { } pilot)
+            throw Unavailable();
+
+        var pose = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.PositionOf, [ship], ct);
+        if (!pose.Accepted || pose.Position is not [var x, var y, var z, ..] ||
+            pose.Direction is not [var dx, var dy, var dz, ..])
+            throw Unavailable();
+        var length = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (!double.IsFinite(length) || length <= 0)
+            throw Unavailable();
+        double[] direction = [dx / length, dy / length, dz / length];
+        var distance = Math.Max(0, pose.Radius ?? 0) + 275;
+        double[] position = [x + direction[0] * distance, y + direction[1] * distance, z + direction[2] * distance];
+        if (position.Any(value => !double.IsFinite(value)))
+            throw Unavailable();
+
+        await using var connection = await _source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await CharacterShips.LockAsync(connection, transaction, character, ct);
+        if (!_space.IsInPublicSystem(session, system) || session.GetInt("shipid") != ship || _space.IsWarping(session) ||
+            !await _ships.IsActiveHullInSystemAsync(character, ship, system, ct) ||
+            await _items.LockAndGetAsync(connection, transaction, item.Id, ct) is not { Quantity: > 0 } before ||
+            before.OwnerId != character || before.LocationId != ship || before.TypeId != type.TypeId ||
+            !(CharacterShips.IsJettisonable(before.Flag) || before.Flag == CharacterShips.FleetHangarFlag) ||
+            await _items.IsInCustodyAsync(connection, transaction, before, ct))
+            throw LaunchRefuse("That container is not available in your ship.");
+
+        Item launched;
+        if (before.Singleton)
+        {
+            await _items.MoveAsync(connection, transaction, before.Id, system, CharacterShips.InSpaceFlag, ct);
+            launched = before with { LocationId = system, Flag = CharacterShips.InSpaceFlag };
+        }
+        else
+        {
+            var unit = await _items.MoveStackAsync(connection, transaction, before, 1, character, system, CharacterShips.InSpaceFlag, ct);
+            await _items.MakeSingletonAsync(connection, transaction, unit.Id, ct);
+            launched = unit with { Singleton = true };
+        }
+        var spaceItem = new SpaceItem(launched.Id, system, position, direction, Math.Max(1, type.Attributes.GetValueOrDefault(162, 0)),
+            type.GroupId, ship, character, pilot.CorporationId, pilot.AllianceId ?? 0, pilot.FactionId ?? 0,
+            Eve.FactionWarfare.FwRules.NextDowntimeMs(_nowUnixMs()));
+        await _spaceItems.SaveAsync(connection, transaction, spaceItem, ct);
+        await transaction.CommitAsync(ct);
+
+        if (launched.Id != before.Id)
+            ShipNotifications.SendItemChange(session, new ItemChanged(before with { Quantity = before.Quantity - 1 },
+                before.LocationId, before.Flag, before.Quantity), RowOf);
+        ShipNotifications.SendItemChange(session, new ItemChanged(launched, launched.Id == before.Id ? before.LocationId : 0,
+            before.Flag, launched.Id == before.Id ? before.Quantity : 0), RowOf);
+        if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, CancellationToken.None))
+            throw LaunchRefuse("The container left your hold but could not be shown in space yet.");
+        return launched.Id;
+    }
+
     private async Task NotifyLaunchedItemAsync(
         ClientSession session,
         Item launched,
@@ -221,12 +283,15 @@ public sealed partial class SpaceContainers
             }
 
             var empty = (await _items.InContainerAsync(item.Id, cancellationToken)).Count == 0;
-            _sim.PlaceWreck(new SimPlaceWreck(
+            if (await _sim.QueueOneWayAsync(new SimPlaceWreck(
                 SimSceneKey.SolarSystem(spaceItem.SolarSystemId), item.Id, spaceItem.GroupId,
                 new SimWreckKind(item.TypeId, item.CustomName ?? type.Name ?? "Cargo Container", type.GraphicId),
                 spaceItem.Position, spaceItem.Direction, spaceItem.Radius, spaceItem.LauncherId,
-                new SimCredit(spaceItem.CharacterId, spaceItem.CorporationId, spaceItem.AllianceId, spaceItem.WarFactionId), empty));
-            return true;
+                new SimCredit(spaceItem.CharacterId, spaceItem.CorporationId, spaceItem.AllianceId, spaceItem.WarFactionId), empty),
+                cancellationToken))
+                return true;
+            _placed.TryRemove(item.Id, out _);
+            return false;
         }
         catch (SimUnavailableException)
         {

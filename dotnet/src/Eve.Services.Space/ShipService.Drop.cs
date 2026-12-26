@@ -7,7 +7,7 @@ public sealed partial class ShipService
 {
     /// <summary>
     /// The V24 <c>eveMisc.LaunchFromShip</c> path calls <c>ship.Drop</c>. Each launched item is keyed to its item id and returned in the per-item list
-    /// the client consumes; launch refusals become the per-item CustomNotify tuple used by that helper.
+    /// the client consumes; launch refusals retain their UserError arguments in the per-item tuple.
     /// </summary>
     [Method("Drop")]
     public async ValueTask<PyValue> Drop(ServiceCall call)
@@ -53,9 +53,8 @@ public sealed partial class ShipService
                 }
                 catch (MachoWrappedException error) when (error.Error.IsUserError)
                 {
-                    values.Add(Py.Tuple(
-                        new PyStr("CustomNotify"),
-                        new PyDict([new(new PyStr("notify"), new PyStr(error.Error.UserErrorMessage))])));
+                    if (error.Error.Payload is PyObjectEx { Header: PyTuple { Items: [_, PyTuple arguments, ..] } })
+                        values.Add(arguments);
                     break;
                 }
             }

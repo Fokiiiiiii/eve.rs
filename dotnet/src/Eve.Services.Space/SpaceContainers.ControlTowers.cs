@@ -392,6 +392,7 @@ public sealed partial class SpaceContainers
         _sim.PlaceControlTower(new SimPlaceControlTower(module.DeployableId, module.SolarSystemId, module.Name, module.TypeId,
             module.GroupId, position, module.Radius, false, module.OwnerId, module.CorporationId, module.AllianceId, module.ShipId));
         await PlaceStarbaseHealthAsync(module with { Position = position }, cancellationToken);
+        _sim.SetSlimField(moduleId, "controlTowerID", new SimSlimInt(associatedTower.DeployableId));
         SetControlTowerSlimState(moduleId, StructureAnchored, startedAtMs);
     }
 
@@ -1043,7 +1044,11 @@ public sealed partial class SpaceContainers
             return;
         }
         if (record.Kind == StarbaseModuleKind)
+        {
+            SimSlimValue tower = record.ControlTowerId > 0 ? new SimSlimInt(record.ControlTowerId) : new SimSlimNone();
+            await _sim.QueueOneWayAsync(new SimSetSlimField(record.DeployableId, "controlTowerID", tower), cancellationToken);
             await _sim.QueueOneWayAsync(new SimSetSlimField(record.DeployableId, "incapacitated", new SimSlimBool(record.HullFraction < 1)), cancellationToken);
+        }
         var state = await _deployed!.TowerStateAsync(record.DeployableId, cancellationToken) ?? TowerOffline;
         var startedAt = await _deployed.TowerStateStartedAtMsAsync(record.DeployableId, cancellationToken);
         switch (state)

@@ -629,6 +629,11 @@ public sealed partial class SpaceSessions
             }
             if (attack && _npcShips.GetValueOrDefault(package.TargetId)?.TrafficRole is not null)
                 Announce(Homefront.HomefrontChange.Topic, new Homefront.HomefrontChange(pilot.SolarSystemId, package.TargetId, characterId, 0, 0, null), $"ship:{package.TargetId}");
+            lock (pilot.ModuleLifecycleSync)
+            {
+                if (markedHere && pilot.RunningModules.TryGetValue(moduleId, out var current) && current.Generation == provisional.Generation)
+                    pilot.RunningModules[moduleId] = current with { Confirmed = true };
+            }
             AnnounceModeChange(pilot, snapshot, moduleId, started: true);
             await RefreshDogmaAsync(id, pilot, cancellationToken, before: snapshot);
             made.Accepted?.Invoke();
@@ -1112,6 +1117,12 @@ public sealed partial class SpaceSessions
             pilot.CharacterId == session.CharacterId && ReferenceEquals(pilot.Session, session)
             ? FlownShipAsync(pilot, cancellationToken)
             : Task.FromResult<ShipSnapshot?>(null);
+
+    public bool IsCloneVatAccepting(ClientSession session, long shipId) =>
+        _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && ReferenceEquals(pilot.Session, session)
+        && pilot.ShipId == shipId && session.GetInt("shipid") == shipId
+        && pilot.RunningModules.Values.Any(module => module.Confirmed &&
+            string.Equals(module.EffectName, Effects.WarpModifierEffect.CloneJumpAccepting, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Applies the active fitting and buffs used by the simulation to a flown ship's snapshot.</summary>
     public async Task PrepareFlownShipDogmaAsync(ClientSession session, ShipSnapshot snapshot, CancellationToken cancellationToken)

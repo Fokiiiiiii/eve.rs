@@ -16,7 +16,7 @@ public static class AbyssalErrorAdapter
             return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("An Abyssal run is already active.")));
 
         if (isGateActivation && error.Code is AbyssalRuleCode.GateLocked or AbyssalRuleCode.InvalidGate)
-            return MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+            return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
 
         var code = error.Code switch
         {

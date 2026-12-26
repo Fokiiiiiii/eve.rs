@@ -100,7 +100,7 @@ public class ModuleRuleTests
         var sde = new SdeReader(source);
         var statics = await DogmaStatic.LoadAsync(sde);
         var shipTypeId = await ShipTypeIdAsync(sde, statics);
-        await statics.EnsureTypesAsync([27951, 28583, 21096, 23953, 23735, 40633, 42522]);
+        await statics.EnsureTypesAsync([27951, 28583, 21096, 23953, 40633, 42522]);
 
         // the modifier bodies that run: the triage module and the capital industrial core burn their fuel and are built
         foreach (var (moduleTypeId, effectName) in new[] { (27951, "moduleBonusTriageModule"), (28583, "industrialCoreEffect2") })
@@ -111,9 +111,8 @@ public class ModuleRuleTests
             Assert.True(result.Effect!.BurnsFuel, $"{moduleTypeId} burns its fuel");
         }
 
-        // the bodies the host does not run yet (the cyno field, the jump portal, the clone vat's acceptance) are refused by name: their modifiers alone
-        // would be a success the reference does not give, fuel or not
-        foreach (var (moduleTypeId, effectName) in new[] { (21096, "cynosuralGeneration"), (23953, "jumpPortalGeneration"), (23735, "cloneJumpAccepting") })
+        // A portal or cyno that is missing its required behavior is refused before taking fuel.
+        foreach (var (moduleTypeId, effectName) in new[] { (21096, "cynosuralGeneration"), (23953, "jumpPortalGeneration") })
         {
             var fixture = FittedModule(statics, shipTypeId, moduleTypeId);
             var result = ModulePackages.Of(fixture.Snapshot, statics, fixture.ModuleId, effectName, 0, 1);
@@ -138,6 +137,31 @@ public class ModuleRuleTests
         var packed = ModulePackages.Of(panic.Snapshot, statics, panic.ModuleId, "moduleBonusIndustrialInvulnerability", 0, 1);
         Assert.Null(packed.Reason);
         Assert.False(packed.Effect!.BurnsFuel);
+    }
+
+    [PgFact]
+    public async Task Rorqual_clone_vat_builds_a_fueled_cycle_with_warp_and_speed_modifiers_without_an_industrial_core()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var statics = await DogmaStatic.LoadAsync(new SdeReader(source));
+        const int rorqual = 28352, cloneVat = 23735;
+        await statics.EnsureTypesAsync([rorqual, cloneVat]);
+        var (ship, module) = FittedModule(statics, rorqual, cloneVat);
+
+        var result = ModulePackages.Of(ship, statics, module, "cloneJumpAccepting", 0, 1000);
+
+        Assert.Null(result.Reason);
+        var effect = Assert.IsType<Eve.Space.SimEffect>(result.Effect);
+        Assert.True(effect.BurnsFuel);
+        Assert.Equal(16273, ship.World.Get(module, ModuleAttributes.ConsumptionType));
+        Assert.Equal(1, ship.World.Get(module, ModuleAttributes.ConsumptionQuantity));
+        Assert.Equal(300000, effect.DurationMs);
+        var rules = Assert.IsType<Eve.Space.SimModuleRules>(effect.Rules);
+        Assert.True(rules.DisallowEarlyDeactivation);
+        Assert.False(rules.RequiresIndustrialCore);
+        Assert.IsType<Eve.Space.SimAction.ScrambleStatus>(effect.Action);
+        Assert.Equal(0, effect.On!.MaxVelocity);
+        Assert.True(effect.Off!.MaxVelocity > 0);
     }
 
     [PgFact]

@@ -74,8 +74,10 @@ internal sealed class HostJumpCloneSpace(SpaceSessions? space, CharacterShips sh
             return null;
 
         await dogma.EnsureTypesAsync([ship.TypeId], cancellationToken);
-        if (dogma.Type(ship.TypeId)?.CategoryId != 6 ||
+        if (dogma.Type(ship.TypeId) is not { CategoryId: 6 } hull ||
+            hull.Attributes.GetValueOrDefault(CanReceiveCloneJumpsAttribute) <= 0 || !space.IsCloneVatAccepting(pilot, shipId) ||
             await space.PositionOfAsync(pilot, shipId, cancellationToken) is not { } pose || pose.SolarSystemId != system ||
+            !space.IsCloneVatAccepting(pilot, shipId) ||
             pose.Direction is not { Count: 3 } direction || pose.Radius is not { } radius || radius < 0)
             return null;
 

@@ -154,6 +154,10 @@ public sealed partial class SpaceContainers
         {
             return null;
         }
+        if (type.TypeId == SpaceSovHubs.TypeSovereigntyHub)
+            throw Refuse("Sovereignty Hubs cannot be launched from ship cargo on this server.");
+        if (type.EffectIds.Contains(649) && type.EffectIds.Contains(650) && _ships.IsCargoContainerType(type))
+            return await LaunchCargoContainerAsync(session, item, type, cancellationToken);
         if (type.GroupId is OrbitalSkyhookGroup or MercenaryDenGroup)
             return LaunchOrbital is { } launchOrbital ? await launchOrbital(session, itemId, item.TypeId, type.GroupId, cancellationToken) : throw Unavailable();
         var starbaseModule = type.CategoryId == StarbaseCategoryId && type.GroupId != ControlTowerGroup && type.EffectIds.Contains(AnchorDropForStructuresEffectId);

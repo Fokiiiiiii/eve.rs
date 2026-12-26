@@ -155,7 +155,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
 
 
     private const decimal JumpCloneInstallFee = 900000m;
-    private const string StationCloneFacilityRequired = "UI/Medical/Errors/JumpCloneValidationNoCloneBay";
+    private const string CloneFacilityRequired = "UI/Medical/Errors/JumpCloneValidationNoCloneBay";
 
     /// <summary>
 
@@ -275,7 +275,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             ? Store().HasStationCloneFacility(location)
             : await StructureBay(characterId, location, call.Cancellation) is not null;
         if (!hasFacility)
-            errors.Add(new PyStr(isStation ? StationCloneFacilityRequired : "UI/Medical/Errors/UnknownValidationError"));
+            errors.Add(new PyStr(CloneFacilityRequired));
         return new PyList([.. errors]);
     }
 
@@ -600,7 +600,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         {
             var first = problems.Items[0];
             var label = first is PyStr text ? text.Value : (first as PyTuple)?.Items[0] is PyStr tupleLabel ? tupleLabel.Value : "UI/Medical/Errors/UnknownValidationError";
-            if (label == StationCloneFacilityRequired)
+            if (label == CloneFacilityRequired)
                 throw MachoErrors.ThrowUserError("JumpCharNoCloneBayHere");
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(label)));
         }
@@ -613,7 +613,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         else
         {
             var bay = await StructureBay(characterId, location, call.Cancellation)
-                ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/Medical/Errors/UnknownValidationError")));
+                ?? throw MachoErrors.ThrowUserError("JumpCharNoCloneBayHere");
             if (!_installQuotes.TryGetValue(call.Session, out var quote) || quote.CharacterId != characterId ||
                 quote.LocationId != location || quote.OwnerCorporationId != bay.OwnerCorporationId || quote.Fee < bay.Fee)
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify",

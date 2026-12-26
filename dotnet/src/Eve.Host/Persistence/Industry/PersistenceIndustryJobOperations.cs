@@ -538,7 +538,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         switch (job.ActivityId)
         {
             case ManufacturingActivity:
-                seconds = recipe.TimeSeconds * job.Runs;
+                seconds = (double)recipe.TimeSeconds * job.Runs;
                 timeAttribute = 219;
                 await ApplySkillAsync(IndustrySkillId, 440);
                 await ApplySkillAsync(AdvancedIndustrySkillId, AdvancedIndustryTimeBonusAttribute);
@@ -550,7 +550,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 }
                 break;
             case CopyingActivity:
-                seconds = recipe.TimeSeconds * job.LicensedRuns * job.Runs;
+                seconds = (double)recipe.TimeSeconds * job.LicensedRuns * job.Runs;
                 timeAttribute = 387;
                 await ApplySkillAsync(ScienceSkillId, 452);
                 break;
@@ -566,12 +566,12 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 await ApplySkillAsync(ResearchSkillId, 453);
                 break;
             case ReactionActivity:
-                seconds = recipe.TimeSeconds * job.Runs;
+                seconds = (double)recipe.TimeSeconds * job.Runs;
                 timeAttribute = 2662;
                 await ApplySkillAsync(ReactionsSkillId, 2660);
                 break;
             default:
-                seconds = recipe.TimeSeconds * job.Runs;
+                seconds = (double)recipe.TimeSeconds * job.Runs;
                 timeAttribute = 1959;
                 break;
         }
@@ -585,6 +585,11 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         modifiers.Add(IR.IsScience(job.ActivityId) ? facility.ResearchFactor : facility.TimeMultiplier);
         modifiers.AddRange(facilityBonuses);
         var duration = IR.DurationSeconds(seconds, modifiers);
+        // The client's check (job.py validate): the last run has to start within the longest run length.
+        var untilLastRun = duration - (double)duration / job.Runs;
+        if (untilLastRun > IR.MaxRunLengthSeconds)
+            throw new Eve.Services.Core.IndustryJobUserErrorException(
+                Eve.Services.Core.IndustryJobValidationCode.RunLength, new PyReal(untilLastRun), new PyInt(IR.MaxRunLengthSeconds));
         if (!double.IsFinite(duration) || duration < 1 || duration > int.MaxValue)
             throw new Eve.Services.Core.IndustryJobUserErrorException(
                 Eve.Services.Core.IndustryJobValidationCode.RunLength);

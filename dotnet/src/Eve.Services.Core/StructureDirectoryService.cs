@@ -705,7 +705,7 @@ public sealed class StructureAssetSafetyService(
                 var solarSystemId = PositiveId(call.Arg(0));
                 var structureId = PositiveId(call.Arg(1));
                 RequireAssetSafetyRequest(characterId, solarSystemId, structureId);
-                if (call.Session?.GetInt("stationid") == structureId)
+                if (call.Session?.GetInt("stationid") == structureId || call.Session?.GetInt("structureid") == structureId)
                     throw Eve.Services.MachoErrors.ThrowUserError(
                         "CustomNotify",
                         ("notify", new PyWString(

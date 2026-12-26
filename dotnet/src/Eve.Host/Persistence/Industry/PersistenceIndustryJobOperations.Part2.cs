@@ -281,6 +281,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await ValidateActorAsync(actor, job.OwnerId, job.Wallet, job.StationId, job.ActivityId, cancellationToken);
         if (blueprint.BlueprintLocked)
             throw new IndustryJobUserErrorException(Validation.BlueprintInstalled);
+        if (job.Runs <= 0 || job.Runs > IR.MaxRunsOf(job.ActivityId))
+            throw new IndustryJobUserErrorException(Validation.InvalidRuns, new PyInt(blueprint.BlueprintRuns ?? -1));
         if (relic && blueprint.Quantity < job.Runs)
             throw new IndustryJobUserErrorException(Validation.InvalidRuns, new PyInt(blueprint.Quantity));
         if (blueprint.BlueprintCopy &&

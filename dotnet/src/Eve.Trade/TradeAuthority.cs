@@ -364,7 +364,7 @@ public sealed class TradeAuthority
         var initiator = characterId == view.InitiatorId;
         var column = initiator ? "initiator_isk" : "target_isk";
         await using (var update = new NpgsqlCommand(
-            $"UPDATE {_schema}.sessions SET {column} = $2, initiator_accepted = false, target_accepted = false WHERE trade_id = $1", connection, transaction)
+            $"UPDATE {_schema}.sessions SET {column} = $2, initiator_accepted = false, target_accepted = false, accepted_contents = NULL WHERE trade_id = $1", connection, transaction)
         {
             Parameters = { new() { Value = tradeId }, new() { Value = amount } },
         })
@@ -409,7 +409,11 @@ public sealed class TradeAuthority
         var view = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new TradeRefusedException("Trade session is no longer available.");
         RequireOpenParticipant(view, characterId);
 
-        var manifestMatches = manifestMoney.Count == 2
+        // The manifest names the items, not what they are worth: a stack or a container that shrank since the first acceptance is not
+        // what the other pilot accepted.
+        var contents = await ContentsDigestAsync(connection, transaction, tradeId, cancellationToken);
+        var accepted = await AcceptedContentsAsync(connection, transaction, tradeId, cancellationToken);
+        var manifestMatches = (accepted is null || accepted == contents) && manifestMoney.Count == 2
             && manifestMoney[0] == view.InitiatorIsk && manifestMoney[1] == view.TargetIsk
             && view.Items.Count == manifestItems.Count && view.Items.All(item => manifestItems.Contains(item.Id));
         if (!manifestMatches)
@@ -420,7 +424,7 @@ public sealed class TradeAuthority
             return new TradeOfferResult(TradeOfferOutcome.Mismatch, new TradeChange(reset, []));
         }
 
-        await SetAcceptedAsync(connection, transaction, tradeId, characterId == view.InitiatorId, cancellationToken);
+        await SetAcceptedAsync(connection, transaction, tradeId, characterId == view.InitiatorId, contents, cancellationToken);
         if (!(view.InitiatorAccepted || characterId == view.InitiatorId) || !(view.TargetAccepted || characterId == view.TargetId))
         {
             var pending = await ReadViewAsync(connection, transaction, tradeId, cancellationToken) ?? throw new InvalidOperationException("the trade vanished");
@@ -643,19 +647,39 @@ public sealed class TradeAuthority
     private async Task ClearAcceptanceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            $"UPDATE {_schema}.sessions SET initiator_accepted = false, target_accepted = false WHERE trade_id = $1", connection, transaction)
+            $"UPDATE {_schema}.sessions SET initiator_accepted = false, target_accepted = false, accepted_contents = NULL WHERE trade_id = $1", connection, transaction)
         {
             Parameters = { new() { Value = tradeId } },
         };
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task SetAcceptedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, bool initiator, CancellationToken cancellationToken)
+    private async Task<string?> AcceptedContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
     {
-        var column = initiator ? "initiator_accepted" : "target_accepted";
-        await using var command = new NpgsqlCommand($"UPDATE {_schema}.sessions SET {column} = true WHERE trade_id = $1", connection, transaction)
+        await using var command = new NpgsqlCommand($"SELECT accepted_contents FROM {_schema}.sessions WHERE trade_id = $1", connection, transaction)
         {
             Parameters = { new() { Value = tradeId } },
+        };
+        return await command.ExecuteScalarAsync(cancellationToken) as string;
+    }
+
+    /// <summary>A digest of every offered item and everything inside it: what it is, how many, and where it lies.</summary>
+    private async Task<string> ContentsDigestAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, CancellationToken cancellationToken)
+    {
+        var text = new System.Text.StringBuilder();
+        foreach (var staged in await StagedRowsAsync(connection, transaction, tradeId, cancellationToken))
+            foreach (var item in await _items.TreeAsync(connection, transaction, staged.ItemId, cancellationToken))
+                text.Append(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{item.Id}:{item.TypeId}:{item.LocationId}:{item.Flag}:{item.Quantity}:{item.Singleton}:{item.BlueprintCopy}:{item.BlueprintRuns}:{item.MaterialEfficiency}:{item.TimeEfficiency};");
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private async Task SetAcceptedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long tradeId, bool initiator, string contents, CancellationToken cancellationToken)
+    {
+        var column = initiator ? "initiator_accepted" : "target_accepted";
+        await using var command = new NpgsqlCommand($"UPDATE {_schema}.sessions SET {column} = true, accepted_contents = $2 WHERE trade_id = $1", connection, transaction)
+        {
+            Parameters = { new() { Value = tradeId }, new() { Value = contents } },
         };
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

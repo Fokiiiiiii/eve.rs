@@ -192,6 +192,7 @@ public class HealthTests
 
         Assert.Equal("Restored full shields, armor, hull, capacitor, and fitted modules on your active ship.", message);
         Assert.Equal(1, rig.Health.Healed);
+        Assert.Equal(Eve.Fitting.ShipCondition.Full, await rig.Modules.ShipConditionAsync(shipId));
         var events = Events.Of(flying);
         // the modules' hulls (a notification each), then the heat of the slots: nothing of the ship's items, they did not move
         Assert.Equal(["OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnModuleAttributeChanges"], Names(events));
@@ -199,6 +200,27 @@ public class HealthTests
         Assert.Equal([1175L, 1176L, 1177L], heat.Select(l => Id(l.Items[3])));
         Assert.All(heat, l => Assert.Equal((shipId, 0.0, true), (Id(l.Items[2]), Number(l.Items[5]), l.Items[6] is PyNone)));
         Assert.Equal(modules, ((PyList)events[0].Args[0]).Items.Cast<PyTuple>().Select(l => Id(l.Items[2])).Concat(((PyList)events[1].Args[0]).Items.Cast<PyTuple>().Select(l => Id(l.Items[2]))).Concat(((PyList)events[2].Args[0]).Items.Cast<PyTuple>().Select(l => Id(l.Items[2]))));
+    }
+
+    [PgFact]
+    public async Task Docking_after_a_space_heal_preserves_the_new_damage_reported_at_docking()
+    {
+        var (rig, character, session, _, shipId, _) = await DockedAsync();
+        await using var _ = rig;
+        await rig.SlashAsync(session, "/dmg heavy");
+        Assert.NotNull((await rig.Ships.UndockAsync(character.CharacterId)).Moved);
+        var flying = Rig.Session(character.CharacterId, id: 2, station: null);
+        flying.Set("solarsystemid", new PyInt(30100032));
+        flying.Set("shipid", new PyLong(shipId));
+        rig.Health.Condition = new SpaceCondition(0.35, 1, 1, 0.6);
+        var atDock = new Eve.Fitting.ShipCondition(0, .8, .75, .1, false);
+        rig.Health.AfterHeal = async () =>
+        {
+            Assert.NotNull((await rig.Ships.DockAsync(character.CharacterId, Rig.Station, atDock)).Moved);
+        };
+
+        Assert.StartsWith("Restored full shields", await rig.SlashAsync(flying, "/heal"));
+        Assert.Equal(atDock, await rig.Modules.ShipConditionAsync(shipId));
     }
 
     [PgFact]

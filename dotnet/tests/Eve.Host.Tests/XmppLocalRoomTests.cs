@@ -218,7 +218,7 @@ public sealed class XmppLocalRoomTests
 
         var beforeInitialPresence = output.Count;
         client.OnStanza(Parse("<presence><show/></presence>"));
-        var availability = Parse(Assert.Single(output.Skip(beforeInitialPresence)));
+        var availability = Parse(output[beforeInitialPresence]);
         Assert.Equal("presence", availability.Name);
         Assert.Equal("42@chat.example/client-42", availability.Attribute("from"));
         Assert.Equal(availability.Attribute("from"), availability.Attribute("to"));
@@ -231,6 +231,51 @@ public sealed class XmppLocalRoomTests
         Assert.Equal("403", error.Attribute("code"));
         Assert.NotNull(error.Child("forbidden"));
         Assert.Null(error.Child("not-authorized"));
+    }
+
+    [Theory]
+    [InlineData("login")]
+    [InlineData("jump")]
+    [InlineData("restart")]
+    [InlineData("replacement")]
+    public void Current_local_accepts_messages_without_an_explicit_join(string scenario)
+    {
+        var sessions = new ConnectedSessions();
+        var session = Character(42, "token", 30_000_142);
+        session.UserId = 17;
+        session.Set("stationid", new PyInt(60_000_001));
+        sessions.AddExclusive(session);
+        var settings = new XmppChatSettings("chat.example", "127.0.0.1");
+        var hub = new XmppChatHub(sessions, settings);
+        var output = new List<string>();
+        var client = Connect(hub, 42, "token", output);
+        client.OnStanza(Parse("<presence/>"));
+
+        var system = 30_000_142;
+        if (scenario == "jump")
+        {
+            system = 30_000_143;
+            session.Change(("solarsystemid2", new PyInt(system)), ("stationid", PyNone.Instance),
+                ("solarsystemid", new PyInt(system)));
+        }
+        if (scenario == "restart")
+        {
+            client.OnClosed();
+            hub = new XmppChatHub(sessions, settings);
+            client = Connect(hub, 42, "token", output);
+        }
+        if (scenario == "replacement")
+        {
+            var replacement = Character(42, "new-token", system);
+            replacement.UserId = 17;
+            Assert.Same(session, sessions.AddExclusive(replacement));
+            client = Connect(hub, 42, "new-token", output);
+        }
+
+        client.OnStanza(Parse($"<message id='hello' type='groupchat' to='local_{system}@conference.chat.example'><body>hello</body></message>"));
+        var response = Parse(Assert.Single(output, stanza => stanza.Contains("id='hello'", StringComparison.Ordinal)));
+        Assert.Equal("groupchat", response.Attribute("type"));
+        Assert.Equal("hello", response.Child("body")?.Text);
     }
 
     [Fact]
@@ -454,29 +499,30 @@ public sealed class XmppLocalRoomTests
     }
 
     [Fact]
-    public void A_connection_cannot_join_more_than_thirty_two_rooms()
+    public void Local_membership_does_not_use_the_optional_room_limit()
     {
         var sessions = new ConnectedSessions();
-        var session = Character(45, "many-rooms-token", 10_000);
+        var session = Character(45, "many-rooms-token", 30_000_142);
         sessions.Add(session);
         var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"));
         var output = new List<string>();
         var client = Connect(hub, 45, "many-rooms-token", output);
 
-        for (var index = 0; index < 32; index++)
+        for (var index = 1; index <= 32; index++)
         {
-            var systemId = 10_000 + index;
-            session.Set("solarsystemid2", new PyInt(systemId));
-            client.OnStanza(Parse($"<presence to='local_{systemId}@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-            Assert.Contains(output, item => item.Contains($"from='local_{systemId}@conference.chat.example/45'", StringComparison.Ordinal)
+            var room = hub.EnsureResourceWarsChannel(index);
+            client.OnStanza(Parse($"<presence to='{room}@conference.chat.example/Pilot'/>"));
+            Assert.Contains(output, item => item.Contains($"from='{room}@conference.chat.example/45'", StringComparison.Ordinal)
                 && item.Contains("status code='110'", StringComparison.Ordinal));
         }
 
-        const long excessSystem = 20_000;
-        session.Set("solarsystemid2", new PyInt(excessSystem));
-        client.OnStanza(Parse($"<presence to='local_{excessSystem}@conference.chat.example/Pilot'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+        client.OnStanza(Parse("<message id='local' type='groupchat' to='local_30000142@conference.chat.example'><body>hello</body></message>"));
+        Assert.Equal("groupchat", Parse(Assert.Single(output, item => item.Contains("id='local'", StringComparison.Ordinal))).Attribute("type"));
+
+        var excessRoom = hub.EnsureResourceWarsChannel(33);
+        client.OnStanza(Parse($"<presence to='{excessRoom}@conference.chat.example/Pilot'/>"));
         var rejection = Parse(Assert.Single(output, item => item.Contains(
-            $"from='local_{excessSystem}@conference.chat.example/Pilot'", StringComparison.Ordinal)));
+            $"from='{excessRoom}@conference.chat.example/Pilot'", StringComparison.Ordinal)));
         Assert.Equal("error", rejection.Attribute("type"));
         Assert.NotNull(rejection.Child("error")?.Child("resource-constraint"));
     }

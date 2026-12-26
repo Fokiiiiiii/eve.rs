@@ -95,8 +95,9 @@ public sealed partial class CharacterShips
         HealActiveShipAsync(characterId, null, cancellationToken);
 
     /// <summary>Mends only the notified ship while it remains the character's active ship.</summary>
-    public Task<ConditionChanged?> HealAsync(long characterId, long expectedShipId, CancellationToken cancellationToken) =>
-        expectedShipId > 0 ? HealActiveShipAsync(characterId, expectedShipId, cancellationToken) : Task.FromResult<ConditionChanged?>(null);
+    public Task<ConditionChanged?> HealAsync(long characterId, long expectedShipId, CancellationToken cancellationToken,
+        long? beforeSpaceHealRevision = null) =>
+        expectedShipId > 0 ? HealActiveShipAsync(characterId, expectedShipId, cancellationToken, beforeSpaceHealRevision) : Task.FromResult<ConditionChanged?>(null);
 
     /// <summary>Mends a module owned by the character, leaving every other ship and module untouched.</summary>
     public async Task<ModuleConditionChanged?> HealModuleAsync(long characterId, long moduleId, long? expectedActiveShipId = null, CancellationToken cancellationToken = default)
@@ -134,19 +135,28 @@ public sealed partial class CharacterShips
         return new ModuleConditionChanged(module, before, after);
     }
 
-    private async Task<ConditionChanged?> HealActiveShipAsync(long characterId, long? expectedShipId, CancellationToken cancellationToken)
+    private async Task<ConditionChanged?> HealActiveShipAsync(long characterId, long? expectedShipId, CancellationToken cancellationToken,
+        long? beforeSpaceHealRevision = null)
     {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
         if (await ActiveShipAsync(characterId, cancellationToken) is not var (ship, fitted, owner)
             || expectedShipId is { } expected && ship.Id != expected)
         {
             return null;
         }
-        var before = await modules.ShipConditionAsync(ship.Id, cancellationToken);
-        var beforeModules = await modules.ModuleConditionsAsync(fitted.Select(m => m.Id), cancellationToken);
-        if (expectedShipId is { } boundShip && (await characters.GetAsync(characterId, cancellationToken))?.ShipId != boundShip)
-            return null;
+        var before = await modules.ShipConditionAsync(connection, transaction, ship.Id, cancellationToken);
+        var beforeModules = await modules.ModuleConditionsAsync(connection, transaction, fitted.Select(m => m.Id), cancellationToken);
         var after = ShipCondition.Full with { Incapacitated = before.Incapacitated };
-        await modules.SetShipConditionAsync(ship.Id, after, cancellationToken);
+        if (beforeSpaceHealRevision is { } revision && ship.Flag != InSpaceFlag)
+        {
+            // Docking may already have committed a newer simulation snapshot.
+            if (!await modules.TrySetShipConditionAsync(connection, transaction, ship.Id, revision, after, cancellationToken))
+                after = before;
+        }
+        else
+            await modules.SetShipConditionAsync(connection, transaction, ship.Id, after, cancellationToken);
         var changes = new List<ModuleConditionChanged>();
         var kept = new Dictionary<long, ModuleCondition>();
         foreach (var module in fitted)
@@ -159,9 +169,8 @@ public sealed partial class CharacterShips
             kept[module.Id] = ModuleCondition.Mended;
             changes.Add(new ModuleConditionChanged(module, was, ModuleCondition.Mended));
         }
-        if (expectedShipId is { } boundModulesShip && (await characters.GetAsync(characterId, cancellationToken))?.ShipId != boundModulesShip)
-            return null;
-        await modules.SetModuleConditionsAsync(kept, cancellationToken);
+        await modules.SetModuleConditionsAsync(connection, transaction, kept, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new ConditionChanged(ship, before, after, changes, owner.SolarSystemId);
     }
 

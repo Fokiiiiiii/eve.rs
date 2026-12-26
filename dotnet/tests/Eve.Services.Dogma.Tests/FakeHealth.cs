@@ -7,17 +7,19 @@ internal sealed class FakeHealth : ISpaceHealth
     public SpaceCondition? Condition { get; set; }
 
     public int Healed { get; private set; }
+    public Func<Task>? AfterHeal { get; set; }
 
     public Task<SpaceCondition?> ConditionAsync(ClientSession session, CancellationToken cancellationToken) => Task.FromResult(Condition);
 
-    public Task<bool> HealAsync(ClientSession session, CancellationToken cancellationToken)
+    public async Task<bool> HealAsync(ClientSession session, CancellationToken cancellationToken)
     {
         if (Condition is null)
         {
-            return Task.FromResult(false);
+            return false;
         }
         Healed++;
         Condition = new SpaceCondition(0, 1, 1, 0);
-        return Task.FromResult(true);
+        if (AfterHeal is not null) await AfterHeal();
+        return true;
     }
 }

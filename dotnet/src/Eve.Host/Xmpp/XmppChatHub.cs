@@ -38,7 +38,7 @@ public sealed class XmppLink
     public string Resource { get; }
     public string Domain { get; }
     internal CharMgrChatUserData? ChatUserData { get; }
-    internal bool FollowsLocalRoom { get; set; }
+    internal bool FollowsLocalRoom { get; set; } = true;
 
     /// <summary>The full JID the client bound (<c>charid@domain/resource</c>).</summary>
     public string Jid => $"{CharacterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}@{Domain}/{Resource}";
@@ -373,6 +373,13 @@ public sealed partial class XmppChatHub
             if (CanAccessRoom(session, characterId, room))
                 TryJoinRoom(link, room, Format(characterId), "", out _);
         }
+    }
+
+    internal void JoinCurrentLocalRoom(XmppLink link)
+    {
+        lock (_gate)
+            if (SessionOf(link.CharacterId) is { } session && LocalRoom(session) is { } room)
+                TryJoinRoom(link, room, Format(link.CharacterId), "", out _);
     }
 
     internal void JoinCurrentCorporationRoom(XmppLink link, bool clearMissingMotd = false)

@@ -1036,6 +1036,42 @@ public sealed class AgentMissionServiceTests
         Assert.True(called);
     }
 
+    [Fact]
+    public async Task Dungeon_warp_uses_the_active_entry_instead_of_treating_the_bookmarks_system_as_a_ball()
+    {
+        const long agent = 201;
+        var state = JsonNode.Parse("""
+            {"missionsByAgentID":{"201":{"status":"accepted","missionSystemID":30000142,"bookmarkIDsByRole":{"dungeon":71}}}}
+            """)!.AsObject();
+        var bookmark = JsonNode.Parse("""
+            {"locationID":30000142,"x":11,"y":22,"z":33,"metadata":{"role":"dungeon","agentID":201,"solarsystemID":30000142}}
+            """)!.AsObject();
+        AgentMissionTravelTarget? destination = null;
+        var service = new AgentMissionService(
+            (_, _) => ValueTask.FromResult<JsonObject?>(state),
+            (_, _, _) => ValueTask.FromResult<IReadOnlyDictionary<long, JsonObject>>(new Dictionary<long, JsonObject> { [71] = bookmark }),
+            (_, _) => ValueTask.FromResult<JsonArray?>(null),
+            rpcCallbacks: new AgentMissionRpcCallbacks(ReadAgents: _ => MissionAgents(agent),
+                ReadMissionDungeon: (_, _, _, _) => ValueTask.FromResult<MissionDungeonLocation?>(new(30000142, 41, 42, 43)),
+                TravelToLocation: (_, target, _, _, _, _, _) =>
+                {
+                    destination = target;
+                    return ValueTask.CompletedTask;
+                }));
+        var session = new ClientSession();
+        session.Change(("charid", new PyLong(101)), ("solarsystemid2", new PyInt(30000142)));
+        var binding = await service.CallAsync(RpcCall("MachoBindObject", session, new PyLong(agent), PyNone.Instance));
+
+        Assert.Equal(PyNone.Instance, await service.CallAsync(new ServiceCall
+        {
+            Method = "WarpToLocation",
+            Session = session,
+            BoundObjectId = Assert.Single(BoundObjects.Registrations(binding)).Oid,
+            Args = [new PyStr("dungeon"), new PyInt(0), new PyReal(0), PyBool.False, PyNone.Instance, new PyDict([])],
+        }));
+        Assert.Equal(new AgentMissionTravelTarget(30000142, null, 41, 42, 43), destination);
+    }
+
     private static AgentMissionService CreateAgentRpcService(
         Func<long, CancellationToken, ValueTask<JsonObject?>>? readMissionState = null,
         AgentMissionRpcCallbacks? rpcCallbacks = null) =>

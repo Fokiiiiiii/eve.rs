@@ -139,6 +139,9 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
     [Method("ReportSlashCommandUsage")]
     public ValueTask<PyValue> ReportSlashCommandUsage(ServiceCall call) => ValueTask.FromResult<PyValue>(PyNone.Instance);
 
+    private static bool MayRun(ClientSession session, Command command, bool legacy) =>
+        (legacy && !command.Strict && command.Roles != Staff) || GameMasterRoles.Has(session, command.Roles);
+
     private static bool IsBlueprintGrant(string argument) =>
         argument.Length > 0 && char.IsAsciiDigit(argument[0]);
 
@@ -148,22 +151,25 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
     {
         var legacy = hasLegacyAccess?.Invoke(call.Session) == true;
         var text = (JsSemantics.StringValue(call.Arg(0)) ?? "").Trim();
-        if (text == "/")
+        var space = text.IndexOfAny([' ', '\t']);
+        var name = "/" + (space < 0 ? text : text[..space]).TrimStart('/').ToLowerInvariant();
+        if (text == "/" || name == "/help")
         {
             if (!legacy && !GameMasterRoles.Has(call.Session, Staff | Petitionee | Banning | AccountManagement | RoleAdmin | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers))
                 return new PyStr(NotGameMaster);
-            var names = _commands.Where(entry => (legacy && !entry.Value.Strict) || GameMasterRoles.Has(call.Session, entry.Value.Roles))
+            var names = _commands.Where(entry => MayRun(call.Session, entry.Value, legacy))
                 .OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => $"'{entry.Key[1..]}'");
-            throw MachoErrors.ThrowUserError("", ("reason", new PyStr($"Commands: [{string.Join(", ", names)}]")));
+            var catalog = new PyStr($"Commands: [{string.Join(", ", names)}]");
+            if (name == "/help")
+                return catalog;
+            throw MachoErrors.ThrowUserError("", ("reason", catalog));
         }
-        var space = text.IndexOfAny([' ', '\t']);
-        var name = "/" + (space < 0 ? text : text[..space]).TrimStart('/').ToLowerInvariant();
         var argument = space < 0 ? "" : text[(space + 1)..].Trim();
         if (!_commands.TryGetValue(name, out var command))
             return legacy || GameMasterRoles.Has(call.Session, Staff | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers)
                 ? new PyStr($"Unknown command: {text}. Use /help.")
                 : new PyStr(NotGameMaster);
-        if ((!legacy || command.Strict || command.Roles == Staff) && !GameMasterRoles.Has(call.Session, command.Roles))
+        if (!MayRun(call.Session, command, legacy))
             return new PyStr(NotGameMaster);
         if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
         {

@@ -62,6 +62,18 @@ public class SlashCatalogTests
         Assert.Equal("Commands: ['dmg', 'heal', 'repair', 'repairmodules']", await CatalogAsync(Service(), command));
     }
 
+    [Theory]
+    [InlineData("/help")]
+    [InlineData("  /HELP  ")]
+    [InlineData("help")]
+    public async Task Help_lists_the_callers_available_commands(string command)
+    {
+        var session = new ClientSession();
+        session.Set("accountRole", new PyLong(GameMasterRoles.HealSelf));
+        var help = Assert.IsType<PyStr>(await CallAsync(Service(items: true), command, session));
+        Assert.Equal("Commands: ['heal', 'repair', 'repairmodules']", help.Value);
+    }
+
     [Fact]
     public async Task Catalog_lists_only_commands_with_wired_handlers()
     {
@@ -89,7 +101,6 @@ public class SlashCatalogTests
     [InlineData("/fit")]
     [InlineData("/unfit")]
     [InlineData("/giveskill")]
-    [InlineData("/help")]
     [InlineData("")]
     public async Task Unwired_and_unimplemented_commands_still_answer_unknown(string command)
     {

@@ -1618,6 +1618,27 @@ public sealed partial class InvBrokerService(
         return mergedAny ? PyBool.True : None;
     }
 
+    [Method("QALockItem")]
+    public ValueTask<PyValue> QALockItem(ServiceCall call) => SetQaItemLockAsync(call, locked: true);
+
+    [Method("QAUnlockItem")]
+    public ValueTask<PyValue> QAUnlockItem(ServiceCall call) => SetQaItemLockAsync(call, locked: false);
+
+    private async ValueTask<PyValue> SetQaItemLockAsync(ServiceCall call, bool locked)
+    {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Gml | GameMasterRoles.WorldMod);
+        if (ContextOf(call) is not { Kind: Kind.Hangar or Kind.CorporationOffice or Kind.Container or Kind.Ship or Kind.Structure } context
+            || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+            return None;
+        var office = context.Kind == Kind.CorporationOffice ? await CurrentOfficeAsync(context, call.Session, call.Cancellation) : null;
+        if (context.Kind == Kind.CorporationOffice && office is null)
+            return None;
+        await items.SetQaLockAsync(itemId,
+            item => office is null ? item.LocationId == context.ItemId : MatchesOfficeSource(item, office),
+            locked, call.Cancellation);
+        return None;
+    }
+
     [Method("StackAll")]
     public async ValueTask<PyValue> StackAll(ServiceCall call)
     {

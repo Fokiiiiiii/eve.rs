@@ -185,11 +185,20 @@ public sealed partial class XmppChatHub
                 return new("not-authorized", "room password missing or incorrect");
             var key = (room, link.CharacterId);
             var isCorporationRoom = room == CorporationRoom(session);
-            if (!isCorporationRoom && !_occupants.ContainsKey(key)
-                && _occupants.Keys.Count(item => item.CharacterId == link.CharacterId) >= MaxRoomJoinsPerConnection)
+            var isLocalRoom = LocalChatRooms.IsLocalRoom(room);
+            var isAutomaticRoom = isCorporationRoom || isLocalRoom;
+            if (!isAutomaticRoom && !_occupants.ContainsKey(key)
+                && _occupants.Keys.Count(item => item.CharacterId == link.CharacterId
+                    && !LocalChatRooms.IsLocalRoom(item.Room)) >= MaxRoomJoinsPerConnection)
                 return new("resource-constraint", "room join limit reached for character");
-            if (LocalChatRooms.IsLocalRoom(room))
+            if (isLocalRoom)
+            {
                 link.FollowsLocalRoom = true;
+                var staleLocalRooms = _occupants.Keys.Where(item => item.CharacterId == link.CharacterId
+                    && item.Room != room && LocalChatRooms.IsLocalRoom(item.Room)).ToArray();
+                foreach (var stale in staleLocalRooms)
+                    LeaveRoom(link, stale.Room, rememberHistory: false);
+            }
             if (_occupants.TryGetValue(key, out var current))
             {
                 if (!ReferenceEquals(current.Link, link))
@@ -208,12 +217,12 @@ public sealed partial class XmppChatHub
                     historySeconds = RoomHistoryRetentionSeconds;
                 }
             }
-            // An explicit corporation join can follow automatic membership; replay its roster to this client.
-            if (!alreadyJoined || isCorporationRoom && requestId is not null)
+            // An explicit join can follow automatic membership; replay its roster to this client.
+            if (!alreadyJoined || isAutomaticRoom && requestId is not null)
                 occupants = _occupants.Where(pair => pair.Key.Room == room && pair.Key.CharacterId != link.CharacterId
                     && IsDiscoverableOccupant(pair, delayed)).Select(pair => pair.Value).ToArray();
 
-            if (alreadyJoined && (!isCorporationRoom || requestId is null))
+            if (alreadyJoined && (!isAutomaticRoom || requestId is null))
             {
                 if (requestId is not null)
                     link.Send(Presence(room, self, link.Jid, selfPresence: true, requestId: requestId));
@@ -324,14 +333,14 @@ public sealed partial class XmppChatHub
                 ? "character is muted in the player room" : "player room requires speaking membership");
 
         // The window can send before the explicit join arrives or after the old stream is replaced.
-        var isCorporationRoom = room == CorporationRoom(session);
-        if (isCorporationRoom)
+        var isAutomaticRoom = room == CorporationRoom(session) || LocalChatRooms.IsLocalRoom(room);
+        if (isAutomaticRoom)
         {
             bool joined;
             lock (_gate)
                 joined = _occupants.TryGetValue((room, link.CharacterId), out var occupant) && ReferenceEquals(occupant.Link, link);
             if (!joined && JoinRoomRefusal(link, room, Format(link.CharacterId), "", out _) is { } joinRefusal)
-                return (RoomMessageResult.Forbidden, $"implicit corporation join: {joinRefusal.Reason}");
+                return (RoomMessageResult.Forbidden, $"implicit room join: {joinRefusal.Reason}");
         }
 
         XmppOccupant sender;
@@ -343,7 +352,7 @@ public sealed partial class XmppChatHub
         {
             if (!_linkByCharacter.TryGetValue(link.CharacterId, out var bound) || !ReferenceEquals(bound, link))
                 return (RoomMessageResult.Forbidden, "XMPP link is no longer bound for character");
-            if (isCorporationRoom && RoomAccessRefusal(SessionOf(link.CharacterId), link.CharacterId, room) is { } currentRefusal)
+            if (isAutomaticRoom && RoomAccessRefusal(SessionOf(link.CharacterId), link.CharacterId, room) is { } currentRefusal)
                 return (RoomMessageResult.Forbidden, currentRefusal);
             if (!_occupants.TryGetValue((room, link.CharacterId), out sender!))
                 return (RoomMessageResult.Forbidden, "character is not an occupant of the room");

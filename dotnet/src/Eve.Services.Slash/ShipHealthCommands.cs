@@ -108,16 +108,23 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         {
             return "Select a character before using /heal.";
         }
-        var inSpace = session.GetInt("stationid") is null && session.GetInt("solarsystemid") is not null;
-        if (inSpace && (space is null || !await space.HealAsync(session, cancellationToken)))
-        {
-            return "Your ship is not loaded in space yet.";
-        }
+        var inSpace = session.DockedLocationId is null && session.GetInt("solarsystemid") is not null;
         var snapshot = await ships.LoadAsync(characterId, cancellationToken);
-        if (snapshot is null || await ships.HealAsync(characterId, cancellationToken) is not { } changed)
-        {
+        if (snapshot is null)
             return "Active ship not found.";
+
+        long? revision = null;
+        if (inSpace)
+        {
+            var shipId = snapshot.Ship.Id;
+            if (space is null || session.GetInt("shipid") is { } flyingShipId && flyingShipId != shipId)
+                return "Your ship is not loaded in space yet.";
+            revision = await ships.ShipConditionRevisionAsync(shipId, cancellationToken);
+            if (!await space.HealAsync(session, cancellationToken))
+                return "Your ship is not loaded in space yet.";
         }
+        if (await ships.HealAsync(characterId, snapshot.Ship.Id, inSpace ? CancellationToken.None : cancellationToken, revision) is not { } changed)
+            return "Active ship not found.";
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         // a module that lost hull is told how much it has now; the reference tells each of them in a notification of its own
         foreach (var module in changed.Modules)

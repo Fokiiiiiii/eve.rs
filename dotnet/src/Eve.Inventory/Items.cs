@@ -497,6 +497,27 @@ public sealed partial class PgItemStore
             throw new InvalidOperationException("ITEM_LOCKED");
     }
 
+    public async Task SetQaLockAsync(long itemId, Func<Item, bool> isInInventory, bool locked,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await LockAndGetAsync(connection, transaction, itemId, cancellationToken) is not { } item
+            || !isInInventory(item) || await IsInCustodyAsync(connection, transaction, item, cancellationToken))
+            return;
+
+        // Only a QA lock can be removed here. Votes and industry jobs own their locks.
+        var predicate = locked ? "NOT blueprint_locked" : "qa_locked";
+        await using var command = new NpgsqlCommand(
+            $"UPDATE {_schema}.items SET blueprint_locked=$2, qa_locked=$2 WHERE id=$1 AND {predicate}",
+            connection, transaction)
+        {
+            Parameters = { new() { Value = itemId }, new() { Value = locked } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     public async Task SetBlueprintLockedAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -513,7 +534,7 @@ public sealed partial class PgItemStore
             throw new InvalidOperationException(locked ? "ITEM_ALREADY_LOCKED" : "ITEM_NOT_LOCKED");
 
         await using var command = new NpgsqlCommand(
-            $"UPDATE {_schema}.items SET blueprint_locked=$3 WHERE id=$1 AND owner_id=$2",
+            $"UPDATE {_schema}.items SET blueprint_locked=$3 WHERE id=$1 AND owner_id=$2 AND NOT qa_locked",
             connection, transaction)
         {
             Parameters =
@@ -550,7 +571,7 @@ public sealed partial class PgItemStore
             throw new InvalidOperationException(locked ? "INDUSTRY_BLUEPRINT_ALREADY_LOCKED" : "INDUSTRY_BLUEPRINT_NOT_LOCKED");
 
         await using var command = new NpgsqlCommand(
-            $"UPDATE {_schema}.items SET blueprint_locked=$2 WHERE id=$1 AND owner_id=$3",
+            $"UPDATE {_schema}.items SET blueprint_locked=$2 WHERE id=$1 AND owner_id=$3 AND NOT qa_locked",
             connection, transaction)
         {
             Parameters =

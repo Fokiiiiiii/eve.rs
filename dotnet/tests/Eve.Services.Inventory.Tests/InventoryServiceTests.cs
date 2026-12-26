@@ -300,6 +300,34 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task Qa_item_locks_use_the_bound_inventory_and_persist_without_unlocking_other_locks()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var session = Rig.Session();
+        var hangar = await rig.HangarAsync(session);
+        var item = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 100);
+        var argument = InventoryWire.Id(item);
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.CallAsync(session, "QALockItem", hangar, argument));
+        Assert.False((await rig.Items.GetAsync(item))!.BlueprintLocked);
+        session.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
+        Assert.Same(PyNone.Instance, await rig.CallAsync(session, "QALockItem", hangar, argument));
+        Assert.True((await rig.Items.GetAsync(item))!.BlueprintLocked);
+        Assert.Same(PyNone.Instance, await rig.CallAsync(session, "QAUnlockItem", hangar, argument));
+        Assert.False((await rig.Items.GetAsync(item))!.BlueprintLocked);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.SetJobBlueprintLockedAsync(connection, transaction, Rig.Character, item,
+                Rig.Tritanium, Rig.Station, ItemFlags.Hangar, false, true, relicStack: true);
+            await transaction.CommitAsync();
+        }
+        await rig.CallAsync(session, "QAUnlockItem", hangar, argument);
+        Assert.True((await rig.Items.GetAsync(item))!.BlueprintLocked);
+    }
+
+    [PgFact]
     public async Task Each_bound_inventory_has_its_own_name()
     {
         await using var rig = await Rig.CreateAsync();

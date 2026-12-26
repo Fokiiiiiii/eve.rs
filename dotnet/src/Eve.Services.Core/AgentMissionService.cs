@@ -293,6 +293,10 @@ public sealed class AgentMissionService(
         call.Cancellation.ThrowIfCancellationRequested();
         var mission = state?["missionsByAgentID"]?[agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)] as JsonObject;
 
+        if (role == "dungeon" && mission is not null && rpcCallbacks?.ReadMissionDungeon is { } readDungeon &&
+            await readDungeon(characterId, agentId, mission, call.Cancellation) is { X: { } x, Y: { } y, Z: { } z } site)
+            return new AgentMissionTravelTarget(site.SolarSystemId, null, x, y, z);
+
         if (mission?["bookmarkIDsByRole"] is JsonObject roleBookmarks &&
             Positive(roleBookmarks[role]) is > 0 and var bookmarkId)
         {
@@ -303,15 +307,18 @@ public sealed class AgentMissionService(
                 Positive(bookmark["metadata"]?["agentID"]) == agentId)
             {
                 if (TravelTarget(bookmark, bookmark["metadata"] as JsonObject) is { } bookmarkTarget)
-                    return bookmarkTarget;
+                {
+                    if (role != "dungeon")
+                        return bookmarkTarget;
+                    // Dungeon bookmarks can name the system as their location; only coordinates identify the entry.
+                    if (bookmarkTarget is { X: not null, Y: not null, Z: not null })
+                        return bookmarkTarget with { ItemId = null };
+                }
             }
         }
 
         if (role == "dungeon")
         {
-            if (mission is not null && rpcCallbacks?.ReadMissionDungeon is { } readDungeon &&
-                await readDungeon(characterId, agentId, mission, call.Cancellation) is { X: { } x, Y: { } y, Z: { } z } site)
-                return new AgentMissionTravelTarget(site.SolarSystemId, null, x, y, z);
             var point = mission?["missionPosition"] as JsonObject;
             return TravelPoint(point, Positive(mission?["missionSystemID"]));
         }

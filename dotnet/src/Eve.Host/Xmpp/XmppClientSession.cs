@@ -92,6 +92,7 @@ internal sealed class XmppClientSession(XmppChatHub hub, Action<string> send, Ac
                 // The retail handler announces login on the first response after sending initial presence.
                 send($"<presence from='{jid}' to='{jid}'/>");
                 hub.JoinCurrentCorporationRoom(ready);
+                hub.JoinCurrentLocalRoom(ready);
             }
             return;
         }

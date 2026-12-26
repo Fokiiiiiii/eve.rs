@@ -81,7 +81,7 @@ public sealed partial class PgItemStore
             var owner = newOwnerId ?? item.OwnerId;
             var keep = keepLock && owner == item.OwnerId;
             await using (var command = new NpgsqlCommand(
-                $"UPDATE {_schema}.items SET owner_id = $2, location_id = $3, flag = $4, blueprint_locked = $5 WHERE id = $1", connection, transaction)
+                $"UPDATE {_schema}.items SET owner_id = $2, location_id = $3, flag = $4, blueprint_locked = $5, qa_locked = qa_locked AND $5 WHERE id = $1", connection, transaction)
             {
                 Parameters = { new() { Value = id }, new() { Value = owner }, new() { Value = locationId }, new() { Value = flag }, new() { Value = keep } },
             })

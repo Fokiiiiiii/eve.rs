@@ -306,13 +306,13 @@ public sealed class IndustryJobPersistenceTests
         var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
         await rig.Give(owner, Material, 86);
         var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.DeleteItem(blueprint));
+        var error = await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => rig.DeleteItem(blueprint));
         Assert.Equal("ITEM_LOCKED", error.Message);
 
         rig.Now += ((await rig.JobRow(jobId)).Seconds + 1) * 1000L;
         await rig.Scheduler.RunDueAsync();
         Assert.Equal(IndustryReadyJobs.StatusReady, (await rig.JobRow(jobId)).Status);
-        error = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.DeleteItem(blueprint));
+        error = await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => rig.DeleteItem(blueprint));
         Assert.Equal("ITEM_LOCKED", error.Message);
         await rig.Complete(owner, jobId);
         Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);

@@ -117,7 +117,7 @@ public class CustodyTests
             {
                 await using var connection = await source.OpenConnectionAsync();
                 await using var transaction = await connection.BeginTransactionAsync();
-                await Assert.ThrowsAsync<InvalidOperationException>(() => mutation(connection, transaction));
+                await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => mutation(connection, transaction));
                 await transaction.RollbackAsync();
             }
 

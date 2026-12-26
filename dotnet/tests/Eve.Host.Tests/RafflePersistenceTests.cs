@@ -235,9 +235,9 @@ public sealed class RafflePersistenceTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var tx = await connection.BeginTransactionAsync())
             {
-                await Assert.ThrowsAsync<InvalidOperationException>(() => items.CreateAsync(connection, tx,
+                await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => items.CreateAsync(connection, tx,
                     new NewItem(34, seller, modulePrize, ItemFlags.Hangar, 1)));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => items.MoveAsync(connection, tx, movable, modulePrize, ItemFlags.Hangar));
+                await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => items.MoveAsync(connection, tx, movable, modulePrize, ItemFlags.Hangar));
                 await tx.RollbackAsync();
             }
             Assert.Equal(station, (await items.GetAsync(movable))!.LocationId);
@@ -303,7 +303,7 @@ public sealed class RafflePersistenceTests
             Assert.Equal(ItemFlags.RaffleEscrow, escrow.Flag);
             await using (var connection = await source.OpenConnectionAsync())
             await using (var tx = await connection.BeginTransactionAsync())
-                await Assert.ThrowsAsync<InvalidOperationException>(() => items.DeleteAsync(connection, tx, prizeId));
+                await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => items.DeleteAsync(connection, tx, prizeId));
             for (var number = 0; number < 8; number++)
                 await store.BuyTicketAsync(id, buyer, number, now);
             var repeat = await store.BuyTicketAsync(id, buyer, 7, now);

@@ -28,7 +28,7 @@ public sealed class ItemLockTests
         Assert.Equal([itemId], (await store.LockedItemsAsync(corporation.Id, LocationId)).Select(item => item.ItemId));
         Assert.Equal([LocationId], await store.LockedItemLocationsAsync(corporation.Id));
         Assert.Equal([new ItemLockChange(itemId, corporation.Id, LocationId, true)], changes);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => MoveAsync(rig, itemId));
+        await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => MoveAsync(rig, itemId));
 
         // a vote that is not passed when it ends releases the lock
         rig.Now += 3 * 24L * 60 * 60 * 1000;

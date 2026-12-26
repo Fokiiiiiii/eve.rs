@@ -748,7 +748,7 @@ public sealed class CorporationOfficeTests
         };
 
         // a Director's own un-rent respects the lock; the unpaid office goes
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ImpoundAsync(askedByCorporation: true));
+        await Assert.ThrowsAsync<Eve.Inventory.ItemLockedException>(() => ImpoundAsync(askedByCorporation: true));
         Assert.Single(await rig.OfficeStore.ForCorporationAsync(corporation.Id));
         await ImpoundAsync(askedByCorporation: false);
 

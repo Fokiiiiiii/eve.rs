@@ -161,6 +161,56 @@ internal sealed class PersistenceSovHubGateway(
             ? [.. ReadView(hub, solarSystemId, system).Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline).Select(upgrade => upgrade.Definition.TypeId)]
             : [];
 
+    internal SovWorkforce? ReadWorkforce(long hubId, Eve.Universe.StargateGraph gates)
+    {
+        if (FindSystem(hubId) is not { } hub) return null;
+        var alliance = Integer(hub.Row["allianceID"]);
+        var systems = cache.Read(Table, "/systems").Data as JsonObject;
+        var hooks = cache.Read(Table, "/skyhooks").Data as JsonObject;
+
+        JsonObject? Peer(long id) => alliance > 0 && systems?[Key(id)] is JsonObject row &&
+            Integer(row["allianceID"]) == alliance && Integer(row["infrastructureHubID"]) > 0
+            ? row["workforceConfiguration"] as JsonObject : null;
+        static long Destination(JsonObject? config) => Integer(config?["destinationSystemID"] ?? config?["destinationSolarSystemID"]);
+        static string Mode(JsonObject? config) => config?["mode"]?.ToString() ??
+            (Destination(config) > 0 ? "export" : config?["sourceSystemIDs"] is JsonArray ? "import" : "inactive");
+        static IEnumerable<long> Sources(JsonObject? config) =>
+            (config?["sourceSystemIDs"] as JsonArray ?? []).Select(Integer).Where(id => id > 0).Distinct();
+        ulong Reserve(long id, JsonObject? config) => (ulong)Math.Min(Math.Max(0, Integer(config?["amount"])),
+            PersistenceSovFwReadModel.ActiveSkyhookWorkforce(hooks, id));
+
+        // Only transit hubs may relay a link. The destination must also accept this source.
+        bool Linked(long from, long to)
+        {
+            if (from == to || from is <= 0 or > int.MaxValue || to is <= 0 or > int.MaxValue ||
+                Mode(Peer(to)) != "import" || !Sources(Peer(to)).Contains(from)) return false;
+            var frontier = new Queue<int>();
+            var seen = new HashSet<int> { (int)from };
+            frontier.Enqueue((int)from);
+            while (frontier.TryDequeue(out var here))
+                foreach (var next in gates.Neighbors(here))
+                {
+                    if (next == to) return true;
+                    if (seen.Add(next) && Mode(Peer(next)) == "transit") frontier.Enqueue(next);
+                }
+            return false;
+        }
+
+        var config = hub.Row["workforceConfiguration"] as JsonObject;
+        var mode = Mode(config);
+        var destination = Destination(config);
+        var imports = new Dictionary<long, ulong>();
+        if (mode == "import")
+            foreach (var id in Sources(config))
+            {
+                var exporter = Peer(id);
+                imports[id] = Mode(exporter) == "export" && Destination(exporter) == hub.Id && Linked(id, hub.Id)
+                    ? Reserve(id, exporter) : 0;
+            }
+        return new(mode, destination > 0 ? destination : null, (ulong)Math.Max(0, Integer(config?["amount"])),
+            mode == "export" && Linked(hub.Id, destination), Reserve(hub.Id, config), imports);
+    }
+
     private (long Id, JsonObject Row)? FindSystem(long hubId)
     {
         var indexed = Integer(cache.Read(Table, $"/hubs/{Key(hubId)}/solarSystemID").Data);

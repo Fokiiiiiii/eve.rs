@@ -218,6 +218,7 @@ internal static class HostComposition
             await Eve.Host.Persistence.PgShipSkinrStore.MigrateAsync(source, skinrSchema);
             var shipLogos = new Eve.Host.Persistence.PgShipLogoStore(source, contractItems, skinrSchema);
             Eve.FactionWarfare.FwService? factionWarfare = null;
+            SovDevelopmentIndex? developmentIndex = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
             DailyGoals.DailyGoalService? dailyGoals = null;
             Eve.Corporations.CorporationStore? projects = null;
@@ -228,6 +229,7 @@ internal static class HostComposition
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
                 receiveFactionWarfare: service => factionWarfare = service,
                 receiveSovHubGateway: service => sovHubGateway = service,
+                receiveDevelopmentIndex: index => developmentIndex = index,
                 receiveDailyGoals: service => dailyGoals = service,
                 receiveProjects: store => projects = store,
                 receiveMercenaryDens: service => mercenaryDens = service,
@@ -490,7 +492,7 @@ internal static class HostComposition
             var lifecycle = new ServerLifecycle(foundations.Scheduler, connected);
             await lifecycle.InitializeAsync();
             petitions = new Petitions(source, supportSchema, connected, new Eve.Host.Persistence.StaffAuditStore(source, schema));
-            operators = new OperatorCommands(source, directory, supportSchema, connected, lifecycle, petitions);
+            operators = new OperatorCommands(source, directory, supportSchema, connected, lifecycle, petitions, PgConnection.ToConnectionString(pgUrl), developmentIndex);
             operators.Register(characterServices.OfType<SlashService>().Single());
             if (Env("EVE_MODS_DIR", "") is { Length: > 0 } modsDirectory)
             {

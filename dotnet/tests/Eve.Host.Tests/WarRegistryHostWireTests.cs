@@ -227,6 +227,56 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
         }
     }
 
+    [PgFact]
+    public async Task Staff_war_calls_change_the_bound_registry_and_record_the_actor()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var host = await HostComposition.BuildAsync(Settings(), () => NowMs);
+        try
+        {
+            var id = await SeedWarAsync(source, Schema("EVE_RELATIONS_SCHEMA"), Declarer, Defender);
+            var sink = new Sink();
+            var session = Session(42, Ally, sink, 1000);
+            session.UserId = 7;
+            session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+            host.CharacterSessions!.Enter(42, session);
+            var dispatcher = new PacketDispatcher(host.Registry, () => NowMs);
+            var callId = 0;
+            async Task<PyValue> Run(string method, params PyValue[] args)
+            {
+                sink.Sent.Clear();
+                Assert.True(await dispatcher.DispatchAsync(BoundCall(++callId, 42, session.GetInt("corpid")!.Value, method, args), session));
+                return BindResult(LastResponse(sink));
+            }
+            async Task<PyValue> ReadWar() => Assert.Single(Assert.IsType<PyDict>(await Run("GetWars", new PyLong(Defender))).Entries).Value;
+            async Task<PyValue> ReadAlly() => Assert.Single(Assert.IsType<PyDict>(Field(await ReadWar(), "allies")).Entries).Value;
+
+            var war = new PyLong(id);
+            var ally = new PyLong(Ally);
+            await Run("GMJoinDefender", war, new PyLong(Declarer), ally);
+            Assert.Single(Notices(sink), n => n.Name == "OnWarChanged");
+            var now = Py.FileTimeFromUnixMs(NowMs);
+            Assert.Equal(now + 4 * TimeSpan.TicksPerHour, Integer(Field(await ReadAlly(), "timeStarted")));
+            await Run("GMActivateDefender", war, ally);
+            Assert.Equal(now, Integer(Field(await ReadAlly(), "timeStarted")));
+            await Run("GMExtendAllyContract", war, ally, new PyLong(7 * TimeSpan.TicksPerDay));
+            Assert.Equal(now + 21 * TimeSpan.TicksPerDay, Integer(Field(await ReadAlly(), "timeFinished")));
+            await Run("GMDeactivateDefender", war, ally);
+            Assert.Empty(Assert.IsType<PyDict>(Field(await ReadWar(), "allies")).Entries);
+            session.Set("corpid", new PyLong(Defender));
+            await Run("GMSetDeclareTime", war, new PyLong(now - TimeSpan.TicksPerDay));
+            Assert.Equal(now - TimeSpan.TicksPerDay, Integer(Field(await ReadWar(), "timeDeclared")));
+            await Run("GMSetWarFinishTime", war, new PyLong(now + TimeSpan.TicksPerDay));
+            Assert.Equal(now + TimeSpan.TicksPerDay, Integer(Field(await ReadWar(), "timeFinished")));
+            await using var audit = source.CreateCommand($"""
+                SELECT count(DISTINCT command) FROM {Schema("EVE_IDENTITY_SCHEMA")}.staff_action_audit
+                WHERE account_id = 7 AND command LIKE 'warRegistry.GM%' AND result = 'returned: None'
+                """);
+            Assert.Equal(6L, await audit.ExecuteScalarAsync());
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
     private static async Task<long> InsertCharacterAsync(PgCharacterStore store, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long corporationId, long stationId, int systemId, int constellationId, int regionId, string name) =>
         await store.InsertAsync(connection, transaction, new NewCharacter(1, $"{name} {Guid.NewGuid():N}"[..32], 0, 1, 1, 1, 11, 1376,

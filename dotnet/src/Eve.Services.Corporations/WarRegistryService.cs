@@ -24,7 +24,8 @@ public sealed partial class WarRegistryService(
     Func<long, CancellationToken, ValueTask<long?>>? resolveWalletOwnerAsync = null,
     Func<long, CancellationToken, ValueTask<long>>? readCharacterAllyBaseCostAsync = null,
     Func<IReadOnlyList<long>, long, int, JsonObject, string, CancellationToken, Task>? notifyWarOwnersAsync = null,
-    Func<long, CancellationToken, ValueTask<bool>>? isAllianceAsync = null)
+    Func<long, CancellationToken, ValueTask<bool>>? isAllianceAsync = null,
+    StaffActionAudit? staffAudit = null)
 {
     private const string WarKind = "war";
 

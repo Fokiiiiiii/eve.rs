@@ -7,6 +7,9 @@ Use `dotnet eve-host.dll --ops COMMAND ARGUMENTS` from the binary directory. In 
 | Access | Commands |
 | --- | --- |
 | CLI only | `createaccount NAME`, `passwd NAME` |
+| CLI only | `marketdiff SNAPSHOT`, `backupcheck DUMP` |
+| ADMIN or GMH | `incursions`, `economy [DAYS]`, `players [DAYS]` |
+| QA, GMH or ADMIN | `boostsov SYSTEM_ID` (the in-game command defaults to the current system) |
 | ADMIN or ACCOUNTMANAGEMENT | `accounts`, `account ID` |
 | ADMIN | `grant ID ROLE+ROLE`, `revoke ID ROLE+ROLE` |
 | ADMIN or BANNING | `ban ID [until UTC] REASON`, `unban ID`, `bans` |
@@ -25,6 +28,24 @@ Maintenance gates new logins for this process. Existing sessions stay connected.
 A planned stop survives a Host restart. Cancel it before scheduling a replacement. Pilots receive the reason and deadline on scheduling and character entry, then reminders at the remaining one-hour, fifteen-minute and five-minute marks. The client runs the final countdown. Exit 0 stops the stack. Exit 75 requests a restart from `tools/server/start-server.sh` or `tools/windows/start-server.ps1`.
 
 Select a character and open My Petitions to submit a General request. Staff can use the Support queue or the commands above. Private comments are staff-only. Public replies remain in the thread after closure. CLI replies have no character sender.
+
+## Reports and backup verification
+
+Use an absolute path on the Host for both file commands. The operator pipe is local to the Host user.
+
+- `marketdiff` reads a complete Market Seed v4 JSONL snapshot for the installed SDE. It stages orders in a transaction-local table, preserves local fills in the estimate, and reports additions, updates, retirements, identity conflicts and up to 20 examples. It leaves the order book and seed record untouched. The startup importer remains separate.
+- `incursions` shows up to 100 active incursions in phase deadline order. Times are Unix milliseconds. Influence is the enemy fraction stored by the director.
+- `economy` groups gross ISK credits and debits by UTC date and journal reference type. Transfers appear on both sides. It returns the first 1,000 groups, newest day first. Free-text journal reasons are excluded.
+- `players` counts distinct connected accounts now, accounts online during each UTC day, and new accounts. Overlapping sessions count once per day. An unclosed session left by a crash counts only on its start date unless still connected. Both daily reports default to seven days including today and accept 1 through 31.
+- `backupcheck` requires a trusted PostgreSQL custom-format dump, `pg_restore` on the Host path, a single PostgreSQL host and permission to create a database. It connects to the maintenance database, creates a unique database from `template0`, restores without ownership or ACLs, and compares accounts, characters, inventory items, balances, journal entries, orders, petitions and messages, plus the migration names of their schemas. Comparison uses read-only snapshots. Activity after the dump can cause differences. Only the generated database with the recorded PostgreSQL object ID is eligible for removal. Capture the Host standard error log for this operation's audit so verification does not write to the live database.
+
+## In-game staff actions
+
+The six war controls use the bound `warRegistry` and require GML. The two parties can change declaration and finish times. Joining uses the caller's alliance or corporation. New defender contracts use the existing four-hour wait and fourteen-day term. Activation starts defense early, extension adds the requested duration up to the war end, and deactivation removes the ally. The RPCs publish `OnWarChanged` after commit.
+
+`/boostsov` raises the military and industrial indices of a claimed system with a hub to the existing maximum. It leaves claim age and activity gains intact. The client refreshes its local index cache on `OnSolarSystemDevIndexChanged`. The PROGRAMMER map menu reads hub workforce settings and computed link state, including local reserves, from the two workforce gateway reads. These diagnostics do not configure or move workforce.
+
+The staff contracts come from `warEntry.py` (433–495), `warAllyEntry.py` (141–151), `war_cso.py` (260–288), `publicQaToolsClient.py` (20–34), `sovSvc.py` (129–135), `mapMarkerSovHub.py` (96–127) and `sovereignty/workforce/client/external_messenger.py`. The client lists `/boostsov` without defining its effect. The server uses its existing public QA roles and `SovIndexRules`. Defender timings follow the normal contract in `WarRegistryNegotiations.cs`. The workforce reads use the client protobuf definitions and the active skyhook and transit behavior of EveJS `sovModernState.js` and `sovWorkforceNetwork.js`.
 
 ## Compatibility
 

@@ -35,6 +35,8 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                         $"SELECT EXISTS(SELECT 1 FROM {_support}.petitions WHERE owner_id = $1 AND NOT closed)", ct, character) is true
                         ? PyBool.True : PyBool.False;
             case "GetMyPetitionsEx" or "GetPetitionQueue" or "GetClaimedPetitions":
+                if (call.Method != "GetMyPetitionsEx") GameMasterRoles.Require(call.Session, GameMasterRoles.Petitionee);
+                if (call.Method == "GetPetitionQueue" && Id(call) != 1) throw Error("Unknown support queue.");
                 return await ListAsync(call.Method, character, ct);
             case "GetUnreadMessages" or "GetPetitionMessages":
                 return await MessagesAsync(character, call.Method == "GetUnreadMessages" ? null : Id(call), staff, ct);
@@ -47,12 +49,14 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         {
             if (call.Method == "CreatePetition")
             {
+                if (JsSemantics.ToPositiveInteger(call.Arg(2)) != 1) throw Error("Unknown support category.");
                 var subject = Text(call, 0);
                 var body = Text(call, 1);
                 await using var connection = await source.OpenConnectionAsync(ct);
                 var created = (int)(await Sql.ScalarAsync(connection, null,
                     $"INSERT INTO {_support}.petitions(owner_id, subject, body) VALUES ($1, $2, $3) RETURNING id",
                     ct, character, subject, body))!;
+                Notify(character.Value, "OnPetitionCreated", new PyInt(created));
                 foreach (var session in sessions.Snapshot())
                     if (GameMasterRoles.Has(session, GameMasterRoles.Petitionee))
                         session.SendNotification("OnNewPetition", "clientID", new PyInt(created));
@@ -90,7 +94,7 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
                 if (call.Method == "PetitioneeChat")
                     await AnswerAsync(id, character, Text(call, 1), JsSemantics.Truthy(call.Arg(2)), ct);
                 else if (call.Method == "ClosePetition")
-                    await CloseAsync(id, ct);
+                    await CloseAsync(id, ct, character);
                 else
                 {
                     var claim = call.Method == "ClaimPetition";
@@ -156,10 +160,12 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var command = Sql.Command(connection, null, $"""
             SELECT row_to_json(t)::text FROM (
-                SELECT p.*, (SELECT json_agg(m ORDER BY m.id) FROM {_support}.petition_messages m
+                SELECT p.id, p.owner_id, p.subject, p.created_at, p.touched_at, p.closed, p.assignee, p.waiting,
+                    CASE WHEN $1::integer IS NOT NULL THEN p.body END AS body,
+                    (SELECT json_agg(m ORDER BY m.id) FROM {_support}.petition_messages m
                     WHERE m.petition_id = p.id AND $1::integer IS NOT NULL) AS messages
                 FROM {_support}.petitions p WHERE CASE WHEN $1 IS NULL THEN NOT closed ELSE id = $1 END
-                ORDER BY touched_at DESC) t
+                ORDER BY touched_at DESC, id DESC LIMIT 100) t
             """, id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<string>();
@@ -176,7 +182,8 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         await using var command = Sql.Command(connection, null, $"""
             WITH target AS (
                 UPDATE {_support}.petitions SET touched_at = now(), waiting = CASE WHEN $5 THEN waiting ELSE $4 END
-                WHERE id = $1 AND NOT closed AND ($4 OR owner_id = $2) RETURNING id, owner_id, assignee
+                WHERE id = $1 AND NOT closed AND CASE WHEN $4 THEN $2::bigint IS NULL OR assignee IS NULL OR assignee = $2
+                    ELSE owner_id = $2 END RETURNING id, owner_id, assignee
             ), message AS (
                 INSERT INTO {_support}.petition_messages(petition_id, sender_id, body, staff, comment, unread)
                 SELECT id, $2, $3, $4, $5, $4 AND NOT $5 FROM target RETURNING id
@@ -195,15 +202,17 @@ internal sealed class Petitions(NpgsqlDataSource source, string schema, Connecte
         if (!comment && (staff ? owner : assignee) is { } recipient)
             Notify(recipient, "OnPetitionMessage", new PyInt(id), sender is { } from ? new PyLong(from) : PyNone.Instance,
                 new PyWString(body), new PyInt(message));
+        if (sender is { } author && (comment || author != (staff ? owner : assignee)))
+            Notify(author, "OnPetitionMessage", new PyInt(id), new PyLong(author), new PyWString(body), new PyInt(message));
         return $"Message {message} saved.";
     }
 
-    internal async Task<string> CloseAsync(int id, CancellationToken ct)
+    internal async Task<string> CloseAsync(int id, CancellationToken ct, long? staff = null)
     {
         await using var connection = await source.OpenConnectionAsync(ct);
         if (await Sql.ScalarAsync(connection, null,
-            $"UPDATE {_support}.petitions SET closed = true, touched_at = now() WHERE id = $1 AND NOT closed RETURNING owner_id",
-            ct, id) is not long owner) throw new ArgumentException("No such open petition.");
+            $"UPDATE {_support}.petitions SET closed = true, touched_at = now() WHERE id = $1 AND NOT closed AND ($2::bigint IS NULL OR assignee IS NULL OR assignee = $2) RETURNING owner_id",
+            ct, id, staff) is not long owner) throw new ArgumentException("No such open petition.");
         Notify(owner, "OnClosePetition", new PyInt(id));
         return $"Petition {id} closed.";
     }

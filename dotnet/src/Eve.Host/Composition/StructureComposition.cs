@@ -605,7 +605,7 @@ internal sealed partial class CharacterServicesComposition
         structureSettingsService = new Eve.Services.Core.StructureSettingsService(structureDirectoryReadModel);
         var sovereigntySchema = Env("EVE_SOVEREIGNTY_SCHEMA", SovDevelopmentIndex.DefaultSchema);
         await SovDevelopmentIndex.MigrateAsync(source, sovereigntySchema);
-        var developmentIndex = new SovDevelopmentIndex(source, ReadGameStoreTableAsync, async (typeId, token) =>
+        developmentIndex = new SovDevelopmentIndex(source, ReadGameStoreTableAsync, async (typeId, token) =>
         {
             await dogma.EnsureTypesAsync([typeId], token);
             return dogma.AttributeId("volume") is { } volume ? dogma.Type(typeId)?.Attributes.GetValueOrDefault(volume) ?? 0 : 0;

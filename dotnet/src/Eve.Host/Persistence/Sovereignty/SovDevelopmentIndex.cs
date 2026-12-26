@@ -99,6 +99,24 @@ public sealed class SovDevelopmentIndex(
         }
     }
 
+    internal async Task<bool> BoostAsync(int solarSystemId, CancellationToken ct)
+    {
+        if (((await readTable("sovereignty", ct))["systems"] as JsonObject)?[solarSystemId.ToString(CultureInfo.InvariantCulture)] is not JsonObject system
+            || Number(system["allianceID"]) <= 0 || Number(system["infrastructureHubID"]) <= 0)
+            return false;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await Sql.ExecuteAsync(connection, null, Q("""
+            INSERT INTO {schema}.development_indices AS current
+                (solar_system_id, military_points, industrial_points, military_gained, industrial_gained, settled_ms)
+            VALUES ($1, $2, $2, 0, 0, $3)
+            ON CONFLICT (solar_system_id) DO UPDATE SET military_points = $2, industrial_points = $2,
+                military_gained = CASE WHEN current.settled_ms = $3 THEN current.military_gained ELSE 0 END,
+                industrial_gained = CASE WHEN current.settled_ms = $3 THEN current.industrial_gained ELSE 0 END,
+                settled_ms = $3
+            """), ct, solarSystemId, SovIndexRules.MaxPoints, SovIndexRules.LossTimeBefore(nowMs()));
+        return true;
+    }
+
     private async Task AddAsync(EventContext context, int solarSystemId, long military, long industrial, CancellationToken cancellationToken)
     {
         if (military <= 0 && industrial <= 0)

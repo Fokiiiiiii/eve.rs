@@ -27,6 +27,8 @@ public sealed class StargateGraph
             .Select(r => (r.Doc.GetProperty("solarSystemID").GetInt32(), r.Doc.GetProperty("destination").GetProperty("solarSystemID").GetInt32())));
     }
 
+    public IReadOnlyList<int> Neighbors(int system) => _neighbors.GetValueOrDefault(system) ?? [];
+
     /// <summary>The jumps from one system to every system it reaches (a breadth-first search, cached per source). A system it cannot reach is absent.</summary>
     public IReadOnlyDictionary<int, int> JumpsFrom(int source)
     {

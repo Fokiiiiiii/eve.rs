@@ -18,14 +18,19 @@ internal sealed record SovHubView(long HubId, long SystemId, long CorporationId,
 
 internal sealed record SovHubResult(uint Status, string Error = "", SovHubView? State = null);
 
+internal sealed record SovWorkforce(string Mode, long? Destination, ulong Amount, bool Connected, ulong Reserved,
+    IReadOnlyDictionary<long, ulong> Sources);
+
 internal sealed class SovHubGateway(
     IReadOnlyDictionary<int, SovHubUpgradeDefinition> definitions,
-    Func<SovHubCommand, CancellationToken, Task<SovHubResult>> execute)
+    Func<SovHubCommand, CancellationToken, Task<SovHubResult>> execute,
+    Func<long, long, bool>? mayDiagnose = null, Func<long, SovWorkforce?>? readWorkforce = null)
 {
     private const string Prefix = "eve_public.sovereignty.hub.";
     private const string UpgradeApi = Prefix + "upgrade.api.";
     private const string FuelApi = Prefix + "fuel.api.";
     private const string HubApi = Prefix + "api.";
+    private const string WorkforceApi = Prefix + "workforce.api.";
     internal const string ConfiguredNotice = UpgradeApi + "HubUpgradesConfiguredNotice";
     internal const string SimulatedNotice = UpgradeApi + "HubUpgradesSimulatedNotice";
 
@@ -45,6 +50,71 @@ internal sealed class SovHubGateway(
         [FuelApi + "GetRequest"] = Handle(SovHubAction.ReadFuel, FuelApi + "GetResponse"),
         [FuelApi + "AddRequest"] = Handle(SovHubAction.AddFuel, FuelApi + "AddResponse"),
         [HubApi + "GetResourcesRequest"] = Handle(SovHubAction.ReadResources, HubApi + "GetResourcesResponse"),
+        [WorkforceApi + "GetConfigurationRequest"] = Workforce(false),
+        [WorkforceApi + "GetStateRequest"] = Workforce(true),
+    };
+
+    private GatewayHandler Workforce(bool state) => (request, _) =>
+    {
+        if (request.AuthenticatedAccountId is not > 0 || request.CharacterId is not > 0 ||
+            mayDiagnose?.Invoke(request.AuthenticatedAccountId.Value, request.CharacterId.Value) != true)
+            return Task.FromResult(Error(403, "workforce diagnostics require PROGRAMMER"));
+        long hub;
+        try
+        {
+            hub = IdentifierOf(ProtoReader.Fields(request.Payload).LastOrDefault(f => f.Number == 1 && f.WireType == 2));
+        }
+        catch (Exception error) when (error is FormatException or OverflowException or ArgumentOutOfRangeException)
+        {
+            return Task.FromResult(Error(400, "invalid hub"));
+        }
+        if (hub <= 0) return Task.FromResult(Error(400, "invalid hub"));
+        if (readWorkforce?.Invoke(hub) is not { } view) return Task.FromResult(Error(404, "hub not found"));
+        var mode = new ProtoWriter();
+        if (view.Mode == "import")
+        {
+            var imports = new ProtoWriter();
+            foreach (var (system, amount) in view.Sources)
+            {
+                var source = new ProtoWriter();
+                source.Message(1, Identifier(system));
+                if (state) source.Uint(2, amount);
+                imports.Message(1, source.ToArray());
+            }
+            mode.Message(2, imports.ToArray());
+        }
+        else if (view.Mode == "export")
+        {
+            var export = new ProtoWriter();
+            if (state)
+            {
+                var link = new ProtoWriter();
+                if (view.Connected && view.Destination is { } destination)
+                {
+                    link.Message(1, Identifier(destination));
+                    link.Uint(2, view.Reserved);
+                    export.Message(5, link.ToArray());
+                }
+                else
+                {
+                    link.Uint(1, view.Reserved);
+                    export.Message(6, link.ToArray());
+                }
+            }
+            else
+            {
+                export.Uint(2, view.Amount);
+                if (view.Destination is { } destination) export.Message(3, Identifier(destination));
+                else export.Bool(4, true);
+            }
+            mode.Message(3, export.ToArray());
+        }
+        else if (view.Mode == "transit" && state) mode.Message(4, []);
+        else mode.Bool(view.Mode == "transit" ? 4 : 1, true);
+        var response = new ProtoWriter();
+        response.Message(1, mode.ToArray());
+        var type = WorkforceApi + (state ? "GetStateResponse" : "GetConfigurationResponse");
+        return Task.FromResult(new GatewayAnswer(200, "", type, response.ToArray()));
     };
 
     private GatewayHandler Handle(SovHubAction action, string responseType) => async (request, token) =>

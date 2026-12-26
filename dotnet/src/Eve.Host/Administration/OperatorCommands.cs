@@ -11,8 +11,8 @@ using static Eve.Services.GameMasterRoles;
 
 namespace Eve.Host;
 
-internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirectory accounts, string supportSchema,
-    ConnectedSessions sessions, ServerLifecycle lifecycle, Petitions petitions)
+internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccountDirectory accounts, string supportSchema,
+    ConnectedSessions sessions, ServerLifecycle lifecycle, Petitions petitions, string? database = null, SovDevelopmentIndex? developmentIndex = null)
 {
     private readonly StaffAuditStore _audit = new(source, accounts.Schema);
     private readonly string _identity = Sql.QuoteSchema(accounts.Schema);
@@ -25,7 +25,8 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
         ["accounts"] = Admin | AccountManagement, ["account"] = Admin | AccountManagement,
         ["grant"] = Admin, ["revoke"] = Admin, // a role administrator could make itself an administrator
         ["ban"] = Admin | Banning, ["unban"] = Admin | Banning, ["bans"] = Admin | Banning,
-        ["audit"] = Admin,
+        ["audit"] = Admin, ["boostsov"] = Qa | Gmh | Admin,
+        ["incursions"] = Admin | Gmh, ["economy"] = Admin | Gmh, ["players"] = Admin | Gmh,
         ["stop"] = Admin, ["restart"] = Admin, ["cancelstop"] = Admin, ["maintenance"] = Admin,
         ["announce"] = Admin | Gmh, ["pilots"] = Staff, ["status"] = Staff,
         ["reports"] = Admin | Gmh, ["report"] = Admin | Gmh,
@@ -50,7 +51,7 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
             if (!Roles.TryGetValue(name, out var mask)) throw new ArgumentException("Unknown command.");
             Require(call.Session, mask);
         }
-        if (!Roles.ContainsKey(name) && name is not ("createaccount" or "passwd"))
+        if (!Roles.ContainsKey(name) && name is not ("createaccount" or "passwd" or "marketdiff" or "backupcheck"))
             throw new ArgumentException("Unknown command.");
         var words = args.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var actor = call is null ? 0 : call.Session.UserId ?? throw new InvalidOperationException("Missing account.");
@@ -66,6 +67,18 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
                       AND (NOT $2 OR (banned AND (ban_until IS NULL OR ban_until > now())))
                     ORDER BY id
                     """, ct, name == "account" ? Id(args) : null, name == "bans");
+            case "backupcheck":
+                return await BackupCheck.RunAsync(source, database ?? throw new InvalidOperationException(), accounts.Schema,
+                    supportSchema, args, ct);
+            case "marketdiff":
+                return await MarketDiffAsync(args, ct);
+            case "incursions":
+                if (words.Length != 0) throw new ArgumentException("incursions takes no arguments.");
+                return await IncursionsAsync(ct);
+            case "economy":
+                return await EconomyAsync(ReportDays(args), ct);
+            case "players":
+                return await PlayersAsync(ReportDays(args), ct);
             case "audit":
                 return await AuditAsync(words, ct);
             case "reports":
@@ -80,7 +93,11 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
                 return await petitions.ReadAsync(name == "petition" ? Id(args) : null, ct);
         }
 
-        return await _audit.RecordAsync<string>(actor, character, call is null ? $"cli.{name}" : "/" + name, args,
+        if (name == "boostsov" && words.Length == 0 && call is not null)
+            args = SystemId(call.Session)?.ToString(CultureInfo.InvariantCulture) ?? "";
+
+        return await _audit.RecordAsync<string>(actor, character, call is null ? $"cli.{name}" : "/" + name,
+            name == "answer" ? words.FirstOrDefault() ?? "" : args,
             ChangeAsync, result => result, ct);
 
         async ValueTask<string> ChangeAsync()
@@ -110,6 +127,13 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
                 case "unban":
                     await accounts.SetBanAsync(Id(args), null, null, ct);
                     return "Ban lifted.";
+                case "boostsov":
+                    var system = Id(args);
+                    if (developmentIndex is null || !await developmentIndex.BoostAsync(system, ct))
+                        throw new ArgumentException("A claimed system with a sovereignty hub is required.");
+                    foreach (var session in sessions.Snapshot().Where(s => SystemId(s) == system))
+                        session.SendNotification("OnSolarSystemDevIndexChanged", "clientID", new PyInt(system));
+                    return $"System {system}: military and industrial indices raised to {SovIndexRules.MaxPoints} points.";
                 case "announce":
                     return Announce(words);
                 case "maintenance" when args is "on" or "off":
@@ -130,7 +154,7 @@ internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirecto
                 case "answer" when words.Length >= 2:
                     return await petitions.AnswerAsync(Id(words[0]), character, string.Join(' ', words.Skip(1)), false, ct);
                 case "closepetition":
-                    return await petitions.CloseAsync(Id(args), ct);
+                    return await petitions.CloseAsync(Id(args), ct, character);
                 default:
                     throw new ArgumentException("Unknown command or invalid arguments.");
             }

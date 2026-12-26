@@ -113,32 +113,9 @@ public sealed partial class MarketStore
     }
 
 
-    public async Task<long> SeedNpcV4Async(
-        IAsyncEnumerable<MarketNpcSeed> seeds,string fingerprint,int sdeBuild,long capturedAtMs,Func<long> now,CancellationToken token = default)
+    private static async Task<long> StageSeedAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        IAsyncEnumerable<MarketNpcSeed> seeds, CancellationToken token)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
-        ArgumentNullException.ThrowIfNull(now);
-        if (sdeBuild<=0) throw new ArgumentOutOfRangeException(nameof(sdeBuild));
-        if (capturedAtMs<=0) throw new ArgumentOutOfRangeException(nameof(capturedAtMs));
-
-        await using var connection=await _source.OpenConnectionAsync(token);
-        await using var tx=await connection.BeginTransactionAsync(token);
-        await using (var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",connection,tx))
-        {
-            gate.Parameters.Add(new(){Value=$"market:{_schema}:seed:v4"});
-            await gate.ExecuteNonQueryAsync(token);
-        }
-        await using (var prior=new NpgsqlCommand($"SELECT fingerprint,sde_build FROM {_schema}.market_seed_state WHERE version=4",connection,tx))
-        await using (var reader=await prior.ExecuteReaderAsync(token))
-        {
-            if (await reader.ReadAsync(token) && reader.GetString(0)==fingerprint && reader.GetInt32(1)==sdeBuild)
-            {
-                await reader.DisposeAsync();
-                await tx.CommitAsync(token);
-                return 0;
-            }
-        }
-
         await using (var create=new NpgsqlCommand("""
             CREATE TEMP TABLE market_seed_v4_stage(
                 row_no bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -201,6 +178,71 @@ public sealed partial class MarketStore
             await importer.CompleteAsync(token);
         }
         if (count==0) throw new InvalidDataException("Market seed v4 is empty; refusing to replace the current seed.");
+        return count;
+    }
+
+    public async Task<string> PreviewSeedV4Async(IAsyncEnumerable<MarketNpcSeed> seeds, CancellationToken token = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var tx = await connection.BeginTransactionAsync(token);
+        await StageSeedAsync(connection, tx, seeds, token);
+        // Match the importer's identity guard, retirement rules and preservation of fills. Never allocate order IDs.
+        var diff = await Sql.ScalarAsync(connection, tx, $"""
+            WITH changes AS (
+                SELECT coalesce(s.type_id, o.type_id) AS type_id, coalesce(s.station_id, o.station_id) AS station_id,
+                       o.price AS old_price, s.price AS new_price, o.vol_remaining AS old_volume,
+                       greatest(0, s.vol_remaining - coalesce(o.npc_filled_volume, 0)) AS new_volume,
+                       CASE WHEN s.seed_key IS NULL THEN 'retire'
+                            WHEN o.id IS NULL THEN 'add'
+                            WHEN (o.type_id, o.bid, o.station_id) <> (s.type_id, s.bid, s.station_id) THEN 'conflict'
+                            WHEN (o.price, o.vol_remaining, o.vol_entered, o.min_volume, o.range_value, o.solar_system_id,
+                                  o.constellation_id, o.region_id, o.issued_ms, o.duration_days, o.seed_volume_remaining)
+                               IS DISTINCT FROM
+                                 (s.price, greatest(0, s.vol_remaining - o.npc_filled_volume), s.vol_entered, s.min_volume,
+                                  s.range_value, s.solar_system_id, s.constellation_id, s.region_id, s.issued_ms,
+                                  s.duration_days, s.vol_remaining) THEN 'update'
+                       END AS action
+                FROM market_seed_v4_stage s FULL JOIN
+                    (SELECT * FROM {_schema}.orders WHERE is_npc AND seed_key IS NOT NULL) o USING (seed_key)
+                WHERE s.seed_key IS NOT NULL OR o.state = 0
+            )
+            SELECT json_build_object('add', count(*) FILTER (WHERE action = 'add'),
+                'retire', count(*) FILTER (WHERE action = 'retire'), 'update', count(*) FILTER (WHERE action = 'update'),
+                'conflict', count(*) FILTER (WHERE action = 'conflict'),
+                'sample', (SELECT json_agg(r) FROM (SELECT * FROM changes WHERE action IS NOT NULL
+                           ORDER BY type_id, station_id, action, old_price, new_price LIMIT 20) r))::text
+            FROM changes
+            """, token);
+        return (string)diff!;
+    }
+
+    public async Task<long> SeedNpcV4Async(
+        IAsyncEnumerable<MarketNpcSeed> seeds,string fingerprint,int sdeBuild,long capturedAtMs,Func<long> now,CancellationToken token = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fingerprint);
+        ArgumentNullException.ThrowIfNull(now);
+        if (sdeBuild<=0) throw new ArgumentOutOfRangeException(nameof(sdeBuild));
+        if (capturedAtMs<=0) throw new ArgumentOutOfRangeException(nameof(capturedAtMs));
+
+        await using var connection=await _source.OpenConnectionAsync(token);
+        await using var tx=await connection.BeginTransactionAsync(token);
+        await using (var gate=new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",connection,tx))
+        {
+            gate.Parameters.Add(new(){Value=$"market:{_schema}:seed:v4"});
+            await gate.ExecuteNonQueryAsync(token);
+        }
+        await using (var prior=new NpgsqlCommand($"SELECT fingerprint,sde_build FROM {_schema}.market_seed_state WHERE version=4",connection,tx))
+        await using (var reader=await prior.ExecuteReaderAsync(token))
+        {
+            if (await reader.ReadAsync(token) && reader.GetString(0)==fingerprint && reader.GetInt32(1)==sdeBuild)
+            {
+                await reader.DisposeAsync();
+                await tx.CommitAsync(token);
+                return 0;
+            }
+        }
+
+        var count = await StageSeedAsync(connection, tx, seeds, token);
         var importedAtMs=now();
         if (importedAtMs<=0) throw new ArgumentOutOfRangeException(nameof(now));
 

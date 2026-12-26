@@ -22,6 +22,8 @@ public sealed class PgAccruedTimeStore(NpgsqlDataSource source, string schema = 
             );
             CREATE INDEX IF NOT EXISTS accrued_sessions_account_id_id_idx
                 ON {_schema}.accrued_sessions (account_id, id);
+            CREATE INDEX IF NOT EXISTS accrued_sessions_period_idx
+                ON {_schema}.accrued_sessions USING gist (int8range(started_ticks, ended_ticks, '[)'));
             """);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

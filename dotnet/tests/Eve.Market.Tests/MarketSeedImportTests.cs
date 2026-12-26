@@ -25,6 +25,13 @@ public class MarketSeedImportTests
         await Import(100, "initial");
         var id = Assert.Single((await Book()).Asks).Id;
         Assert.Equal(60, (await r.Trading.PlaceAsync(r.Buy(buyer, 10, 60), "local-purchase")).FilledQuantity);
+        using var preview = System.Text.Json.JsonDocument.Parse(await r.Book.PreviewSeedV4Async(
+            Rows(seed with { VolumeRemaining = 20, Price = 12 })));
+        Assert.Equal(1, preview.RootElement.GetProperty("update").GetInt32());
+        var change = Assert.Single(preview.RootElement.GetProperty("sample").EnumerateArray());
+        Assert.Equal(0, change.GetProperty("new_volume").GetInt64());
+        Assert.Equal(12m, change.GetProperty("new_price").GetDecimal());
+        Assert.Equal(40, Assert.Single((await Book()).Asks).VolumeRemaining);
         await Import(20, "small");
         Assert.Empty((await Book()).Asks);
         await Import(100, "larger");

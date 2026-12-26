@@ -75,6 +75,10 @@ public sealed class SovDevelopmentIndexTests
             await KillAsync(30_000_001, 9, 5000);
             await bus.PumpAsync();
             Assert.Equal(new SovIndexPoints(40_000, 1_600_000, 40_000, 0, Eleven + Day), (await index.ReadAsync())[30_000_001]);
+            Assert.False(await index.BoostAsync(30_000_002, default));
+            Assert.True(await index.BoostAsync(30_000_001, default));
+            var boosted = await model.ReadDevelopmentIndicesForSystemAsync(30_000_001, default);
+            Assert.Equal([SovIndexRules.MaxPoints, SovIndexRules.MaxPoints, 3 * 86_400L], boosted.Select(row => row.Points));
         }
         finally
         {

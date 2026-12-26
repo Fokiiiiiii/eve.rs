@@ -92,7 +92,8 @@ internal sealed partial class CharacterServicesComposition
                 characterSessions, now, CanManageWarAsync,
                 ResolveWarWalletOwnerAsync, ReadCharacterAllyBaseCostAsync,
                 NotifyWarOwnersAsync,
-                async (ownerId, token) => await corporations.AllianceAsync(ownerId, token) is { Deleted: false }),
+                async (ownerId, token) => await corporations.AllianceAsync(ownerId, token) is { Deleted: false },
+                staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
         ];
     }
 

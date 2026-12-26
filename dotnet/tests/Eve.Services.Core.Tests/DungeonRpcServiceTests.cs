@@ -138,6 +138,7 @@ public sealed class DungeonRpcServiceTests
             Site(12, systemB, 102, 28, state: "depleted", family: "ice", origin: "generatedMining",
                 reason: "depleted", timers: new JsonObject { ["expiresAtMs"] = 1500 }),
         };
+        instances[4]["position"] = new JsonArray(100.5, 200.5, 300.5);
         var snapshot = new DungeonCacheSnapshot(
             catalog,
             instances,
@@ -161,7 +162,12 @@ public sealed class DungeonRpcServiceTests
         Assert.Equal(1L, Count(await service.CallAsync(Request("GetCombatAnomaliesCount")), systemA));
         Assert.Equal(1, RowCount(await service.CallAsync(Request("GetFactionWarfareInstances")), 30000143));
         Assert.Equal(1, RowCount(await service.CallAsync(Request("GetFactionWarfareBattlefieldInstances")), 30000143));
-        Assert.Equal(1, RowCount(await service.CallAsync(Request("GetHomefrontSiteInstances")), 30000144));
+        var homefront = Assert.IsType<PyDict>(await service.CallAsync(Request("GetHomefrontSiteInstances")));
+        var homefrontRow = Fields(Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyList>(ByKey(homefront, 30000144)).Items)));
+        Assert.Equal(104L, Integer(homefrontRow["dungeonID"]));
+        Assert.Equal(70L, Integer(homefrontRow["archetypeID"]));
+        Assert.Equal(500020L, Integer(homefrontRow["factionID"]));
+        Assert.Equal([100.5, 200.5, 300.5], Assert.IsType<PyList>(homefrontRow["position"]).Items.Select(Real).ToArray());
         Assert.Equal(1, RowCount(await service.CallAsync(Request("GetPirateInsurgencyInstances")), 30000145));
         Assert.Equal(1, RowCount(await service.CallAsync(Request("GetPirateInsurgencyIceHeistInstances")), 30000145));
         Assert.Equal(1, RowCount(await service.CallAsync(Request("GetTriglavianSiteInstances")), 30000146));

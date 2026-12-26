@@ -415,9 +415,12 @@ public sealed class DungeonInstanceCacheMgrService(
 
     private static (double X, double Y, double Z)? Position(JsonNode? node)
     {
-        if (node is not JsonObject position)
-            return null;
-        return (Number(position["x"]), Number(position["y"]), Number(position["z"]));
+        return node switch
+        {
+            JsonObject position => (Number(position["x"]), Number(position["y"]), Number(position["z"])),
+            JsonArray { Count: 3 } position => (Number(position[0]), Number(position[1]), Number(position[2])),
+            _ => null,
+        };
     }
 
     private static string EncodeTargetId(string family, long systemId, long siteId)

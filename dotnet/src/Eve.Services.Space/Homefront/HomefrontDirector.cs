@@ -149,12 +149,28 @@ public sealed class HomefrontDirector
                     continue;
                 var seed = $"{Kind}:{operation.DungeonId}:{slot}:{context.NowMs}";
                 var system = candidates[(int)(SiteSeed.Hash(seed) % (uint)candidates.Count)];
-                var (_, origin) = SitePlacement.Place(await _anchors.OfAsync(system.Id, cancellationToken), seed);
+                var (_, candidate) = SitePlacement.Place(await _anchors.OfAsync(system.Id, cancellationToken), seed);
+                var origin = PlaceOnGrid(candidate, _dungeons[operation.DungeonId], operation);
                 await _content.StartAsync(context.Connection, context.Transaction, DefinitionOf(operation.DungeonId), system.Id,
                     new HomefrontState { DungeonId = operation.DungeonId, SolarSystemId = system.Id, Origin = origin, Slot = slot }, $"{operation.DungeonId}:{slot}", cancellationToken: cancellationToken);
                 used.Add(system.Id);
             }
         }
+    }
+
+    internal static double[] PlaceOnGrid(double[] origin, Dungeon dungeon, HomefrontOperation operation)
+    {
+        // Match the simulation's public grid (visibility::GRID_BOX). A nearby object
+        // across a cell boundary is invisible once the pilot drops out of warp.
+        const double gridSize = 7_864_320;
+        var room = DungeonRoomLayout.Build(dungeon, origin, new Dictionary<long, double>()).Room(operation.RoomKey)!;
+        var margin = operation.PocketRadius + 1;
+        return origin.Zip(room.Anchor, (coordinate, center) =>
+        {
+            var lower = Math.Floor(center / gridSize) * gridSize;
+            var shifted = Math.Clamp(center, lower + margin, lower + gridSize - margin);
+            return coordinate + (shifted - center);
+        }).ToArray();
     }
 
     // ── the gate ─────────────────────────────────────────────────────────────
@@ -172,24 +188,36 @@ public sealed class HomefrontDirector
     }
 
     /// <summary>The pilot went through the gate: the first one takes the operation, and one of another fleet becomes a suspect.</summary>
-    public async Task EnteredAsync(long instanceId, long characterId, CancellationToken cancellationToken)
+    public async Task EnteredAsync(long instanceId, long characterId, CancellationToken cancellationToken, RoomPlacement? sourceRoom = null)
     {
         HomefrontState state;
+        bool claimed;
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
             if (await _content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken) is not { Kind: Kind, State: "active" } instance)
                 return;
             state = instance.Data<HomefrontState>()!;
-            if (state.Claim is null)
+            claimed = state.Claim is null;
+            if (claimed)
             {
                 state.Claim = new HomefrontClaim(characterId, _scheduler.Now);
                 await _content.UpdateDataAsync(connection, transaction, instanceId, state, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
-                return;
             }
         }
-        if (await IsOutsiderAsync(state, characterId, cancellationToken))
+
+        // A fast gate activation can happen before the first position sample at the entrance.
+        // The client completes EnterNextDungeonRoom only after a change to an existing room.
+        if (sourceRoom is not null && _catalog.Of(state.DungeonId) is { } operation)
+        {
+            lock (_inside)
+            {
+                if (_inside.GetValueOrDefault(characterId)?.InstanceId != instanceId)
+                    TellRoom(characterId, instanceId, state, operation, sourceRoom, Py.Dict());
+            }
+        }
+        if (!claimed && await IsOutsiderAsync(state, characterId, cancellationToken))
             await FlagSuspectAsync(characterId, state.SolarSystemId, cancellationToken);
     }
 
@@ -258,9 +286,11 @@ public sealed class HomefrontDirector
             var pilot = pilotsOf.GetValueOrDefault(room.SolarSystemId)?.FirstOrDefault(pilot => pilot.CharacterId == characterId);
             if (inside.Contains(characterId) || (activeIds.Contains(room.InstanceId) && pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
                 continue;
-            _inside.TryRemove(characterId, out _);
-            if (pilot is not null)
-                _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(room.DungeonId));
+            lock (_inside)
+            {
+                if (_inside.TryRemove(new KeyValuePair<long, Inside>(characterId, room)) && pilot is not null)
+                    _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(room.DungeonId));
+            }
         }
     }
 
@@ -275,23 +305,31 @@ public sealed class HomefrontDirector
             if (layout.Rooms.FirstOrDefault(room => IsWithin(pilot.Position!, room.Anchor, operation.PocketRadius)) is not { } room)
                 continue;
             inside.Add(pilot.CharacterId);
-            var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius,
-                room.Key == operation.RoomKey && state.SiegeUntilMs is not null ? state.Shots : null);
-            var before = _inside.GetValueOrDefault(pilot.CharacterId);
-            if (state.DreadId > 0 && room.Key == operation.RoomKey)
-                TellDread(pilot.CharacterId, state, operation, before?.InstanceId == instanceId ? before.SiegeShot : null);
-            _inside[pilot.CharacterId] = now;
-            if (before?.InstanceId != instanceId || before.RoomId != now.RoomId)
-            {
-                if (before is not null && before.InstanceId != instanceId)
-                    _space.Tell(pilot.CharacterId, "OnExitingDungeon", "shipid", new PyInt(before.DungeonId));
-                _space.Tell(pilot.CharacterId, "OnEnteringDungeonRoom", "shipid", new PyInt(now.DungeonId), new PyInt(now.RoomId),
-                    new PyTuple([.. now.Center.Select(value => (PyValue)new PyReal(value))]), new PyInt(instanceId), values);
-            }
-            else if (room.Key == operation.RoomKey)
-            {
-                _space.Tell(pilot.CharacterId, "OnDungeonValues", "charid", new PyInt(now.DungeonId), values);
-            }
+            lock (_inside)
+                TellRoom(pilot.CharacterId, instanceId, state, operation, room, values);
+        }
+    }
+
+    private void TellRoom(long characterId, long instanceId, HomefrontState state, HomefrontOperation operation, RoomPlacement room, PyDict values)
+    {
+        var objectiveRoom = room.Key == operation.RoomKey;
+        var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius,
+            objectiveRoom && state.SiegeUntilMs is not null ? state.Shots : null);
+        var before = _inside.GetValueOrDefault(characterId);
+        _inside[characterId] = now;
+        if (before?.InstanceId != instanceId || before.RoomId != now.RoomId)
+        {
+            if (before is not null && before.InstanceId != instanceId)
+                _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(before.DungeonId));
+            _space.Tell(characterId, "OnEnteringDungeonRoom", "shipid", new PyInt(now.DungeonId), new PyInt(now.RoomId),
+                new PyTuple([.. now.Center.Select(value => (PyValue)new PyReal(value))]), new PyInt(instanceId), objectiveRoom ? values : Py.Dict());
+        }
+        if (objectiveRoom)
+        {
+            // For a known dungeon, the room event updates only dungeon_room_id.
+            _space.Tell(characterId, "OnDungeonValues", "charid", new PyInt(now.DungeonId), values);
+            if (state.DreadId > 0)
+                TellDread(characterId, state, operation, before?.InstanceId == instanceId ? before.SiegeShot : null);
         }
     }
 
@@ -424,7 +462,6 @@ public sealed class HomefrontDirector
                             var ids = await _space.CreateResourcesAsync(connection, transaction, state, instanceId, center, operation.Rocks, cancellationToken);
                             state.RockOrder = ids;
                             state.ArtifactRocks = ids.Zip(operation.Rocks).ToDictionary(pair => pair.First, pair => pair.Second.Quantity);
-                            restoreResources = true;
                             var wave = _dungeons[state.DungeonId].Waves.Single(wave => wave.WaveIndex == state.Wave);
                             var composition = _npcs.SelectExact(wave.SpawnQuery!) ?? throw new InvalidOperationException("Unknown artifact wave.");
                             foreach (var entry in composition.Entries)
@@ -512,6 +549,12 @@ public sealed class HomefrontDirector
             }
             if (restoreResources)
                 await _space.RestoreResourcesAsync(state.SolarSystemId);
+            if (state.ArtifactRocks.Count > 0 && pilots.Count > 0)
+            {
+                // The durable ore can already exist when placement into the simulation has to be retried.
+                var remainingRocks = state.ArtifactRocks.Where(rock => rock.Value > 0).Select(rock => rock.Key).ToArray();
+                await _space.RestoreResourcesAsync(state.SolarSystemId, remainingRocks);
+            }
             if (state.Weather is not null)
                 await _space.SyncFieldAsync(instanceId, state, center, pilots, cancellationToken);
             if (state.StartedMs is not null && pilots.Count > 0)

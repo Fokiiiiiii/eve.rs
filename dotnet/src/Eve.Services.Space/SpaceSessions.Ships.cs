@@ -445,40 +445,39 @@ public sealed partial class SpaceSessions
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, token),
             result => result is not null,
-            async (result, token) =>
+            async (result, callerCancellation) =>
             {
                 var boarding = result!;
-                await CancelRepairsAsync(currentPilot, token);
-                _ejectedShips[currentShipId] = new EjectedShip(
-                    characterId, boarding.BoarderCorporationId, currentPilot.TypeId, currentPilot.SolarSystemId,
-                    OwnerAllianceId: currentPilot.Session.GetInt("allianceid") ?? currentPilot.Session.GetInt("allianceID") ?? 0,
-                    OwnerWarFactionId: currentPilot.Session.GetInt("warfactionid") ?? currentPilot.Session.GetInt("warFactionID") ?? 0);
-                _ejectedShips.TryRemove(shipId, out _);
-                _sim.Leave(id, LeaveWhy.Boarded);
+                // Boarding has committed. A canceled call cannot leave the previous hull active in space.
+                var token = CancellationToken.None;
+                try
+                {
+                    await CancelRepairsAsync(currentPilot, token);
+                    if (await _ships.LoadAsync(characterId, token) is not { } fitting || fitting.Ship.Id != shipId)
+                        throw new InvalidOperationException("The committed boarded ship could not be loaded.");
 
-                if (await _ships.LoadAsync(characterId, token) is not { } fitting || fitting.Ship.Id != shipId)
-                {
-                    _log?.Invoke($"the simulation could not load boarded ship {shipId} for character {characterId}");
-                    simulationFailed = true;
-                    session.Close();
-                    return;
-                }
+                    var spec = await PilotShipSpecAsync(fitting, token);
+                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, LeaveWhy.Boarded), token))
+                        throw new SimUnavailableException("The simulation did not accept the boarding departure.");
 
-                nextShipTypeId = fitting.Ship.TypeId;
-                var refusal = await _sim.RespawnAsync(new SimRespawn(
-                    id,
-                    await PilotShipSpecAsync(fitting, token),
-                    [to.X, to.Y, to.Z],
-                    [1.0, 0.0, 0.0]), token);
-                if (refusal is not null)
-                {
-                    _log?.Invoke($"the simulation did not take ship {shipId} after boarding: {refusal}");
-                    simulationFailed = true;
-                    session.Close();
-                }
-                else
-                {
+                    _ejectedShips[currentShipId] = new EjectedShip(
+                        characterId, boarding.BoarderCorporationId, currentPilot.TypeId, currentPilot.SolarSystemId,
+                        OwnerAllianceId: currentPilot.Session.GetInt("allianceid") ?? currentPilot.Session.GetInt("allianceID") ?? 0,
+                        OwnerWarFactionId: currentPilot.Session.GetInt("warfactionid") ?? currentPilot.Session.GetInt("warFactionID") ?? 0);
+
+                    var refusal = await _sim.RespawnAsync(new SimRespawn(id, spec, [to.X, to.Y, to.Z], [1.0, 0.0, 0.0]), token);
+                    if (refusal is not null)
+                        throw new InvalidOperationException(refusal);
+
+                    _ejectedShips.TryRemove(shipId, out _);
+                    nextShipTypeId = fitting.Ship.TypeId;
                     activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
+                }
+                catch (Exception error)
+                {
+                    _log?.Invoke($"the simulation did not take ship {shipId} after boarding: {error.Message}");
+                    simulationFailed = true;
+                    session.Close();
                 }
             },
             async (result, _) =>

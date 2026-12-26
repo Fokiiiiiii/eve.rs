@@ -941,13 +941,17 @@ private void OnReceived(SimMessage message)
     /// A ship has come into the scene of a solar system: what lies there (the cans and the wrecks that were put in space before the host last started, or before the
     /// simulation was last made) and that the simulation does not have is put in it, as it was and with what is in it told. What has run out of time goes instead.
     /// </summary>
-    internal async Task RestoreAsync(int system)
+    internal async Task RestoreAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
     {
+        if (resourceIds is not null && resourceIds.All(_placed.ContainsKey))
+            return;
         try
         {
             var now = _nowUnixMs();
             foreach (var item in await _spaceItems.InSystemAsync(system))
             {
+                if (resourceIds is not null && !resourceIds.Contains(item.ItemId))
+                    continue;
                 if (item.GroupId is MobileDepotGroup or TractorGroup)
                     continue; // Restored by the deployed record, never as a wreck.
                 if (!_placed.TryAdd(item.ItemId, 0))

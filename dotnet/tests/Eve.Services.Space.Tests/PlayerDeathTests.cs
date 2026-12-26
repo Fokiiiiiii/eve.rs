@@ -31,6 +31,21 @@ public class PlayerDeathTests
         new((ulong)session.SessionId, shipId, 0, Place, Facing, 47, 0, kind);
 
     [PgFact]
+    public async Task A_failed_death_settlement_does_not_leave_a_connected_pilot_without_a_simulation_ship()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        rig.Space.QueueInsuranceSettlementAsync = (_, _, _, _) => throw new InvalidOperationException("Settlement failed.");
+
+        rig.Sim.Say(Destroyed(session, character.ShipId, FrigateWreck));
+        await rig.Space.QuiesceAsync();
+
+        Assert.True(session.IsClosed);
+        Assert.False(rig.Space.IsInSpace(session));
+        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+    }
+
+    [PgFact]
     public async Task A_pilot_whose_ship_is_destroyed_is_in_a_capsule_told_in_the_order_of_the_reference_and_the_wreck_is_put_in_space()
     {
         var (rig, c, session) = await InSpaceAsync();

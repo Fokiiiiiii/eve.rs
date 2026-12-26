@@ -37,7 +37,7 @@ public sealed class SpaceAccelerationGates(
     public Func<long, long, CancellationToken, Task<string?>>? RefusalAsync { get; init; }
 
     /// <summary>A pilot went through a gate of an instance.</summary>
-    public Func<long, long, CancellationToken, Task>? EnteredAsync { get; init; }
+    public Func<long, long, CancellationToken, RoomPlacement?, Task>? EnteredAsync { get; init; }
 
     /// <summary>The ship groups no gate without a list of its own takes, with their names (the client's <c>ACCELERATION_GATE_BLACKLISTED_GROUPS</c>).</summary>
     public static readonly IReadOnlyDictionary<int, string> BlacklistedGroups = new Dictionary<int, string>
@@ -65,6 +65,7 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
         if (solarSystemOf(session) is not { } solarSystemId)
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
+        var shipId = session.GetInt("shipid");
         var pocket = (await activePockets(cancellationToken)).FirstOrDefault(p =>
             p.InstanceId == where.InstanceId && p.SolarSystemId == solarSystemId);
         if (pocket?.Layout is not { } layout || layout.Gates.FirstOrDefault(g => g.GateIndex == where.GateIndex) is not { } gate)
@@ -99,11 +100,13 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
         if (session.CharacterId is { } visitor && RefusalAsync is not null && await RefusalAsync(where.InstanceId, visitor, cancellationToken) is { } refusal)
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(refusal)));
+        if (session.GetInt("shipid") != shipId || solarSystemOf(session) != solarSystemId)
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         var reply = await transit(session, gateId, room.EntryPoint, cancellationToken);
         if (!reply.Accepted)
             throw Refused(reply.Reason);
         if (session.CharacterId is { } pilot && EnteredAsync is not null)
-            await EnteredAsync(where.InstanceId, pilot, cancellationToken);
+            await EnteredAsync(where.InstanceId, pilot, CancellationToken.None, layout.Room(gate.SourceRoomKey));
         await recordRoom(where.InstanceId, room.Key, room.RoomId ?? 0, cancellationToken);
         return PyNone.Instance;
     }

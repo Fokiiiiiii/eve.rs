@@ -782,6 +782,30 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task A_failed_board_acknowledgement_does_not_leave_the_previous_hull_controllable()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindShipInSpaceAsync(session);
+        var sessionId = (ulong)session.SessionId;
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive(sessionId));
+        await rig.ShipCallAsync(session, "Eject", oid);
+        var capsuleId = session.GetInt("shipid")!.Value;
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive(sessionId));
+
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        reply.SetException(new SimUnavailableException("Board acknowledgement lost."));
+        rig.Sim.RespawnGate = reply;
+
+        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.ShipCallAsync(session, "Board", oid, new PyLong(character.ShipId), new PyLong(capsuleId)));
+        Assert.True(session.IsClosed);
+        Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+    }
+
+    [PgFact]
     public async Task Ejecting_from_a_battleship_with_a_usable_frigate_escape_bay_respawns_in_the_frigate()
     {
         var rig = await Rig.CreateAsync();
@@ -1853,6 +1877,31 @@ public class SpaceServiceTests
         Assert.Empty(rig.Sim.Heard.OfType<SimEnter>());
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+    }
+
+    [PgFact]
+    public async Task An_undock_announces_location_before_the_first_bind_and_bound_approach()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+
+        await UndockAsync(rig, session);
+        Assert.Equal(character.ShipId, session.GetInt("shipid"));
+        Assert.Equal(session.GetInt("solarsystemid2"), session.GetInt("solarsystemid"));
+        Assert.Null(session.GetInt("stationid"));
+        Assert.Empty(rig.Sim.Heard.OfType<SimBind>());
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.FollowBall);
+
+        var oid = await rig.BindBeyonceAsync(session);
+        await rig.BeyonceCallAsync(session, "CmdFollowBall", oid, new PyInt((int)Rig.Station), new PyInt(50));
+
+        var relevant = rig.Sim.Heard.Where(message => message is SimEnter or SimBind or SimCommand { Code: SimCommands.FollowBall }).ToArray();
+        Assert.Collection(relevant,
+            enter => Assert.Equal(character.ShipId, Assert.IsType<SimEnter>(enter).Ship.ShipId),
+            bind => Assert.Equal(new SimBind((ulong)session.SessionId), bind),
+            follow => Assert.Equal(
+                Describe(new SimCommand((ulong)session.SessionId, SimCommands.FollowBall, [Rig.Station, 50])),
+                Describe(follow)));
     }
 
     [PgFact]
@@ -3087,6 +3136,26 @@ public class SpaceServiceTests
         Assert.Null(MoonMiningPointCatalog.FindNearest(systemId + 1, point.X, point.Y, point.Z));
         Assert.Null(MoonMiningPointCatalog.FindNearest(systemId, point.X + 250_001, point.Y, point.Z));
         Assert.Null(MoonMiningPointCatalog.FindNearest(systemId, double.NaN, point.Y, point.Z));
+    }
+
+    [PgFact]
+    public async Task A_scan_warp_does_not_reuse_a_destination_after_the_active_hull_changes()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        rig.Beyonce.AnomalyEntranceForSystem = (system, _, _, _) =>
+        {
+            session.Set("shipid", new PyLong(character.ShipId + 1));
+            return Task.FromResult<AnomalyWarpTarget?>(new(null, new WarpCoordinates(system, 101, 202, 303)));
+        };
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("scan"), new PyStr("ABC-123")));
+
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code is SimCommands.WarpTo or SimCommands.WarpToPoint);
     }
 
     [PgTheory]

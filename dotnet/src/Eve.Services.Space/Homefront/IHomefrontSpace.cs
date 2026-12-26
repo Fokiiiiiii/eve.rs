@@ -28,7 +28,7 @@ public interface IHomefrontSpace
         double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token);
     HomefrontCache? RollCache(HomefrontState state, long rock, double[] offset);
     Task SyncFieldAsync(long instanceId, HomefrontState state, double[] center, IReadOnlyList<HomefrontPilot> pilots, CancellationToken token);
-    Task RestoreResourcesAsync(int system);
+    Task RestoreResourcesAsync(int system, IReadOnlyCollection<long>? resourceIds = null);
     bool DeathPending(long itemId);
     Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token);
     Task<long> ReserveIdAsync(CancellationToken token);
@@ -95,7 +95,8 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
         return space.SyncHomefrontFieldAsync(instanceId, state, center, weather, HomefrontRules.FieldActive(state), pilots, token);
     }
 
-    public Task RestoreResourcesAsync(int system) => containers.RestoreAsync(system);
+    public Task RestoreResourcesAsync(int system, IReadOnlyCollection<long>? resourceIds = null) =>
+        containers.RestoreAsync(system, resourceIds);
 
     public bool DeathPending(long itemId) => space.ObjectiveDeathPending(itemId);
 

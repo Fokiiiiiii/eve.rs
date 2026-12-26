@@ -592,6 +592,8 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             _ => false
         };
         var characterId = call.Session.CharacterId ?? call.Session.GetInt("charid") ?? 0;
+        var callerShip = call.Session.GetInt("shipid");
+        var callerSystem = space.SolarSystemOf(call.Session);
 
         FleetSnapshot? fleet = null;
         FleetMemberSnapshot? requester = null;
@@ -600,7 +602,6 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             (fleet, requester) = await ReadWarpFleetAsync(characterId, fleetWarp, call.Cancellation);
         }
 
-        var callerSystem = space.SolarSystemOf(call.Session);
         if (coordinateSubject)
         {
             if (callerSystem is not { } systemId || coordinate is not { } position)
@@ -746,6 +747,8 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             targetId = targetShipId;
         }
 
+        if (call.Session.GetInt("shipid") != callerShip || space.SolarSystemOf(call.Session) != callerSystem)
+            throw WarpRefusal();
         if (!fleetWarp)
         {
             return coordinate is { } destinationPoint

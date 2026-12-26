@@ -290,6 +290,11 @@ public sealed partial class SpaceSessions
         {
             throw MovementRefused(policy, "warp");
         }
+        var sessionId = (ulong)session.SessionId;
+        if (!_pilots.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, pilot)
+            || !IsInPublicSystem(session, pilot.SolarSystemId))
+            return false;
+
         CommandReply reply;
         try
         {

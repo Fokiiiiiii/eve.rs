@@ -530,7 +530,6 @@ public sealed partial class SpaceSessions
             return;
         var selfDestruct = _deaths.ContainsKey(pilot.ShipId);
         pilot.End();
-        await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
         ShipDeath? death = null;
         SelfDestruct? done = null;
         var handedOver = false;
@@ -542,6 +541,7 @@ public sealed partial class SpaceSessions
         try
         {
             var session = pilot.Session;
+            await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
             await _charges.CloseAsync(id).ConfigureAwait(false);
             if (await _ships.LoadAsync(pilot.CharacterId) is { } held
                 && held.Ship.Id == pilot.ShipId
@@ -719,8 +719,11 @@ public sealed partial class SpaceSessions
         }
         finally
         {
-            if (!handedOver && _pilots.TryRemove(id, out _))
+            if (!handedOver && _pilots.TryRemove(new KeyValuePair<ulong, Pilot>(id, pilot)))
             {
+                // The simulation removed this hull. Stop serving the old session if the
+                // replacement or its persistence failed, and let character entry recover it.
+                pilot.Session.Close();
                 _sim.Leave(id, LeaveWhy.LoggedOff);
                 await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
             }

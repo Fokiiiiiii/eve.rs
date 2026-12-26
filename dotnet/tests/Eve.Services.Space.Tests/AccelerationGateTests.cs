@@ -40,6 +40,7 @@ public sealed class AccelerationGateTests
 
         public Dictionary<int, SdeTypeList> TypeLists { get; } = [];
         public List<(int TypeId, int GroupId, int CategoryId)> Fitted { get; } = [];
+        public Action? CheckingFittedTypes { get; set; }
 
         public void Build(DungeonLayout? layout = null, long? archetypeId = null, int pocketSystem = SolarSystem)
         {
@@ -65,7 +66,11 @@ public sealed class AccelerationGateTests
                     ("Capsule", new ShipClass(29, 4) { BattlefieldAllowed = true }), ("Vengeance", new ShipClass(324, 4)),
                 ]),
                 (list, _) => Task.FromResult(TypeLists.GetValueOrDefault(list)),
-                (_, _) => Task.FromResult<IReadOnlyList<(int, int, int)>>(Fitted));
+                (_, _) =>
+                {
+                    CheckingFittedTypes?.Invoke();
+                    return Task.FromResult<IReadOnlyList<(int, int, int)>>(Fitted);
+                });
         }
     }
 
@@ -79,6 +84,27 @@ public sealed class AccelerationGateTests
         Assert.True(id < 9_007_199_254_740_992L, "the simulation takes an id only below 2^53");
         Assert.Equal((9_999_999L, 255), SpaceAccelerationGates.GateOf(id));
         Assert.Null(SpaceAccelerationGates.GateOf(7L));
+    }
+
+    [Fact]
+    public async Task A_hull_swapped_during_gate_checks_cannot_use_the_previous_hulls_admission()
+    {
+        var room = new RoomPlacement(0, "room:entry", null, Origin, Origin);
+        var gate = new GatePlacement(0, "gate:1", DungeonRoomLayout.AccelerationGateTypeId,
+            room.Key, room.Key, [], 12_706, Origin) { TypeLists = (null, 7) };
+        var rig = new Rig(new ShipClass(25, 1), new CommandReply(true, 0, null));
+        rig.Build(new DungeonLayout([room], [gate]));
+        rig.Session.Set("shipid", new PyLong(100));
+        using var typeList = System.Text.Json.JsonDocument.Parse("{}");
+        rig.TypeLists[7] = SdeTypeList.Of(typeList.RootElement);
+        rig.CheckingFittedTypes = () => rig.Session.Set("shipid", new PyLong(101));
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Gates.ActivateAsync(rig.Session, SpaceContainers.AccelerationGateDeployableId(Instance, 0), CancellationToken.None));
+
+        Assert.Equal("DeniedShipChanged", UserError(error).Name);
+        Assert.Empty(rig.Transits);
+        Assert.Empty(rig.Rooms);
     }
 
     [Fact]

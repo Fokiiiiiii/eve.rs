@@ -316,6 +316,75 @@ public sealed class HomefrontDirectorTests
         Assert.Equal(new PyInt(0), stop[7]);
     }
 
+    [Theory]
+    [InlineData(10381)]
+    [InlineData(10346)]
+    public void The_room_landing_and_its_objectives_share_a_grid_even_near_a_grid_edge(long dungeonId)
+    {
+        const double gridSize = 7_864_320;
+        var operation = HomefrontCatalog.Load().Of(dungeonId)!;
+        var dungeon = ((DungeonFound)DungeonCatalog.LoadEmbedded().GetDungeon(dungeonId)).Dungeon;
+        double[] candidate = [gridSize, 10_000, -1_000_000];
+        var center = DungeonRoomLayout.Build(dungeon, candidate, new Dictionary<long, double>()).Room(operation.RoomKey)!.Anchor;
+        candidate = [candidate[0] - center[0] + gridSize - 2, candidate[1] - center[1] - 2, candidate[2] - center[2] - gridSize + 2];
+
+        var origin = HomefrontDirector.PlaceOnGrid(candidate, dungeon, operation);
+        var room = DungeonRoomLayout.Build(dungeon, origin, new Dictionary<long, double>()).Room(operation.RoomKey)!;
+        var offsets = operation.Rocks.Select(rock => rock.Offset)
+            .Concat(operation.Objectives.Select(target => target.Offset));
+        if (operation.DreadTypeId > 0)
+            offsets = offsets.Append(operation.DreadOffset ?? [0, 0, 0]);
+        var landingGrid = room.EntryPoint.Select(axis => Math.Floor(axis / gridSize)).ToArray();
+
+        Assert.All(offsets, offset =>
+            Assert.Equal(landingGrid, room.Anchor.Zip(offset, (axis, delta) => Math.Floor((axis + delta) / gridSize)).ToArray()));
+    }
+
+    [PgFact]
+    public async Task A_gate_used_between_ticks_announces_both_rooms_and_the_initial_objective_values_in_order()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.DreadAssault);
+        var (instance, state) = await rig.OperationAsync(AmarrSystem);
+        var dungeon = ((DungeonFound)DungeonCatalog.LoadEmbedded().GetDungeon(state.DungeonId)).Dungeon;
+        var layout = DungeonRoomLayout.Build(dungeon, state.Origin, rig.Director.GateRadii);
+        var entry = layout.Rooms.Single(room => room.Index == 0);
+        var objective = layout.Rooms.Single(room => room.Index == 1);
+
+        await rig.Director.EnteredAsync(instance, Miner, CancellationToken.None, entry);
+        rig.Space.Pilots[AmarrSystem] = [new HomefrontPilot(Miner, objective.EntryPoint)];
+        await rig.TickAsync();
+
+        var messages = rig.Space.Messages.Where(message => message.CharacterId == Miner).ToArray();
+        Assert.Collection(messages,
+            entering =>
+            {
+                Assert.Equal(("OnEnteringDungeonRoom", "shipid"), (entering.Name, entering.IdType));
+                Assert.Equal(new PyInt(entry.RoomId!.Value), entering.Args[1]);
+                Assert.Empty(Assert.IsType<PyDict>(entering.Args[4]).Entries);
+            },
+            entering =>
+            {
+                Assert.Equal(("OnEnteringDungeonRoom", "shipid"), (entering.Name, entering.IdType));
+                Assert.Equal(5, entering.Args.Length);
+                Assert.Equal(new PyInt(state.DungeonId), entering.Args[0]);
+                Assert.Equal(new PyInt(objective.RoomId!.Value), entering.Args[1]);
+                Assert.Equal(objective.Anchor, Assert.IsType<PyTuple>(entering.Args[2]).Items.Select(value => Assert.IsType<PyReal>(value).Value).ToArray());
+                Assert.Equal(new PyInt(instance), entering.Args[3]);
+            },
+            update =>
+            {
+                Assert.Equal(("OnDungeonValues", "charid"), (update.Name, update.IdType));
+                Assert.Equal(new PyInt(state.DungeonId), update.Args[0]);
+                Assert.Equal(messages[1].Args[4], update.Args[1]);
+                var values = Assert.IsType<PyDict>(update.Args[1]).Entries.ToDictionary(field => Assert.IsType<PyStr>(field.Key).Value, field => field.Value);
+                var timer = Assert.IsType<PyDict>(values["timer"]).Entries.ToDictionary(field => Assert.IsType<PyStr>(field.Key).Value, field => Assert.IsType<PyLong>(field.Value).Value);
+                Assert.Equal(1_200_000L * 10_000L, timer["end_time"] - timer["start_time"]);
+                var target = Assert.IsType<PyDict>(values["charge_target"]).Entries.ToDictionary(field => Assert.IsType<PyStr>(field.Key).Value, field => Assert.IsType<PyInt>(field.Value).Value);
+                Assert.Contains(target["item_id"], rig.Spawner.Alive);
+                Assert.Equal((long)HomefrontCatalog.Load().Of(state.DungeonId)!.DreadTypeId, target["type_id"]);
+            });
+    }
+
     [PgFact]
     public async Task A_mined_out_rock_pays_once_those_who_took_part_and_are_there()
     {
@@ -816,6 +885,23 @@ public sealed class HomefrontDirectorTests
     }
 
     [PgFact]
+    public async Task An_artifact_wave_rechecks_the_placement_of_rocks_with_ore_on_the_next_tick()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.ArtifactRecovery);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner);
+        await rig.TickAsync();
+        var wave = await rig.UntilPhaseAsync("Wave");
+        var rocks = wave.RockOrder.ToArray();
+        Assert.Equal(rocks.Order(), rig.Space.RestoredResources.Last().Order());
+
+        await rig.MineAsync(AmarrSystem, rocks[0], Miner, 0);
+        await rig.TickAsync();
+
+        Assert.Equal(rocks.Skip(1).Order(), rig.Space.RestoredResources.Last().Order());
+    }
+
+    [PgFact]
     public async Task An_unfinished_artifact_wave_times_out_after_restart_without_replacing_depleted_rocks()
     {
         await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.ArtifactRecovery);
@@ -1131,6 +1217,7 @@ public sealed class HomefrontDirectorTests
         public List<long> Removed { get; } = [];
         public List<(long CharacterId, long Quantity)> Freight { get; } = [];
         public List<(long CharacterId, string Name)> Told { get; } = [];
+        public List<(long CharacterId, string Name, string IdType, PyValue[] Args)> Messages { get; } = [];
 
         public Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken) =>
             Task.FromResult(Pilots.GetValueOrDefault(solarSystemId) ?? []);
@@ -1159,7 +1246,14 @@ public sealed class HomefrontDirectorTests
             return Task.CompletedTask;
         }
 
-        public Task RestoreResourcesAsync(int system) => Task.CompletedTask;
+        public List<IReadOnlyCollection<long>> RestoredResources { get; } = [];
+
+        public Task RestoreResourcesAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
+        {
+            if (resourceIds is { Count: > 0 })
+                RestoredResources.Add(resourceIds);
+            return Task.CompletedTask;
+        }
 
         public bool DeathPending(long itemId) => false;
 
@@ -1231,7 +1325,11 @@ public sealed class HomefrontDirectorTests
             return Task.CompletedTask;
         }
 
-        public void Tell(long characterId, string notification, string idType, params PyValue[] arguments) => Told.Add((characterId, notification));
+        public void Tell(long characterId, string notification, string idType, params PyValue[] arguments)
+        {
+            Told.Add((characterId, notification));
+            Messages.Add((characterId, notification, idType, arguments));
+        }
     }
 
     private sealed class FakeSpawner : IDungeonNpcSpawner

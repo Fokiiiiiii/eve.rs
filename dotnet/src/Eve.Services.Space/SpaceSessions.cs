@@ -1425,7 +1425,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimAccepted accepted when accepted.Command is not (SimCommands.ControlStructure or SimCommands.DockingReady)
                     && _pilots.TryGetValue(accepted.SessionId, out var mover):
-                    var isWarp = accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint;
+                    var isWarp = accepted.Command is SimCommands.WarpTo or SimCommands.WarpToPoint or SimCommands.AccelerationGateTransit;
                     if (isWarp)
                     {
                         // Track accepted pilot warps even during structure observation, in link order with warp exits.

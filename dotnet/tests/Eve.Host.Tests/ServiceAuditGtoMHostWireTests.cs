@@ -41,6 +41,22 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task A_player_cannot_reset_the_jump_clone_cooldown()
+    {
+        var store = new ResetOnlyJumpCloneStore { LastJumpFileTime = 123_456 };
+        var service = new JumpCloneService(() => FixedNowMs, store);
+
+        Assert.Same(PyNone.Instance, await service.ResetLastCloneJumpTime(new ServiceCall
+        {
+            Method = "ResetLastCloneJumpTime",
+            Args = [],
+            Session = new ClientSession { CharacterId = 90_001 },
+        }));
+
+        Assert.Equal((0L, 123_456L), (store.ResetCharacterId, store.LastJumpFileTime));
+    }
+
+    [Fact]
     public async Task Jump_clone_cooldown_reset_mutates_the_store_and_notifies_before_its_reply()
     {
         const long pilot = 90_001;

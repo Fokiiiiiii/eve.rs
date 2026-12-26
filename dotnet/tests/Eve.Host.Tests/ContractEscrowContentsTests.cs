@@ -51,7 +51,7 @@ public sealed class ContractEscrowContentsTests
     public async Task The_ship_a_pilot_flies_cannot_be_offered()
     {
         await using var r = await Rig.CreateAsync(); var pilot = await r.Pilot();
-        var ship = await r.Make(new NewItem(1001, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true), pilot);
+        var ship = await r.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true), pilot);
         var refused = await Assert.ThrowsAsync<ContractUserErrorException>(() => r.Writer.CreateContractAsync(Req(pilot, 1, [new(ship, 1)], []), default).AsTask());
         Assert.Equal("ConCannotTradeCurrentShip", refused.Message);
         Assert.Equal(pilot, (await r.Items.GetAsync(ship))!.OwnerId);
@@ -61,10 +61,10 @@ public sealed class ContractEscrowContentsTests
     public async Task Packaged_stock_is_used_before_a_loaded_ship()
     {
         await using var r = await Rig.CreateAsync(); var pilot = await r.Pilot(); var issuer = await r.Pilot();
-        var loaded = await r.Make(new NewItem(1001, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true));
-        var cargo = await r.Make(new NewItem(1002, pilot, loaded, ItemFlags.Cargo, Quantity: 2));
-        await r.Make(new NewItem(1001, pilot, Rig.Station, ItemFlags.Hangar, Quantity: 5));
-        var contract = await r.Writer.CreateContractAsync(Req(issuer, 1, [], [new(1001, 1)]), default);
+        var loaded = await r.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var cargo = await r.Make(new NewItem(34, pilot, loaded, ItemFlags.Cargo, Quantity: 2));
+        await r.Make(new NewItem(587, pilot, Rig.Station, ItemFlags.Hangar, Quantity: 5));
+        var contract = await r.Writer.CreateContractAsync(Req(issuer, 1, [], [new(587, 1)]), default);
         await r.Writer.AcceptItemExchangeAsync(contract.ContractId, pilot, 200, 0, false, 1000, default);
         Assert.Equal(pilot, (await r.Items.GetAsync(cargo))!.OwnerId);
     }
@@ -73,8 +73,8 @@ public sealed class ContractEscrowContentsTests
     public async Task A_failed_courier_hands_over_the_contents_of_containers()
     {
         await using var r = await Rig.CreateAsync(); var issuer = await r.Pilot(); var hauler = await r.Pilot();
-        var box = await r.Make(new NewItem(1001, issuer, Rig.Station, ItemFlags.Hangar, Singleton: true));
-        var goods = await r.Make(new NewItem(1002, issuer, box, 0, Quantity: 7));
+        var box = await r.Make(new NewItem(3467, issuer, Rig.Station, ItemFlags.Hangar, Singleton: true));
+        var goods = await r.Make(new NewItem(34, issuer, box, 0, Quantity: 7));
         var contract = await r.Writer.CreateContractAsync(Req(issuer, 3, [new(box, 1)], []), default);
         Assert.NotEqual(issuer, (await r.Items.GetAsync(goods))!.OwnerId);
         await r.Writer.AcceptContractAsync(contract.ContractId, hauler, 200, 0, false, 1000, Rig.Station, default);

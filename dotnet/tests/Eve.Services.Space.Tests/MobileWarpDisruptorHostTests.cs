@@ -11,7 +11,7 @@ namespace Eve.Services.Space.Tests;
 /// </summary>
 public class MobileWarpDisruptorHostTests
 {
-    private const int SmallMk1 = 12198, Anchoring2 = 11584, Anchoring2Level = 2, Skill2 = 3435, Skill2Level = 3;
+    private const int SmallMk1 = 12198, Anchoring2 = 11584, Anchoring2Level = 3, Skill2 = 3435, Skill2Level = 3;
     /// <summary>A null-security system (the SDE's security -1.0); a station's system is high-security, where the disruptor is not allowed.</summary>
     private const long NullSecSystem = 30000021;
     private const long AnchoringMs = 120_000;

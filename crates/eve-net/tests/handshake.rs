@@ -294,6 +294,14 @@ async fn the_client_is_asked_to_run_the_time_dilation_handler() {
     assert!(text.starts_with("eval(compile(\"import blue\\nblue.os.EnableSimDilation(0)\\n"), "{text}");
     assert!(text.contains("__guid__ = 'svc.tidiHandler'"));
     assert!(text.contains("print 'TIDI_HANDLER:OK'"));
+    assert!(text.is_ascii());
+    assert!(text.contains("OnModWindow"));
+    assert!(text.find("TIDI_HANDLER:OK").unwrap() < text.find("def _install_mod_windows").unwrap());
+    assert!(func.len() < eve_marshal::MAX_STRING_BYTES && func.len() < MAX_FRAME);
+    let disabled = handshake::signed_func(false);
+    let off = std::str::from_utf8(&disabled[5..]).unwrap();
+    assert!(off.contains("TIDI_HANDLER:OK") && off.contains("old.stop()"));
+    assert!(!off.contains("OnModWindow"));
     assert!(text.ends_with("\", \"<tidi>\", \"exec\"))"));
     assert!(
         !text.contains("\n"),

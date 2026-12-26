@@ -140,6 +140,11 @@ fn protocol(detail: impl Into<String>) -> HandshakeError {
 
 /// Marshalled callback that registers the client's `OnSetTimeDilation` handler.
 pub fn tidi_signed_func() -> Bytes {
+    signed_func(true)
+}
+
+/// The source is fixed at build time. No mod or session data enters the login expression.
+pub fn signed_func(deliver_windows: bool) -> Bytes {
     const SOURCE: &[&str] = &[
         "import blue",
         "blue.os.EnableSimDilation(0)",
@@ -162,7 +167,20 @@ pub fn tidi_signed_func() -> Bytes {
         "__builtins__['__tidiHandler'] = _h",
         "print 'TIDI_HANDLER:OK'",
     ];
-    let expression = format!("eval(compile(\"{}\", \"<tidi>\", \"exec\"))", SOURCE.join("\\n"));
+    let mut source = SOURCE.join("\n");
+    // A client can log back in to a server with delivery disabled in the same process.
+    source.push_str("\ntry:\n old = __builtins__.pop('__eveModWindows', None)\n if old is not None:\n  old.stop()\nexcept:\n pass");
+    if deliver_windows {
+        source.push_str("\ntry:\n");
+        for line in include_str!("mod_windows.py").lines() {
+            source.push(' ');
+            source.push_str(line);
+            source.push('\n');
+        }
+        source.push_str("except:\n pass");
+    }
+    let escaped = source.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+    let expression = format!("eval(compile(\"{escaped}\", \"<tidi>\", \"exec\"))");
     let mut out = Vec::with_capacity(5 + expression.len());
     out.push(b't');
     out.extend_from_slice(&(expression.len() as i32).to_le_bytes());

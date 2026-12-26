@@ -56,6 +56,23 @@ public sealed class HuntingMod : IMod
         });
 
         mod.Commands.Add(new ModCommand("hunt", "Starts a hunt with a reward.", StartHuntAsync));
+        mod.Commands.Add(new ModCommand("huntwindow", "Shows your kill count and the hunt reward.", async (call, token) =>
+        {
+            var kills = await _mod.Storage.GetAsync<long>(KillsPrefix + call.Player.CharacterId, token);
+            mod.Windows.Show(call.Player, new ModWindow("hunt", "Hunting season", [
+                new("total", ModElementKind.Header, $"NPCs destroyed: {kills}"),
+                new("reward", ModElementKind.Text, $"Destroy {_config.HuntKills} NPCs in {_config.HuntMinutes} minutes for {Isk(_config.HuntReward)}."),
+                new("start", ModElementKind.Button, "Start hunt"),
+                new("close", ModElementKind.Button, "Close")
+            ]), async (answer, ct) =>
+            {
+                if (answer.ElementId == "close")
+                    mod.Windows.Close(answer.Player, answer.WindowId);
+                else if (await StartHuntAsync(new(answer.Player, ""), ct) is { } message)
+                    mod.Windows.Update(answer.Player, answer.WindowId, new("reward", ModElementKind.Text, message));
+            });
+            return null;
+        }));
         mod.Commands.Add(new ModCommand("kills", "Shows how many NPCs you have destroyed.", async (call, token) =>
             $"You have destroyed {await _mod.Storage.GetAsync<long>(KillsPrefix + call.Player.CharacterId, token)} NPCs."));
         mod.Commands.Add(new ModCommand("top", "Shows the best hunters.", (_, token) => RankingAsync(token)));

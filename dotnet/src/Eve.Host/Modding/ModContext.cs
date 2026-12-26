@@ -47,6 +47,7 @@ internal sealed partial class ModContext : IModContext, IModConfig, IModEvents, 
         Directory = folder.Path;
         Log = new ModLog(folder.Manifest.Id, services.Log);
         Players = services.Players.For(Registrations, Log);
+        Windows = services.Players.Windows.For(Manifest.Id, Log);
         Storage = new ModStorage(services.Source, services.StorageSchema, folder.Manifest.Id);
     }
 
@@ -57,6 +58,7 @@ internal sealed partial class ModContext : IModContext, IModConfig, IModEvents, 
     public long NowMs => _services.Clock();
     public IModLog Log { get; }
     public IModPlayers Players { get; }
+    public IModWindows Windows { get; }
     public IModStorage Storage { get; }
     public IModConfig Config => this;
     public IModEvents Events => this;

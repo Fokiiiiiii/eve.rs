@@ -24,6 +24,7 @@ Set `EVE_MODS_DIR` to the full path of the `mods` folder and start the server. T
 |---|---|
 | `EVE_MODS_DIR` | The folder with one sub-folder per mod. Without it no mod is loaded. |
 | `EVE_MODS_STRICT=1` | A mod that cannot be loaded stops the start. By default it is left out and the log says why. |
+| `EVE_MOD_RENDERER=0` | Disable Carbon window delivery on the Rust network front. Enabled by default. Restart the front and reconnect. |
 | `EVE_MODS_SCHEMA` | The PostgreSQL schema of the values the mods store (default `mods`). |
 
 Players write commands in a chat channel (`!hunt`), so those need the server's chat (`EVE_XMPP_ENABLED`). A game master can also use `/hunt`, which
@@ -99,6 +100,7 @@ public sealed class GreeterMod : IMod
 | `Jobs` | Do something later or periodically. Jobs survive a restart. |
 | `Commands` | Add `!name` for players or, with `Access = GameMaster`, for game masters. `!help` lists them, `/mods` lists the mods. |
 | `Players` | See who is online and where, show a message, react to entering, leaving, docking, undocking and jumping. |
+| `Windows` | Open, update and close a form for a player and handle its answers. |
 | `Wallet` | Read, pay and take ISK. |
 | `Items` | Give to, count in and take from the station hangar of a docked character; send a gift to anybody's redeeming queue. |
 | `Skills` | Read and set skill levels, give free skill points. |
@@ -113,6 +115,68 @@ public sealed class GreeterMod : IMod
 
 Methods that refuse for a reason a player can understand throw `ModRefusedException`. A command shows its message to the player; any other exception goes
 to the log and the player reads only that the command failed.
+
+### Windows
+
+API version 1 includes `mod.Windows`. Try `!huntwindow` with the sample loaded. To add a form, register a command in `InitializeAsync`:
+
+```csharp
+mod.Commands.Add(new ModCommand("survey", "Pick a destination.", (call, _) =>
+{
+    var form = new ModWindow("survey", "Next trip", [
+        new("status", ModElementKind.Header, "Choose one"),
+        new("where", ModElementKind.Choice, "Destination") { Options = ["Station", "Gate"] },
+        new("notes", ModElementKind.TextInput, "Notes") { MaxLength = 80 },
+        new("save", ModElementKind.Button, "Confirm"),
+        new("close", ModElementKind.Button, "Close")
+    ]);
+    mod.Windows.Show(call.Player, form, (answer, ct) =>
+    {
+        if (answer.ElementId == "close")
+            mod.Windows.Close(answer.Player, answer.WindowId);
+        else
+            mod.Windows.Update(answer.Player, answer.WindowId,
+                new("status", ModElementKind.Header, "Selected option " + answer.Values["where"]));
+        return Task.CompletedTask;
+    });
+    return Task.FromResult<string?>(null);
+}));
+```
+
+A window belongs to this mod and one character session. `Show` takes a snapshot and replaces any window of the same id.
+`Update` replaces the element with the supplied id and its subtree. Other fields retain their drafts. A new revision retires the old answers.
+`Close` retires the window. These operations return false for a disconnected player or a missing target window. Invalid descriptions throw
+`ArgumentException`. Leaving the character or stopping the mod cancels the handler token and forgets the windows. Honor cancellation and
+recheck gameplay permissions in the handler. A player can submit an open form more than once.
+
+* Use unique element ids within a window. Ids use 1–48 ASCII letters, digits, underscores or hyphens. Titles allow 120 characters.
+  Width is 300–1600 and height 200–1200. Allow up to 96 elements, six levels including the top level, and 64 KiB of serialized JSON.
+* Use `Text` or `Header` for plain text (up to 2048 characters). Markup and links are escaped. `Icon` takes a positive item `TypeId`
+  and uses packaged client art. `Progress` takes a whole percentage in `Value`. Put elements in the `Children` of a `Row` or `Column`.
+* `Button` submits all enabled fields as strings keyed by id. `Enabled = false` also disables descendants. With no enabled button,
+  each field has an Apply action and submits under its own id. `TextInput` is a single line (default 128, maximum 512).
+  `Number` accepts integers from `Min` to `Max` inclusive (defaults 0 and 100). `Checkbox` uses `true` or `false`.
+  `Choice` and `List` use one-based row numbers into `Options` (1–64 labels, up to 256 characters each).
+  Set `Value` for an initial selection. Defaults are empty text, the minimum number, false, the first option and zero progress.
+
+**Without the renderer.** The host uses the stock information dialog for forms and docked messages, and an incoming transmission for
+in-space notices. If transmissions are suppressed, use `!modui` to see open codes and `!modui CODE` to reopen one as a dialog.
+Controls are numbered in reading order. In the example, enter `!modui CODE 1 2` to choose Gate, `!modui CODE 2 bring supplies` to set
+notes and `!modui CODE 3` to confirm. Use the code shown in the latest dialog. Number 0 closes the server form.
+These private commands require the server's XMPP chat. Without it the stock view is read-only for ordinary players.
+Layout, custom sizing and icons become text, type ids and percentages. An update displays another message. Dismissing a stock message
+does not close the server form, and the server cannot take a displayed dialog back.
+
+**Delivery.** The Rust front embeds the fixed ASCII renderer from `crates/eve-net/src/mod_windows.py` after TiDi in the GPS login
+callback. Only JSON data travels in `OnModWindow`. On character entry the host sends a greeting. The handler replies with
+`modWindows.Ready(1)`. Windows opened before that reply use the stock view for their lifetime. A failed draw falls back to a dialog.
+A second login unregisters the previous handler, including when delivery is disabled. No mod supplies Python or a service name.
+
+The client contracts are `carbon/common/script/net/GPS.py` (`__Execute`), `eve/client/script/parklife/gameui.py` (`OnRemoteMessage`)
+and `transmissionMgr.py` (`OnIncomingTransmission`, `Telecom`). Neither stock notification returns the user's selection.
+Agent dialogs require an agent and mail actions refer to stored messages. The mod form creates neither. The delivery reference is
+EveJS `network/tcp/handshake.js` and `services/serverHealth/serverHealthClientDelivery.js`. Here the fixed handler accepts a closed
+set of controls and calls only the window service.
 
 ### Events
 

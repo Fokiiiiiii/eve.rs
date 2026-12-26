@@ -389,7 +389,7 @@ public sealed class XmppLocalRoomTests
         sessions.Add(Character(43, "other-token", 30_000_142));
         var hub = new XmppChatHub(sessions, new XmppChatSettings("chat.example", "127.0.0.1"))
         {
-            TryCommand = (character, text, reply) =>
+            TryCommand = (_, character, text, reply) =>
             {
                 if (text != "!top 5")
                     return false;

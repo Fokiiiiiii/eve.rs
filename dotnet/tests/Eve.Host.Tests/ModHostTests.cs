@@ -95,6 +95,27 @@ public sealed class ModHostTests : IDisposable
     private static string? Text(PyValue value) => value switch { PyStr text => text.Value, PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span), _ => null };
 
     [PgFact]
+    public async Task The_hunt_window_uses_the_registered_command_and_service()
+    {
+        AddSample("{}");
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(nowUnixMs: Now, modsDirectory: _mods);
+        var account = await rig.CreateAccountAsync();
+        var pilot = await rig.CreateCharacterAsync(accountId: account);
+        var session = new ClientSession { SessionId = 84_001, ClientId = 84_002, UserId = account };
+        await rig.Registry.Lookup("charUnboundMgr")!.CallAsync(new ServiceCall { Method = "SelectCharacterID", Args = [new PyLong(pilot)], Session = session });
+        var sink = new ModWindowTests.Sink(rendererOnly: true);
+        session.Sink = sink;
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("modWindows"));
+        await service.CallAsync(new ServiceCall { Session = session, Method = "Ready", Args = [new PyInt(1)] });
+        Assert.True(rig.Mods!.TryChat(session, pilot, "!huntwindow", _ => { }));
+        var token = await sink.Shown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("hunt", sink.Payload.GetProperty("window").GetProperty("id").GetString());
+        await service.CallAsync(new ServiceCall { Session = session, Method = "Answer", Args = [new PyStr(token), new PyStr("start"), new PyStr("{}")] });
+        Assert.Equal("reward", sink.Payload.GetProperty("changed").GetString());
+        Assert.Equal("You are on a hunt already.", await ChatAsync(rig.Mods!, pilot, "!hunt"));
+    }
+
+    [PgFact]
     public async Task The_sample_mod_pays_kills_once_runs_a_hunt_and_remembers_both_over_a_restart()
     {
         AddSample("""{ "bonusPerKill": 250.50, "huntKills": 2, "huntReward": 5000, "welcome": "Welcome, hunter" }""");

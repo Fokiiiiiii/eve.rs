@@ -354,7 +354,7 @@ public sealed partial class XmppChatHub
         {
             // the client keeps its own line as undelivered until it hears it back, and the answer belongs below it
             var answers = new CommandAnswers(answer => SendSystemLine(link, room, answer));
-            var isCommand = tryCommand(link.CharacterId, body, answers.Add);
+            var isCommand = tryCommand(link.Session, link.CharacterId, body, answers.Add);
             if (isCommand)
                 link.Send(RoomBody(from, XmppXml.Escape(link.Jid), safeBody, XmppXml.IdAttribute(requestId)));
             answers.Open();

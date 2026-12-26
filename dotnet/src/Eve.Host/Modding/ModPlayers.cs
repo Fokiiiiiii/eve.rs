@@ -26,6 +26,7 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
     private readonly CancellationTokenSource _stop = new();
 
     internal CharacterSessions Sessions { get; } = sessions;
+    internal ModWindows Windows { get; } = new(sessions);
     internal PgCharacterStore Characters { get; } = characters;
 
     internal IModPlayers For(ModRegistrations registrations, IModLog log) => new Facet(this, registrations, log);
@@ -39,6 +40,7 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
             _tracked.Add(session, tracked);
             session.AttributesChanged += OnAttributesChanged;
             session.Closed += () => Leave(session);
+            Windows.Enter(tracked.Player);
             Raise(tracked, Signal.Entered);
         }
         if (session.IsClosed)
@@ -65,6 +67,7 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
             if (!_tracked.Remove(session, out var tracked))
                 return;
             session.AttributesChanged -= OnAttributesChanged;
+            Windows.Leave(session);
             Raise(tracked, Signal.Left);
         }
     }
@@ -73,8 +76,13 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
     {
         lock (_gate)
         {
-            if (!_tracked.TryGetValue(session, out var tracked) || !tracked.Player.IsOnline)
+            if (!_tracked.TryGetValue(session, out var tracked))
                 return;
+            if (!tracked.Player.IsOnline)
+            {
+                Leave(session);
+                return;
+            }
             var system = tracked.Player.SolarSystemId ?? tracked.SolarSystem;
             if (system != tracked.SolarSystem)
             {
@@ -108,7 +116,11 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
         });
     }
 
-    internal void Stop() => _stop.Cancel();
+    internal void Stop()
+    {
+        Windows.Stop();
+        _stop.Cancel();
+    }
 
     private sealed class Facet(ModPlayers players, ModRegistrations registrations, IModLog log) : IModPlayers
     {

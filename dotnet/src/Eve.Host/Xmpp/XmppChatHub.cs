@@ -20,8 +20,9 @@ public sealed class XmppLink
     private readonly Action<string> _send;
     private readonly Action _close;
 
-    internal XmppLink(long characterId, string resource, string domain, long accountRole, CharMgrChatUserData? chatUserData, Action<string> send, Action close)
+    internal XmppLink(ClientSession session, long characterId, string resource, string domain, long accountRole, CharMgrChatUserData? chatUserData, Action<string> send, Action close)
     {
+        Session = session;
         CharacterId = characterId;
         Resource = resource;
         Domain = domain;
@@ -31,6 +32,7 @@ public sealed class XmppLink
         _close = close;
     }
 
+    internal ClientSession Session { get; }
     public long CharacterId { get; }
     public long AccountRole { get; }
     public string Resource { get; }
@@ -117,7 +119,7 @@ public sealed partial class XmppChatHub
     /// <summary>
     /// Takes a chat text of a character that is a command (<c>!name</c>); the callback shows an answer in the same channel. True: it was a command and the room does not hear it.
     /// </summary>
-    internal Func<long, string, Action<string>, bool>? TryCommand { get; set; }
+    internal Func<ClientSession, long, string, Action<string>, bool>? TryCommand { get; set; }
     internal XmppPlayerChannelStore? PlayerChannels { get; }
 
     internal string? EnsureResourceWarsChannel(long instanceId)
@@ -182,7 +184,7 @@ public sealed partial class XmppChatHub
         {
             if (characterId <= 0 || !ReferenceEquals(SessionOf(characterId), session))
                 return null;
-            var link = new XmppLink(characterId, resource, Settings.Domain, session.GetInt("accountRole") ?? 0, userData, send, close);
+            var link = new XmppLink(session, characterId, resource, Settings.Domain, session.GetInt("accountRole") ?? 0, userData, send, close);
             if (_linkByCharacter.Remove(characterId, out var previous))
             {
                 // Release the old occupant before acknowledging the new bind. Socket cleanup can arrive after the new join.

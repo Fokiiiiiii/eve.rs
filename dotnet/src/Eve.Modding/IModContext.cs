@@ -30,6 +30,7 @@ public interface IModContext
 
     IModCommands Commands { get; }
     IModPlayers Players { get; }
+    IModWindows Windows { get; }
     IModWallet Wallet { get; }
     IModItems Items { get; }
     IModSkills Skills { get; }

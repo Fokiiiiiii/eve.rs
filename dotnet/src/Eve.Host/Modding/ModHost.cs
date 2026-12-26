@@ -24,7 +24,12 @@ internal sealed class ModHost
     private readonly Dictionary<(string Service, string Method), ModRpcFilter[]> _filters = [];
     private readonly CancellationTokenSource _stop = new();
 
-    private ModHost(ModServices services) => _services = services;
+    private ModHost(ModServices services)
+    {
+        _services = services;
+        AddCommand(new ModCommand("modui", "Answers a window: code number [value].", services.Players.Windows.ChatAsync),
+            new ModLog("modui", services.Log));
+    }
 
     /// <summary>Begins every name of a mod on the bus and in the scheduler.</summary>
     internal const string NamePrefix = "mod.";
@@ -121,15 +126,20 @@ internal sealed class ModHost
         }
     }
 
+    internal bool TryChat(long characterId, string text, Action<string> reply) =>
+        _services.Players.Sessions.Of(characterId) is { } session && TryChat(session, characterId, text, reply);
+
     /// <summary>
     /// Takes a text of a chat channel that is a command: <c>!name argument</c>. It runs beside the chat; <paramref name="reply"/> gets the answer. False: it is no command of a mod.
     /// </summary>
-    internal bool TryChat(long characterId, string text, Action<string> reply)
+    internal bool TryChat(ClientSession session, long characterId, string text, Action<string> reply)
     {
-        if (_commands.Count == 0 || text.Length < 2 || text[0] != '!' || _services.Players.Sessions.Of(characterId) is not { } session)
+        if (text.Length < 2 || text[0] != '!')
             return false;
         var end = text.AsSpan().IndexOfAny(' ', '\t', '\n');
         var name = (end < 0 ? text[1..] : text[1..end]).ToLowerInvariant();
+        if (!ReferenceEquals(_services.Players.Sessions.Of(characterId), session))
+            return name == "modui";
         var player = new ModPlayer(characterId, session);
         if (name == "help")
         {
@@ -166,6 +176,7 @@ internal sealed class ModHost
     /// <summary>Adds the services and filters of the mods. Called once, when the host has registered all of its own services.</summary>
     internal void Connect(ServiceRegistry registry)
     {
+        registry.Register(_services.Players.Windows);
         foreach (var (service, log) in _addedServices)
         {
             if (registry.Lookup(service.Name) is not null)

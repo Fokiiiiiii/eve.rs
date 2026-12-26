@@ -57,7 +57,8 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let config = Arc::new(config);
-    let signed_func = handshake::tidi_signed_func();
+    let deliver_windows = !matches!(std::env::var("EVE_MOD_RENDERER").as_deref(), Ok("0" | "false" | "off"));
+    let signed_func = handshake::signed_func(deliver_windows);
     let session_ids = Arc::new(SessionIds::default());
     let pending_handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
     tokio::pin!(shutdown);

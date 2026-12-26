@@ -1364,6 +1364,7 @@ public sealed partial class InvBrokerService(
         if (call.Session.GetInt("shipid") is not { } shipId || source != shipId || space?.SolarSystemOf(call.Session) is not { } system
             || await space.OpenAsync(call.Session, officeId, call.Cancellation) is null
             || await items.GetAsync(itemId, call.Cancellation) is not { } stack || stack.OwnerId != character || stack.LocationId != shipId
+            || !CharacterShips.IsShipHoldFlag(stack.Flag)
             || await items.GetAsync(officeId, call.Cancellation) is not { } office || office.LocationId != system)
             return None;
         var moving = stack.Singleton ? stack.Quantity : Math.Min(quantity ?? stack.Quantity, stack.Quantity);

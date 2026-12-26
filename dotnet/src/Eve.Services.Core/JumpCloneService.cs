@@ -313,10 +313,12 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         return PyNone.Instance;
     }
 
+    /// <summary>Clears the clone jump cooldown. Only the client's developer menu (insider.py) calls it, so a player's account may not.</summary>
     [Method("ResetLastCloneJumpTime")]
     public async ValueTask<PyValue> ResetLastCloneJumpTime(ServiceCall call)
     {
-        if (call.Session.CharacterId is not { } characterId)
+        if (call.Session.CharacterId is not { } characterId ||
+            !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff | GameMasterRoles.Programmer))
             return PyNone.Instance;
         await Store().ResetLastJumpAsync(characterId, call.Cancellation);
         Invalidate(call.Session, DockedLocation(call.Session), characterId);

@@ -370,6 +370,7 @@ public sealed partial class CharacterHostTests
         Assert.Equal(new PyInt(56), Field(persistedDeletion, "typeID"));
 
         var restartedClones = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
         Assert.IsType<PyNone>(await BoundAsync(restartedClones, session, "ResetLastCloneJumpTime"));
         Assert.Equal(new PyLong(0), Field(await BoundAsync(restartedClones, session, "GetCloneState"), "timeLastJump"));
     }
@@ -493,6 +494,10 @@ public sealed partial class CharacterHostTests
         await Assert.ThrowsAsync<MachoWrappedException>(() => BoundAsync(restarted, session, "CloneJump", new PyLong(rig.Station), new PyLong(replacement), new PyReal(900000.0), PyBool.False));
 
         // a reset of the cooldown lets it jump back; with no ISK left the jump is refused with NotEnoughMoney and nothing moves
+        // the reset is a game master's tool: a player's own call changes nothing
+        await BoundAsync(restarted, session, "ResetLastCloneJumpTime");
+        Assert.NotEqual(new PyLong(0), Field(await BoundAsync(restarted, session, "GetCloneState"), "timeLastJump"));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
         await BoundAsync(restarted, session, "ResetLastCloneJumpTime");
         await FundAsync(rig, character, -(await BalanceAsync(rig, character)));
         await Assert.ThrowsAsync<MachoWrappedException>(() => BoundAsync(restarted, session, "CloneJump", new PyLong(rig.Station), new PyLong(replacement), new PyReal(900000.0), PyBool.False));

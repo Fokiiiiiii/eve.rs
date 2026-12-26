@@ -46,7 +46,11 @@ public partial class HostServerTests
         const long pilot = 90_001;
         var store = new ResetOnlyJumpCloneStore { LastJumpFileTime = 123_456 };
         Start(configure: registry => registry.Register(new JumpCloneService(() => FixedNowMs, store)),
-            sessionOpened: session => session.Set("charid", new PyInt(pilot)));
+            sessionOpened: session =>
+            {
+                session.Set("charid", new PyInt(pilot));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+            });
 
         var (front, open) = await OpenFrontAsync();
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(

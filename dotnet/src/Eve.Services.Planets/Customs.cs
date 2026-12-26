@@ -218,6 +218,8 @@ public sealed partial class PlanetMgrService
         var change = await AddToOfficeAsync(connection, transaction, officeId, owner, type, quantity, cancellationToken);
         changes.Add(change with { PreviousLocationId = launchpadId });
     }
+    if (exports.Count > 0)
+        await EnsureOfficeHoldsAsync(connection, transaction, officeId, owner, exports, cancellationToken);
 
     colony.RouteLaunchpadImports(launchpadId, imported);
     var (importTax, exportTax, ownerImportTax, ownerExportTax) = Customs.RoundTaxes(
@@ -247,7 +249,8 @@ public sealed partial class PlanetMgrService
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-        if (item is null || item.OwnerId != owner || item.LocationId != shipId || quantity <= 0 || quantity > item.Quantity)
+        // only out of a hold: a fitted module or a rig leaves the ship by being unfitted
+        if (item is null || item.OwnerId != owner || item.LocationId != shipId || !CharacterShips.IsShipHoldFlag(item.Flag) || quantity <= 0 || quantity > item.Quantity)
             return 0;
 
         ItemChanged landed;
@@ -268,6 +271,24 @@ public sealed partial class PlanetMgrService
         await transaction.CommitAsync(cancellationToken);
         await NotifyCustomsItemsAsync(session, changes, planetaryTransfer: false);
         return landed.After.Id;
+    }
+
+    /// <summary>Refuses an export that leaves more in the pilot's office than fits, as the client does (importExportUI.CheckAvailableSpaceInCustoms).</summary>
+    private async Task EnsureOfficeHoldsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long officeId, long owner,
+        IReadOnlyDictionary<int, long> exports, CancellationToken cancellationToken)
+    {
+        if (dogma is null) return;
+        var contents = (await items.InContainerAsync(connection, transaction, officeId, cancellationToken))
+            .Where(item => item.OwnerId == owner && item.Flag == HangarFlag).ToArray();
+        await dogma.EnsureTypesAsync(contents.Select(item => item.TypeId).Concat(exports.Keys).Distinct(), cancellationToken);
+        var volume = dogma.AttributeId("volume");
+        double VolumeOf(Item item) => dogma.Type(item.TypeId) is { } type
+            ? ItemVolumes.Of(item, type.GroupId, volume is { } attribute ? type.Attributes.GetValueOrDefault(attribute) : 0, type.PackagedVolume)
+            : 0;
+        var exported = exports.Sum(export => VolumeOf(new Item(0, export.Key, owner, officeId, HangarFlag, export.Value, false, null)));
+        var available = OfficeCapacity - (contents.Sum(VolumeOf) - exported);
+        if (exported - available > 1e-5)
+            throw MachoErrors.ThrowUserError("NotEnoughSpace", ("volume", new PyReal(exported)), ("available", new PyReal(available)));
     }
 
     private async Task<ItemChanged> AddToOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long officeId, long owner, int typeId, long quantity, CancellationToken cancellationToken)

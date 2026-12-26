@@ -577,7 +577,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
 
         var previousOwnerId = next.OwnerId;
         var contents = new Dictionary<long, Item>();
-        await TreeAsync(next.Id, contents, cancellationToken);
+        await TreeAsync(connection, transaction, next.Id, contents, cancellationToken);
         foreach (var item in contents.Values)
         {
             await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, item.LocationId, item.Flag, cancellationToken);

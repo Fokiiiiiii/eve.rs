@@ -137,7 +137,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
 
         var callId = Number(call.CallId);
         var operationKey = callId > 0
-            ? $"corporation-share:{corporationId}:{actorId}:{callId}"
+            ? $"corporation-share:{corporationId}:{actorId}:{call.Session.SessionId}:{callId}"
             : Guid.NewGuid().ToString("N");
         if (companyShares)
             await store.MoveCompanySharesAsync(corporationId,actorId,toShareholderId,numberOfShares,operationKey,call.Cancellation);
@@ -284,7 +284,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 call.Session.GetInt("corpAccountKey") ?? call.Session.GetInt("corpaccountkey") ?? 1000));
             var callId = Number(call.CallId);
             var operationKey = callId > 0
-                ? $"corporation-share:{corp.Id}:{actor}:{callId}"
+                ? $"corporation-share:{corp.Id}:{actor}:{call.Session.SessionId}:{callId}"
                 : Guid.NewGuid().ToString("N");
             // Fingerprint the requested actions so a retry has the same identity after the masks have changed.
             var fingerprint = memberActions.Length == 0 ? null : Convert.ToBase64String(MarshalCodec.Encode(
@@ -1900,7 +1900,7 @@ private static int MemberFieldInteger(PyValue value)
           var actor = call.Session.CharacterId ?? 0;
           var callId = Number(call.CallId);
           var operationKey = callId > 0
-              ? $"corporation-dividend:{corporation.Id}:{actor}:{callId}"
+              ? $"corporation-dividend:{corporation.Id}:{actor}:{call.Session.SessionId}:{callId}"
               : Guid.NewGuid().ToString("N");
           try
           {
@@ -2067,7 +2067,7 @@ private static int MemberFieldInteger(PyValue value)
               throw new CorporationError("WAR_HEADQUARTERS_INVALID");
           var callId = Number(call.CallId);
           var operationKey = callId > 0
-              ? $"corporation-war:{corporation.Id}:{actor}:{callId}"
+              ? $"corporation-war:{corporation.Id}:{actor}:{call.Session.SessionId}:{callId}"
               : Guid.NewGuid().ToString("N");
           var result = await declareWar(new CorpWarDeclarationRequest(
               corporation.Id,actor,againstId.Value,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,operationKey),
@@ -2237,7 +2237,7 @@ public sealed partial class CorpRecruitmentProxyService(
         catch (OverflowException) { throw new CorporationError("CORPORATION_INVALID_RECRUITMENT_DURATION"); }
 
         var callId = Number(call.CallId);
-        var requestKey = callId > 0 ? $"corp-recruitment:{corporation.Id}:{actor}:{callId}" : null;
+        var requestKey = callId > 0 ? $"corp-recruitment:{corporation.Id}:{actor}:{call.Session.SessionId}:{callId}" : null;
         var fingerprint = requestKey is null ? null : System.Text.Json.JsonSerializer.Serialize(new
         {
             CorporationId=corporation.Id,Actor=actor,Days=days,TypeMask=typeMask,LangMask=langMask,

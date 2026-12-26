@@ -541,6 +541,14 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
         Some(5_000.0 - array.radius - scene.pilots[&A].ship.spec.radius)
     );
     assert_eq!(scene.distance_to_site_container(A, tower_id, t), None);
+    let mut silo = array.clone();
+    silo.group_id = 404;
+    silo.deployable_id += 1;
+    scene.place_control_tower(silo.clone(), t);
+    assert!(
+        scene.distance_to_site_container(A, silo.deployable_id, t).is_some(),
+        "a silo is opened by its distance"
+    );
     let tower_position = eve_destiny::Vec3::new(a.x + 50_000.0, a.y, a.z);
     assert!(matches!(
         scene.command(A, Command::PositionOf { target_id: tower_id }, t).last(),
@@ -1361,6 +1369,10 @@ fn a_crab_is_put_in_space_once_and_the_state_the_host_sets_is_told_only_when_it_
         "the activation wait is in the slim item (activate_comp_durationSeconds)"
     );
     assert!(scene.place_analysis_beacon(placement, t).is_empty(), "a CRAB already in space is given once");
+    assert!(
+        scene.distance_to_site_container(A, CRAB, t).is_some(),
+        "the pilot opens its rewards by its distance"
+    );
 
     let linked = AnalysisBeaconState {
         active: true,

@@ -328,11 +328,11 @@ internal sealed partial class CharacterServicesComposition
             itemTypes);
 
         corporationOfficeStore.RenewalRentSource = structureOffices.RenewalRentAsync;
-        var rentDue = new StructureOfficeRentDue(source, corporationOfficeStore, economyWallets, foundations.Scheduler, structureOffices,
+        var rentDue = new StructureOfficeRentDue(source, corporationOfficeStore, economyWallets, foundations.Scheduler, foundations.Events, structureOffices,
             items, characters, notificationMailbox ?? throw new InvalidOperationException("The notifications mailbox is wired before the offices."),
             characterSessions);
         rentDue.Register();
-        rentDue.SubscribeClosures(foundations.Events);
+        rentDue.SubscribeClosures();
         await rentDue.EnsureOverdueAsync();
 
         await rentDue.CreditStationBillsAsync(id => stations.Get(id) is { } station ? (long?)station.OwnerId : null);

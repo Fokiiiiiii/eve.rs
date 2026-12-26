@@ -560,6 +560,69 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task A_legacy_station_bill_is_credited_on_startup_and_its_due_job_impounds_office_assets()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
+        var renter = await SeedPilotAsync("Legacy Office Renter", Outsider);
+        await SeedWorldAsync(source, renter, CorporationRoles.RentOffice, Balance);
+        var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");
+        var corporationSchema = Schema("EVE_CORPORATIONS_SCHEMA");
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+
+        var npcStation = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = new CorporationOfficeStation(
+            npcStation.Id, npcStation.TypeId, npcStation.OwnerId, npcStation.SolarSystemId, npcStation.Security);
+        var items = new PgItemStore(source, inventorySchema);
+        var offices = new CorporationOfficeStore(source, corporationSchema);
+        var (officeId, assetId) = await offices.WriteAsync(async (connection, transaction) =>
+        {
+            await offices.LockStationAsync(connection, transaction, station.Id);
+            var folder = await items.CreateAsync(connection, transaction,
+                new NewItem(OfficeFolderType, Outsider, station.Id, ItemFlags.Hangar, Singleton: true));
+            var office = await offices.RentAsync(connection, transaction, Outsider, folder, station,
+                CorporationOfficeStore.MinimumRentIsk, 0, creditorId: null);
+            var asset = await items.CreateAsync(connection, transaction,
+                new NewItem(Veldspar, Outsider, office.HangarLocationId, CorpSag1, 10));
+            return (office.OfficeId, asset);
+        });
+        Assert.Equal(new[] { station.Id }, await offices.StationsWithoutCreditorAsync());
+
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            Assert.True(await WaitForAsync(async () => await offices.ActiveAtStationAsync(Outsider, station.Id) is null,
+                TimeSpan.FromSeconds(60)));
+            Assert.Equal(station.OwnerId, await ScalarAsync<long>(
+                $"SELECT creditor_id FROM {corporationSchema}.office_rent_bills WHERE office_id = $1 AND status = 2", officeId));
+            Assert.Equal(CorporationOfficeStore.ImpoundedFlag, await ScalarAsync<int>(
+                $"SELECT flag FROM {inventorySchema}.items WHERE id = $1 AND owner_id = $2", assetId, Outsider));
+            Assert.Equal(1L, await ScalarAsync<long>(
+                $"SELECT count(*) FROM {Schema("EVE_EVENTS_SCHEMA")}.outbox WHERE topic = 'office.rent_unpaid' AND key = $1",
+                $"office:{officeId}"));
+
+            await using var mailbox = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+            var recipient = renter.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            async Task<string[]> OutcomesAsync()
+            {
+                var box = await mailbox.ReadGroupEntityAsync("notifications", "boxes", recipient);
+                return box?["byID"] is JsonObject records
+                    ? records.Select(row => row.Value?["data"]).OfType<JsonObject>()
+                        .Where(data => data["officeID"]?.GetValue<long>() == officeId)
+                        .Select(data => data["outcome"]!.GetValue<string>())
+                        .Order(StringComparer.Ordinal).ToArray()
+                    : [];
+            }
+
+            Assert.True(await WaitForAsync(async () => (await OutcomesAsync()).Length >= 2, TimeSpan.FromSeconds(60)));
+            Assert.Equal(new[] { "evicted", "unpaid" }, await OutcomesAsync());
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
     public async Task A_director_gives_an_office_up_and_its_items_go_to_asset_safety_while_a_member_cannot()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));

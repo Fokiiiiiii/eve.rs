@@ -24,6 +24,7 @@ internal sealed class StructureOfficeRentDue(
     CorporationOfficeStore offices,
     WalletTransactions wallets,
     DurableScheduler scheduler,
+    EventBus events,
     IStructureOffices structures,
     Eve.Inventory.PgItemStore items,
     PgCharacterStore characters,
@@ -31,6 +32,7 @@ internal sealed class StructureOfficeRentDue(
     CharacterSessions? characterSessions = null)
 {
     public const string JobKind = "office.rent_due";
+    internal const string RentUnpaidTopic = "office.rent_unpaid";
     private const int RentalBillTypeId = 2;
     private const int BillNotificationTypeId = 10;
     private const int BillsNotificationGroupId = 2;
@@ -135,6 +137,8 @@ internal sealed class StructureOfficeRentDue(
         else if (await structures.MoveOfficeToSafetyAsync(connection, transaction, site, bill.CorporationId, cancellationToken))
         {
             cancelledBill = await offices.UnrentAsync(connection, transaction, office, now, cancellationToken);
+            await events.PublishInTransactionAsync(connection, transaction, RentUnpaidTopic, open,
+                $"office:{officeId}", cancellationToken);
             evicted = true;
         }
         else
@@ -142,15 +146,11 @@ internal sealed class StructureOfficeRentDue(
             await structures.ScheduleRentDueAsync(connection, transaction, officeId, now + RetryMs, cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
-        if (evicted)
+        if (evicted && characterSessions is { } sessions)
         {
-            if (characterSessions is { } sessions)
-            {
-                CorporationOfficeNotifications.RentalChanged(sessions, bill.CorporationId, bill.StationId, office.OfficeFolderId);
-                if (cancelledBill)
-                    CorporationOfficeNotifications.BillReceived(sessions, bill.CorporationId);
-            }
-            await NotifyAsync(open, cancellationToken);
+            CorporationOfficeNotifications.RentalChanged(sessions, bill.CorporationId, bill.StationId, office.OfficeFolderId);
+            if (cancelledBill)
+                CorporationOfficeNotifications.BillReceived(sessions, bill.CorporationId);
         }
     }
 
@@ -176,6 +176,8 @@ internal sealed class StructureOfficeRentDue(
             return;
         }
         var impound = await StationOfficeImpound.ImpoundAsync(items, offices, connection, transaction, office, now, cancellationToken);
+        await events.PublishInTransactionAsync(connection, transaction, RentUnpaidTopic, open,
+            $"office:{officeId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         if (characterSessions is { } sessions)
         {
@@ -183,14 +185,12 @@ internal sealed class StructureOfficeRentDue(
             if (impound.CancelledBill)
                 CorporationOfficeNotifications.BillReceived(sessions, bill.CorporationId);
         }
-        await NotifyAsync(open, cancellationToken);
     }
 
     /// <summary>
-    /// The corporation hears that its rent fell due unpaid and that the office was given up (or impounded). The notice goes to the members, sent by the creditor;
-    /// the key makes a repeat of the job a no-op. Written after the commit: a crash between the two loses the notice, not the eviction.
+    /// Delivers the committed eviction notice to the corporation's members. The mailbox writes and subscriber cursor share a transaction.
     /// </summary>
-    private async Task NotifyAsync(CorporationOfficeRentBill bill, CancellationToken cancellationToken)
+    private async Task NotifyAsync(CorporationOfficeRentBill bill, EventContext context, CancellationToken cancellationToken)
     {
         var recipients = (await characters.ForCorporationAsync(bill.CorporationId, cancellationToken))
             .Select(character => character.Id)
@@ -209,7 +209,7 @@ internal sealed class StructureOfficeRentDue(
                 ["outcome"] = text,
             };
             await mailbox.WriteNotificationsAsync(creditor, BillNotificationTypeId, BillsNotificationGroupId, recipients,
-                $"office-rent:{bill.OfficeId}:{outcome}:{bill.BillId}", data, cancellationToken);
+                $"office-rent:{bill.OfficeId}:{outcome}:{bill.BillId}", data, cancellationToken, context);
         }
     }
 
@@ -217,8 +217,11 @@ internal sealed class StructureOfficeRentDue(
 
     /// office up (its corporation's items go to asset safety, its bills are cancelled). The job runs right after the commit.
     /// </summary>
-    public void SubscribeClosures(EventBus events)
+    public void SubscribeClosures()
     {
+        events.Subscribe("office.rent-unpaid-notices", [RentUnpaidTopic], (context, token) =>
+            NotifyAsync(context.Event.Payload<CorporationOfficeRentBill>()!, context, token), StartAt.Beginning);
+
         events.Subscribe("office.structure_gone", [StructureTimers.StateChangedTopic], async (context, cancellation) =>
         {
             var change = context.Event.Payload<StructureStateChanged>()!;

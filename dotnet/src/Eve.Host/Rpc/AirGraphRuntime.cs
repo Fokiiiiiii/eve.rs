@@ -26,7 +26,7 @@ internal sealed partial class CharacterServicesComposition
             Py.TryGetJsonInteger(checkpoints["49"], out var id) && id is > 0 and <= int.MaxValue ? (int)id : 0;
     }
 
-    private sealed class AirRuntime(CharacterServicesComposition host, AirGraphProgram program) : IAirGraphRuntime
+    internal sealed class AirRuntime(CharacterServicesComposition host, AirGraphProgram program) : IAirGraphRuntime
     {
         private readonly ConditionalWeakTable<ClientSession, Binding> bindings = new();
 
@@ -38,10 +38,36 @@ internal sealed partial class CharacterServicesComposition
             public PyStr Client { get; set; } = new(Guid.NewGuid().ToString("N"));
             public string? System { get; set; }
             public int Dungeon { get; set; }
+            public string? SkippableScene { get; set; }
             public bool Presenting { get; set; }
             public bool Attached { get; set; }
             public SemaphoreSlim Serial { get; } = new(1);
             public Action? Closed { get; set; }
+        }
+
+        public bool ChatEnabled { get; set; }
+
+        public bool TryStageCommand(ClientSession session, long character, string body, Action<string> answer)
+        {
+            if (!body.Trim().Equals("!airskip", StringComparison.OrdinalIgnoreCase) ||
+                !bindings.TryGetValue(session, out var binding) || binding.Character != character ||
+                session.CharacterId != character) return false;
+            if (binding.SkippableScene is { } scene) _ = AdvanceAsync(scene);
+            else answer("This lesson has no available stage skip.");
+            return true;
+
+            async Task AdvanceAsync(string expected)
+            {
+                try
+                {
+                    await TurnAsync(binding, null, null, CancellationToken.None, skipScene: expected);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"AIR stage skip failed: {error.Message}");
+                    answer("Could not skip the lesson. Reconnect to resume your saved progress.");
+                }
+            }
         }
 
         public Task<int> EnterAsync(ClientSession session, long character, AirNpeCharacterState entry, CancellationToken cancellation)
@@ -67,7 +93,7 @@ internal sealed partial class CharacterServicesComposition
             var ship = row.IsDBNull(2) ? 0 : row.GetInt64(2);
             await row.CloseAsync();
             var interpreter = new AirGraphInterpreter(program, state, host.now(),
-                effect => host.ApplyAirWorld(state, effect, state.Board["solar_system_id"]!.GetValue<int>()));
+                effect => program.ApplyWorld(state, effect, state.Board["solar_system_id"]!.GetValue<int>()));
             if (program.Graphs.Count != 0) interpreter.Event(305, new JsonObject { ["character_id"] = character });
             interpreter.Skip();
             await host.PrepareAirPocketAsync(connection, tx, program, state, character, ship, cancellation);
@@ -78,7 +104,7 @@ internal sealed partial class CharacterServicesComposition
             await save.ExecuteNonQueryAsync(cancellation);
             await tx.CommitAsync(cancellation);
             Detach(session);
-            await host.PublishAirPocketAsync(session, character, station, state, false, new HashSet<long>(), CancellationToken.None);
+            await host.PublishAirPocketAsync(session, character, station, program, state, false, new HashSet<long>(), new Dictionary<long, (bool, bool)>(), CancellationToken.None);
             return 3;
         }
 
@@ -104,7 +130,7 @@ internal sealed partial class CharacterServicesComposition
         {
             if (!bindings.TryGetValue(session, out var binding)) return;
             if (session.CharacterId != binding.Character || session.IsClosed) Detach(session);
-            else if (names.Contains("shipid") || names.Contains("solarsystemid2"))
+            else if (names.Contains("shipid") || names.Contains("solarsystemid2") || names.Contains("solarsystemid"))
                 _ = RefreshAsync(binding, names.Contains("shipid"));
         }
 
@@ -137,7 +163,8 @@ internal sealed partial class CharacterServicesComposition
         }
 
         private async Task<int> TurnAsync(Binding binding, AirNpeCharacterState? entry, ServiceCall? call,
-            CancellationToken ct, bool boarded = false, Action<PyValue>? reply = null, Eve.Space.SimDestroyed? destroyed = null)
+            CancellationToken ct, bool boarded = false, Action<PyValue>? reply = null, Eve.Space.SimDestroyed? destroyed = null,
+            string? skipScene = null)
         {
             await binding.Serial.WaitAsync(ct);
             try
@@ -183,19 +210,29 @@ internal sealed partial class CharacterServicesComposition
                     if (entry is null) return 1;
                     if (checkpoint == 0) checkpoint = await host.ImportedAirCheckpointAsync(id, ct);
                     state.Checkpoint = checkpoint > 0 ? checkpoint : null;
-                    await host.ReserveAirRoomsAsync(connection, tx, program, state.Pocket, system, ct);
                     state.Board["character_id"] = id;
                     state.Board["birth_station_id"] = entry.BirthStationId;
                     state.Board["birth_system_id"] = entry.BirthSystemId;
                     state.Board["root_graph_instance_id"] = state.Instance;
                     state.Board["airnpe_started_by"] = "character_login";
                 }
+                if (attach) await host.ReserveAirRoomsAsync(connection, tx, program, state.Pocket, system, ct);
                 state.Connection = binding.Server;
                 state.Board["solar_system_id"] = system;
+                var previous = new Dictionary<long, (bool Visible, bool Targetable)>();
+                if (state.ClientGraph != 0 && state.Pocket.Rooms.TryGetValue(state.Pocket.Current, out var previousRoom)
+                    && (previousRoom.Visitor > 0 || state.Pocket.Capsule != 0 && !state.Pocket.Released))
+                    foreach (var item in previousRoom.Items.Values)
+                        previous[item] = (!previousRoom.Hidden.Contains(item) && !previousRoom.Destroyed.Contains(item),
+                            !previousRoom.Untargetable.Contains(item));
                 var existingNpcs = state.Pocket.Rooms.Values.SelectMany(r => r.Npcs.Values).ToHashSet();
                 var interpreter = new AirGraphInterpreter(program, state, host.now(),
-                    effect => host.ApplyAirWorld(state, effect, system));
+                    effect => program.ApplyWorld(state, effect, system));
                 if (fresh) interpreter.Start(49);
+                else if (skipScene is not null)
+                {
+                    if (!interpreter.SkipStage(skipScene)) return 1;
+                }
                 else if (call is not null)
                 {
                     var graph = call.Arg(0) switch { PyInt i => i.Value, PyLong l => l.Value, _ => 0L };
@@ -216,20 +253,9 @@ internal sealed partial class CharacterServicesComposition
                     if (destroyed is not null)
                     {
                         var pocket = state.Pocket;
-                        if (!pocket.Rooms.TryGetValue(pocket.Current, out var room)) return 1;
-                        if (ship == destroyed.ShipId && ship == pocket.Hull && !pocket.HullLost)
-                        {
-                            pocket.HullLost = true;
+                        if (!pocket.Lose(ship, destroyed.ShipId, destroyed.Position)) return 1;
+                        if (destroyed.ShipId == pocket.Hull)
                             await host.characters.SetShipAsync(connection, tx, id, pocket.Capsule, ct);
-                            room.Entry = destroyed.Position.ToArray();
-                        }
-                        else if (ship == destroyed.ShipId && ship == pocket.Capsule)
-                        {
-                            pocket.CapsuleLost = true;
-                            pocket.Current = 0;
-                        }
-                        else if (room.Npcs.ContainsValue(destroyed.ShipId)) room.Destroyed.Add(destroyed.ShipId);
-                        else return 1;
                     }
                     if (boarded && ship > 0 && session.GetInt("shipid") == ship &&
                         await host.items.LockAndGetAsync(connection, tx, ship, ct) is { } hull && hull.OwnerId == id)
@@ -244,7 +270,7 @@ internal sealed partial class CharacterServicesComposition
                 if (interpreter.Signals.Any(s => s.Key == "local" && s.Value?.ToString() == "ready_for_player_character"))
                     state.Pocket.Current = state.Pocket.Rooms.Single(pair => JsonNode.DeepEquals(
                         JsonValue.Create(pair.Value.Entry), state.Board.GetValueOrDefault("start_coordinates"))).Key;
-                if (state.Pocket.Hull != 0 && !state.Pocket.CapsuleLost && interpreter.Signals.Any(s => s.Key == "server_start_scene"))
+                if (state.Pocket.Hull != 0 && !state.Pocket.Released && !state.Pocket.CapsuleLost && interpreter.Signals.Any(s => s.Key == "server_start_scene"))
                 {
                     var spawn = state.Frames.Values.SelectMany(f => program.Graphs[f.Graph].Nodes.Values)
                         .Where(n => n.Atom == 278).Select(n => n.AtomParameters.GetValueOrDefault("dungeon_spawn_id")?["connection"]?["node"]?.ToString())
@@ -252,9 +278,10 @@ internal sealed partial class CharacterServicesComposition
                         .OfType<AirGraphProgram.Node>().Select(n => n.Literal("blackboard_key")).OfType<string>()
                         .Select(k => state.Board.GetValueOrDefault(k)?.GetValue<int>()).FirstOrDefault();
                     if (spawn is not null)
-                        state.Pocket.Current = state.Pocket.Rooms.Single(p => p.Value.Scene.RoomIndex == spawn).Key;
+                        state.Pocket.Current = state.Pocket.Rooms.Single(p => p.Value.SpawnId == spawn).Key;
                     else state.Pocket.Current = 0;
                 }
+                await host.PrepareAirVisitAsync(session, state, program, system, ship, ct);
                 await host.PrepareAirPocketAsync(connection, tx, program, state, id, ship, ct);
                 var announce = new List<Func<Task>>();
                 foreach (var effect in interpreter.Effects)
@@ -280,7 +307,7 @@ internal sealed partial class CharacterServicesComposition
                 }
                 try
                 {
-                    await host.PublishAirPocketAsync(session, id, station, state, attach, existingNpcs, CancellationToken.None);
+                    await host.PublishAirPocketAsync(session, id, station, program, state, attach, existingNpcs, previous, CancellationToken.None);
                 }
                 catch (Exception error) when (error is not OperationCanceledException && state.Status == 1)
                 {
@@ -292,6 +319,15 @@ internal sealed partial class CharacterServicesComposition
                     }
                     return 3;
                 }
+                var gap = interpreter.StageGap();
+                if (gap is not null && binding.SkippableScene != state.Scene)
+                {
+                    var hint = ChatEnabled ? " Type !airskip in chat to skip this lesson without its rewards."
+                        : " Chat is disabled. Use Skip Tutorial to leave the introduction.";
+                    session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
+                        Py.Dict(("notify", new PyStr(gap + hint))));
+                }
+                binding.SkippableScene = gap is null ? null : state.Scene;
                 Publish(binding, state, interpreter.Signals, attach && !fresh);
                 if (state.Status != 1)
                 {
@@ -328,7 +364,8 @@ internal sealed partial class CharacterServicesComposition
                 session.SendNotification("OnClientNodeGraphUpdate", "charid", binding.Client,
                     Py.Dict(("solar_system_id", Py.JsonNodeToPyValue(currentSystem))));
             binding.System = state.Board.GetValueOrDefault("solar_system_id")?.ToString();
-            var dungeon = state.Status == 1 && state.Pocket.Capsule != 0 ? state.Pocket.Current : 0;
+            var dungeon = state.Status == 1 && (state.Pocket.Capsule != 0 ||
+                state.Pocket.Rooms.GetValueOrDefault(state.Pocket.Current)?.Visitor > 0) ? state.Pocket.Current : 0;
             if (binding.Dungeon != dungeon)
             {
                 if (binding.Dungeon > 0) session.SendNotification("OnExitingDungeon", "shipid", new PyInt(binding.Dungeon));

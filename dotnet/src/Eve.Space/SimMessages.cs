@@ -43,6 +43,9 @@ public sealed record SimAbyssalSceneObject(
     double Radius, int GraphicId, string Name, IReadOnlyList<double> Position,
     IReadOnlyList<double> Direction, bool IsOpen);
 
+public sealed record SimEnsureAirObject(ulong RequestId, SimAbyssalSceneObject Body, int ObjectId,
+    IReadOnlyList<double> Rotation, bool Visible, bool Targetable) : SimMessage;
+
 public sealed record SimEnsureAbyssalSceneObject(ulong RequestId, SimAbyssalSceneObject Object) : SimMessage;
 public sealed record SimEnsureAbyssalSceneObjectReply(ulong RequestId, string? Error) : SimMessage;
 

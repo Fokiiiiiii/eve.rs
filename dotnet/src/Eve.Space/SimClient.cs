@@ -1049,6 +1049,9 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     public Task<string?> EnsureAbyssalSceneAsync(SimEnsureAbyssalScene scene, CancellationToken cancellationToken = default) =>
         AwaitAbyssalAsync(scene.RequestId, typeof(SimEnsureAbyssalSceneReply), scene, cancellationToken);
 
+    public Task<string?> EnsureAirObjectAsync(SimEnsureAirObject request, CancellationToken cancellationToken = default) =>
+        AwaitAbyssalAsync(request.RequestId, typeof(SimEnsureAbyssalSceneObjectReply), request, cancellationToken);
+
     public Task<string?> EnsureAbyssalSceneObjectAsync(SimEnsureAbyssalSceneObject sceneObject, CancellationToken cancellationToken = default) =>
         AwaitAbyssalAsync(sceneObject.RequestId, typeof(SimEnsureAbyssalSceneObjectReply), sceneObject, cancellationToken);
 

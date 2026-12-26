@@ -19,6 +19,20 @@ public sealed partial class SpaceSessions
         if (AirDestroyedAsync is { } lost) await lost(pilot.Session, destroyed);
     }
 
+    public async Task EnsureAirObjectAsync(SimSceneKey scene, long character, long itemId, int objectId,
+        int typeId, double[] position, double[] rotation, double? radius, bool visible, bool targetable, CancellationToken ct)
+    {
+        await _statics.EnsureTypesAsync([typeId], ct);
+        var type = _statics.Type(typeId) ?? throw new InvalidDataException($"Missing AIR object type {typeId}");
+        var yaw = rotation[0] * Math.PI / 180;
+        var pitch = rotation[1] * Math.PI / 180;
+        double[] direction = [Math.Sin(yaw) * Math.Cos(pitch), -Math.Sin(pitch), Math.Cos(yaw) * Math.Cos(pitch)];
+        var body = new SimAbyssalSceneObject(scene, itemId, typeId, type.GroupId, type.CategoryId, character,
+            radius ?? type.Attributes.GetValueOrDefault(162), type.GraphicId, type.Name, position, direction, false);
+        if (await _sim.EnsureAirObjectAsync(new(NextSpawnRequest(), body, objectId, rotation, visible, targetable), ct)
+            is { } error) throw new InvalidDataException(error);
+    }
+
     public async Task<SimSpawnReply> SpawnAirGuideAsync(string content, SimSceneKey scene, long item,
         int type, double[] position, CancellationToken ct)
     {
@@ -26,6 +40,26 @@ public sealed partial class SpaceSessions
         var hull = SimShips.OfType(item, _statics.Type(type) ?? throw new InvalidDataException("Unknown AIR guide type"));
         return await SpawnAbyssalNpcAsync(content,
             new SimSpawn(NextSpawnRequest(), scene, hull, 0, position, [0, 0, 0], [1, 0, 0], "", SimNpcIdentity.Default), ct);
+    }
+
+    public async Task MoveAirVisitorAsync(ClientSession session, long ship, SimSceneKey room,
+        bool entering, double[] position, CancellationToken ct)
+    {
+        var id = (ulong)session.SessionId;
+        if (!_pilots.TryGetValue(id, out var pilot) || pilot.Session != session || pilot.ShipId != ship ||
+            pilot.CharacterId != session.CharacterId || pilot.SolarSystemId != room.LocationId || pilot.AbyssalContentId is not null)
+            throw new InvalidDataException("Missing AIR visitor");
+        var system = SimSceneKey.SolarSystem(room.LocationId);
+        var destination = entering ? room : system;
+        if (pilot.SimulationScene == destination || !entering && pilot.SimulationScene != room) return;
+        if (pilot.SimulationScene != (entering ? system : room))
+            throw new InvalidDataException("AIR visitor changed scenes");
+        var move = new SimMoveAbyssalParticipant(NextSpawnRequest(), ship, pilot.SimulationScene,
+            destination, position, [1, 0, 0]);
+        if (await _sim.MoveAbyssalParticipantAsync(move, ct) is { } error) throw new InvalidDataException(error);
+        pilot.SimulationScene = destination;
+        if (await _sim.BindAsync(id, ct) is { Accepted: false } failed)
+            throw new InvalidDataException(failed.Reason);
     }
 
     public async Task EnterAirAsync(ClientSession session, long character, SimSceneKey scene,
@@ -39,6 +73,8 @@ public sealed partial class SpaceSessions
             if (!previous.AirParticipant || previous.CharacterId != character ||
                 previous.SimulationScene.InstanceId != scene.InstanceId) throw new InvalidDataException("AIR participant already in space");
             if (previous.SimulationScene == scene) return;
+            if (previous.AirBoardingHull > 0)
+                await _sim.QueueOneWayAsync(new SimLeave(SimUnpilotedSessionBase + (ulong)previous.AirBoardingHull, LeaveWhy.LoggedOff), ct);
             if (await _sim.RemoveAbyssalParticipantAsync(new(NextSpawnRequest(), previous.SimulationScene, previous.ShipId), ct)
                 is { Error: { } failure }) throw new InvalidDataException(failure);
             previous.End();

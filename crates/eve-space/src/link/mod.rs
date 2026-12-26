@@ -696,6 +696,35 @@ pub struct AbyssalSceneObject {
     pub is_open: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirObject {
+    pub body: AbyssalSceneObject,
+    pub object_id: i32,
+    pub rotation: [f64; 3],
+    pub visible: bool,
+    pub targetable: bool,
+}
+
+impl AirObject {
+    pub(crate) fn valid(&self) -> bool {
+        let b = &self.body;
+        self.object_id > 0
+            && b.scene.is_valid()
+            && b.scene.instance_id > 0
+            && b.item_id > 0
+            && b.type_id > 0
+            && b.group_id > 0
+            && b.category_id > 0
+            && b.owner_id > 0
+            && b.radius.is_finite()
+            && b.radius >= 0.0
+            && (b.radius as f32).is_finite()
+            && !b.name.is_empty()
+            && b.name.len() <= u16::MAX as usize
+            && b.position.iter().chain(&b.direction).chain(&self.rotation).all(|v| v.is_finite())
+    }
+}
+
 pub(crate) fn valid_abyssal_scene_object(object: &AbyssalSceneObject) -> bool {
     let valid_vector = |vector: &[f64; 3]| vector.iter().all(|value| value.is_finite());
     let void_space = (34_000_000..35_000_000).contains(&object.scene.location_id);
@@ -841,6 +870,10 @@ pub enum Message {
     EnsureAbyssalSceneReply {
         request_id: u64,
         outcome: Result<(), String>,
+    },
+    EnsureAirObject {
+        request_id: u64,
+        object: Box<AirObject>,
     },
     EnsureAbyssalSceneObject {
         request_id: u64,
@@ -1982,6 +2015,7 @@ impl Message {
             Self::HelloAck { .. } => kind::HELLO_ACK,
             Self::EnsureAbyssalScene { .. } => kind::ENSURE_ABYSSAL_SCENE,
             Self::EnsureAbyssalSceneReply { .. } => kind::ENSURE_ABYSSAL_SCENE_REPLY,
+            Self::EnsureAirObject { .. } => kind::ENSURE_AIR_OBJECT,
             Self::EnsureAbyssalSceneObject { .. } => kind::ENSURE_ABYSSAL_SCENE_OBJECT,
             Self::EnsureAbyssalSceneObjectReply { .. } => kind::ENSURE_ABYSSAL_SCENE_OBJECT_REPLY,
             Self::EnsureAbyssalEnvironmentObject { .. } => kind::ENSURE_ABYSSAL_ENVIRONMENT_OBJECT,

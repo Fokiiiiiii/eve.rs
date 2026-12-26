@@ -30,6 +30,7 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
          "RebindAbyssalSession": 102, "RebindAbyssalSessionReply": 103, "RemoveAbyssalScene": 104, "RemoveAbyssalSceneReply": 105,
          "EnsureAbyssalTracePublished": 106, "EnsureAbyssalTracePublishedReply": 107, "RemoveAbyssalTrace": 108, "RemoveAbyssalTraceReply": 109,
          "RemoveAbyssalParticipant": 110, "RemoveAbyssalParticipantReply": 111, "GetAbyssalParticipantPose": 112, "GetAbyssalParticipantPoseReply": 113,
+         "EnsureAirObject": 252,
          "EnsureAbyssalSceneObject": 114, "EnsureAbyssalSceneObjectReply": 115, "EnsureAbyssalRewardCache": 116, "EnsureAbyssalRewardCacheReply": 117,
          "EnsureAbyssalLootContainer": 118, "EnsureAbyssalLootContainerReply": 119, "EnsureAbyssalEnvironmentObject": 120, "EnsureAbyssalEnvironmentObjectReply": 121,
          "AbyssalFieldMembership": 122, "RefreshAbyssalNpc": 123, "RefreshAbyssalNpcReply": 124, "ServiceNotify": 125, "GetSceneBody": 126, "GetSceneBodyReply": 127, "EnsureTournamentBeacon": 128, "EnsureTournamentBeaconReply": 129, "RemoveTournamentBeacon": 130, "RemoveTournamentBeaconReply": 131, "QueryTournamentWreck": 132, "QueryTournamentWreckReply": 133, "RemoveTournamentWreck": 134, "RemoveTournamentWreckReply": 135, "MovePublicParticipant": 136, "MovePublicParticipantReply": 137, "EnterPublicParticipant": 138, "EnterPublicParticipantReply": 139, "RegisterTournamentCutoff": 142, "RegisterTournamentCutoffReply": 143, "ReadTournamentCutoff": 144, "ReadTournamentCutoffReply": 145, "ReleaseTournamentCutoff": 146, "ReleaseTournamentCutoffReply": 147, "RegisterTournamentMetrics": 148, "RegisterTournamentMetricsReply": 149, "ReadTournamentMetrics": 150, "ReadTournamentMetricsReply": 151, "ReleaseTournamentMetrics": 152, "ReleaseTournamentMetricsReply": 153, "RemoveUnpilotedShip": 156, "RemoveUnpilotedShipReply": 157, "UpsertMoonChunk": 158, "RemoveMoonChunk": 159, "SetStructureMoonMiningState": 160, "SmartbombHit": 164, "WarpExited": 165, "GetDeploymentBalls": 166, "GetDeploymentBallsReply": 167,
@@ -446,6 +447,9 @@ def build(m):
         return frame(k, u64(m["sessionId"]))
     if k == "EnsureAbyssalScene":
         return frame(k, u64(m["requestId"]) + abyssal_scene_spec(m["spec"]))
+    if k == "EnsureAirObject":
+        return frame(k, u64(m["requestId"]) + abyssal_static_object(m["object"])
+                     + struct.pack("<i3d??", m["objectId"], *m["rotation"], m["visible"], m["targetable"]))
     if k == "EnsureAbyssalSceneObject":
         return frame(k, u64(m["requestId"]) + abyssal_static_object(m["object"]))
     if k == "EnsureAbyssalEnvironmentObject":
@@ -1012,6 +1016,12 @@ valid = [
                                            {"distanceOutsideMeters": 1000.0, "appliedDamagePerSecond": 22.5}]},
               "expiryFileTime": "134351527136350000"}},
     {"name": "Abyssal scene ensured", "kind": "EnsureAbyssalSceneReply", "requestId": "41", "ok": True},
+    {"name": "private room marker with authored rotation", "kind": "EnsureAirObject", "requestId": "23",
+     "object": {"scene": {"locationId": 5, "instanceId": "83", "roomIndex": 2},
+                "itemId": "901", "typeId": 9, "groupId": 7, "categoryId": 2,
+                "ownerId": "19", "radius": 1.5, "graphicId": 0, "name": "Marker",
+                "position": [4, 2, 1], "direction": [0, 0, 1], "isOpen": False},
+     "objectId": 72, "rotation": [90, 0, -5], "visible": True, "targetable": False},
     {"name": "materialize transfer conduit as a static room object", "kind": "EnsureAbyssalSceneObject", "requestId": "52",
      "object": {"scene": {"locationId": 30000142, "instanceId": "9000000000001", "roomIndex": 1},
                 "itemId": "9840000000001", "typeId": 47685, "groupId": 366, "categoryId": 2,

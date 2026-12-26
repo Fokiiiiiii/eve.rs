@@ -483,6 +483,20 @@ impl Message {
                 let (request_id, outcome) = read_abyssal_result(&mut r)?;
                 Message::EnsureAbyssalSceneReply { request_id, outcome }
             }
+            kind::ENSURE_AIR_OBJECT => {
+                let request_id = r.u64()?;
+                let object = Box::new(AirObject {
+                    body: read_abyssal_scene_object(&mut r, false)?,
+                    object_id: r.i32()?,
+                    rotation: read_vector(&mut r)?,
+                    visible: read_flag(&mut r, "AIR visibility")?,
+                    targetable: read_flag(&mut r, "AIR targeting")?,
+                });
+                if request_id == 0 || !object.valid() {
+                    return Err(DecodeError::BadValue("AIR object"));
+                }
+                Message::EnsureAirObject { request_id, object }
+            }
             kind::ENSURE_ABYSSAL_SCENE_OBJECT => {
                 let request_id = r.u64()?;
                 if request_id == 0 {

@@ -12,6 +12,7 @@ internal sealed record AirSignal(string Key, JsonNode? Value);
 internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState state, long now,
     Func<AirEffect, JsonObject>? world = null)
 {
+    internal Action<int, string>? Trace { get; init; }
     public List<AirEffect> Effects { get; } = [];
     public List<AirSignal> Signals { get; } = [];
     public string? Error { get; private set; }
@@ -35,6 +36,40 @@ internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState
         state.ClientGraph = 0;
         Effects.Clear();
         Signals.Clear();
+    }
+
+    public string? StageGap()
+    {
+        var stage = state.Frames.Values.SingleOrDefault(f => f.Exclusive == "air_server");
+        if (stage is null || state.Status != 1) return null;
+        var nodes = program.Reachable(stage.Graph).Where(p => p.GraphId == stage.Graph).Select(p => p.Node).ToArray();
+        if (nodes.Any(n => n is { NodeType: 5, Atom: 190 }))
+            return "Only required modules are known. The remote repair sequence is missing.";
+        if (nodes.Any(n => n.Atom == 464))
+            return "Mining yields and wreck contents are missing.";
+        if (nodes.Any(n => n.Atom == 278))
+            return "The combat fleet composition and repair orders are missing.";
+        if (nodes.Any(n => n.Atom == 419))
+            return "The previous site could not supply the market cargo.";
+        var scene = program.ClientChild(state.ClientGraph, "active_scene", state.Scene);
+        if (scene is not null && program.Reachable(scene.Value).Any(p => p.Node.Atom == 146))
+            return "The pickup containers have no exported contents.";
+        return null;
+    }
+
+    public bool SkipStage(string scene)
+    {
+        if (scene != state.Scene || StageGap() is null) return false;
+        var (frame, data) = state.Frames.Single(pair => pair.Value.Exclusive == "air_server");
+        var nodes = program.Graphs[data.Graph].Nodes;
+        // Resume at the authored exit only. Never synthesize a task event or settle the missed rewards.
+        var exits = program.Reachable(data.Graph).Where(p => p.GraphId == data.Graph &&
+            (p.Node is { NodeType: 4, Atom: 204 } || p.Node.NodeType == 32) &&
+            p.Node.Port("output") is [var end] && nodes[end].NodeType == 12).ToArray();
+        if (exits.Length != 1) return false;
+        var key = nodes.Single(pair => pair.Value == exits[0].Node).Key;
+        Run(() => Execute(frame, key, key, null));
+        return Error is null && state.Scene != scene;
     }
 
     public bool Message(int graph, string key, string? value)
@@ -128,6 +163,7 @@ internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState
     private void Follow(string frame, string key, string port = "output", JsonObject? args = null)
     {
         if (Lookup(frame, key) is not { } node) return;
+        Trace?.Invoke(state.Frames[frame].Graph, key);
         foreach (var next in node.Port(port)) Execute(frame, next, key, args);
     }
 
@@ -163,6 +199,7 @@ internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState
     {
         if (Lookup(frame, key) is not { } node) return false;
         var data = state.Frames[frame];
+        Trace?.Invoke(data.Graph, key);
         if (!Supports(node)) throw new InvalidDataException($"Graph {data.Graph}, node {key}: unsupported type {node.NodeType}, atom {node.Atom}");
         if (!executing.Add((frame, key))) throw new InvalidDataException($"Cycle at {data.Graph}/{key}");
         try
@@ -225,7 +262,16 @@ internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState
                 case 22:
                     return Branch(Compare(state.Board.GetValueOrDefault(name), p["blackboard_value"], p));
                 case 32:
-                    if (message == "server_start_scene") state.Scene = value?.ToString();
+                    if (message == "server_start_scene")
+                    {
+                        state.Scene = value?.ToString();
+                        if (program.ClientChild(state.ClientGraph, "active_scene", state.Scene) is { } scene &&
+                            program.ClientChild(scene, "active_task", state.TaskValue) is null)
+                        {
+                            state.TaskKey = null;
+                            state.TaskValue = null;
+                        }
+                    }
                     if (message is "server_start_task" or "server_on_activate_task")
                     {
                         state.TaskKey = message;
@@ -280,7 +326,8 @@ internal sealed class AirGraphInterpreter(AirGraphProgram program, AirGraphState
     {
         var data = state.Frames[frame];
         var node = program.Graphs[data.Graph].Nodes[key];
-        if (node.NodeType is 18 or 21) return state.Board.GetValueOrDefault(node.Literal("blackboard_key")!);
+        Trace?.Invoke(data.Graph, key);
+        if (node.NodeType is 18 or 19 or 21) return state.Board.GetValueOrDefault(node.Literal("blackboard_key")!);
         if (data.Outputs.TryGetValue(key, out var cached)) return cached[output];
         if (node.NodeType != 30 || !resolving.Add((frame, key)))
             throw new InvalidDataException($"Invalid output {data.Graph}/{key}/{output}");

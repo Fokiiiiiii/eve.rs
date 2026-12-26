@@ -215,6 +215,7 @@ public const byte UpdateEffect = 61;
         public const byte SmartbombHit = 164;
         public const byte GetAbyssalParticipantPose = 112;
         public const byte GetAbyssalParticipantPoseReply = 113;
+        public const byte EnsureAirObject = 252;
         public const byte EnsureAbyssalSceneObject = 114;
         public const byte EnsureAbyssalSceneObjectReply = 115;
         public const byte EnsureAbyssalRewardCache = 116;
@@ -305,6 +306,13 @@ public const byte UpdateEffect = 61;
             move.Source.IsValid && move.Destination.IsValid && (roomTransition || entry || originReturn) &&
             poseIsValid && sessionHandoffIsValid;
     }
+
+    private static bool IsAirObject(SimEnsureAirObject request) =>
+        request is { RequestId: > 0, ObjectId: > 0, Body: var body } && body.Scene.IsValid &&
+        body.Scene.InstanceId > 0 && body.ItemId > 0 && body.TypeId > 0 && body.GroupId > 0 &&
+        body.CategoryId > 0 && body.OwnerId > 0 && body.Radius >= 0 && float.IsFinite((float)body.Radius) &&
+        !string.IsNullOrEmpty(body.Name) && System.Text.Encoding.UTF8.GetByteCount(body.Name) <= ushort.MaxValue &&
+        IsVector(body.Position) && IsVector(body.Direction) && IsVector(request.Rotation);
 
     private static bool IsAbyssalSceneObject(SimAbyssalSceneObject sceneObject) =>
         sceneObject.Scene.IsValid && sceneObject.Scene.InstanceId > 0 &&

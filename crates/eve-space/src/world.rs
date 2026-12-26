@@ -119,6 +119,12 @@ pub enum Detail {
         direction: Vec3,
         is_open: bool,
     },
+    AirObject {
+        object_id: i32,
+        rotation: [f64; 3],
+        direction: Vec3,
+        targetable: bool,
+    },
     AbyssalEnvironment {
         direction: Vec3,
     },

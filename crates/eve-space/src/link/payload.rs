@@ -257,6 +257,17 @@ impl Message {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 put_abyssal_scene_spec(&mut out, spec);
             }
+            Self::EnsureAirObject { request_id, object } => {
+                assert!(*request_id > 0 && object.valid(), "invalid AIR object");
+                out.extend_from_slice(&request_id.to_le_bytes());
+                put_abyssal_scene_object(&mut out, &object.body);
+                out.extend_from_slice(&object.object_id.to_le_bytes());
+                for angle in object.rotation {
+                    out.extend_from_slice(&angle.to_le_bytes());
+                }
+                out.push(u8::from(object.visible));
+                out.push(u8::from(object.targetable));
+            }
             Self::EnsureAbyssalSceneObject { request_id, object } => {
                 assert!(
                     *request_id > 0 && valid_abyssal_scene_object(object),

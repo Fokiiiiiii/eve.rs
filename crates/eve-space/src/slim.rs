@@ -105,6 +105,11 @@ pub fn rowset(columns: &[&'static str], lines: impl IntoIterator<Item = Value>) 
 /// The entries of a body's slim item, in the order the reference gives them.
 pub fn body_entries(system: &SolarSystem, body: &Body) -> Entries {
     let mut entries = identity(body);
+    if let Detail::AirObject { object_id, rotation: angles, targetable, .. } = &body.detail {
+        entries.push(("dunObjectID", int(i64::from(*object_id))));
+        entries.push(("dunRotation", rotation(*angles)));
+        entries.push(("isTargetable", Value::Bool(*targetable)));
+    }
     match body.kind {
         BodyKind::Station => {
             let corporation = match body.detail {

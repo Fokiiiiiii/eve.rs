@@ -68,6 +68,8 @@ public interface ISimulation
 
     /// <summary>Creates or refreshes one private, static-free Abyssal room scene from host-verified location and mechanics.</summary>
     Task<string?> EnsureAbyssalSceneAsync(SimEnsureAbyssalScene scene, CancellationToken cancellationToken = default);
+    Task<string?> EnsureAirObjectAsync(SimEnsureAirObject request, CancellationToken cancellationToken = default) =>
+        Task.FromException<string?>(new NotSupportedException("AIR room objects are unavailable."));
     Task<string?> EnsureAbyssalSceneObjectAsync(SimEnsureAbyssalSceneObject sceneObject, CancellationToken cancellationToken = default);
     Task<string?> EnsureAbyssalRewardCacheAsync(SimEnsureAbyssalRewardCache cache, CancellationToken cancellationToken = default);
     Task<string?> EnsureAbyssalLootContainerAsync(SimEnsureAbyssalLootContainer container, CancellationToken cancellationToken = default);

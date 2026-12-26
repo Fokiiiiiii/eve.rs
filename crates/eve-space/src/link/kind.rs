@@ -226,6 +226,8 @@ pub const REMOVE_ABYSSAL_PARTICIPANT_REPLY: u8 = 111;
 pub const GET_ABYSSAL_PARTICIPANT_POSE: u8 = 112;
 /// Result of reading an Abyssal participant's pose (protocol 75).
 pub const GET_ABYSSAL_PARTICIPANT_POSE_REPLY: u8 = 113;
+/// Materialize, update or withdraw a private AIR room object (protocol 127).
+pub const ENSURE_AIR_OBJECT: u8 = 252;
 /// Host request to ensure a static conduit exists as an isolated Abyssal scene body (protocol 75).
 pub const ENSURE_ABYSSAL_SCENE_OBJECT: u8 = 114;
 /// Result of ensuring a static Abyssal scene body (protocol 75).

@@ -201,6 +201,46 @@
    "hex": "0c000000632900000000000000000000"
   },
   {
+   "name": "private room marker with authored rotation",
+   "kind": "EnsureAirObject",
+   "requestId": "23",
+   "object": {
+    "scene": {
+     "locationId": 5,
+     "instanceId": "83",
+     "roomIndex": 2
+    },
+    "itemId": "901",
+    "typeId": 9,
+    "groupId": 7,
+    "categoryId": 2,
+    "ownerId": "19",
+    "radius": 1.5,
+    "graphicId": 0,
+    "name": "Marker",
+    "position": [
+     4,
+     2,
+     1
+    ],
+    "direction": [
+     0,
+     0,
+     1
+    ],
+    "isOpen": false
+   },
+   "objectId": 72,
+   "rotation": [
+    90,
+    0,
+    -5
+   ],
+   "visible": true,
+   "targetable": false,
+   "hex": "98000000fc17000000000000000500000053000000000000000200000085030000000000000900000007000000020000001300000000000000000000000000f83f0000000006004d61726b657200000000000010400000000000000040000000000000f03f00000000000000000000000000000000000000000000f03f00480000000000000000805640000000000000000000000000000014c00100"
+  },
+  {
    "name": "materialize transfer conduit as a static room object",
    "kind": "EnsureAbyssalSceneObject",
    "requestId": "52",

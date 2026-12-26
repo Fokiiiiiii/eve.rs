@@ -1053,6 +1053,16 @@ fn message_of(case: &Value) -> Message {
             request_id: number("requestId"),
             outcome: abyssal_outcome(case),
         },
+        "EnsureAirObject" => Message::EnsureAirObject {
+            request_id: number("requestId"),
+            object: Box::new(eve_space::link::AirObject {
+                body: abyssal_scene_object_of(&case["object"]),
+                object_id: case["objectId"].as_i64().unwrap() as i32,
+                rotation: vector3(&case["rotation"]),
+                visible: case["visible"].as_bool().unwrap(),
+                targetable: case["targetable"].as_bool().unwrap(),
+            }),
+        },
         "EnsureAbyssalSceneObject" => Message::EnsureAbyssalSceneObject {
             request_id: number("requestId"),
             object: abyssal_scene_object_of(&case["object"]),
@@ -2968,7 +2978,8 @@ fn abyssal_scene_object_and_content_keyed_spawn_fixtures_roundtrip() {
         .iter()
         .filter(|case| {
             case["kind"].as_str().is_some_and(|kind| {
-                kind.starts_with("EnsureAbyssalSceneObject")
+                kind == "EnsureAirObject"
+                    || kind.starts_with("EnsureAbyssalSceneObject")
                     || kind.starts_with("EnsureAbyssalRewardCache")
                     || kind.starts_with("EnsureAbyssalLootContainer")
                     || kind.starts_with("EnsureAbyssalEnvironmentObject")
@@ -2980,7 +2991,7 @@ fn abyssal_scene_object_and_content_keyed_spawn_fixtures_roundtrip() {
         })
         .collect();
     // The v99 committed-approach pose receipt is now part of this roundtrip set.
-    assert_eq!(selected.len(), 19);
+    assert_eq!(selected.len(), 20);
 
     for case in selected {
         let message = message_of(case);

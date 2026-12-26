@@ -365,7 +365,9 @@ pub(crate) fn rigid_ball(system: &SolarSystem, index: usize) -> BallEntity {
         radius: body.radius,
         position: body.position,
         direction: match &body.detail {
-            Detail::AbyssalConduit { direction, .. } | Detail::AbyssalEnvironment { direction } => *direction,
+            Detail::AbyssalConduit { direction, .. }
+            | Detail::AirObject { direction, .. }
+            | Detail::AbyssalEnvironment { direction } => *direction,
             _ => eve_destiny::Vec3::new(0.0, 0.0, 0.0),
         },
         ..BallEntity::default()

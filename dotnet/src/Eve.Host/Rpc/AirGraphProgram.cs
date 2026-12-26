@@ -4,7 +4,7 @@ using Eve.Universe;
 
 namespace Eve.Host;
 
-internal sealed class AirGraphProgram
+internal sealed partial class AirGraphProgram
 {
     public sealed class Graph
     {
@@ -49,6 +49,8 @@ internal sealed class AirGraphProgram
         try
         {
             var program = Parse(File.ReadAllText(path));
+            if (ClientStaticData.ExportPath(directory, "air-dungeons.json") is { } rooms)
+                program.ReadRooms(File.ReadAllText(rooms));
             if (program.Graphs.ContainsKey(49) && program.Graphs.ContainsKey(716))
             {
                 // Validate references before attaching a session. Unknown executable nodes are
@@ -70,10 +72,19 @@ internal sealed class AirGraphProgram
     public int? ClientChild(int root, string key, string? value)
     {
         if (value is null || !Graphs.TryGetValue(root, out var graph)) return null;
-        return graph.Nodes.Values.Where(n => n.NodeType == 22 && n.Literal("blackboard_key") == key &&
-                n.Literal("blackboard_value") == value)
-            .SelectMany(n => n.Port("on_success")).Select(id => graph.Nodes[id])
-            .Where(n => n.NodeType == 13).Select(n => (int?)n.Number("node_graph_id")).FirstOrDefault();
+        var pending = new Queue<string>(graph.Nodes.Values.Where(n => n.NodeType == 22 &&
+            n.Literal("blackboard_key") == key && n.Literal("blackboard_value") == value)
+            .SelectMany(n => n.Port("on_success")));
+        var seen = new HashSet<string>();
+        while (pending.TryDequeue(out var id))
+        {
+            if (!seen.Add(id)) continue;
+            var node = graph.Nodes[id];
+            if (node.NodeType == 13) return node.Number("node_graph_id");
+            if (node.NodeType == 4)
+                foreach (var next in node.Port("output")) pending.Enqueue(next);
+        }
+        return null;
     }
 
     // Only execution edges and parameter dependencies are live. Old disconnected branches

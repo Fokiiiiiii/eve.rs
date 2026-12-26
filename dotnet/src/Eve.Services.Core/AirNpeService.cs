@@ -24,6 +24,8 @@ public sealed class AirNpeService(
     Func<long, CancellationToken, Task<int>>? readCheckpoint = null,
     IAirGraphRuntime? runtime = null) : IService
 {
+    public IAirGraphRuntime? Runtime => runtime;
+
     public NodeGraphService? Graphs
     {
         get;

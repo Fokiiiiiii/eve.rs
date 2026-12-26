@@ -154,6 +154,70 @@ impl Scene {
         parts.join("; ")
     }
 
+    pub(crate) fn ensure_air_object(
+        &mut self,
+        object: crate::link::AirObject,
+        now: i64,
+    ) -> Result<Vec<Out>, String> {
+        if !object.valid() || self.abyssal.as_ref().is_none_or(|spec| spec.scene != object.body.scene) {
+            return Err("BAD_AIR_OBJECT".to_string());
+        }
+        let b = object.body;
+        let previous = self.system.bodies.iter().position(|body| body.id == b.item_id);
+        if let Some(index) = previous {
+            let body = &self.system.bodies[index];
+            if !matches!(body.detail, Detail::AirObject { object_id, .. } if object_id == object.object_id)
+                || body.type_id != b.type_id
+            {
+                return Err("AIR_OBJECT_ID_CONFLICT".to_string());
+            }
+        }
+        let update = if !object.visible {
+            let Some(index) = previous else { return Ok(Vec::new()) };
+            Arc::make_mut(&mut self.system).bodies.remove(index);
+            payload::remove_ships(self.next_stamp(now), [b.item_id])
+        } else {
+            let body = Body {
+                id: b.item_id,
+                type_id: b.type_id,
+                group_id: b.group_id,
+                category_id: b.category_id,
+                owner_id: b.owner_id,
+                name: b.name,
+                kind: BodyKind::AbyssalEnvironment,
+                position: Vec3::new(b.position[0], b.position[1], b.position[2]),
+                radius: b.radius,
+                graphic_id: (b.graphic_id > 0).then_some(i64::from(b.graphic_id)),
+                detail: Detail::AirObject {
+                    object_id: object.object_id,
+                    rotation: object.rotation,
+                    direction: Vec3::new(b.direction[0], b.direction[1], b.direction[2]),
+                    targetable: object.targetable,
+                },
+            };
+            if previous.is_some_and(|index| self.system.bodies[index] == body) {
+                return Ok(Vec::new());
+            }
+            let stamp = self.next_stamp(now);
+            let system = Arc::make_mut(&mut self.system);
+            if let Some(index) = previous {
+                system.bodies[index] = body;
+                payload::abyssal_scene_object_slim_change(stamp, system, index)
+            } else {
+                system.bodies.push(body);
+                payload::add_abyssal_scene_object(stamp, system, system.bodies.len() - 1).map_err(|_| {
+                    system.bodies.pop();
+                    "AIR_OBJECT_SERIALIZATION_FAILED".to_string()
+                })?
+            }
+        };
+        Ok(self
+            .view_sessions()
+            .into_iter()
+            .map(|session| Self::update(session, vec![update.clone()]))
+            .collect())
+    }
+
     pub(crate) fn ensure_abyssal_scene_object(
         &mut self,
         object: AbyssalSceneObject,

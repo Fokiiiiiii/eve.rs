@@ -141,10 +141,17 @@ public sealed partial class CharacterHostTests
         {
             Environment.SetEnvironmentVariable("EVE_NEW_CHARACTER_EXPERIENCE_MODE", "tutorial");
             Environment.SetEnvironmentVariable(Eve.Universe.ClientStaticData.DirectoryVariable, export.FullName);
+            await File.WriteAllTextAsync(Path.Combine(export.FullName, "air-dungeons.json"), """
+                {"8":{"entryObjectID":31,"rooms":{"9":{"objects":{
+                    "31":{"objectID":31,"typeID":15,"position":{"x":1,"y":2,"z":3}},
+                    "32":{"objectID":32,"typeID":15,"position":{"x":4,"y":5,"z":6}}}}}}}
+                """);
             await File.WriteAllTextAsync(Path.Combine(export.FullName, "node-graphs.json"), """
                 {"graphs":{
                   "49":{"nodes":{
-                    "root":{"nodeType":1,"connections":{"output":["open"]}},
+                    "root":{"nodeType":1,"connections":{"output":["spawn"]}},
+                    "spawn":{"nodeType":4,"nodeParameters":{"atom_id":{"value":211}},"atomParameters":{"dungeon_id":{"value":8}},"connections":{"output":["lock"]}},
+                    "lock":{"nodeType":4,"nodeParameters":{"atom_id":{"value":459}},"atomParameters":{"dungeon_object_id":{"value":32},"dungeon_spawn_id":{"connection":{"node":"spawn","parameter":"spawn_id"}}},"connections":{"output":["open"]}},
                     "open":{"nodeType":39,"nodeParameters":{"node_graph_id":{"value":716}},"connections":{"output":["save"]}},
                     "save":{"nodeType":4,"nodeParameters":{"atom_id":{"value":204}},"atomParameters":{"checkpoint_id":{"value":700}},"connections":{"output":["wait"]}},
                     "wait":{"nodeType":31,"nodeParameters":{"message_key":{"value":"client_confirm"}},"connections":{"output":["credit"]}},
@@ -174,12 +181,26 @@ public sealed partial class CharacterHostTests
                     JsSemantics.StringValue(p.Key) == "server_graph_instance_id").Value;
             }
 
+            async Task<long> LockedItem()
+            {
+                await using var query = rig.Source.CreateCommand(
+                    $"SELECT air_graph::text FROM {rig.CharactersSchema}.characters WHERE id=$1");
+                query.Parameters.AddWithValue(pilot);
+                var json = Assert.IsType<string>(await query.ExecuteScalarAsync());
+                var room = System.Text.Json.JsonSerializer.Deserialize<AirGraphState>(json)!.Pocket.Rooms[8];
+                Assert.NotEqual(room.Beacon, room.Items[32]);
+                Assert.Equal(room.Items[32], Assert.Single(room.Untargetable));
+                return room.Items[32];
+            }
+
             var stale = await Enter();
+            var locked = await LockedItem();
             session.Close();
             await rig.RestartAsync();
             sink = new RecordingPacketSink();
             session = new ClientSession(sink) { CharacterId = pilot };
             var current = await Enter();
+            Assert.Equal(locked, await LockedItem());
             var graph = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("node_graph"));
             Task<PyValue> Confirm(PyValue instance) => graph.CallAsync(new ServiceCall
             {

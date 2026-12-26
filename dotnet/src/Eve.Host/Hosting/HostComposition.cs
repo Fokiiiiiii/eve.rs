@@ -808,6 +808,15 @@ internal static class HostComposition
             xmppHub.Moderate = mods.Chat.ProcessAsync;
             mods.Connect(registry);
         }
+        if (xmppSettings.Enabled && characterServices.OfType<AirNpeService>().FirstOrDefault()?.Runtime
+            is CharacterServicesComposition.AirRuntime air)
+        {
+            air.ChatEnabled = true;
+            var otherCommand = xmppHub.TryCommand;
+            xmppHub.TryCommand = (session, character, body, answer) =>
+                air.TryStageCommand(session, character, body, answer) ||
+                otherCommand?.Invoke(session, character, body, answer) == true;
+        }
         if (xmppSettings.Enabled)
         {
             if (xmppSettings.CertificatePath is { } certificatePath)

@@ -967,6 +967,16 @@ private static void WriteStructureDamageCorrelation(
                 w.U8(Kind.EnsureAbyssalSceneReply);
                 WriteAbyssalResult(w, m.RequestId, m.Error);
                 break;
+            case SimEnsureAirObject m:
+                if (!IsAirObject(m)) throw new ArgumentException("Invalid AIR object.", nameof(message));
+                w.U8(Kind.EnsureAirObject);
+                w.U64(m.RequestId);
+                WriteAbyssalSceneObject(w, m.Body);
+                w.I32(m.ObjectId);
+                WriteVector(w, m.Rotation);
+                w.U8(m.Visible ? (byte)1 : (byte)0);
+                w.U8(m.Targetable ? (byte)1 : (byte)0);
+                break;
             case SimEnsureAbyssalSceneObject m:
                 if (!IsAbyssalSceneObjectRequest(m)) throw new ArgumentException("Invalid Abyssal scene object.", nameof(message));
                 w.U8(Kind.EnsureAbyssalSceneObject);

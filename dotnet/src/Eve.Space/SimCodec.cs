@@ -109,6 +109,14 @@ public static partial class SimCodec
                     message = new SimEnsureAbyssalSceneReply(requestId, error);
                     break;
                 }
+            case Kind.EnsureAirObject:
+                {
+                    var air = new SimEnsureAirObject(r.U64(), ReadAbyssalSceneObject(ref r, conduit: false),
+                        r.I32(), ReadVector(ref r), ReadFlag(ref r, "AIR visibility"), ReadFlag(ref r, "AIR targeting"));
+                    if (!IsAirObject(air)) throw new SimLinkException(SimLinkError.BadValue, "bad AIR object");
+                    message = air;
+                    break;
+                }
             case Kind.EnsureAbyssalSceneObject:
                 {
                     var requestId = r.U64();

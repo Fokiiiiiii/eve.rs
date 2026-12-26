@@ -5,7 +5,7 @@ namespace Eve.Host.Tests;
 
 public sealed class AirGraphTests
 {
-    private sealed class ExportFactAttribute : FactAttribute
+    internal sealed class ExportFactAttribute : FactAttribute
     {
         public ExportFactAttribute()
         {

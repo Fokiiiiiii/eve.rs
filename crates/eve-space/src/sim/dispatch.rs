@@ -845,6 +845,7 @@ impl Sim {
             }
             Message::Hello { .. }
             | Message::EnsureAbyssalScene { .. }
+            | Message::EnsureAirObject { .. }
             | Message::EnsureAbyssalSceneObject { .. }
             | Message::EnsureAbyssalRewardCache { .. }
             | Message::EnsureAbyssalEnvironmentObject { .. }
@@ -1052,6 +1053,19 @@ impl Sim {
             }
             Message::EnsureAbyssalScene { request_id, spec } => {
                 return Ok(self.ensure_abyssal_scene(request_id, spec, now));
+            }
+            Message::EnsureAirObject { request_id, object } => {
+                let result = self
+                    .scenes
+                    .get_mut(&object.body.scene)
+                    .ok_or_else(|| "AIR_SCENE_NOT_FOUND".to_string())
+                    .and_then(|scene| scene.ensure_air_object(*object, now));
+                let (mut messages, outcome) = match result {
+                    Ok(out) => (Self::messages(out), Ok(())),
+                    Err(error) => (Vec::new(), Err(error)),
+                };
+                messages.push(Message::EnsureAbyssalSceneObjectReply { request_id, outcome });
+                return Ok(messages);
             }
             Message::EnsureAbyssalSceneObject { request_id, object } => {
                 return Ok(self.ensure_abyssal_scene_object(request_id, object, now));

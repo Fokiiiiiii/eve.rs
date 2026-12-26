@@ -19,6 +19,9 @@ internal sealed class EssRig : IAsyncDisposable
     /// <summary>What the simulation says of the pilot in the system (null: not in it, or it may not link); a test sets it.</summary>
     public EssHolder? Holder { get; set; } = new(true, true, 0, 500);
 
+    /// <summary>Overrides <see cref="Holder"/> by solar system, pilot and ESS.</summary>
+    public Func<int, long, EssHolder?>? HolderOf { get; set; }
+
     /// <summary>Whether the character holds a key (the key is taken when a bank is opened).</summary>
     public bool KeyHeld { get; set; } = true;
 
@@ -59,7 +62,7 @@ internal sealed class EssRig : IAsyncDisposable
     /// <summary>A store of its own with another reserve payout (the default one is the reference's).</summary>
     public PgEssStore Store(double reserveMaxPayout = EssRules.ReserveBankMaxPayout) => new(
         Source, Transactions, _essSchema, Log.Add,
-        holderOf: (_, _, _, _) => ValueTask.FromResult(Holder),
+        holderOf: (system, pilot, _, _) => ValueTask.FromResult(HolderOf is { } of ? of(system, pilot) : Holder),
         consumeKey: async (connection, transaction, _, _, _, _) =>
         {
             if (!KeyHeld)
@@ -401,6 +404,59 @@ public sealed class PgEssStoreTests
         await rig.OpenWalletAsync(Owner, 0);
         await rig.Ess.TickAsync(Now + EssRules.AutoPayIntervalMs);
         Assert.Equal(400.40m, await rig.BalanceAsync(Owner));
+    }
+
+    [PgFact]
+    public async Task An_unpayable_owner_does_not_stop_the_links_of_the_system()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        await rig.Ess.CreditAsync(Jita, 400.40m, 0m);
+        var payoutMs = Now + EssRules.AutoPayIntervalMs;
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToMainBank, Jita, Thief), payoutMs - 1)).Succeeded);
+        rig.Holder = null;
+
+        var ended = Assert.Single(await rig.Ess.TickAsync(payoutMs));
+
+        Assert.Equal(EssEventKind.LinkEnded, ended.Kind);
+        Assert.Null((await rig.Ess.ReadAsync(Jita))!.MainLink);
+    }
+
+    [PgFact]
+    public async Task A_pilot_who_left_the_reserve_bank_is_unlinked_and_paid_no_more()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, null, Now);
+        await rig.FundReserveAsync(Jita, 1_000_000m);
+        rig.HolderOf = (_, _) => new EssHolder(true, true, 0, 500);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now)).Succeeded);
+        foreach (var pilot in new[] { Thief, Other })
+            Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, pilot), Now)).Succeeded);
+        rig.HolderOf = (_, pilot) => pilot == Thief ? new EssHolder(true, true, 0, 501) : null;
+
+        var events = await rig.Ess.TickAsync(Now + EssRules.PulseIntervalMs);
+
+        Assert.Equal([(Other, EssRules.UnlinkedProximity), (Thief, EssRules.UnlinkedShipChange)],
+            events.Where(e => e.Kind == EssEventKind.ReserveLinkEnded).Select(e => (e.CharacterId, e.Reason)).OrderBy(e => e.CharacterId == Thief));
+        var state = (await rig.Ess.ReadAsync(Jita))!;
+        Assert.Empty(state.ReserveLinked);
+        Assert.Equal((1_000_000m, 14), (state.ReserveValue, state.PulsesRemaining));
+    }
+
+    [PgFact]
+    public async Task A_system_whose_pilots_cannot_be_read_does_not_stop_the_other_systems()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, null, Now);
+        await rig.Ess.RegisterAsync(Jita + 1, EssId + 1, Owner, Now);
+        await rig.OpenWalletAsync(Owner, 0);
+        await rig.Ess.CreditAsync(Jita + 1, 10m, 0m);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToMainBank, Jita, Thief), Now)).Succeeded);
+        rig.HolderOf = (_, _) => throw new InvalidOperationException("space is not available");
+
+        var paid = Assert.Single(await rig.Ess.TickAsync(Now + EssRules.AutoPayIntervalMs));
+
+        Assert.Equal((Jita + 1, 10m), (paid.SolarSystemId, paid.Amount));
     }
 
     [PgFact]

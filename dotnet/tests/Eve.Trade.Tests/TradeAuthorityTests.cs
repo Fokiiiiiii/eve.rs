@@ -145,6 +145,37 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task Goods_that_shrink_after_the_other_pilot_accepted_do_not_complete_the_trade()
+    {
+        await using var rig = await RigWithTwoPilotsAsync(aliceIsk: 1000m, bobIsk: 200m);
+        var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+        var box = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, singleton: true);
+        var goods = await rig.CreateItemAsync(Alice, box, TradeRig.Hangar, quantity: 100);
+        var stack = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, quantity: 100);
+        await rig.Trades.StageAsync(view.TradeId, Alice, box, 0);
+        await rig.Trades.StageAsync(view.TradeId, Alice, stack, 0);
+        await rig.Trades.SetMoneyAsync(view.TradeId, Bob, 100m);
+        var items = (await rig.Trades.ViewAsync(view.TradeId))!.Items.Select(i => i.Id).ToHashSet();
+        Assert.Equal(TradeOfferOutcome.Pending, (await rig.Trades.OfferAsync(view.TradeId, Bob, [0m, 100m], items)).Outcome);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Items.SetQuantityAsync(connection, transaction, stack, 1));
+            await rig.Items.SetQuantityAsync(connection, transaction, goods, 1);
+            await transaction.CommitAsync();
+        }
+        var refused = await rig.Trades.OfferAsync(view.TradeId, Alice, [0m, 100m], items);
+
+        Assert.Equal(TradeOfferOutcome.Mismatch, refused.Outcome);
+        Assert.False(refused.Change.View.TargetAccepted);
+        Assert.Equal(200m, await rig.IskAsync(Bob));
+        // both accept what is there now
+        Assert.Equal(TradeOfferOutcome.Pending, (await rig.Trades.OfferAsync(view.TradeId, Bob, [0m, 100m], items)).Outcome);
+        Assert.Equal(TradeOfferOutcome.Completed, (await rig.Trades.OfferAsync(view.TradeId, Alice, [0m, 100m], items)).Outcome);
+    }
+
+    [PgFact]
     public async Task Completion_records_each_pilots_counterparty_in_both_wallet_journal_entries()
     {
         await using var rig = await RigWithTwoPilotsAsync();

@@ -462,9 +462,10 @@ public sealed class PgEssStore
         {
             var owner = _sovereigntyOwnerOf is null ? null : await _sovereigntyOwnerOf(systemId, cancellationToken);
             owner ??= state.OwnerId;
+            var settled = true;
             if (owner is { } payee && state.MainValue > 0)
             {
-                // An owner who cannot be paid leaves the money in the bank; the links and the pulses of the system go on.
+                // An owner who cannot be paid leaves the money in the bank and is paid at a later tick; the links and the pulses go on.
                 const string savepoint = "ess_autopay";
                 await transaction.SaveAsync(savepoint, cancellationToken);
                 try
@@ -479,12 +480,13 @@ public sealed class PgEssStore
                 catch (Exception error) when (error is WalletNotFoundException or MoneyLimitException)
                 {
                     await transaction.RollbackAsync(savepoint, cancellationToken);
-                    _log?.Invoke($"the main bank of the ESS in solar system {systemId} was not paid out to {payee}: {error.Message}");
+                    settled = false;
+                    _log?.Invoke($"the main bank payout of the ESS of solar system {systemId} to {payee} could not be worked and is retried: {error.Message}");
                 }
                 await transaction.ReleaseAsync(savepoint, cancellationToken);
             }
             var next = state.NextPayoutMs;
-            while (next <= nowMs)
+            while (settled && next <= nowMs)
             {
                 next += EssRules.AutoPayIntervalMs;
             }

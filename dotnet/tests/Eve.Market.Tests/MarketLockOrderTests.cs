@@ -34,6 +34,11 @@ public class MarketLockOrderTests
             Assert.Contains("PlaceWithinTransactionAsync", body);
             body = MethodBody(source, "PlaceWithinTransactionAsync");
         }
+        if (method == "CloseAsync")
+        {
+            Assert.Contains("CloseWithinTransactionAsync", body);
+            body = MethodBody(source, "CloseWithinTransactionAsync");
+        }
         var previous = -1;
         var previousRank = "";
         foreach (var (rank, pattern) in Order)

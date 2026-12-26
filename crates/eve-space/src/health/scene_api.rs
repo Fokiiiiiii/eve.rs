@@ -85,9 +85,14 @@ impl Scene {
             return (Vec::new(), None);
         };
         if self.pilots[&session].objective.is_some_and(|role| {
-            !matches!(role, crate::scene::Objective::Aid | crate::scene::Objective::Signal)
-        }) || self.scoop_pending(session)
-        {
+            !matches!(
+                role,
+                crate::scene::Objective::Aid
+                    | crate::scene::Objective::Signal
+                    | crate::scene::Objective::Traffic
+                    | crate::scene::Objective::Fleeing
+            )
+        }) || self.scoop_pending(session) {
             return (Vec::new(), None);
         }
         let resistance_bonus = self.link_effects_active(session, now);
@@ -143,9 +148,14 @@ impl Scene {
             return (Vec::new(), None);
         }
         if self.pilots[&session].objective.is_some_and(|role| {
-            !matches!(role, crate::scene::Objective::Aid | crate::scene::Objective::Signal)
-        }) || self.scoop_pending(session)
-        {
+            !matches!(
+                role,
+                crate::scene::Objective::Aid
+                    | crate::scene::Objective::Signal
+                    | crate::scene::Objective::Traffic
+                    | crate::scene::Objective::Fleeing
+            )
+        }) || self.scoop_pending(session) {
             return (Vec::new(), None);
         }
         let resistance_bonus = resisted && self.link_effects_active(session, now);
@@ -213,10 +223,15 @@ impl Scene {
         let mut out: Vec<Out> = Self::health_told(session, owner, ship_id, now, &applied.attribute_changes())
             .into_iter()
             .collect();
-        if applied.changed && pilot.objective.is_some() {
-            let restored =
-                (applied.after.shield - applied.before.shield) + (applied.after.armor - applied.before.armor);
-            out.push(self.objective_change(session, self.combat_owner(source), restored, now));
+        if applied.changed
+            && (pilot.objective.is_some()
+                || (source != 0 && source != session && !crate::npc::is_npc_session(session)))
+        {
+            let restored = (applied.after.shield - applied.before.shield)
+                + (applied.after.armor - applied.before.armor);
+            if restored > 0.0 {
+                out.push(self.objective_change(session, self.combat_owner(source), restored, now));
+            }
         }
         if applied.changed
             && let Some(subject) = self.subject(ship_id, now)

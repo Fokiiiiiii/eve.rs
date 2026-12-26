@@ -4,6 +4,11 @@ public sealed partial class CharacterShips
 {
     private readonly PgWreckSalvageStore _wreckSalvage = new(source, spaceSchema);
 
+    public const int ResearchProduct = 81352;
+
+    public Task SaveResearchProductAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long wreckId, CancellationToken token) =>
+        _wreckSalvage.SaveAsync(connection, transaction, wreckId, [(ResearchProduct, 1)], token);
+
     /// <summary>Draws the bundle once, when the wreck is created.</summary>
     public Func<double> SalvageRewardRoll { get; set; } = Random.Shared.NextDouble;
 

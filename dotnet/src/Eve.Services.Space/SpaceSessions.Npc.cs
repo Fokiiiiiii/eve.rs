@@ -219,7 +219,11 @@ public sealed partial class SpaceSessions
         long SiteId = 0,
         AbyssalNpcRuntime? Abyssal = null,
         string? Objective = null,
-        int Shots = 0);
+        int Shots = 0,
+        string? TrafficRole = null,
+        bool Fleeing = false,
+        double? ScannedCharge = null,
+        long GuardTarget = 0);
 
     private readonly ConcurrentDictionary<long, NpcShip> _npcShips = new();
 

@@ -8,11 +8,26 @@ public static class HomefrontRules
     public const string EmergencyAid = "emergency_aid";
     public const string SuspiciousSignal = "suspicious_signal";
     public const string DreadAssault = "dread_assault";
+    public const string ArtifactRecovery = "abyssal_artifact_recovery";
+    public const string RocksLeft = "asteroids_remaining";
+    public const int FinalWave = 9;
+    public const string SalvageResearch = "salvage_research";
+    public const int SalvageGoal = 30;
+    public const string TrafficStop = "traffic_stop";
+    public const string Civilian = "civilian";
+    public const string Smuggler = "smuggler";
+    public const string CivilianLoss = "three_civilians_harmed";
+    public const string EscapeLoss = "five_smugglers_escaped";
+    public const int Contraband = 81383;
+    public const int ContrabandUnits = 6;
+    public const string StabilizeRift = "stabilize_rift";
+    public const int ArrayCount = 5;
+    public const int ArrayTypeId = 81402;
     public const string Lost = "protected_asset_destroyed";
     public const int CapacitorNeed = 30_000;
     public const long HackMs = 90_000;
     public const long SiegeMs = 90_000;
-    private const long ShotMs = 10_000;
+    internal const long ShotMs = 10_000;
     private const int ShotsPerSiege = (int)(SiegeMs / ShotMs);
     public const int TotalShots = 3 * ShotsPerSiege;
 
@@ -28,7 +43,7 @@ public static class HomefrontRules
     public const long HaulerReturnMs = 75_000;
 
     /// <summary>The families whose objective is complete here. An operation of another family is never put into space.</summary>
-    public static readonly IReadOnlySet<string> Playable = new HashSet<string>(StringComparer.Ordinal) { MetaliminalMeteoroid, Raid, EmergencyAid, SuspiciousSignal, DreadAssault };
+    public static readonly IReadOnlySet<string> Playable = new HashSet<string>(StringComparer.Ordinal) { MetaliminalMeteoroid, Raid, EmergencyAid, SuspiciousSignal, DreadAssault, TrafficStop, StabilizeRift };
 
     /// <summary>The operation's time goes on by this at most between two looks at it, so the time the host was down does not count.</summary>
     public const long MaximumStepMs = 10_000;
@@ -47,9 +62,18 @@ public static class HomefrontRules
     {
         state.StartedMs = state.LastTickMs = now;
         state.Ships = [.. operation.Roles.SelectMany(role => Enumerable.Range(0, role.Count).Select(_ => new HomefrontShip { Role = role.Role }))];
-        if (operation.Family == SuspiciousSignal)
+        if (operation.Family == StabilizeRift)
+        {
+            state.Arrays = [.. Enumerable.Range(0, ArrayCount).Select(_ => new HomefrontArray())];
+            var index = 0;
+            foreach (var ship in state.Ships.Where(ship => ship.Role == "batterySupport"))
+                ship.ArrayIndex = index++;
+        }
+        if (operation.Family is SuspiciousSignal or SalvageResearch)
             state.Nodes = [.. operation.HackTargets.Select(_ => new HomefrontNode())];
-        if (operation.Rocks.Count > 0)
+        if (operation.Family == ArtifactRecovery)
+            state.PhaseEndMs = 90_000;
+        else if (operation.Rocks.Count > 0)
         {
             state.Rock = (int)(Math.Abs(seed) % operation.Rocks.Count);
             state.RockUnits = operation.Rocks[state.Rock].Quantity;
@@ -95,15 +119,106 @@ public static class HomefrontRules
     {
         if (pilot <= 0 || node.UntilMs > state.ElapsedMs || state.TargetDestroyed)
             return false;
+        if (state.ResearchWrecks.Count > 0)
+        {
+            node.UntilMs = long.MaxValue;
+            return true;
+        }
         node.UntilMs = state.ElapsedMs + HackMs;
         Qualify(state, WorkOf(state, pilot), true);
         return true;
+    }
+
+    public static long WaveDuration(int wave) => wave <= 3 ? 180_000 : wave <= 6 ? 150_000 : 120_000;
+
+    /// <summary>True only on entry to a new wave. The director creates its rocks in the same transaction.</summary>
+    public static bool AdvanceArtifact(HomefrontState state)
+    {
+        if (state.ElapsedMs < state.PhaseEndMs)
+            return false;
+        if (state.Phase is "Default" or "Cooldown")
+        {
+            state.Phase = "Wave";
+            state.PhaseEndMs = state.ElapsedMs + WaveDuration(++state.Wave);
+            return true;
+        }
+        if (state.Phase == "Wave" && state.ArtifactRocks.Count == 12 && state.ArtifactRocks.Values.All(quantity => quantity == 0))
+        {
+            state.Phase = state.Wave == FinalWave ? "SuccessEscape" : "Cooldown";
+            state.PhaseEndMs = state.ElapsedMs + (state.Wave == FinalWave ? 60_000 : 120_000);
+        }
+        return false;
+    }
+
+    public static bool MineArtifact(HomefrontState state, long id, long pilot, long remaining)
+    {
+        if (state.Phase != "Wave" || pilot <= 0 || remaining < 0 || !state.ArtifactRocks.TryGetValue(id, out var previous) || remaining >= previous)
+            return false;
+        state.ArtifactRocks[id] = remaining;
+        Qualify(state, WorkOf(state, pilot), true);
+        return true;
+    }
+
+    public static bool Salvaged(HomefrontState state, long wreckId, long pilot)
+    {
+        if (pilot <= 0 || !state.ResearchWrecks.Remove(wreckId))
+            return false;
+        state.Salvaged++;
+        Qualify(state, WorkOf(state, pilot), true);
+        return true;
+    }
+
+    private static void AttackTraffic(HomefrontState state, HomefrontShip ship)
+    {
+        if (ship.Attacked)
+            return;
+        ship.Attacked = true;
+        if (ship.Role == Civilian)
+            state.CiviliansHarmed++;
+        var active = state.Ships.Count(other => other.Role == "cutter");
+        for (var i = 0; i < 2 && active + i < 8; i++)
+            state.Ships.Add(new HomefrontShip { Role = "cutter" });
+    }
+
+    public static void Recharge(HomefrontState state, long milliseconds)
+    {
+        // The encounter uses a 1,800 second recharge curve. Integrate in operation time.
+        foreach (var array in state.Arrays.Where(array => array.Charge is > 0 and < 1))
+        {
+            var remaining = (1 - Math.Sqrt(array.Charge)) * Math.Exp(-5 * milliseconds / 1_800_000d);
+            array.Charge = (1 - remaining) * (1 - remaining);
+        }
     }
 
     public static bool Changed(HomefrontState state, HomefrontOperation operation, HomefrontChange change)
     {
         if (state.TargetDestroyed || change.ItemId <= 0 || !double.IsFinite(change.Amount))
             return false;
+        if (operation.Family == TrafficStop && state.Ships.FirstOrDefault(ship => ship.ShipId == change.ItemId && ship.Role is Civilian or Smuggler) is { } traffic)
+        {
+            if (change.Health is not null && change.At >= traffic.ConditionAt)
+                (traffic.Condition, traffic.ConditionAt) = (change.Health, change.At);
+            if (change.CharacterId > 0)
+            {
+                AttackTraffic(state, traffic);
+                if (traffic.Role == Smuggler && change.Amount > 0)
+                {
+                    traffic.Hits ??= [];
+                    traffic.Hits[change.CharacterId] = traffic.Hits.GetValueOrDefault(change.CharacterId) + change.Amount;
+                    var work = WorkOf(state, change.CharacterId);
+                    work.Damage += change.Amount;
+                    Qualify(state, work, work.Damage >= operation.Contribution);
+                }
+            }
+            return true;
+        }
+        if (operation.Family == StabilizeRift && state.Arrays.FirstOrDefault(array => array.ItemId == change.ItemId) is { } battery)
+        {
+            if (change.Amount < 0 && change.CharacterId > 0 && battery.Charge > 0)
+                Qualify(state, WorkOf(state, change.CharacterId), true);
+            battery.Charge = Math.Clamp(battery.Charge + change.Amount, 0, 1);
+            return true;
+        }
         if (change.ItemId == state.DreadId && change.CharacterId > 0)
         {
             Transfer(state, change.CharacterId, change.Amount);
@@ -149,15 +264,34 @@ public static class HomefrontRules
     {
         if (state.TargetDestroyed)
             return operation.Family == EmergencyAid ? Lost : Done;
+        if (operation.Family == SalvageResearch && state.Salvaged >= SalvageGoal)
+            return Done;
+        if (operation.Family == TrafficStop)
+        {
+            if (state.CiviliansHarmed >= 3)
+                return CivilianLoss;
+            if (state.Escaped >= 5)
+                return EscapeLoss;
+        }
+        if (operation.Family == StabilizeRift && state.Arrays.Count == ArrayCount && state.Arrays.All(array => array.ItemId > 0 && Math.Round(array.Charge, 12) is >= 0 and < 0.2))
+            return Done;
         if (operation.Family == MetaliminalMeteoroid && state.RockUnits <= 0)
             return Done;
         if (operation.Family == Raid && state.Delivered >= RequiredFreight)
             return Done;
         if (state.EmptySinceMs is { } since && state.ElapsedMs - since >= AbandonMs)
             return Abandoned;
+        if (operation.Family == ArtifactRecovery)
+        {
+            if (state.ElapsedMs < state.PhaseEndMs)
+                return null;
+            if (state.Phase == "SuccessEscape")
+                return Done;
+            return state.Phase == "Wave" && (state.ArtifactRocks.Count != 12 || state.ArtifactRocks.Values.Any(units => units > 0)) ? RocksLeft : null;
+        }
         if (state.ElapsedMs < operation.DurationMs || (operation.Family == DreadAssault && state.Shots >= TotalShots))
             return null;
-        return operation.Family == EmergencyAid && state.TargetId > 0 ? Done : Deadline;
+        return operation.Family == TrafficStop || (operation.Family == EmergencyAid && state.TargetId > 0) ? Done : Deadline;
     }
 
     /// <summary>A hostile is destroyed: what each pilot did to it counts, and another one comes. False when the ship is not one of the operation.</summary>
@@ -165,6 +299,11 @@ public static class HomefrontRules
     {
         if (shipId <= 0)
             return false;
+        if (operation.Family == SalvageResearch && state.Nodes.FirstOrDefault(node => node.ItemId == shipId) is { UntilMs: > 0, Destroyed: false } post)
+        {
+            post.Destroyed = true;
+            return true;
+        }
         if (shipId == state.TargetId)
         {
             if (state.TargetDestroyed || (operation.Family == DreadAssault && state.Shots < TotalShots)
@@ -184,9 +323,27 @@ public static class HomefrontRules
             return true;
         }
         else if (state.Ships.FirstOrDefault(ship => ship.ShipId == shipId) is { } place)
-            Leave(state, place);
+        {
+            if (operation.Family == TrafficStop)
+            {
+                state.Ships.Remove(place);
+                if (place.Role is Civilian or Smuggler && attackers.Any())
+                    AttackTraffic(state, place);
+                if (place.Role == Civilian)
+                    return true;
+                if (place.Hits is { } hits)
+                    attackers = attackers.GroupBy(hit => hit.CharacterId)
+                        .Select(group => (group.Key, Math.Max(0, group.Sum(hit => hit.Damage) - hits.GetValueOrDefault(group.Key))));
+            }
+            else if (operation.Family == ArtifactRecovery)
+                state.Ships.Remove(place);
+            else
+                Leave(state, place);
+        }
         else
             return false;
+        if (operation.Family == SalvageResearch)
+            return true;
         foreach (var (characterId, damage) in attackers)
         {
             var work = WorkOf(state, characterId);
@@ -197,7 +354,7 @@ public static class HomefrontRules
     }
 
     private static void Leave(HomefrontState state, HomefrontShip place) =>
-        (place.ShipId, place.DueMs) = (0, state.ElapsedMs + (place.Role == Hauler ? HaulerReturnMs : RespawnMs));
+        (place.ShipId, place.DueMs) = (0, state.ElapsedMs + (place.Role switch { Hauler => HaulerReturnMs, "batterySupport" => 175_000, "guard" => 535_000, _ => RespawnMs }));
 
     /// <summary>The ship that came to a place. A hauler stays for a time only.</summary>
     public static void Arrived(HomefrontState state, HomefrontShip place, long shipId) =>
@@ -207,10 +364,17 @@ public static class HomefrontRules
     public static IReadOnlyList<long> Depart(HomefrontState state, Func<long, bool> isInSpace)
     {
         var gone = new List<long>();
-        foreach (var place in state.Ships.Where(ship => ship.ShipId != 0 && ship.LeavesMs <= state.ElapsedMs && isInSpace(ship.ShipId)))
+        foreach (var place in state.Ships.Where(ship => ship.ShipId != 0 && ship.LeavesMs <= state.ElapsedMs && isInSpace(ship.ShipId)).ToList())
         {
             gone.Add(place.ShipId);
-            Leave(state, place);
+            if (place.Role is Civilian or Smuggler)
+            {
+                state.Ships.Remove(place);
+                if (place.Role == Smuggler)
+                    state.Escaped++;
+            }
+            else
+                Leave(state, place);
         }
         return gone;
     }

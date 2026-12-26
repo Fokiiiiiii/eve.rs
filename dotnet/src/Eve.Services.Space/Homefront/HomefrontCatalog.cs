@@ -21,6 +21,8 @@ public sealed record HomefrontOperation(
 {
     public HomefrontObject Target => Objectives.Single(item => !HackTargets.Any(node => node.TypeId == item.TypeId));
 
+    public IReadOnlyList<HomefrontObject> SalvageTargets { get; init; } = [];
+    public double[]? DreadOffset { get; init; }
     public int DreadTypeId { get; init; }
 }
 
@@ -62,6 +64,27 @@ public sealed class HomefrontCatalog
     /// <summary>The table an operation pays by in a region: the ones of Exordium pay half.</summary>
     public HomefrontRewardTable RewardOf(HomefrontOperation operation, int regionId) =>
         _rewards[regionId == ExordiumRegionId ? operation.ExordiumRewardTable : operation.RewardTable];
+
+    internal HomefrontRewardTable WaveReward(long corporation, int wave) =>
+        _rewards.Values.Where(table => table.CorporationId == corporation && table.Id is >= 59 and <= 61 or >= 66 and <= 74)
+            .OrderBy(table => table.Id).ElementAt((wave - 1) / 3);
+
+    // Universal rooms use the local employer. The six-pilot schedule in the catalogue
+    // is shared, and the half-rate tables already identify each empire's corporation.
+    public HomefrontRewardTable RewardOf(HomefrontOperation operation, int regionId, int empire)
+    {
+        if (!operation.Universal)
+            return RewardOf(operation, regionId);
+        var local = _operations.Values.First(op => op.EmpireFactionId == empire && op.Family == HomefrontRules.DreadAssault);
+        if (operation.MaxPilots == local.MaxPilots)
+            return RewardOf(local, regionId);
+        var employer = RewardOf(local, regionId).CorporationId;
+        if (regionId == ExordiumRegionId)
+            return _rewards.Values.Single(table => table.CorporationId == employer && table.Isk.Count == operation.MaxPilots + 1
+                && table.Each(1) == _rewards[operation.ExordiumRewardTable].Each(1));
+        return _rewards.Values.FirstOrDefault(table => table.CorporationId == employer && table.Id is >= 76 and <= 80
+            && table.Isk.Count == operation.MaxPilots + 1) ?? _rewards[operation.RewardTable] with { CorporationId = employer };
+    }
 
     /// <summary>The empire whose operations a system has, or 0: high security space of an empire (Khanid and Ammatar space has the Amarr ones).</summary>
     public static int EmpireOf(double security, int factionId) => security < 0.45 ? 0 : factionId switch

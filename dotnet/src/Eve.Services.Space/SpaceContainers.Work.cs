@@ -455,7 +455,7 @@ public sealed partial class SpaceContainers
         var salvaged = await _ships.SalvageWreckAsync(
             cycle.CharacterId, cycle.ShipId, cycle.SolarSystemId, cycle.IsModule ? MiningSource.Module : MiningSource.Drone,
             cycle.OwnerId, cycle.TargetId,
-            targetSpace, _nowUnixMs() + (long)CanLifetime.TotalMilliseconds, _spaceItems, (long)cycle.CycleId, _cycles, _events);
+            targetSpace, _nowUnixMs() + (long)CanLifetime.TotalMilliseconds, _spaceItems, (long)cycle.CycleId, _cycles, _events, accessBonus: cycle.AccessDifficultyBonus);
         if (!salvaged.Accepted)
         {
             if (salvaged.Reason == "NO_SALVAGE_OUTCOME")

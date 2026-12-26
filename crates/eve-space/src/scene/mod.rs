@@ -749,6 +749,9 @@ pub(crate) enum Objective {
     Signal,
     Shielded,
     Charging,
+    Array,
+    Traffic,
+    Fleeing,
     Base,
     Inert,
 }

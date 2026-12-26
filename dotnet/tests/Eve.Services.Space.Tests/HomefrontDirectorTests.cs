@@ -34,6 +34,180 @@ public sealed class HomefrontDirectorTests
         Assert.Equal([0, 500_003, 500_003, 0], new[] { (0.4, 500_003), (0.5, 500_003), (0.9, 500_008), (0.9, 500_010) }.Select(system => HomefrontCatalog.EmpireOf(system.Item1, system.Item2)));
     }
 
+    [Fact]
+    public void Universal_operations_use_local_employers_and_all_transit_profiles_resolve()
+    {
+        var catalog = HomefrontCatalog.Load();
+        var authority = NpcAuthority.Load();
+        var traffic = catalog.Of(10705)!;
+        Assert.All(traffic.Roles, role =>
+        {
+            Assert.NotEmpty(role.Profiles);
+            Assert.All(role.Profiles, id => Assert.NotNull(authority.Profile(id)));
+        });
+        foreach (var family in catalog.Operations.Where(operation => operation.Universal))
+        {
+            var employers = new HashSet<long>();
+            foreach (var empire in new[] { 500_001, 500_002, 500_003, 500_004 })
+            {
+                var reward = catalog.RewardOf(family, 1, empire);
+                var local = catalog.RewardOf(family, HomefrontCatalog.ExordiumRegionId, empire);
+                Assert.True(employers.Add(reward.CorporationId));
+                Assert.Equal(reward.CorporationId, local.CorporationId);
+                Assert.Equal(reward.Each(family.MaxPilots), local.Each(family.MaxPilots) * 2);
+                Assert.True(reward.Each(family.MaxPilots) > 0);
+                Assert.Equal(0, reward.Each(family.MaxPilots + 1));
+            }
+        }
+    }
+
+    [Fact]
+    public void Artifact_waves_require_each_current_rock_and_keep_the_escape_clock_across_restart()
+    {
+        var op = HomefrontCatalog.Load().Of(10346)!;
+        Assert.Equal(12, op.Rocks.Count);
+        var state = new HomefrontState();
+        HomefrontRules.Start(state, op, 1, 1);
+        Assert.Equal(90_000, state.PhaseEndMs);
+        for (var wave = 1; wave <= 9; wave++)
+        {
+            state.ElapsedMs = state.PhaseEndMs;
+            Assert.True(HomefrontRules.AdvanceArtifact(state));
+            Assert.Equal(wave, state.Wave);
+            Assert.Equal(wave <= 3 ? 180_000 : wave <= 6 ? 150_000 : 120_000, state.PhaseEndMs - state.ElapsedMs);
+            state.ArtifactRocks = Enumerable.Range(1, 12).ToDictionary(i => (long)wave * 100 + i, _ => 30L);
+            Assert.False(HomefrontRules.MineArtifact(state, 1, Stranger, 0));
+            foreach (var rock in state.ArtifactRocks.Keys.ToArray())
+            {
+                Assert.True(HomefrontRules.MineArtifact(state, rock, Miner, 20));
+                Assert.False(HomefrontRules.MineArtifact(state, rock, Stranger, 22));
+                Assert.True(HomefrontRules.MineArtifact(state, rock, Wingman, 0));
+                Assert.False(HomefrontRules.MineArtifact(state, rock, Stranger, 0));
+            }
+            state.ElapsedMs = state.PhaseEndMs;
+            Assert.False(HomefrontRules.AdvanceArtifact(state));
+            Assert.Equal(wave < 9 ? "Cooldown" : "SuccessEscape", state.Phase);
+            Assert.Null(HomefrontRules.OutcomeOf(state, op));
+        }
+        var restored = System.Text.Json.JsonSerializer.Deserialize<HomefrontState>(System.Text.Json.JsonSerializer.Serialize(state))!;
+        restored.ElapsedMs += 60_000;
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(restored, op));
+        Assert.Equal([Miner, Wingman], HomefrontRules.Recipients(restored, op, [Miner, Wingman, Stranger]));
+        state = new HomefrontState { Phase = "Wave", Wave = 1, PhaseEndMs = 1, ElapsedMs = 1, ArtifactRocks = { [5] = 1 } };
+        Assert.Equal(HomefrontRules.RocksLeft, HomefrontRules.OutcomeOf(state, op));
+    }
+
+    [Fact]
+    public void Research_requires_thirty_distinct_site_wrecks_and_pays_only_salvagers()
+    {
+        var op = HomefrontCatalog.Load().Of(10713)!;
+        var state = new HomefrontState();
+        HomefrontRules.Start(state, op, 1, 1);
+        state.ResearchWrecks = [.. Enumerable.Range(1, 30).Select(i => (long)i)];
+        state.Ships[0].ShipId = 101;
+        HomefrontRules.Destroyed(state, op, 101, [(Stranger, 5_000)]);
+        state.Nodes.Single().ItemId = 102;
+        Assert.True(HomefrontRules.Hack(state, state.Nodes.Single(), Stranger));
+        Assert.False(HomefrontRules.Hack(state, state.Nodes.Single(), Stranger));
+        Assert.True(HomefrontRules.Destroyed(state, op, 102, [(Stranger, 5_000)]));
+        Assert.False(HomefrontRules.Destroyed(state, op, 102, [(Stranger, 5_000)]));
+        Assert.Equal(new PyStr("Hacked"), HomefrontValues.Of(state, op, 1).Entries.Single(p => p.Key == new PyStr("dungeon_state")).Value);
+        Assert.False(HomefrontRules.Salvaged(state, 31, Stranger));
+        for (var i = 1; i <= 29; i++)
+        {
+            Assert.True(HomefrontRules.Salvaged(state, i, Miner));
+            Assert.False(HomefrontRules.Salvaged(state, i, Stranger));
+        }
+        Assert.Null(HomefrontRules.OutcomeOf(state, op));
+        var restored = System.Text.Json.JsonSerializer.Deserialize<HomefrontState>(System.Text.Json.JsonSerializer.Serialize(state))!;
+        Assert.True(HomefrontRules.Salvaged(restored, 30, Wingman));
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(restored, op));
+        Assert.Equal([Miner, Wingman], HomefrontRules.Recipients(restored, op, [Miner, Wingman, Stranger]));
+        state.ElapsedMs = op.DurationMs;
+        Assert.Equal(HomefrontRules.Deadline, HomefrontRules.OutcomeOf(state, op));
+    }
+
+    [Fact]
+    public void Traffic_counts_distinct_civilians_and_only_live_smugglers_can_escape()
+    {
+        var op = HomefrontCatalog.Load().Of(10705)!;
+        var state = new HomefrontState();
+        HomefrontRules.Start(state, op, 1, 1);
+        for (var i = 1; i <= 3; i++)
+        {
+            var civilian = new HomefrontShip { Role = HomefrontRules.Civilian, ShipId = i, LeavesMs = 90_000 };
+            state.Ships.Add(civilian);
+            Assert.True(HomefrontRules.Changed(state, op, new HomefrontChange(1, i, Miner, 0, 0, null)));
+            HomefrontRules.Destroyed(state, op, i, [(Miner, 1_500)]);
+            Assert.Equal(i, state.CiviliansHarmed);
+        }
+        state.Outcome = HomefrontRules.OutcomeOf(state, op);
+        Assert.Equal(HomefrontRules.CivilianLoss, state.Outcome);
+        Assert.Equal(new PyStr("FailureCivilians"), HomefrontValues.Of(state, op, 1).Entries.Single(p => p.Key == new PyStr("dungeon_state")).Value);
+        Assert.Equal(6, state.Ships.Count(s => s.Role == "cutter"));
+        Assert.Empty(HomefrontRules.Recipients(state, op, [Miner]));
+        state = new HomefrontState { StartedMs = 1 };
+        for (var i = 1; i <= 6; i++)
+            state.Ships.Add(new HomefrontShip { Role = HomefrontRules.Smuggler, ShipId = i, LeavesMs = 90_000 });
+        HomefrontRules.Destroyed(state, op, 1, [(Miner, 1_000)]);
+        Assert.Equal([Miner], HomefrontRules.Recipients(state, op, [Miner]));
+        state.ElapsedMs = 90_000;
+        Assert.Equal(5, HomefrontRules.Depart(state, _ => true).Count);
+        Assert.Empty(HomefrontRules.Depart(state, _ => true));
+        state.Outcome = HomefrontRules.OutcomeOf(state, op);
+        Assert.Equal(HomefrontRules.EscapeLoss, state.Outcome);
+        Assert.Equal(new PyStr("FailureSmugglers"), HomefrontValues.Of(state, op, 1).Entries.Single(p => p.Key == new PyStr("dungeon_state")).Value);
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(new HomefrontState { ElapsedMs = op.DurationMs }, op));
+    }
+
+    [Fact]
+    public void A_rift_requires_five_simultaneously_drained_arrays_and_credits_only_effective_drain()
+    {
+        var op = HomefrontCatalog.Load().Of(10714)!;
+        var state = new HomefrontState();
+        HomefrontRules.Start(state, op, 1, 1);
+        Assert.Equal(5, state.Arrays.Count);
+        for (var i = 0; i < state.Arrays.Count; i++)
+            state.Arrays[i].ItemId = i + 1;
+        void Change(long item, long who, double fraction) =>
+            Assert.True(HomefrontRules.Changed(state, op, new HomefrontChange(AmarrSystem, item, who, fraction, 1, Eve.Space.SimCondition.Full)));
+        for (var id = 1; id <= 5; id++)
+            Change(id, Miner, -1);
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(state, op));
+        Change(1, Stranger, -1);
+        Change(1, Wingman, 0.2);
+        Assert.Null(HomefrontRules.OutcomeOf(state, op));
+        Assert.Equal([Miner], HomefrontRules.Recipients(state, op, [Miner, Stranger, Wingman]));
+        Assert.Equal(new PyReal(20), HomefrontValues.Of(state, op, 1).Entries.Single(p => p.Key == new PyStr("current_a")).Value);
+        HomefrontRules.Recharge(state, 5_000);
+        Assert.True(state.Arrays[0].Charge > 0.2);
+        state.ElapsedMs = op.DurationMs;
+        Assert.Equal(HomefrontRules.Deadline, HomefrontRules.OutcomeOf(state, op));
+    }
+
+    [Fact]
+    public void Siege_and_lance_use_the_client_effects_and_the_remaining_operation_time()
+    {
+        var catalog = HomefrontCatalog.Load();
+        var state = new HomefrontState { DreadId = 11, TargetId = 12, ElapsedMs = 15_000, SiegeUntilMs = 90_000 };
+        foreach (var (id, empire) in new[] { (10320, "Amarr"), (10381, "Caldari"), (10383, "Gallente"), (10384, "Minmatar") })
+        {
+            var operation = catalog.Of(id)!;
+            var fx = HomefrontValues.DreadEffects(state, operation, null, 50_000).ToArray();
+            Assert.Equal(2, fx.Length);
+            Assert.Equal(new PyStr("effects.SiegeMode"), fx[0][5]);
+            Assert.Equal(new PyInt(75_000), fx[0][9]);
+            Assert.Equal(new PyLong(12), fx[1][3]);
+            Assert.Equal(new PyStr("effects.SuperWeaponLance" + empire), fx[1][5]);
+            Assert.Equal(new PyInt(5_000), fx[1][9]);
+            Assert.Empty(HomefrontValues.DreadEffects(state, operation, state.Shots, 50_000));
+            Assert.Single(HomefrontValues.DreadEffects(state, operation, state.Shots - 1, 50_000));
+        }
+        state.SiegeUntilMs = null;
+        var stop = Assert.Single(HomefrontValues.DreadEffects(state, catalog.Of(10320)!, 8, 50_000));
+        Assert.Equal(new PyInt(0), stop[7]);
+    }
+
     [PgFact]
     public async Task A_mined_out_rock_pays_once_those_who_took_part_and_are_there()
     {
@@ -380,6 +554,85 @@ public sealed class HomefrontDirectorTests
     }
 
     [PgFact]
+    public async Task An_unfinished_artifact_wave_times_out_after_restart_without_replacing_depleted_rocks()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.ArtifactRecovery);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner);
+        await rig.TickAsync();
+        for (var i = 0; i < 9; i++)
+            await rig.TickAsync(TimeSpan.FromSeconds(10));
+        var wave = (await rig.OperationAsync(AmarrSystem)).State;
+        Assert.Equal(12, wave.ArtifactRocks.Count);
+        Assert.NotEmpty(wave.Ships);
+        var rock = wave.ArtifactRocks.Keys.First();
+        await rig.MineAsync(AmarrSystem, rock, Miner, 0);
+        await rig.RestartAsync();
+        Assert.Equal(0, (await rig.OperationAsync(AmarrSystem)).State.ArtifactRocks[rock]);
+        await rig.UntilEndAsync(instance);
+        Assert.Equal(HomefrontRules.RocksLeft, await rig.OutcomeAsync(instance));
+        Assert.Empty(rig.Paid);
+        Assert.Empty(rig.Spawner.Alive);
+    }
+
+    [PgFact]
+    public async Task Traffic_keeps_its_manifest_after_restart_and_summons_cutters_once()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.TrafficStop);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner);
+        await rig.TickAsync();
+        var hauler = Assert.Single((await rig.OperationAsync(AmarrSystem)).State.Ships);
+        var cargo = await rig.Director.CargoOfAsync(AmarrSystem, hauler.ShipId, default);
+        Assert.Equal(hauler.Role == HomefrontRules.Smuggler ? 1 : 0, cargo.Count);
+        await rig.HitAsync(hauler.ShipId, Miner, 1);
+        await rig.HitAsync(hauler.ShipId, Miner, 1);
+        rig.Spawner.Alive.Clear();
+        await rig.RestartAsync();
+        await rig.TickAsync();
+        var state = (await rig.OperationAsync(AmarrSystem)).State;
+        Assert.Equal(2, state.Ships.Count(ship => ship.Role == "cutter"));
+        Assert.Contains(hauler.ShipId, rig.Spawner.Alive);
+        Assert.Equal(cargo, await rig.Director.CargoOfAsync(AmarrSystem, hauler.ShipId, default));
+        await rig.KillAsync(AmarrSystem, state.Ships.First(ship => ship.Role == "cutter").ShipId, Miner, 1_000);
+        for (var step = 0; step < 62 && await rig.OutcomeAsync(instance) is null; step++)
+        {
+            foreach (var ship in (await rig.OperationAsync(AmarrSystem)).State.Ships.Where(ship => ship.Role == HomefrontRules.Smuggler))
+                await rig.KillAsync(AmarrSystem, ship.ShipId, Miner, 1_000);
+            await rig.TickAsync(TimeSpan.FromSeconds(10));
+        }
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal(Miner, Assert.Single(rig.Paid).CharacterId);
+        Assert.Empty(rig.Spawner.Alive);
+    }
+
+    [PgFact]
+    public async Task Rift_restores_the_same_arrays_and_pays_after_the_last_drain()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.StabilizeRift);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner, Wingman, Stranger);
+        await rig.TickAsync();
+        Assert.Equal(instance, rig.Director.RepairInstance(Miner, Wingman, AmarrSystem));
+        Assert.Null(rig.Director.RepairInstance(Miner, Wingman, ExordiumSystem));
+        Assert.Null(rig.Director.RepairInstance(Miner, Miner, AmarrSystem));
+        var arrays = (await rig.OperationAsync(AmarrSystem)).State.Arrays;
+        Assert.Equal(5, arrays.Select(a => a.ItemId).Distinct().Count());
+        await rig.ChangeAsync(arrays[4].ItemId, Miner, -1);
+        rig.Spawner.Alive.Clear();
+        await rig.RestartAsync();
+        await rig.TickAsync();
+        Assert.All(arrays, a => Assert.Contains(a.ItemId, rig.Spawner.Alive));
+        Assert.Equal(0, (await rig.OperationAsync(AmarrSystem)).State.Arrays[4].Charge);
+        foreach (var array in arrays.Take(4))
+            await rig.ChangeAsync(array.ItemId, Wingman, -1);
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal([Miner, Wingman], rig.Paid.Select(payment => payment.CharacterId));
+        Assert.Empty(rig.Spawner.Alive);
+        await rig.CheckTimeoutAsync();
+    }
+
+    [PgFact]
     public async Task Dread_assault_resumes_a_siege_and_waits_for_the_last_shot_to_destroy_the_base()
     {
         await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.DreadAssault);
@@ -601,6 +854,11 @@ public sealed class HomefrontDirectorTests
         public Dictionary<long, Eve.Space.SimCondition> Health { get; } = [];
         public int Shots { get; private set; }
 
+        public Task<List<long>> CreateResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, long instanceId,
+            double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token) => Task.FromResult(objects.Select(_ => ++_next).ToList());
+
+        public Task RestoreResourcesAsync(int system) => Task.CompletedTask;
+
         public bool DeathPending(long itemId) => false;
 
         public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token)
@@ -613,7 +871,12 @@ public sealed class HomefrontDirectorTests
 
         public Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token)
         {
-            Spawner.Alive.Add(state.TargetId);
+            foreach (var ship in state.Ships.Where(ship => ship.Profile is not null))
+                Spawner.Alive.Add(ship.ShipId);
+            foreach (var array in state.Arrays)
+                Spawner.Alive.Add(array.ItemId);
+            if (state.TargetId > 0)
+                Spawner.Alive.Add(state.TargetId);
             Health[state.TargetId] = state.Health;
             foreach (var node in state.Nodes)
                 Spawner.Alive.Add(node.ItemId);
@@ -629,6 +892,15 @@ public sealed class HomefrontDirectorTests
             AttackTargets.AddRange(Enumerable.Repeat(targetId, amount));
             return Spawner.SpawnAsync(system, [0, 0, 0], selection, amount, token, register);
         }
+
+        public Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token)
+        {
+            foreach (var visitor in state.Ships.Where(ship => ship.Profile is not null))
+                visitor.LeavesMs = visitor.DueMs + HomefrontRules.HaulerStayMs;
+            return Task.CompletedTask;
+        }
+
+        public Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token) => Task.FromResult(0.01);
 
         public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => Task.FromResult(Spawner.Alive.Contains(shipId) ? 10d : 0d);
 

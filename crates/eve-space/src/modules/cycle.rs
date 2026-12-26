@@ -625,7 +625,24 @@ impl Scene {
         if matches!(work, Action::Mining { .. }) {
             pilot.modules.pending_mining.insert((module_id, target_id, pending.cycle_id));
         }
-        self.work_cycle_out(session, module_id, target_id, work, pending).into_iter().collect()
+        let mut out = Vec::new();
+        // NPC sessions are scene-local. Sample the locked hauler here, before its scan
+        // is settled, instead of addressing an NPC session from a different system.
+        if matches!(work, Action::Scan { cargo: false, .. })
+            && let Some(target) = self.session_of(target_id)
+            && let Some(crate::scene::Objective::Traffic | crate::scene::Objective::Fleeing) =
+                self.pilots[&target].objective
+            && let Some(cap) = &self.pilots[&target].modules.capacitor
+        {
+            out.push(Out::ServiceNotify {
+                session: target,
+                service: "homefront",
+                method: "TrafficCharge",
+                args: vec![crate::wire::id(target_id), crate::wire::real(cap.charge_at(at))],
+            });
+        }
+        out.extend(self.work_cycle_out(session, module_id, target_id, work, pending));
+        out
     }
 
     /// A parked work cycle is due again: the same cycle, with the same rolls, is sent once more (the host answers a repeat from its record).

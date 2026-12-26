@@ -370,6 +370,12 @@ impl Scene {
             let signature = self.pilots.get(&target).map_or(0.0, |pilot| pilot.ship.spec.signature_radius);
             if resolution > 0.0 && signature > 0.0 { (signature / resolution).min(1.0) } else { 1.0 }
         };
+        // The director owns the five reservoirs, including their recharge and support ships.
+        let array = self.pilots[&target].objective == Some(crate::scene::Objective::Array);
+        let array_change = |amount: f64| {
+            let fraction = amount / self.pilots[&target].ship.spec.capacitor_capacity;
+            vec![self.objective_change(target, self.combat_owner(session), fraction, at)]
+        };
         let out = match what {
             Remote::Web { .. }
             | Remote::Paint { .. }
@@ -392,13 +398,14 @@ impl Scene {
                 // The operation owns this reservoir and consumes it on leaving siege.
                 vec![self.objective_change(target, self.combat_owner(session), amount * share, at)]
             }
+            Remote::Transfer { amount } if array => array_change(amount * share),
             Remote::Transfer { amount } => self.give_capacitor(target, amount * share, at),
             Remote::Neutralize { amount, signature_resolution } => {
                 let strength = amount
                     * share
                     * resolved(*signature_resolution)
                     * self.capacitor_warfare_multiplier(target);
-                self.take_capacitor(target, strength, at).0
+                if array { array_change(-strength) } else { self.take_capacitor(target, strength, at).0 }
             }
             Remote::Drain { amount, signature_resolution, ignore_capacitor_comparison } => {
                 let strength = amount

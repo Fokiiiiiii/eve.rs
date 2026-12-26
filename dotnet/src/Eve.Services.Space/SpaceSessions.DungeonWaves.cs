@@ -43,7 +43,8 @@ public sealed partial class SpaceSessions
         {
             await SpawnGroupAsync(plan.Profiles, new SpawnAnchor(solarSystemId, objectiveId, origin), cancellationToken,
                 // The fixed-target behavior follows its anchor ship and never switches to a pilot.
-                behavior: objectiveId == 0 ? NpcBehavior : "concord response",
+                behavior: objectiveId == 0 ? NpcBehavior : _npcShips.GetValueOrDefault(objectiveId)?.Objective == "homefront array"
+                    ? "homefront support" : "concord response",
                 aggressionRangeOverride: objectiveId == 0 ? 0 : 250_000,
                 shipIds: ships, sceneUnavailable: () => sceneUnavailable = true, reservedShipIds: reservedIds);
             return new DungeonSpawnResult(ships, sceneUnavailable ? "NO_SCENE" : null, sceneUnavailable);

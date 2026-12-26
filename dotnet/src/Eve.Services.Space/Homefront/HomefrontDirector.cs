@@ -15,7 +15,8 @@ namespace Eve.Services.Space.Homefront;
 /// <summary>What a pilot is paid for a completed operation. The key makes a second payment of the same operation no payment.</summary>
 public sealed record HomefrontPayment(long InstanceId, long CharacterId, long Amount, long CorporationId, int SolarSystemId, string Reason, long AtMs)
 {
-    public string OperationKey => $"homefront:{InstanceId}:{CharacterId}";
+    public int Wave { get; init; }
+    public string OperationKey => Wave == 0 ? $"homefront:{InstanceId}:{CharacterId}" : $"homefront:{InstanceId}:wave:{Wave}:{CharacterId}";
 }
 
 /// <summary>
@@ -58,7 +59,7 @@ public sealed class HomefrontDirector
     private readonly ConcurrentDictionary<long, Inside> _inside = new();
 
     /// <summary>The room of an operation a pilot was told to be in.</summary>
-    private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius);
+    private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius, int? SiegeShot);
 
     public HomefrontDirector(NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, EventBus bus, HomefrontCatalog catalog, DungeonCatalog dungeons,
         SolarSystemCatalog systems, ISiteAnchors anchors, NpcSelector npcs, IDungeonNpcSpawner spawner, IHomefrontSpace space, Action<string>? log = null,
@@ -99,7 +100,8 @@ public sealed class HomefrontDirector
         // One cursor preserves the publication order of health, assistance and destruction.
         _bus.Subscribe(KillSubscriber, [ShipKillmailEvent.Topic, HomefrontChange.Topic], (context, token) =>
             context.Event.Topic == HomefrontChange.Topic ? OnObjectiveChangedAsync(context, token) : OnShipDestroyedAsync(context, token));
-        _bus.Subscribe(MiningSubscriber, [Eve.Ships.OreMinedEvent.Topic], OnOreMinedAsync);
+        _bus.Subscribe(MiningSubscriber, [Eve.Ships.OreMinedEvent.Topic, Eve.Ships.SalvageWreckedEvent.Topic], (context, token) =>
+            context.Event.Topic == Eve.Ships.SalvageWreckedEvent.Topic ? OnSalvagedAsync(context, token) : OnOreMinedAsync(context, token));
         _bus.Subscribe(EndSubscriber, [.. new[] { "completed", "failed", "expired", "abandoned" }.Select(outcome => $"content.{Kind}.{outcome}")], OnEndedAsync);
         await _scheduler.EnsureRecurringAsync(TickJob, "tick", Tick, cancellationToken: cancellationToken);
         await _scheduler.EnsureRecurringAsync(PopulationJob, "fill", Refill, cancellationToken: cancellationToken);
@@ -142,7 +144,7 @@ public sealed class HomefrontDirector
                 if (taken.Contains((operation.DungeonId, slot)))
                     continue;
                 var candidates = _systems.Systems.Where(system => !used.Contains(system.Id)
-                    && HomefrontCatalog.EmpireOf(system.Security, system.FactionId) == operation.EmpireFactionId).ToList();
+                    && HomefrontCatalog.EmpireOf(system.Security, system.FactionId) == (operation.Universal ? Empires[site % Empires.Length] : operation.EmpireFactionId)).ToList();
                 if (candidates.Count == 0)
                     continue;
                 var seed = $"{Kind}:{operation.DungeonId}:{slot}:{context.NowMs}";
@@ -195,6 +197,14 @@ public sealed class HomefrontDirector
         state.Claim is { } claim && claim.CharacterId != characterId
         && (await FleetOfAsync(claim.CharacterId, cancellationToken) is not { } fleet || await FleetOfAsync(characterId, cancellationToken) != fleet);
 
+    private static readonly int[] Empires = [500_003, 500_001, 500_004, 500_002];
+
+    public int EmpireOf(HomefrontState state)
+    {
+        var system = _systems.Systems.First(system => system.Id == state.SolarSystemId);
+        return HomefrontCatalog.EmpireOf(system.Security, system.FactionId);
+    }
+
     private int RegionOf(int solarSystemId) => _systems.Systems.FirstOrDefault(system => system.Id == solarSystemId)?.RegionId ?? 0;
 
     /// <summary>The claim when its pilot has left: a pilot of the same fleet who is there takes it over, else the one with the lowest id, else nobody.</summary>
@@ -221,6 +231,7 @@ public sealed class HomefrontDirector
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         var active = await ActiveAsync(0, cancellationToken);
+        var activeIds = active.Select(site => site.InstanceId).ToHashSet();
         var pilotsOf = new Dictionary<int, IReadOnlyList<HomefrontPilot>>();
         foreach (var system in active.Select(site => site.State.SolarSystemId).Concat(_inside.Values.Select(inside => inside.SolarSystemId)).Distinct())
         {
@@ -245,7 +256,7 @@ public sealed class HomefrontDirector
         foreach (var (characterId, room) in _inside)
         {
             var pilot = pilotsOf.GetValueOrDefault(room.SolarSystemId)?.FirstOrDefault(pilot => pilot.CharacterId == characterId);
-            if (inside.Contains(characterId) || (pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
+            if (inside.Contains(characterId) || (activeIds.Contains(room.InstanceId) && pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
                 continue;
             _inside.TryRemove(characterId, out _);
             if (pilot is not null)
@@ -264,8 +275,11 @@ public sealed class HomefrontDirector
             if (layout.Rooms.FirstOrDefault(room => IsWithin(pilot.Position!, room.Anchor, operation.PocketRadius)) is not { } room)
                 continue;
             inside.Add(pilot.CharacterId);
-            var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius);
+            var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius,
+                room.Key == operation.RoomKey && state.SiegeUntilMs is not null ? state.Shots : null);
             var before = _inside.GetValueOrDefault(pilot.CharacterId);
+            if (state.DreadId > 0 && room.Key == operation.RoomKey)
+                TellDread(pilot.CharacterId, state, operation, before?.InstanceId == instanceId ? before.SiegeShot : null);
             _inside[pilot.CharacterId] = now;
             if (before?.InstanceId != instanceId || before.RoomId != now.RoomId)
             {
@@ -305,6 +319,7 @@ public sealed class HomefrontDirector
         try
         {
             var afterCommit = new List<Action>();
+            var restoreResources = false;
             HomefrontState state;
             await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
             await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
@@ -325,15 +340,26 @@ public sealed class HomefrontDirector
                     if (present.Length > 0)
                     {
                         HomefrontRules.Start(state, operation, _scheduler.Now, instanceId);
+                        foreach (var array in state.Arrays)
+                            array.ItemId = await _space.ReserveIdAsync(cancellationToken);
+                        foreach (var node in state.Nodes)
+                            node.ItemId = await _space.ReserveIdAsync(cancellationToken);
+                        if (operation.Family == HomefrontRules.SalvageResearch)
+                        {
+                            if (operation.SalvageTargets.Count != HomefrontRules.SalvageGoal)
+                                throw new InvalidOperationException("Missing research wreck placements.");
+                            state.ResearchWrecks = [.. await _space.CreateResourcesAsync(connection, transaction, state, instanceId, center, operation.SalvageTargets, cancellationToken)];
+                            restoreResources = true;
+                        }
                         if (operation.Family is HomefrontRules.EmergencyAid or HomefrontRules.SuspiciousSignal or HomefrontRules.DreadAssault)
                         {
                             state.TargetId = await _space.ReserveIdAsync(cancellationToken);
-                            foreach (var node in state.Nodes)
-                                node.ItemId = await _space.ReserveIdAsync(cancellationToken);
                             if (operation.Family == HomefrontRules.DreadAssault)
                                 state.DreadId = await _space.ReserveIdAsync(cancellationToken);
                         }
                     }
+                    if (present.Length > 0 && operation.Family == HomefrontRules.TrafficStop)
+                        await AddTrafficAsync(state, operation, cancellationToken);
                     // the operation's own time decides from here on
                     await _content.UpdateDataAndDeadlineAsync(connection, transaction, instanceId, state, present.Length > 0 ? null : instance.ExpiresMs, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
@@ -342,6 +368,10 @@ public sealed class HomefrontDirector
                 {
                     var before = state.ElapsedMs;
                     HomefrontRules.Advance(state, _scheduler.Now, present.Length > 0);
+                    if (operation.Family == HomefrontRules.SalvageResearch && state.Nodes.Single() is { UntilMs: > 0, Destroyed: false } post
+                        && (_space.DeathPending(post.ItemId) || (!_spawner.IsNpcTracked(state.SolarSystemId, post.ItemId)
+                            && await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, ShipKillmailEvent.Topic, long.MaxValue, cancellationToken))))
+                        return null;
                     if (state.TargetId > 0 && !state.TargetDestroyed)
                     {
                         if (_space.DeathPending(state.TargetId))
@@ -363,17 +393,66 @@ public sealed class HomefrontDirector
                         }
                         HomefrontRules.Progress(state, operation, drain * (state.ElapsedMs - before) / 1000);
                     }
+                    if (operation.Family == HomefrontRules.ArtifactRecovery && state.ElapsedMs >= state.PhaseEndMs)
+                    {
+                        // Settle committed depletion before deciding the wave at its deadline.
+                        if (await _bus.HasUnprocessedAsync(connection, transaction, MiningSubscriber, Eve.Ships.OreMinedEvent.Topic, _scheduler.Now, cancellationToken))
+                            return null;
+                        var mining = state.Phase == "Wave";
+                        if (HomefrontRules.AdvanceArtifact(state))
+                        {
+                            var ids = await _space.CreateResourcesAsync(connection, transaction, state, instanceId, center, operation.Rocks, cancellationToken);
+                            state.ArtifactRocks = ids.Zip(operation.Rocks).ToDictionary(pair => pair.First, pair => pair.Second.Quantity);
+                            restoreResources = true;
+                            var wave = _dungeons[state.DungeonId].Waves.Single(wave => wave.WaveIndex == state.Wave);
+                            var composition = _npcs.SelectExact(wave.SpawnQuery!) ?? throw new InvalidOperationException("Unknown artifact wave.");
+                            foreach (var entry in composition.Entries)
+                                for (var i = 0; i < (int)entry.Weight; i++)
+                                    state.Ships.Add(new HomefrontShip { Role = entry.ProfileId });
+                        }
+                        else if (mining && state.Phase != "Wave")
+                            afterCommit.AddRange(await PayAllAsync(connection, transaction, instanceId, state, operation, present, cancellationToken));
+                    }
+                    if (state.Arrays.Count > 0 && HomefrontRules.OutcomeOf(state, operation) is null)
+                    {
+                        var step = state.ElapsedMs - before;
+                        HomefrontRules.Recharge(state, step);
+                        foreach (var support in state.Ships.Where(ship => ship.Role == "batterySupport" && ship.ShipId > 0))
+                        {
+                            var array = state.Arrays[support.ArrayIndex];
+                            if (array.Charge < 1)
+                                array.Charge = Math.Min(1, array.Charge + step * await _space.SupportPerSecondAsync(support.ShipId, array.ItemId, cancellationToken) / 1000);
+                        }
+                    }
+                    if (operation.Family == HomefrontRules.TrafficStop && state.Ships.Any(ship => ship.Profile is not null && _space.DeathPending(ship.ShipId)))
+                        return null;
+                    if (operation.Family == HomefrontRules.TrafficStop
+                        && state.Ships.Any(ship => ship.Profile is not null && !_spawner.IsNpcTracked(state.SolarSystemId, ship.ShipId))
+                        && (await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
+                            || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, ShipKillmailEvent.Topic, long.MaxValue, cancellationToken)))
+                        return null;
                     await ForgetLostShipsAsync(connection, transaction, state, pilots.Count > 0, cancellationToken);
-                    var leaving = HomefrontRules.Depart(state, shipId => _spawner.IsNpcTracked(state.SolarSystemId, shipId));
+                    if (operation.Family == HomefrontRules.TrafficStop)
+                    {
+                        await _space.TrackTrafficAsync(state, center, cancellationToken);
+                        if (state.ElapsedMs < operation.DurationMs && state.ElapsedMs >= state.NextArrivalMs)
+                            await AddTrafficAsync(state, operation, cancellationToken);
+                    }
+                    var leaving = HomefrontRules.Depart(state, shipId => !_space.DeathPending(shipId) && _spawner.IsNpcTracked(state.SolarSystemId, shipId));
                     if (leaving.Count > 0)
-                        afterCommit.Add(() => _spawner.Remove(leaving));
+                    {
+                        if (operation.Family == HomefrontRules.TrafficStop)
+                            await _space.RemoveShipsAsync(leaving, cancellationToken);
+                        else
+                            afterCommit.Add(() => _spawner.Remove(leaving));
+                    }
                     if (state.ContainerId > 0)
                     {
                         foreach (var (characterId, quantity) in await _space.TakeFreightAsync(connection, transaction, state.ContainerId, HomefrontRules.FreightTypeId, cancellationToken))
                             HomefrontRules.Delivered(state, characterId, quantity);
                     }
                     var outcome = state.Outcome = HomefrontRules.OutcomeOf(state, operation);
-                    if (outcome == HomefrontRules.Done)
+                    if (outcome == HomefrontRules.Done && operation.Family != HomefrontRules.ArtifactRecovery)
                         afterCommit.AddRange(await PayAllAsync(connection, transaction, instanceId, state, operation, present, cancellationToken));
                     await _content.UpdateDataAsync(connection, transaction, instanceId, state, cancellationToken);
                     if (outcome == HomefrontRules.Done)
@@ -390,6 +469,8 @@ public sealed class HomefrontDirector
                     }
                 }
             }
+            if (restoreResources)
+                await _space.RestoreResourcesAsync(state.SolarSystemId);
             if (state.StartedMs is not null && pilots.Count > 0)
                 await PopulateAsync(instanceId, state, cancellationToken);
             return state;
@@ -400,10 +481,24 @@ public sealed class HomefrontDirector
         }
     }
 
+    private async Task AddTrafficAsync(HomefrontState state, HomefrontOperation operation, CancellationToken token)
+    {
+        var empire = EmpireOf(state).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var profiles = operation.Roles.Single(role => role.Role == empire).Profiles;
+        state.Ships.Add(new HomefrontShip
+        {
+            ShipId = await _space.ReserveIdAsync(token),
+            Role = Random.Shared.NextDouble() < 0.35 ? HomefrontRules.Smuggler : HomefrontRules.Civilian,
+            Profile = profiles[Random.Shared.Next(profiles.Count)],
+            DueMs = state.ElapsedMs,
+        });
+        state.NextArrivalMs = state.ElapsedMs + Random.Shared.Next(15_000, 25_001);
+    }
+
     /// <summary>A hostile the scene no longer has (it was made anew, or the host was restarted) comes again. A kill that is not settled yet is not lost.</summary>
     private async Task ForgetLostShipsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, bool hasScene, CancellationToken cancellationToken)
     {
-        var lost = hasScene ? state.Ships.Where(ship => ship.ShipId != 0 && !_spawner.IsNpcTracked(state.SolarSystemId, ship.ShipId)).ToList() : [];
+        var lost = hasScene ? state.Ships.Where(ship => ship.Profile is null && ship.ShipId != 0 && !_spawner.IsNpcTracked(state.SolarSystemId, ship.ShipId)).ToList() : [];
         if (lost.Count == 0
             || await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
             || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, ShipKillmailEvent.Topic, long.MaxValue, cancellationToken))
@@ -417,9 +512,9 @@ public sealed class HomefrontDirector
     {
         var operation = _catalog.Of(state.DungeonId)!;
         var center = LayoutOf(state).Room(operation.RoomKey)!.Anchor;
-        if (state.TargetId > 0 && !state.TargetDestroyed)
+        if (operation.Family is HomefrontRules.TrafficStop or HomefrontRules.SalvageResearch || (state.TargetId > 0 && !state.TargetDestroyed) || state.Arrays.Count > 0)
             await _space.PlaceObjectivesAsync(state, operation, center, cancellationToken);
-        if (operation.Rocks.Count > 0 && state.RockId == 0)
+        if (operation.Family == HomefrontRules.MetaliminalMeteoroid && state.RockId == 0)
         {
             var rock = operation.Rocks[state.Rock];
             state.RockId = await _space.PlaceRockAsync(state.SolarSystemId, instanceId, rock.TypeId, rock.Quantity, At(center, rock.Offset));
@@ -431,8 +526,19 @@ public sealed class HomefrontDirector
             state.ContainerId = await _space.PlaceContainerAsync(state.SolarSystemId, instanceId, container.TypeId, At(center, container.Offset));
             await UpdateAsync(instanceId, current => current.ContainerId = state.ContainerId, cancellationToken);
         }
+        if (operation.Family == HomefrontRules.ArtifactRecovery)
+        {
+            foreach (var group in state.Ships.Where(ship => ship.ShipId == 0).GroupBy(ship => ship.Role))
+                await SpawnAsync(instanceId, state, new HomefrontRole(group.Key, group.Count(), [group.Key]), group.Count(), center, cancellationToken);
+        }
         foreach (var role in operation.Roles)
         {
+            if (role.Role == "batterySupport")
+            {
+                foreach (var ship in state.Ships.Where(ship => IsDue(ship, role.Role, state.ElapsedMs)))
+                    await SpawnAsync(instanceId, state, role, 1, center, cancellationToken, state.Arrays[ship.ArrayIndex].ItemId);
+                continue;
+            }
             var due = state.Ships.Count(ship => IsDue(ship, role.Role, state.ElapsedMs));
             if (due > 0)
                 await SpawnAsync(instanceId, state, role, due, center, cancellationToken);
@@ -443,7 +549,7 @@ public sealed class HomefrontDirector
 
     private static double[] At(double[] center, double[] offset) => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]];
 
-    private async Task SpawnAsync(long instanceId, HomefrontState state, HomefrontRole role, int count, double[] origin, CancellationToken cancellationToken)
+    private async Task SpawnAsync(long instanceId, HomefrontState state, HomefrontRole role, int count, double[] origin, CancellationToken cancellationToken, long arrayId = 0)
     {
         // each hostile is picked from the profiles of its role with equal chance
         var picked = Enumerable.Range(0, count).Select(_ => role.Profiles[Random.Shared.Next(role.Profiles.Count)]).GroupBy(profile => profile).Select(group => $"{group.Key}*{group.Count()}");
@@ -471,6 +577,7 @@ public sealed class HomefrontDirector
         {
             "objectiveAttacker" => state.TargetId,
             "focusedNeutralizer" => state.DreadId,
+            "batterySupport" => arrayId,
             _ => 0,
         };
         var made = target > 0
@@ -496,18 +603,28 @@ public sealed class HomefrontDirector
         HomefrontOperation operation, IReadOnlyList<long> present, CancellationToken cancellationToken)
     {
         var pilots = HomefrontRules.Recipients(state, operation, present);
-        var table = _catalog.RewardOf(operation, RegionOf(state.SolarSystemId));
-        state.Payout = new HomefrontPayout(table.Each(pilots.Count), pilots);
+        var region = RegionOf(state.SolarSystemId);
+        var table = _catalog.RewardOf(operation, region, EmpireOf(state));
+        if (operation.Family == HomefrontRules.ArtifactRecovery)
+            table = _catalog.WaveReward(table.CorporationId, state.Wave);
+        var each = table.Each(pilots.Count);
+        state.Payout = new HomefrontPayout(state.Wave > 0 && region == HomefrontCatalog.ExordiumRegionId ? each / 2 : each, pilots);
         var announcements = new List<Action>();
         if (state.Payout.Each <= 0)
             return announcements;
         foreach (var pilot in pilots.Order())
         {
             if (await PayAsync(connection, transaction, new HomefrontPayment(instanceId, pilot, state.Payout.Each, table.CorporationId, state.SolarSystemId,
-                    $"Homefront {operation.Family.Replace('_', ' ')}", _scheduler.Now), cancellationToken) is { } announce)
+                    $"Homefront {operation.Family.Replace('_', ' ')}", _scheduler.Now) { Wave = state.Wave }, cancellationToken) is { } announce)
                 announcements.Add(announce);
         }
         return announcements;
+    }
+
+    private void TellDread(long pilot, HomefrontState state, HomefrontOperation operation, int? previousShot)
+    {
+        foreach (var args in HomefrontValues.DreadEffects(state, operation, previousShot, _scheduler.Now))
+            _space.Tell(pilot, "OnSpecialFX", "shipID", args);
     }
 
     private void TellEnd(HomefrontState state, HomefrontOperation operation, IReadOnlyList<HomefrontPilot> room)
@@ -516,6 +633,8 @@ public sealed class HomefrontDirector
         foreach (var pilot in room)
         {
             _space.Tell(pilot.CharacterId, "OnDungeonValues", "charid", new PyInt(operation.DungeonId), values);
+            if (state.DreadId > 0 && _inside.TryGetValue(pilot.CharacterId, out var seen) && seen.DungeonId == state.DungeonId)
+                TellDread(pilot.CharacterId, state, operation, seen.SiegeShot);
             if (state.Outcome == HomefrontRules.Done)
                 _space.Tell(pilot.CharacterId, "OnDungeonCompleted", "charid", new PyInt(operation.DungeonId));
             _space.Tell(pilot.CharacterId, "OnIncomingTransmission", "shipid", HomefrontValues.Transmission(state, operation, pilot.CharacterId), PyBool.False);
@@ -546,13 +665,18 @@ public sealed class HomefrontDirector
 
     /// <summary>What the wreck of a ship holds besides its loot: the freight of a raid's hauler.</summary>
     public async Task<IReadOnlyList<Eve.Ships.WreckContent>> CargoOfAsync(int solarSystemId, long shipId, CancellationToken cancellationToken) =>
-        (await ActiveAsync(solarSystemId, cancellationToken)).Any(site => site.State.Ships.Any(ship => ship.ShipId == shipId && ship.Role == HomefrontRules.Hauler))
-            ? [new Eve.Ships.WreckContent(HomefrontRules.FreightTypeId, 1, false)] : [];
+        (await ActiveAsync(solarSystemId, cancellationToken)).SelectMany(site => site.State.Ships).FirstOrDefault(ship => ship.ShipId == shipId)?.Role switch
+        {
+            HomefrontRules.Hauler => [new Eve.Ships.WreckContent(HomefrontRules.FreightTypeId, 1, false)],
+            HomefrontRules.Smuggler => [new Eve.Ships.WreckContent(HomefrontRules.Contraband, HomefrontRules.ContrabandUnits, false)],
+            _ => [],
+        };
 
     private Task OnShipDestroyedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var death = context.Event.Payload<ShipKillmailEvent>()!;
-        return ApplyAsync(context, death.SolarSystemId, state => state.TargetId == death.ShipId || state.Ships.Any(ship => ship.ShipId == death.ShipId),
+        return ApplyAsync(context, death.SolarSystemId, state => state.TargetId == death.ShipId || state.Nodes.Any(node => node.ItemId == death.ShipId)
+                || state.Ships.Any(ship => ship.ShipId == death.ShipId),
             (state, operation) => HomefrontRules.Destroyed(state, operation, death.ShipId,
                 death.Attackers.Where(attacker => attacker.CharacterId is > 0).Select(attacker => (attacker.CharacterId!.Value, attacker.DamageDone))), cancellationToken);
     }
@@ -563,7 +687,7 @@ public sealed class HomefrontDirector
         {
             var index = state.Nodes.FindIndex(node => node.ItemId == itemId && node.UntilMs <= state.ElapsedMs);
             if (index >= 0)
-                return new HackableTarget(itemId, system, 1, false, _catalog.Of(state.DungeonId)!.HackTargets[index].TypeId)
+                return new HackableTarget(itemId, system, state.ResearchWrecks.Count > 0 ? 2 : 1, false, _catalog.Of(state.DungeonId)!.HackTargets[index].TypeId)
                 {
                     HomefrontInstanceId = instanceId, PreviousHackUntilMs = state.Nodes[index].UntilMs,
                 };
@@ -585,18 +709,51 @@ public sealed class HomefrontDirector
         return [];
     }
 
-    private Task OnObjectiveChangedAsync(EventContext context, CancellationToken cancellationToken)
+    public long? RepairInstance(long source, long target, int system)
+    {
+        if (source == target || !_inside.TryGetValue(source, out var from) || !_inside.TryGetValue(target, out var to)
+            || from.SolarSystemId != system || from.InstanceId != to.InstanceId || from.RoomId != to.RoomId
+            || _catalog.Of(from.DungeonId) is not { Universal: true } operation || operation.Family == HomefrontRules.SalvageResearch
+            || _dungeons[from.DungeonId].Rooms.Single(room => room.Key == operation.RoomKey).RoomID != from.RoomId)
+            return null;
+        return from.InstanceId;
+    }
+
+    private async Task OnObjectiveChangedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var change = context.Event.Payload<HomefrontChange>()!;
-        return ApplyAsync(context, change.SystemId, state => change.ItemId > 0 && (state.TargetId == change.ItemId || state.DreadId == change.ItemId),
+        if (change.RepairInstanceId is { } instanceId)
+        {
+            if (change.Amount > 0 && double.IsFinite(change.Amount)
+                && await _content.GetForUpdateAsync(context.Connection, context.Transaction, instanceId, cancellationToken) is { Kind: Kind, State: "active" } instance)
+            {
+                var state = instance.Data<HomefrontState>()!;
+                HomefrontRules.Repaired(state, _catalog.Of(state.DungeonId)!, change.CharacterId, change.Amount);
+                await _content.UpdateDataAsync(context.Connection, context.Transaction, instanceId, state, cancellationToken);
+            }
+            return;
+        }
+        await ApplyAsync(context, change.SystemId, state => change.ItemId > 0 && (state.TargetId == change.ItemId || state.DreadId == change.ItemId
+                || state.Arrays.Any(array => array.ItemId == change.ItemId) || state.Ships.Any(ship => ship.Profile is not null && ship.ShipId == change.ItemId)),
             (state, operation) => HomefrontRules.Changed(state, operation, change), cancellationToken);
+    }
+
+    private Task OnSalvagedAsync(EventContext context, CancellationToken token)
+    {
+        var result = context.Event.Payload<Eve.Ships.SalvageWreckedEvent>()!;
+        return result.ProductTypeId != Eve.Ships.CharacterShips.ResearchProduct ? Task.CompletedTask
+            : ApplyAsync(context, result.SolarSystemId, state => state.ResearchWrecks.Contains(result.WreckId),
+                (state, operation) => operation.Family == HomefrontRules.SalvageResearch && HomefrontRules.Salvaged(state, result.WreckId, result.CharacterId), token);
     }
 
     private Task OnOreMinedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var mined = context.Event.Payload<Eve.Ships.OreMinedEvent>()!;
-        return mined.AsteroidId <= 0 ? Task.CompletedTask : ApplyAsync(context, mined.SolarSystemId, state => state.RockId == mined.AsteroidId, (state, _) =>
+        return mined.AsteroidId <= 0 ? Task.CompletedTask : ApplyAsync(context, mined.SolarSystemId, state => state.RockId == mined.AsteroidId
+            || state.ArtifactRocks.ContainsKey(mined.AsteroidId), (state, operation) =>
         {
+            if (operation.Family == HomefrontRules.ArtifactRecovery)
+                return HomefrontRules.MineArtifact(state, mined.AsteroidId, mined.CharacterId, mined.AsteroidRemaining);
             HomefrontRules.Mined(state, mined.CharacterId, mined.AsteroidRemaining);
             return true;
         }, cancellationToken);
@@ -613,7 +770,7 @@ public sealed class HomefrontDirector
         await _scheduler.ScheduleAsync(context.Connection, context.Transaction, new JobSpec(PopulationJob, _scheduler.Now) { Key = "refill" }, cancellationToken);
         // The end has already committed. Retry quiet removals with the subscriber, without creating kills or wrecks.
         await _space.RemoveShipsAsync([.. state.Ships.Select(ship => ship.ShipId).Concat(state.Nodes.Select(node => node.ItemId))
-            .Append(state.DreadId).Append(state.TargetDestroyed ? 0 : state.TargetId).Where(id => id > 0)], cancellationToken);
+            .Concat(state.Arrays.Select(array => array.ItemId)).Append(state.DreadId).Append(state.TargetDestroyed ? 0 : state.TargetId).Where(id => id > 0)], cancellationToken);
         context.AfterCommit(_ =>
         {
             _scheduler.Wake();

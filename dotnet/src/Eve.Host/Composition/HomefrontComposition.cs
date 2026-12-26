@@ -21,7 +21,7 @@ internal sealed class HomefrontAnomalies(
             where siteId == 0 || site.InstanceId == siteId
             let found = dungeons.GetDungeon(site.State.DungeonId) as DungeonFound
             where found is not null
-            select EntranceOf(site.InstanceId, site.State.SolarSystemId, catalog.Of(site.State.DungeonId)!.EmpireFactionId, found.Dungeon, site.State.Origin, gateRadii)];
+            select EntranceOf(site.InstanceId, site.State.SolarSystemId, operations.EmpireOf(site.State), found.Dungeon, site.State.Origin, gateRadii)];
 }
 
 internal sealed partial class CharacterServicesComposition
@@ -61,6 +61,7 @@ internal sealed partial class CharacterServicesComposition
                 await crimewatchRuntime.SyncAsync(characterId, token);
             },
         };
+        space.HomefrontRepairInstance = homefront.RepairInstance;
         await homefront.AttachAsync();
         if (space.NpcWrecks is { } wrecks)
             wrecks.CargoOf = homefront.CargoOfAsync;

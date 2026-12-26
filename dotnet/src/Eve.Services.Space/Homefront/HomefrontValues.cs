@@ -18,13 +18,54 @@ public static class HomefrontValues
             ("dungeon_completed", state.Outcome == HomefrontRules.Done ? PyBool.True : PyBool.False),
             ("timer", Timer(state, now, operation.DurationMs)),
         ];
-        if (operation.Rocks.Count > 0)
+        if (operation.Family == HomefrontRules.ArtifactRecovery)
+        {
+            values.Add(("wave_number", new PyInt(state.Wave)));
+            values.Add(("wave_number_max", new PyInt(HomefrontRules.FinalWave)));
+            values.Add(("asteroids_depleted", new PyInt(state.ArtifactRocks.Values.Count(units => units == 0))));
+            values.Add(("asteroids_depleted_max", new PyInt(operation.Rocks.Count)));
+            values.Add(("asteroids", Py.Dict(("type_id", new PyInt(operation.Rocks[0].TypeId)))));
+            foreach (var (phase, name, duration) in new[]
+            {
+                ("Default", "initial_timer", 90_000L), ("Wave", "wave_timer", HomefrontRules.WaveDuration(state.Wave)),
+                ("Cooldown", "cooldown_timer", 120_000L), ("SuccessEscape", "escape_timer", 60_000L),
+            })
+                values.Add((name, state.Phase == phase && state.Outcome is null ? Timer(state, now, state.PhaseEndMs, duration) : PyNone.Instance));
+        }
+        else if (operation.Rocks.Count > 0)
         {
             var rock = operation.Rocks[state.Rock];
             values.Add(("asteroid_target", state.RockId > 0 ? Target(state.RockId, rock.TypeId) : PyNone.Instance));
             values.Add(("ore_quantity_current", new PyInt(state.RockUnits)));
             values.Add(("current_value", new PyInt(rock.Quantity - state.RockUnits)));
             values.Add(("goal_value", new PyInt(rock.Quantity)));
+        }
+        if (operation.Family == HomefrontRules.SalvageResearch)
+        {
+            values.Add(("salvaged_current", new PyInt(state.Salvaged)));
+            values.Add(("salvaged_goal", new PyInt(HomefrontRules.SalvageGoal)));
+            if (state.Nodes.FirstOrDefault() is { } node)
+                values.Add(("node_a_target", node.UntilMs == 0 ? Target(node.ItemId, operation.HackTargets[0].TypeId) : PyNone.Instance));
+        }
+        if (operation.Family == HomefrontRules.TrafficStop)
+        {
+            values.Add(("friendly_fire_current", new PyInt(state.CiviliansHarmed)));
+            values.Add(("friendly_fire_max", new PyInt(3)));
+            values.Add(("escaped_current", new PyInt(state.Escaped)));
+            values.Add(("escaped_max", new PyInt(5)));
+        }
+        if (operation.Family == HomefrontRules.StabilizeRift)
+        {
+            values.Add(("max_charge", new PyInt(100)));
+            values.Add(("min_charge", new PyInt(0)));
+            values.Add(("charge_requirement", new PyInt(20)));
+            values.Add(("drain_display_percentage", PyBool.True));
+            for (var i = 0; i < state.Arrays.Count; i++)
+            {
+                var letter = (char)('a' + i);
+                values.Add(($"current_{letter}", new PyReal(100 * state.Arrays[i].Charge)));
+                values.Add(($"target_{letter}", Target(state.Arrays[i].ItemId, HomefrontRules.ArrayTypeId)));
+            }
         }
         if (operation.Family == HomefrontRules.Raid)
         {
@@ -57,11 +98,48 @@ public static class HomefrontValues
         return Py.Dict([.. values]);
     }
 
+    // fxSequencer.OnSpecialFX. A pilot entering mid-cycle sees only the time left on that cycle.
+    internal static IEnumerable<PyValue[]> DreadEffects(HomefrontState state, HomefrontOperation operation, int? previousShot, long now)
+    {
+        PyValue[] Effect(string guid, bool lance, long duration) =>
+        [
+            new PyLong(state.DreadId), new PyLong(state.DreadId), new PyInt(operation.DreadTypeId),
+            lance ? new PyLong(state.TargetId) : PyNone.Instance, PyNone.Instance, new PyStr(guid),
+            new PyInt(lance ? 1 : 0), new PyInt(duration > 0 ? 1 : 0), new PyInt(duration > 0 ? 1 : 0),
+            new PyInt(duration), new PyInt(0), Py.FileTimeLong(Py.FileTimeFromUnixMs(now)), new PyInt(0), PyNone.Instance,
+        ];
+
+        if (state.SiegeUntilMs is not { } end || state.Outcome is not null || end <= state.ElapsedMs)
+        {
+            if (previousShot is not null)
+                yield return Effect("effects.SiegeMode", false, 0);
+            yield break;
+        }
+        if (previousShot == state.Shots)
+            yield break;
+        if (previousShot is null)
+            yield return Effect("effects.SiegeMode", false, end - state.ElapsedMs);
+        var empire = operation.EmpireFactionId switch
+        {
+            500_001 => "Caldari",
+            500_002 => "Minmatar",
+            500_003 => "Amarr",
+            500_004 => "Gallente",
+            _ => throw new InvalidOperationException("Unknown dreadnought faction."),
+        };
+        yield return Effect("effects.SuperWeaponLance" + empire, true, (end - state.ElapsedMs - 1) % HomefrontRules.ShotMs + 1);
+    }
+
     private static string StateOf(HomefrontState state, string family) => state.Outcome switch
     {
+        null when family == HomefrontRules.ArtifactRecovery => state.Phase,
+        HomefrontRules.RocksLeft => "FailureTimeout",
+        null when family == HomefrontRules.SalvageResearch && state.Nodes.Any(node => node.UntilMs > 0) => "Hacked",
         null when family == HomefrontRules.SuspiciousSignal => HomefrontRules.Vulnerable(state) ? "Vulnerable" : "Invulnerable",
         null when state.SiegeUntilMs is not null => "Siege",
         null => "Default",
+        HomefrontRules.CivilianLoss => "FailureCivilians",
+        HomefrontRules.EscapeLoss => "FailureSmugglers",
         HomefrontRules.Done => "Success",
         _ => "Failure",
     };

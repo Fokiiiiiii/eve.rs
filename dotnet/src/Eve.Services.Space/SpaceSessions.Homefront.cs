@@ -1,4 +1,5 @@
 using Eve.Marshal;
+using Eve.Npc;
 using Eve.Services.Space.Homefront;
 using Eve.Space;
 
@@ -16,6 +17,50 @@ public sealed partial class SpaceSessions
 
     internal async Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token)
     {
+        if (operation.Family == HomefrontRules.SalvageResearch)
+        {
+            var node = state.Nodes.Single();
+            if (node.UntilMs == 0)
+                await PlaceAsync(node.ItemId, operation.HackTargets.Single(), "homefront inert");
+            else if (!node.Destroyed)
+                await ArmWerpostAsync(state, node.ItemId, operation.HackTargets.Single(), center, token);
+            return;
+        }
+        if (operation.Family == HomefrontRules.TrafficStop)
+        {
+            foreach (var visitor in state.Ships.Where(ship => ship.Profile is not null))
+            {
+                if (_pendingNpcKills.ContainsKey(visitor.ShipId)
+                    || (_npcShips.TryGetValue(visitor.ShipId, out var resident) && resident.Fleeing == visitor.Attacked))
+                    continue;
+                var profile = Npcs!.Authority.Profile(visitor.Profile!)!;
+                await _statics.EnsureTypesAsync([profile.ShipTypeId], token);
+                var type = _statics.Type(profile.ShipTypeId)!;
+                var hull = SimShips.OfType(visitor.ShipId, type);
+                var speed = hull.MaxVelocity;
+                var travelled = visitor.Travelled;
+                var ship = hull with { MaxVelocity = visitor.Attacked ? 2 * speed : speed, Condition = visitor.Condition };
+                var behavior = visitor.Attacked ? "homefront fleeing" : "homefront traffic";
+                var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(state.SolarSystemId), ship, 0,
+                    [center[0] + travelled, center[1], center[2]], [0, 0, 0], [1, 0, 0], behavior,
+                    SimNpcIdentity.Default with { HostWreck = true });
+                var npc = new NpcShip(profile, type.TypeId, state.SolarSystemId, TrafficRole: visitor.Role, Fleeing: visitor.Attacked);
+                if (await SpawnAsync(spawn, behavior, token, npc: npc) is null)
+                    throw new InvalidOperationException($"Could not place hauler {visitor.ShipId}.");
+            }
+            return;
+        }
+        if (state.Arrays.Count > 0)
+        {
+            for (var i = 0; i < state.Arrays.Count; i++)
+            {
+                var angle = Math.Tau * i / HomefrontRules.ArrayCount;
+                var item = operation.Objectives.Count == HomefrontRules.ArrayCount ? operation.Objectives[i]
+                    : new HomefrontObject(HomefrontRules.ArrayTypeId, [12_000 * Math.Cos(angle), 0, 12_000 * Math.Sin(angle)]);
+                await PlaceAsync(state.Arrays[i].ItemId, item, "homefront array");
+            }
+            return;
+        }
         var target = operation.Target;
         var role = operation.Family switch
         {
@@ -29,7 +74,7 @@ public sealed partial class SpaceSessions
             await PlaceAsync(state.Nodes[i].ItemId, operation.HackTargets[i], "homefront inert");
         if (state.DreadId > 0)
         {
-            await PlaceAsync(state.DreadId, new HomefrontObject(operation.DreadTypeId, [0, 0, 0]),
+            await PlaceAsync(state.DreadId, new HomefrontObject(operation.DreadTypeId, operation.DreadOffset ?? [0, 0, 0]),
                 state.SiegeUntilMs is null ? "homefront charging" : "homefront inert");
             if (state.Shots >= HomefrontRules.TotalShots)
                 _sim.Destroy(state.TargetId, new SimCredit(0, 0, 0, 0));
@@ -66,7 +111,7 @@ public sealed partial class SpaceSessions
             ship = ship with
             {
                 MaxVelocity = 0, Vitals = vitals, Condition = condition, ShieldRechargeMs = 0,
-                CapacitorCapacity = 0, CapacitorRechargeSeconds = 0,
+                CapacitorCapacity = behavior == "homefront array" ? Math.Max(1_000, ship.CapacitorCapacity) : 0, CapacitorRechargeSeconds = 0,
             };
             double[] position = [center[0] + item.Offset[0], center[1] + item.Offset[1], center[2] + item.Offset[2]];
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(state.SolarSystemId), ship, 0, position, [0, 0, 0],
@@ -77,6 +122,80 @@ public sealed partial class SpaceSessions
         }
     }
 
+    private async Task ArmWerpostAsync(HomefrontState state, long id, HomefrontObject post, double[] center, CancellationToken token)
+    {
+        var guard = state.Ships.FirstOrDefault(ship => ship.Role == "guard" && _npcShips.ContainsKey(ship.ShipId));
+        if (_npcShips.TryGetValue(id, out var current))
+        {
+            if (guard is not null && current.GuardTarget == guard.ShipId)
+                return;
+            await RemoveAsync([id], token);
+        }
+        if (guard is null || SessionsInSystem(state.SolarSystemId).FirstOrDefault() is not { } observer
+            || await PositionOfAsync(observer, guard.ShipId, token) is not { } anchor)
+            return;
+        await EnsureNpcTypesAsync([post.TypeId], token);
+        var type = _statics.Type(post.TypeId)!;
+        var weapon = NpcArmament.HullWeapon(type, id, _statics)
+            ?? throw new InvalidOperationException($"No Werpost armament for type {post.TypeId}.");
+        var ship = SimShips.OfType(id, type) with { MaxVelocity = 0, MaxTargetRange = 250_000, MaxLockedTargets = 1 };
+        var identity = SimNpcIdentity.Default with { Weapons = [weapon], AggressionRange = 250_000, HostWreck = true };
+        // The fixed-target spawn takes an offset from its target, not the dungeon anchor.
+        double[] offset = [center[0] + post.Offset[0] - anchor.X, center[1] + post.Offset[1] - anchor.Y, center[2] + post.Offset[2] - anchor.Z];
+        var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(state.SolarSystemId), ship, guard.ShipId,
+            offset, [0, 0, 0], [1, 0, 0], "concord response", identity);
+        var npc = new NpcShip(null, type.TypeId, state.SolarSystemId, Objective: "homefront werpost", GuardTarget: guard.ShipId);
+        if (await SpawnAsync(spawn, "homefront werpost", token, npc: npc) is null)
+            throw new InvalidOperationException($"Could not activate Werpost {id}.");
+    }
+
+    internal async Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token)
+    {
+        if (SessionsInSystem(state.SolarSystemId).FirstOrDefault() is not { } observer)
+            return;
+        foreach (var visitor in state.Ships.Where(ship => ship.Profile is not null))
+        {
+            if (!_npcShips.TryGetValue(visitor.ShipId, out var npc) || _statics.Type(npc.TypeId) is not { } type
+                || await PositionOfAsync(observer, visitor.ShipId, token) is not { } position)
+                continue;
+            // Without an authored destination use the normal 90-second flight distance.
+            // A web delays crossing it, and the pilot can still intercept the fleeing hull.
+            visitor.Travelled = position.X - center[0];
+            var transit = Math.Max(100, type.Attributes.GetValueOrDefault(37)) * HomefrontRules.HaulerStayMs / 1000;
+            if (visitor.Travelled >= transit - 1_000)
+                visitor.LeavesMs = state.ElapsedMs;
+        }
+    }
+
+    private void RecordTrafficCharge(SimServiceNotify message)
+    {
+        if (MarshalCodec.Decode(message.Args) is PyTuple { Items: [var item, PyReal charge] }
+            && double.IsFinite(charge.Value))
+        {
+            var id = ReadEffectInteger(item);
+            if (_npcShips.TryGetValue(id, out var npc) && npc.TrafficRole is not null)
+                _npcShips.TryUpdate(id, npc with { ScannedCharge = charge.Value }, npc);
+        }
+    }
+
+    internal (int TypeId, string Role, double? Charge)? TrafficOf(int system, long id) =>
+        _npcShips.TryGetValue(id, out var npc) && npc.SolarSystemId == system && npc.TrafficRole is { } role
+            ? (npc.TypeId, role, npc.ScannedCharge) : null;
+
+    internal async Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token)
+    {
+        if (!_npcShips.TryGetValue(shipId, out var npc) || _statics.Type(npc.TypeId) is not { } type
+            || _statics.Type(HomefrontRules.ArrayTypeId) is not { } array
+            || type.EffectIds.Select(_statics.Effect).FirstOrDefault(e => e?.Name == "npcBehaviorRemoteCapacitorTransmitter") is not { } effect)
+            return 0;
+        var duration = type.Attributes.GetValueOrDefault(effect.DurationAttributeId);
+        var amount = type.Attributes.GetValueOrDefault(Effects.ModuleAttributes.PowerTransferAmount);
+        var capacity = Math.Max(1_000, array.Attributes.GetValueOrDefault(Effects.ModuleAttributes.CapacitorCapacity));
+        return duration <= 0 ? 0 : amount * 1000 / duration / capacity
+            * await ProjectedShareAsync(npc.SolarSystemId, shipId, arrayId, type.Attributes.GetValueOrDefault(effect.RangeAttributeId),
+                type.Attributes.GetValueOrDefault(effect.FalloffAttributeId), token);
+    }
+
     internal async Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token)
     {
         if (!_npcShips.TryGetValue(shipId, out var npc) || _statics.Type(npc.TypeId) is not { } type)
@@ -85,15 +204,19 @@ public sealed partial class SpaceSessions
         if (!type.EffectIds.Contains(6756) || _statics.AttributeId("behaviorEnergyNeutralizerDuration") is not { } durationId)
             return 0;
         var duration = type.Attributes.GetValueOrDefault(durationId);
-        if (duration <= 0 || SessionsInSystem(npc.SolarSystemId).FirstOrDefault() is not { } observer
-            || await PositionOfAsync(observer, shipId, token) is not { } from || await PositionOfAsync(observer, dreadId, token) is not { } to)
+        return duration <= 0 ? 0 : type.Attributes.GetValueOrDefault(Effects.ModuleAttributes.EnergyNeutralizerAmount) * 1000 / duration
+            * await ProjectedShareAsync(npc.SolarSystemId, shipId, dreadId, type.Attributes.GetValueOrDefault(2520), type.Attributes.GetValueOrDefault(2521), token);
+    }
+
+    private async Task<double> ProjectedShareAsync(int system, long shipId, long targetId, double optimal, double falloff, CancellationToken token)
+    {
+        if (SessionsInSystem(system).FirstOrDefault() is not { } observer
+            || await PositionOfAsync(observer, shipId, token) is not { } from || await PositionOfAsync(observer, targetId, token) is not { } to)
             return 0;
         var distance = Math.Sqrt(Math.Pow(from.X - to.X, 2) + Math.Pow(from.Y - to.Y, 2) + Math.Pow(from.Z - to.Z, 2))
             - (from.Radius ?? 0) - (to.Radius ?? 0);
-        var beyond = distance - type.Attributes.GetValueOrDefault(2520);
-        var falloff = type.Attributes.GetValueOrDefault(2521);
-        var share = beyond <= 0 ? 1 : beyond > falloff ? 0 : Math.Pow(0.5, Math.Pow(beyond / falloff, 2));
-        return share * type.Attributes.GetValueOrDefault(Effects.ModuleAttributes.EnergyNeutralizerAmount) * 1000 / duration;
+        var beyond = distance - optimal;
+        return beyond <= 0 ? 1 : beyond > falloff ? 0 : Math.Pow(0.5, Math.Pow(beyond / falloff, 2));
     }
 
     internal static HomefrontChange DecodeObjectiveChange(ReadOnlyMemory<byte> args)
@@ -105,9 +228,18 @@ public sealed partial class SpaceSessions
             ReadEffectInteger(at), new SimCondition(damage.Value, armor.Value, shield.Value, 1));
     }
 
+    public Func<long, long, int, long?>? HomefrontRepairInstance { get; set; }
+
     private void RecordObjectiveChange(SimServiceNotify message)
     {
         var change = DecodeObjectiveChange(message.Args);
+        if (message.SessionId < SimNpcSessionBase)
+        {
+            if (!_pilots.TryGetValue(message.SessionId, out var target) || target.ShipId != change.ItemId
+                || HomefrontRepairInstance?.Invoke(change.CharacterId, target.CharacterId, change.SystemId) is not { } instanceId)
+                return;
+            change = change with { RepairInstanceId = instanceId };
+        }
         Announce(HomefrontChange.Topic, change, $"ship:{change.ItemId}");
     }
 }

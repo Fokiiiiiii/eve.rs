@@ -659,7 +659,7 @@ private sealed record ShipHoldRule(
     public async Task<DroneSalvageCommit> SalvageWreckAsync(
         long characterId, long shipId, int solarSystemId, MiningSource kind, long minerId, long wreckId,
         SpaceItem wreckSpace, long containerExpiresAtMs, PgSpaceItemStore spaceItems, long cycleId, PgWorkCycleLedger ledger, IFactBus events,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, double accessBonus = 0)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -692,6 +692,9 @@ private sealed record ShipHoldRule(
         {
             return new(false, "NO_SALVAGE_OUTCOME", null, null, null);
         }
+        var research = wreck.OwnerId == 0 && wreckSpace.LauncherId > 0 && salvageRewards is [(ResearchProduct, 1)];
+        if (research && (!double.IsFinite(accessBonus) || accessBonus < 20))
+            return new(false, "SALVAGE_CHANCE_TOO_LOW", null, null, null);
         if (salvageRewards.Any(reward => reward.Quantity <= 0))
         {
             return new(false, "INVALID_SALVAGE_PRODUCT", null, null, null);
@@ -709,7 +712,7 @@ private sealed record ShipHoldRule(
             foreach (var reward in salvageRewards)
             {
                 if (statics.Type(reward.TypeId) is not { } productType
-                    || !statics.GroupName(productType.GroupId).Equals("Salvaged Materials", StringComparison.OrdinalIgnoreCase))
+                    || (!research && !statics.GroupName(productType.GroupId).Equals("Salvaged Materials", StringComparison.OrdinalIgnoreCase)))
                 {
                     return new(false, "INVALID_SALVAGE_PRODUCT", null, null, null);
                 }

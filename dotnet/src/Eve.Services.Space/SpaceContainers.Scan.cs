@@ -66,20 +66,22 @@ public sealed partial class SpaceContainers
         }
 
         // a ship in space is a pilot's session in that system (ships have no space-item row); the item is the ship's record
-        var target = await _items.GetAsync(cycle.TargetId);
+        var traffic = _space.TrafficOf(cycle.SolarSystemId, cycle.TargetId);
+        var target = traffic is null ? await _items.GetAsync(cycle.TargetId) : null;
         var targetSession = target is null ? null : _space.SessionOfShip(target.Id);
-        if (target is null || target.LocationId != cycle.SolarSystemId || target.Flag != CharacterShips.InSpaceFlag
-            || targetSession is null || _space.SolarSystemOf(targetSession) != cycle.SolarSystemId)
+        if (traffic is null && (target is null || target.LocationId != cycle.SolarSystemId || target.Flag != CharacterShips.InSpaceFlag
+            || targetSession is null || _space.SolarSystemOf(targetSession) != cycle.SolarSystemId))
         {
             return WorkOutcome.Refuse("NO_TARGET");
         }
-        await _statics.EnsureTypesAsync([target.TypeId]);
-        var targetType = _statics.Type(target.TypeId);
-        if (target.Id == cycle.ShipId)
+        var typeId = traffic?.TypeId ?? target!.TypeId;
+        await _statics.EnsureTypesAsync([typeId]);
+        var targetType = _statics.Type(typeId);
+        if (cycle.TargetId == cycle.ShipId)
         {
             return WorkOutcome.Refuse("TARGET_SELF");
         }
-        if (targetType is null || _statics.CategoryName(targetType.CategoryId) != "Ship")
+        if (targetType is null || (traffic is null && _statics.CategoryName(targetType.CategoryId) != "Ship"))
         {
             return WorkOutcome.Refuse("NO_TARGET");
         }
@@ -105,8 +107,18 @@ public sealed partial class SpaceContainers
             ])]);
         }
 
-        var scanned = await ScannedInventoryAsync(target);
-        var targetShipId = target.Id;
+        var targetShipId = cycle.TargetId;
+        if (traffic is { } visitor)
+        {
+            if (cargo)
+                return Revealed("OnCargoScanComplete", [new PyLong(targetShipId), RowsOf(visitor.Role == Homefront.HomefrontRules.Smuggler
+                    ? [(Homefront.HomefrontRules.Contraband, Homefront.HomefrontRules.ContrabandUnits)] : [])]);
+            // The transit hull has no fitted modules. Its live charge was sampled by the simulation at cycle end.
+            return visitor.Charge is { } gj
+                ? Revealed("OnShipScanCompleted", [new PyLong(targetShipId), new PyReal(gj), new PyReal(targetType.Attributes.GetValueOrDefault(CapacitorCapacityAttribute)), RowsOf([])])
+                : WorkOutcome.Refuse("NO_TARGET");
+        }
+        var scanned = await ScannedInventoryAsync(target!);
         if (cargo)
         {
             var contents = new Dictionary<long, IReadOnlyList<ScanRows.Scanned>>();
@@ -119,7 +131,7 @@ public sealed partial class SpaceContainers
         }
 
         var hardware = ScanRows.ShipRows(scanned, chance, ScanRandom);
-        var (charge, capacity) = await CapacitorOfAsync(target);
+        var (charge, capacity) = await CapacitorOfAsync(target!);
         if (charge is null || capacity is null)
         {
             return WorkOutcome.Refuse("NO_TARGET");

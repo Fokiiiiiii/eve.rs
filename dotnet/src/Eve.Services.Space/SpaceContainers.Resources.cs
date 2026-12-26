@@ -1,4 +1,7 @@
+using Eve.Inventory;
+using Eve.Services.Space.Homefront;
 using Eve.Services.Space.Sites;
+using Eve.Ships;
 using Eve.Space;
 using Npgsql;
 
@@ -107,6 +110,30 @@ public sealed partial class SpaceContainers
             await _spaceItems.RemoveAsync(connection, transaction, spaceItem.ItemId);
             await _items.DeleteAsync(connection, transaction, spaceItem.ItemId);
         }
+    }
+
+    internal async Task<List<long>> CreateOperationResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state,
+        long instanceId, double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token)
+    {
+        await _statics.EnsureTypesAsync([.. objects.Select(item => item.TypeId).Distinct()], token);
+        var ids = new List<long>(objects.Count);
+        foreach (var item in objects)
+        {
+            var type = _statics.Type(item.TypeId) ?? throw new InvalidOperationException($"Missing operation type {item.TypeId}.");
+            var wreck = type.GroupId == WreckGroup;
+            if (!wreck && (item.Quantity <= 0 || !MiningTargets.IsMineable(_statics, type)))
+                throw new InvalidOperationException($"Invalid operation resource {item.TypeId}.");
+            var id = await _items.CreateAsync(connection, transaction,
+                new NewItem(type.TypeId, 0, state.SolarSystemId, CharacterShips.InSpaceFlag, wreck ? 1 : item.Quantity, true), token);
+            double[] position = [center[0] + item.Offset[0], center[1] + item.Offset[1], center[2] + item.Offset[2]];
+            var radius = type.Attributes.GetValueOrDefault(SimShips.Radius, 25);
+            await _spaceItems.SaveAsync(connection, transaction, new SpaceItem(id, state.SolarSystemId, position, [1d, 0d, 0d], radius, type.GroupId,
+                instanceId, 0, 0, 0, 0, long.MaxValue), token);
+            if (wreck)
+                await _ships.SaveResearchProductAsync(connection, transaction, id, token);
+            ids.Add(id);
+        }
+        return ids;
     }
 
     /// <summary>The one rock of a site: the one it has already, or a new one. 0 when its type has no static data.</summary>

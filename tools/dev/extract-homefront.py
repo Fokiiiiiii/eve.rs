@@ -32,6 +32,9 @@ def main():
     templates = {template["sourceDungeonID"]: template["populationHints"]["homefront"] for template in pack(packs, "homefront")}
     dungeons = client_dungeons.read(client, set(templates))
     wanted = {int(hint["reward"]["id"]) for hint in templates.values() if hint.get("reward")} | {table for tables in EXORDIUM.values() for table in tables}
+    # Client groupRewards: three tiers per employer, alongside the five-pilot schedules.
+    wanted.update(range(59, 75))
+    wanted.update((76, 77, 79, 80))
     tables = client_dungeons.reward_tables(client, wanted)
 
     def objects(dungeon, profiles):
@@ -55,13 +58,43 @@ def main():
             roles = [{"role": "guard", "count": spawns["initialCount"], "profiles": [profile_of[entry["typeID"]] for entry in spawns["pool"]]}]
         if "haulerPool" in spawns:
             roles.append({"role": "hauler", "count": spawns["haulerConcurrent"], "profiles": [profile_of[entry["typeID"]] for entry in spawns["haulerPool"]]})
+        if family == "traffic_stop":
+            # Select from the SDE-backed NPC catalogue. Traffic is rolled on arrival, never at room creation.
+            roles = []
+            for role, prefix in (("cutter", "Phaseless Cutter"), ("500003", "Fan Bus "), ("500001", "Repatriation "),
+                                 ("500004", "Postal "), ("500002", "Trader ")):
+                profiles = sorted(profile for type_id, profile in profile_of.items()
+                    if profile.startswith("parity_homefront_operations_") and types[type_id]["name"]["en"].startswith(prefix)
+                    and (role == "cutter" or types[type_id]["groupID"] == 4577))
+                assert profiles, role
+                roles.append({"role": role, "count": 0, "profiles": profiles})
         attackers = spawns.get("objectiveAttackerSchedule")
         kind = "metaliminal_meteoroid" if family == "metaliminal_meteoroid" else "five" if hint["optimalPilots"] == 5 else "three"
+        room = dict(dungeons[key]["rooms"])[int(hint["roomKey"].split(":")[1])]
+        def matching(predicate):
+            return [{"typeId": type_id, "offset": [round(axis, 1) for axis in position]}
+                for _, type_id, _, position in room if predicate(type_id)]
+
+        extra = {}
+        objectives = objects(dungeons[key], hint["objectives"])
+        if family == "salvage_research":
+            wrecks = matching(lambda t: types[t]["groupID"] == 186)
+            if len(wrecks) != 30:
+                raise ValueError(f"{key}: expected 30 research wrecks, found {len(wrecks)}")
+            extra["salvageTargets"] = wrecks
+        if family == "stabilize_rift":
+            arrays = matching(lambda t: t == 81402)
+            if len(arrays) == 5:
+                objectives = arrays
+        if family == "dread_assault":
+            allied = matching(lambda t: t == dreads[hint["empireFactionID"]])
+            if len(allied) == 1:
+                extra["dreadOffset"] = allied[0]["offset"]
         operations.append({
             "dungeonId": key, "dungeonNameId": dungeons[key]["name"], "family": family, "universal": bool(hint.get("universal")), "empireFactionId": hint["empireFactionID"], "roomKey": hint["roomKey"],
             "durationMs": hint["durationMs"], "maxPilots": hint["maxPilots"], "contribution": hint["contributionThreshold"], "pocketRadius": hint["pocketRadiusMeters"],
             "roles": roles, "attackerWaves": {"add": attackers["add"], "atMs": [second * 1000 for second in attackers["atSeconds"]]} if attackers else None,
-            "objectives": objects(dungeons[key], hint["objectives"]), "hackTargets": objects(dungeons[key], hint["hackTargets"]),
+            "objectives": objectives, **extra, "hackTargets": objects(dungeons[key], hint["hackTargets"]),
             "rocks": objects(dungeons[key], hint["rocks"]),
             **({"dreadTypeId": dreads[hint["empireFactionID"]]} if family == "dread_assault" else {}),
             "rewardTable": int(hint["reward"]["id"]) if hint.get("reward") else None,

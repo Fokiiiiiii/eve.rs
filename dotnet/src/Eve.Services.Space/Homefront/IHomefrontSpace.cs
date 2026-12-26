@@ -10,6 +10,7 @@ namespace Eve.Services.Space.Homefront;
 public sealed record HomefrontChange(int SystemId, long ItemId, long CharacterId, double Amount, long At, SimCondition? Health)
 {
     public const string Topic = "homefront.objective_changed";
+    public long? RepairInstanceId { get; init; }
 }
 
 /// <param name="Position">Where the ship is, or null while it warps.</param>
@@ -22,12 +23,17 @@ public interface IHomefrontSpace
     /// <summary>The pilots in space in the system.</summary>
     Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken);
 
+    Task<List<long>> CreateResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, long instanceId,
+        double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token);
+    Task RestoreResourcesAsync(int system);
     bool DeathPending(long itemId);
     Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token);
     Task<long> ReserveIdAsync(CancellationToken token);
     Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token);
     Task<DungeonSpawnResult> AttackAsync(int system, long targetId, NpcSelection selection, int amount, CancellationToken token,
         Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register);
+    Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token);
+    Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token);
     Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token);
 
     /// <summary>The rock of an operation, made once: a second call answers the one that is there. 0 when it could not be made.</summary>
@@ -63,6 +69,12 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
         return pilots;
     }
 
+    public Task<List<long>> CreateResourcesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, HomefrontState state, long instanceId,
+        double[] center, IReadOnlyList<HomefrontObject> objects, CancellationToken token) =>
+        containers.CreateOperationResourcesAsync(connection, transaction, state, instanceId, center, objects, token);
+
+    public Task RestoreResourcesAsync(int system) => containers.RestoreAsync(system);
+
     public bool DeathPending(long itemId) => space.ObjectiveDeathPending(itemId);
 
     public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token) => space.RemoveAsync(ids, token);
@@ -75,6 +87,10 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
     public Task<DungeonSpawnResult> AttackAsync(int system, long targetId, NpcSelection selection, int amount, CancellationToken token,
         Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register) =>
         space.SpawnDungeonWaveAsync(system, [0, 0, 0], selection, amount, token, register, targetId);
+
+    public Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token) => space.TrackTrafficAsync(state, center, token);
+
+    public Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token) => space.SupportPerSecondAsync(shipId, arrayId, token);
 
     public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => space.DrainPerSecondAsync(shipId, dreadId, token);
 

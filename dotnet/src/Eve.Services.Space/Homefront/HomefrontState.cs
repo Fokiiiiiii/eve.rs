@@ -19,6 +19,13 @@ public sealed class HomefrontShip
 {
     public string Role { get; set; } = "";
     public long ShipId { get; set; }
+    public string? Profile { get; set; }
+    public Dictionary<long, double>? Hits { get; set; }
+    public double Travelled { get; set; }
+    public bool Attacked { get; set; }
+    public Eve.Space.SimCondition Condition { get; set; } = Eve.Space.SimCondition.Full;
+    public long ConditionAt { get; set; }
+    public int ArrayIndex { get; set; }
     public long DueMs { get; set; }
 
     /// <summary>When the ship leaves by itself, in the operation's time (null: it stays).</summary>
@@ -28,10 +35,17 @@ public sealed class HomefrontShip
 /// <summary>What was paid at the completion.</summary>
 public sealed record HomefrontPayout(long Each, IReadOnlyList<long> Pilots);
 
+public sealed class HomefrontArray
+{
+    public long ItemId { get; set; }
+    public double Charge { get; set; } = 1;
+}
+
 public sealed class HomefrontNode
 {
     public long ItemId { get; set; }
     public long UntilMs { get; set; }
+    public bool Destroyed { get; set; }
 }
 
 /// <summary>The state of one operation, kept as the data of its content instance.</summary>
@@ -53,6 +67,11 @@ public sealed class HomefrontState
     public long? EmptySinceMs { get; set; }
     public HomefrontClaim? Claim { get; set; }
     public List<HomefrontShip> Ships { get; set; } = [];
+    public HashSet<long> ResearchWrecks { get; set; } = [];
+    public int Salvaged { get; set; }
+    public long NextArrivalMs { get; set; }
+    public int CiviliansHarmed { get; set; }
+    public int Escaped { get; set; }
     public int AttackerWaves { get; set; }
     public Dictionary<long, HomefrontWork> Work { get; set; } = [];
 
@@ -61,10 +80,16 @@ public sealed class HomefrontState
     public Eve.Space.SimCondition Health { get; set; } = Eve.Space.SimCondition.Full;
     public long HealthAt { get; set; }
     public List<HomefrontNode> Nodes { get; set; } = [];
+    public List<HomefrontArray> Arrays { get; set; } = [];
     public long DreadId { get; set; }
     public double Charge { get; set; }
     public long? SiegeUntilMs { get; set; }
     public int Shots { get; set; }
+
+    public int Wave { get; set; }
+    public string Phase { get; set; } = "Default";
+    public long PhaseEndMs { get; set; }
+    public Dictionary<long, long> ArtifactRocks { get; set; } = [];
 
     public int Rock { get; set; }
     public long RockId { get; set; }

@@ -354,7 +354,7 @@ public sealed partial class SpaceSessions
         var objective = _npcShips.GetValueOrDefault(package.TargetId)?.Objective;
         if (objective is not null && assistance && (objective, package.Action) is not
             ("homefront aid", SimAction.Remote { What: SimRemote.Repair { Layer: not SimLayer.Structure } or SimRemote.MutadaptiveRepair })
-            and not ("homefront charging", SimAction.Remote { What: SimRemote.Transfer }))
+            and not ("homefront charging" or "homefront array", SimAction.Remote { What: SimRemote.Transfer }))
             return ModuleResult.Refusal("REFUSED", made.ModuleType, made.ModuleName);
 
         IReadOnlyDictionary<int, double>? targetAttributes = null;
@@ -372,6 +372,7 @@ public sealed partial class SpaceSessions
 
         if (package.TargetId > 0
             && objective is not ("homefront signal" or "homefront aid")
+            && !(objective == "homefront array" && package.Action is SimAction.Remote { What: SimRemote.Neutralize })
             && targetTypeId is { } immuneTypeId
             && _statics.Type(immuneTypeId) is { } immuneType
             && immuneType.Attributes.TryGetValue(ModuleAttributes.DisallowOffensiveModifiers, out var immune) && immune > 0
@@ -591,6 +592,8 @@ public sealed partial class SpaceSessions
             {
                 await _ships.BurnOutModuleAsync(characterId, moduleId, cancellationToken).ConfigureAwait(false);
             }
+            if (attack && _npcShips.GetValueOrDefault(package.TargetId)?.TrafficRole is not null)
+                Announce(Homefront.HomefrontChange.Topic, new Homefront.HomefrontChange(pilot.SolarSystemId, package.TargetId, characterId, 0, 0, null), $"ship:{package.TargetId}");
             AnnounceModeChange(pilot, snapshot, moduleId, started: true);
             await RefreshDogmaAsync(id, pilot, cancellationToken, before: snapshot);
             made.Accepted?.Invoke();

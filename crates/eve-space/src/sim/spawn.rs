@@ -1349,6 +1349,9 @@ impl Sim {
             "homefront signal" => Some(Objective::Signal),
             "homefront shielded" => Some(Objective::Shielded),
             "homefront charging" => Some(Objective::Charging),
+            "homefront traffic" => Some(Objective::Traffic),
+            "homefront fleeing" => Some(Objective::Fleeing),
+            "homefront array" => Some(Objective::Array),
             "homefront base" => Some(Objective::Base),
             "homefront inert" => Some(Objective::Inert),
             _ => None,
@@ -1358,6 +1361,9 @@ impl Sim {
                 let pilot = scene.pilots.get_mut(&session).expect("resident objective");
                 if pilot.objective.is_none() || pilot.ship.spec.type_id != type_id {
                     return vec![reply(Err("OBJECTIVE_ID_IN_USE".to_string()))];
+                }
+                if role == Objective::Fleeing && pilot.objective == Some(Objective::Traffic) {
+                    pilot.ship.spec.max_velocity = ship.max_velocity;
                 }
                 pilot.objective = Some(role);
                 let mut told = Vec::new();
@@ -1369,10 +1375,22 @@ impl Sim {
                 }
                 Ok((session, told))
             } else {
+                let place = if matches!(role, Objective::Traffic | Objective::Fleeing) {
+                    NpcPlace { speed_fraction: 1.0, course: Course::Goto, ..place }
+                } else {
+                    place
+                };
                 let (session, told) = scene.spawn_npc(ship, identity, place, now);
                 scene.pilots.get_mut(&session).expect("new objective").objective = Some(role);
                 Ok((session, told))
             }
+        } else if behavior == "homefront support" && anchor_ship_id > 0 {
+            let escort = NpcPlace {
+                course: Course::Follow { target: anchor_ship_id, range: 0.0 },
+                speed_fraction: 1.0,
+                ..place
+            };
+            Ok(scene.spawn_npc(ship, identity, escort, now))
         } else if behavior.is_empty() {
             Ok(scene.spawn_npc(ship, identity, place, now))
         } else if behavior == crate::brains::CONCORD_RESPONSE {

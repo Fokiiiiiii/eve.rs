@@ -1712,6 +1712,39 @@ fn a_nosferatu_with_the_override_drains_a_lower_capacitor_but_only_into_free_cap
 }
 
 #[test]
+fn homefront_remote_repair_reports_only_restored_hit_points_to_the_host() {
+    let (mut scene, t) = reaching(5_000.0);
+    hurt_partner(&mut scene, t);
+    let before = partner_layers(&scene, t).armor;
+    let out = scene.mend_remote(A, partner(), Layer::Armor, 1_000.0, t);
+    let applied = partner_layers(&scene, t).armor - before;
+    assert!(applied > 0.0 && applied < 1_000.0);
+    assert!(out.iter().any(|event| matches!(event,
+        Out::ServiceNotify { session: B, service: "homefront", args, .. }
+            if args[2] == id(scene.combat_owner(A)) && args[3] == real(applied))));
+    assert!(scene.mend_remote(A, partner(), Layer::Armor, 1_000.0, t).is_empty());
+}
+
+#[test]
+fn homefront_arrays_report_signed_fractions_after_range_and_resistance() {
+    for (remote, amount) in [
+        (Remote::Transfer { amount: 60.0 }, 60.0),
+        (Remote::Neutralize { amount: 40.0, signature_resolution: 0.0 }, -40.0),
+    ] {
+        let (mut scene, t) = reaching(5_000.0);
+        let pilot = scene.pilots.get_mut(&B).unwrap();
+        pilot.objective = Some(crate::scene::Objective::Array);
+        pilot.ship.spec.capacitor_capacity = 1_000.0;
+        let owner = scene.combat_owner(A);
+        let out = scene.activate(A, projected(remote, Applies::CycleStart, partner()), t);
+        assert!(out.iter().any(|event| matches!(event,
+            Out::ServiceNotify { service: "homefront", args, .. }
+                if args[1] == id(partner()) && args[2] == id(owner) && args[3] == real(amount / 1_000.0))));
+        assert!(scene.damage(partner(), [600.0; 4], t).1.is_none());
+    }
+}
+
+#[test]
 fn homefront_reports_applied_repairs_and_transfers_and_shields_the_signal() {
     use crate::scene::Objective;
     let (mut scene, t) = reaching(5_000.0);
@@ -4213,6 +4246,19 @@ fn scanner(cargo: bool, optimal: f64, falloff: f64) -> Effect {
     effect.capacitor_need = 0.0;
     effect.repeat = 1;
     effect
+}
+
+#[test]
+fn homefront_ship_scan_samples_the_transit_hull_before_requesting_the_reveal() {
+    let (mut scene, t) = reaching(0.0);
+    scene.pilots.get_mut(&B).unwrap().objective = Some(crate::scene::Objective::Traffic);
+    let expected = charge(&scene, B, t);
+    scene.activate(A, scanner(false, 50_000.0, 0.0), t);
+    let (out, _) = poll_until(&mut scene, t, 3.0);
+    let scan = out.iter().position(|event| matches!(event, Out::ModuleWorkCycle { .. })).unwrap();
+    assert!(out[..scan].iter().any(|event| matches!(event,
+        Out::ServiceNotify { service: "homefront", method: "TrafficCharge", args, .. }
+            if args == &vec![id(partner()), real(expected)])));
 }
 
 #[test]

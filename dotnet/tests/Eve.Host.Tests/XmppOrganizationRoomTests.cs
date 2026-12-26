@@ -132,7 +132,8 @@ public sealed class XmppOrganizationRoomTests
             {
                 Assert.Equal($"{room}/77", self.Attribute("from"));
                 Assert.Equal("110", self.Child("x")?.Child("status")?.Attribute("code"));
-            });
+            },
+            local => Assert.Equal("local_30000001@conference.chat.example/77", local.Attribute("from")));
 
         first.OnStanza(Parse($"<message id='id2' to='{target}' type='groupchat' xml:lang='en'><body>first message</body></message>"));
 
@@ -227,7 +228,7 @@ public sealed class XmppOrganizationRoomTests
             Console.SetError(log);
             client.OnStanza(Parse("<presence to='CORPID_101@conference.chat.example/42'><x xmlns='http://jabber.org/protocol/muc'><password>private-password</password></x></presence>"));
             client.OnStanza(Parse("<message type='groupchat' to='corp_101@conference.chat.example'><body>private-message</body></message>"));
-            client.OnStanza(Parse("<message type='groupchat' to='local_30000001@conference.chat.example'><body>private-message</body></message>"));
+            client.OnStanza(Parse("<message type='groupchat' to='local_30000002@conference.chat.example'><body>private-message</body></message>"));
             client.OnStanza(Parse("<message type='groupchat' to='corp@conference.other.example'><body>private-message</body></message>"));
             client.OnStanza(Parse("<iq type='get' id='unknown' to='corp_100@conference.chat.example'><query xmlns='urn:unsupported'/></iq>"));
             client.OnStanza(Parse("<iq type='get' id='admin' to='corp_100@conference.chat.example'><query xmlns='http://jabber.org/protocol/muc#admin'><item role='participant'/></query></iq>"));
@@ -241,7 +242,7 @@ public sealed class XmppOrganizationRoomTests
         var stderr = log.ToString();
         Assert.Contains("stanza=presence room=CORPID_101 condition=registration-required reason=room join: corporation membership mismatch", stderr);
         Assert.Contains("stanza=message room=corp_101 condition=forbidden reason=corporation membership mismatch", stderr);
-        Assert.Contains("stanza=message room=local_30000001 condition=forbidden reason=character is not an occupant", stderr);
+        Assert.Contains("stanza=message room=local_30000002 condition=forbidden reason=local room does not match the active solar system", stderr);
         Assert.Contains("stanza=message room=corp condition=feature-not-implemented reason=room JID does not use the configured conference domain", stderr);
         Assert.Contains("stanza=iq room=corp_100 condition=feature-not-implemented reason=unsupported IQ", stderr);
         Assert.Contains("stanza=iq room=corp_100 condition=feature-not-implemented reason=room administrator or chat staff authority is required", stderr);

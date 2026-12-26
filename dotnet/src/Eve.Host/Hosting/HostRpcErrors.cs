@@ -14,6 +14,7 @@ internal static class HostRpcErrors
         CorporationError error => MapCorporation(error.Code),
         ItemLockedException error => MachoErrors.UserError("ItemLocked",
             ("item", Py.Tuple(new PyInt(UserErrorTypeId), new PyInt(error.TypeId)))),
+        Eve.Wallet.InsufficientFundsException => MachoErrors.CustomNotify("Not enough ISK."),
         _ => null,
     };
 

@@ -11,6 +11,13 @@ namespace Eve.Host.Tests;
 public sealed class CorporationProjectGatewayTests
 {
     [Fact]
+    public void A_payment_without_enough_money_is_told_in_words()
+    {
+        var error = Assert.IsType<MachoError>(HostRpcErrors.Map(new Eve.Wallet.InsufficientFundsException(98_000_001, 5m)));
+        Assert.Equal("CustomNotify", error.UserErrorMessage);
+    }
+
+    [Fact]
     public void Inventory_lock_uses_the_clients_localized_item_error()
     {
         var error = Assert.IsType<MachoError>(HostRpcErrors.Map(new ItemLockedException(34)));

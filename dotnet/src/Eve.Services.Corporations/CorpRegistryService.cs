@@ -1166,11 +1166,21 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             return Py.Tuple(new PyInt(0),new PyStr("CrpAccessDenied"),new PyDict([]));
         if (corp.CeoId == actor)
             return Py.Tuple(new PyInt(0),new PyStr("CrpCEOCanNotQuit"),new PyDict([]));
-        var roles = RoleFields(member);
-        var active = roles.Where(r => r.Value != 0).Select(r => (PyValue)new PyStr(r.Name)).ToList();
-        if (member.TitleMask != 0) active.Add(new PyStr("titleMask"));
+        // The client puts this text in its confirmation as it is.
+        var active = RoleFields(member).Where(r => r.Value != 0).Select(r => r.Name switch
+        {
+            "roles" => "general roles",
+            "grantableRoles" => "grantable general roles",
+            "rolesAtHQ" => "roles at headquarters",
+            "grantableRolesAtHQ" => "grantable roles at headquarters",
+            "rolesAtBase" => "roles at base",
+            "grantableRolesAtBase" => "grantable roles at base",
+            "rolesAtOther" => "roles at other locations",
+            _ => "grantable roles at other locations",
+        }).ToList();
+        if (member.TitleMask != 0) active.Add("titles");
         if (active.Count != 0)
-            return Py.Tuple(new PyInt(0),new PyStr("CrpCantQuitNotInStasis"),Py.Dict(("rolelist",new PyList(active))));
+            return Py.Tuple(new PyInt(0),new PyStr("CrpCantQuitNotInStasis"),Py.Dict(("rolelist",new PyStr(string.Join(", ",active)))));
         return Py.Tuple(new PyInt(1),PyNone.Instance,new PyDict([]));
     }
 

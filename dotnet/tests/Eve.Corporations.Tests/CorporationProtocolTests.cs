@@ -1852,6 +1852,7 @@ public class CorporationProtocolTests
         Assert.Equal(new PyInt(CorporationRoles.PersonnelManager),updated.Values[5]);
         var activeLeave = Assert.IsType<PyTuple>(await registry.CallAsync(Call(memberSession,"CanLeaveCurrentCorporation")));
         Assert.Equal(new PyInt(0),activeLeave.Items[0]);
+        Assert.Equal(new PyStr("general roles"),Assert.Single(Assert.IsType<PyDict>(activeLeave.Items[2]).Entries).Value);
         Assert.Equal(new PyInt(0),await CorpRpc("CanBeKickedOut",new PyInt(member)));
 
         var removeRoles = new PyValue[] { new PyInt(member),PyNone.Instance,PyNone.Instance,PyNone.Instance,new PyLong(0) };

@@ -82,7 +82,8 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
         }
     }
 
-    public async Task<bool> RemoveAsync(long itemId, CancellationToken cancellationToken = default)
+    public async Task<bool> RemoveAsync(long itemId, CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, Task>? beforeCommit = null)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -90,7 +91,12 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
             if (Get(itemId) is null)
                 return false;
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
-            await Sql.ExecuteAsync(connection, null, Sql.In(schema, $"DELETE FROM {{schema}}.{table} WHERE item_id = $1"), cancellationToken, itemId);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            var deleted = await Sql.ExecuteAsync(connection, transaction, Sql.In(schema, $"DELETE FROM {{schema}}.{table} WHERE item_id = $1"), cancellationToken, itemId);
+            // A lost commit result can leave the in-memory record behind after the database deleted it.
+            if (deleted > 0 && beforeCommit is not null)
+                await beforeCommit(connection, transaction);
+            await transaction.CommitAsync(cancellationToken);
             return _all.TryRemove(itemId, out _);
         }
         finally

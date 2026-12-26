@@ -67,6 +67,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     /// <summary>When this composition started: a POS battery grant written before it belongs to a host that has gone (see SweepBatteryControlsOnceAsync).</summary>
     private readonly long _startedAtMs;
     private readonly Action<string>? _log;
+    private const byte PlacedStarbaseWreck = 1, CheckingStarbaseWreck = 2;
     private readonly ConcurrentDictionary<long, byte> _placed = new();
     /// <summary>The belts whose rocks are being seeded now (a second arrival does not seed the same belt twice). Whether a belt has rocks is read from the store.</summary>
     private readonly ConcurrentDictionary<(int SystemId, long BeltId), byte> _seedingBelts = new();
@@ -1008,6 +1009,8 @@ private void OnReceived(SimMessage message)
         try
         {
             queued = await _sim.QueueOneWayAsync(wreck, cancellationToken);
+            if (queued && wreck.Kind.TypeId == MobileStructureWreckType)
+                _placed.TryUpdate(wreck.WreckId, PlacedStarbaseWreck, 0);
         }
         finally
         {
@@ -1075,10 +1078,26 @@ private void OnReceived(SimMessage message)
                 // The placement cache survives scene eviction. Re-entry replays durable Homefront resources.
                 var replay = resourceIds is null && (item.GroupId == mutaniteGroup
                     || item.GroupId == WreckGroup && item.ExpiresAtMs == long.MaxValue);
-                if (!_placed.TryAdd(item.ItemId, 0) && !replay)
+                var alreadyPlaced = !_placed.TryAdd(item.ItemId, 0);
+                var checkStarbaseWreck = alreadyPlaced && resourceIds is null && item.ExpiresAtMs > now
+                    && _placed.TryUpdate(item.ItemId, CheckingStarbaseWreck, PlacedStarbaseWreck);
+                if (alreadyPlaced && !replay && !checkStarbaseWreck)
                     continue;
                 try
                 {
+                    if (checkStarbaseWreck)
+                    {
+                        // Query by scene and item before replaying so a live wreck keeps its movement and lifetime.
+                        var query = await _sim.QueryTournamentWreckAsync(new SimQueryTournamentWreck(
+                            SimClient.NextRequestId(), SimSceneKey.SolarSystem(system), item.ItemId));
+                        if (query.Error is not null)
+                        {
+                            _log?.Invoke($"wreck {item.ItemId} could not be checked: {query.Error}");
+                            continue;
+                        }
+                        if (query.Present)
+                            continue;
+                    }
                     if (item.MoonExtractionId > 0 && item.ExpiresAtMs <= now)
                     {
                         continue;
@@ -1175,11 +1194,19 @@ private void OnReceived(SimMessage message)
                         _placed.TryRemove(item.ItemId, out _);
                         return;
                     }
+                    if (stored.TypeId == MobileStructureWreckType)
+                        _placed.TryUpdate(item.ItemId, PlacedStarbaseWreck, 0);
                 }
                 catch
                 {
-                    _placed.TryRemove(item.ItemId, out _);
+                    if (!checkStarbaseWreck)
+                        _placed.TryRemove(item.ItemId, out _);
                     throw;
+                }
+                finally
+                {
+                    if (checkStarbaseWreck)
+                        _placed.TryUpdate(item.ItemId, PlacedStarbaseWreck, CheckingStarbaseWreck);
                 }
             }
         }

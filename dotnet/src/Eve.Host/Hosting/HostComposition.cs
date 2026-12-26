@@ -274,7 +274,8 @@ internal static class HostComposition
                 paintworks = new PublicGateway.StructurePaintworkGateway(source, skinrSchema,
                     new Eve.Structures.StructureStore(source, Env("EVE_STRUCTURES_SCHEMA", Eve.Structures.StructureStore.DefaultSchema)),
                     contractCorporations, new LoyaltyPointStore(source, Env("EVE_WALLET_SCHEMA", PgWalletStore.DefaultSchema)),
-                    paintSessions, notices, clock, paintPrice);
+                    paintSessions, notices, foundations.Events, clock, paintPrice);
+                paintworks.RegisterNotices();
                 await paintworks.RegisterExpiryAsync(foundations.Scheduler);
             }
             var insurgency = new Eve.Insurgency.InsurgencyStore(source, Env("EVE_INSURGENCY_SCHEMA", Eve.Insurgency.InsurgencyStore.DefaultSchema));

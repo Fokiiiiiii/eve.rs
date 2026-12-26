@@ -165,6 +165,71 @@ public sealed class SkyhookReagentTests
     }
 
     [PgFact]
+    public async Task A_lethal_skyhook_report_retries_orbital_and_projection_writes_and_leaves_one_wreck()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var schema = "skyhook_" + Guid.NewGuid().ToString("N")[..12];
+        rig.KeepSchemas([schema]);
+        await SovDevelopmentIndex.MigrateAsync(rig.Source, schema);
+        var store = new OrbitalStore<Skyhook>(rig.Source, schema, "skyhooks");
+        const long owner = 98_000_001;
+        long id;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            id = await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(
+                SkyhookRules.TypeId, owner, SystemId, CharacterShips.InSpaceFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+        await store.AddAsync(new Skyhook(id, SystemId, Planet, 11, owner, 0, [10_000, 0, 0], 45_000, rig.Now, 0)
+        {
+            State = OrbitalState.HullVulnerable,
+        });
+
+        await using (var command = rig.Source.CreateCommand($"""
+            CREATE SEQUENCE {schema}.skyhook_delete_attempt;
+            CREATE FUNCTION {schema}.fail_skyhook_delete_once() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('{schema}.skyhook_delete_attempt') = 1 THEN
+                    RAISE EXCEPTION 'temporary skyhook deletion failure' USING ERRCODE = '40001';
+                END IF;
+                RETURN OLD;
+            END;
+            $$;
+            CREATE CONSTRAINT TRIGGER fail_skyhook_delete_once AFTER DELETE ON {schema}.skyhooks
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.fail_skyhook_delete_once();
+            """))
+            await command.ExecuteNonQueryAsync();
+
+        var corporations = new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.WalletTransactions, rig.Skills, () => rig.Now);
+        var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
+        var notice = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var projectionAttempts = 0;
+        var service = new SkyhookService(store, world, new SkyhookSources(
+            (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
+            (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
+            (_, destroyed, _) => destroyed && ++projectionAttempts == 1
+                ? Task.FromException(new TimeoutException()) : Task.CompletedTask,
+            (_, type, _, _, _, _) =>
+            {
+                notice.SetResult(type);
+                return Task.CompletedTask;
+            }));
+
+        rig.Sim.Report(new SimStructureDamaged(id, 3, false, new SimStructureAttack(0, 0, 0, 0, 0)));
+        Assert.Equal(284, await notice.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(2, projectionAttempts);
+        Assert.Null(service.Get(id));
+        Assert.Null(await rig.Items.GetAsync(id));
+        var reloaded = new OrbitalStore<Skyhook>(rig.Source, schema, "skyhooks");
+        await reloaded.LoadAsync();
+        Assert.Null(reloaded.Get(id));
+        var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal(SkyhookRules.WreckTypeId, wreck.Kind.TypeId);
+        Assert.Equal(wreck.WreckId, Assert.Single(await rig.SpaceItems.InSystemAsync(SystemId)).ItemId);
+    }
+
+    [PgFact]
     public async Task Concurrent_skyhook_extraction_grants_only_committed_stock_and_keeps_the_cycle_after_restart()
     {
         await using var rig = await Rig.CreateAsync();

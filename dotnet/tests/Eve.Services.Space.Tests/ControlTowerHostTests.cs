@@ -2649,21 +2649,68 @@ public class ControlTowerHostTests
         var key = $"tower:{id}";
         var claimed = (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!;
         rig.Now = claimed.RunAtMs;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await rig.Deployed.SetTowerConfigurationAsync(connection, transaction, id,
+                """{"notifications":{"showInCalendar":true}}"""));
+            await using var markRunning = new NpgsqlCommand(
+                $"UPDATE {rig.SchedulerSchema}.jobs SET state = 'running', lease_owner = 'test', lease_until_ms = $2 WHERE id = $1",
+                connection, transaction);
+            markRunning.Parameters.Add(new NpgsqlParameter { Value = claimed.Id });
+            markRunning.Parameters.Add(new NpgsqlParameter { Value = rig.Now + HourMs });
+            Assert.Equal(1, await markRunning.ExecuteNonQueryAsync());
+            await transaction.CommitAsync();
+        }
         await rig.Containers.StarbaseDamageAsync(new SimStructureDamaged(id, 0, false,
             new SimStructureAttack(0, 220, 0.2, 1, 1)), CancellationToken.None);
-        var postponed = (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!;
+        var postponed = Assert.Single(await rig.Scheduler.ListAsync(SpaceContainers.ControlTowerFuelJob, "pending"));
         Assert.True(postponed.RunAtMs > claimed.RunAtMs + HourMs);
+        Assert.Equal(claimed.Id, (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!.Id);
         var before = await BayAsync(rig, id, HeliumFuelBlock);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
+            var forecast = await rig.Containers.ReadControlTowerFuelDeadlineAsync(connection, transaction, id, null, CancellationToken.None);
+            Assert.Equal(postponed.RunAtMs + 2 * HourMs, forecast!.ExpiresMs);
             Assert.False(await rig.Containers.ControlTowerFuelAsync(connection, transaction, id, claimed.RunAtMs));
             await transaction.CommitAsync();
         }
 
         Assert.Equal(before, await BayAsync(rig, id, HeliumFuelBlock));
-        Assert.Equal(postponed.RunAtMs, (await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerFuelJob, key))!.RunAtMs);
+        Assert.Equal(postponed.Id, Assert.Single(await rig.Scheduler.ListAsync(SpaceContainers.ControlTowerFuelJob, "pending")).Id);
+    }
+
+    [PgFact]
+    public async Task One_lethal_tower_report_retries_the_failed_commit_without_duplicating_the_wreck()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, id) = await OnlineTowerAsync(rig);
+        var tower = (await rig.Deployed.GetAsync(id))!;
+        await using (var command = rig.Source.CreateCommand($"""
+            CREATE SEQUENCE {rig.SpaceSchema}.tower_destruction_attempt;
+            CREATE FUNCTION {rig.SpaceSchema}.fail_tower_destruction_once() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('{rig.SpaceSchema}.tower_destruction_attempt') = 1 THEN
+                    RAISE EXCEPTION 'temporary tower destruction failure' USING ERRCODE = '40001';
+                END IF;
+                RETURN OLD;
+            END;
+            $$;
+            CREATE CONSTRAINT TRIGGER fail_tower_destruction_once AFTER DELETE ON {rig.SpaceSchema}.deployed
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {rig.SpaceSchema}.fail_tower_destruction_once();
+            """))
+            await command.ExecuteNonQueryAsync();
+
+        rig.Sim.Report(new SimStructureDamaged(id, 3, false, new SimStructureAttack(0, 220, 0, 0, 0)));
+        await rig.Space.QuiesceAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Null(await rig.Deployed.GetAsync(id));
+        Assert.Null(await rig.Items.GetAsync(id));
+        var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), placement => placement.LauncherId == id);
+        Assert.Equal(wreck.WreckId, Assert.Single(await rig.SpaceItems.InSystemAsync(tower.SolarSystemId),
+            item => item.LauncherId == id).ItemId);
     }
 
     [PgFact]
@@ -2706,6 +2753,18 @@ public class ControlTowerHostTests
         Assert.Equal(33538, wreck.Kind.TypeId);
         Assert.Equal(wreck.Kind.TypeId, (await rig.Items.GetAsync(wreck.WreckId))!.TypeId);
         Assert.NotNull(await rig.SpaceItems.GetAsync(wreck.WreckId));
+
+        rig.Sim.WreckPresence = query => query.ItemId == wreck.WreckId && query.Scene == wreck.Scene;
+        await rig.Containers.RestoreAsync(tower.SolarSystemId);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), row => row.WreckId == wreck.WreckId);
+
+        // The scene can be evicted without losing the simulation connection.
+        rig.Sim.WreckPresence = _ => false;
+        await rig.Containers.RestoreAsync(tower.SolarSystemId);
+        var replays = rig.Sim.Heard.OfType<SimPlaceWreck>().Where(row => row.WreckId == wreck.WreckId).ToArray();
+        Assert.Equal(2, replays.Length);
+        Assert.Equal(wreck.Scene, replays[1].Scene);
+        Assert.Equal(wreck.Position, replays[1].Position);
     }
 
     private static async Task<(ClientSession Session, long Tower)> OnlineTowerAsync(Rig rig)

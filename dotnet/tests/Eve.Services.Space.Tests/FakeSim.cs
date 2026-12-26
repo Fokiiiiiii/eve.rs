@@ -306,6 +306,12 @@ internal sealed class FakeSim : ISimulation
 
     public void PlaceWreck(SimPlaceWreck wreck) => Heard.Enqueue(wreck);
 
+    public Func<SimQueryTournamentWreck, bool>? WreckPresence { get; set; }
+
+    public Task<SimQueryTournamentWreckReply> QueryTournamentWreckAsync(SimQueryTournamentWreck request, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new SimQueryTournamentWreckReply(request.RequestId, request.Scene, request.ItemId,
+            WreckPresence?.Invoke(request) ?? false, null));
+
     /// <summary>What the scene answers a battery placement with: an empty reason when the battery is in the scene, else why not.</summary>
     public string BatteryPlacementReason { get; set; } = "";
 

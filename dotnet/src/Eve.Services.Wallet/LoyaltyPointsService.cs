@@ -186,11 +186,13 @@ public sealed class LoyaltyPointAnnouncer : IDisposable
         store.BalanceCommitted += Changed;
     }
 
-    private void Changed(LoyaltyPointChange change)
+    private void Changed(LoyaltyPointChange change) => Notify(_sessions, change);
+
+    public static void Notify(CharacterSessions sessions, LoyaltyPointChange change)
     {
         if (change.Holder.Kind == LoyaltyHolderKind.Character)
         {
-            _sessions.Of(change.Holder.Id)?.SendNotification(
+            sessions.Of(change.Holder.Id)?.SendNotification(
                 "OnLPChange",
                 "clientID",
                 new PyStr("set"),
@@ -200,7 +202,7 @@ public sealed class LoyaltyPointAnnouncer : IDisposable
             return;
         }
 
-        foreach (var session in _sessions.OfCorporation(change.Holder.Id))
+        foreach (var session in sessions.OfCorporation(change.Holder.Id))
         {
             session.SendNotification("OnCorpLPChange", "clientID", new PyStr(change.Reason), new PyInt(change.IssuerCorpId));
         }

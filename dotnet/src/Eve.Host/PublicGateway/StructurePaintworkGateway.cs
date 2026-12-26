@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using Eve.Corporations;
 using Eve.Data;
+using Eve.Events;
 using Eve.Scheduler;
 using Eve.Services;
+using Eve.Services.Wallet;
 using Eve.Structures;
 using Eve.Wallet;
 using Npgsql;
@@ -11,19 +13,45 @@ namespace Eve.Host.PublicGateway;
 
 internal sealed class StructurePaintworkGateway(
     NpgsqlDataSource source, string schema, StructureStore structures, CorporationStore corporations, LoyaltyPointStore loyalty,
-    CharacterSessions sessions, NoticeHub notices, Func<long> now, long pricePerMonth)
+    CharacterSessions sessions, NoticeHub notices, EventBus events, Func<long> now, long pricePerMonth)
 {
     private const string Paint = "eve_public.cosmetic.structure.paintwork.api.";
     private const string License = "eve_public.cosmetic.structure.paintwork.license.api.";
     private const long HeraldryIssuer = 1_000_419;
     private const long Month = 30 * 24 * 60 * 60;
     private const string ExpiryJob = "structure.paintwork.expire";
+    private const string ChangedTopic = "structure.paintwork.changed";
     private const string Columns = "structure_id, license_id, corporation_id, activator_id, solar_system_id, issued_ms, duration_seconds, paintwork";
     private static readonly int[] EligibleTypes = [35832, 35833, 35834, 35825, 35826, 35827, 35835, 35836, 35840, 37534, 35841];
     private static readonly long[] Durations = [Month, 3 * Month, 6 * Month];
     private readonly SemaphoreSlim _mutations = new(1, 1);
 
     private sealed record Paintwork(long Structure, Guid Licence, long Corporation, long Activator, int SolarSystem, long IssuedMs, long Duration, byte[] Layout);
+
+    private sealed record PaintworkNotice(long Structure, int System, byte[] Layout);
+    private sealed record PaintworkChange(LoyaltyPointChange? Balance, IReadOnlyList<PaintworkNotice> Notices);
+
+    public void RegisterNotices() => events.Subscribe("structure.paintwork.notices", [ChangedTopic], (context, ct) =>
+    {
+        var change = context.Event.Payload<PaintworkChange>()!;
+        context.AfterCommit(_ =>
+        {
+            if (change.Balance is { } balance)
+                LoyaltyPointAnnouncer.Notify(sessions, balance);
+            foreach (var notice in change.Notices)
+                Announce(notice.Structure, notice.System, notice.Layout);
+            return Task.CompletedTask;
+        });
+        return Task.CompletedTask;
+    });
+
+    private async Task CommitChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        PaintworkChange change, CancellationToken token)
+    {
+        await events.PublishInTransactionAsync(connection, transaction, ChangedTopic, change, cancellationToken: token);
+        await transaction.CommitAsync(token);
+        events.Wake();
+    }
 
     public void Register(Dictionary<string, GatewayHandler> handlers)
     {
@@ -71,15 +99,17 @@ internal sealed class StructurePaintworkGateway(
         await _mutations.WaitAsync(token);
         try
         {
-            var expired = new List<(long Structure, int System)>();
-            await using (var connection = await source.OpenConnectionAsync(token))
-            await using (var command = Sql.Command(connection, null,
+            var expired = new List<PaintworkNotice>();
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            await using (var command = Sql.Command(connection, transaction,
                 Q("DELETE FROM {schema}.structure_paintworks WHERE expires_ms <= $1 RETURNING structure_id, solar_system_id"), now()))
             await using (var reader = await command.ExecuteReaderAsync(token))
                 while (await reader.ReadAsync(token))
-                    expired.Add((reader.GetInt64(0), reader.GetInt32(1)));
-            foreach (var (structure, system) in expired)
-                Announce(structure, system, []);
+                    expired.Add(new PaintworkNotice(reader.GetInt64(0), reader.GetInt32(1), []));
+            if (expired.Count == 0)
+                return;
+            await CommitChangeAsync(connection, transaction, new PaintworkChange(null, expired), token);
         }
         finally
         {
@@ -180,12 +210,8 @@ internal sealed class StructurePaintworkGateway(
                     UPDATE {schema}.skinr_request_receipts SET response_payload = $4
                     WHERE character_id = $1 AND operation = $2 AND request_id = $3
                     """), token, actor, operation, receiptId, result);
-            await transaction.CommitAsync(token);
-
-            if (balance is not null)
-                loyalty.AnnounceCommitted(balance);
-            foreach (var work in issued)
-                Announce(work.Structure, work.SolarSystem, work.Layout);
+            await CommitChangeAsync(connection, transaction,
+                new PaintworkChange(balance, [.. issued.Select(work => new PaintworkNotice(work.Structure, work.SolarSystem, work.Layout))]), token);
             return (200, result);
         }
         finally
@@ -206,11 +232,19 @@ internal sealed class StructurePaintworkGateway(
         await _mutations.WaitAsync(token);
         try
         {
-            var deleted = await Read("DELETE FROM {schema}.structure_paintworks WHERE license_id = $1 AND corporation_id = $2 RETURNING " + Columns,
-                token, id, member.CorporationId);
-            if (deleted is not [var work])
-                return (404, []);
-            Announce(work.Structure, work.SolarSystem, []);
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            PaintworkNotice notice;
+            await using (var command = Sql.Command(connection, transaction,
+                Q("DELETE FROM {schema}.structure_paintworks WHERE license_id = $1 AND corporation_id = $2 RETURNING structure_id, solar_system_id"),
+                id, member.CorporationId))
+            await using (var reader = await command.ExecuteReaderAsync(token))
+            {
+                if (!await reader.ReadAsync(token))
+                    return (404, []);
+                notice = new PaintworkNotice(reader.GetInt64(0), reader.GetInt32(1), []);
+            }
+            await CommitChangeAsync(connection, transaction, new PaintworkChange(null, [notice]), token);
             return (200, []);
         }
         finally

@@ -9,6 +9,7 @@ using Eve.Services.Space;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
+using Npgsql;
 
 namespace Eve.Host.MercenaryDens;
 
@@ -123,6 +124,25 @@ public sealed class OrbitalWorld(
             radius, 0, by is null ? SimCredit.Nobody : new SimCredit(by.Id, by.CorporationId, by.AllianceId ?? 0, 0), contents.Count == 0));
     }
 
+    /// <summary>Stores the skyhook wreck and removes the inventory item in the orbital's deletion transaction.</summary>
+    internal async Task<SimPlaceWreck> StoreSkyhookWreckAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Skyhook hook, long aggressorId)
+    {
+        var type = await TypeAsync(SkyhookRules.WreckTypeId);
+        var radius = type.Attributes.GetValueOrDefault(RadiusAttribute) is > 0 and var known ? known : 1_000;
+        var by = aggressorId > 0 ? await characters.GetAsync(aggressorId) : null;
+        var position = hook.Position;
+        double[] direction = [1, 0, 0];
+        var pose = new SpaceItem(0, hook.SolarSystemId, position, direction, radius, WreckGroup, 0, 0, 0, 0, 0,
+            Now + (long)SpaceContainers.CanLifetime.TotalMilliseconds);
+        var made = await ships.LeaveWreckInTransactionAsync(connection, transaction, type.TypeId, hook.CorporationId,
+            hook.SolarSystemId, [], CancellationToken.None, warFactionId: 0, pose: pose, destroyedTypeId: 0);
+        await ships.RemoveContainerAsync(connection, transaction, hook.ItemId, withContents: true);
+        return new SimPlaceWreck(SimSceneKey.SolarSystem(hook.SolarSystemId), made.Wreck.Id, WreckGroup,
+            new SimWreckKind(type.TypeId, type.Name, type.GraphicId), position, direction, radius, 0,
+            by is null ? SimCredit.Nobody : new SimCredit(by.Id, by.CorporationId, by.AllianceId ?? 0, 0), true);
+    }
+
     /// <summary>Who a hit came from, when that is a character.</summary>
     public async Task<OrbitalAggressor?> AggressorAsync(long characterId, CancellationToken cancellationToken = default)
     {
@@ -138,29 +158,25 @@ public sealed class OrbitalWorld(
     public static System.Text.Json.Nodes.JsonArray ShowInfo(int typeId, long itemId) => ["showinfo", typeId, itemId];
 }
 
-/// <summary>Hands the hits on structures to one service, one after the other.</summary>
+/// <summary>Hands hits to each structure in the order the simulation reported them.</summary>
 public sealed class OrbitalHits
 {
-    private readonly Lock _order = new();
-    private Task _last = Task.CompletedTask;
+    private readonly StructureDamagePersistence _writes = new();
 
     public OrbitalHits(ISimulation sim, Func<long, bool> mine, Func<SimStructureDamaged, Task> apply, Action<string> log) => sim.Received += message =>
     {
         if (message is not SimStructureDamaged hit || !mine(hit.StructureId))
             return;
-        lock (_order)
+        _ = _writes.Enqueue(hit.StructureId, async () =>
         {
-            _last = _last.ContinueWith(async _ =>
+            try
             {
-                try
-                {
-                    await apply(hit);
-                }
-                catch (Exception error)
-                {
-                    log($"the hit on {hit.StructureId} was not applied: {error.Message}");
-                }
-            }, TaskScheduler.Default).Unwrap();
-        }
+                await apply(hit);
+            }
+            catch (Exception error)
+            {
+                log($"the hit on {hit.StructureId} was not applied: {error.Message}");
+            }
+        });
     };
 }

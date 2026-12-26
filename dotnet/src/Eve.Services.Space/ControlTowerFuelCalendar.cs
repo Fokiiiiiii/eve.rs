@@ -21,7 +21,8 @@ public sealed partial class SpaceContainers
         var raw = await _deployed.TowerConfigurationAsync(connection, transaction, towerId, ct);
         if (raw is null || JsonSerializer.Deserialize<PosMgrTowerConfiguration>(raw, PosMgrJson)?.Notifications.ShowInCalendar != true)
             return unset;
-        var fuelJob = await _scheduler.FindAsync(connection, transaction, ControlTowerFuelJob, $"tower:{towerId}", ct, completedJobId);
+        var fuelJob = await _scheduler.FindAsync(connection, transaction, ControlTowerFuelJob, $"tower:{towerId}", ct, completedJobId,
+            preferPending: true);
         if (fuelJob is null)
             return unset;
 

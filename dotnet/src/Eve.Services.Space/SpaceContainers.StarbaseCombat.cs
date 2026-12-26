@@ -147,7 +147,7 @@ public sealed partial class SpaceContainers
             if (until > now)
             {
                 next = unit with { ShieldFraction = 0.25, ReinforcedUntilMs = until };
-                if (await _scheduler.FindAsync(ControlTowerFuelJob, $"tower:{id}", ct) is { } fuel)
+                if (await _scheduler.FindAsync(connection, transaction, ControlTowerFuelJob, $"tower:{id}", ct, preferPending: true) is { } fuel)
                     await _scheduler.ScheduleAsync(connection, transaction,
                         new JobSpec(ControlTowerFuelJob, Math.Max(fuel.RunAtMs, now) + (until - now))
                         {
@@ -215,11 +215,12 @@ public sealed partial class SpaceContainers
             await ReconcileSentryAsync(towerId, ct);
     }
 
+    private const int MobileStructureWreckType = 33538; // SDE group 186 is unpublished.
+
     private async Task DestroyStarbaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         DeployedRecord unit, Item item, long aggressor, CancellationToken ct)
     {
         var id = unit.DeployableId;
-        const int MobileStructureWreckType = 33538; // SDE group 186 is unpublished.
         await _statics.EnsureTypesAsync([MobileStructureWreckType], ct);
         var wreckType = _statics.Type(MobileStructureWreckType) is { GroupId: WreckGroup } type ? type : null;
         var loss = await _ships.DestroySpaceItemAsync(connection, transaction, item, wreckType?.TypeId, $"pos:{id}", ct);
@@ -234,7 +235,7 @@ public sealed partial class SpaceContainers
         }
         var attacker = _space.SessionsInSystem(unit.SolarSystemId).FirstOrDefault(session => session.CharacterId == aggressor);
         var killer = attacker is null ? 0 : _space.ShipIdOf(attacker) ?? 0;
-        var attackers = _space.TakeKillmailAttackers(id, killer, out var total, out _);
+        var attackers = _space.TakeKillmailAttackers(id, killer, out var total, out _, consume: false);
         await _events.PublishInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
             new ShipKillmailEvent(null, unit.CorporationId, unit.AllianceId, 0, id, unit.TypeId, unit.SolarSystemId,
                 now, total, killer, attackers, loss.KillmailItems), $"ship:{id}", ct);
@@ -244,6 +245,7 @@ public sealed partial class SpaceContainers
             await _events.PublishInTransactionAsync(connection, transaction, ControlTowerEligibilityChangedTopic,
                 new ControlTowerEligibilityChanged(unit.CorporationId), $"tower:{id}", ct);
             await transaction.CommitAsync(ct);
+            _space.ForgetKillmailDamage(id);
             _events.Wake();
             await TellSimulationOfRemovalAsync(id, removed.Released, removed.RemovedField);
         }
@@ -251,6 +253,7 @@ public sealed partial class SpaceContainers
         {
             await _deployed!.RemoveAsync(connection, transaction, id, ct);
             await transaction.CommitAsync(ct);
+            _space.ForgetKillmailDamage(id);
             _events.Wake();
             _sim.RemoveDeployed(id);
             await ReconcileSentryAsync(unit.ControlTowerId, ct);

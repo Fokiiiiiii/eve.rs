@@ -148,22 +148,19 @@ public sealed partial class SpaceContainers
     private static SimStructureStatus DepotStatus(DeployedRecord record, long now) =>
         new(record.ReinforcedUntilMs == 0 ? 210 : record.ReinforcedUntilMs > now ? 211 : 212, 0, null, null, null);
 
-    private readonly System.Threading.SemaphoreSlim _damageWrites = new(1, 1);
+    private readonly StructureDamagePersistence _damageWrites = new();
 
-    private async Task PersistDamageAsync(SimStructureDamaged damage)
+    private Task PersistDamageAsync(SimStructureDamaged damage)
     {
-        await _damageWrites.WaitAsync();
-        try
-        {
-            if (damage.Attack?.State is 220 or 222)
-                await StarbaseDamageAsync(damage, CancellationToken.None);
-            else if (damage is { Depleted: 1, Attack.State: 210 })
-                await StructureDamagePersistence.RetryShieldDepletionAsync(damage.StructureId,
-                    () => DepotDamageAsync(damage, CancellationToken.None), _log);
-            else
-                await DepotDamageAsync(damage, CancellationToken.None);
-        }
-        finally { _damageWrites.Release(); }
+        var starbase = damage.Attack?.State is 220 or 222;
+        Task WriteAsync() => starbase
+            ? StarbaseDamageAsync(damage, CancellationToken.None)
+            : DepotDamageAsync(damage, CancellationToken.None);
+        var boundary = starbase ? damage.Attack!.Hull <= 0
+            : damage is { Depleted: 1, Attack.State: 210 } or { Depleted: 3, Attack.State: 212 };
+        return _damageWrites.Enqueue(damage.StructureId, () => boundary
+            ? StructureDamagePersistence.RetryBoundaryAsync(damage.StructureId, WriteAsync, _log)
+            : WriteAsync());
     }
 
     internal async Task DepotDamageAsync(SimStructureDamaged damage, CancellationToken ct)

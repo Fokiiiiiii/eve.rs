@@ -415,7 +415,6 @@ public sealed class HomefrontDirector
                             if (operation.SalvageTargets.Count != HomefrontRules.SalvageGoal)
                                 throw new InvalidOperationException("Missing research wreck placements.");
                             state.ResearchWrecks = [.. await _space.CreateResourcesAsync(connection, transaction, state, instanceId, center, operation.SalvageTargets, cancellationToken)];
-                            restoreResources = true;
                         }
                         if (operation.Family is HomefrontRules.EmergencyAid or HomefrontRules.SuspiciousSignal or HomefrontRules.DreadAssault)
                         {
@@ -578,6 +577,8 @@ public sealed class HomefrontDirector
             }
             if (restoreResources)
                 await _space.RestoreResourcesAsync(state.SolarSystemId);
+            if (state.ResearchWrecks.Count > 0 && pilots.Count > 0)
+                await _space.RestoreResourcesAsync(state.SolarSystemId, state.ResearchWrecks);
             if (state.ArtifactRocks.Count > 0 && pilots.Count > 0)
             {
                 // The durable ore can already exist when placement into the simulation has to be retried.

@@ -238,12 +238,17 @@ public sealed partial class SpaceSessions
         return ReadBountySharersAsync is { } read ? await read(hunter, CancellationToken.None) : [hunter];
     }
 
+    internal void ForgetKillmailDamage(long targetId) => _killmailDamage.TryRemove(targetId, out _);
+
     internal IReadOnlyList<ShipKillmailAttacker> TakeKillmailAttackers(
-        long victimShipId, long killerShipId, out double damageTaken, out int solarSystemId)
+        long victimShipId, long killerShipId, out double damageTaken, out int solarSystemId, bool consume = true)
     {
         damageTaken = 0;
         solarSystemId = 0;
-        if (!_killmailDamage.TryRemove(victimShipId, out var ledger))
+        var ledger = consume
+            ? (_killmailDamage.TryRemove(victimShipId, out var removed) ? removed : null)
+            : _killmailDamage.GetValueOrDefault(victimShipId);
+        if (ledger is null)
             return DescribeFinalAttacker(killerShipId) is { } finalOnly ? [finalOnly] : [];
 
         List<ShipKillmailAttacker> attackers;

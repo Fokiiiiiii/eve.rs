@@ -3,6 +3,7 @@ using Eve.Corporations;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
+using Eve.Services.Space;
 using Eve.Space;
 
 namespace Eve.Host.MercenaryDens;
@@ -191,7 +192,18 @@ public sealed partial class SkyhookService
 
     private async Task DestroyAsync(long skyhookId, long aggressorId)
     {
-        if (_store.Get(skyhookId) is not { } hook || !await _store.RemoveAsync(skyhookId))
+        if (_store.Get(skyhookId) is not { } hook)
+            return;
+        SimPlaceWreck? wreck = null;
+        var removed = false;
+        await StructureDamagePersistence.RetryBoundaryAsync(skyhookId, async () =>
+        {
+            removed = await _store.RemoveAsync(skyhookId, beforeCommit: async (connection, transaction) =>
+            {
+                wreck = await _world.StoreSkyhookWreckAsync(connection, transaction, hook, aggressorId);
+            });
+        }, _world.Log);
+        if (!removed)
             return;
         if (hook.Silo is { } silo)
         {
@@ -200,8 +212,11 @@ public sealed partial class SkyhookService
             _world.Sim.RemoveStructure(silo.ItemId);
             _sources.WindowChanged?.Invoke(hook, "Ended");
         }
-        await _sources.SaveRecordAsync(hook, true, CancellationToken.None);
-        await _world.LeaveWreckAsync(skyhookId, hook.SolarSystemId, SkyhookRules.WreckTypeId, hook.CorporationId, hook.Position, aggressorId, []);
+        _world.Sim.RemoveStructure(skyhookId);
+        if (wreck is not null)
+            _world.Sim.PlaceWreck(wreck);
+        await StructureDamagePersistence.RetryBoundaryAsync(skyhookId,
+            () => _sources.SaveRecordAsync(hook, true, CancellationToken.None), _world.Log);
         await NotifyAsync(hook, NoticeDestroyed, $"destroyed:{skyhookId}", []);
         if (Destroyed is { } destroyed)
             await destroyed(hook, aggressorId);

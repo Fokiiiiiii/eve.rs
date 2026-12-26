@@ -808,6 +808,25 @@ public sealed class HomefrontDirectorTests
     }
 
     [PgFact]
+    public async Task Research_places_existing_wrecks_after_the_first_placement_is_lost()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.SalvageResearch);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner);
+        rig.Space.SkipNextResourcePlacement = true;
+
+        await rig.TickAsync();
+        var wrecks = (await rig.OperationAsync(AmarrSystem)).State.ResearchWrecks.ToArray();
+        Assert.Equal(HomefrontRules.SalvageGoal, wrecks.Length);
+        Assert.Empty(rig.Space.PlacedResources);
+
+        await rig.TickAsync();
+        Assert.Equal(wrecks.Order(), rig.Space.PlacedResources.Order());
+        Assert.Equal(wrecks.Order(), (await rig.OperationAsync(AmarrSystem)).State.ResearchWrecks.Order());
+        Assert.Equal(wrecks.Length, rig.Space.Resources.Count);
+    }
+
+    [PgFact]
     public async Task Research_restores_unclaimed_wrecks_and_pays_each_salvager_once()
     {
         await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.SalvageResearch);
@@ -1262,11 +1281,21 @@ public sealed class HomefrontDirectorTests
         }
 
         public List<IReadOnlyCollection<long>> RestoredResources { get; } = [];
+        public HashSet<long> PlacedResources { get; } = [];
+        public bool SkipNextResourcePlacement { get; set; }
 
         public Task RestoreResourcesAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
         {
+            if (SkipNextResourcePlacement)
+            {
+                SkipNextResourcePlacement = false;
+                return Task.CompletedTask;
+            }
             if (resourceIds is { Count: > 0 })
+            {
                 RestoredResources.Add(resourceIds);
+                PlacedResources.UnionWith(resourceIds);
+            }
             return Task.CompletedTask;
         }
 

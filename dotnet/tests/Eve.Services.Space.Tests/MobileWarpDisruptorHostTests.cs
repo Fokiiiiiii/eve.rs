@@ -81,11 +81,52 @@ public class MobileWarpDisruptorHostTests
     {
         var attempts = 0;
         var messages = new List<string>();
-        await StructureDamagePersistence.RetryShieldDepletionAsync(42, () => ++attempts == 1
+        await StructureDamagePersistence.RetryBoundaryAsync(42, () => ++attempts == 1
             ? Task.FromException(new TimeoutException("The first write timed out."))
             : Task.CompletedTask, messages.Add).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(2, attempts);
         Assert.Single(messages);
+    }
+
+    [Fact]
+    public async Task A_structure_waiting_for_a_retry_does_not_block_other_structures()
+    {
+        var sim = new FakeSim();
+        var retryScheduled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var same = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var different = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        _ = new Eve.Host.MercenaryDens.OrbitalHits(sim, _ => true, hit =>
+        {
+            if (hit.StructureId == 43)
+                different.SetResult();
+            else if (hit.Depleted == 1)
+                return StructureDamagePersistence.RetryBoundaryAsync(42, () =>
+                    ++attempts == 1 ? Task.FromException(new TimeoutException()) : release.Task,
+                    _ => retryScheduled.TrySetResult());
+            else
+                same.SetResult();
+            return Task.CompletedTask;
+        }, message => throw new InvalidOperationException(message));
+        var timeout = TimeSpan.FromSeconds(5);
+
+        try
+        {
+            sim.Report(new SimStructureDamaged(42, 1, false));
+            await retryScheduled.Task.WaitAsync(timeout);
+            sim.Report(new SimStructureDamaged(42, 0, false));
+            sim.Report(new SimStructureDamaged(43, 0, false));
+            await different.Task.WaitAsync(timeout);
+            Assert.False(same.Task.IsCompleted);
+            release.SetResult();
+            await same.Task.WaitAsync(timeout);
+            Assert.Equal(2, attempts);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     [PgFact]
@@ -346,6 +387,43 @@ public class MobileWarpDisruptorHostTests
         Assert.Null(await rig.Items.GetAsync(id));
         Assert.Null(await rig.SpaceItems.GetAsync(id));
         Assert.Null(await rig.Deployed.GetAsync(id));
+    }
+
+    [PgFact]
+    public async Task A_lethal_depot_report_retries_removing_the_item_and_deployment()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var type = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
+        var (session, id) = await PilotWithDisruptorAsync(rig, typeId: type.TypeId);
+        await rig.Containers.LaunchFromShipAsync(session, id, CancellationToken.None);
+        rig.Now += 60_000;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Containers.DepotDamageAsync(new SimStructureDamaged(id, 1, false,
+            new SimStructureAttack(42, 210, 0.25, 1, 1)), CancellationToken.None);
+        rig.Now = (await rig.Deployed.GetAsync(id))!.ReinforcedUntilMs;
+        await rig.Scheduler.RunDueAsync();
+
+        await using (var command = rig.Source.CreateCommand($"""
+            CREATE SEQUENCE {rig.SpaceSchema}.depot_delete_attempt;
+            CREATE FUNCTION {rig.SpaceSchema}.fail_depot_delete_once() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('{rig.SpaceSchema}.depot_delete_attempt') = 1 THEN
+                    RAISE EXCEPTION 'temporary depot deletion failure' USING ERRCODE = '40001';
+                END IF;
+                RETURN OLD;
+            END;
+            $$;
+            CREATE TRIGGER fail_depot_delete_once BEFORE DELETE ON {rig.SpaceSchema}.deployed
+            FOR EACH ROW EXECUTE FUNCTION {rig.SpaceSchema}.fail_depot_delete_once();
+            """))
+            await command.ExecuteNonQueryAsync();
+
+        rig.Sim.Report(new SimStructureDamaged(id, 3, false, new SimStructureAttack(42, 212, 0, 0, 0)));
+        await rig.Space.QuiesceAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(await rig.Items.GetAsync(id));
+        Assert.Null(await rig.SpaceItems.GetAsync(id));
+        Assert.Null(await rig.Deployed.GetAsync(id));
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveDeployed>(), removal => removal.DeployableId == id);
     }
 
     [PgFact]

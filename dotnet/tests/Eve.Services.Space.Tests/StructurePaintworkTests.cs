@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Corporations;
+using Eve.Events;
 using Eve.Host.Persistence;
 using Eve.Host.PublicGateway;
 using Eve.Marshal;
@@ -18,7 +19,7 @@ public sealed class StructurePaintworkTests
     private const long Issuer = 1_000_419;
 
     [PgFact]
-    public async Task Paintwork_debits_the_corporation_once_and_can_be_read_then_revoked_after_restart()
+    public async Task Paintwork_replays_the_receipt_and_delivers_pending_notices_once_after_restart()
     {
         await using var rig = await Rig.CreateAsync();
         var suffix = Guid.NewGuid().ToString("N")[..12];
@@ -59,9 +60,11 @@ public sealed class StructurePaintworkTests
 
         var session = await rig.SessionAsync(created);
         session.Set("solarsystemid2", new PyInt(SystemId));
+        session.Set("corpid", new PyInt(corporation.Id));
         var notices = new NoticeHub();
         var subscription = notices.Subscribe(null);
         subscription.Character = character;
+        var bus = rig.Events;
         var handlers = Open();
         var slot = new ProtoWriter();
         slot.Uint(1, 2);
@@ -86,14 +89,23 @@ public sealed class StructurePaintworkTests
         var correlation = Guid.NewGuid().ToByteArray(bigEndian: true);
         var purchase = await Ask(Licence + "Issue", issue, correlation);
         Assert.Equal(200u, purchase.StatusCode);
-        Assert.True(subscription.Frames.Reader.TryRead(out _));
+        Assert.False(subscription.Frames.Reader.TryRead(out _));
+        Assert.DoesNotContain(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
 
+        // The next process sees the committed receipt even if the first answer and its wake were lost.
+        bus = new EventBus(rig.Source, rig.Scheduler, null, rig.EventsSchema);
         handlers = Open();
         var replay = await Ask(Licence + "Issue", issue, correlation);
         Assert.Equal(200u, replay.StatusCode);
         Assert.Equal(purchase.Payload, replay.Payload);
         Assert.Equal(new LoyaltyPointBalance(Issuer, 1000), Assert.Single(await loyalty.ReadAsync(wallet)));
         Assert.False(subscription.Frames.Reader.TryRead(out _));
+        await bus.PumpAsync();
+        Assert.True(subscription.Frames.Reader.TryRead(out _));
+        Assert.Single(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
+        await bus.PumpAsync();
+        Assert.False(subscription.Frames.Reader.TryRead(out _));
+        Assert.Single(Events.Of(session), notice => notice.Name == "OnCorpLPChange");
         var after = await Ask(Paint + "Get", get);
         Assert.Equal(200u, after.StatusCode);
         Assert.Single(SkillPlanWire.Messages((await Ask(Paint + "GetAllInSolarSystem", new ProtoWriter())).Payload, 1));
@@ -104,6 +116,7 @@ public sealed class StructurePaintworkTests
         var revoke = new ProtoWriter();
         revoke.Message(1, SkillPlanWire.Message(after.Payload, 1)!.Value.ToArray());
         Assert.Equal(200u, (await Ask(Licence + "Revoke", revoke)).StatusCode);
+        await bus.PumpAsync();
         Assert.True(subscription.Frames.Reader.TryRead(out _));
         Assert.Equal(404u, (await Ask(Paint + "Get", get)).StatusCode);
 
@@ -115,8 +128,10 @@ public sealed class StructurePaintworkTests
         Dictionary<string, GatewayHandler> Open()
         {
             var routes = new Dictionary<string, GatewayHandler>();
-            new StructurePaintworkGateway(rig.Source, paintSchema, structures, corporations, loyalty,
-                rig.CharacterSessions, notices, () => rig.Now, 1000).Register(routes);
+            var gateway = new StructurePaintworkGateway(rig.Source, paintSchema, structures, corporations, loyalty,
+                rig.CharacterSessions, notices, bus, () => rig.Now, 1000);
+            gateway.RegisterNotices();
+            gateway.Register(routes);
             return routes;
         }
 

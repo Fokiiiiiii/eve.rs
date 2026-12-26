@@ -127,7 +127,7 @@ public sealed partial class SkyhookService
         if (Get(id)?.Silo is not { } target || target.ItemId != hit.StructureId)
             return;
         if (hit.Depleted == 1)
-            await StructureDamagePersistence.RetryShieldDepletionAsync(hit.StructureId, PersistAsync, _world.Log);
+            await StructureDamagePersistence.RetryBoundaryAsync(hit.StructureId, PersistAsync, _world.Log);
         else
             await PersistAsync();
 

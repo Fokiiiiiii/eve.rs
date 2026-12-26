@@ -1778,7 +1778,7 @@ fn ghost_site_detonation_hits_each_ship_once_and_acknowledges_a_repeated_request
         let shield = sim.scenes[&key].pilots[&session].ship.health.layers_at(NOON).shield;
         assert!((18_000.0..=24_000.0).contains(&shield), "remaining shield {shield}");
     }
-    assert_eq!(sim.handle(request, NOON).unwrap(), [receipt.clone()]);
+    assert_eq!(sim.handle(request, NOON).unwrap(), std::slice::from_ref(receipt));
 }
 
 #[test]

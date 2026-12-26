@@ -70,9 +70,9 @@ public sealed partial class SpaceContainers
                     if (volume > free) continue;
                     if (stack.Singleton && stack.OwnerId != unit.OwnerId)
                         await _ships.TransferContainerContentsAsync(connection, transaction, stack.Id, unit.OwnerId, ct);
-                    await _items.MoveToOwnerAsync(connection, transaction, stack.Id, unit.OwnerId, id, CharacterShips.ContainerFlag, ct);
-                    moved.Add(new ItemChanged(stack with { OwnerId = unit.OwnerId, LocationId = id, Flag = CharacterShips.ContainerFlag },
-                        wreck.Id, stack.Flag, stack.Quantity));
+                    await _items.MoveToOwnerAsync(connection, transaction, stack.Id, unit.OwnerId, id, CargoFlag, ct);
+                    moved.Add(new ItemChanged(stack with { OwnerId = unit.OwnerId, LocationId = id, Flag = CargoFlag },
+                        wreck.Id, stack.Flag, stack.Quantity, stack.OwnerId));
                     free -= volume;
                 }
                 if (moved.Count == 0 && Gap(current) <= OpenRange) continue;
@@ -80,7 +80,7 @@ public sealed partial class SpaceContainers
             job.AfterCommit(async token =>
             {
                 await _sim.QueueOneWayAsync(new SimTractorWreck(system, wreck.Id, position, moved.Count == loot.Count), token);
-                if (FleetSessionOf?.Invoke(unit.OwnerId) is { } session)
+                foreach (var session in _space.SessionsInSystem(system).Where(session => session.CharacterId == unit.OwnerId))
                     SendContainerItemChanges(session, moved);
             });
             break;

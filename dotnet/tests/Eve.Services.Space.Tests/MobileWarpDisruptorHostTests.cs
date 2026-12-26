@@ -102,14 +102,16 @@ public class MobileWarpDisruptorHostTests
         Assert.Equal("mobile_tractor_unit", unit.Kind);
         Assert.Equal(rig.Now + 10_000, unit.ActivateAtMs);
         var owner = session.CharacterId!.Value;
-        long wreck, loot;
+        long wreck;
+        var loot = new List<long>();
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             wreck = await rig.Items.CreateAsync(connection, transaction,
                 new Eve.Inventory.NewItem(26_569, owner, unit.SolarSystemId, CharacterShips.InSpaceFlag, 1, Singleton: true));
-            loot = await rig.Items.CreateAsync(connection, transaction,
-                new Eve.Inventory.NewItem(34, owner, wreck, CharacterShips.ContainerFlag, 3, Singleton: false));
+            foreach (var typeId in new[] { 34, 35, 36 })
+                loot.Add(await rig.Items.CreateAsync(connection, transaction,
+                    new Eve.Inventory.NewItem(typeId, owner, wreck, CharacterShips.ContainerFlag, 3, Singleton: false)));
             await rig.SpaceItems.SaveAsync(connection, transaction, new SpaceItem(wreck, unit.SolarSystemId,
                 [unit.Position[0] + 12_000, unit.Position[1], unit.Position[2]], [1, 0, 0], 20, 186,
                 unit.ShipId, owner, 0, 0, 0, rig.Now + 600_000));
@@ -117,15 +119,40 @@ public class MobileWarpDisruptorHostTests
         }
         rig.Now = unit.ActivateAtMs;
         await rig.Scheduler.RunDueAsync();
-        Assert.Equal(wreck, (await rig.Items.GetAsync(loot))!.LocationId);
+        Assert.Equal(loot.Order(), (await rig.Items.InContainerAsync(wreck)).Select(item => item.Id).Order());
+        var inventory = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(id), new PyInt(0)]));
+        var cargo = Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
+        Assert.IsType<PyObjectEx>(await rig.InventoryCallAsync(session, "List", inventory, [], cargo));
+        Events.Of(session);
         for (var cycle = 0; cycle < 4; cycle++)
         {
             rig.Now += 5000;
             await rig.Scheduler.RunDueAsync();
         }
-        Assert.Equal(id, (await rig.Items.GetAsync(loot))!.LocationId);
+        var after = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", inventory, [], cargo));
+        Assert.Equal(loot.Order(), after.Items.Select(row => Events.Number(Assert.IsType<PyPackedRow>(row).Values[0])).Order());
+        var changes = Events.Of(session).Where(entry => entry.Name == "OnItemChange")
+            .Select(entry => Assert.IsType<PyPackedRow>(entry.Args[0])).ToArray();
+        Assert.Equal(loot.Order(), changes.Select(row => Events.Number(row.Values[0])).Order());
+        Assert.All(changes, row =>
+        {
+            Assert.Equal(id, Events.Number(row.Values[3]));
+            Assert.Equal((long)CharacterShips.CargoFlag, Events.Number(row.Values[4]));
+        });
         Assert.NotNull(await rig.Items.GetAsync(wreck));
         Assert.Contains(rig.Sim.Heard, m => m is SimTractorWreck update && update.WreckId == wreck && update.IsEmpty);
+
+        long legacy;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            legacy = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(37, owner, id, CharacterShips.ContainerFlag, 1, Singleton: false));
+            await transaction.CommitAsync();
+        }
+        var withLegacy = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", inventory, [], cargo));
+        var legacyRow = Assert.Single(withLegacy.Items.OfType<PyPackedRow>(), row => Events.Number(row.Values[0]) == legacy);
+        Assert.Equal((long)CharacterShips.CargoFlag, Events.Number(legacyRow.Values[4]));
     }
 
     [PgFact]

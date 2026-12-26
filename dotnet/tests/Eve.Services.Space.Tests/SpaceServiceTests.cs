@@ -1881,12 +1881,46 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Homefront_gate_arrival_is_announced_at_dropout_and_never_for_a_refusal()
+    {
+        var (rig, _, session) = await DockedAsync();
+        await using var cleanup = rig;
+        await UndockAsync(rig, session);
+        await rig.BindBeyonceAsync(session);
+        var sessionId = (ulong)session.SessionId;
+        var arrivals = 0;
+
+        rig.Space.PrepareHomefrontGateArrival(session, () => arrivals++);
+        Assert.True((await rig.Space.AccelerationGateTransitAsync(session, 42, [1, 2, 3], default)).Accepted);
+        Assert.True(rig.Space.IsWarping(session));
+        Assert.Equal(0, arrivals);
+        rig.Sim.Say(new SimWarpExited(sessionId));
+        Assert.Equal(1, arrivals);
+        Assert.False(rig.Space.IsWarping(session));
+
+        rig.Sim.WarpAnswer = new CommandReply(false, 0, "TOO_FAR_FROM_GATE");
+        rig.Space.PrepareHomefrontGateArrival(session, () => arrivals++);
+        Assert.False((await rig.Space.AccelerationGateTransitAsync(session, 42, [1, 2, 3], default)).Accepted);
+        rig.Sim.Say(new SimWarpExited(sessionId));
+        Assert.Equal(1, arrivals);
+    }
+
+    [PgFact]
     public async Task An_undock_announces_location_before_the_first_bind_and_bound_approach()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
+        var preparations = 0;
+        rig.Space.PrepareBeltsForBindAsync = (_, _) =>
+        {
+            Assert.Equal(Rig.Station, session.GetInt("stationid"));
+            Assert.Single(rig.Sim.Heard.OfType<SimEnter>());
+            preparations++;
+            return Task.CompletedTask;
+        };
 
         await UndockAsync(rig, session);
+        Assert.Equal(1, preparations);
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         Assert.Equal(session.GetInt("solarsystemid2"), session.GetInt("solarsystemid"));
         Assert.Null(session.GetInt("stationid"));
@@ -1894,6 +1928,7 @@ public class SpaceServiceTests
         Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.FollowBall);
 
         var oid = await rig.BindBeyonceAsync(session);
+        Assert.Equal(1, preparations);
         await rig.BeyonceCallAsync(session, "CmdFollowBall", oid, new PyInt((int)Rig.Station), new PyInt(50));
 
         var relevant = rig.Sim.Heard.Where(message => message is SimEnter or SimBind or SimCommand { Code: SimCommands.FollowBall }).ToArray();

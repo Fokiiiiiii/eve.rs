@@ -715,6 +715,11 @@ internal sealed partial class CharacterServicesComposition
                     : [])
             {
                 RefusalAsync = homefront!.RefusalAsync, EnteredAsync = homefront.EnteredAsync,
+                PrepareHomefrontArrival = (session, pocket, lobby, destination) =>
+                {
+                    if (session.CharacterId is { } characterId)
+                        spaceSessions.PrepareHomefrontGateArrival(session, () => homefront.GateArrived(characterId, pocket, lobby, destination));
+                },
             };
             // the CONCORD Rogue Analysis Beacon (CRAB, D-L1 and D-S1): deployed from the hold, linked, scanned, expired by its own record kind
             var beacons = new Eve.Services.Space.Beacons.AnalysisBeaconDirector(

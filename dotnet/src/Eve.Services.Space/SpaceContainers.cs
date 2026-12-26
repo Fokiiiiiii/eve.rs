@@ -476,7 +476,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_PROVISION_INVALID");
         }
         var wasEmpty = !customs && !maintenanceArray && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
-        var targetFlag = toShip ? destinationFlag ?? CargoFlag : CharacterShips.ContainerFlag;
+        var containerGroup = _statics.Type(container.TypeId)?.GroupId;
+        var targetFlag = toShip ? destinationFlag ?? CargoFlag : containerGroup == TractorGroup ? CargoFlag : CharacterShips.ContainerFlag;
         switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
             personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft,
             authorizeMaintenanceArray: maintenanceArray ? (locked, connection, transaction, token) =>
@@ -487,8 +488,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipChanged { Stacks: { } stacks } changed:
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
-                if (customs || maintenanceArray || _statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
-                    SendContainerItemChanges(session, stacks);
+                if (customs || maintenanceArray || containerGroup is MobileDepotGroup or TractorGroup)
+                    SendContainerItemChanges(session, stacks, containerGroup == TractorGroup ? container.Id : null);
                 else
                 {
                     await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
@@ -589,8 +590,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             case ShipChanged { Stacks: { } stacks }:
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
-                if (customs || _statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
-                    SendContainerItemChanges(session, stacks);
+                var containerGroup = _statics.Type(container.TypeId)?.GroupId;
+                if (customs || containerGroup is MobileDepotGroup or TractorGroup)
+                    SendContainerItemChanges(session, stacks, containerGroup == TractorGroup ? container.Id : null);
                 else
                 {
                     await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
@@ -635,10 +637,14 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
     }
 
-    private void SendContainerItemChanges(ClientSession session, IReadOnlyList<ItemChanged> stacks)
+    private void SendContainerItemChanges(ClientSession session, IReadOnlyList<ItemChanged> stacks, long? tractorId = null)
     {
         foreach (var stack in stacks)
-            ShipNotifications.SendItemChange(session, stack, RowOf);
+        {
+            var change = stack.PreviousLocationId == tractorId && stack.PreviousFlag == CharacterShips.ContainerFlag
+                ? stack with { PreviousFlag = CargoFlag } : stack;
+            ShipNotifications.SendItemChange(session, change, RowOf);
+        }
     }
 
     public Task RefreshShipNameAsync(ClientSession session, long itemId, CancellationToken cancellationToken) =>
@@ -1051,6 +1057,7 @@ private void OnReceived(SimMessage message)
     /// </summary>
     internal async Task RestoreAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
     {
+        const int mutaniteGroup = 4568;
         if (resourceIds is not null && resourceIds.All(_placed.ContainsKey))
             return;
         try
@@ -1062,10 +1069,10 @@ private void OnReceived(SimMessage message)
                     continue;
                 if (item.GroupId is MobileDepotGroup or TractorGroup)
                     continue; // Restored by the deployed record, never as a wreck.
-                if (!_placed.TryAdd(item.ItemId, 0))
-                {
+                // Scene eviction does not reset the Host cache. A system-entry replay must resend
+                // durable Mutanite even if the live wave previously placed it in the old scene.
+                if (!_placed.TryAdd(item.ItemId, 0) && (resourceIds is not null || item.GroupId != mutaniteGroup))
                     continue;
-                }
                 try
                 {
                     if (item.MoonExtractionId > 0 && item.ExpiresAtMs <= now)

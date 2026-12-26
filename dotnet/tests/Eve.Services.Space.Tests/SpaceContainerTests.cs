@@ -558,6 +558,31 @@ public class SpaceContainerTests
         }
     }
 
+    [PgFact]
+    public async Task Homefront_mutanite_is_placed_again_when_a_pilot_reenters_the_system()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        const long instance = 42;
+        const int mutanite = 77524;
+        double[] position = [1200, 3400, 5600];
+        await rig.Statics.EnsureTypesAsync([mutanite]);
+        var rock = await rig.Ships.CreateAsteroidAsync(mutanite, system, instance, 16, position, [1, 0, 0], 25, rig.SpaceItems);
+        await rig.Containers.RestoreAsync(system, [rock.Item.Id]);
+
+        await rig.Containers.RestoreAsync(system);
+
+        var placements = rig.Sim.Heard.OfType<SimPlaceAsteroid>().Where(item => item.AsteroidId == rock.Item.Id);
+        Assert.Equal(2, placements.Count());
+        Assert.All(placements, item =>
+        {
+            Assert.Equal((mutanite, 4568, 25), (item.TypeId, item.GroupId, item.CategoryId));
+            Assert.Equal(16L, item.UnitsRemaining);
+            Assert.Equal(position, item.Position);
+        });
+    }
+
     [PgTheory]
     [InlineData(30_000_119, 5)]
     [InlineData(30_000_120, 7)]

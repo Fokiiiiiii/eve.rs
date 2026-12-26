@@ -473,6 +473,8 @@ public sealed partial class InvBrokerService(
         return await RowsAsync(delivered.Where(item => item.Flag == ItemFlags.CapsuleerDeliveries), cancellationToken);
     }
 
+    private const int MobileTractorUnitGroup = 1250;
+
     /// <summary>What is in the bound inventory: the hangar's ships, a ship's fitted modules and cargo, or what a can or a wreck holds.</summary>
     private async Task<IReadOnlyList<ItemRow>> ContentsAsync(Context context, ClientSession session, CancellationToken cancellationToken)
     {
@@ -555,6 +557,10 @@ public sealed partial class InvBrokerService(
         {
             if (!await space.MayViewFromAsync(session, container, cancellationToken))
                 return [];
+            // Older tractors stored their cargo with the same flag as wreck contents.
+            if (statics.Type(container.TypeId)?.GroupId == MobileTractorUnitGroup)
+                return await RowsAsync(contents.Select(item => item.Flag == CharacterShips.ContainerFlag
+                    ? item with { Flag = CharacterShips.CargoFlag } : item), cancellationToken);
             return await RowsAsync(contents, cancellationToken);
         }
         if (container.OwnerId == character)

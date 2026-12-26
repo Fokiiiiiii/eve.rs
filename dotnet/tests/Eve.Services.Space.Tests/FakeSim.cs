@@ -701,7 +701,7 @@ internal sealed class FakeSim : ISimulation
         {
             return conduitJumpHandler(new SimCommand(sessionId, code, args), cancellationToken);
         }
-        if (code is SimCommands.WarpTo or SimCommands.WarpToPoint)
+        if (code is SimCommands.WarpTo or SimCommands.WarpToPoint or SimCommands.AccelerationGateTransit)
         {
             if (WarpAnswer.Accepted)
             {

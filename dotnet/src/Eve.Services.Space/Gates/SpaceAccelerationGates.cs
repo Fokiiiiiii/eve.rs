@@ -36,6 +36,9 @@ public sealed class SpaceAccelerationGates(
     /// <summary>Why a pilot may not go into an instance that is another pilot's (the text the client shows), or null.</summary>
     public Func<long, long, CancellationToken, Task<string?>>? RefusalAsync { get; init; }
 
+    /// <summary>Prepares a room notification to accompany the simulation's arrival.</summary>
+    public Action<ClientSession, DungeonPocket, RoomPlacement, RoomPlacement>? PrepareHomefrontArrival { get; init; }
+
     /// <summary>A pilot went through a gate of an instance.</summary>
     public Func<long, long, CancellationToken, RoomPlacement?, Task>? EnteredAsync { get; init; }
 
@@ -102,11 +105,14 @@ public sealed class SpaceAccelerationGates(
             throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyWString(refusal)));
         if (session.GetInt("shipid") != shipId || solarSystemOf(session) != solarSystemId)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
+        var sourceRoom = layout.Room(gate.SourceRoomKey);
+        if (pocket.ArchetypeId == Homefront.HomefrontCatalog.ArchetypeId && sourceRoom is not null)
+            PrepareHomefrontArrival?.Invoke(session, pocket, sourceRoom, room);
         var reply = await transit(session, gateId, room.EntryPoint, cancellationToken);
         if (!reply.Accepted)
             throw Refused(reply.Reason);
         if (session.CharacterId is { } pilot && EnteredAsync is not null)
-            await EnteredAsync(where.InstanceId, pilot, CancellationToken.None, layout.Room(gate.SourceRoomKey));
+            await EnteredAsync(where.InstanceId, pilot, CancellationToken.None, sourceRoom);
         await recordRoom(where.InstanceId, room.Key, room.RoomId ?? 0, cancellationToken);
         return PyNone.Instance;
     }

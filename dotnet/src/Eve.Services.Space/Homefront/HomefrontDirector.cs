@@ -57,9 +57,10 @@ public sealed class HomefrontDirector
 
     private readonly ConcurrentDictionary<long, byte> _busy = new();
     private readonly ConcurrentDictionary<long, Inside> _inside = new();
+    private long _gateArrivalSequence;
 
     /// <summary>The room of an operation a pilot was told to be in.</summary>
-    private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius, int? SiegeShot);
+    private sealed record Inside(long InstanceId, long DungeonId, long RoomId, int SolarSystemId, double[] Center, double Radius, int? SiegeShot, long GateArrival = 0);
 
     public HomefrontDirector(NpgsqlDataSource source, ContentRuntime content, DurableScheduler scheduler, EventBus bus, HomefrontCatalog catalog, DungeonCatalog dungeons,
         SolarSystemCatalog systems, ISiteAnchors anchors, NpcSelector npcs, IDungeonNpcSpawner spawner, IHomefrontSpace space, Action<string>? log = null,
@@ -221,6 +222,21 @@ public sealed class HomefrontDirector
             await FlagSuspectAsync(characterId, state.SolarSystemId, cancellationToken);
     }
 
+    public void GateArrived(long characterId, DungeonPocket pocket, RoomPlacement source, RoomPlacement destination)
+    {
+        if (_catalog.Of(pocket.DungeonId) is not { } operation)
+            return;
+        Inside InRoom(RoomPlacement room, long arrival = 0) =>
+            new(pocket.InstanceId, pocket.DungeonId, room.RoomId ?? 0, pocket.SolarSystemId, room.Anchor, operation.PocketRadius, null, arrival);
+
+        lock (_inside)
+        {
+            if (_inside.GetValueOrDefault(characterId)?.InstanceId != pocket.InstanceId)
+                TellRoomChange(characterId, InRoom(source), Py.Dict());
+            TellRoomChange(characterId, InRoom(destination, Interlocked.Increment(ref _gateArrivalSequence)), Py.Dict());
+        }
+    }
+
     private async Task<bool> IsOutsiderAsync(HomefrontState state, long characterId, CancellationToken cancellationToken) =>
         state.Claim is { } claim && claim.CharacterId != characterId
         && (await FleetOfAsync(claim.CharacterId, cancellationToken) is not { } fleet || await FleetOfAsync(characterId, cancellationToken) != fleet);
@@ -258,6 +274,7 @@ public sealed class HomefrontDirector
 
     private async Task TickAsync(CancellationToken cancellationToken)
     {
+        var gateArrivalSequence = Interlocked.Read(ref _gateArrivalSequence);
         var active = await ActiveAsync(0, cancellationToken);
         var activeIds = active.Select(site => site.InstanceId).ToHashSet();
         var pilotsOf = new Dictionary<int, IReadOnlyList<HomefrontPilot>>();
@@ -274,7 +291,7 @@ public sealed class HomefrontDirector
             try
             {
                 if (await AdvanceAsync(instanceId, pilots, cancellationToken) is { Outcome: null } state)
-                    TellRooms(instanceId, state, pilots, inside);
+                    TellRooms(instanceId, state, pilots, inside, gateArrivalSequence);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
@@ -284,7 +301,7 @@ public sealed class HomefrontDirector
         foreach (var (characterId, room) in _inside)
         {
             var pilot = pilotsOf.GetValueOrDefault(room.SolarSystemId)?.FirstOrDefault(pilot => pilot.CharacterId == characterId);
-            if (inside.Contains(characterId) || (activeIds.Contains(room.InstanceId) && pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
+            if (room.GateArrival > gateArrivalSequence || inside.Contains(characterId) || (activeIds.Contains(room.InstanceId) && pilot is not null && (pilot.Position is null || IsWithin(pilot.Position, room.Center, room.Radius))))
                 continue;
             lock (_inside)
             {
@@ -295,7 +312,7 @@ public sealed class HomefrontDirector
     }
 
     /// <summary>Tells the pilots which room of the operation they have come to, and those in the operation room how the operation stands.</summary>
-    private void TellRooms(long instanceId, HomefrontState state, IReadOnlyList<HomefrontPilot> pilots, HashSet<long> inside)
+    private void TellRooms(long instanceId, HomefrontState state, IReadOnlyList<HomefrontPilot> pilots, HashSet<long> inside, long gateArrivalSequence)
     {
         var operation = _catalog.Of(state.DungeonId)!;
         var layout = LayoutOf(state);
@@ -306,7 +323,11 @@ public sealed class HomefrontDirector
                 continue;
             inside.Add(pilot.CharacterId);
             lock (_inside)
+            {
+                if (_inside.GetValueOrDefault(pilot.CharacterId)?.GateArrival > gateArrivalSequence)
+                    continue;
                 TellRoom(pilot.CharacterId, instanceId, state, operation, room, values);
+            }
         }
     }
 
@@ -315,22 +336,28 @@ public sealed class HomefrontDirector
         var objectiveRoom = room.Key == operation.RoomKey;
         var now = new Inside(instanceId, state.DungeonId, room.RoomId ?? 0, state.SolarSystemId, room.Anchor, operation.PocketRadius,
             objectiveRoom && state.SiegeUntilMs is not null ? state.Shots : null);
-        var before = _inside.GetValueOrDefault(characterId);
-        _inside[characterId] = now;
-        if (before?.InstanceId != instanceId || before.RoomId != now.RoomId)
-        {
-            if (before is not null && before.InstanceId != instanceId)
-                _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(before.DungeonId));
-            _space.Tell(characterId, "OnEnteringDungeonRoom", "shipid", new PyInt(now.DungeonId), new PyInt(now.RoomId),
-                new PyTuple([.. now.Center.Select(value => (PyValue)new PyReal(value))]), new PyInt(instanceId), objectiveRoom ? values : Py.Dict());
-        }
-        if (objectiveRoom)
+        var before = TellRoomChange(characterId, now, objectiveRoom ? values : Py.Dict());
+        if (objectiveRoom && values.Entries.Count > 0)
         {
             // For a known dungeon, the room event updates only dungeon_room_id.
             _space.Tell(characterId, "OnDungeonValues", "charid", new PyInt(now.DungeonId), values);
             if (state.DreadId > 0)
                 TellDread(characterId, state, operation, before?.InstanceId == instanceId ? before.SiegeShot : null);
         }
+    }
+
+    private Inside? TellRoomChange(long characterId, Inside now, PyDict values)
+    {
+        var before = _inside.GetValueOrDefault(characterId);
+        _inside[characterId] = now with { GateArrival = Math.Max(now.GateArrival, before?.GateArrival ?? 0) };
+        if (before?.InstanceId != now.InstanceId || before.RoomId != now.RoomId)
+        {
+            if (before is not null && before.InstanceId != now.InstanceId)
+                _space.Tell(characterId, "OnExitingDungeon", "shipid", new PyInt(before.DungeonId));
+            _space.Tell(characterId, "OnEnteringDungeonRoom", "shipid", new PyInt(now.DungeonId), new PyInt(now.RoomId),
+                new PyTuple([.. now.Center.Select(value => (PyValue)new PyReal(value))]), new PyInt(now.InstanceId), values);
+        }
+        return before;
     }
 
     /// <summary>The dungeon, room, instance and values of the operation the pilot is in, as the client asks for it at a login (null: in none).</summary>

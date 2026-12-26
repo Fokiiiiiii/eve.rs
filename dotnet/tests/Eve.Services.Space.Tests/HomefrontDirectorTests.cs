@@ -351,6 +351,10 @@ public sealed class HomefrontDirectorTests
         var objective = layout.Rooms.Single(room => room.Index == 1);
 
         await rig.Director.EnteredAsync(instance, Miner, CancellationToken.None, entry);
+        var pocket = Assert.Single(await rig.Director.PocketsAsync(), candidate => candidate.InstanceId == instance);
+        Assert.Single(rig.Space.Messages, message => message.CharacterId == Miner);
+        rig.Director.GateArrived(Miner, pocket, entry, objective);
+        Assert.Equal(2, rig.Space.Messages.Count(message => message.CharacterId == Miner));
         rig.Space.Pilots[AmarrSystem] = [new HomefrontPilot(Miner, objective.EntryPoint)];
         await rig.TickAsync();
 
@@ -375,7 +379,7 @@ public sealed class HomefrontDirectorTests
             {
                 Assert.Equal(("OnDungeonValues", "charid"), (update.Name, update.IdType));
                 Assert.Equal(new PyInt(state.DungeonId), update.Args[0]);
-                Assert.Equal(messages[1].Args[4], update.Args[1]);
+                Assert.Empty(Assert.IsType<PyDict>(messages[1].Args[4]).Entries);
                 var values = Assert.IsType<PyDict>(update.Args[1]).Entries.ToDictionary(field => Assert.IsType<PyStr>(field.Key).Value, field => field.Value);
                 var timer = Assert.IsType<PyDict>(values["timer"]).Entries.ToDictionary(field => Assert.IsType<PyStr>(field.Key).Value, field => Assert.IsType<PyLong>(field.Value).Value);
                 Assert.Equal(1_200_000L * 10_000L, timer["end_time"] - timer["start_time"]);

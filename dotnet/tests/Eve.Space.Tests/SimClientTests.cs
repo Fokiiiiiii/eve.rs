@@ -441,6 +441,26 @@ public class SimClientTests
     }
 
     [Fact]
+    public async Task An_answered_acceleration_gate_notifies_the_warp_listener_before_the_call_returns()
+    {
+        var stream = new GatedWriteStream();
+        stream.ReleaseWrites();
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream), null, null, Patience);
+        var heard = new List<SimMessage>();
+        client.Received += heard.Add;
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        var gate = client.CommandAsync(7, SimCommands.AccelerationGateTransit, [100, 10, 20, 30]);
+        await stream.OutboundWriteStarted.Task.WaitAsync(Patience);
+        var accepted = new SimAccepted(7, SimCommands.AccelerationGateTransit, 5);
+        stream.Reply(accepted);
+
+        Assert.Equal(new CommandReply(true, 5, null), await Within(gate));
+        Assert.Equal(accepted, Assert.Single(heard.OfType<SimAccepted>()));
+    }
+
+    [Fact]
     public async Task A_timed_out_wormhole_jump_still_delivers_its_arrival_after_a_late_reply()
     {
         var stream = new GatedWriteStream();

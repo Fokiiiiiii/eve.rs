@@ -91,6 +91,7 @@ public sealed partial class SpaceSessions
         var systemId = snapshot.Character.SolarSystemId;
         var sessionId = (ulong)session.SessionId;
         Pilot? pilot = null;
+        var naturalBeltsPrepared = false;
 
         var transition = await _transitions.ExecuteAsync(
             token => _ships.UndockAsync(characterId, token, snapshot.Ship.Id),
@@ -127,6 +128,18 @@ public sealed partial class SpaceSessions
                     }
                     throw Notify("Space is not available right now. Try again in a moment.");
                 }
+                if (PrepareBeltsForBindAsync is { } prepareBelts)
+                {
+                    try
+                    {
+                        await prepareBelts(systemId, CancellationToken.None);
+                        naturalBeltsPrepared = true;
+                    }
+                    catch (Exception error)
+                    {
+                        _log?.Invoke($"natural belt preparation for undock in {systemId} failed: {error.Message}");
+                    }
+                }
                 TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
             },
             (result, _) =>
@@ -134,7 +147,7 @@ public sealed partial class SpaceSessions
                 var moved = result.Moved!;
                 var now = FileTimeNow();
                 pilot = new Pilot(session, characterId, moved.Ship.Id, moved.Ship.TypeId,
-                    systemId, now + UndockInvulnerabilityTicks, placeId);
+                    systemId, now + UndockInvulnerabilityTicks, placeId) { PreparedNaturalBeltsSystem = naturalBeltsPrepared ? systemId : 0 };
                 _pilots[sessionId] = pilot;
                 SystemEntered?.Invoke(systemId);
                 WatchPilotSession(session);
@@ -630,7 +643,12 @@ public sealed partial class SpaceSessions
             if (PrepareBeltsForBindAsync is { } prepare &&
                 _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.SimulationScene.InstanceId == 0 &&
                 SolarSystemOf(session) is { } system)
-                await prepare(system, cancellationToken).ConfigureAwait(false);
+            {
+                var preparedAtUndock = pilot.PreparedNaturalBeltsSystem == system;
+                pilot.PreparedNaturalBeltsSystem = 0;
+                if (!preparedAtUndock)
+                    await prepare(system, cancellationToken).ConfigureAwait(false);
+            }
             if (ReadKillMarksAsync is { } readMarks && _pilots.TryGetValue((ulong)session.SessionId, out var active))
             {
                 var count = await readMarks(active.ShipId, cancellationToken).ConfigureAwait(false);

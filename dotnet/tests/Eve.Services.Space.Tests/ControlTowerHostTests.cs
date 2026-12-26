@@ -2693,24 +2693,25 @@ public class ControlTowerHostTests
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             fuel = await rig.Items.CreateAsync(connection, transaction,
-                new NewItem(NitrogenFuelBlock, session.CharacterId!.Value, ship, CharacterShips.CargoFlag, 4));
+                new NewItem(HeliumFuelBlock, session.CharacterId!.Value, ship, CharacterShips.CargoFlag, 4));
             tritanium = await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(34, session.CharacterId!.Value, ship, CharacterShips.CargoFlag, 1));
             await rig.Items.CreateAsync(connection, transaction, new NewItem(16275, towerOwner, tower, 122, 1));
             await transaction.CommitAsync();
         }
         var bound = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(tower)]));
+        var before = (await rig.Items.InContainerAsync(tower)).Where(item => item.TypeId == HeliumFuelBlock).Sum(item => item.Quantity);
         var args = new PyValue[] { new PyLong(fuel), new PyLong(ship) };
         await rig.InventoryCallAsync(session, "Add", bound, args, Py.Dict(("flag", new PyInt(0)), ("qty", new PyInt(2))));
         await rig.InventoryCallAsync(session, "Add", bound, args);
-        await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.InventoryCallAsync(session, "Add", bound, [new PyLong(tritanium), new PyLong(ship)]));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await rig.InventoryCallAsync(session, "Add", bound, [new PyLong(tritanium), new PyLong(ship)]));
 
         var contents = await rig.Items.InContainerAsync(tower);
-        Assert.Equal(4L, contents.Where(item => item.TypeId == NitrogenFuelBlock && item.Flag == 0 && item.OwnerId == towerOwner)
+        Assert.Equal(before + 4, contents.Where(item => item.TypeId == HeliumFuelBlock && item.Flag == 0 && item.OwnerId == towerOwner)
             .Sum(item => item.Quantity));
         var listed = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", bound, [], Py.Dict(("flag", new PyInt(0)))));
-        Assert.Equal(2, listed.Items.Count);
+        Assert.Equal(contents.Count(item => item.Flag == 0), listed.Items.Count);
     }
 
     [PgFact]

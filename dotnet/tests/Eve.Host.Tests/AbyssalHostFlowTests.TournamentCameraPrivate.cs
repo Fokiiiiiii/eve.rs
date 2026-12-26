@@ -60,7 +60,7 @@ public sealed partial class AbyssalHostFlowTests
             var store = new PersistenceTournamentMatches(rig.Source, arenas, rig.Items, deployed, rig.Foundations.Events,
                 simulation, rig.Sde, schema, rig.Foundations.Scheduler, rig.Sessions, space: rig.Space);
             store.RegisterActionHandlers(); await rig.Foundations.Events.PumpAsync();
-            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             var service = new TourneyMgrService(matches: new TourneyMatchCallbacks(store.CreateAsync, store.ReleaseAsync, store.ActionAsync,
                 CameraDetailsAsync: store.CameraDetailsAsync, OtherMatchAsync: store.OtherMatchAsync,
                 ReleaseStampedAsync: store.ReleaseStampedAsync, RemoveRefereeAsync: store.RemoveRefereeAsync));
@@ -144,7 +144,7 @@ public sealed partial class AbyssalHostFlowTests
             Assert.Single(Assert.IsType<PyList>(Assert.IsType<PyTuple>(fancy.Items[3]).Items[1]).Items);
             var outsiderSink = new TournamentWireSink();
             var outsider = new ClientSession(outsiderSink) { SessionId = referee.SessionId + 1, ClientId = referee.ClientId + 1, CharacterId = run.Data.CreatorCharacterId };
-            outsider.Set("solarsystemid", new PyInt(system)); outsider.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            outsider.Set("solarsystemid", new PyInt(system)); outsider.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(
                 TournamentWireRequest(call++, null, new PyStr(oid!), "RemoveSelfFromReferees", new PyLong(matchId)))), outsider));
             Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<PyInt>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(outsiderSink.Packets[^1]).Args).Items[0]).Value);

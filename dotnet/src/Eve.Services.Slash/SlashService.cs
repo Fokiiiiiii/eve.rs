@@ -1,4 +1,5 @@
 using Eve.Macho;
+using Eve.Services.Ships;
 using Eve.Marshal;
 using static Eve.Services.GameMasterRoles;
 
@@ -29,19 +30,29 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
             commands.Add(name, new(roles, async (call, args) => new PyStr(await run(call, args)), audit));
 
         Add("/dmg", Gml | Qa | Admin, (call, argument) => health.DamageAsync(call.Session, argument, call.Cancellation));
-        Add("/heal", Gml | HealSelf | Tournament | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
-        Add("/repair", Gml | HealSelf | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
-        Add("/repairmodules", Gml | HealSelf | Admin, (call, _) => health.RepairModulesAsync(call.Session, call.Cancellation));
+        Add("/heal", Gml | HealSelf | HealOthers | WorldMod | Tournament | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
+        Add("/repair", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
+        Add("/repairmodules", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.RepairModulesAsync(call.Session, argument, call.Cancellation));
         if (death is not null) Add("/deathtest", Gml | Qa | Admin, (call, argument) => death.RunAsync(call.Session, argument, call.Cancellation));
         if (suicide is not null) Add("/suicide", Gml | Qa | Admin, (call, _) => suicide.RunAsync(call.Session, call.Cancellation));
         if (npcs is not null) Add("/npc", Qa | WorldMod | Gmh | Admin, (call, argument) => npcs.RunAsync(call.Session, argument, call.Cancellation));
         if (items is not null)
         {
-            Add("/giveitem", Gmh | Admin, (call, argument) => items.GiveAsync(call.Session, argument, call.Cancellation));
+            Add("/giveitem", Gmh | Admin | Qa, (call, argument) => argument.Contains('|')
+                ? items.GrantMultifitAsync(call.Session, argument, call.Cancellation)
+                : MayChangeOthers(call.Session) ? items.GiveAsync(call.Session, argument, call.Cancellation)
+                : Task.FromResult(NotGameMaster));
             Add("/ship", Gmh | Admin, (call, argument) => items.ShipAsync(call.Session, argument, call.Cancellation, "ship"));
             Add("/giveme", Gmh | Admin, (call, argument) => items.ShipAsync(call.Session, argument, call.Cancellation, "giveme"));
-            commands.Add("/create", new(WorldMod | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
-            commands.Add("/createitem", new(WorldMod | Gmh | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
+            commands.Add("/create", new(Gml | WorldMod | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
+            commands.Add("/createitem", new(Gml | WorldMod | Gmh | Admin, (call, args) => new(items.CreateClientAsync(call.Session, args, call.Cancellation)), true));
+            if (items.HasSpaceContainers)
+            {
+                Add("/fetch", Gml | WorldMod | Admin, (call, argument) =>
+                    items.ChangeContainerAsync(call.Session, argument, StaffContainerAction.Fetch, call.Cancellation));
+                Add("/chowner", WorldMod | Admin, (call, argument) =>
+                    items.ChangeContainerAsync(call.Session, argument, StaffContainerAction.ChangeOwner, call.Cancellation));
+            }
             Add("/fit", Gml | WorldMod | Gmh | Admin, (call, argument) => items.FitAsync(call.Session, argument, call.Cancellation));
             Add("/unfit", Gml | WorldMod | Gmh | Admin, (call, argument) => items.UnfitAsync(call.Session, argument, call.Cancellation));
             Add("/online", Gml | WorldMod | Gmh | Admin, (call, argument) => items.OnlineAsync(call.Session, argument, call.Cancellation));
@@ -50,6 +61,10 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
             Add("/getshipsetup", Gml | WorldMod | Gmh | Admin, (call, argument) => items.GetShipSetupAsync(call.Session, argument, call.Cancellation), audit: false);
             Add("/copyship", WorldMod | Gmh | Admin, (call, argument) => items.CopyShipAsync(call.Session, argument, call.Cancellation));
         }
+        if (skills is not null)
+            Add("/giveallskills", Qa | Gmh | Admin, (call, argument) => argument.Length == 0
+                ? skills.GiveAsync(call.Session, "me all", call.Cancellation, mayChangeOthers: false)
+                : Task.FromResult("Usage: /giveallskills"));
         if (skills is not null) Add("/giveskill", Qa | Gmh | Admin, (call, argument) => skills.GiveAsync(call.Session, argument, call.Cancellation, MayChangeOthers(call.Session)));
         if (skills is not null) Add("/removeskill", Qa | Gmh | Admin, (call, argument) => skills.RemoveAsync(call.Session, argument, call.Cancellation, MayChangeOthers(call.Session)));
         if (entity is not null) Add("/entity", WorldMod | Gmh | Admin, (call, argument) => entity.RunAsync(call.Session, argument, call.Cancellation));
@@ -90,6 +105,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         }
         if (teleport is not null)
         {
+            Add("/moveme", Qa | Gmh | Admin, (call, argument) => teleport.MoveMeAsync(call.Session, argument, call.Cancellation));
             Add("/solar", Gml | WorldMod | Admin, (call, argument) => teleport.SolarAsync(call.Session, argument, call.Cancellation));
             Add("/tele", Gml | WorldMod | Admin, (call, argument) => teleport.TeleAsync(call.Session, argument, call.Cancellation));
             Add("/tr", Gml | WorldMod | Gmh | Admin, (call, argument) => teleport.TrAsync(call.Session, argument, call.Cancellation, MayChangeOthers(call.Session)));

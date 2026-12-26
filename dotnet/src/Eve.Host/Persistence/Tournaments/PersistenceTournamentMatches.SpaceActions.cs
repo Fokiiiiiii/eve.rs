@@ -56,11 +56,17 @@ public sealed partial class PersistenceTournamentMatches
             }
             throw new InvalidOperationException("Tournament cleanup remains pending; retry later.");
         }
-        if (request.Operation is TourneyMatchAction.OverrideMoveRestrict or TourneyMatchAction.OverrideWarpRestrict or TourneyMatchAction.OverrideLockRestrict)
+        if (request.Operation is TourneyMatchAction.OverrideMoveRestrict or TourneyMatchAction.OverrideWarpRestrict or TourneyMatchAction.OverrideLockRestrict or TourneyMatchAction.OverrideDroneRestrict)
         {
             if (request.Arguments.Count != 2) throw new ArgumentException("A restriction value is required.");
             var restricted = request.Arguments[1] switch { PyBool b => b.Value, PyInt i when i.Value is 0 or 1 => i.Value == 1, _ => throw new ArgumentException("Invalid restriction value.") };
-            var column = request.Operation switch { TourneyMatchAction.OverrideMoveRestrict => "restrict_move", TourneyMatchAction.OverrideWarpRestrict => "restrict_warp", _ => "restrict_lock" };
+            var column = request.Operation switch
+            {
+                TourneyMatchAction.OverrideMoveRestrict => "restrict_move",
+                TourneyMatchAction.OverrideWarpRestrict => "restrict_warp",
+                TourneyMatchAction.OverrideDroneRestrict => "restrict_drone",
+                _ => "restrict_lock",
+            };
             var affected = new List<long>();
             await using (var members = new NpgsqlCommand(Q("SELECT character_id FROM {schema}.match_participants WHERE match_id=$1"), c, tx))
             {
@@ -74,7 +80,9 @@ public sealed partial class PersistenceTournamentMatches
                 await using var update = new NpgsqlCommand(Q($"UPDATE {{schema}}.matches SET {column}=$2 WHERE id=$1"), c, tx);
                 update.Parameters.AddWithValue(request.MatchId); update.Parameters.AddWithValue(restricted);
                 await update.ExecuteNonQueryAsync(ct);
+                await PublishUpdateAsync(c, tx, request.MatchId, ct);
                 await tx.CommitAsync(ct);
+                events.Wake();
                 await RefreshTournamentRestrictionsAsync(ct, affected);
             }
             catch { RestrictionNeedsRepair(affected); throw; }
@@ -84,7 +92,7 @@ public sealed partial class PersistenceTournamentMatches
         {
             if (request.Arguments.Count != 3) throw new ArgumentException("Team and beacon are required.");
             var team = TournamentNumber(request.Arguments[1]); var index = TournamentNumber(request.Arguments[2]);
-            if (team is < 0 or > 1 || index < 0) throw new ArgumentException("Invalid team or beacon.");
+            if (team is < 0 or > 1 || index is < 0 or > 3) throw new ArgumentException("Invalid team or beacon.");
             // Participants cannot enter an arena whose physical cleanup region is unknown.
             var region = await ReadPhysicalRegionAsync(checked((int)request.SystemId), ct);
             var arena = (await arenas.ReadSystemsAsync(ct)).SingleOrDefault(x => x.SolarSystemId == request.SystemId)

@@ -36,30 +36,50 @@ public sealed partial class DogmaIMService
         }
     }
 
-    private async Task LoadInSpaceAsync(
+    public async Task<bool> ChangeStaffAmmoAsync(ClientSession session, long shipId, long moduleId,
+        long? chargeId, CancellationToken token)
+    {
+        if (session.CharacterId is not { } owner || session.GetInt("shipid") != shipId) return false;
+        if (session.DockedLocationId is { } location)
+        {
+            var result = chargeId is { } stack
+                ? await ships.LoadAmmoAsync(owner, shipId, [moduleId], [stack], location, token)
+                : await ships.UnloadAmmoAsync(owner, shipId, [moduleId], location, Eve.Inventory.ItemFlags.Hangar, null, token);
+            TellAmmo(session, owner, result);
+            return result is AmmoChanged { Events.Count: > 0 };
+        }
+        if (rounds is null) return false;
+        if (chargeId is null)
+            return await UnloadInSpaceAsync(session, owner, shipId, [moduleId], shipId, CharacterShips.CargoFlag, null, token) is PyList;
+        return await LoadInSpaceAsync(session, owner, shipId, [moduleId], [chargeId.Value], shipId, token);
+    }
+
+    private async Task<bool> LoadInSpaceAsync(
         ClientSession session, long characterId, long shipId, IReadOnlyList<long> moduleIds, IReadOnlyList<long> chargeItemIds, long ammoLocationId,
         CancellationToken cancellationToken, long? sourceOwnerId = null)
     {
+        var accepted = false;
         foreach (var plan in await ships.PlanReloadsAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken,
             sourceOwnerId: sourceOwnerId))
         {
             if (plan.ReloadMs <= 0)
             {
-                await ReloadAsync(session, characterId, plan, null, CancellationToken.None);
+                accepted |= await ReloadAsync(session, characterId, plan, null, CancellationToken.None);
             }
             else
             {
-                StartReload(session, characterId, plan);
+                accepted |= StartReload(session, characterId, plan);
             }
         }
+        return accepted;
     }
 
     /// <summary>The client is told the module is reloading until a moment and that a charge is being loaded; the rounds move when the time has run.</summary>
-    private void StartReload(ClientSession session, long characterId, ReloadPlan plan, bool automatic = false)
+    private bool StartReload(ClientSession session, long characterId, ReloadPlan plan, bool automatic = false)
     {
         if (!_reloads.TryAdd(plan.ModuleId, plan))
         {
-            return; // it is waiting for one already
+            return false; // it is waiting for one already
         }
         var now = Py.FileTimeFromUnixMs(nowUnixMs());
         var readyAt = Py.FileTimeFromUnixMs(nowUnixMs() + plan.ReloadMs);
@@ -82,13 +102,14 @@ public sealed partial class DogmaIMService
                 log?.Invoke($"the reload of module {plan.ModuleId} could not be done: {error.Message}");
             }
         });
+        return true;
     }
 
     /// <summary>
     /// The rounds move from the hold into the module and the client is told what changed, last that the module is ready (<paramref name="readyAt"/>: the moment it was told).
     /// A gun that runs is given what the simulation adds to the rounds it has; one the hold could not give all of gives the rest back.
     /// </summary>
-    private async Task ReloadAsync(ClientSession session, long characterId, ReloadPlan plan, long? readyAt, CancellationToken cancellationToken, bool automatic = false)
+    private async Task<bool> ReloadAsync(ClientSession session, long characterId, ReloadPlan plan, long? readyAt, CancellationToken cancellationToken, bool automatic = false)
     {
         ShipOutcome outcome = new NothingHappened();
         var answered = false;
@@ -98,7 +119,7 @@ public sealed partial class DogmaIMService
                 && (ammoContainerSourceOwner is not { } resolveOwner
                     || await resolveOwner(session, characterId, plan.ShipId, sourceLocationId, cancellationToken) != plan.SourceOwnerId))
             {
-                return;
+                return false;
             }
             if (await ships.ReloadRoomAsync(characterId, plan, cancellationToken) is { } room)
             {
@@ -135,6 +156,7 @@ public sealed partial class DogmaIMService
         }
         if (outcome is Reloaded reloaded)
             await RefreshGuidanceAfterAmmoChangeAsync(session, reloaded.Changed).ConfigureAwait(false);
+        return outcome is Reloaded { Changed.Events.Count: > 0 };
     }
 
     /// <summary>1 once this service listens to the guns that run dry (<see cref="ListeningForDryGuns"/>).</summary>

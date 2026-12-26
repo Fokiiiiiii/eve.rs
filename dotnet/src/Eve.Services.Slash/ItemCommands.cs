@@ -9,12 +9,11 @@ using Eve.Ships;
 namespace Eve.Services.Slash;
 
 /// <summary>
-/// The game master's item commands of a docked pilot: <c>/giveitem &lt;item name|typeID&gt; [amount]</c> (items into the station hangar), <c>/fit me &lt;module&gt;</c> (a module,
-/// made if the cargo hold has none, fitted to the first slot that suits) and <c>/unfit me &lt;module name|typeID|itemID|all&gt;</c> (fitted modules back to the hangar).
-/// Their words are the reference's (<c>services/chat/commands/itemSeeding.js</c> and <c>fitModule.js</c>, ADR 0009). The reference also serves a pilot in space; here the
+/// Staff inventory and fitting commands for ships in the caller's hangar or active in space.
 /// </summary>
 public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips ships, DogmaStatic statics, Func<long> nowUnixMs,
-    ISpaceModules? modules = null, Func<ClientSession, CancellationToken, ValueTask>? hangarChanged = null, PgItemStore? inventory = null, ISpaceContainers? containers = null)
+    ISpaceModules? modules = null, Func<ClientSession, CancellationToken, ValueTask>? hangarChanged = null, PgItemStore? inventory = null, ISpaceContainers? containers = null,
+    Func<ClientSession, long, long, long?, CancellationToken, Task<bool>>? changeAmmo = null)
 {
     /// <summary>The categories the command makes one item of for each in the amount: ships and blueprints.</summary>
     private static readonly HashSet<int> SingletonCategories = [6, 9];
@@ -49,6 +48,48 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
     public Task<string> CreateAsync(ClientSession session, string argument, CancellationToken cancellationToken) =>
         GiveCoreAsync(session, argument, cancellationToken, create: true);
 
+    internal bool HasSpaceContainers => containers is not null;
+
+    public async Task<string> ChangeContainerAsync(ClientSession session, string argument, StaffContainerAction action, CancellationToken token)
+    {
+        var parts = argument.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        long owner = 0;
+        if (parts.Length != (action == StaffContainerAction.ChangeOwner ? 2 : 1) ||
+            !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0 ||
+            (parts.Length == 2 && (!long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out owner) || owner <= 0)))
+            return action == StaffContainerAction.ChangeOwner ? "Usage: /chowner <itemID> <characterID>" : "Usage: /fetch <itemID>";
+        if (containers is null || !await containers.ChangeContainerAsync(session, action, id, owner, token))
+            return "No matching container or wreck in this system.";
+        return action == StaffContainerAction.ChangeOwner ? $"Transferred {id} to {owner}." : $"Fetched {id}.";
+    }
+
+    public async Task<string> GrantMultifitAsync(ClientSession session, string argument, CancellationToken token)
+    {
+        if (session.CharacterId is not { } character || session.DockedLocationId is not { } location)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Dock before requesting a multifit grant.")));
+
+        var quantities = new Dictionary<int, long>();
+        foreach (var entry in argument.Split(','))
+        {
+            if (entry.Split('|') is not [var typeText, var countText] ||
+                !int.TryParse(typeText, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId) || typeId <= 0 ||
+                !long.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity) ||
+                quantity <= 0 || quantity > MaxItemAmount - quantities.GetValueOrDefault(typeId))
+                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Expected typeID|quantity pairs.")));
+            quantities[typeId] = quantities.GetValueOrDefault(typeId) + quantity;
+        }
+        await statics.EnsureTypesAsync([.. quantities.Keys], token);
+        if (quantities.Keys.Any(id => statics.Type(id) is null))
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unknown multifit item type.")));
+        if (await ships.GrantMultifitAsync(character, location, quantities, token) is not { } changes)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The hangar is no longer available.")));
+        foreach (var change in changes)
+            ShipNotifications.SendItemChange(session, change, item => DogmaInfoRow(item));
+        if (hangarChanged is not null)
+            await hangarChanged(session, token);
+        return $"Granted {changes.Count} multifit stacks.";
+    }
+
     public async Task<PyValue> CreateClientAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         var itemIds = new List<long>();
@@ -69,7 +110,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(error ?? "Item not found.")));
         await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
         if (await ships.LoadShipAsync(owner, target, cancellationToken) is not { } ship ||
-            (target != session.GetInt("shipid") && (session.DockedLocationId is not { } location || ship.Ship.LocationId != location)) ||
+            !CanModify(session, ship) || statics.Type(ship.Ship.TypeId)?.CategoryId != ShipCategory ||
             await ships.CreateInShipCargoAsync(owner, target, type.TypeId, amount, cancellationToken, merge: type.CategoryId != ShipCategory, checkCapacity: true) is not { } changes)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The target ship is unavailable or its cargo hold cannot fit these items.")));
         foreach (var change in changes)
@@ -133,7 +174,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
             return $"Select a character before using {command}.";
         }
         await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
-        if (create && session.GetInt("stationid") is null)
+        if (create && session.DockedLocationId is null)
         {
             if (session.GetInt("shipid") is not { } shipId)
             {
@@ -155,7 +196,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
             }
             return $"{Count(amount)}x {type.Name}{(type.Published ? "" : " [unpublished]")} was added to your ship's cargo hold.";
         }
-        if (session.GetInt("stationid") is null && !create)
+        if (session.DockedLocationId is null && !create)
         {
             return "You must be docked before using /giveitem.";
         }
@@ -276,6 +317,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
     {
         var text = argument.Trim();
         var me = text.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
+        if (me.Length > 0) me[0] = me[0].Trim('"');
         if (me.Length < 2 || (!me[0].Equals("me", StringComparison.OrdinalIgnoreCase) &&
             !long.TryParse(me[0], NumberStyles.None, CultureInfo.InvariantCulture, out _)))
         {
@@ -300,18 +342,46 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
             : await ships.LoadShipAsync(character, long.Parse(me[0], CultureInfo.InvariantCulture), cancellationToken);
         if (snapshot is null)
             return "Board a ship before using /fit me.";
-        if (session.DockedLocationId != snapshot.Ship.LocationId || snapshot.Ship.Flag != ItemFlags.Hangar)
-            return "The selected ship must be docked at your location before fitting.";
+        if (!CanModify(session, snapshot) || statics.Type(snapshot.Ship.TypeId)?.CategoryId != ShipCategory)
+            return "The ship must be docked here or be your active ship in space.";
 
         var (type, amount, error) = await ItemAmountAsync(query, cancellationToken);
         if (type is null)
             return error ?? "Module lookup failed.";
-        if (type.CategoryId == ChargeCategory && requestedFlag is { } chargeFlag)
+        await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
+        if (type.CategoryId == 18 && requestedFlag is null)
         {
-            if (snapshot.Fitted.FirstOrDefault(module => module.Flag == chargeFlag) is not { } launcher)
-                return "There is no module in the selected slot.";
+            if (await ships.CreateInShipCargoAsync(character, snapshot.Ship.Id, type.TypeId, amount, cancellationToken,
+                checkCapacity: true, flag: CharacterShips.DroneBayFlag) is not { } drones)
+                return "The drone bay cannot fit the requested drones.";
+            foreach (var change in drones)
+                ShipNotifications.SendItemChange(session, change, item => DogmaInfoRow(item));
+            return $"Added {amount}x {type.Name} to the drone bay.";
+        }
+        if (type.CategoryId == ChargeCategory)
+        {
+            if (statics.Type(type.TypeId) is not { } chargeType ||
+                snapshot.Fitted.FirstOrDefault(module => (requestedFlag is null || module.Flag == requestedFlag) &&
+                    statics.Type(module.TypeId) is { } launcherType && AmmoRules.Capacity(statics, launcherType, chargeType) > 0)
+                is not { } launcher)
+                return "No compatible module in the selected fitting.";
+            var chargeFlag = launcher.Flag;
+            if (session.DockedLocationId is null)
+            {
+                if (changeAmmo is null) return "Space reloads are unavailable.";
+                if (await ships.CreateInShipCargoAsync(character, snapshot.Ship.Id, type.TypeId, amount,
+                    cancellationToken, checkCapacity: true) is not { Count: > 0 } cargo)
+                    return "There is no room for the charges in the cargo hold.";
+                foreach (var stack in cargo)
+                    ShipNotifications.SendItemChange(session, stack, item => DogmaInfoRow(item));
+                return await changeAmmo(session, snapshot.Ship.Id, launcher.Id, cargo[0].After.Id, cancellationToken)
+                    ? $"Reload requested for slot {chargeFlag}." : "The charges remain in your cargo hold.";
+            }
             if (await GrantToHangarWithChangesAsync(character, session, type, amount, false, cancellationToken) is not { } stacks)
                 return "Could not create the requested charges.";
+            if (changeAmmo is not null)
+                return await changeAmmo(session, snapshot.Ship.Id, launcher.Id, stacks[0].After.Id, cancellationToken)
+                    ? $"Loaded {type.Name} into slot {chargeFlag}." : "The charges remain in your hangar.";
             if (await ships.LoadAmmoAsync(character, snapshot.Ship.Id, [launcher.Id], [.. stacks.Select(stack => stack.After.Id)],
                 snapshot.Ship.LocationId, cancellationToken) is not AmmoChanged loaded)
                 return "Could not load the selected module. The charges remain in your hangar.";
@@ -320,17 +390,12 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
         }
         if (amount != 1)
             return "A fitting slot takes one module at a time.";
-        await statics.EnsureTypesAsync([type.TypeId], cancellationToken);
         if (type.CategoryId is not (ModuleCategory or SubsystemCategory) || statics.Type(type.TypeId) is not { } def || Slots.FamilyOfType(def) is not { } family)
         {
             return $"{type.Name} is not a fittable module.";
         }
-        if (await ships.GrantAsync(character, type.TypeId, 1, singleton: true, cancellationToken) is not { Count: 1 } granted)
-        {
-            return "Module fitting failed: NOT_DOCKED.";
-        }
-        var module = granted[0].After;
-        var outcome = await ships.MoveAsync(character, module.Id, snapshot.Ship.LocationId, snapshot.Ship.Id, requestedFlag, null, cancellationToken);
+        var outcome = await ships.FitNewModuleAsync(character, snapshot.Ship.Id, type.TypeId, requestedFlag,
+            session.DockedLocationId, (int?)session.GetInt("solarsystemid"), cancellationToken);
         switch (outcome)
         {
             case ShipChanged changed:
@@ -338,7 +403,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
                 var fittedFlag = changed.Items.Count > 0 ? changed.Items[0].After.Flag : 0;
                 // the module is put online when the ship has the power and the processing for it (resolveFitOnlineState); else it stays offline and the reply says why
                 var offline = "";
-                switch (await ships.SetOnlineAsync(character, snapshot.Ship.Id, module.Id, true, cancellationToken))
+                switch (await ships.SetOnlineAsync(character, snapshot.Ship.Id, changed.ItemId, true, cancellationToken))
                 {
                     case ShipChanged online:
                         ShipNotifications.Send(session, character, online, item => DogmaInfoRow(item), Py.FileTimeFromUnixMs(nowUnixMs()));
@@ -350,20 +415,18 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
                         offline = " Fitted offline: NOT_ENOUGH_POWER.";
                         break;
                 }
+                if (session.DockedLocationId is null && modules is not null)
+                    await modules.RefreshShipAsync(session, cancellationToken);
                 return $"Created and fitted {type.Name} to {snapshot.Ship.CustomName ?? statics.Type(snapshot.Ship.TypeId)?.Name ?? "your ship"} ({FamilyName(family)} slot, flag {fittedFlag}).{offline}";
             case ShipRefused { Reason: ShipRefusal.NoSuitableSlot }:
-                await ships.DeleteItemAsync(character, module.Id, cancellationToken);
                 return $"No free compatible {FamilyName(family)} slot for {type.Name}.";
             case ShipRefused refused:
-                await ships.DeleteItemAsync(character, module.Id, cancellationToken);
                 return $"Cannot fit {type.Name}: {(refused.Fit?.Error.ToString() ?? refused.Reason.ToString()).ToUpperInvariant()}.";
             default:
-                await ships.DeleteItemAsync(character, module.Id, cancellationToken);
                 return $"Module fitting failed: NOTHING_HAPPENED.";
         }
     }
 
-    /// <summary><c>/unfit me &lt;module name|typeID|itemID|all&gt;</c>.</summary>
     /// <summary>
     /// <c>/online &lt;me|shipID&gt;</c>: every fitted module of the ship that has the online effect is put online, as the client's own online-all does
     /// (the loop of <c>cmd_online</c>). A module that is already online is left as it is; a module that cannot go online says why.
@@ -372,10 +435,12 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
     public async Task<string> OnlineAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } character) return "Select a character before using /online.";
-        var target = argument.Trim();
+        var target = argument.Trim().Trim('"');
         if (target.Length == 0) return "Usage: /online <me|shipID>";
-        if (await ships.LoadAsync(character, cancellationToken) is not { } snapshot) return "Active ship not found for this character.";
-        if (!target.Equals("me", StringComparison.OrdinalIgnoreCase) && target != snapshot.Ship.Id.ToString(CultureInfo.InvariantCulture))
+        var snapshot = target.Equals("me", StringComparison.OrdinalIgnoreCase)
+            ? await ships.LoadAsync(character, cancellationToken)
+            : TargetShip(session, target) is { } id ? await ships.LoadShipAsync(character, id, cancellationToken) : null;
+        if (snapshot is null || !CanModify(session, snapshot))
             return $"Ship not found: {target}.";
 
         var candidates = snapshot.Fitted.Where(module => statics.Type(module.TypeId)?.EffectIds.Contains(BuiltInEffects.Online) == true).ToList();
@@ -498,26 +563,26 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
         }
     }
 
+    private static bool CanModify(ClientSession session, ShipSnapshot snapshot) =>
+        snapshot.Ship.OwnerId == session.CharacterId && (session.DockedLocationId is { } location
+            ? snapshot.Ship.Flag == ItemFlags.Hangar && snapshot.Ship.LocationId == location
+            : snapshot.Ship.Flag == ItemFlags.InSpace && snapshot.Ship.Id == session.GetInt("shipid") &&
+              snapshot.Ship.LocationId == session.GetInt("solarsystemid"));
+
     public async Task<string> UnfitAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         var text = argument.Trim();
         var me = text.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries);
-        if (me.Length < 2 || !me[0].Trim('"', '\'').Equals("me", StringComparison.OrdinalIgnoreCase))
-        {
-            return "Usage: /unfit me <module name|typeID|itemID|all>";
-        }
+        if (me.Length > 0) me[0] = me[0].Trim('"');
+        if (me.Length < 2)
+            return "Usage: /unfit <me|shipID> <module name|typeID|itemID|all>";
         if (session.CharacterId is not { } character)
-        {
             return "Select a character before using /unfit me.";
-        }
-        if (await ships.LoadAsync(character, cancellationToken) is not { } snapshot)
-        {
-            return "Board a ship before using /unfit me.";
-        }
-        if (session.GetInt("stationid") is null || snapshot.Ship.Flag != ItemFlags.Hangar)
-        {
-            return "Your active ship must be docked before using /unfit me.";
-        }
+        var snapshot = me[0].Equals("me", StringComparison.OrdinalIgnoreCase)
+            ? await ships.LoadAsync(character, cancellationToken)
+            : TargetShip(session, me[0]) is { } id ? await ships.LoadShipAsync(character, id, cancellationToken) : null;
+        if (snapshot is null || !CanModify(session, snapshot))
+            return "The ship must be docked here or be your active ship in space.";
         var query = me[1].Trim().Trim('"', '\'').Trim();
         List<Item> targets;
         if (query.Equals("all", StringComparison.OrdinalIgnoreCase))
@@ -548,13 +613,25 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
         var done = new List<string>();
         foreach (var module in targets)
         {
-            var outcome = await ships.MoveAsync(character, module.Id, snapshot.Ship.Id, snapshot.Ship.LocationId, null, null, cancellationToken);
+            if (snapshot.ChargeOf(module) is not null && (changeAmmo is null ||
+                !await changeAmmo(session, snapshot.Ship.Id, module.Id, null, cancellationToken)))
+                continue;
+            if (session.DockedLocationId is null && modules is not null &&
+                await modules.OfflineAsync(session, module.Id, cancellationToken) is not { Ok: true })
+                continue;
+            var outcome = await ships.MoveAsync(character, module.Id, snapshot.Ship.Id,
+                session.DockedLocationId ?? snapshot.Ship.Id, session.DockedLocationId is null ? ItemFlags.Cargo : ItemFlags.Hangar,
+                null, cancellationToken);
             if (outcome is ShipChanged changed)
             {
                 ShipNotifications.Send(session, character, changed, item => DogmaInfoRow(item), Py.FileTimeFromUnixMs(nowUnixMs()));
                 done.Add($"{statics.Type(module.TypeId)?.Name ?? module.TypeId.ToString(CultureInfo.InvariantCulture)} from slot {module.Flag}");
             }
         }
-        return done.Count == 0 ? "Nothing was unfitted." : $"Unfitted {string.Join(", ", done)} to your hangar.";
+        if (done.Count == 0) return "Nothing was unfitted.";
+        if (session.DockedLocationId is null && modules is not null)
+            await modules.RefreshShipAsync(session, cancellationToken);
+        var destination = session.DockedLocationId is null ? "cargo hold" : "hangar";
+        return $"Unfitted {string.Join(", ", done)} to your {destination}.";
     }
 }

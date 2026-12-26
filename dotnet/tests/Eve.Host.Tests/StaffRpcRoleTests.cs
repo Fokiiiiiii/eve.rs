@@ -204,6 +204,28 @@ public sealed class StaffRpcRoleTests
     }
 
     [Fact]
+    public async Task Staff_menu_commands_reject_an_ordinary_account_before_accessing_state()
+    {
+        IService service = new SlashService(new ShipHealthCommands(null!, null!, () => 0),
+            items: new ItemCommands(null!, null!, null!, () => 0, containers: new HostServerTests.WireContainers()),
+            skills: new SkillCommands(null!, null!, null!, null!, null!), teleport: new TeleportCommands(null!),
+            spawn: new SpawnCommands(null!, null!));
+        foreach (var command in new[]
+        {
+            "/getshipsetup 7", "/copyship 7 1", "/create 601 1", "/createitem 601 1", "/fit me 123",
+            "/online 7", "/unfit me all", "/load me 123 4", "/unload me 123", "/heal 7 0",
+            "/repairmodules 7", "/fetch 7", "/chowner 7 42", "/spawn \"Cargo Container\"",
+            "/giveitem 601|1,123|4", "/giveallskills", "/moveme",
+        })
+            Assert.Equal(new PyStr(SlashService.NotGameMaster),
+                await service.CallAsync(Call("SlashCmd", 0, [new PyStr(command)])));
+        Assert.Equal(new PyStr(SlashService.NotGameMaster),
+            await service.CallAsync(Call("SlashCmd", GameMasterRoles.HealSelf, [new PyStr("/repairmodules 7")])));
+        Assert.Equal(new PyStr(SlashService.NotGameMaster),
+            await service.CallAsync(Call("SlashCmd", GameMasterRoles.Gml, [new PyStr("/chowner 7 42")])));
+    }
+
+    [Fact]
     public async Task Public_qa_exposes_only_the_callers_character_id_to_an_ordinary_session()
     {
         var attempts = 0;

@@ -10,7 +10,7 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
-    private sealed class WireContainers : ISpaceContainers
+    internal sealed class WireContainers : ISpaceContainers
     {
         public List<long> LaunchedItems { get; } = [];
         public List<long> JettisonRequests { get; } = [];

@@ -71,7 +71,7 @@ public sealed partial class AbyssalHostFlowTests
             session.Set("solarsystemid", PyNone.Instance);
             session.Set("solarsystemid2", new PyInt(stationData.SolarSystemId));
             session.Set("locationid", new PyLong(station));
-            session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            session.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             rig.Sessions.Enter(character, session);
             await rig.Space.OnCharacterEnteredAsync(session, character, CancellationToken.None);
 

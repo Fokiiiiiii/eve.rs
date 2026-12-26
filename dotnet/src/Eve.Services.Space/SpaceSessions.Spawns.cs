@@ -63,6 +63,27 @@ public sealed partial class SpaceSessions : ISpaceSpawns
     private async Task<IReadOnlyList<double>?> PlaceAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
         await ScenePositionOfAsync(session, shipId, cancellationToken) is { } at ? [at.X, at.Y, at.Z] : null;
 
+    public async Task<bool> RemoveGridEntityAsync(ClientSession session, long id, CancellationToken token)
+    {
+        GameMasterRoles.Require(session, GameMasterRoles.HealOthers | GameMasterRoles.Admin);
+        if (SolarSystemOf(session) is not { } system || !IsInPublicSystem(session, system) ||
+            id == ShipIdOf(session) || await ScenePositionOfAsync(session, id, token) is null ||
+            !IsInPublicSystem(session, system))
+            return false;
+
+        if (_drones?.DamageOwnerOf(id) is { } drone && drone.SolarSystemId == system)
+            return await _sim.QueueOneWayAsync(new SimDestroy(id, SimCredit.Nobody), token);
+
+        bool Shuttle(int typeId) => _statics.Type(typeId) is { } type &&
+            _statics.GroupName(type.GroupId).Equals("Shuttle", StringComparison.OrdinalIgnoreCase);
+        if (_spawned.TryGetValue(id, out var spawned) && spawned.SolarSystemId == system && Shuttle(spawned.TypeId))
+            return await RemoveAsync([id], token) == 1;
+        if (_ejectedShips.TryGetValue(id, out var hull) && hull.SolarSystemId == system &&
+            !hull.CombatLogoff && hull.StructureControlSessionId is null && Shuttle(hull.ShipTypeId))
+            return await _sim.QueueOneWayAsync(new SimDestroy(id, SimCredit.Nobody), token);
+        return false;
+    }
+
     public async Task<int> RemoveAsync(IReadOnlyList<long> shipIds, CancellationToken cancellationToken)
     {
         var removed = 0;

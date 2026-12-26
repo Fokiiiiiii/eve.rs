@@ -38,6 +38,8 @@ public sealed partial class TourneyMgrService
     public ValueTask<PyValue> OverrideMoveRestrict(ServiceCall call) => ActionAsync(call, TourneyMatchAction.OverrideMoveRestrict);
     [Method("OverrideWarpRestrict")]
     public ValueTask<PyValue> OverrideWarpRestrict(ServiceCall call) => ActionAsync(call, TourneyMatchAction.OverrideWarpRestrict);
+    [Method("OverrideDroneRestrict")]
+    public ValueTask<PyValue> OverrideDroneRestrict(ServiceCall call) => ActionAsync(call, TourneyMatchAction.OverrideDroneRestrict);
     [Method("OverrideLockRestrict")]
     public ValueTask<PyValue> OverrideLockRestrict(ServiceCall call) => ActionAsync(call, TourneyMatchAction.OverrideLockRestrict);
 
@@ -57,7 +59,7 @@ public sealed partial class TourneyMgrService
     private ValueTask<PyValue> ActionAsync(ServiceCall call, TourneyMatchAction operation)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
-            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff) ||
+            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||
             call.Session.GetInt("solarsystemid") != binding.SystemId)
             throw MachoErrors.ThrowUserError("UnMachoDestination");
@@ -65,7 +67,7 @@ public sealed partial class TourneyMgrService
             throw new ArgumentException("Invalid tournament match ID.");
         var spaceOperation = operation is TourneyMatchAction.TeleportPlayers or TourneyMatchAction.ReturnTeamPlayers or
             TourneyMatchAction.ReturnAllPlayers or TourneyMatchAction.TeleportRefHome or TourneyMatchAction.CleanupGrid or
-            TourneyMatchAction.OverrideMoveRestrict or TourneyMatchAction.OverrideWarpRestrict or TourneyMatchAction.OverrideLockRestrict;
+            TourneyMatchAction.OverrideMoveRestrict or TourneyMatchAction.OverrideWarpRestrict or TourneyMatchAction.OverrideLockRestrict or TourneyMatchAction.OverrideDroneRestrict;
         var rosterOperation = operation is TourneyMatchAction.UpdateFleetDetails or TourneyMatchAction.LockMemberList or
             TourneyMatchAction.UnlockMemberList or TourneyMatchAction.AddPlayer or TourneyMatchAction.RemovePlayer or TourneyMatchAction.OverrideError;
         var action = (operation == TourneyMatchAction.TeleportRefHome ? matches?.RefHomeAsync :

@@ -73,7 +73,7 @@ public sealed partial class PersistenceTournamentMatches
     public async ValueTask NominateFleetAsync(TourneyFleetNominationRequest request, CancellationToken ct)
     {
         if (sessions?.Of(request.CandidateId) is not { } target || target.SessionId <= 0 ||
-            request.Session.CharacterId is not { } refereeId || !GameMasterRoles.Has(request.Session, GameMasterRoles.Staff))
+            request.Session.CharacterId is not { } refereeId || !GameMasterRoles.Has(request.Session, GameMasterRoles.Tournament))
             throw new InvalidOperationException("Candidate or referee is unavailable.");
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);

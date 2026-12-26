@@ -50,7 +50,7 @@ public sealed class TournamentFleetConsentTests
             store.RegisterFleetHandlers();
             await events.PumpAsync();
             var referee = new ClientSession { SessionId = 10, CharacterId = 100 };
-            referee.Set("accountRole", new PyLong(GameMasterRoles.Staff)); referee.Set("solarsystemid", new PyInt(30000142));
+            referee.Set("accountRole", new PyLong(GameMasterRoles.Tournament)); referee.Set("solarsystemid", new PyInt(30000142));
             var sink = new Sink(); var member = new ClientSession { SessionId = 21, CharacterId = 201, Sink = sink }; sessions.Enter(201, member);
             var other = new ClientSession { SessionId = 22, CharacterId = 202 }; sessions.Enter(202, other);
             var request = new TourneyFleetNominationRequest(1, 0, 201, 30000142, "N=1:1", referee, 50);

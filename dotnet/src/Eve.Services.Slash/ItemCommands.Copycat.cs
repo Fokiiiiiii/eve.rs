@@ -11,9 +11,12 @@ public sealed partial class ItemCommands
 {
     private static readonly SlotFamily[] DnaRacks = [SlotFamily.High, SlotFamily.Medium, SlotFamily.Low, SlotFamily.Rig, SlotFamily.Subsystem];
 
-    private static long? TargetShip(ClientSession session, string text) =>
-        text.Equals("me", StringComparison.OrdinalIgnoreCase) ? session.GetInt("shipid") :
-        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+    private static long? TargetShip(ClientSession session, string text)
+    {
+        text = text.Trim('"');
+        return text.Equals("me", StringComparison.OrdinalIgnoreCase) ? session.GetInt("shipid") :
+            long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+    }
 
     public async Task<string> CreateBlueprintAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
@@ -81,7 +84,7 @@ public sealed partial class ItemCommands
         var docked = session.DockedLocationId;
         if (session.CharacterId is not { } owner ||
             await ships.LoadShipAsync(owner, shipId, cancellationToken) is not { } snapshot ||
-            (docked is { } location ? snapshot.Ship.LocationId != location : session.GetInt("shipid") != shipId))
+            !CanModify(session, snapshot) || statics.Type(snapshot.Ship.TypeId)?.CategoryId != ShipCategory)
             return "The target ship must be docked here or be your active ship in space.";
 
         if (inventory is null)

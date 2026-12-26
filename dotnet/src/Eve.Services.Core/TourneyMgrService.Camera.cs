@@ -27,7 +27,7 @@ public sealed partial class TourneyMgrService
     public ValueTask<PyValue> IsOtherMatchInProgress(ServiceCall call)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
-            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff) ||
+            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.GetInt("solarsystemid") != binding.SystemId || call.Args.Count != 0 || call.Kwargs is not PyNone)
             throw MachoErrors.ThrowUserError("UnMachoDestination");
         var read = matches?.OtherMatchAsync ?? throw new InvalidOperationException("Tournament match query is not wired.");
@@ -38,7 +38,7 @@ public sealed partial class TourneyMgrService
     public async ValueTask<PyValue> RemoveSelfFromReferees(ServiceCall call)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
-            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff) ||
+            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.GetInt("solarsystemid") != binding.SystemId || call.Args.Count != 1 ||
             Positive(call.Arg(0)) is not { } matchId || call.Kwargs is not PyNone)
             throw MachoErrors.ThrowUserError("UnMachoDestination");

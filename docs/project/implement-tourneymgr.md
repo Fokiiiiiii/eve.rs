@@ -20,6 +20,12 @@ The client-side calls and consumed shapes are:
 
 The full referee moniker/bound-object method inventory, argument observations and existing per-call coverage are retained in `EVE_RS_COVERAGE.csv` (RPC-02705–RPC-02745 plus RPC-02845–RPC-02849). The client creates a match with six positional arguments at `tournamentRefereeTools.py:817-824`; autoban startup uses the two positional arguments and three named values at `:1028-1030`. Camera callers are in `eve/client/script/ui/extras/form_tournament.py:130-141,243-263,333,615-620`. No `OnRemovalAsRef` caller exists in the whole client tree search; this audit does not infer a notification producer from that name.
 
+## Staff access and referee controls
+
+The referee and camera monikers require the account's `TOURNAMENT` role at bind time and on subsequent calls. Camera data also requires the bound session to be in the public arena system. A spectator cannot change a match without its referee registration. The unbound `QueryShipList`, `BanShip` and `ExecuteMemberChange` calls retain the competitor paths described below.
+
+`tournamentRefereeTools.py` lines 626–637 and 998–1067 supply the clock choices and read the restriction flags from `ProcessTournamentMatchUpdate`. The server stores the drone switch beside movement, warp and lock restrictions. The existing participant projection checks it before launching a drone. The role and clock checks were exercised without a database. The database, simulation and graphical client paths remain unverified.
+
 ## State, errors and notifications
 
 Queries are read-only and have no mutation notifications. The production query callback is connected; an absent tournament row is represented by the service's documented empty/default fallback rather than a fabricated tournament.

@@ -17,6 +17,7 @@ public sealed partial class CharacterShips
             return null;
 
         var changes = new List<ItemChanged>();
+        var copies = new Dictionary<long, long>();
         var pending = new Queue<(long Source, long Copy)>();
         pending.Enqueue((shipId, await CopyAsync(ship, locationId)));
         while (pending.TryDequeue(out var pair))
@@ -28,6 +29,8 @@ public sealed partial class CharacterShips
                 pending.Enqueue((child.Id, await CopyAsync(child, pair.Copy)));
             }
         }
+        await items.Mutations.CopyAsync(connection, transaction, copies, cancellationToken);
+        await modules.CopyFittingAsync(connection, transaction, shipId, copies, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return changes;
 
@@ -37,6 +40,7 @@ public sealed partial class CharacterShips
                 original.TypeId, characterId, destination, original.Flag, original.Quantity, original.Singleton,
                 original.CustomName, BlueprintCopy: original.BlueprintCopy, BlueprintRuns: original.BlueprintRuns,
                 MaterialEfficiency: original.MaterialEfficiency, TimeEfficiency: original.TimeEfficiency), cancellationToken);
+            copies.Add(original.Id, id);
             changes.Add(new ItemChanged(original with
             {
                 Id = id, LocationId = destination, BlueprintLocked = false, CustomInfo = null,

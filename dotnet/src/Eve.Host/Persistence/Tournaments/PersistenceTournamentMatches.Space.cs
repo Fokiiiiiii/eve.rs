@@ -45,6 +45,8 @@ public sealed partial class PersistenceTournamentMatches
                 CHECK ((original_x IS NULL AND original_y IS NULL AND original_z IS NULL) OR
                        (original_x IS NOT NULL AND original_y IS NOT NULL AND original_z IS NOT NULL))
             );
+            """), new Eve.Data.Migration("0027_tournament_drone_restriction", """
+            ALTER TABLE matches ADD COLUMN restrict_drone boolean NOT NULL DEFAULT false;
             """)], ct);
 
     private async Task EnsureNoParticipantsAsync(NpgsqlConnection connection, NpgsqlTransaction tx, long matchId, CancellationToken ct)

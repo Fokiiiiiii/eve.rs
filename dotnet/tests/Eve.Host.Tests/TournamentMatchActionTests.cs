@@ -68,7 +68,7 @@ public sealed class TournamentMatchActionTests
             sessions.Enter(100, session);
             await events.PumpAsync();
             session.Set("solarsystemid", new PyInt(30000142));
-            session.Set("accountRole", new PyLong(GameMasterRoles.Staff));
+            session.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             TourneyMatchActionRequest Request(TourneyMatchAction action, params PyValue[] tail) =>
                 new(action, 1, [new PyInt(1), .. tail], PyNone.Instance, 30000142, "N=1:1", session);
             async Task<PyValue> Run(TourneyMatchAction action, params PyValue[] tail) =>

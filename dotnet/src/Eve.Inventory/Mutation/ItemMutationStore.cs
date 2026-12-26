@@ -66,6 +66,16 @@ public sealed class ItemMutationStore
             Serialize(record.Multipliers), Serialize(record.BaseValues), Serialize(record.MutatedValues), Serialize(record.RollFractions));
     }
 
+    public Task CopyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IReadOnlyDictionary<long, long> copies, CancellationToken cancellationToken) =>
+        Sql.ExecuteAsync(connection, transaction, Q("""
+            INSERT INTO {schema}.item_mutations (item_id, mutator_type_id, mutator_item_id, source_type_id,
+                source_item_id, character_id, created_at_ms, rolls, base_values, mutated_values, roll_fractions)
+            SELECT c.new_id, m.mutator_type_id, m.mutator_item_id, m.source_type_id, m.source_item_id,
+                m.character_id, m.created_at_ms, m.rolls, m.base_values, m.mutated_values, m.roll_fractions
+            FROM {schema}.item_mutations m JOIN unnest($1::bigint[], $2::bigint[]) c(old_id, new_id) ON m.item_id=c.old_id
+            """), cancellationToken, copies.Keys.ToArray(), copies.Values.ToArray());
+
     /// <summary>The provenance of an item, or <c>null</c> when the item is not a mutated one.</summary>
     public async Task<ItemMutationRecord?> GetAsync(long itemId, CancellationToken cancellationToken = default)
     {

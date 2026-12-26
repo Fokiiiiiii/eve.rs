@@ -81,7 +81,7 @@ public sealed partial class AbyssalHostFlowTests
             await arenas.ImportIfMissingAsync(new TournamentArenaImport(target,character,[new TournamentBeaconImport(10645,"Referee Arena",[1000,2000,3000],5)]));
             var store=new PersistenceTournamentMatches(rig.Source,arenas,rig.Items,deployed,rig.Foundations.Events,simulation,rig.Sde,
                 schema,rig.Foundations.Scheduler,rig.Sessions,space:rig.Space);
-            var sink=new TournamentWireSink(); session.Sink=sink; session.Set("accountRole",new PyLong(GameMasterRoles.Qa));
+            var sink=new TournamentWireSink(); session.Sink=sink; session.Set("accountRole",new PyLong(GameMasterRoles.Tournament));
             var service=new TourneyMgrService(matches:new TourneyMatchCallbacks(store.CreateAsync,store.ReleaseAsync,store.ActionAsync,RefTravelAsync:store.RefTravelAsync));
             var registry=new ServiceRegistry(); registry.Register(service); var dispatcher=new PacketDispatcher(registry,()=>rig.Now); long call=1;
             async Task<string> Bind()

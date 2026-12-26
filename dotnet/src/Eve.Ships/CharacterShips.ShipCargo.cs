@@ -39,27 +39,27 @@ public sealed partial class CharacterShips
         return changes;
     }
 
-    /// <summary>
-    /// the character's. shortcut: the hold's volume is not checked (EveJS refuses an item that does not fit), upgrade with the fitting volume rules.
-    /// </summary>
-    public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default, bool merge = true, bool checkCapacity = false)
+    /// <summary>Grants a stack to the cargo hold or drone bay, checking the selected hold when requested.</summary>
+    public async Task<IReadOnlyList<ItemChanged>?> CreateInShipCargoAsync(long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken = default, bool merge = true, bool checkCapacity = false, int flag = CargoFlag)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (checkCapacity)
+        if (flag is not (CargoFlag or DroneBayFlag)) return null;
+        if (checkCapacity || flag == DroneBayFlag)
         {
             if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot ||
-                statics.Type(typeId) is not { } type || CapacityAttributeOf(CargoFlag) is not { } capacityAttribute)
+                statics.Type(typeId) is not { } type || flag == DroneBayFlag && type.CategoryId != 18 ||
+                CapacityAttributeOf(flag) is not { } capacityAttribute)
                 return null;
             var volume = ItemVolumeOf(type);
             var packagedVolume = ItemVolumes.Packaged(typeId, type.GroupId, volume, type.PackagedVolume);
-            var cargo = (await items.InLocationAsync(shipId, characterId, cancellationToken)).Where(item => item.Flag == CargoFlag);
+            var cargo = (await items.InLocationAsync(shipId, characterId, cancellationToken)).Where(item => item.Flag == flag);
             if (await VolumeOfAsync(cargo, cancellationToken) + packagedVolume * quantity >
                 snapshot.World.Get(shipId, capacityAttribute) + RoomTolerance)
                 return null;
         }
-        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity, cancellationToken, merge);
+        var changes = await GrantToShipCargoAsync(connection, transaction, characterId, shipId, typeId, quantity, cancellationToken, merge, flag);
         if (changes is null) return null;
         await transaction.CommitAsync(cancellationToken);
         return changes;

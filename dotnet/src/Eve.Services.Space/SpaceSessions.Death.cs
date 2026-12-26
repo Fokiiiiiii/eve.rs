@@ -198,7 +198,9 @@ public sealed partial class SpaceSessions
         {
             return null;
         }
-        if (await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } flown || flown.Ship.Id != pilot.ShipId)
+        if (await _ships.LoadAsync(pilot.CharacterId, cancellationToken) is not { } flown || flown.Ship.Id != pilot.ShipId ||
+            !ReferenceEquals(pilot.Session, session) || !_pilots.TryGetValue((ulong)session.SessionId, out var current) ||
+            !ReferenceEquals(current, pilot))
         {
             return null;
         }

@@ -64,6 +64,19 @@ internal sealed partial class CharacterServicesComposition
         keeperRpcCallbacks = new Eve.Services.Core.KeeperRpcCallbacks(
             ReadCurrentDungeonAsync: CurrentDungeonPayloadAsync,
             ReadEditorCatalogAsync: dungeonReadModel.ReadEditorCatalogAsync,
+            PlayEditorAsync: async (session, dungeonId, roomId, token) =>
+            {
+                if (dungeonWavesDirector is not { } waves || spaceSessions is not { } space ||
+                    session.CharacterId is not { } owner || space.ShipIdOf(session) is not { } ship ||
+                    await space.PositionOfAsync(session, ship, token) is not { } at ||
+                    !space.IsInPublicSystem(session, at.SolarSystemId) || space.IsWarping(session))
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Stop in a solar system before playing a dungeon.")));
+                var result = await waves.StartAsync(owner, at.SolarSystemId, [at.X, at.Y, at.Z], dungeonId, token, editorRoomId: roomId);
+                if (!result.Started || result.InstanceId is not { } instance)
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(result.Refusal ?? "The dungeon could not start.")));
+                return instance;
+            },
+            StopEditorAsync: (owner, instance, token) => dungeonWavesDirector!.StopEditorAsync(owner, instance, token),
             ActivateAccelerationGateAsync: async (session, gate, cancellationToken) =>
             {
                 if (accelerationGates is null)
@@ -100,6 +113,11 @@ internal sealed partial class CharacterServicesComposition
             return null;
         var position = await spaceSessions.PositionOfAsync(session, shipId.Value, cancellationToken)
             .ConfigureAwait(false);
+        if (position is { } at && GameMasterRoles.Has(session, GameMasterRoles.Content) &&
+            dungeonWavesDirector is { } waves && !spaceSessions.IsWarping(session) &&
+            spaceSessions.IsInPublicSystem(session, at.SolarSystemId) &&
+            await waves.CurrentEditorRoomAsync(characterId, at.SolarSystemId, [at.X, at.Y, at.Z], cancellationToken) is { } current)
+            return Py.Tuple(Py.Number(current.Dungeon), Py.Number(current.Room), Py.Number(current.Instance), Py.Dict());
         var currentSystemId = position?.SolarSystemId ??
             session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid") ?? 0;
         return await dungeonReadModel.ReadCurrentDungeonAsync(

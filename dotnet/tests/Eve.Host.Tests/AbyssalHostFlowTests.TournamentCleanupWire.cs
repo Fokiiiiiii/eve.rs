@@ -69,7 +69,7 @@ public sealed partial class AbyssalHostFlowTests
                 simulation, rig.Sde, schema, rig.Foundations.Scheduler, rig.Sessions, space: rig.Space, tournamentContainers: containers);
             store.RegisterActionHandlers(); store.RegisterSpaceHandlers();
             await store.ConfigurePhysicalRegionAsync(system, beaconId, 500);
-            session.Set("accountRole",new PyLong(GameMasterRoles.Qa));
+            session.Set("accountRole",new PyLong(GameMasterRoles.Tournament));
             var sink = new TournamentWireSink(); session.Sink = sink;
             var service = new TourneyMgrService(matches:new TourneyMatchCallbacks(store.CreateAsync,store.ReleaseAsync,store.ActionAsync,
                 SpaceActionAsync:store.SpaceActionAsync,ReleaseStampedAsync:store.ReleaseStampedAsync));

@@ -27,6 +27,58 @@ public class LoadCommandTests
     }
 
     [PgFact]
+    public async Task Staff_fit_in_space_uses_the_active_ship_and_unfits_into_its_hold()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: 587);
+        Assert.NotNull((await rig.Ships.UndockAsync(pilot.CharacterId)).Moved);
+        var session = Rig.Session(pilot.CharacterId, station: null);
+        var hull = Assert.IsType<Item>(await rig.Items.GetAsync(pilot.ShipId));
+        session.Set("shipid", new PyLong(hull.Id));
+        session.Set("solarsystemid", Py.Number(hull.LocationId));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        Assert.StartsWith("Created and fitted", await rig.SlashAsync(session, $"/fit \"{hull.Id}\" Light Neutron Blaster I flag=28"));
+        var fitted = Assert.Single((await rig.Ships.LoadAsync(pilot.CharacterId))!.Fitted);
+        Assert.Equal(28, fitted.Flag);
+        Assert.StartsWith("Unfitted", await rig.SlashAsync(session, $"/unfit {hull.Id} {fitted.Id}"));
+        Assert.Equal(ItemFlags.Cargo, Assert.IsType<Item>(await rig.Items.GetAsync(fitted.Id)).Flag);
+        Assert.Empty((await rig.Ships.LoadAsync(pilot.CharacterId))!.Fitted);
+    }
+
+    [PgFact]
+    public async Task Copycat_remaps_group_members_and_preserves_the_exact_mutation_roll()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: 587);
+        var session = Rig.Session(pilot.CharacterId);
+        session.Set("shipid", new PyLong(pilot.ShipId));
+        foreach (var flag in new[] { 27, 28 })
+            Assert.StartsWith("Created and fitted", await rig.SlashAsync(session, $"/fit me Light Neutron Blaster I flag={flag}"));
+        var source = (await rig.Ships.LoadAsync(pilot.CharacterId))!.Fitted;
+        await rig.Ships.UpdateWeaponBanksAsync(pilot.ShipId, _ =>
+            new Dictionary<long, IReadOnlyList<long>> { [source[0].Id] = [source[1].Id] });
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.Mutations.InsertAsync(connection, transaction, new Eve.Inventory.Mutation.ItemMutationRecord(
+                source[0].Id, 1, 2, source[0].TypeId, 3, pilot.CharacterId, 4,
+                new Dictionary<int, double> { [9] = 1.25 }, new Dictionary<int, double> { [9] = 100 },
+                new Dictionary<int, double> { [9] = 125 }, new Dictionary<int, double> { [9] = 0.75 }));
+            await transaction.CommitAsync();
+        }
+        Assert.StartsWith("Copied ship", await rig.SlashAsync(session, $"/copyship {pilot.ShipId} 1"));
+        var hull = Assert.Single(await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId),
+            row => row.TypeId == 587 && row.Id != pilot.ShipId);
+        var copied = (await rig.Items.InLocationAsync(hull.Id, pilot.CharacterId)).OrderBy(row => row.Flag).ToArray();
+        var group = Assert.Single(await rig.Ships.WeaponBanksAsync(hull.Id));
+        Assert.Equal(copied[0].Id, group.Key);
+        Assert.Equal(copied[1].Id, Assert.Single(group.Value));
+        var mutation = await rig.Items.Mutations.GetAsync(copied[0].Id);
+        Assert.Equal(0.75, mutation!.RollFractions![9]);
+        Assert.Equal(125, mutation.MutatedValues[9]);
+    }
+
+    [PgFact]
     public async Task Legacy_dna_reports_slot_gaps_and_copycat_creates_a_separate_fitted_ship()
     {
         await using var rig = await Rig.CreateAsync();

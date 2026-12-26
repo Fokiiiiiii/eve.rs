@@ -78,7 +78,7 @@ public class SlashCatalogTests
     public async Task Catalog_lists_only_commands_with_wired_handlers()
     {
         var service = Service(death: true, suicide: true, npcs: true, items: true, skills: true);
-        Assert.Equal("Commands: ['copyship', 'create', 'createitem', 'deathtest', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'npc', 'online', 'removeskill', 'repair', 'repairmodules', 'ship', 'suicide', 'unfit', 'unload']",
+        Assert.Equal("Commands: ['copyship', 'create', 'createitem', 'deathtest', 'dmg', 'fit', 'getshipsetup', 'giveallskills', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'npc', 'online', 'removeskill', 'repair', 'repairmodules', 'ship', 'suicide', 'unfit', 'unload']",
             await CatalogAsync(service));
     }
 
@@ -87,7 +87,7 @@ public class SlashCatalogTests
     [InlineData(false, true, false, false, false, "Commands: ['dmg', 'heal', 'repair', 'repairmodules', 'suicide']")]
     [InlineData(false, false, true, false, false, "Commands: ['dmg', 'heal', 'npc', 'repair', 'repairmodules']")]
     [InlineData(false, false, false, true, false, "Commands: ['copyship', 'create', 'createitem', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'heal', 'load', 'online', 'repair', 'repairmodules', 'ship', 'unfit', 'unload']")]
-    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveskill', 'heal', 'removeskill', 'repair', 'repairmodules']")]
+    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveallskills', 'giveskill', 'heal', 'removeskill', 'repair', 'repairmodules']")]
     public async Task Catalog_follows_each_optional_registration(bool death, bool suicide, bool npcs, bool items, bool skills, string expected)
     {
         Assert.Equal(expected, await CatalogAsync(Service(death, suicide, npcs, items, skills)));

@@ -104,6 +104,27 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task Editor_room_uses_live_waves_and_only_its_owner_can_reset_the_instance()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        var start = await rig.Director.StartAsync(Pilot, SystemId, Origin, 213, editorRoomId: 2710);
+        Assert.True(start.Started, start.Refusal);
+        var instance = start.InstanceId!.Value;
+        await rig.RunDueAndDeliverAsync();
+        var spawned = Assert.Single(rig.Spawner.Batches).Ships;
+        Assert.NotEmpty(spawned);
+        var current = await rig.Director.CurrentEditorRoomAsync(Pilot, SystemId, Origin, CancellationToken.None);
+        Assert.Equal((213L, 2710L, instance), current!.Value);
+        await rig.Director.StopEditorAsync(Pilot + 1, instance, CancellationToken.None);
+        Assert.Empty(rig.Spawner.Removed);
+        await rig.Director.StopEditorAsync(Pilot, instance, CancellationToken.None);
+        await rig.Director.StopEditorAsync(Pilot, instance, CancellationToken.None);
+        Assert.Equal(spawned.Order(), rig.Spawner.Removed.Order());
+        Assert.Empty(await rig.Director.ActivePocketsAsync());
+        Assert.True((await rig.Director.StartAsync(Pilot, SystemId, Origin, 213, editorRoomId: 2710)).Started);
+    }
+
+    [PgFact]
     public async Task A_site_with_rooms_holds_each_wave_in_its_room_and_is_done_when_the_rooms_are_cleared()
     {
         var templates = SiteTemplates.Load().All.Where(site => site.Gated).ToArray();

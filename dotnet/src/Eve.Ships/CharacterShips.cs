@@ -292,6 +292,29 @@ public sealed partial class CharacterShips(
         return outcome;
     }
 
+    public async Task<ShipOutcome> FitNewModuleAsync(long characterId, long shipId, int typeId, int? flag,
+        long? dockedLocation, int? system, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await LockAsync(connection, transaction, characterId, token);
+        if (await LoadShipAsync(characterId, shipId, token) is not { } snapshot ||
+            snapshot.Ship.OwnerId != characterId || !snapshot.Ship.Singleton ||
+            (dockedLocation is { } dock
+                ? snapshot.Ship.Flag != ItemFlags.Hangar || snapshot.Ship.LocationId != dock || HangarLocationOf(snapshot.Character) != dock
+                : snapshot.Character.ShipId != shipId || snapshot.Ship.Flag != InSpaceFlag || snapshot.Ship.LocationId != system))
+            return new NothingHappened();
+
+        var id = await items.CreateAsync(connection, transaction,
+            new NewItem(typeId, characterId, shipId, CargoFlag, 1, Singleton: true), token);
+        var module = new Item(id, typeId, characterId, shipId, CargoFlag, 1, true, null);
+        var result = await MoveWithSnapshotAsync(connection, transaction, snapshot, module, characterId,
+            shipId, shipId, flag, null, snapshot.Ship.LocationId, dockedLocation, token);
+        if (result is ShipChanged)
+            await transaction.CommitAsync(token);
+        return result;
+    }
+
     private async Task<ShipOutcome> MoveWithSnapshotAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot snapshot, Item item, long characterId,
         long sourceLocationId, long destinationLocationId, int? flag, long? quantity, long station, long? dockedAt,

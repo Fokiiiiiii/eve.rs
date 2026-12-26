@@ -76,7 +76,7 @@ public sealed class TournamentRosterTests
             var events = new EventBus(source, scheduler, schema:evt);
             var store = new PersistenceTournamentMatches(source, null!, items, null!, events, null, new SdeReader(source), tm, scheduler, null, fleet, null, ships, characters);
             var referee = new ClientSession { SessionId = 10, CharacterId = 100 };
-            referee.Set("accountRole",new PyLong(GameMasterRoles.Staff)); referee.Set("solarsystemid",new PyInt(30000142));
+            referee.Set("accountRole",new PyLong(GameMasterRoles.Tournament)); referee.Set("solarsystemid",new PyInt(30000142));
             TourneyMatchActionRequest Request(TourneyMatchAction action, params PyValue[] tail) => new(action,1,[new PyInt(1),..tail],PyNone.Instance,30000142,"N=1:1",referee);
             async Task Run(TourneyMatchAction action, params PyValue[] tail) => await store.RosterActionAsync(Request(action,tail),CancellationToken.None);
             async Task<string[]> Errors()

@@ -78,6 +78,26 @@ public sealed class PgModuleStateStore
         return banks.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<long>)pair.Value);
     }
 
+    public async Task CopyFittingAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
+        IReadOnlyDictionary<long, long> copies, CancellationToken cancellationToken)
+    {
+        await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock($1)", cancellationToken, shipId);
+        var originals = copies.Keys.ToArray();
+        var duplicates = copies.Values.ToArray();
+        await Sql.ExecuteAsync(connection, transaction, $"""
+            INSERT INTO {_schema}.module_state (item_id, state)
+            SELECT c.new_id, m.state FROM {_schema}.module_state m
+            JOIN unnest($1::bigint[], $2::bigint[]) c(old_id, new_id) ON c.old_id=m.item_id
+            """, cancellationToken, originals, duplicates);
+        await Sql.ExecuteAsync(connection, transaction, $"""
+            WITH copied AS (SELECT * FROM unnest($1::bigint[], $2::bigint[]) AS c(old_id, new_id))
+            INSERT INTO {_schema}.weapon_bank (ship_id, master_module_id, slave_module_id)
+            SELECT $3, master.new_id, slave.new_id FROM {_schema}.weapon_bank b
+            JOIN copied master ON master.old_id=b.master_module_id
+            JOIN copied slave ON slave.old_id=b.slave_module_id WHERE b.ship_id=$4
+            """, cancellationToken, originals, duplicates, copies[shipId], shipId);
+    }
+
     /// <summary>Serializes changes to one ship's banks and commits the replacement together.</summary>
     public async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> UpdateWeaponBanksAsync(
         long shipId,

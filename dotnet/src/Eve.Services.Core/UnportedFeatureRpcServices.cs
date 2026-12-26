@@ -103,7 +103,9 @@ public sealed record KeeperRpcCallbacks(
     Func<ClientSession, CancellationToken, ValueTask<PyValue?>>? ReadCurrentDungeonAsync = null,
     Func<long, long, CancellationToken, ValueTask<long?>>? ReadOperationSpawnpointSolarSystemAsync = null,
     Func<ClientSession, long, long, CancellationToken, ValueTask<bool>>? IsOperationSiteAsync = null,
-    Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? ReadEditorCatalogAsync = null);
+    Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? ReadEditorCatalogAsync = null,
+    Func<ClientSession, long, long, CancellationToken, Task<long>>? PlayEditorAsync = null,
+    Func<long, long, CancellationToken, ValueTask>? StopEditorAsync = null);
 
 [Service("keeper")]
 public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)
@@ -549,7 +551,7 @@ public delegate ValueTask<PyValue?> TourneyQueryCallback(TourneyQueryRequest req
 public sealed record TourneyCreateMatchRequest(long TournamentId, long SeriesId, int MaximumPoints, int MatchLength,
     int OvertimeLength, long? ExternalRulesetId, long SystemId, string BoundObjectId, ClientSession Session, Guid LeaseGeneration = default);
 public sealed record TourneyCreateMatchResult(long MatchId, IReadOnlyList<long> BeaconIds, long? RedCaptainId, long? BlueCaptainId);
-public enum TourneyMatchAction { BanShipType, UnBanShipType, StartAutobanning, FinalizeBans, CompletePregameChecks, StartCountdown, AbortCountdown, MatchCompleted, ResetMatch, TeleportPlayers, ReturnTeamPlayers, ReturnAllPlayers, TeleportRefHome, CleanupGrid, OverrideMoveRestrict, OverrideWarpRestrict, OverrideLockRestrict, UpdateFleetDetails, LockMemberList, UnlockMemberList, AddPlayer, RemovePlayer, OverrideError }
+public enum TourneyMatchAction { BanShipType, UnBanShipType, StartAutobanning, FinalizeBans, CompletePregameChecks, StartCountdown, AbortCountdown, MatchCompleted, ResetMatch, TeleportPlayers, ReturnTeamPlayers, ReturnAllPlayers, TeleportRefHome, CleanupGrid, OverrideMoveRestrict, OverrideWarpRestrict, OverrideLockRestrict, OverrideDroneRestrict, UpdateFleetDetails, LockMemberList, UnlockMemberList, AddPlayer, RemovePlayer, OverrideError }
 public sealed record TourneyMatchActionRequest(TourneyMatchAction Operation, long MatchId, IReadOnlyList<PyValue> Arguments,
     PyValue KeywordArguments, long SystemId, string BoundObjectId, ClientSession Session);
 public sealed record TourneyFleetNominationRequest(long MatchId, int Team, long CandidateId, long SystemId, string BoundObjectId, ClientSession Session, long CallId);
@@ -601,6 +603,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
     [Method("MachoBindObject")]
     public async ValueTask<PyValue> MachoBindObject(ServiceCall call)
     {
+        GameMasterRoles.Require(call.Session, GameMasterRoles.Tournament);
         var parameter = call.Arg(0) switch
         {
             PyTuple { Items.Count: > 0 } tuple => tuple.Items[0],
@@ -644,7 +647,7 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
     public async ValueTask<PyValue> CreateMatch(ServiceCall call)
     {
         if (call.BoundObjectId is not { } oid || !_bound.TryGetValue(oid, out var binding) ||
-            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Staff) ||
+            !ReferenceEquals(binding.Session, call.Session) || !GameMasterRoles.Has(call.Session, GameMasterRoles.Tournament) ||
             call.Session.CharacterId is not > 0 || call.Session.DockedLocationId is not null ||
             call.Session.GetInt("solarsystemid") != binding.SystemId)
             throw MachoErrors.ThrowUserError("UnMachoDestination");
@@ -652,7 +655,8 @@ public sealed partial class TourneyMgrService(TourneyQueryCallback? query = null
         var tournament = Integer(call.Arg(0)); var series = Integer(call.Arg(1)); var points = Integer(call.Arg(2));
         var length = Integer(call.Arg(3)); var overtime = Integer(call.Arg(4));
         if (call.Args.Count != 6 || tournament is not > 0 || series is not >= 0 || points is not > 0 or > int.MaxValue ||
-            length is not > 0 or > int.MaxValue || overtime is not >= 0 or > int.MaxValue)
+            length is not (120 or 300 or 360 or 420 or 480 or 540 or 600) ||
+            overtime is not (0 or 60 or 120 or 180 or 240 or 300))
             throw new ArgumentException("Invalid tournament match arguments.");
         long? ruleset = call.Arg(5) is PyNone ? null : Positive(call.Arg(5)) ?? throw new ArgumentException("Invalid tournament ruleset.");
         if (matches is not { } callback) throw new InvalidOperationException("Tournament matches are not wired.");

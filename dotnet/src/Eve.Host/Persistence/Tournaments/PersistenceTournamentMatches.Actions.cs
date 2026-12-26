@@ -13,7 +13,8 @@ public sealed partial class PersistenceTournamentMatches
     private const string PreMatchTopic = "tournament.match.camera_start";
     private sealed record PreMatch(long MatchId, long SystemId, string Red, string Blue, int NebulaId);
     private sealed record Referee(long CharacterId, long SessionId);
-    private sealed record Update(long MatchId, long SystemId, int State, long? StartMs, int[] RedBans, int[] BlueBans, Referee[] Referees, RosterRow[]? RedTeam, RosterRow[]? BlueTeam, bool RedLocked, bool BlueLocked);
+    private sealed record Update(long MatchId, long SystemId, int State, long? StartMs, int[] RedBans, int[] BlueBans, Referee[] Referees, RosterRow[]? RedTeam, RosterRow[]? BlueTeam, bool RedLocked, bool BlueLocked,
+        bool RestrictMove, bool RestrictWarp, bool RestrictLock, bool RestrictDrone);
     private sealed record Deadline(long MatchId, long StartMs);
 
     public void RegisterActionHandlers()
@@ -35,7 +36,7 @@ public sealed partial class PersistenceTournamentMatches
             {
                 if (space is not null)
                     foreach (var session in sessions.InSpace(start.SystemId))
-                        if (space.IsInPublicSystem(session, start.SystemId))
+                        if (GameMasterRoles.Has(session, GameMasterRoles.Tournament) && space.IsInPublicSystem(session, start.SystemId))
                             session.SendNotification("OnPreMatchStart", "clientID", new PyLong(start.MatchId),
                                 new PyStr(start.Red), new PyStr(start.Blue), new PyInt(start.NebulaId));
                 return Task.CompletedTask;
@@ -54,11 +55,14 @@ public sealed partial class PersistenceTournamentMatches
                     ("redTeamLocked", PyValue.Of(update.RedLocked)), ("blueTeamLocked", PyValue.Of(update.BlueLocked)),
                     ("matchID", new PyLong(update.MatchId)), ("state", new PyInt(update.State)),
                     ("solarsystemID", new PyLong(update.SystemId)),
+                    ("moveRestrict", PyValue.Of(update.RestrictMove)), ("warpRestrict", PyValue.Of(update.RestrictWarp)),
+                    ("lockRestrict", PyValue.Of(update.RestrictLock)), ("droneRestrict", PyValue.Of(update.RestrictDrone)),
                     ("redTeamBans", new PyList([.. update.RedBans.Select(x => (PyValue)new PyInt(x))])),
                     ("blueTeamBans", new PyList([.. update.BlueBans.Select(x => (PyValue)new PyInt(x))])),
                     ("matchStartTime", update.StartMs is { } start ? new PyLong(Py.FileTimeFromUnixMs(start)) : PyNone.Instance));
                 foreach (var referee in update.Referees)
-                    if (sessions.Of(referee.CharacterId) is { } session && session.SessionId == referee.SessionId)
+                    if (sessions.Of(referee.CharacterId) is { } session && session.SessionId == referee.SessionId &&
+                        GameMasterRoles.Has(session, GameMasterRoles.Tournament))
                         session.SendNotification("ProcessTournamentMatchUpdate", "clientID", fields);
                 return Task.CompletedTask;
             });
@@ -69,11 +73,14 @@ public sealed partial class PersistenceTournamentMatches
     private async Task PublishUpdateAsync(NpgsqlConnection c, NpgsqlTransaction tx, long matchId, CancellationToken ct)
     {
         int state; long? start; long systemId;
-        await using (var cmd = new NpgsqlCommand(Q("SELECT state,start_ms,system_id FROM {schema}.matches WHERE id=$1"), c, tx))
+        bool move, warp, targetLock, drone;
+        await using (var cmd = new NpgsqlCommand(Q("SELECT state,start_ms,system_id,restrict_move,restrict_warp,restrict_lock,restrict_drone FROM {schema}.matches WHERE id=$1"), c, tx))
         {
             cmd.Parameters.AddWithValue(matchId); await using var row = await cmd.ExecuteReaderAsync(ct);
             if (!await row.ReadAsync(ct)) return;
             state = row.GetInt32(0); start = row.IsDBNull(1) ? null : row.GetInt64(1); systemId = row.GetInt64(2);
+            move = row.GetBoolean(3); warp = row.GetBoolean(4);
+            targetLock = row.GetBoolean(5); drone = row.GetBoolean(6);
         }
         var red = new List<int>(); var blue = new List<int>(); var refs = new List<Referee>();
         await using (var cmd = new NpgsqlCommand(Q("SELECT team,type_id FROM {schema}.match_bans WHERE match_id=$1 ORDER BY type_id"), c, tx))
@@ -102,7 +109,8 @@ public sealed partial class PersistenceTournamentMatches
             cmd.Parameters.AddWithValue(matchId); await using var row = await cmd.ExecuteReaderAsync(ct);
             while (await row.ReadAsync(ct)) { if (row.GetInt32(0) == 0) redLocked = row.GetBoolean(1); else blueLocked = row.GetBoolean(1); }
         }
-        await events.PublishAsync(c, tx, UpdateTopic, new Update(matchId, systemId, state, start, red.ToArray(), blue.ToArray(), refs.ToArray(), redTeam.ToArray(), blueTeam.ToArray(), redLocked, blueLocked), cancellationToken: ct);
+        await events.PublishAsync(c, tx, UpdateTopic, new Update(matchId, systemId, state, start, red.ToArray(), blue.ToArray(), refs.ToArray(), redTeam.ToArray(), blueTeam.ToArray(), redLocked, blueLocked,
+            move, warp, targetLock, drone), cancellationToken: ct);
     }
 
     private async Task CountdownDueAsync(JobContext job, CancellationToken ct)

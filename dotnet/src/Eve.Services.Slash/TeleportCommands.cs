@@ -1,4 +1,5 @@
 using Eve.Services;
+using Eve.Marshal;
 using Eve.Macho;
 
 namespace Eve.Services.Slash;
@@ -48,8 +49,27 @@ public interface IGmRelocation
 /// </summary>
 public sealed class TeleportCommands(
     IGmRelocation relocation,
-    Func<ClientSession, CancellationToken, Task<long?>>? wormholeEnd = null)
+    Func<ClientSession, CancellationToken, Task<long?>>? wormholeEnd = null, Func<IEnumerable<string>>? moveMeLocations = null)
 {
+    public async Task<string> MoveMeAsync(ClientSession session, string destination, CancellationToken token)
+    {
+        if (session.CharacterId is null || moveMeLocations is null)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("QA relocation is unavailable.")));
+        if (destination.Length == 0)
+        {
+            session.SendNotification("OnMoveMeLocations", "clientID",
+                new PyList([.. moveMeLocations().Order(StringComparer.OrdinalIgnoreCase).Select(name => (PyValue)new PyStr(name))]));
+            return "Choose a solar system.";
+        }
+        if (!moveMeLocations().Contains(destination, StringComparer.OrdinalIgnoreCase) ||
+            await relocation.FindSolarSystemAsync(destination, token) is not { } system)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unknown QA solar system.")));
+        var target = new GmDestination(system.Id, system.Name, system.Position, system.Direction);
+        if (await relocation.MoveAsync(session, target, token) is { } error)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(error)));
+        return $"Moved to {system.Name}.";
+    }
+
     public const string SolarUsage = "Usage: /solar <system name>";
     public const string TeleUsage = "Usage: /tele <character name|characterID>";
     public const string TrUsage = "Usage: /tr <me|characterID> <destination|pos=x,y,z|offset=x,y,z>";

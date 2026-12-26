@@ -398,7 +398,20 @@ internal sealed partial class CharacterServicesComposition
                     [.. treaties.Where(treaty => treaty.OtherOwnerId == ownerId).Select(treaty => Row(treaty, treaty.OwnerId))]);
             },
             PublicQaTools: new Eve.Services.Core.PublicQaToolsRpcCallbacks(
-                IsStaff: Eve.Services.Core.PublicQaToolsServerService.HasStaffAccountRole,
+                IsStaff: session => GameMasterRoles.Has(session, GameMasterRoles.Qa | GameMasterRoles.Gmh | GameMasterRoles.Admin),
+                CanGiveItemForMultifitAsync: (request, _) => ValueTask.FromResult(publicQaSlashService?.Items is not null &&
+                    request.Session.CharacterId is > 0 && request.Session.DockedLocationId is > 0),
+                MoveMeToAsync: async (request, token) =>
+                {
+                    if (publicQaSlashService is null || spaceSessions is null || request.Arguments.Count != 1 ||
+                        Eve.Macho.JsSemantics.StringValue(request.Arguments[0])?.Trim() is not { Length: > 0 } destination)
+                        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Select a valid QA destination.")));
+                    await publicQaSlashService.SlashCmd(new ServiceCall
+                    {
+                        Method = "SlashCmd", Args = [new PyStr($"/moveme {destination}")],
+                        Session = request.Session, CallId = request.CallId, Cancellation = token,
+                    });
+                },
                 SlashCmdAsync: async (request, cancellationToken) =>
                 {
                     if (publicQaSlashService is null)

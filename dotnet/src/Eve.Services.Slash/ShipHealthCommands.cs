@@ -13,7 +13,9 @@ namespace Eve.Services.Slash;
 /// the hangar or in space. The client is told what the reference tells it: the ship's item and its modules as they are, and the numbers of the modules
 /// that changed. These health operations do not change the ship's name or its location-name cache.
 /// </summary>
-public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics, Func<long> nowUnixMs, ISpaceHealth? space = null)
+public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics, Func<long> nowUnixMs, ISpaceHealth? space = null,
+    Func<ClientSession, long, CancellationToken, Task<ClientSession?>>? staffShip = null, ISpaceContainers? containers = null,
+    Func<ClientSession, long, CancellationToken, Task<bool>>? removeGridEntity = null)
 {
     private const int HullPoints = 9;
     private const int Damage = 3;
@@ -59,16 +61,40 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         var text = argument.Trim();
         if (text.Length == 0 || text.Equals("me", StringComparison.OrdinalIgnoreCase))
             return await HealShipAsync(session, cancellationToken);
+        if (text.Equals("me capac=1", StringComparison.OrdinalIgnoreCase))
+            return await RechargeAsync(session, cancellationToken);
 
         var parts = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 2 && parts[1] == "0" && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var targetId) && targetId > 0)
-            return "Targeted destruction via /heal <entityID> 0 is unavailable.";
+        {
+            if (session.DockedLocationId is not null)
+                return "Targeted destruction requires a ship in space.";
+            if (!GameMasterRoles.Has(session, GameMasterRoles.HealOthers | GameMasterRoles.Tournament | GameMasterRoles.WorldMod | GameMasterRoles.Admin))
+                return SlashService.NotGameMaster;
+            if (staffShip is not null && space is ISpaceDeath death &&
+                await staffShip(session, targetId, cancellationToken) is { } pilot)
+                return await death.SelfDestructAsync(pilot, cancellationToken) is { } destroyed
+                    ? $"Destroyed ship {destroyed.ShipId}." : "Targeted destruction failed.";
+            if (containers is not null && GameMasterRoles.Has(session, GameMasterRoles.HealOthers | GameMasterRoles.WorldMod | GameMasterRoles.Admin) &&
+                await containers.ChangeContainerAsync(session, StaffContainerAction.Destroy, targetId, null, cancellationToken))
+                return $"Removed {targetId}.";
+            if (removeGridEntity is not null && GameMasterRoles.Has(session, GameMasterRoles.HealOthers | GameMasterRoles.Admin) &&
+                await removeGridEntity(session, targetId, cancellationToken))
+                return $"Removal requested for {targetId}.";
+            return "No eligible target for destruction.";
+        }
         if (parts.Length != 1 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var moduleId) || moduleId <= 0)
             return "Usage: /heal [me|ownedModuleID]";
         if (session.CharacterId is not { } characterId)
             return "Select a character before using /heal.";
+        if (moduleId == session.GetInt("shipid") ||
+            session.DockedLocationId is not null && (await ships.CharacterAsync(characterId, cancellationToken))?.ShipId == moduleId)
+            return await HealShipAsync(session, cancellationToken, moduleId);
+        if (staffShip is not null && GameMasterRoles.Has(session, GameMasterRoles.HealOthers | GameMasterRoles.Admin) &&
+            await staffShip(session, moduleId, cancellationToken) is { } pilotSession)
+            return await HealShipAsync(pilotSession, cancellationToken, moduleId);
         long? activeShipId = null;
-        if (session.GetInt("stationid") is null)
+        if (session.DockedLocationId is null)
         {
             if (session.GetInt("solarsystemid") is null || session.GetInt("shipid") is not { } flyingShipId || flyingShipId <= 0)
                 return "Dock before using /heal <moduleID>.";
@@ -83,9 +109,44 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         return $"Repaired module {moduleId}.";
     }
 
-    public async Task<string> RepairModulesAsync(ClientSession session, CancellationToken cancellationToken)
+    private async Task<string> RechargeAsync(ClientSession session, CancellationToken token)
     {
-        if (session.CharacterId is not { } character || await ships.LoadAsync(character, cancellationToken) is not { } snapshot)
+        if (space is not ISpaceModules modules || session.CharacterId is not { } owner ||
+            session.GetInt("solarsystemid") is not { } system || session.GetInt("shipid") is not { } id ||
+            await ships.LoadAsync(owner, token) is not { } ship || ship.Ship.Id != id || ship.Ship.Flag != ItemFlags.InSpace)
+            return "An active ship in space is required.";
+        var revision = await ships.ShipConditionRevisionAsync(id, token);
+        if (await space.ConditionAsync(session, token) is not { } before ||
+            !await ships.TrySaveSpaceConditionAsync(owner, id, checked((int)system), revision,
+                new ShipCondition(before.Damage, 1, before.ShieldCharge, before.ArmorDamage, false), token))
+            return "The ship condition changed before the capacitor could be restored.";
+        var capacity = ship.World.Get(id, 482);
+        await modules.RefreshShipAsync(session, CancellationToken.None, capacity);
+        session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([
+            ShipNotifications.AttributeChange(owner, id, CharacterShips.CapacitorChargeAttribute,
+                Py.FileTimeFromUnixMs(nowUnixMs()), capacity * before.Charge, capacity)]));
+        return "Restored capacitor charge.";
+    }
+
+    public async Task<string> RepairModulesAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    {
+        long? expected = null;
+        if (argument.Length != 0 && !argument.Equals("me", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!long.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+                return "Usage: /repairmodules [me|shipID]";
+            expected = id;
+            if (id != session.GetInt("shipid"))
+            {
+                if (!GameMasterRoles.Has(session, GameMasterRoles.HealOthers | GameMasterRoles.Admin))
+                    return SlashService.NotGameMaster;
+                if (staffShip is null || await staffShip(session, id, cancellationToken) is not { } target)
+                    return "The target ship is not on this grid.";
+                session = target;
+            }
+        }
+        if (session.CharacterId is not { } character || await ships.LoadAsync(character, cancellationToken) is not { } snapshot ||
+            expected is { } targetId && snapshot.Ship.Id != targetId)
             return "Select a character and board a ship before using /repairmodules.";
         var repaired = 0;
         foreach (var module in snapshot.Fitted)
@@ -102,7 +163,7 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         return $"Repaired {Words(repaired, "fitted module", "fitted modules")}.";
     }
 
-    private async Task<string> HealShipAsync(ClientSession session, CancellationToken cancellationToken)
+    private async Task<string> HealShipAsync(ClientSession session, CancellationToken cancellationToken, long? expectedShip = null)
     {
         if (session.CharacterId is not { } characterId)
         {
@@ -110,7 +171,7 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         }
         var inSpace = session.DockedLocationId is null && session.GetInt("solarsystemid") is not null;
         var snapshot = await ships.LoadAsync(characterId, cancellationToken);
-        if (snapshot is null)
+        if (snapshot is null || expectedShip is { } requested && snapshot.Ship.Id != requested)
             return "Active ship not found.";
 
         long? revision = null;

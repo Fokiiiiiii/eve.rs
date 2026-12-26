@@ -38,6 +38,7 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private DogmaIMService dogmaService = default!;
     private IndustryMonitorRpcService industryMonitor = default!;
 
     /// <summary>Inventory broker, crates, ship cosmetics, dynamic items, energy, dogma and planets.</summary>
@@ -104,7 +105,7 @@ internal sealed partial class CharacterServicesComposition
             planetMgr,
             planetRegistry,
             industryMonitor,
-            new DogmaIMService(
+            dogmaService = new DogmaIMService(
                 dogma, ships, now,
                 skillHandler.TryActivateBoosterAsync,
                 injectSkillBooks: skillHandler.InjectSkillBooksAsync,

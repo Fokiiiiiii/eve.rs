@@ -694,9 +694,92 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     // ── jettison ─────────────────────────────────────────────────────────────
 
-    public async Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken)
+    public async Task<bool> ChangeContainerAsync(ClientSession session, StaffContainerAction action, long itemId,
+        long? ownerId, CancellationToken token)
     {
-        if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId || _space.SolarSystemOf(session) is not { } system || itemIds.Count == 0)
+        var roles = action switch
+        {
+            StaffContainerAction.Fetch => GameMasterRoles.WorldMod | GameMasterRoles.Gml,
+            StaffContainerAction.ChangeOwner => GameMasterRoles.WorldMod,
+            StaffContainerAction.Destroy => GameMasterRoles.HealOthers | GameMasterRoles.WorldMod,
+            _ => throw new ArgumentOutOfRangeException(nameof(action)),
+        };
+        GameMasterRoles.Require(session, roles | GameMasterRoles.Admin);
+        if (_source is null || _space.SolarSystemOf(session) is not { } system ||
+            !_space.IsInPublicSystem(session, system) || _space.ShipIdOf(session) is not { } ship ||
+            await _space.PositionOfAsync(session, ship, token) is not { } at || at.SolarSystemId != system ||
+            await _spaceItems.GetAsync(itemId, token) is not { Kind: SpaceItemKind.ContainerOrWreck } candidate ||
+            candidate.SolarSystemId != system || candidate.GroupId is not (CanGroup or WreckGroup))
+            return false;
+        await MeasureContainerAsync(session, [itemId], token);
+
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        if (await _items.LockAndGetAsync(connection, transaction, itemId, token) is not { } item ||
+            item.LocationId != system || item.RunSpaceProvenance is not null ||
+            await _spaceItems.GetAsync(connection, transaction, itemId, token) is not
+                { Kind: SpaceItemKind.ContainerOrWreck, MoonExtractionId: 0 } row ||
+            row.SolarSystemId != system || (!IsCan(item) && row.GroupId != WreckGroup) ||
+            !_space.IsInPublicSystem(session, system))
+            return false;
+
+        SimMessage message;
+        if (action == StaffContainerAction.Destroy)
+        {
+            if (await _ships.RemoveContainerAsync(connection, transaction, itemId, true, token) is null)
+                return false;
+            await _spaceItems.RemoveAsync(connection, transaction, itemId, token);
+            message = new SimRemoveWreck(itemId, CanDestructionEffect);
+        }
+        else
+        {
+            var empty = (await _items.LockContainerAsync(connection, transaction, itemId, token)).Count == 0;
+            if (action == StaffContainerAction.Fetch)
+            {
+                row = row with { Position = new[] { at.X + JettisonDistance, at.Y, at.Z } };
+                message = new SimTractorWreck(system, itemId, row.Position, empty);
+            }
+            else
+            {
+                if (ownerId is not > 0 || await _ships.CharacterAsync(ownerId.Value, token) is not { } owner)
+                    return false;
+                await _statics.EnsureTypesAsync([item.TypeId], token);
+                if (_statics.Type(item.TypeId) is not { } type) return false;
+                await _ships.TransferContainerContentsAsync(connection, transaction, itemId, owner.Id, token);
+                await _items.MoveToOwnerAsync(connection, transaction, itemId, owner.Id, system, item.Flag, token);
+                row = row with { CharacterId = owner.Id, CorporationId = owner.CorporationId,
+                    AllianceId = owner.AllianceId ?? 0, WarFactionId = 0, LootFleetId = 0 };
+                message = new SimPlaceWreck(SimSceneKey.SolarSystem(system), itemId, row.GroupId,
+                    new SimWreckKind(item.TypeId, item.CustomName ?? type.Name, type.GraphicId),
+                    row.Position, row.Direction, row.Radius, row.LauncherId,
+                    new SimCredit(owner.Id, row.CorporationId, row.AllianceId, 0), empty);
+            }
+            await _spaceItems.SaveAsync(connection, transaction, row, token);
+        }
+        await transaction.CommitAsync(token);
+        if (action == StaffContainerAction.Destroy) _placed.TryRemove(itemId, out _);
+        if (action != StaffContainerAction.Fetch) _abandonedLoot.TryRemove(itemId, out _);
+        if (!await _sim.QueueOneWayAsync(message, CancellationToken.None))
+            throw Unavailable();
+        return true;
+    }
+
+    public Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken) =>
+        JettisonAsync(session, itemIds, false, cancellationToken);
+
+    public async Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token)
+    {
+        GameMasterRoles.Require(session, GameMasterRoles.WorldMod | GameMasterRoles.Admin | GameMasterRoles.Spawn | GameMasterRoles.Gmh);
+        if (_space.SolarSystemOf(session) is not { } system || !_space.IsInPublicSystem(session, system) ||
+            await JettisonAsync(session, [], true, token) is not [var id])
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Could not place a cargo container.")));
+        return id;
+    }
+
+    private async Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> itemIds,
+        bool emptyCan, CancellationToken cancellationToken)
+    {
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId || _space.SolarSystemOf(session) is not { } system || (!emptyCan && itemIds.Count == 0))
         {
             return [];
         }
@@ -706,7 +789,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             : SimSceneKey.SolarSystem(system);
         var now = _nowUnixMs();
         var id = (ulong)session.SessionId;
-        if (_cooldownUntil.TryGetValue(id, out var until) && until > now)
+        if (!emptyCan && _cooldownUntil.TryGetValue(id, out var until) && until > now)
         {
             throw MachoErrors.ThrowUserError("ShpJettisonPending", ("eta", new PyStr(Eta(until - now))));
         }
@@ -743,6 +826,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             can.Id, system, placed.Position, placed.Direction, radius, CanGroup, shipId, pilot.Id, pilot.CorporationId, pilot.AllianceId ?? 0, 0, now + (long)CanLifetime.TotalMilliseconds), cancellationToken);
         _placed[can.Id] = 0;
 
+        if (emptyCan)
+        {
+            await TellChangeAsync(id, can.Id, isEmpty: true);
+            return [can.Id];
+        }
         var moved = await _ships.JettisonIntoAsync(characterId, shipId, can.Id, itemIds, cancellationToken);
         foreach (var stack in moved)
         {

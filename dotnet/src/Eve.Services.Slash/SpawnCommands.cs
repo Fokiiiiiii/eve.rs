@@ -1,15 +1,17 @@
 using System.Globalization;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Ships;
+using Eve.Ships;
 
 namespace Eve.Services.Slash;
 
 /// <summary>
 /// The game master's spawns: <c>/spawn &lt;ship&gt;</c> and <c>/spawnn &lt;amount&gt; &lt;deviation&gt; &lt;ship&gt;</c> bring ship hulls into space around the pilot's
 /// ship, <c>/unspawn &lt;itemID|range=metres only=categoryShip&gt;</c> takes them out again, and <c>/nuke</c> takes out every NPC ship the host made in the pilot's
-/// solar system. Only ship types are made here (the reference's other categories are not served, and the reply says so).
+/// solar system. Grid Utilities can also request an empty cargo container.
 /// </summary>
-public sealed class SpawnCommands(ItemTypeNames names, ISpaceSpawns spawns)
+public sealed class SpawnCommands(ItemTypeNames names, ISpaceSpawns spawns, ISpaceContainers? containers = null)
 {
     public const string SpawnUsage = "Usage: /spawn <ship type|typeID>";
     public const string SpawnnUsage = "Usage: /spawnn <amount> <deviation metres> <ship type|typeID>";
@@ -29,6 +31,9 @@ public sealed class SpawnCommands(ItemTypeNames names, ISpaceSpawns spawns)
         if (session.CharacterId is null) return new PyStr("Select a character before using /spawn.");
         var text = argument.Trim();
         if (text.Length == 0) return new PyStr(SpawnUsage);
+        if (containers is not null && (text.Trim('"').Equals("Cargo Container", StringComparison.OrdinalIgnoreCase) ||
+            text == CharacterShips.CargoContainerTypeId.ToString(CultureInfo.InvariantCulture)))
+            return Py.Number(await containers.SpawnCargoContainerAsync(session, cancellationToken));
         var outcome = await MakeAsync(session, text, 1, 0, cancellationToken);
         return outcome.ShipId is { } shipId ? new PyLong(shipId) : new PyStr(outcome.Message);
     }

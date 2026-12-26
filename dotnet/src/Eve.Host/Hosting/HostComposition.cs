@@ -392,6 +392,7 @@ internal static class HostComposition
                 tournamentMatches.RegisterSpaceHandlers();
                 await tournamentMatches.InitializeTournamentRestrictionsAsync();
                 space.TournamentRestricted = tournamentMatches.IsTournamentRestricted;
+                space.IsRefereeTargetAsync = tournamentMatches.IsRefereeTargetAsync;
             }
             if (characterEntryHooks is not null && !characterEntryHooks.Contains(tournamentMatches))
                 characterEntryHooks.Add(tournamentMatches);

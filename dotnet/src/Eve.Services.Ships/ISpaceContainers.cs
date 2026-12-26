@@ -4,6 +4,8 @@ using Eve.Ships;
 
 namespace Eve.Services.Ships;
 
+public enum StaffContainerAction { Fetch, ChangeOwner, Destroy }
+
 public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool MaintenanceBay);
 
 /// <summary>
@@ -12,6 +14,12 @@ public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool Maintenanc
 /// </summary>
 public interface ISpaceContainers
 {
+    Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token) =>
+        throw new NotSupportedException("Space container creation is unavailable.");
+
+    Task<bool> ChangeContainerAsync(ClientSession session, StaffContainerAction action, long itemId, long? ownerId, CancellationToken token) =>
+        throw new NotSupportedException("Space container changes are unavailable.");
+
     /// <summary>Whether the session has a ship flying in space.</summary>
     bool IsInSpace(ClientSession session);
 

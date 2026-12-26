@@ -161,7 +161,7 @@ public sealed partial class AbyssalHostFlowTests
             Assert.Single(Assert.IsType<PyList>(Assert.IsType<PyTuple>(fancy.Items[3]).Items[1]).Items);
             var outsiderSink = new TournamentWireSink();
             var outsider = new ClientSession(outsiderSink) { SessionId = referee.SessionId + 1, ClientId = referee.ClientId + 1, CharacterId = run.Data.CreatorCharacterId };
-            outsider.Set("solarsystemid", new PyInt(system)); outsider.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            outsider.Set("solarsystemid", new PyInt(system)); outsider.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(
                 TournamentWireRequest(call++, null, new PyStr(oid!), "RemoveSelfFromReferees", new PyLong(matchId)))), outsider));
             Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<PyInt>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(outsiderSink.Packets[^1]).Args).Items[0]).Value);
@@ -187,7 +187,7 @@ public sealed partial class AbyssalHostFlowTests
             var noRole=TournamentWireRequest(call++,null,new PyStr(oid!),"CreateMatch",new PyInt(1),new PyInt(1),new PyInt(100),new PyInt(600),new PyInt(60),PyNone.Instance);
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(noRole)),referee));
             Assert.Equal(MachoMessage.ErrorResponse,Assert.IsType<PyInt>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(sink.Packets[^1]).Args).Items[0]).Value);
-            referee.Set("accountRole",new PyLong(GameMasterRoles.Qa)); referee.Set("solarsystemid",new PyInt(system+1));
+            referee.Set("accountRole",new PyLong(GameMasterRoles.Tournament)); referee.Set("solarsystemid",new PyInt(system+1));
             var wrongSystem=TournamentWireRequest(call++,null,new PyStr(oid!),"CreateMatch",new PyInt(1),new PyInt(1),new PyInt(100),new PyInt(600),new PyInt(60),PyNone.Instance);
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(wrongSystem)),referee));
             Assert.Equal(MachoMessage.ErrorResponse,Assert.IsType<PyInt>(Assert.IsType<PyTuple>(Assert.IsType<PyObject>(sink.Packets[^1]).Args).Items[0]).Value);

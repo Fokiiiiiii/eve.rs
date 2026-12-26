@@ -50,5 +50,25 @@ public class CreateItemTests
         await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.SlashValueAsync(Rig.Session(pilot.CharacterId), "/createitem Nonsense Item"));
     }
 
+    [PgFact]
+    public async Task Multifit_validates_every_pair_before_granting_packaged_hulls_and_equipment()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = Rig.Session(pilot.CharacterId);
+        session.Set("accountRole", new PyLong(0));
+        var command = $"/giveitem {Rig.Ibis}|2,{Turret}|3,{Turret}|1";
+        var before = await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId);
+        Assert.Equal(Slash.SlashService.NotGameMaster, await rig.SlashAsync(session, command));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.SlashValueAsync(session, command + ",1|0"));
+        Assert.Equal(before.Count, (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId)).Count);
+        Assert.Equal("Granted 2 multifit stacks.", await rig.SlashAsync(session, command));
+        var added = (await rig.Items.InLocationAsync(Rig.Station, pilot.CharacterId)).ExceptBy(before.Select(row => row.Id), row => row.Id).ToList();
+        Assert.Equal(2, added.Count);
+        Assert.Equal(2, Assert.Single(added, row => row.TypeId == Rig.Ibis && !row.Singleton).Quantity);
+        Assert.Equal(4, Assert.Single(added, row => row.TypeId == Turret).Quantity);
+    }
+
     internal static long Id(PyValue value) => value is PyInt number ? number.Value : Assert.IsType<PyLong>(value).Value;
 }

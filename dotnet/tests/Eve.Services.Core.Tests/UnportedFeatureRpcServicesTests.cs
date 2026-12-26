@@ -51,28 +51,83 @@ public sealed class UnportedFeatureRpcServicesTests
                 return ValueTask.FromResult(new TourneyCreateMatchResult(123, [456, 789], null, null));
             }, (_, _) => ValueTask.CompletedTask));
         var owner = new ClientSession { SessionId = 11, CharacterId = 42 };
-        owner.Set("accountRole", new PyLong(GameMasterRoles.Staff));
+        owner.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
         owner.Set("solarsystemid", new PyInt(30_000_142));
         var result = await service.MachoBindObject(Call("MachoBindObject", owner, new PyInt(30_000_142)));
+        owner.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.MachoBindObject(
+            Call("MachoBindObject", owner, new PyInt(30_000_142))).AsTask());
         var oid = Assert.Single(BoundObjects.Registrations(result)).Oid;
         PyValue[] args = [new PyInt(5), new PyInt(0), new PyInt(100), new PyInt(540), new PyInt(0), PyNone.Instance];
         ServiceCall Create(ClientSession session) => new() { Method = "CreateMatch", Args = args, Session = session, BoundObjectId = oid };
         var foreign = new ClientSession { SessionId = 12, CharacterId = 43 };
         foreign.Set("solarsystemid", new PyInt(30_000_142));
         await Assert.ThrowsAnyAsync<Exception>(() => service.CreateMatch(Create(foreign)).AsTask());
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CreateMatch(Create(owner)).AsTask());
         owner.Set("accountRole", new PyLong(0));
         await Assert.ThrowsAnyAsync<Exception>(() => service.CreateMatch(Create(owner)).AsTask());
-        owner.Set("accountRole", new PyLong(GameMasterRoles.Staff));
+        owner.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
         owner.Set("solarsystemid", new PyInt(30_000_143));
         await Assert.ThrowsAnyAsync<Exception>(() => service.CreateMatch(Create(owner)).AsTask());
         Assert.Equal(0, calls);
         owner.Set("solarsystemid", new PyInt(30_000_142));
+        args[3] = new PyInt(599);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateMatch(Create(owner)).AsTask());
+        args[3] = new PyInt(540);
+        args[4] = new PyInt(1);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateMatch(Create(owner)).AsTask());
+        args[4] = new PyInt(0);
         var response = Assert.IsType<PyTuple>(await service.CreateMatch(Create(owner)));
         Assert.Equal(3, response.Items.Count);
         Assert.Equal(new PyInt(123), response.Items[0]);
         Assert.Equal(new PyList([new PyInt(456), new PyInt(789)]), response.Items[1]);
         Assert.Equal(Py.Tuple(PyNone.Instance, PyNone.Instance), response.Items[2]);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task Editor_play_checks_the_room_and_role_then_releases_only_the_owned_instance()
+    {
+        var catalog = DungeonEditorCatalog.Empty with
+        {
+            RoomsByDungeonId = new Dictionary<long, IReadOnlyList<DungeonEditorRoom>> { [12] = [new(24, "Entry")] },
+        };
+        var stopped = new List<long>();
+        var started = 0;
+        var service = new KeeperService(new KeeperRpcCallbacks(ReadEditorCatalogAsync: _ => ValueTask.FromResult(catalog),
+            PlayEditorAsync: (_, dungeon, room, _) =>
+            {
+                Assert.Equal((12L, 24L), (dungeon, room));
+                return Task.FromResult(100L + ++started);
+            },
+            StopEditorAsync: (owner, id, _) =>
+            {
+                Assert.Equal(42, owner);
+                stopped.Add(id);
+                return ValueTask.CompletedTask;
+            }));
+        var session = new ClientSession { UserId = 1, CharacterId = 42 };
+        Assert.Same(PyNone.Instance, service.GetLevelEditor(Call("GetLevelEditor", session)));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Content));
+        var oid = Assert.Single(BoundObjects.Registrations(service.GetLevelEditor(Call("GetLevelEditor", session)))).Oid;
+        ServiceCall Request(string method, int room = 24) => new()
+        {
+            Session = session, Method = method, BoundObjectId = oid, Args = [new PyInt(12)],
+            Kwargs = Py.Dict(("roomID", new PyInt(room)), ("godmode", new PyInt(1))),
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.PlayDungeon(Request("PlayDungeon", 25)).AsTask());
+        await service.PlayDungeon(Request("PlayDungeon"));
+        session.Set("accountRole", new PyLong(0));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => service.PlayDungeon(Request("PlayDungeon")).AsTask());
+        Assert.Empty(stopped);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Content));
+        await service.ResetEditor(Request("Reset"));
+        await service.ResetEditor(Request("Reset"));
+        await service.PlayDungeon(Request("PlayDungeon"));
+        var release = service.CaptureBoundObjectRelease(oid, session);
+        service.OnBoundObjectReleased(oid, session);
+        await release!(CancellationToken.None);
+        Assert.Equal(new long[] { 101, 102 }, stopped);
     }
 
     [Fact]

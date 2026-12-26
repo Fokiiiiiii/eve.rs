@@ -332,7 +332,7 @@ public sealed partial class PersistenceTournamentMatches
         cmd.Parameters.AddWithValue(request.MatchId); cmd.Parameters.AddWithValue(request.SystemId); cmd.Parameters.AddWithValue(request.BoundObjectId);
         cmd.Parameters.AddWithValue(request.Session.SessionId); cmd.Parameters.AddWithValue(request.Session.CharacterId ?? 0);
         if (await cmd.ExecuteScalarAsync(ct) is null || request.Session.DockedLocationId is not null ||
-            request.Session.GetInt("solarsystemid") != request.SystemId || !GameMasterRoles.Has(request.Session, GameMasterRoles.Staff))
+            request.Session.GetInt("solarsystemid") != request.SystemId || !GameMasterRoles.Has(request.Session, GameMasterRoles.Tournament))
             throw new InvalidOperationException("Referee is not authorized for this match.");
     }
 }

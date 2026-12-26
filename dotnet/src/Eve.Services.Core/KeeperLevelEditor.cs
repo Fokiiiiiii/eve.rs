@@ -5,7 +5,7 @@ using Eve.Services;
 
 namespace Eve.Services.Core;
 
-public sealed partial class KeeperService : IBoundObjectReleaseHandler
+public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapturedBoundObjectReleaseHandler
 {
     private sealed class EditorState(string id, long userId, long characterId)
     {
@@ -13,6 +13,8 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler
         public long UserId { get; } = userId;
         public long CharacterId { get; } = characterId;
         public long RefId { get; set; }
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public long? InstanceId { get; set; }
         public IReadOnlyList<DungeonEditorRoom> Rooms { get; set; } = [];
         public DungeonEditorRoom? Room { get; set; }
         public IReadOnlyList<long> Selection { get; set; } = [];
@@ -56,7 +58,12 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler
         RequireEditor(call).Room is { } room ? Py.Number(room.Id) : PyNone.Instance;
 
     [Method("EditDungeon")]
-    public async ValueTask<PyValue> EditDungeon(ServiceCall call)
+    public ValueTask<PyValue> EditDungeon(ServiceCall call) => SelectRoomAsync(call, play: false);
+
+    [Method("PlayDungeon")]
+    public ValueTask<PyValue> PlayDungeon(ServiceCall call) => SelectRoomAsync(call, play: true);
+
+    private async ValueTask<PyValue> SelectRoomAsync(ServiceCall call, bool play)
     {
         var editor = RequireEditor(call);
         var catalog = await _readEditorCatalog!(call.Cancellation).ConfigureAwait(false);
@@ -65,11 +72,24 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler
         if (!catalog.RoomsByDungeonId.TryGetValue(dungeonId, out var rooms) ||
             (requested is PyNone ? rooms.FirstOrDefault() : rooms.FirstOrDefault(room => room.Id == Positive(requested))) is not { } room)
             throw EditorError("No installed room belongs to that dungeon selection.");
-        RequireEditor(call);
-        editor.Rooms = rooms;
-        editor.Room = room;
-        editor.Selection = [];
-        return PyNone.Instance;
+        if (play && (callbacks?.PlayEditorAsync is null || callbacks.StopEditorAsync is null))
+            throw EditorError("Dungeon play requires the space simulation.");
+        await editor.Gate.WaitAsync(call.Cancellation);
+        try
+        {
+            RequireEditor(call);
+            await StopAsync(editor, call.Cancellation);
+            if (play)
+            {
+                RequireEditor(call);
+                editor.InstanceId = await callbacks!.PlayEditorAsync!(call.Session, dungeonId, room.Id, call.Cancellation);
+            }
+            editor.Rooms = rooms;
+            editor.Room = room;
+            editor.Selection = [];
+            return PyNone.Instance;
+        }
+        finally { editor.Gate.Release(); }
     }
 
     [Method("GotoRoom")]
@@ -100,21 +120,36 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler
     }
 
     [Method("Reset")]
-    public PyValue ResetEditor(ServiceCall call)
+    public async ValueTask<PyValue> ResetEditor(ServiceCall call)
     {
         var editor = RequireEditor(call);
-        editor.Rooms = [];
-        editor.Room = null;
-        editor.Selection = [];
+        await ResetAsync(editor, call.Cancellation);
         return PyNone.Instance;
     }
 
-    [Method("PlayDungeon")]
-    public PyValue RefuseEditorPlay(ServiceCall call)
+    private async ValueTask StopAsync(EditorState editor, CancellationToken token)
     {
-        RequireEditor(call);
-        throw EditorError("Dungeon editor playtests are not supported by this binding.");
+        if (editor.InstanceId is not { } instance) return;
+        await callbacks!.StopEditorAsync!(editor.CharacterId, instance, token);
+        editor.InstanceId = null;
     }
+
+    private async ValueTask ResetAsync(EditorState editor, CancellationToken token)
+    {
+        await editor.Gate.WaitAsync(token);
+        try
+        {
+            await StopAsync(editor, token);
+            editor.Rooms = [];
+            editor.Room = null;
+            editor.Selection = [];
+        }
+        finally { editor.Gate.Release(); }
+    }
+
+    public Func<CancellationToken, ValueTask>? CaptureBoundObjectRelease(string oid, ClientSession? session) =>
+        session is not null && _levelEditors.TryGetValue(session, out var editor) && editor.Id == oid
+            ? token => ResetAsync(editor, token) : null;
 
     [Method("SaveRoom")]
     public PyValue RefuseEditorSave(ServiceCall call)

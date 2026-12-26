@@ -83,7 +83,7 @@ public sealed partial class AbyssalHostFlowTests
             store.RegisterSpaceHandlers(); store.RegisterActionHandlers(); await rig.Foundations.Events.PumpAsync();
             await store.InitializeTournamentRestrictionsAsync();
             rig.Space.TournamentRestricted = store.IsTournamentRestricted;
-            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            var sink = new TournamentWireSink(); referee.Sink = sink; referee.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             var service = new TourneyMgrService(matches: new TourneyMatchCallbacks(store.CreateAsync, store.ReleaseAsync,
                 store.ActionAsync, SpaceActionAsync: store.SpaceActionAsync));
             var registry = new ServiceRegistry(); registry.Register(service);
@@ -179,6 +179,10 @@ public sealed partial class AbyssalHostFlowTests
             await Invoke("OverrideWarpRestrict", PyBool.True);
             Assert.True(store.IsTournamentRestricted(playerId,TournamentRestriction.Warp));
             await Invoke("OverrideLockRestrict", PyBool.True);
+            await Invoke("OverrideDroneRestrict", PyBool.True);
+            Assert.True(store.IsTournamentRestricted(playerId, TournamentRestriction.Drone));
+            await Invoke("OverrideDroneRestrict", PyBool.False);
+            Assert.False(store.IsTournamentRestricted(playerId, TournamentRestriction.Drone));
             Assert.ThrowsAny<Exception>(() => rig.Space.Command(pilot, SimCommands.GotoDirection, 1,0,0));
             await Assert.ThrowsAnyAsync<Exception>(async () => await rig.Space.WarpAsync(pilot, beacon, 0, CancellationToken.None));
             await Assert.ThrowsAnyAsync<Exception>(async () => await rig.Space.OrderAsync(pilot, TargetingOrder.Lock, [referee.GetInt("shipid")!.Value], CancellationToken.None));
@@ -276,6 +280,7 @@ public sealed partial class AbyssalHostFlowTests
             // private-scene pilots must not receive the public-scene broadcast.
             var watcherRun = await rig.CreateRun(enter: false);
             var watcher = await rig.ConnectPublic(watcherRun);
+            watcher.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             var watcherSink = new TournamentWireSink(); watcher.Sink = watcherSink;
             var remoteRun = await rig.CreateRun(enter: false);
             var remote = await rig.ConnectPublic(remoteRun);

@@ -944,11 +944,10 @@ public sealed partial class CharacterShips
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (await characters.GetAsync(characterId, cancellationToken) is not { StationId: > 0 } character)
-        {
+        if (await characters.GetAsync(characterId, cancellationToken) is not { } character ||
+            HangarLocationOf(character) <= 0)
             return null;
-        }
-        var station = character.StationId;
+        var station = HangarLocationOf(character);
         var changes = new List<ItemChanged>();
         if (singleton)
         {
@@ -971,6 +970,28 @@ public sealed partial class CharacterShips
         {
             var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, station, ItemFlags.Hangar, quantity), cancellationToken);
             changes.Add(new ItemChanged(new Item(id, typeId, characterId, station, ItemFlags.Hangar, quantity, false, null), 0, 0, quantity));
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return changes;
+    }
+
+    public async Task<IReadOnlyList<ItemChanged>?> GrantMultifitAsync(long characterId, long locationId,
+        IReadOnlyDictionary<int, long> quantities, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
+        if (await characters.GetAsync(characterId, cancellationToken) is not { } character ||
+            locationId <= 0 || HangarLocationOf(character) != locationId)
+            return null;
+
+        var changes = new List<ItemChanged>();
+        foreach (var (typeId, quantity) in quantities)
+        {
+            var id = await items.CreateAsync(connection, transaction,
+                new NewItem(typeId, characterId, locationId, ItemFlags.Hangar, quantity), cancellationToken);
+            changes.Add(new ItemChanged(new Item(id, typeId, characterId, locationId, ItemFlags.Hangar, quantity,
+                false, null), 0, 0, quantity));
         }
         await transaction.CommitAsync(cancellationToken);
         return changes;

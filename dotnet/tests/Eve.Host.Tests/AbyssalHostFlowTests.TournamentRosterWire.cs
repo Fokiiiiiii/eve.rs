@@ -71,7 +71,7 @@ public sealed partial class AbyssalHostFlowTests
             var store = new PersistenceTournamentMatches(rig.Source, arenas, rig.Items, deployed, rig.Foundations.Events,
                 simulation, rig.Sde, schema, rig.Foundations.Scheduler, rig.Sessions, fleet, rig.Space, rig.Ships, rig.Characters);
             store.RegisterFleetHandlers(); store.RegisterActionHandlers(); await rig.Foundations.Events.PumpAsync();
-            var refSink = new TournamentWireSink(); referee.Sink = refSink; referee.Set("accountRole", new PyLong(GameMasterRoles.Qa));
+            var refSink = new TournamentWireSink(); referee.Sink = refSink; referee.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             var pilotSink = new TournamentWireSink(); pilot.Sink = pilotSink;
             var service = new TourneyMgrService(matches: new TourneyMatchCallbacks(store.CreateAsync, store.ReleaseAsync, store.ActionAsync,
                 NominateFleetAsync: store.NominateFleetAsync, AcceptFleetAsync: store.AcceptFleetAsync, RosterActionAsync: store.RosterActionAsync,

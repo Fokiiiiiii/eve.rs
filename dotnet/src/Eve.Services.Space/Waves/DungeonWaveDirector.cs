@@ -190,7 +190,8 @@ public sealed class DungeonWaveDirector
     /// authority, refuses the whole dungeon, and nothing is started), then the instance is made in one transaction.
     /// </summary>
     public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
-        string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null)
+        string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null,
+        long? editorRoomId = null)
     {
         if (ValidatedPlan(dungeonID, out var plan) is { } refusal)
         {
@@ -203,16 +204,66 @@ public sealed class DungeonWaveDirector
         {
             return Refused("the pilot is not in space in this system");
         }
-        var data = InRooms(InstanceOf(dungeonID, solarSystemId, origin, plan!)) with { MissionKey = missionKey };
+        if (editorRoomId is { } selected)
+        {
+            if (_catalog.GetDungeon(dungeonID) is not DungeonFound found ||
+                DungeonRoomLayout.Build(found.Dungeon, [0, 0, 0], GateRadii).Rooms.FirstOrDefault(room => room.RoomId == selected) is not { } room)
+                return Refused("the requested room is not installed");
+            // Place the requested room's entry at the pilot, preserving the layout of the entire site.
+            origin = [origin[0] - room.EntryPoint[0], origin[1] - room.EntryPoint[1], origin[2] - room.EntryPoint[2]];
+        }
+        var data = InRooms(InstanceOf(dungeonID, solarSystemId, origin, plan!)) with
+        {
+            MissionKey = missionKey, StartedBy = editorRoomId is null ? null : "levelEditor",
+        };
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, $"dungeon:{characterId}:{dungeonID}",
+        StartResult started = await _content.StartAsync(connection, transaction, DefinitionOf(dungeonID), characterId, data, editorRoomId is null
+            ? $"dungeon:{characterId}:{dungeonID}" : $"levelEditor:{characterId}",
             (long)(lifetime ?? Lifetime).TotalMilliseconds, cancellationToken);
         if (started.Created && bindMission is not null && !await bindMission(connection, transaction, started.Id, cancellationToken))
             return Refused("the mission no longer needs a dungeon");
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
         return new DungeonStart(started.Created, started.Id, started.Created ? null : "the pilot already has this dungeon running");
+    }
+
+    public async Task<(long Dungeon, long Room, long Instance)?> CurrentEditorRoomAsync(long owner, int system,
+        double[] position, CancellationToken token)
+    {
+        foreach (var instance in await _content.ActiveOfAsync(Kind, owner, token))
+        {
+            if (instance.Data<DungeonInstanceData>() is not { StartedBy: "levelEditor" } data ||
+                data.SolarSystemId != system || _catalog.GetDungeon(data.DungeonID) is not DungeonFound found)
+                continue;
+            var rooms = DungeonRoomLayout.Build(found.Dungeon, data.Origin, GateRadii).Rooms;
+            static double DistanceSquared(double[] a, double[] b) =>
+                Math.Pow(a[0] - b[0], 2) + Math.Pow(a[1] - b[1], 2) + Math.Pow(a[2] - b[2], 2);
+            var nearest = rooms.MinBy(room => DistanceSquared(room.Anchor, position));
+            if (nearest?.RoomId is { } roomId &&
+                DistanceSquared(nearest.Anchor, position) <= Math.Pow(DungeonRoomLayout.RoomBaseDistanceMeters / 4, 2))
+                return (data.DungeonID, roomId, instance.Id);
+        }
+        return null;
+    }
+
+    public async ValueTask StopEditorAsync(long owner, long instanceId, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var instance = await _content.GetForUpdateAsync(connection, transaction, instanceId, token);
+        if (instance is null || instance.Owner != owner || instance.Data<DungeonInstanceData>()?.StartedBy != "levelEditor")
+            return;
+        if (instance.State == "active")
+            await _content.AbandonAsync(connection, transaction, instanceId, "level editor reset", token);
+        var ships = new List<long>();
+        await using (var command = Sql.Command(connection, transaction,
+            Q("DELETE FROM {schema}.dungeon_wave_npcs WHERE instance_id=$1 RETURNING ship_id"), instanceId))
+        await using (var reader = await command.ExecuteReaderAsync(token))
+            while (await reader.ReadAsync(token)) ships.Add(reader.GetInt64(0));
+        await transaction.CommitAsync(token);
+        if (ships.Count != 0) _spawner.Remove(ships);
+        _absentSince.TryRemove(instanceId, out _);
     }
 
     /// <summary>
@@ -460,6 +511,9 @@ public sealed class DungeonWaveDirector
             context.RunAgainAt(context.NowMs + WaveRetryMs);
             return;
         }
+        if (data.StartedBy == "levelEditor" &&
+            await _content.GetForUpdateAsync(context.Connection, context.Transaction, instance.Id, cancellationToken) is not { State: "active" })
+            return;
         if (due.Range is { } range && instance.Owner != NoPilotOwner)
         {
             if (_spawner is not IDungeonRoomActivity activity || !await activity.IsNearAsync(instance.Owner, data.SolarSystemId, wave.Origin ?? data.Origin, range, cancellationToken))

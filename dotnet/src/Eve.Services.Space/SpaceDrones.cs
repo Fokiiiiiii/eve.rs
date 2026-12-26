@@ -320,6 +320,11 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             var stats = type with { Attributes = attributes };
             for (var count = 0; count < Math.Max(1, request.Quantity); count++)
             {
+                if (_space.TournamentRestricted?.Invoke(characterId, TournamentRestriction.Drone) == true)
+                {
+                    results.Add(Refusal("Drone launches are restricted for this tournament match."));
+                    break;
+                }
                 if (maxActive <= 0 || active >= maxActive)
                 {
                     results.Add(Refusal("Maximum active drones already in space."));

@@ -44,6 +44,8 @@ def main():
                 **({"quantity": profile["policy"]["quantity"]} if "quantity" in profile.get("policy", {}) else {})})
         return placed
 
+    # SDE group 4572 has one allied dreadnought per empire.
+    dreads = {row["factionID"]: key for key, row in types.items() if row["groupID"] == 4572}
     operations = []
     for key, hint in sorted(templates.items()):
         spawns, family = hint["spawns"], hint["family"]
@@ -61,6 +63,7 @@ def main():
             "roles": roles, "attackerWaves": {"add": attackers["add"], "atMs": [second * 1000 for second in attackers["atSeconds"]]} if attackers else None,
             "objectives": objects(dungeons[key], hint["objectives"]), "hackTargets": objects(dungeons[key], hint["hackTargets"]),
             "rocks": objects(dungeons[key], hint["rocks"]),
+            **({"dreadTypeId": dreads[hint["empireFactionID"]]} if family == "dread_assault" else {}),
             "rewardTable": int(hint["reward"]["id"]) if hint.get("reward") else None,
             "exordiumRewardTable": EXORDIUM[kind][EMPIRES.index(hint["empire"])],
         })

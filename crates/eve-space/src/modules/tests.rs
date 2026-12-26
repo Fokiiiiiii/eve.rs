@@ -1712,6 +1712,63 @@ fn a_nosferatu_with_the_override_drains_a_lower_capacitor_but_only_into_free_cap
 }
 
 #[test]
+fn homefront_reports_applied_repairs_and_transfers_and_shields_the_signal() {
+    use crate::scene::Objective;
+    let (mut scene, t) = reaching(5_000.0);
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Shielded);
+    assert!(scene.damage(partner(), [600.0; 4], t).1.is_none());
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Aid);
+    hurt_partner(&mut scene, t);
+    let before = partner_layers(&scene, t).armor;
+    let out = scene.mend_remote(A, partner(), Layer::Armor, 1_000.0, t);
+    let restored = partner_layers(&scene, t).armor - before;
+    assert!(restored > 0.0 && restored < 1_000.0);
+    let owner = scene.combat_owner(A);
+    let credited = |out: &[Out], amount: f64| {
+        out.iter().any(|event| {
+            matches!(event,
+        Out::ServiceNotify { service: "homefront", args, .. }
+            if args[1] == id(partner()) && args[2] == id(owner) && args[3] == real(amount))
+        })
+    };
+    assert!(credited(&out, restored));
+    assert!(scene.mend_remote(A, partner(), Layer::Armor, 50.0, t).is_empty());
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Charging);
+    let out =
+        scene.activate(A, projected(Remote::Transfer { amount: 60.0 }, Applies::CycleStart, partner()), t);
+    assert!(credited(&out, 60.0));
+
+    use crate::brains::rat_tests::{LATER, place_near, rat_identity, rat_spec, scene_with_a_player};
+    use crate::npc::NpcBehavior;
+    let mut scene = scene_with_a_player();
+    let mut asset = rat_spec();
+    asset.ship_id += 1;
+    asset.owner_id = 0;
+    asset.corporation_id = 0;
+    asset.max_velocity = 0.0;
+    let target = asset.ship_id;
+    let place = place_near(&mut scene, 4_000.0);
+    let (session, _) = scene.spawn_npc(asset, Default::default(), place, LATER);
+    scene.pilots.get_mut(&session).unwrap().objective = Some(Objective::Aid);
+    let place = place_near(&mut scene, 8_000.0);
+    scene
+        .spawn_npc_with_brain(
+            rat_spec(),
+            rat_identity(50_000.0),
+            place,
+            NpcBehavior::Concord(target),
+            None,
+            LATER,
+        )
+        .unwrap();
+    let hits = (0..80).flat_map(|i| scene.poll(LATER + i * SECOND / 4));
+    assert!(crate::sim::Sim::messages(hits).iter().any(|message| matches!(message,
+        crate::link::Message::ServiceNotify { service, session_id, .. }
+            if service == "homefront" && *session_id == session
+    )));
+}
+
+#[test]
 fn a_remote_capacitor_transmitter_gives_the_target_capacitor_up_to_what_it_holds() {
     let (mut scene, t) = reaching(5_000.0);
     scene.pilots.get_mut(&B).unwrap().modules.capacitor.as_mut().unwrap().draw(t, 100.0);

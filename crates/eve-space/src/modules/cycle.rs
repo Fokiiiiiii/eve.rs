@@ -284,7 +284,7 @@ impl Scene {
             let run = pilot.modules.running.remove(index);
             return self.effect_ended(session, run, owner, ship_id, pending.at, Ending::Done);
         };
-        let mut out = self.mend_remote(target_id, *layer, amount * pending.range_share, pending.at);
+        let mut out = self.mend_remote(session, target_id, *layer, amount * pending.range_share, pending.at);
         if let Some(pilot) = self.pilots.get_mut(&session)
             && let Some(current) = pilot.modules.running.get_mut(index)
             && current.pending_remote_repair.is_some_and(|current| current.cycle_id == cycle_id)

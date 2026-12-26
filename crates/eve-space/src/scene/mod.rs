@@ -743,8 +743,19 @@ struct PendingDock {
     ready: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Objective {
+    Aid,
+    Signal,
+    Shielded,
+    Charging,
+    Base,
+    Inert,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Pilot {
+    pub(crate) objective: Option<Objective>,
     pub(crate) drones_aggressive: bool,
     pub(crate) ship: Ship,
     /// The moment the ship's position and velocity are those of.
@@ -814,6 +825,7 @@ impl Pilot {
     pub(crate) fn new(ship: Ship, modules: Modules, entered: u64, now: i64, protected_until: i64) -> Self {
         Self {
             ship,
+            objective: None,
             settled_at: now,
             docking: None,
             docking_approach: None,

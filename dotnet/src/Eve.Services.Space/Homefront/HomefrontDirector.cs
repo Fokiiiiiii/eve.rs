@@ -96,7 +96,9 @@ public sealed class HomefrontDirector
         }
         _scheduler.Register(TickJob, (_, token) => TickAsync(token));
         _scheduler.Register(PopulationJob, FillAsync);
-        _bus.Subscribe(KillSubscriber, [ShipKillmailEvent.Topic], OnShipDestroyedAsync);
+        // One cursor preserves the publication order of health, assistance and destruction.
+        _bus.Subscribe(KillSubscriber, [ShipKillmailEvent.Topic, HomefrontChange.Topic], (context, token) =>
+            context.Event.Topic == HomefrontChange.Topic ? OnObjectiveChangedAsync(context, token) : OnShipDestroyedAsync(context, token));
         _bus.Subscribe(MiningSubscriber, [Eve.Ships.OreMinedEvent.Topic], OnOreMinedAsync);
         _bus.Subscribe(EndSubscriber, [.. new[] { "completed", "failed", "expired", "abandoned" }.Select(outcome => $"content.{Kind}.{outcome}")], OnEndedAsync);
         await _scheduler.EnsureRecurringAsync(TickJob, "tick", Tick, cancellationToken: cancellationToken);
@@ -321,14 +323,46 @@ public sealed class HomefrontDirector
                     if (present.Length == 0 && state.Claim == claim)
                         return state;
                     if (present.Length > 0)
+                    {
                         HomefrontRules.Start(state, operation, _scheduler.Now, instanceId);
+                        if (operation.Family is HomefrontRules.EmergencyAid or HomefrontRules.SuspiciousSignal or HomefrontRules.DreadAssault)
+                        {
+                            state.TargetId = await _space.ReserveIdAsync(cancellationToken);
+                            foreach (var node in state.Nodes)
+                                node.ItemId = await _space.ReserveIdAsync(cancellationToken);
+                            if (operation.Family == HomefrontRules.DreadAssault)
+                                state.DreadId = await _space.ReserveIdAsync(cancellationToken);
+                        }
+                    }
                     // the operation's own time decides from here on
                     await _content.UpdateDataAndDeadlineAsync(connection, transaction, instanceId, state, present.Length > 0 ? null : instance.ExpiresMs, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                 }
                 else
                 {
+                    var before = state.ElapsedMs;
                     HomefrontRules.Advance(state, _scheduler.Now, present.Length > 0);
+                    if (state.TargetId > 0 && !state.TargetDestroyed)
+                    {
+                        if (_space.DeathPending(state.TargetId))
+                            return null;
+                        if (!_spawner.IsNpcTracked(state.SolarSystemId, state.TargetId))
+                        {
+                            // Do not resurrect a target with a durable destruction awaiting delivery.
+                            if (await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, ShipKillmailEvent.Topic, long.MaxValue, cancellationToken)
+                                || await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, HomefrontChange.Topic, _scheduler.Now, cancellationToken))
+                                return null;
+                            if (present.Length > 0)
+                                state.ElapsedMs = before;
+                        }
+                        var drain = 0d;
+                        if (state.DreadId > 0 && state.SiegeUntilMs is null && state.Charge > 0)
+                        {
+                            foreach (var ship in state.Ships.Where(ship => ship.Role == "focusedNeutralizer" && ship.ShipId > 0))
+                                drain += await _space.DrainPerSecondAsync(ship.ShipId, state.DreadId, cancellationToken);
+                        }
+                        HomefrontRules.Progress(state, operation, drain * (state.ElapsedMs - before) / 1000);
+                    }
                     await ForgetLostShipsAsync(connection, transaction, state, pilots.Count > 0, cancellationToken);
                     var leaving = HomefrontRules.Depart(state, shipId => _spawner.IsNpcTracked(state.SolarSystemId, shipId));
                     if (leaving.Count > 0)
@@ -383,6 +417,8 @@ public sealed class HomefrontDirector
     {
         var operation = _catalog.Of(state.DungeonId)!;
         var center = LayoutOf(state).Room(operation.RoomKey)!.Anchor;
+        if (state.TargetId > 0 && !state.TargetDestroyed)
+            await _space.PlaceObjectivesAsync(state, operation, center, cancellationToken);
         if (operation.Rocks.Count > 0 && state.RockId == 0)
         {
             var rock = operation.Rocks[state.Rock];
@@ -418,7 +454,7 @@ public sealed class HomefrontDirector
             return;
         }
         // the ids are kept before the ships are in space, so a kill always finds its ship
-        var made = await _spawner.SpawnAsync(state.SolarSystemId, origin, selection, count, cancellationToken, async (shipIds, token) =>
+        async Task<bool> RegisterAsync(IReadOnlyList<long> shipIds, CancellationToken token)
         {
             var kept = false;
             await UpdateAsync(instanceId, current =>
@@ -430,7 +466,16 @@ public sealed class HomefrontDirector
                     HomefrontRules.Arrived(current, places[index], shipIds[index]);
             }, token);
             return kept;
-        });
+        }
+        var target = role.Role switch
+        {
+            "objectiveAttacker" => state.TargetId,
+            "focusedNeutralizer" => state.DreadId,
+            _ => 0,
+        };
+        var made = target > 0
+            ? await _space.AttackAsync(state.SolarSystemId, target, selection, count, cancellationToken, RegisterAsync)
+            : await _spawner.SpawnAsync(state.SolarSystemId, origin, selection, count, cancellationToken, RegisterAsync);
         if (made.Error is not null && !made.SceneUnavailable)
             _log?.Invoke($"Homefront operation {instanceId}: {made.Error}");
     }
@@ -507,9 +552,44 @@ public sealed class HomefrontDirector
     private Task OnShipDestroyedAsync(EventContext context, CancellationToken cancellationToken)
     {
         var death = context.Event.Payload<ShipKillmailEvent>()!;
-        return ApplyAsync(context, death.SolarSystemId, state => state.Ships.Any(ship => ship.ShipId == death.ShipId),
+        return ApplyAsync(context, death.SolarSystemId, state => state.TargetId == death.ShipId || state.Ships.Any(ship => ship.ShipId == death.ShipId),
             (state, operation) => HomefrontRules.Destroyed(state, operation, death.ShipId,
                 death.Attackers.Where(attacker => attacker.CharacterId is > 0).Select(attacker => (attacker.CharacterId!.Value, attacker.DamageDone))), cancellationToken);
+    }
+
+    public async ValueTask<HackableTarget?> FindNodeAsync(int system, long itemId, CancellationToken token)
+    {
+        foreach (var (instanceId, state) in await ActiveAsync(system, token))
+        {
+            var index = state.Nodes.FindIndex(node => node.ItemId == itemId && node.UntilMs <= state.ElapsedMs);
+            if (index >= 0)
+                return new HackableTarget(itemId, system, 1, false, _catalog.Of(state.DungeonId)!.HackTargets[index].TypeId)
+                {
+                    HomefrontInstanceId = instanceId, PreviousHackUntilMs = state.Nodes[index].UntilMs,
+                };
+        }
+        return null;
+    }
+
+    /// <summary>The hacking service already owns the exclusive board. Settle a win once per node generation.</summary>
+    public async ValueTask<IReadOnlyList<HackingLootItem>> SettleNodeAsync(HackableTarget target, long pilot, bool won, CancellationToken token)
+    {
+        if (!won || pilot <= 0 || target.HomefrontInstanceId <= 0)
+            return [];
+        await UpdateAsync(target.HomefrontInstanceId, state =>
+        {
+            if (state.Nodes.FirstOrDefault(node => node.ItemId == target.ItemId && node.UntilMs == target.PreviousHackUntilMs) is { } node)
+                HomefrontRules.Hack(state, node, pilot);
+        }, token);
+        await AdvanceAsync(target.HomefrontInstanceId, await _space.PilotsAsync((int)target.SolarSystemId, token), token);
+        return [];
+    }
+
+    private Task OnObjectiveChangedAsync(EventContext context, CancellationToken cancellationToken)
+    {
+        var change = context.Event.Payload<HomefrontChange>()!;
+        return ApplyAsync(context, change.SystemId, state => change.ItemId > 0 && (state.TargetId == change.ItemId || state.DreadId == change.ItemId),
+            (state, operation) => HomefrontRules.Changed(state, operation, change), cancellationToken);
     }
 
     private Task OnOreMinedAsync(EventContext context, CancellationToken cancellationToken)
@@ -531,9 +611,11 @@ public sealed class HomefrontDirector
         var state = instance.Data<HomefrontState>()!;
         await _space.RemoveObjectAsync(context.Connection, context.Transaction, state.SolarSystemId, instanceId);
         await _scheduler.ScheduleAsync(context.Connection, context.Transaction, new JobSpec(PopulationJob, _scheduler.Now) { Key = "refill" }, cancellationToken);
+        // The end has already committed. Retry quiet removals with the subscriber, without creating kills or wrecks.
+        await _space.RemoveShipsAsync([.. state.Ships.Select(ship => ship.ShipId).Concat(state.Nodes.Select(node => node.ItemId))
+            .Append(state.DreadId).Append(state.TargetDestroyed ? 0 : state.TargetId).Where(id => id > 0)], cancellationToken);
         context.AfterCommit(_ =>
         {
-            _spawner.Remove([.. state.Ships.Where(ship => ship.ShipId != 0).Select(ship => ship.ShipId)]);
             _scheduler.Wake();
             return Task.CompletedTask;
         });

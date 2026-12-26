@@ -1,7 +1,16 @@
 using Eve.Marshal;
+using Eve.Npc;
+using Eve.Services.Space.Waves;
+using Eve.Space;
 using Npgsql;
 
 namespace Eve.Services.Space.Homefront;
+
+/// <summary>One applied simulation change, including the effective HP restored or GJ delivered by a pilot.</summary>
+public sealed record HomefrontChange(int SystemId, long ItemId, long CharacterId, double Amount, long At, SimCondition? Health)
+{
+    public const string Topic = "homefront.objective_changed";
+}
 
 /// <param name="Position">Where the ship is, or null while it warps.</param>
 /// <param name="InShip">Not in a capsule.</param>
@@ -12,6 +21,14 @@ public interface IHomefrontSpace
 {
     /// <summary>The pilots in space in the system.</summary>
     Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken);
+
+    bool DeathPending(long itemId);
+    Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token);
+    Task<long> ReserveIdAsync(CancellationToken token);
+    Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token);
+    Task<DungeonSpawnResult> AttackAsync(int system, long targetId, NpcSelection selection, int amount, CancellationToken token,
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register);
+    Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token);
 
     /// <summary>The rock of an operation, made once: a second call answers the one that is there. 0 when it could not be made.</summary>
     Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position);
@@ -45,6 +62,21 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
         }
         return pilots;
     }
+
+    public bool DeathPending(long itemId) => space.ObjectiveDeathPending(itemId);
+
+    public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token) => space.RemoveAsync(ids, token);
+
+    public Task<long> ReserveIdAsync(CancellationToken token) => space.ReserveObjectiveIdAsync(token);
+
+    public Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token) =>
+        space.PlaceObjectivesAsync(state, operation, center, token);
+
+    public Task<DungeonSpawnResult> AttackAsync(int system, long targetId, NpcSelection selection, int amount, CancellationToken token,
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register) =>
+        space.SpawnDungeonWaveAsync(system, [0, 0, 0], selection, amount, token, register, targetId);
+
+    public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => space.DrainPerSecondAsync(shipId, dreadId, token);
 
     public Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position) =>
         containers.EnsureSiteRockAsync(solarSystemId, instanceId, typeId, quantity, position);

@@ -197,6 +197,225 @@ public sealed class HomefrontDirectorTests
         Assert.NotNull(await rig.Director.RefusalAsync(amarr, Stranger, default));
     }
 
+    [Fact]
+    public void Homefront_objectives_follow_the_operation_clock_and_only_credit_effective_work()
+    {
+        var catalog = HomefrontCatalog.Load();
+        var authority = NpcAuthority.Load();
+        foreach (var operation in catalog.Operations.Where(op => op.Family is "emergency_aid" or "suspicious_signal" or "dread_assault"))
+        {
+            Assert.True(operation.Target.TypeId > 0);
+            Assert.All(operation.Roles.SelectMany(role => role.Profiles), id => Assert.Contains(authority.Profiles, p => p.Id == id));
+        }
+        var dreadTypes = catalog.Operations.Where(op => op.Family == HomefrontRules.DreadAssault).Select(op => op.DreadTypeId).ToArray();
+        Assert.Equal(4, dreadTypes.Distinct().Count());
+        Assert.All(dreadTypes, type => Assert.True(type > 0));
+        var aid = catalog.Of(10238)!;
+        var signal = catalog.Of(10309)!;
+        var assault = catalog.Of(10320)!;
+        var state = new HomefrontState { TargetId = 1 };
+        HomefrontRules.Start(state, aid, 0, 0);
+        state.ElapsedMs = 525_000;
+        HomefrontRules.Progress(state, aid);
+        HomefrontRules.Progress(state, aid);
+        Assert.IsType<PyList>(Field("protect_target", aid));
+        PyValue Field(string name, HomefrontOperation operation) =>
+            HomefrontValues.Of(state, operation, state.ElapsedMs).Entries.Single(pair => pair.Key == new PyStr(name)).Value;
+        Assert.Equal(8, state.Ships.Count(ship => ship.Role == "objectiveAttacker"));
+        Assert.True(HomefrontRules.Changed(state, aid, new HomefrontChange(AmarrSystem, 1, 0, 0, 2, new Eve.Space.SimCondition(0, 0, 0.3, 1))));
+        Assert.True(HomefrontRules.Changed(state, aid, new HomefrontChange(AmarrSystem, 1, 0, 0, 1, Eve.Space.SimCondition.Full)));
+        Assert.Equal(0.3, state.Health.ShieldCharge);
+        var change = SpaceSessions.DecodeObjectiveChange(MarshalCodec.Encode(Py.Tuple(new PyInt(AmarrSystem), new PyLong(1),
+            new PyInt(Miner), new PyReal(999), new PyLong(3), new PyReal(0), new PyReal(0), new PyReal(0.5))));
+        Assert.True(HomefrontRules.Changed(state, aid, change));
+        Assert.Equal(0.5, state.Health.ShieldCharge);
+        Assert.Empty(HomefrontRules.Recipients(state, aid, [Miner]));
+        HomefrontRules.Repaired(state, aid, Miner, 1);
+        Assert.Equal([Miner], HomefrontRules.Recipients(state, aid, [Miner]));
+        state.ElapsedMs = aid.DurationMs;
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(state, aid));
+        HomefrontRules.Destroyed(state, aid, 1, []);
+        Assert.Equal(HomefrontRules.Lost, HomefrontRules.OutcomeOf(state, aid));
+
+        state = new HomefrontState { TargetId = 1 };
+        HomefrontRules.Start(state, signal, 0, 0);
+        Assert.False(HomefrontRules.Vulnerable(state));
+        foreach (var node in state.Nodes)
+            Assert.True(HomefrontRules.Hack(state, node, Miner));
+        Assert.True(HomefrontRules.Vulnerable(state));
+        Assert.Equal(new PyStr("Vulnerable"), Field("dungeon_state", signal));
+        Assert.IsType<PyDict>(Field("node_c_timer", signal));
+        Assert.IsType<PyList>(Field("destroy_target", signal));
+        Assert.False(HomefrontRules.Hack(state, state.Nodes[0], Stranger));
+        state.ElapsedMs = 90_000;
+        Assert.IsType<PyNone>(Field("node_c_timer", signal));
+        Assert.False(HomefrontRules.Vulnerable(state));
+        Assert.Equal([Miner], HomefrontRules.Recipients(state, signal, [Miner, Stranger]));
+        Assert.True(HomefrontRules.Hack(state, state.Nodes[0], Wingman));
+        Assert.False(HomefrontRules.Vulnerable(state));
+        Assert.False(HomefrontRules.Destroyed(state, signal, 1, []));
+        foreach (var node in state.Nodes.Skip(1))
+            Assert.True(HomefrontRules.Hack(state, node, Miner));
+        Assert.True(HomefrontRules.Changed(state, signal, new HomefrontChange(AmarrSystem, 1, Stranger, 600, 0, null)));
+        Assert.True(HomefrontRules.Destroyed(state, signal, 1, [(Stranger, 600)]));
+        Assert.Empty(HomefrontRules.Recipients(state, signal, [Stranger]));
+
+        state = new HomefrontState { TargetId = 1, DreadId = 2 };
+        HomefrontRules.Start(state, assault, 0, 0);
+        for (var siege = 1; siege <= 3; siege++)
+        {
+            Assert.True(HomefrontRules.Changed(state, assault, change with { ItemId = 2, Amount = 30_001 }));
+            Assert.Equal(30_000, state.Charge);
+            Assert.Equal(new PyStr("Siege"), Field("dungeon_state", assault));
+            Assert.IsType<PyReal>(Field("charge", assault));
+            Assert.IsType<PyDict>(Field("siege_timer", assault));
+            HomefrontRules.Transfer(state, Stranger, 1);
+            state = System.Text.Json.JsonSerializer.Deserialize<HomefrontState>(System.Text.Json.JsonSerializer.Serialize(state))!;
+            state.ElapsedMs += 10_000;
+            HomefrontRules.Progress(state, assault);
+            Assert.Equal((siege - 1) * 9 + 1, state.Shots);
+            state.ElapsedMs += 80_000;
+            HomefrontRules.Progress(state, assault);
+            HomefrontRules.Progress(state, assault);
+            Assert.Equal(9 * siege, state.Shots);
+            Assert.Equal(0, state.Charge);
+            Assert.Null(state.SiegeUntilMs);
+        }
+        Assert.Null(HomefrontRules.OutcomeOf(state, assault));
+        Assert.Equal([Miner], HomefrontRules.Recipients(state, assault, [Miner, Stranger]));
+        HomefrontRules.Destroyed(state, assault, 1, []);
+        Assert.Equal(HomefrontRules.Done, HomefrontRules.OutcomeOf(state, assault));
+        state = new HomefrontState { TargetId = 1, DreadId = 2, ElapsedMs = assault.DurationMs - 89_999, Shots = 18 };
+        HomefrontRules.Transfer(state, Miner, 30_000);
+        state.ElapsedMs += 90_000;
+        HomefrontRules.Progress(state, assault);
+        Assert.Equal(26, state.Shots);
+        Assert.Equal(HomefrontRules.Deadline, HomefrontRules.OutcomeOf(state, assault));
+        foreach (var operation in new[] { aid, signal, assault })
+        {
+            state = new HomefrontState { TargetId = 1, EmptySinceMs = 0, ElapsedMs = HomefrontRules.AbandonMs };
+            Assert.Equal(HomefrontRules.Abandoned, HomefrontRules.OutcomeOf(state, operation));
+            Assert.Contains(operation.Family, HomefrontRules.Playable);
+        }
+    }
+
+    [PgFact]
+    public async Task Emergency_aid_restores_the_damaged_asset_and_pays_its_repairer_only_if_it_survives()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.EmergencyAid);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner, Wingman, Stranger);
+        await rig.TickAsync();
+        var target = (await rig.OperationAsync(AmarrSystem)).State.TargetId;
+        Assert.Equal([target, target], rig.Space.AttackTargets);
+        await rig.ChangeAsync(target, 0, 0, 0.2);
+        await rig.ChangeAsync(target, Miner, 600, 0.4);
+        await rig.ChangeAsync(target, Stranger, 1, 0.41);
+        rig.Spawner.Alive.Clear();
+        rig.Space.Health.Clear();
+        await rig.RestartAsync();
+        await rig.TickAsync();
+        Assert.Equal(0.41, rig.Space.Health[target].ShieldCharge);
+        await rig.ChangeAsync(target, Miner, 400, 0.7);
+        for (var i = 0; i < 53; i++)
+            await rig.TickAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(8, (await rig.OperationAsync(AmarrSystem)).State.Ships.Count(ship => ship.Role == "objectiveAttacker"));
+        Assert.All(rig.Space.AttackTargets, id => Assert.Equal(target, id));
+        await rig.UntilEndAsync(instance);
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal(Miner, Assert.Single(rig.Paid).CharacterId);
+        Assert.Empty(rig.Spawner.Alive);
+
+        var (lost, _) = await rig.OperationAsync(ExordiumSystem);
+        rig.Place(ExordiumSystem, lost, Wingman);
+        await rig.TickAsync();
+        await rig.KillAsync(ExordiumSystem, (await rig.OperationAsync(ExordiumSystem)).State.TargetId, 0, 1000);
+        Assert.Equal(HomefrontRules.Lost, await rig.OutcomeAsync(lost));
+        Assert.Single(rig.Paid);
+        Assert.Empty(rig.Spawner.Alive);
+    }
+
+    [PgFact]
+    public async Task Suspicious_signal_needs_overlapping_wins_and_the_exposed_base_must_be_destroyed()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.SuspiciousSignal);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner, Wingman, Stranger);
+        await rig.TickAsync();
+        var state = (await rig.OperationAsync(AmarrSystem)).State;
+        Assert.Equal(3, state.Nodes.Count);
+        var first = (await rig.Director.FindNodeAsync(AmarrSystem, state.Nodes[0].ItemId, default))!;
+        Assert.False(first.Relic);
+        await rig.Director.SettleNodeAsync(first, Stranger, false, default);
+        await rig.Director.SettleNodeAsync(first, Miner, true, default);
+        Assert.Null(await rig.Director.FindNodeAsync(AmarrSystem, first.ItemId, default));
+        rig.Spawner.Alive.Clear();
+        await rig.RestartAsync();
+        await rig.TickAsync();
+        Assert.All(state.Nodes, node => Assert.Contains(node.ItemId, rig.Spawner.Alive));
+        Assert.Null(await rig.Director.FindNodeAsync(AmarrSystem, first.ItemId, default));
+        for (var i = 0; i < 9; i++)
+            await rig.TickAsync(TimeSpan.FromSeconds(10));
+        await rig.Director.SettleNodeAsync(first, Stranger, true, default);
+        foreach (var node in state.Nodes)
+        {
+            var target = await rig.Director.FindNodeAsync(AmarrSystem, node.ItemId, default);
+            Assert.NotNull(target);
+            await rig.Director.SettleNodeAsync(target, Miner, true, default);
+        }
+        Assert.True(HomefrontRules.Vulnerable((await rig.OperationAsync(AmarrSystem)).State));
+        Assert.Empty(rig.Paid);
+        await rig.ChangeAsync(state.TargetId, 0, 0, 0);
+        await rig.HitAsync(state.TargetId, Wingman, 1_000);
+        rig.Spawner.Alive.Clear();
+        await rig.RestartAsync();
+        await rig.TickAsync();
+        Assert.True(HomefrontRules.Vulnerable((await rig.OperationAsync(AmarrSystem)).State));
+        Assert.Equal(0, rig.Space.Health[state.TargetId].ShieldCharge);
+        await rig.KillAsync(AmarrSystem, state.TargetId, Miner, 349_000);
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal([Miner, Wingman], rig.Paid.Select(payment => payment.CharacterId));
+        Assert.Empty(rig.Spawner.Alive);
+        await rig.CheckTimeoutAsync();
+    }
+
+    [PgFact]
+    public async Task Dread_assault_resumes_a_siege_and_waits_for_the_last_shot_to_destroy_the_base()
+    {
+        await using var rig = await HomefrontRig.CreateAsync(HomefrontRules.DreadAssault);
+        var (instance, _) = await rig.OperationAsync(AmarrSystem);
+        rig.Place(AmarrSystem, instance, Miner, Wingman, Stranger);
+        await rig.TickAsync();
+        var state = (await rig.OperationAsync(AmarrSystem)).State;
+        Assert.Equal([state.DreadId, state.DreadId], rig.Space.AttackTargets);
+        await rig.ChangeAsync(state.DreadId, Miner, 500);
+        await rig.TickAsync();
+        Assert.Equal(400, (await rig.OperationAsync(AmarrSystem)).State.Charge);
+        for (var siege = 0; siege < 3; siege++)
+        {
+            await rig.ChangeAsync(state.DreadId, Wingman, 30_000);
+            await rig.ChangeAsync(state.DreadId, Stranger, 1);
+            for (var i = 0; i < 9; i++)
+            {
+                if (siege == 1 && i == 4)
+                {
+                    rig.Spawner.Alive.Clear();
+                    await rig.RestartAsync();
+                    await rig.TickAsync();
+                    Assert.Equal(13, rig.Space.Shots);
+                }
+                await rig.TickAsync(TimeSpan.FromSeconds(10));
+            }
+            Assert.Equal((siege + 1) * 9, rig.Space.Shots);
+            Assert.Empty(rig.Paid);
+        }
+        await rig.KillAsync(AmarrSystem, state.TargetId, 0, 0);
+        Assert.Equal(HomefrontRules.Done, await rig.OutcomeAsync(instance));
+        Assert.Equal([Miner, Wingman], rig.Paid.Select(payment => payment.CharacterId));
+        Assert.Empty(rig.Spawner.Alive);
+        await rig.CheckTimeoutAsync();
+    }
+
     private sealed class HomefrontRig : IAsyncDisposable
     {
         private static readonly DungeonCatalog Dungeons = DungeonCatalog.LoadEmbedded();
@@ -247,6 +466,7 @@ public sealed class HomefrontDirectorTests
                 new SolarSystemInfo(ExordiumSystem, "Exordium", 2, HomefrontCatalog.ExordiumRegionId, 0.9, 500_001),
                 new SolarSystemInfo(30_000_003, "Low", 3, 11, 0.3, 500_002),
             ]);
+            Space.Spawner = Spawner;
             Director = new HomefrontDirector(_source, Content, Scheduler, Bus, _catalog, Dungeons, systems, new StarAnchor(), new NpcSelector(NpcAuthority.Load()), Spawner, Space,
                 message => throw new InvalidOperationException(message), new HashSet<string> { _family })
             {
@@ -311,6 +531,35 @@ public sealed class HomefrontDirectorTests
             await RunDueAsync();
         }
 
+        public async Task UntilEndAsync(long instance)
+        {
+            for (var step = 0; step < 122 && await OutcomeAsync(instance) is null; step++)
+                await TickAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task CheckTimeoutAsync()
+        {
+            var (late, _) = await OperationAsync(ExordiumSystem);
+            Place(ExordiumSystem, late, Stranger);
+            await TickAsync();
+            await UntilEndAsync(late);
+            Assert.Equal(HomefrontRules.Deadline, await OutcomeAsync(late));
+            Assert.DoesNotContain(Paid, pay => pay.InstanceId == late);
+            Assert.Empty(Spawner.Alive);
+        }
+
+        public async Task HitAsync(long id, long pilot, double amount)
+        {
+            await Bus.PublishAsync(HomefrontChange.Topic, new HomefrontChange(AmarrSystem, id, pilot, amount, 0, null));
+            await RunDueAsync();
+        }
+
+        public async Task ChangeAsync(long id, long pilot, double amount, double shield = 1)
+        {
+            await Bus.PublishAsync(HomefrontChange.Topic, new HomefrontChange(AmarrSystem, id, pilot, amount, _now, new Eve.Space.SimCondition(0, 0, shield, 1)));
+            await RunDueAsync();
+        }
+
         public async Task MineAsync(int system, long rockId, long miner, long remaining)
         {
             await Bus.PublishAsync(OreMinedEvent.Topic, new OreMinedEvent(miner, 0, system, 1, 1, 1, 1, default, 1, "ore", 1, 0, 0, AsteroidId: rockId, AsteroidRemaining: remaining));
@@ -346,6 +595,42 @@ public sealed class HomefrontDirectorTests
 
         public Task<IReadOnlyList<HomefrontPilot>> PilotsAsync(int solarSystemId, CancellationToken cancellationToken) =>
             Task.FromResult(Pilots.GetValueOrDefault(solarSystemId) ?? []);
+
+        public FakeSpawner Spawner { get; set; } = null!;
+        public List<long> AttackTargets { get; } = [];
+        public Dictionary<long, Eve.Space.SimCondition> Health { get; } = [];
+        public int Shots { get; private set; }
+
+        public bool DeathPending(long itemId) => false;
+
+        public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token)
+        {
+            Spawner.Remove(ids);
+            return Task.CompletedTask;
+        }
+
+        public Task<long> ReserveIdAsync(CancellationToken token) => Task.FromResult(++_next);
+
+        public Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token)
+        {
+            Spawner.Alive.Add(state.TargetId);
+            Health[state.TargetId] = state.Health;
+            foreach (var node in state.Nodes)
+                Spawner.Alive.Add(node.ItemId);
+            if (state.DreadId > 0)
+                Spawner.Alive.Add(state.DreadId);
+            Shots = state.Shots;
+            return Task.CompletedTask;
+        }
+
+        public Task<DungeonSpawnResult> AttackAsync(int system, long targetId, NpcSelection selection, int amount, CancellationToken token,
+            Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register)
+        {
+            AttackTargets.AddRange(Enumerable.Repeat(targetId, amount));
+            return Spawner.SpawnAsync(system, [0, 0, 0], selection, amount, token, register);
+        }
+
+        public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => Task.FromResult(Spawner.Alive.Contains(shipId) ? 10d : 0d);
 
         public Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position)
         {

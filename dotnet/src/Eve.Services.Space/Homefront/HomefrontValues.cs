@@ -14,7 +14,7 @@ public static class HomefrontValues
             return Py.Dict();
         List<(string, PyValue)> values =
         [
-            ("dungeon_state", new PyStr(StateOf(state.Outcome))),
+            ("dungeon_state", new PyStr(StateOf(state, operation.Family))),
             ("dungeon_completed", state.Outcome == HomefrontRules.Done ? PyBool.True : PyBool.False),
             ("timer", Timer(state, now, operation.DurationMs)),
         ];
@@ -32,11 +32,35 @@ public static class HomefrontValues
             values.Add(("items_delivered", new PyInt(Math.Min(state.Delivered, HomefrontRules.RequiredFreight))));
             values.Add(("required_items", new PyInt(HomefrontRules.RequiredFreight)));
         }
+        if (operation.Family is HomefrontRules.EmergencyAid or HomefrontRules.SuspiciousSignal or HomefrontRules.DreadAssault)
+        {
+            var key = operation.Family == HomefrontRules.EmergencyAid ? "protect_target" : "destroy_target";
+            values.Add((key, new PyList(state.TargetId > 0 && !state.TargetDestroyed ? [Target(state.TargetId, operation.Target.TypeId)] : [])));
+        }
+        if (operation.Family == HomefrontRules.SuspiciousSignal)
+        {
+            for (var i = 0; i < state.Nodes.Count; i++)
+            {
+                var node = state.Nodes[i];
+                var prefix = $"node_{(char)('a' + i)}";
+                values.Add(($"{prefix}_target", node.ItemId > 0 ? Target(node.ItemId, operation.HackTargets[i].TypeId) : PyNone.Instance));
+                values.Add(($"{prefix}_timer", node.UntilMs > state.ElapsedMs ? Timer(state, now, node.UntilMs, HomefrontRules.HackMs) : PyNone.Instance));
+            }
+        }
+        if (operation.Family == HomefrontRules.DreadAssault)
+        {
+            values.Add(("charge_target", state.DreadId > 0 ? Target(state.DreadId, operation.DreadTypeId) : PyNone.Instance));
+            values.Add(("charge", new PyReal(state.Charge)));
+            values.Add(("capacitor_need", new PyInt(HomefrontRules.CapacitorNeed)));
+            values.Add(("siege_timer", state.SiegeUntilMs is { } end ? Timer(state, now, end, HomefrontRules.SiegeMs) : PyNone.Instance));
+        }
         return Py.Dict([.. values]);
     }
 
-    private static string StateOf(string? outcome) => outcome switch
+    private static string StateOf(HomefrontState state, string family) => state.Outcome switch
     {
+        null when family == HomefrontRules.SuspiciousSignal => HomefrontRules.Vulnerable(state) ? "Vulnerable" : "Invulnerable",
+        null when state.SiegeUntilMs is not null => "Siege",
         null => "Default",
         HomefrontRules.Done => "Success",
         _ => "Failure",
@@ -44,8 +68,8 @@ public static class HomefrontValues
 
     private static PyValue Target(long itemId, int typeId) => Py.Dict(("item_id", new PyInt(itemId)), ("type_id", new PyInt(typeId)));
 
-    private static PyValue Timer(HomefrontState state, long now, long endMs) => Py.Dict(
-        ("start_time", Py.FileTimeLong(Py.FileTimeFromUnixMs(now - state.ElapsedMs))),
+    private static PyValue Timer(HomefrontState state, long now, long endMs, long? duration = null) => Py.Dict(
+        ("start_time", Py.FileTimeLong(Py.FileTimeFromUnixMs(now - state.ElapsedMs + (endMs - (duration ?? endMs))))),
         ("end_time", Py.FileTimeLong(Py.FileTimeFromUnixMs(now + Math.Max(0, endMs - state.ElapsedMs)))));
 
     /// <summary>The transmission a pilot in the room gets when the operation ends, with what the pilot was paid.</summary>

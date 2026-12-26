@@ -156,7 +156,7 @@ impl Sim {
         outs.into_iter()
             .filter(|out| {
                 !is_npc_session(out.session())
-                    || matches!(out, Out::Destroyed { .. })
+                    || matches!(out, Out::Destroyed { .. } | Out::ServiceNotify { service: "homefront", .. })
                     || (out.session() >= crate::npc::FIGHTER_SESSION_BASE
                         && matches!(
                             out,

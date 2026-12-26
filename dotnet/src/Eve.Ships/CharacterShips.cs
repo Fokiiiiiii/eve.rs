@@ -28,6 +28,8 @@ public sealed partial class CharacterShips(
     /// <summary>The inventory flags a ship's contents can be in besides its slots: the cargo hold.</summary>
     public const int CargoFlag = 5;
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, long, long, Item, long, CancellationToken, Task>? DeliverProjectItemsAsync { get; init; }
+
     private const int IsOnline = 2;
     private const int ChargeCategory = 8;
     private const int CapacitorCapacityAttribute = 482;
@@ -513,6 +515,19 @@ public sealed partial class CharacterShips(
         List<ItemMoved>? replacementMoves = null;
         foreach (var occupant in replaced)
             (replacementMoves ??= []).Add(await MoveFittingToHangarAsync(connection, transaction, ship, occupant, cancellationToken));
+
+        if (destinationFlag == ItemFlags.Deliveries)
+        {
+            if (DeliverProjectItemsAsync is null || item.OwnerId != characterId || dockedAt != station ||
+                snapshot.Character.CorporationId != destinationItemOwnerId || item.Flag == ItemFlags.Deliveries ||
+                item.Singleton && type?.CategoryId == 6 || (await items.InContainerAsync(connection, transaction, item.Id, cancellationToken)).Count != 0)
+                return new NothingHappened();
+            var conditions = await modules.ModuleConditionsAsync([item.Id], cancellationToken);
+            if (conditions.TryGetValue(item.Id, out var condition) && (condition.Damage > 0 || condition.ArmorDamage > 0))
+                return new NothingHappened();
+            await DeliverProjectItemsAsync(connection, transaction, characterId, destinationItemOwnerId, station,
+                item, splits ? movedQuantity!.Value : item.Quantity, cancellationToken);
+        }
 
         // A module slot holds one assembled item. Split one unit out of a hangar stack and assemble that unit there.
         // For non-slot destinations, a partial move remains a stack as before.

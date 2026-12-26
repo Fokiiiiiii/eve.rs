@@ -75,7 +75,7 @@ public sealed record FwComplexPilot(long CharacterId, long WarFactionId, long Co
 /// </summary>
 public sealed record FwComplexResolution(long ComplexId, long SolarSystemId, ComplexSize Size, long OccupierId, long AttackerId, bool AttackersWon,
     long VictoryPoints, long AttackerPoints, IReadOnlyList<long> WinnerIds, long PilotShare, long PreviousAttackerPoints = 0,
-    long LoyaltyEach = 0);
+    long LoyaltyEach = 0, long DungeonId = 0);
 
 /// <summary>A committed tick of the complex's capture display, including its eligible audience.</summary>
 public sealed record FwComplexCaptureState(long ComplexId, long InstanceId, long SolarSystemId, ComplexSize Size, long OccupierId, long AttackerId,
@@ -261,7 +261,7 @@ public static class FwComplexTicker
             sites.RemoveGuards(ShipsOf(standing));
             await sites.EndAsync(connection, transaction, complex.InstanceId, cancellationToken);
             results.Add(new FwComplexResolution(complex.ComplexId, system.SolarSystemId, complex.Size, system.OccupierId, attackerFaction, won.Value,
-                victoryPoints, points, winners, share, previousAttackerPoints, loyaltyEach));
+                victoryPoints, points, winners, share, previousAttackerPoints, loyaltyEach, complex.DungeonId));
         }
         return results;
     }

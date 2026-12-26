@@ -26,7 +26,6 @@ internal static class ClientReadGateway
                 ? new GatewayAnswer(400, "no active character", StructurePaintworkGetResponse, [])
                 : new GatewayAnswer(404, "paintwork not found", StructurePaintworkGetResponse, [])),
             [ShipEntitlementGetAllRequest] = CharacterEmpty(ShipEntitlementGetAllResponse),
-            ["eve_public.corporationgoal.api.GetMineWithRewardsRequest"] = CharacterEmpty("eve_public.corporationgoal.api.GetMineWithRewardsResponse"),
             ["eve_public.pirate.corruption.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.corruption.api.GetSystemInfoResponse", false),
             ["eve_public.pirate.suppression.api.GetSystemInfoRequest"] = SystemInfo("eve_public.pirate.suppression.api.GetSystemInfoResponse", true),
             ["eve_public.pirate.suppression.api.GetStageThresholdsRequest"] = StageThresholds("eve_public.pirate.suppression.api.GetStageThresholdsResponse"),
@@ -36,10 +35,6 @@ internal static class ClientReadGateway
             ["eve_public.payment.schedule.api.GetActiveByTypeRequest"] = (_, _) => Task.FromResult(
                 new GatewayAnswer(404, "no active payment schedule", "eve_public.payment.schedule.api.GetActiveByTypeResponse", [])),
         };
-
-        AddReads("eve_public.corporationgoal.api.",
-            ["GetActive", "GetInactive", "GetContributorSummariesForGoal"], ["GetMyContributorSummaryForGoal"]);
-        AddReads("eve_public.goal.api.", ["GetCapacity"], ["Get"]);
 
         AddReads("eve_public.freelance.project.api.",
             ["GetAllBroadcasted", "GetAllActiveForCorporation", "GetAllActive", "GetAllInactive", "GetAllCommitted", "GetAllUnredeemed",

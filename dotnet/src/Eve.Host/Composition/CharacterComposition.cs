@@ -237,7 +237,7 @@ internal sealed partial class CharacterServicesComposition
     {
         economyWallets = new WalletTransactions(source, walletSchema);
         economyAnnouncer = new WalletAnnouncer(economyWallets, characterSessions);
-        loyaltyPoints = new LoyaltyPointStore(source, walletSchema);
+        loyaltyPoints = new LoyaltyPointStore(source, walletSchema, foundations.Events);
         // the loyalty store offers: ESI's official offers, refreshed daily; EVE_LP_STORE_SEED=skip answers what is stored and calls nothing
         lpStoreCache = new Eve.Wallet.LpStoreOfferCache(
             new Eve.Wallet.LpStoreOfferStore(source, walletSchema),
@@ -253,7 +253,6 @@ internal sealed partial class CharacterServicesComposition
         {
             Notify = (character, notice, goal, progress) => PublicGateway.DailyGoalGateway.Publish(notices, character, notice, goal, progress),
         };
-        DailyGoals.DailyGoalEvents.Subscribe(dailyGoals, foundations.Events, loyaltyPoints);
         TellNewDay();
         // the clients read their goals again when the day of the goals changes
         void TellNewDay() => foundations.LocalTimers.Set("daily-goals.new-day", TimeSpan.FromMilliseconds(DailyGoals.DailyGoalCatalog.PeriodAt(now()).UntilMs - now()), async () =>

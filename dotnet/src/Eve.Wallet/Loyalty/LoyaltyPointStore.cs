@@ -40,13 +40,17 @@ public sealed class LoyaltyPointStore
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
 
-    public LoyaltyPointStore(NpgsqlDataSource source, string schema = PgWalletStore.DefaultSchema)
+    public const string CreditTopic = "loyalty.points_credited";
+    private readonly Eve.Events.EventBus? _events;
+
+    public LoyaltyPointStore(NpgsqlDataSource source, string schema = PgWalletStore.DefaultSchema, Eve.Events.EventBus? events = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
         {
             throw new ArgumentException($"not a usable schema name: {schema}", nameof(schema));
         }
         _source = source;
+        _events = events;
         _schema = schema;
     }
 
@@ -153,7 +157,10 @@ public sealed class LoyaltyPointStore
         {
             await update.ExecuteNonQueryAsync(cancellationToken);
         }
-        return new LoyaltyPointChange(holder, issuerCorpId, before, after, reason);
+        var change = new LoyaltyPointChange(holder, issuerCorpId, before, after, reason);
+        if (_events is not null && holder.Kind == LoyaltyHolderKind.Character && delta > 0)
+            await _events.PublishAsync(connection, transaction, CreditTopic, change, reference, cancellationToken);
+        return change;
     }
 
     /// <summary>One change in its own transaction; the announcement goes out after the commit, and only for an applied change.</summary>

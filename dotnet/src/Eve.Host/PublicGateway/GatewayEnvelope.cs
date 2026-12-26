@@ -86,7 +86,7 @@ internal static class GatewayEnvelope
     }
 
     /// <summary>A google.protobuf.Timestamp: seconds 1 and the fraction of a second in nanoseconds 2 (as the reference writes it).</summary>
-    private static byte[] Timestamp(DateTimeOffset at)
+    internal static byte[] Timestamp(DateTimeOffset at)
     {
         var timestamp = new ProtoWriter();
         var ticks = at.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;

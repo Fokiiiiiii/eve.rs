@@ -94,10 +94,9 @@ public static class HostInventoryServiceFactory
             || member.CorporationId != corporationId)
             return false;
 
-        const long projectManager = 1L << 60; // V24.01 appConst.corpRoleProjectManager.
         var roles = Eve.Corporations.CorporationRoles.Session(
             corporation, member, null, await corporations.TitlesAsync(corporationId, token));
-        return (roles.CorpRole & (Eve.Corporations.CorporationRoles.Director | projectManager)) != 0;
+        return Eve.Corporations.CorporationRoles.CanManageProjects(roles.CorpRole);
     };
 
     /// <summary>

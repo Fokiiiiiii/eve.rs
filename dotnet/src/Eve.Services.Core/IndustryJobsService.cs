@@ -84,7 +84,9 @@ public sealed record IndustryJobChangedEvent(
     long? FacilityId = null,
     bool BlueprintsChanged = false,
     IndustryJobInventoryChange[]? InventoryChanges = null,
-    int? InstalledActivityId = null);
+    int? InstalledActivityId = null,
+    int? ManufacturedTypeId = null,
+    long ManufacturedQuantity = 0);
 
 public static class IndustryJobEvents
 {

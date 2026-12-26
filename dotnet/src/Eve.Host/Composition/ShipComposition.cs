@@ -41,6 +41,20 @@ internal sealed partial class CharacterServicesComposition
     {
         ships = new CharacterShips(source, dogma, characters, items, skills, modules, training, expertSystems, spaceSchema)
         {
+            DeliverProjectItemsAsync = async (connection, transaction, actor, owner, station, item, quantity, ct) =>
+            {
+                var office = await corporationOfficeStore.GetAsync(connection, transaction, owner, station, true, ct)
+                    ?? throw MachoErrors.ThrowUserError("FakeItemNotFound");
+                var delivery = new PublicGateway.ProjectContribution(2, quantity, Type: item.TypeId, Facility: office.OfficeId, OfficeFolder: office.OfficeFolderId);
+                var accepted = await corporations.DeliverProjectItemsAsync(connection, transaction, actor, owner, quantity, delivery.Count, ct);
+                if (accepted != quantity)
+                {
+                    var name = (await corporations.GetAsync(owner, ct))?.Name ?? "";
+                    throw MachoErrors.ThrowUserError(accepted == 0 ? "CannotMoveTypeToGoalDeliveries" : "CannotMoveQuantityToGoalDeliveries",
+                        ("containerName", new PyStr("Projects")), ("corpName", new PyStr(name)), ("item", new PyInt(item.TypeId)),
+                        ("quantity", new PyLong(quantity)), ("expectedQuantity", new PyLong(accepted)));
+                }
+            },
             SalvageDataError = message => Console.Error.WriteLine($"eve-host: ships: {message}"),
         };
         // the simulation starts empty with this host: a ship that a host which stopped without closing its sessions left in space is put back where its character last was

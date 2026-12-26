@@ -52,6 +52,8 @@ public static class CorporationRoles
 {
     public const long Director = 1;
     public const long SkillPlanManager = 1L << 62;
+    public const long ProjectManager = 1L << 60;
+    public static bool CanManageProjects(long roles) => (roles & (Director | ProjectManager)) != 0;
     public const long DeliveriesHangarTake = 1L << 1;
     public const long DeliveriesHangarQuery = 1L << 2;
     public const long StationManager = 1L << 11;
@@ -95,7 +97,7 @@ public static class CorporationRoles
             ? roles.AtHq
             : stationId == roles.BaseId ? roles.AtBase : roles.AtOther;
         // The delivery hangar roles are Locational bits (Administrative leaves them out), so a Director or CEO holds them through the location masks, not through AtAll.
-        if (flag == 62)
+        if (flag is 62 or 184)
             return ((roles.AtAll | scoped) & (take ? DeliveriesHangarTake : DeliveriesHangarQuery)) != 0;
         if (flag is < 115 or > 121) return false;
         // EVE hangar division 1..7: Query uses role bits 20..26; Take uses 13..19.

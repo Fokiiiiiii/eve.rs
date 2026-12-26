@@ -511,7 +511,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         await _readyJobs.ScheduleAsync(connection, transaction, jobId, endFileTime, cancellationToken);
         await PublishChangedAsync(connection, transaction, jobId, job.OwnerId, blueprint.Id,
             actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken,
-            facilityId: job.FacilityId, blueprintsChanged: true, inventoryChanges: inventoryChanges.ToArray(), installedActivityId: job.ActivityId);
+            facilityId: job.FacilityId, blueprintsChanged: true, inventoryChanges: inventoryChanges.ToArray(), installedActivityId: job.ActivityId,
+            manufacturedTypeId: job.ActivityId == ManufacturingActivity ? products.FirstOrDefault()?.TypeId : null,
+            manufacturedQuantity: job.ActivityId == ManufacturingActivity && products.Count > 0 ? checked(products[0].Quantity * job.Runs) : 0);
         await transaction.CommitAsync(cancellationToken);
         Announce(settlement);
         return jobId;

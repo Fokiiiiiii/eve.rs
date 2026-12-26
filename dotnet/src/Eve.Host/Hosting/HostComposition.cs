@@ -210,6 +210,7 @@ internal static class HostComposition
             Eve.FactionWarfare.FwService? factionWarfare = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
             DailyGoals.DailyGoalService? dailyGoals = null;
+            Eve.Corporations.CorporationStore? projects = null;
             MercenaryDens.MercenaryDenService? mercenaryDens = null;
             (characterServices, space, simulation, crimewatch, calendarStore, calendarAudience, calendarCspaBilling, gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications, contractBrokerFeeAdjustment, hasContractManagerRole, canManageCalendarGroupEvent, readCurrentCalendarGroups, readDynamicBounty, canTakeCorporateWalletDivision) = await CharacterServicesComposition.CharacterServicesAsync(source, directory, online, clock, foundations, legacy.Store, legacy.Owner, legacy.Cache,
                 options.NewCharacterExperienceMode, gatewayOmegaAccounts, connected, notices, hooks => characterEntryHooks = hooks,
@@ -217,6 +218,7 @@ internal static class HostComposition
                 receiveFactionWarfare: service => factionWarfare = service,
                 receiveSovHubGateway: service => sovHubGateway = service,
                 receiveDailyGoals: service => dailyGoals = service,
+                receiveProjects: store => projects = store,
                 receiveMercenaryDens: service => mercenaryDens = service,
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game,
@@ -264,6 +266,8 @@ internal static class HostComposition
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.DailyGoalGateway.Handlers(dailyGoals ?? throw new InvalidOperationException("The public gateway needs the daily goals.")))
                 gateway[name] = handler;
+            new PublicGateway.CorporationProjectGateway(projects ?? throw new InvalidOperationException("The public gateway needs corporations."),
+                foundations.Scheduler, notices).Register(gateway, foundations.Events);
             if (mercenaryDens is not null)
             {
                 foreach (var (name, handler) in PublicGateway.MercenaryDenGateway.Handlers(mercenaryDens))

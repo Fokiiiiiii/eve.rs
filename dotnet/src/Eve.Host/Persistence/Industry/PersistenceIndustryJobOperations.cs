@@ -830,13 +830,15 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         long? facilityId = null,
         bool blueprintsChanged = false,
         Eve.Services.Core.IndustryJobInventoryChange[]? inventoryChanges = null,
-        int? installedActivityId = null) =>
+        int? installedActivityId = null,
+        int? manufacturedTypeId = null,
+        long manufacturedQuantity = 0) =>
         _events.PublishAsync(
             connection, transaction,
             Eve.Services.Core.IndustryJobEvents.Changed,
             new Eve.Services.Core.IndustryJobChangedEvent(
                 jobId, ownerId, blueprintId, installerId, status, successfulRuns, operationId, outputItemIds, facilityId,
-                blueprintsChanged, inventoryChanges, installedActivityId),
+                blueprintsChanged, inventoryChanges, installedActivityId, manufacturedTypeId, manufacturedQuantity),
             operationId,
             cancellationToken);
 

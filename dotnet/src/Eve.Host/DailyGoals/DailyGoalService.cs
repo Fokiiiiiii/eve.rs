@@ -97,13 +97,22 @@ public sealed class DailyGoalService(
     // --- progress
 
     /// <summary>Counts what a pilot did, in a transaction of its own. It never fails its caller.</summary>
-    public async Task RecordAsync(long characterId, GoalActivity activity, long amount = 1, string? uniqueKey = null)
+    public Task RecordAsync(long characterId, GoalActivity activity, long amount = 1, string? uniqueKey = null) =>
+        RecordAsync(characterId, activity, amount, uniqueKey, null, null);
+
+    internal Task RecordScanAsync(Eve.Corporations.CorporationStore corporations, long character, int system, long signature, int type) =>
+        RecordAsync(character, GoalActivity.ScanSignature, 1, $"{system}:{signature}", corporations, new(12, 1, system, type));
+
+    private async Task RecordAsync(long characterId, GoalActivity activity, long amount, string? uniqueKey,
+        Eve.Corporations.CorporationStore? corporations, PublicGateway.ProjectContribution? contribution)
     {
         try
         {
             await ChangeAsync(characterId, async change =>
             {
                 await RecordAsync(change, activity, amount, uniqueKey, CancellationToken.None);
+                if (corporations is not null && contribution is not null)
+                    await corporations.ContributeAsync(change.Connection, change.Transaction, characterId, change.NowMs, contribution.Count, uniqueKey, CancellationToken.None);
                 return GoalAnswer.Done;
             }, CancellationToken.None);
         }

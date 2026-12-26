@@ -641,7 +641,8 @@ internal sealed partial class CharacterServicesComposition
             var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), foundations.Scheduler, probes, now,
                 sites: scanSites);
             // a signature counts once in a period, however often it is scanned
-            probeScans.SignatureResolved = (character, system, signature) => _ = dailyGoals.RecordAsync(character, DailyGoals.GoalActivity.ScanSignature, uniqueKey: $"{system}:{signature}");
+            probeScans.SignatureResolved = (character, system, signature, type) =>
+                _ = dailyGoals.RecordScanAsync(corporations, character, system, signature, type);
             // a system a pilot comes to has its sites (a restart or a system nobody has scanned yet)
             // a gas or ore site places its cloud or rocks in the scene of its system through the containers
             if (cosmicSites is { } placingSites)

@@ -463,6 +463,53 @@ public sealed partial class CorporationStore
             ALTER TABLE corporation_contacts ALTER COLUMN relationship_id TYPE double precision;
             ALTER TABLE alliance_contacts ALTER COLUMN relationship_id TYPE double precision;
             """),
+        new Migration("024_corporation_projects", """
+            CREATE TABLE projects (
+                id uuid PRIMARY KEY,
+                corporation_id bigint NOT NULL REFERENCES corporations(id),
+                creator_id bigint NOT NULL,
+                request_id uuid NOT NULL,
+                created_ms bigint NOT NULL,
+                due_ms bigint,
+                finished_ms bigint,
+                name text NOT NULL,
+                description text NOT NULL,
+                career integer NOT NULL,
+                configuration bytea NOT NULL,
+                manual boolean NOT NULL,
+                target bigint NOT NULL CHECK (target > 0),
+                member_limit bigint,
+                contribution_limit bigint,
+                multiplier double precision,
+                progress bigint NOT NULL DEFAULT 0 CHECK (progress BETWEEN 0 AND target),
+                state integer NOT NULL DEFAULT 1 CHECK (state BETWEEN 1 AND 5),
+                account_key integer NOT NULL,
+                unit_isk numeric(20,2) NOT NULL CHECK (unit_isk >= 0),
+                UNIQUE (corporation_id, creator_id, request_id)
+            );
+            CREATE INDEX projects_by_owner ON projects(corporation_id, state, created_ms);
+            CREATE TABLE project_contributors (
+                project_id uuid NOT NULL REFERENCES projects(id),
+                character_id bigint NOT NULL,
+                progress bigint NOT NULL CHECK (progress > 0),
+                redeemed bigint NOT NULL DEFAULT 0 CHECK (redeemed BETWEEN 0 AND progress),
+                contributed_ms bigint NOT NULL,
+                PRIMARY KEY (project_id, character_id)
+            );
+            CREATE INDEX projects_by_contributor ON project_contributors(character_id, project_id);
+            CREATE TABLE project_redemptions (
+                character_id bigint NOT NULL,
+                request_id uuid NOT NULL,
+                project_id uuid,
+                PRIMARY KEY (character_id, request_id)
+            );
+            CREATE TABLE project_signatures (
+                project_id uuid NOT NULL REFERENCES projects(id),
+                character_id bigint NOT NULL,
+                signature text NOT NULL,
+                PRIMARY KEY (project_id, character_id, signature)
+            );
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);

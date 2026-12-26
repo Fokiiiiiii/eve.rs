@@ -158,6 +158,15 @@ public sealed partial class SpaceSessions
             }
         }
 
+        if (characterId is > 0 && (victimIsThisPilot || trackedNpcVictim) && sourceShipId != targetShipId)
+        {
+            var target = trackedNpc?.Profile;
+            Announce(ShipDamageEvent.Topic, new ShipDamageEvent(characterId.Value, solarSystemId, target?.ShipTypeId ?? pilot.TypeId,
+                trackedNpcVictim ? 0 : pilot.CharacterId, target?.CorporationId ?? pilot.Session.GetInt("corpid") ?? 0,
+                target?.AllianceId ?? pilot.Session.GetInt("allianceid") ?? 0, target?.FactionId ?? WarFactionOf(pilot.Session), amount),
+                targetShipId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
         if (Interlocked.Increment(ref _killmailDamageCleanupCounter) % 256 == 0)
             CleanupKillmailDamage(now);
     }

@@ -30,6 +30,14 @@ internal sealed class ProtoWriter
         Varint(value);
     }
 
+    public void Double(int field, double value)
+    {
+        Tag(field, 1);
+        Span<byte> bytes = stackalloc byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian(bytes, value);
+        _stream.Write(bytes);
+    }
+
     public void Bool(int field, bool value)
     {
         if (!value) return;

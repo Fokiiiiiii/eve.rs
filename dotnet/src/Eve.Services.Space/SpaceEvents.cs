@@ -10,6 +10,12 @@ namespace Eve.Services.Space;
 /// <param name="ShipId">The id its ship had in the scene.</param>
 public sealed record NpcKill(long FinalBlowCharacterId, int NpcTypeId, NpcProfile Profile, int SolarSystemId, long ShipId);
 
+public sealed record ShipDamageEvent(long CharacterId, long SolarSystemId, int VictimTypeId, long VictimId,
+    long CorporationId, long AllianceId, long FactionId, double Amount)
+{
+    public const string Topic = "ship.damage_applied";
+}
+
 /// <summary>What destroyed a pilot's ship, as far as the host can tell.</summary>
 public enum ShipLossCause
 {

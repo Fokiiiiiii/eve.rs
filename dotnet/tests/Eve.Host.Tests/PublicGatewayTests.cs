@@ -243,7 +243,6 @@ public sealed class PublicGatewayTests
     }
 
     [Theory]
-    [InlineData("eve_public.corporationgoal.api.GetMineWithRewardsRequest", "eve_public.corporationgoal.api.GetMineWithRewardsResponse")]
     [InlineData("eve_public.sovereignty.mercenaryden.activity.api.GetAllRequest", "eve_public.sovereignty.mercenaryden.activity.api.GetAllResponse")]
     public async Task Client_read_requests_return_empty_typed_messages_for_an_active_character(string requestType, string responseType)
     {
@@ -342,12 +341,6 @@ public sealed class PublicGatewayTests
         var page = Message(1, Varint(1, 25));
         (string Method, byte[] Payload, uint Status)[] reads =
         [
-            ("eve_public.corporationgoal.api.GetActive", page, 200),
-            ("eve_public.corporationgoal.api.GetInactive", [], 200),
-            ("eve_public.corporationgoal.api.GetContributorSummariesForGoal", id, 200),
-            ("eve_public.corporationgoal.api.GetMyContributorSummaryForGoal", id, 404),
-            ("eve_public.goal.api.GetCapacity", [], 200),
-            ("eve_public.goal.api.Get", id, 404),
             (freelance + "GetAllBroadcasted", systemIds, 200),
             (freelance + "GetAllActiveForCorporation", Message(1, Varint(1, 98_000_001)), 200),
             (freelance + "GetAllActive", [], 200),

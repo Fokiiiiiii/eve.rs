@@ -32,7 +32,7 @@ public sealed partial class InvBrokerService
         context.Office is { } office && await OfficeAtAsync(session, token) == office ? office : null;
 
     private static IEnumerable<int> CorporationDivisionFlags() =>
-        Enumerable.Range(ItemFlags.CorpSAG1, ItemFlags.CorpSAG7 - ItemFlags.CorpSAG1 + 1).Append(ItemFlags.CorpDeliveries);
+        Enumerable.Range(ItemFlags.CorpSAG1, ItemFlags.CorpSAG7 - ItemFlags.CorpSAG1 + 1).Append(ItemFlags.CorpDeliveries).Append(ItemFlags.Deliveries);
 
     private async Task<IReadOnlyList<ItemRow>> OfficeContentsAsync(Context context, ClientSession session,
         CancellationToken token, IEnumerable<int>? requestedFlags = null, bool subscribe = false)
@@ -73,7 +73,7 @@ public sealed partial class InvBrokerService
         if (call.Session.CharacterId is not { } character || flag is not { } division
             || !ItemFlags.IsCorporationHangar(division)
             || !await CorporationAccessAsync(character, office.CorporationId, office.StationId, division,
-                CorporationHangarOperation.Query, call.Cancellation))
+                division == ItemFlags.Deliveries ? CorporationHangarOperation.Deposit : CorporationHangarOperation.Query, call.Cancellation))
             throw OfficeAccessDenied();
         return office;
     }

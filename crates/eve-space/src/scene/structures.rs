@@ -188,12 +188,17 @@ impl Scene {
     /// in space only refreshes its jump bridge destination.
     pub(crate) fn place_structure(&mut self, placement: StructurePlacement, now: i64) -> Vec<Out> {
         // A POS already owns its deployable ball and slim fields. Attach only the combat layers.
-        if self.deployables.get(&placement.structure_id).is_some_and(|unit| {
-            matches!(unit.role, crate::deployable::Role::ControlTower { .. })
-        }) {
+        if self
+            .deployables
+            .get(&placement.structure_id)
+            .is_some_and(|unit| matches!(unit.role, crate::deployable::Role::ControlTower { .. }))
+        {
             let health = self.structure_health.entry(placement.structure_id).or_insert_with(|| {
                 let mut health = StructureHealth::new(
-                    placement.vitals, placement.shield_recharge_ms, placement.limits, now,
+                    placement.vitals,
+                    placement.shield_recharge_ms,
+                    placement.limits,
+                    now,
                 );
                 if let Some(condition) = placement.condition {
                     health.restore(condition, now);
@@ -327,7 +332,8 @@ impl Scene {
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
             && body.group_id == MOBILE_DEPOT_GROUP
-            && previous.state == ARMOR_REINFORCE && status.state == ARMOR_VULNERABLE
+            && previous.state == ARMOR_REINFORCE
+            && status.state == ARMOR_VULNERABLE
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
             health.resume_recharge(at);
@@ -457,8 +463,12 @@ impl Scene {
         {
             return None;
         }
-        Some((crate::deployable::distance(unit.position, pilot.ship.position)
-            - unit.spec.radius - pilot.ship.spec.radius).max(0.0))
+        Some(
+            (crate::deployable::distance(unit.position, pilot.ship.position)
+                - unit.spec.radius
+                - pilot.ship.spec.radius)
+                .max(0.0),
+        )
     }
 
     pub(crate) fn starbase_update(&mut self, id: i64, source: i64, now: i64, repaired: bool) -> Vec<Out> {
@@ -493,7 +503,9 @@ impl Scene {
             if matches!(unit.slim_fields.get("posState"), Some(crate::link::SlimValue::Int(3))) {
                 return (Vec::new(), None);
             }
-            let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
+            let Some(health) = self.structure_health.get_mut(&structure_id) else {
+                return (Vec::new(), None);
+            };
             let Some(hit) = health.apply(now, raw) else { return (Vec::new(), None) };
             let taken = hit.taken.shield + hit.taken.armor + hit.taken.structure;
             return (self.starbase_update(structure_id, aggressor_id, now, false), Some(taken));

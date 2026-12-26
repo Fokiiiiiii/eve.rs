@@ -504,9 +504,12 @@ impl Scene {
         self.sentry_pass(now);
         let mut shots = Vec::new();
         for battery in self.batteries.values_mut() {
-            if battery.online && battery.holder.is_none() && battery.sentry_tower.is_some()
+            if battery.online
+                && battery.holder.is_none()
+                && battery.sentry_tower.is_some()
                 && let (Some(target), Some((cycle_ms, damage))) = (battery.firing, battery.shot)
-                && now >= battery.next_shot && self.deployables.contains_key(&battery.id)
+                && now >= battery.next_shot
+                && self.deployables.contains_key(&battery.id)
             {
                 battery.next_shot = now.saturating_add((cycle_ms * 10_000.0).round() as i64);
                 shots.push((battery.id, target, damage));
@@ -515,7 +518,14 @@ impl Scene {
         for (id, target, damage) in shots {
             let Some(session) = self.session_of(target) else { continue };
             let weapon = self.deployables[&id].spec.charge_type_id;
-            out.extend(self.damage_ship_from_structure(None, id, weapon, (session, target), [damage * 0.25; 4], now));
+            out.extend(self.damage_ship_from_structure(
+                None,
+                id,
+                weapon,
+                (session, target),
+                [damage * 0.25; 4],
+                now,
+            ));
         }
         out
     }

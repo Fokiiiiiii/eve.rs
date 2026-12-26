@@ -352,9 +352,13 @@ fn wormhole_drifter_overloads_once_warns_and_then_hits_its_locked_target() {
     assert!(scene.damage(RAT_SHIP, [1e6; 4], at + SECOND).1.is_none());
     let warning = run(&mut scene, at, 6);
     assert!(scene.brains().unwrap().faults(rat).is_empty());
-    assert!(actions_named(&warning, "OnSpecialFX").iter().any(|args| {
-        format!("{args:?}").contains("SuperWeapon")
-    }), "phase {:?}", scene.pilots[&rat].ship.turbo_shield);
+    assert!(
+        actions_named(&warning, "OnSpecialFX")
+            .iter()
+            .any(|args| { format!("{args:?}").contains("SuperWeapon") }),
+        "phase {:?}",
+        scene.pilots[&rat].ship.turbo_shield
+    );
     assert!(scene.contains(PLAYER));
     let shot = run(&mut scene, at + 7 * SECOND, 10);
     assert!(shot.iter().any(|out| matches!(out, Out::Destroyed { killer_ship: Some(RAT_SHIP), .. })));

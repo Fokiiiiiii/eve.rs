@@ -293,7 +293,19 @@ impl Ship {
         now: i64,
     ) -> Self {
         let health = Health::new(spec.vitals, spec.shield_recharge_ms, spec.condition, now);
-        Self { spec, kills: 0, logos: None, npc: None, turbo_shield: None, position, velocity, direction, speed_fraction, course, health }
+        Self {
+            spec,
+            kills: 0,
+            logos: None,
+            npc: None,
+            turbo_shield: None,
+            position,
+            velocity,
+            direction,
+            speed_fraction,
+            course,
+            health,
+        }
     }
 
     /// The same ship as an NPC's.

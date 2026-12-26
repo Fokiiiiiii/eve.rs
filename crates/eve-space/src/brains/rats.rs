@@ -51,12 +51,16 @@ pub(super) fn wormhole_drifter() -> BehaviorTree {
     selector()
         .named("Wormhole Drifter")
         .add(create_register_entity_role(ROLE_DPS))
-        .add(sequence()
-            .add(Node::class("WaitForTurboShieldState")
-                .with("turboShieldState", eve_behaviors::consts::TURBO_SHIELD_STATE_RESISTIVE))
-            .add(Node::class("IsBlackboardValueNotNone").with("valueAddress", &target))
-            .add(Node::class("AcquireTargetLock").with("selectedTargetAddress", &target))
-            .add(Node::class("ActivateSuperWeaponOnTarget").with("selectedTargetAddress", &target)))
+        .add(
+            sequence()
+                .add(
+                    Node::class("WaitForTurboShieldState")
+                        .with("turboShieldState", eve_behaviors::consts::TURBO_SHIELD_STATE_RESISTIVE),
+                )
+                .add(Node::class("IsBlackboardValueNotNone").with("valueAddress", &target))
+                .add(Node::class("AcquireTargetLock").with("selectedTargetAddress", &target))
+                .add(Node::class("ActivateSuperWeaponOnTarget").with("selectedTargetAddress", &target)),
+        )
         .add(create_target_switching_behavior(TargetSwitching::default()))
         .add(create_combat_behavior(Combat {
             orbit_velocity: Value::Int(1500),

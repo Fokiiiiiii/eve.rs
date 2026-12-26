@@ -257,7 +257,10 @@ impl Scene {
                 type_id: container.spec.charge_type_id,
                 group_id: container.spec.group_id,
                 signature_radius: container.spec.radius,
-                state: self.structure_health.get(&target).map_or(DamageState::whole(0.0), |h| h.state_at(now)),
+                state: self
+                    .structure_health
+                    .get(&target)
+                    .map_or(DamageState::whole(0.0), |h| h.state_at(now)),
                 has_damage_state: self.structure_health.contains_key(&target),
                 warping: false,
                 protected: false,

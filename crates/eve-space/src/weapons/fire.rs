@@ -353,7 +353,9 @@ impl Scene {
             damage_message(for_the_attacker, structure_id, target_id, module_type, applied, &shot, owner)
         };
         for (who, mine) in [(controller, true), (Some(target_session), false)] {
-            if let Some(who) = who && !is_npc_session(who) {
+            if let Some(who) = who
+                && !is_npc_session(who)
+            {
                 out.push(Out::Notify {
                     session: who,
                     name: "OnDamageMessage",

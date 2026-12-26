@@ -1861,7 +1861,8 @@ impl Message {
                         armor: r.f64()?,
                         hull: r.f64()?,
                     };
-                    if attack.aggressor_id < 0 || (attack.aggressor_id == 0 && !matches!(attack.state, 210 | 212 | 220 | 222))
+                    if attack.aggressor_id < 0
+                        || (attack.aggressor_id == 0 && !matches!(attack.state, 210 | 212 | 220 | 222))
                         || [attack.shield, attack.armor, attack.hull]
                             .iter()
                             .any(|fraction| !(0.0..=1.0).contains(fraction))

@@ -176,7 +176,9 @@ impl SceneWorld<'_> {
         if sensor.militia != 0 {
             seen.retain(|&ship| self.is_against(sensor.militia, ship));
         }
-        if sensor.prefer_capitals && let Some(sizes) = &self.scene.field_capital_size_by_type {
+        if sensor.prefer_capitals
+            && let Some(sizes) = &self.scene.field_capital_size_by_type
+        {
             let capital = |ship: &i64| {
                 self.session_of(*ship).and_then(|id| self.scene.pilots.get(&id)).is_some_and(|pilot| {
                     pilot.ship.npc.is_none() && sizes.get(&pilot.ship.spec.type_id) == Some(&true)
@@ -543,7 +545,14 @@ impl Ballpark for SceneWorld<'_> {
     ) -> Option<ProximitySensor> {
         self.state.sensors.insert(
             item_id,
-            Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new(), militia: 0, prefer_capitals: false },
+            Sensor {
+                type_id,
+                detection_range,
+                tags: Vec::new(),
+                in_range: BTreeSet::new(),
+                militia: 0,
+                prefer_capitals: false,
+            },
         );
         self.invalidate_proximity();
         self.sensor_of(item_id)

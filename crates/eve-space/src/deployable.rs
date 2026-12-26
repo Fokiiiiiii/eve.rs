@@ -1859,8 +1859,11 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         let Some(deployable) = self.deployables.get_mut(&deployable_id) else { return Vec::new() };
-        if recipient.is_none() && name == "posState" && matches!(deployable.slim_fields.get(&name), Some(SlimValue::Int(3)))
-            && value != SlimValue::Int(3) && let Some(health) = self.structure_health.get_mut(&deployable_id)
+        if recipient.is_none()
+            && name == "posState"
+            && matches!(deployable.slim_fields.get(&name), Some(SlimValue::Int(3)))
+            && value != SlimValue::Int(3)
+            && let Some(health) = self.structure_health.get_mut(&deployable_id)
         {
             health.resume_recharge(at);
         }

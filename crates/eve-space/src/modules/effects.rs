@@ -362,7 +362,8 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         if let Remote::Repair { layer, amount } = what
-            && let Some(share) = self.starbase_range(session, effect.target_id).and_then(|range| reach.share(range))
+            && let Some(share) =
+                self.starbase_range(session, effect.target_id).and_then(|range| reach.share(range))
             && let Some(health) = self.structure_health.get_mut(&effect.target_id)
         {
             let mut restored = health.health_snapshot();

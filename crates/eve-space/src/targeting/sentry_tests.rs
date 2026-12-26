@@ -23,21 +23,24 @@ fn retaliation_expires_and_never_overrides_the_owner_exclusion() {
 fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
     let (mut scene, now) = sentry_scene(2);
     let p = beside_a(&scene, 1_000.0);
-    scene.place_control_tower(crate::link::DisruptorPlacement {
-        deployable_id: BATTERY,
-        solar_system_id: scene.solar_system_id(),
-        name: "Battery".to_string(),
-        type_id: 16_338,
-        group_id: 449,
-        position: [p.x, p.y, p.z],
-        radius: 100.0,
-        range: 0.0,
-        active: true,
-        owner_id: OWNER_CORPORATION,
-        corporation_id: OWNER_CORPORATION as i32,
-        alliance_id: 0,
-        ship_id: 0,
-    }, now);
+    scene.place_control_tower(
+        crate::link::DisruptorPlacement {
+            deployable_id: BATTERY,
+            solar_system_id: scene.solar_system_id(),
+            name: "Battery".to_string(),
+            type_id: 16_338,
+            group_id: 449,
+            position: [p.x, p.y, p.z],
+            radius: 100.0,
+            range: 0.0,
+            active: true,
+            owner_id: OWNER_CORPORATION,
+            corporation_id: OWNER_CORPORATION as i32,
+            alliance_id: 0,
+            ship_id: 0,
+        },
+        now,
+    );
     scene.batteries.get_mut(&BATTERY).unwrap().shot = Some((5000.0, 40.0));
     scene.set_sentry_policy(policy(None, None));
     let mut attacker = pilot(ship_id(B), 0.0);

@@ -158,7 +158,12 @@ impl Scene {
         (out, Some(applied))
     }
 
-    pub(crate) fn set_turbo_shield(&mut self, session: SessionId, phase: crate::ship::TurboShield, now: i64) -> Vec<Out> {
+    pub(crate) fn set_turbo_shield(
+        &mut self,
+        session: SessionId,
+        phase: crate::ship::TurboShield,
+        now: i64,
+    ) -> Vec<Out> {
         let stamp = self.next_stamp(now);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         pilot.ship.turbo_shield = Some(phase);
@@ -206,8 +211,8 @@ impl Scene {
         if matches!(pilot.ship.turbo_shield, Some(TurboShield::Invulnerable(_))) {
             return (Vec::new(), None);
         }
-        let overcharged = (pilot.ship.turbo_shield == Some(TurboShield::Active))
-            .then(|| pilot.ship.health.clone());
+        let overcharged =
+            (pilot.ship.turbo_shield == Some(TurboShield::Active)).then(|| pilot.ship.health.clone());
         let applied = if resistance_bonus || penalty > 0.0 {
             pilot.ship.health.apply_with_resistance_bonus(
                 now,
@@ -248,7 +253,11 @@ impl Scene {
             out.extend(self.announce_damage_state(&subject, now));
         }
         if overload {
-            out.extend(self.set_turbo_shield(session, TurboShield::Invulnerable(now + 3 * TICKS_PER_SECOND), now));
+            out.extend(self.set_turbo_shield(
+                session,
+                TurboShield::Invulnerable(now + 3 * TICKS_PER_SECOND),
+                now,
+            ));
         }
         // a squadron that lost members is told its size (one with none left is destroyed, and told so)
         if !applied.destroyed {

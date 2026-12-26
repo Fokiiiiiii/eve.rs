@@ -541,7 +541,8 @@ impl Scene {
             }
             let target = self.session_of(effect.target_id);
             let repair_range = matches!(what, Remote::Repair { .. })
-                .then(|| self.starbase_range(session, effect.target_id)).flatten();
+                .then(|| self.starbase_range(session, effect.target_id))
+                .flatten();
             if target.is_none() && repair_range.is_none() {
                 return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_FOUND" }];
             }
@@ -554,13 +555,17 @@ impl Scene {
             {
                 return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_LOCKED" }];
             }
-            let apart = target.and_then(|id| self.apart(session, id)).or(repair_range).unwrap_or(f64::INFINITY);
+            let apart =
+                target.and_then(|id| self.apart(session, id)).or(repair_range).unwrap_or(f64::INFINITY);
             if reach.share(apart).is_none() {
                 return vec![Out::TargetRefused {
                     session,
                     command: CODE,
                     reason: "TARGET_OUT_OF_RANGE",
-                    target_type: target.map_or_else(|| self.deployables[&effect.target_id].spec.charge_type_id, |id| self.pilots[&id].ship.spec.type_id),
+                    target_type: target.map_or_else(
+                        || self.deployables[&effect.target_id].spec.charge_type_id,
+                        |id| self.pilots[&id].ship.spec.type_id,
+                    ),
                     desired_range: reach.farthest(),
                     actual_distance: apart,
                 }];

@@ -238,6 +238,8 @@ public sealed partial class SpaceContainers
             throw Refuse("Mobile Observatories can only be deployed below 0.5 security.");
         }
         var radius = type.Attributes.GetValueOrDefault(RadiusAttribute);
+        if (utility && radius <= 0)
+            radius = 1; // the SDE leaves out the default radius of a type (Mobile Scan Inhibitor, Mobile Micro Jump Unit)
         if (radius <= 0)
         {
             throw Refuse("That mobile deployable has no size in the static data.");

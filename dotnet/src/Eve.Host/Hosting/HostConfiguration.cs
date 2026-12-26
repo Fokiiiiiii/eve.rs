@@ -163,6 +163,14 @@ internal static class HostConfiguration
         ? (System.Net.IPAddress.Parse(value[..value.LastIndexOf(':')]), int.Parse(value[(value.LastIndexOf(':') + 1)..], System.Globalization.CultureInfo.InvariantCulture))
         : null;
 
+    internal static IPEndPoint? OperatorListen(string port, string address)
+    {
+        if (port.Length == 0) return null;
+        if (!int.TryParse(port, out var number) || number is < 1 or > 65535)
+            throw new ArgumentException("EVE_OPS_WEB_PORT must be between 1 and 65535.");
+        return new IPEndPoint(address.Length == 0 ? IPAddress.Loopback : IPAddress.Parse(address), number);
+    }
+
     internal static int PublicGatewayCdnPort()
     {
         var value = Env("EVE_PUBLIC_GATEWAY_CDN_PORT", "");

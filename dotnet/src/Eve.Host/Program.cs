@@ -39,6 +39,9 @@ try
         await runtime.Server.ServeAsync(listener, cancel.Token);
         return 0;
     }
+    var webEndpoint = HostConfiguration.OperatorListen(HostConfiguration.Env("EVE_OPS_WEB_PORT", ""),
+        HostConfiguration.Env("EVE_OPS_WEB_ADDRESS", ""));
+    await using var web = webEndpoint is null ? null : await OperatorWeb.StartAsync(webEndpoint, operators, cancel.Token);
     var serving = runtime.Server.ServeAsync(listener, cancel.Token);
     var console = pipeName.Length == 0 ? Task.Delay(Timeout.Infinite, cancel.Token)
         : OperatorConsole.ListenAsync(pipeName, operators, cancel.Token);
@@ -46,6 +49,7 @@ try
     var finished = await Task.WhenAny(serving, console, exit);
     if (finished == exit) await operators.Lifecycle.DrainAsync();
     await cancel.CancelAsync();
+    if (web is not null) await web.StopAsync();
     await serving;
     try { await console; }
     catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }

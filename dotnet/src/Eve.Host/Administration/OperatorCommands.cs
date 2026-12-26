@@ -6,6 +6,7 @@ using Eve.Identity;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Slash;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using static Eve.Services.GameMasterRoles;
 
@@ -33,6 +34,13 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
         ["petitions"] = Petitionee, ["petition"] = Petitionee, ["answer"] = Petitionee, ["closepetition"] = Petitionee,
     };
 
+    // Never inherit development password bypass or automatic account creation from game login.
+    internal OperatorWeb CreateWeb(IMemoryCache cache, bool secure) =>
+        new(this, new PgAccountDirectory(source, new AccountOptions(), accounts.Schema), accounts.CheckSessionAsync, cache, secure);
+
+    internal static bool CanRun(long roles, string name) =>
+        (roles & Staff) != 0 && Roles.TryGetValue(name, out var mask) && (roles & mask) != 0;
+
     internal void Register(SlashService slash)
     {
         foreach (var (name, mask) in Roles)
@@ -44,7 +52,19 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
             });
     }
 
-    internal async Task<string> ExecuteAsync(string name, string args, byte[]? hash, ServiceCall? call, CancellationToken ct)
+    internal Task<string> ExecuteAsync(string name, string args, byte[]? hash, ServiceCall? call, CancellationToken ct) =>
+        ExecuteCoreAsync(name, args, hash, call, null, ct);
+
+    internal async Task<string> ExecuteWebAsync(LoggedIn actor, string name, string args, CancellationToken ct)
+    {
+        if (!CanRun(unchecked((long)actor.Role), name)) throw new UnauthorizedAccessException();
+        if (name is "accounts" or "account" or "bans" or "petitions" or "petition" or "reports" or "audit" or "status")
+            return await _audit.RecordAsync<string>(actor.AccountId, null, $"web.{name}", args,
+                async () => await ExecuteCoreAsync(name, args, null, null, actor.AccountId, ct), _ => "read", ct);
+        return await ExecuteCoreAsync(name, args, null, null, actor.AccountId, ct);
+    }
+
+    private async Task<string> ExecuteCoreAsync(string name, string args, byte[]? hash, ServiceCall? call, long? webAccount, CancellationToken ct)
     {
         if (call is not null)
         {
@@ -54,7 +74,7 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
         if (!Roles.ContainsKey(name) && name is not ("createaccount" or "passwd" or "marketdiff" or "backupcheck"))
             throw new ArgumentException("Unknown command.");
         var words = args.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        var actor = call is null ? 0 : call.Session.UserId ?? throw new InvalidOperationException("Missing account.");
+        var actor = webAccount ?? (call is null ? 0 : call.Session.UserId ?? throw new InvalidOperationException("Missing account."));
         var character = call?.Session.CharacterId;
         switch (name)
         {
@@ -65,8 +85,9 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
                     FROM {_identity}.accounts
                     WHERE ($1::integer IS NULL OR id = $1)
                       AND (NOT $2 OR (banned AND (ban_until IS NULL OR ban_until > now())))
+                      AND ($3 = '' OR id::text = $3 OR strpos(lower(user_name), lower($3)) > 0)
                     ORDER BY id
-                    """, ct, name == "account" ? Id(args) : null, name == "bans");
+                    """, ct, name == "account" ? Id(args) : null, name == "bans", name == "accounts" ? args : "");
             case "backupcheck":
                 return await BackupCheck.RunAsync(source, database ?? throw new InvalidOperationException(), accounts.Schema,
                     supportSchema, args, ct);
@@ -85,7 +106,7 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
                 if (args is not ("" or "open" or "done")) throw new ArgumentException("reports [open|done]");
                 return await RowsAsync($"SELECT * FROM {_support}.ingame_reports WHERE $1 = '' OR state = $1 ORDER BY report_id DESC", ct, args);
             case "status":
-                return await StatusAsync(ct);
+                return await StatusAsync(webAccount is not null, ct);
             case "pilots":
                 return string.Join('\n', sessions.Snapshot().Select(s =>
                     $"account={s.UserId} character={s.CharacterId} system={SystemId(s)} docked={s.DockedLocationId} corporation={s.GetInt("corpid")}"));
@@ -96,7 +117,8 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
         if (name == "boostsov" && words.Length == 0 && call is not null)
             args = SystemId(call.Session)?.ToString(CultureInfo.InvariantCulture) ?? "";
 
-        return await _audit.RecordAsync<string>(actor, character, call is null ? $"cli.{name}" : "/" + name,
+        var command = webAccount is not null ? $"web.{name}" : call is null ? $"cli.{name}" : "/" + name;
+        return await _audit.RecordAsync<string>(actor, character, command,
             name == "answer" ? words.FirstOrDefault() ?? "" : args,
             ChangeAsync, result => result, ct);
 
@@ -211,7 +233,7 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
         return RowsAsync($"SELECT * FROM {_identity}.staff_action_audit{where} ORDER BY id DESC LIMIT 100", ct, values.ToArray());
     }
 
-    private async Task<string> StatusAsync(CancellationToken ct)
+    private async Task<string> StatusAsync(bool forWeb, CancellationToken ct)
     {
         var events = Sql.QuoteSchema(HostConfiguration.Env("EVE_EVENTS_SCHEMA", Eve.Events.EventBus.DefaultSchema));
         var scheduler = Sql.QuoteSchema(HostConfiguration.Env("EVE_SCHEDULER_SCHEMA", Eve.Scheduler.DurableScheduler.DefaultSchema));
@@ -225,7 +247,14 @@ internal sealed partial class OperatorCommands(NpgsqlDataSource source, PgAccoun
                 count(*) FILTER (WHERE state = 'failed') AS failed_jobs
             FROM {scheduler}.jobs
             """, ct);
-        return $"uptime={Stopwatch.GetElapsedTime(_started):c} sessions={sessions.Snapshot().Count} {lifecycle.Status} {backlog}";
+        var snapshot = sessions.Snapshot();
+        var uptime = Stopwatch.GetElapsedTime(_started);
+        if (forWeb)
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                players_online = OnlineCount(snapshot), sessions = snapshot.Count, uptime, operations = lifecycle.Status,
+            }) + "\n" + backlog;
+        return $"uptime={uptime:c} sessions={snapshot.Count} {lifecycle.Status} {backlog}";
     }
 
     private async Task<string> RowsAsync(string query, CancellationToken ct, params object?[] values)

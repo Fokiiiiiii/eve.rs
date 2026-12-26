@@ -10,7 +10,7 @@ Use `dotnet eve-host.dll --ops COMMAND ARGUMENTS` from the binary directory. In 
 | CLI only | `marketdiff SNAPSHOT`, `backupcheck DUMP` |
 | ADMIN or GMH | `incursions`, `economy [DAYS]`, `players [DAYS]` |
 | QA, GMH or ADMIN | `boostsov SYSTEM_ID` (the in-game command defaults to the current system) |
-| ADMIN or ACCOUNTMANAGEMENT | `accounts`, `account ID` |
+| ADMIN or ACCOUNTMANAGEMENT | `accounts [SEARCH]`, `account ID` |
 | ADMIN | `grant ID ROLE+ROLE`, `revoke ID ROLE+ROLE` |
 | ADMIN or BANNING | `ban ID [until UTC] REASON`, `unban ID`, `bans` |
 | ADMIN | `stop UTC REASON`, `restart UTC REASON`, `cancelstop`, `maintenance on\|off` |
@@ -28,6 +28,23 @@ Maintenance gates new logins for this process. Existing sessions stay connected.
 A planned stop survives a Host restart. Cancel it before scheduling a replacement. Pilots receive the reason and deadline on scheduling and character entry, then reminders at the remaining one-hour, fifteen-minute and five-minute marks. The client runs the final countdown. Exit 0 stops the stack. Exit 75 requests a restart from `tools/server/start-server.sh` or `tools/windows/start-server.ps1`.
 
 Select a character and open My Petitions to submit a General request. Staff can use the Support queue or the commands above. Private comments are staff-only. Public replies remain in the thread after closure. CLI replies have no character sender.
+
+## Staff web console
+
+The PostgreSQL-backed Host can also serve a small, standalone console. It is off by default and independent of `EVE_OPS_PIPE`. Set `EVE_OPS_WEB_PORT=8181` before starting the Host and open `http://127.0.0.1:8181/login`. An empty port disables the listener. Valid ports are 1 through 65535.
+
+The default bind address is IPv4 loopback. Set `EVE_OPS_WEB_ADDRESS` to a literal IP address to change it. For a non-loopback address the Host prints a warning and sets Secure cookies. Put a TLS reverse proxy in front of the HTTP listener, forward the whole site at the root of a dedicated origin and allow only that proxy to reach the listener. Use HTTPS in the browser.
+
+Sign in with an existing account holding a Staff role as defined above. Development password bypass and automatic account creation never apply to the console. Failed attempts for the same account are serialized and delayed. The server keeps sessions in memory for 30 minutes, checks bans and role changes on every request and discards the session on sign-out or Host restart. The sign-in form expires after five minutes.
+
+The overview shows the Host build, uptime, distinct online accounts, connected sessions, stop plan and scheduler counts including failed jobs. The command permissions above also apply in the console.
+
+- Search accounts by exact numeric ID or case-insensitive name fragment. Grant or revoke roles by name. Staff with BANNING access can also manage bans on the Active bans page.
+- Use Operations to announce, schedule a stop or restart, cancel the plan or toggle maintenance. Enter UTC dates and announcement targets in the command formats above.
+- Open a petition thread to read, reply or close it. Web replies have no character sender. Filter bot reports by state and mark a report open or done.
+- Filter the staff action log with the same arguments as `audit`. Web commands record the signed-in account and a `web.` prefix, for example `command=web.ban`. Read results and petition reply text are excluded from the log.
+
+Account creation, password changes and file operations including backup verification remain CLI-only.
 
 ## Reports and backup verification
 

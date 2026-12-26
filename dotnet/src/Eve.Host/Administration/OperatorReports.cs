@@ -33,6 +33,9 @@ internal sealed partial class OperatorCommands
             """, ct, new DateTimeOffset(now.UtcDateTime.Date).AddDays(1 - days).ToUnixTimeMilliseconds(), now.ToUnixTimeMilliseconds());
     }
 
+    private static int OnlineCount(IEnumerable<Eve.Services.ClientSession> snapshot) =>
+        snapshot.Where(s => s.UserId is > 0).Select(s => s.UserId).Distinct().Count();
+
     private async Task<string> PlayersAsync(int days, CancellationToken ct)
     {
         var login = Sql.QuoteSchema(Env("EVE_LOGIN_SCHEMA", accounts.Schema));
@@ -55,7 +58,7 @@ internal sealed partial class OperatorCommands
                    AND created_at < (day + 1)::timestamp AT TIME ZONE 'UTC') AS new_accounts
             FROM dates ORDER BY day DESC LIMIT 31
             """, ct, DateOnly.FromDateTime(today), today.Ticks, days, active);
-        return $"online_now={snapshot.Where(s => s.UserId is > 0).Select(s => s.UserId).Distinct().Count()}\n{rows}";
+        return $"online_now={OnlineCount(snapshot)}\n{rows}";
     }
 
     private async Task<string> MarketDiffAsync(string path, CancellationToken ct)

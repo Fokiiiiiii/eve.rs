@@ -376,6 +376,17 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         return None;
     }
 
+    /// <summary>Manual flight supplies a world-space heading through the same Destiny movement as <c>CmdGotoDirection</c>.</summary>
+    [Method("CmdSteerDirection")]
+    public ValueTask<PyValue> CmdSteerDirection(ServiceCall call)
+    {
+        if (Number(call.Arg(0)) is not { } x || Number(call.Arg(1)) is not { } y || Number(call.Arg(2)) is not { } z
+            || !double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z) || (x == 0 && y == 0 && z == 0))
+            return ValueTask.FromResult(None);
+
+        return CmdGotoDirection(call);
+    }
+
     /// <summary><c>CmdStop()</c>: slow to a stop.</summary>
     [Method("CmdStop")]
     public async ValueTask<PyValue> CmdStop(ServiceCall call)

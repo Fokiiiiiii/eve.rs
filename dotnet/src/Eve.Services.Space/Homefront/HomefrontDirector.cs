@@ -460,13 +460,7 @@ public sealed class HomefrontDirector
                         }
                         else
                             state.RestoringTarget = false;
-                        var drain = 0d;
-                        if (state.DreadId > 0 && state.SiegeUntilMs is null && state.Charge > 0)
-                        {
-                            foreach (var ship in state.Ships.Where(ship => ship.Role == "focusedNeutralizer" && ship.ShipId > 0))
-                                drain += await _space.DrainPerSecondAsync(ship.ShipId, state.DreadId, cancellationToken);
-                        }
-                        HomefrontRules.Progress(state, operation, drain * (state.ElapsedMs - before) / 1000);
+                        HomefrontRules.Progress(state, operation);
                     }
                     if (operation.Family == HomefrontRules.ArtifactRecovery && (state.Phase is "Default" or "Cooldown" or "Wave" or "SuccessEscape")
                         && state.ElapsedMs >= state.PhaseEndMs)

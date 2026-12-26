@@ -170,6 +170,9 @@ impl Scene {
         let ship_id = id(ship.spec.ship_id);
         let mut out = self.cancel_stargate_jump_cloak(session, now);
         out.extend(self.break_tether(session, now));
+        if gate_transit {
+            out.extend(self.end_projections(session, now));
+        }
         let stamp = self.next_stamp(now);
         let pilot = self.pilots.get_mut(&session).expect("checked above");
         pilot.ship.course = Course::Warp {

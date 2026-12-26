@@ -264,18 +264,6 @@ public sealed partial class SpaceSessions
                 type.Attributes.GetValueOrDefault(effect.FalloffAttributeId), token);
     }
 
-    internal async Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token)
-    {
-        if (!_npcShips.TryGetValue(shipId, out var npc) || _statics.Type(npc.TypeId) is not { } type)
-            return 0;
-        // npcBehaviorEnergyNeutralizer, with the duration, optimal and falloff of this hull.
-        if (!type.EffectIds.Contains(6756) || _statics.AttributeId("behaviorEnergyNeutralizerDuration") is not { } durationId)
-            return 0;
-        var duration = type.Attributes.GetValueOrDefault(durationId);
-        return duration <= 0 ? 0 : type.Attributes.GetValueOrDefault(Effects.ModuleAttributes.EnergyNeutralizerAmount) * 1000 / duration
-            * await ProjectedShareAsync(npc.SolarSystemId, shipId, dreadId, type.Attributes.GetValueOrDefault(2520), type.Attributes.GetValueOrDefault(2521), token);
-    }
-
     private async Task<double> ProjectedShareAsync(int system, long shipId, long targetId, double optimal, double falloff, CancellationToken token)
     {
         if (SessionsInSystem(system).FirstOrDefault() is not { } observer
@@ -296,6 +284,9 @@ public sealed partial class SpaceSessions
             ReadEffectInteger(at), new SimCondition(damage.Value, armor.Value, shield.Value, 1));
     }
 
+    private readonly object _objectiveChangesSync = new();
+    private Task _objectiveChanges = Task.CompletedTask;
+
     public Func<long, long, int, long?>? HomefrontRepairInstance { get; set; }
 
     private void RecordObjectiveChange(SimServiceNotify message)
@@ -308,6 +299,27 @@ public sealed partial class SpaceSessions
                 return;
             change = change with { RepairInstanceId = instanceId };
         }
-        Announce(HomefrontChange.Topic, change, $"ship:{change.ItemId}");
+        if (Events is not { } bus)
+            return;
+
+        // A charge and a drain do not commute when the reservoir is empty or full.
+        lock (_objectiveChangesSync)
+        {
+            var previous = _objectiveChanges;
+            var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _objectiveChanges = published.Task;
+            Background(async () =>
+            {
+                try
+                {
+                    await previous;
+                    await bus.PublishAsync(HomefrontChange.Topic, change, $"ship:{change.ItemId}");
+                }
+                finally
+                {
+                    published.SetResult();
+                }
+            });
+        }
     }
 }

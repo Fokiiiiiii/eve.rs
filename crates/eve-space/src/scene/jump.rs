@@ -525,6 +525,7 @@ impl Scene {
         for session in due {
             self.settle_pilot(session, now);
             // the jump stops what the ship runs before it leaves (EVE.js stops every active module at a stargate jump)
+            told.extend(self.end_projections(session, now));
             told.extend(self.stop_all_modules(session, now));
             told.extend(self.clear_tether_policy(session, now));
             let Some(mut pilot) = self.pilots.remove(&session) else { continue };

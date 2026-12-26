@@ -257,6 +257,8 @@ impl Scene {
             return Vec::new();
         };
         let position = self.pilots[&session].ship.position;
+        let fighter = self.is_fighter(session);
+        let mut out = if fighter { self.end_projections(session, now) } else { Vec::new() };
         if let Some(pilot) = self.pilots.get_mut(&session) {
             if let Some(link) = pilot.ship.npc.as_mut().and_then(|npc| npc.drone.as_mut()) {
                 link.controller = 0;
@@ -271,11 +273,12 @@ impl Scene {
             ai.awaiting_work = false;
             ai.auto_salvage = false;
         }
-        let _ = now;
-        if self.is_fighter(session) {
-            return vec![Out::FighterReleased { session: controller, fighter_id: ship_id, position }];
-        }
-        vec![Out::DroneReleased { session: controller, drone_id: ship_id, position }]
+        out.push(if fighter {
+            Out::FighterReleased { session: controller, fighter_id: ship_id, position }
+        } else {
+            Out::DroneReleased { session: controller, drone_id: ship_id, position }
+        });
+        out
     }
 
     /// The drones of a pilot that has left the scene (docked, jumped, gone offline or been destroyed) are let go: they are taken out of the scene and the host is told of each.

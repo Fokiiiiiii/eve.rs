@@ -22,6 +22,39 @@ public sealed class StargateJumpWireTests
     private const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [Fact]
+    public async Task Bound_keyboard_steering_dispatches_the_world_heading()
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => UnixMs);
+        var sink = new Sink();
+        var session = new ClientSession(sink) { SessionId = 7, ClientId = 7, CharacterId = Character, UserId = 1 };
+        session.Set("shipid", new PyLong(Ship));
+        session.Set("solarsystemid", new PyInt(System));
+        session.Set("solarsystemid2", new PyInt(System));
+        space.EnterPilotForTest(session, Character, Ship, 587, System);
+
+        var registry = new ServiceRegistry();
+        registry.Register(new BeyonceService(space, () => UnixMs));
+        var dispatcher = new PacketDispatcher(registry, () => UnixMs);
+        Assert.True(await dispatcher.DispatchAsync(CallPacket(
+            "MachoBindObject", Py.Tuple(new PyInt(System), new PyInt(5)), PyNone.Instance, callId: 1), session));
+        var bound = Assert.IsType<PyTuple>(CallResult(Assert.Single(sink.Sent.OfType<PyObject>())));
+        var oid = Rig.OidOf(bound.Items[0]);
+        sink.Sent.Clear();
+
+        Assert.True(await dispatcher.DispatchAsync(CallPacket(
+            "CmdSteerDirection", Py.Tuple(new PyReal(0.6), new PyReal(-0.8), new PyInt(0)), PyNone.Instance, callId: 2, oid), session));
+        Assert.Equal(PyNone.Instance, CallResult(Assert.Single(sink.Sent.OfType<PyObject>())));
+        var command = Assert.Single(sim.Heard.OfType<SimCommand>());
+        Assert.Equal(SimCommands.GotoDirection, command.Code);
+        Assert.Equal([0.6, -0.8, 0.0], command.Args);
+
+        Assert.True(await dispatcher.DispatchAsync(CallPacket(
+            "CmdSteerDirection", Py.Tuple(new PyReal(double.NaN), new PyInt(0), new PyInt(1)), PyNone.Instance, callId: 3, oid), session));
+        Assert.Single(sim.Heard.OfType<SimCommand>());
+    }
+
+    [Fact]
     public async Task Bound_client_warp_then_stargate_jump_uses_the_wire_and_clears_warp_state()
     {
         var sim = new FakeSim

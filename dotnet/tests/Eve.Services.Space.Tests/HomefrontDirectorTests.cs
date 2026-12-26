@@ -675,7 +675,8 @@ public sealed class HomefrontDirectorTests
         var target = (await rig.OperationAsync(AmarrSystem)).State.TargetId;
         Assert.Equal([target, target], rig.Space.AttackTargets);
         await rig.ChangeAsync(target, 0, 0, 0.2);
-        await rig.ChangeAsync(target, Miner, 600, 0.4);
+        await rig.SimulationObjectiveChangeAsync(target, Miner, 600, shield: 0.4);
+        Assert.Equal(600, (await rig.OperationAsync(AmarrSystem)).State.Work[Miner].Repair);
         await rig.ChangeAsync(target, Stranger, 1, 0.41);
         rig.Spawner.Alive.Clear();
         rig.Space.Health.Clear();
@@ -1028,9 +1029,13 @@ public sealed class HomefrontDirectorTests
         await rig.TickAsync();
         var state = (await rig.OperationAsync(AmarrSystem)).State;
         Assert.Equal([state.DreadId, state.DreadId], rig.Space.AttackTargets);
-        await rig.ChangeAsync(state.DreadId, Miner, 500);
+        await rig.SimulationObjectiveChangeAsync(state.DreadId, Miner, 500, drain: -100);
         await rig.TickAsync();
         Assert.Equal(400, (await rig.OperationAsync(AmarrSystem)).State.Charge);
+        var update = rig.Space.Messages.Last(message => message.CharacterId == Miner && message.Name == "OnDungeonValues");
+        var values = Assert.IsType<PyDict>(update.Args[1]);
+        Assert.Contains(values.Entries, entry => entry.Key == new PyStr("charge") && entry.Value == new PyReal(400));
+        Assert.Contains(values.Entries, entry => entry.Key == new PyStr("capacitor_need") && entry.Value == new PyInt(30_000));
         for (var siege = 0; siege < 3; siege++)
         {
             await rig.ChangeAsync(state.DreadId, Wingman, 30_000);
@@ -1200,6 +1205,21 @@ public sealed class HomefrontDirectorTests
             await RunDueAsync();
         }
 
+        public async Task SimulationObjectiveChangeAsync(long id, long pilot, double amount, double? drain = null, double shield = 1)
+        {
+            var sim = new FakeSim();
+            using var sessions = new SpaceSessions(sim, null!, null!, null!, null!, () => _now) { Events = Bus };
+            void Say(long source, double applied) => sim.Say(new Eve.Space.SimServiceNotify(
+                SpaceSessions.SimNpcSessionBase + 1, "homefront", "ObjectiveChanged",
+                MarshalCodec.Encode(Py.Tuple(new PyInt(AmarrSystem), new PyLong(id), new PyLong(source), new PyReal(applied),
+                    new PyLong(_now), new PyReal(0), new PyReal(0), new PyReal(shield)))));
+            Say(pilot, amount);
+            if (drain is { } reduction)
+                Say(0, reduction);
+            await sessions.QuiesceAsync();
+            await RunDueAsync();
+        }
+
         public async Task<HomefrontState> UntilPhaseAsync(string phase)
         {
             for (var step = 0; step < 20; step++)
@@ -1353,7 +1373,6 @@ public sealed class HomefrontDirectorTests
 
         public Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token) => Task.FromResult(0.01);
 
-        public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => Task.FromResult(Spawner.Alive.Contains(shipId) ? 10d : 0d);
 
         public Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position)
         {

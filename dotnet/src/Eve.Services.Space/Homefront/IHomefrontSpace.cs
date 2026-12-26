@@ -38,7 +38,6 @@ public interface IHomefrontSpace
         Func<IReadOnlyList<long>, CancellationToken, Task<bool>> register);
     Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token);
     Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token);
-    Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token);
 
     /// <summary>The rock of an operation, made once: a second call answers the one that is there. 0 when it could not be made.</summary>
     Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position);
@@ -118,8 +117,6 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
     public Task TrackTrafficAsync(HomefrontState state, double[] center, CancellationToken token) => space.TrackTrafficAsync(state, center, token);
 
     public Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token) => space.SupportPerSecondAsync(shipId, arrayId, token);
-
-    public Task<double> DrainPerSecondAsync(long shipId, long dreadId, CancellationToken token) => space.DrainPerSecondAsync(shipId, dreadId, token);
 
     public Task<long> PlaceRockAsync(int solarSystemId, long instanceId, int typeId, long quantity, double[] position) =>
         containers.EnsureSiteRockAsync(solarSystemId, instanceId, typeId, quantity, position);

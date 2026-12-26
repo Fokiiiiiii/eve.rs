@@ -400,7 +400,7 @@ impl Scene {
     /// Remove a committed drone or a landing fighter from its observers' views.
     pub(crate) fn take_in(&mut self, session: SessionId, controller: SessionId, now: i64) -> Vec<Out> {
         let fighter = self.is_fighter(session);
-        let mut out = self.stop_remote(session, now);
+        let mut out = self.end_projections(session, now);
         let Some(pilot) = self.pilots.remove(&session) else { return Vec::new() };
         self.drones.remove(&session);
         let drone_id = pilot.ship.spec.ship_id;

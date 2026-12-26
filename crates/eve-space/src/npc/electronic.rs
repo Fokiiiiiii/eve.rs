@@ -222,6 +222,9 @@ impl Scene {
                 let id = emitter.effect.effect_id;
                 let in_reach = |ship| {
                     self.session_of(ship)
+                        .filter(|other| {
+                            !self.pilots[other].flight.as_ref().is_some_and(crate::flight::Flight::is_warping)
+                        })
                         .and_then(|other| self.apart(source, other))
                         .and_then(|distance| emitter.reach.share(distance))
                         .is_some()

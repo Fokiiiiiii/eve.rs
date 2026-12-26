@@ -81,6 +81,7 @@ impl Scene {
         let pilot = self.pilots.get_mut(&session).expect("the pilot was checked");
         let from = pilot.settled_at;
         let was_warping = pilot.flight.is_some();
+        let was_aligning = pilot.flight.as_ref().is_some_and(Flight::is_aligning);
         let before = pilot.ship.position;
         let milestones = settle(pilot, &system, ship_target, now, |position| {
             bubbles.iter().any(|(centre, range)| crate::deployable::distance(position, *centre) <= *range)
@@ -88,6 +89,13 @@ impl Scene {
         let warp_completed = was_warping
             && pilot.flight.is_none()
             && !milestones.iter().any(|milestone| matches!(milestone, Milestone::Disrupted { .. }));
+        let entered_warp = was_aligning
+            && (pilot.flight.as_ref().is_some_and(Flight::is_warping)
+                || milestones.iter().any(|milestone| matches!(milestone, Milestone::Dropped { .. })));
+        if entered_warp {
+            let told = self.end_projections(session, now);
+            self.backlog.extend(told);
+        }
         // the force field of a tower stops a ship it does not admit at its boundary, and the clients that see the ship are told what it did (protocol 104)
         let harmonic_before =
             self.force_field_harmonics.get(&session).copied().unwrap_or(super::force_field::NO_HARMONIC);

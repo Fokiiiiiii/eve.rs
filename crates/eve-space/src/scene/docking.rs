@@ -143,6 +143,7 @@ impl Scene {
             self.settle_pilot(session, now);
             out = self.with_backlog(out);
         }
+        out.extend(self.end_projections(session, now));
         if self.pilots.get(&session).is_some_and(|pilot| !pilot.npc_ewar_due.is_empty()) {
             out.extend(self.stop_all_modules(session, now));
         }
@@ -370,6 +371,7 @@ impl Scene {
         }
 
         let mut out = self.clear_tether_policy(session, now);
+        out.extend(self.end_projections(session, now));
         if let Some(pilot) = self.pilots.remove(&session) {
             self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
             out.push(Out::Docked { session, station_id, condition: Self::condition_of(&pilot, now) });

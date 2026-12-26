@@ -383,7 +383,9 @@ impl Scene {
             if resolution > 0.0 && signature > 0.0 { (signature / resolution).min(1.0) } else { 1.0 }
         };
         // The director owns the five reservoirs, including their recharge and support ships.
-        let array = self.pilots[&target].objective == Some(crate::scene::Objective::Array);
+        let objective = self.pilots[&target].objective;
+        let array = objective == Some(crate::scene::Objective::Array);
+        let charging = objective == Some(crate::scene::Objective::Charging);
         let array_change = |amount: f64| {
             let fraction = amount / self.pilots[&target].ship.spec.capacitor_capacity;
             vec![self.objective_change(target, self.combat_owner(session), fraction, at)]
@@ -404,9 +406,7 @@ impl Scene {
                 self.mend_remote(session, effect.target_id, *layer, amount * share, at)
             }
             Remote::MutadaptiveRepair { .. } => Vec::new(),
-            Remote::Transfer { amount }
-                if self.pilots[&target].objective == Some(crate::scene::Objective::Charging) =>
-            {
+            Remote::Transfer { amount } if charging => {
                 // The operation owns this reservoir and consumes it on leaving siege.
                 vec![self.objective_change(target, self.combat_owner(session), amount * share, at)]
             }
@@ -417,7 +417,15 @@ impl Scene {
                     * share
                     * resolved(*signature_resolution)
                     * self.capacitor_warfare_multiplier(target);
-                if array { array_change(-strength) } else { self.take_capacitor(target, strength, at).0 }
+                if array {
+                    array_change(-strength)
+                } else if charging
+                    && self.pilots[&session].ship.npc.as_ref().is_some_and(|npc| npc.drone.is_none())
+                {
+                    vec![self.objective_change(target, 0, -strength, at)]
+                } else {
+                    self.take_capacitor(target, strength, at).0
+                }
             }
             Remote::Drain { amount, signature_resolution, ignore_capacitor_comparison } => {
                 let strength = amount
@@ -1182,6 +1190,35 @@ impl Scene {
             out.extend(self.effect_ended(session, run, owner, ship_id, now, Ending::Forced));
         }
         out
+    }
+
+    /// End projected effects while both endpoints still have their ship and notification recipients.
+    pub(crate) fn end_projections(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        if !self.pilots.contains_key(&session) {
+            return Vec::new();
+        }
+        self.with_controlled_structure_modules(now, |scene| {
+            let ship_id = scene.pilots[&session].ship.spec.ship_id;
+            let pairs: Vec<_> = scene
+                .pilots
+                .iter()
+                .flat_map(|(&source, pilot)| {
+                    pilot.modules.running.iter().filter_map(move |run| {
+                        let effect = &run.effect;
+                        (effect.remote().is_some()
+                            && effect.target_id != pilot.ship.spec.ship_id
+                            && (source == session || effect.target_id == ship_id))
+                            .then_some((source, effect.module_id))
+                    })
+                })
+                .collect();
+            let mut out = Vec::new();
+            for (source, module) in pairs {
+                out.extend(scene.stop_module(source, module, now));
+            }
+            out.extend(scene.stop_drone_projections(session, ship_id, now));
+            out
+        })
     }
 
     pub(crate) fn stop_weapons_at(&mut self, session: SessionId, targets: &[i64], now: i64) -> Vec<Out> {

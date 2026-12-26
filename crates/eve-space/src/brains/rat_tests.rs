@@ -726,8 +726,32 @@ fn check_entity_projection(effect: i64, attributes: &[(i64, f64)], hud: &str, ch
     assert_eq!(notified(&started, "OnEwarStart"), [&timer[..4]]);
     check(&scene);
 
-    // Leave projection range mid-cycle, while still inside the rat's locking range.
     let position = scene.pilots[&PLAYER].ship.position;
+    if hud == "ewEnergyNeut" {
+        let at = LATER + 21 * SECOND;
+        let destination = Vec3::new(position.x + 10_000_000.0, position.y, position.z);
+        let order = crate::scene::Command::WarpToPoint { destination, range: 0.0 };
+        assert!(scene.command(PLAYER, order, at).iter().any(|out| matches!(out, Out::Accepted { .. })));
+        let ended = run(&mut scene, at, 35);
+        let messages = crate::sim::Sim::messages(ended);
+        let ends: Vec<_> = messages
+            .iter()
+            .filter_map(|message| match message {
+                crate::link::Message::Notify { session_id: PLAYER, name, args, .. }
+                    if name == "OnEwarEnd" =>
+                {
+                    Some(eve_marshal::decode(args).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        let started = eve_marshal::encode(&eve_marshal::Value::Tuple(timer[..4].to_vec())).unwrap();
+        assert_eq!(ends, [eve_marshal::decode(&started).unwrap()]);
+        assert!(scene.pilots[&PLAYER].incoming.is_empty());
+        return;
+    }
+
+    // Leave projection range mid-cycle, while still inside the rat's locking range.
     scene.pilots.get_mut(&rat).unwrap().ship.position =
         Vec3::new(position.x + 30_000.0, position.y, position.z);
     let ended = run(&mut scene, LATER + 21 * SECOND, 1);

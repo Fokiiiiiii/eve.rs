@@ -235,6 +235,20 @@ impl Scene {
         }
     }
 
+    pub(crate) fn stop_drone_projections(&mut self, session: SessionId, ship_id: i64, now: i64) -> Vec<Out> {
+        let sources: Vec<_> = self
+            .drones
+            .iter()
+            .filter_map(|(&source, ai)| {
+                ai.landing
+                    .as_ref()
+                    .filter(|effect| source == session || effect.target_id == ship_id)
+                    .map(|_| source)
+            })
+            .collect();
+        sources.into_iter().flat_map(|source| self.stop_remote(source, now)).collect()
+    }
+
     /// Stop the remote effect, dropping an unfinished repair and landing a completed one before lifting the effect.
     pub(crate) fn stop_remote(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let mut out = self.finish_remote_cycle(session, now);

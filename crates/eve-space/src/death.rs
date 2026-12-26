@@ -72,8 +72,10 @@ impl Scene {
         if pilot.bound && !is_npc_session(session) && pilot.ship.spec.group_id != CAPSULE_GROUP {
             told_of_it.insert(0, session);
         }
-        let mut out =
-            if pilot.npc_ewar_due.is_empty() { Vec::new() } else { self.stop_all_modules(session, now) };
+        let mut out = self.end_projections(session, now);
+        if self.pilots.get(&session).is_some_and(|pilot| !pilot.npc_ewar_due.is_empty()) {
+            out.extend(self.stop_all_modules(session, now));
+        }
         let Some(pilot) = self.pilots.remove(&session) else { return Vec::new() };
         self.tournament.destroyed(
             crate::scene::tournament::TournamentPilot {

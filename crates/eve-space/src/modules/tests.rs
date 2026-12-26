@@ -1826,6 +1826,141 @@ fn homefront_reports_applied_repairs_and_transfers_and_shields_the_signal() {
 }
 
 #[test]
+fn homefront_capacitor_cycles_follow_the_target_phase_and_shield_cycles_publish_finite_health() {
+    use crate::link::Message;
+    use crate::scene::Objective;
+    use crate::sim::Sim;
+
+    let (mut scene, t) = reaching(5_000.0);
+    let ship = &mut scene.pilots.get_mut(&B).unwrap().ship;
+    let mut condition = ship.spec.condition;
+    condition.shield_charge = 0.5;
+    let convoy = crate::health::Vitals {
+        shield_capacity: 15_000.0,
+        armor_hp: 15_000.0,
+        structure_hp: 10_000.0,
+        ..ship.spec.vitals
+    };
+    ship.health = crate::health::Health::new(convoy, 0.0, condition, t);
+    let notes = |out| {
+        Sim::messages(out)
+            .into_iter()
+            .filter_map(|message| match message {
+                Message::ServiceNotify { session_id: B, service, method, args }
+                    if service == "homefront" && method == "ObjectiveChanged" =>
+                {
+                    Some(eve_marshal::decode(&args).unwrap())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let transfer = projected(Remote::Transfer { amount: 60.0 }, Applies::CycleStart, partner());
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Inert);
+    assert!(notes(scene.activate(A, transfer, t)).is_empty());
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Charging);
+    let charged = notes(scene.poll(t + 5 * SECOND));
+    let [Value::Tuple(args)] = charged.as_slice() else { panic!("{charged:?}") };
+    assert_eq!(args[3], real(60.0));
+    scene.offline_module(A, MODULE, t + 5 * SECOND);
+
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Aid);
+    let before = partner_layers(&scene, t + 5 * SECOND).shield;
+    let out = scene.activate(
+        A,
+        projected(Remote::Repair { layer: Layer::Shield, amount: 10_000.0 }, Applies::CycleStart, partner()),
+        t + 5 * SECOND,
+    );
+    let applied = partner_layers(&scene, t + 5 * SECOND).shield - before;
+    assert_eq!(applied, 7_500.0);
+    let damage = scene.pilots[&B].ship.health.state_at(t + 5 * SECOND);
+    let expected = tuple([
+        text("OnDamageStateChange"),
+        tuple([id(partner()), payload::damage_state(&damage, t + 5 * SECOND)]),
+    ]);
+    assert!(out.iter().any(|event| {
+        let Out::Notify { name: "DoDestinyUpdate", args, .. } = event else { return false };
+        let Some(Value::List(actions)) = args.first() else { return false };
+        actions
+            .iter()
+            .any(|action| matches!(action, Value::Tuple(stamped) if stamped.get(1) == Some(&expected)))
+    }));
+    let repaired = notes(out);
+    let [Value::Tuple(args)] = repaired.as_slice() else { panic!("{repaired:?}") };
+    assert_eq!(args[3], real(applied));
+    assert!(args[5..].iter().all(|value| matches!(value, Value::Real(v) if v.is_finite())));
+    assert_eq!(args[7], real(1.0));
+    assert_eq!((damage.shield, damage.shield_tau_ms), (1.0, 0.0));
+
+    scene.pilots.get_mut(&B).unwrap().objective = Some(Objective::Charging);
+    let npc = crate::brains::rat_tests::rat_spec();
+    let at = t + 6 * SECOND;
+    let place = crate::brains::rat_tests::place_near(&mut scene, 8_000.0);
+    let (neutralizer, _) = scene.spawn_npc(npc, Default::default(), place, at);
+    let lock = crate::targeting::Order::Lock(partner());
+    scene.target_order(neutralizer, lock, at);
+    let (_, at) = poll_until(&mut scene, at, 10.0);
+    let effect = projected(
+        Remote::Neutralize { amount: 40.0, signature_resolution: 0.0 },
+        Applies::CycleStart,
+        partner(),
+    );
+    assert!(notes(scene.activate(neutralizer, effect, at)).iter().any(|notice| matches!(notice,
+        Value::Tuple(args) if args[2] == id(0) && args[3] == real(-40.0)
+    )));
+}
+
+#[test]
+fn a_projected_effect_ends_once_for_its_target_on_warp_or_departure() {
+    use crate::link::Message;
+    use crate::scene::Departure;
+    use crate::sim::Sim;
+
+    for departure in [None, Some(A), Some(B)] {
+        for (what, hud) in [
+            (Remote::Neutralize { amount: 10.0, signature_resolution: 0.0 }, "ewEnergyNeut"),
+            (Remote::Web { percent: -50.0 }, "webify"),
+            (Remote::Jam { strength: [1.0e6; 4] }, ""),
+        ] {
+            let (mut scene, t) = reaching(5_000.0);
+            scene.pilots.get_mut(&B).unwrap().ship.spec.sensor_strength[0] = 5.0;
+            let mut effect = projected(what, Applies::CycleStart, partner());
+            effect.duration_ms = 60_000.0;
+            if let Some(Action::Remote { jam, .. }) = &mut effect.action {
+                *jam = hud.to_string();
+            }
+            let started = Sim::messages(scene.activate(A, effect, t));
+            let args = started
+                .iter()
+                .find_map(|message| match message {
+                    Message::Notify { session_id: B, name, args, .. } if name == "OnEwarStart" => Some(args),
+                    _ => None,
+                })
+                .expect("projection starts on the target HUD");
+            let mut ended = if let Some(session) = departure {
+                scene.leave(session, Departure::Docked, t + 1).unwrap()
+            } else {
+                let position = scene.pilots[&B].ship.position;
+                let destination = eve_destiny::Vec3::new(position.x + 10_000_000.0, position.y, position.z);
+                let command = scene.command(B, Command::WarpToPoint { destination, range: 0.0 }, t + 1);
+                assert!(command.iter().any(|out| matches!(out, Out::Accepted { .. })));
+                poll_until(&mut scene, t + 1, 35.0).0
+            };
+            ended.extend(scene.poll(t + 70 * SECOND));
+            let ended: Vec<_> = Sim::messages(ended)
+                .into_iter()
+                .filter_map(|message| match message {
+                    Message::Notify { session_id: B, name, args, .. } if name == "OnEwarEnd" => Some(args),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ended.as_slice(), std::slice::from_ref(args), "{hud} {departure:?}");
+        }
+    }
+}
+
+#[test]
 fn a_remote_capacitor_transmitter_gives_the_target_capacitor_up_to_what_it_holds() {
     let (mut scene, t) = reaching(5_000.0);
     scene.pilots.get_mut(&B).unwrap().modules.capacitor.as_mut().unwrap().draw(t, 100.0);

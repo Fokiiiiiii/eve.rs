@@ -602,8 +602,7 @@ public class ControlTowerHostTests
         }
     }
 
-    /// <summary>Places the unanchored test tower at a real SDE moon warp-in point and sends the explicit posMgr anchor request.</summary>
-    private static async Task AnchorAtMoonAsync(Rig rig, ClientSession session, long towerId)
+    private static async Task<double[]> MoonWarpPointAsync(Rig rig, ClientSession session)
     {
         var systemId = (int)(session.GetInt("solarsystemid2") ?? 0);
         await using var connection = await rig.Source.OpenConnectionAsync();
@@ -618,14 +617,18 @@ public class ControlTowerHostTests
         var y = reader.GetDouble(3);
         var z = reader.GetDouble(4);
         var warpRadius = radius + 5_000_000;
-        var warpPoint = new[]
-        {
+        return
+        [
             x + warpRadius * Math.Cos(radius),
             y + 1.3 * radius - 7_500,
             z - warpRadius * Math.Sin(radius),
-        };
-        await reader.DisposeAsync();
+        ];
+    }
 
+    /// <summary>Places the unanchored test tower at a real SDE moon warp-in point and sends the explicit posMgr anchor request.</summary>
+    private static async Task AnchorAtMoonAsync(Rig rig, ClientSession session, long towerId)
+    {
+        var warpPoint = await MoonWarpPointAsync(rig, session);
         var record = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(towerId));
         await rig.Deployed.SaveAsync(record with { Position = warpPoint });
         rig.Sim.PositionAnswers[towerId] = warpPoint;
@@ -636,6 +639,31 @@ public class ControlTowerHostTests
         rig.Sim.DropPointAnswer = (_, distance) =>
             [anchoredRecord.Position[0] + distance, anchoredRecord.Position[1], anchoredRecord.Position[2]];
         AssertControlTowerSlimState(rig, towerId, 1, rig.Now);
+    }
+
+    [PgFact]
+    public async Task A_tower_dropped_forward_at_the_moon_warp_range_limit_anchors_through_pos_mgr()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);
+        var tower = items[0];
+        var warpPoint = await MoonWarpPointAsync(rig, session);
+        var shipId = session.GetInt("shipid")!.Value;
+        rig.Sim.PositionAnswers[shipId] = [warpPoint[0] + 100_000, warpPoint[1], warpPoint[2]];
+        rig.Sim.DropPointAnswer = (_, distance) => [warpPoint[0] + 100_000 + distance, warpPoint[1], warpPoint[2]];
+        await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None);
+        var launched = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+        rig.Sim.PositionAnswers[tower] = launched.Position;
+
+        await using var host = await PosMgrHostWire.StartAsync(new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token))),
+            session, () => rig.Now);
+        await host.CallAsync("AnchorStructure", new PyLong(tower), Py.Tuple(new PyInt(0), new PyInt(0), new PyInt(0)));
+
+        var anchored = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+        var offset = anchored.Position.Zip(warpPoint, (axis, origin) => Math.Pow(axis - origin, 2)).Sum();
+        Assert.InRange(Math.Sqrt(offset), 99_999.99, 100_000.01);
+        AssertControlTowerSlimState(rig, tower, 1, rig.Now);
     }
 
     private static void AssertControlTowerSlimState(Rig rig, long towerId, int state, long? startedAtMs)

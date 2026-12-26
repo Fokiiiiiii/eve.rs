@@ -105,10 +105,8 @@ public static class HomefrontRules
         state.EmptySinceMs = occupied ? null : state.EmptySinceMs ?? state.ElapsedMs;
     }
 
-    public static void Progress(HomefrontState state, HomefrontOperation operation, double drain = 0)
+    public static void Progress(HomefrontState state, HomefrontOperation operation)
     {
-        if (state.SiegeUntilMs is null)
-            state.Charge = Math.Max(0, state.Charge - drain);
         if (operation.AttackerWaves is { } waves)
         {
             while (state.AttackerWaves < waves.AtMs.Count && state.ElapsedMs >= waves.AtMs[state.AttackerWaves])
@@ -268,10 +266,17 @@ public static class HomefrontRules
             battery.Charge = Math.Clamp(battery.Charge + change.Amount, 0, 1);
             return true;
         }
-        if (change.ItemId == state.DreadId && change.CharacterId > 0)
+        if (change.ItemId == state.DreadId)
         {
+            if (state.StartedMs is null || state.SiegeUntilMs is not null || state.Shots >= TotalShots)
+                return false;
+            if (change.Amount < 0 && change.CharacterId == 0)
+            {
+                state.Charge = Math.Max(0, state.Charge + change.Amount);
+                return true;
+            }
             Transfer(state, change.CharacterId, change.Amount);
-            return true;
+            return change.CharacterId > 0 && change.Amount > 0;
         }
         if (change.ItemId != state.TargetId)
             return false;

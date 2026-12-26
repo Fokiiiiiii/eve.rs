@@ -250,7 +250,8 @@ public sealed partial class SpaceContainers
         var maximumDistance = type.Attributes.GetValueOrDefault(711);
         if (nearest is null)
             throw Refuse("A control tower must be anchored near a moon.");
-        if (maximumDistance <= 0 || nearest.Distance > maximumDistance)
+        // Launching places the tower DropDistance ahead of the ship, including at a ranged moon warp-in.
+        if (maximumDistance <= 0 || nearest.Distance - DropDistance > maximumDistance)
             throw Refuse("The control tower is too far from the nearest moon to anchor.");
         foreach (var other in await _deployed.InSystemAsync(record.SolarSystemId, cancellationToken))
         {

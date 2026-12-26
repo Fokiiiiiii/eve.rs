@@ -247,23 +247,28 @@ public sealed class DungeonWaveDirector
         return null;
     }
 
-    public async ValueTask StopEditorAsync(long owner, long instanceId, CancellationToken token)
+    public async ValueTask StopEditorAsync(long owner, long? instanceId, CancellationToken token)
     {
+        instanceId ??= (await _content.ActiveOfAsync(Kind, owner, token))
+            .FirstOrDefault(instance => instance.Data<DungeonInstanceData>()?.StartedBy == "levelEditor")?.Id;
+        if (instanceId is not { } id)
+            return;
+
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
-        var instance = await _content.GetForUpdateAsync(connection, transaction, instanceId, token);
-        if (instance is null || instance.Owner != owner || instance.Data<DungeonInstanceData>()?.StartedBy != "levelEditor")
+        var instance = await _content.GetForUpdateAsync(connection, transaction, id, token);
+        if (instance is null || instance.Kind != Kind || instance.Owner != owner || instance.Data<DungeonInstanceData>()?.StartedBy != "levelEditor")
             return;
         if (instance.State == "active")
-            await _content.AbandonAsync(connection, transaction, instanceId, "level editor reset", token);
+            await _content.AbandonAsync(connection, transaction, id, "level editor reset", token);
         var ships = new List<long>();
         await using (var command = Sql.Command(connection, transaction,
-            Q("DELETE FROM {schema}.dungeon_wave_npcs WHERE instance_id=$1 RETURNING ship_id"), instanceId))
+            Q("DELETE FROM {schema}.dungeon_wave_npcs WHERE instance_id=$1 RETURNING ship_id"), id))
         await using (var reader = await command.ExecuteReaderAsync(token))
             while (await reader.ReadAsync(token)) ships.Add(reader.GetInt64(0));
         await transaction.CommitAsync(token);
         if (ships.Count != 0) _spawner.Remove(ships);
-        _absentSince.TryRemove(instanceId, out _);
+        _absentSince.TryRemove(id, out _);
     }
 
     /// <summary>

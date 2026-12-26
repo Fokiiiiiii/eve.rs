@@ -117,7 +117,9 @@ public sealed class DungeonWaveTests
         Assert.Equal((213L, 2710L, instance), current!.Value);
         await rig.Director.StopEditorAsync(Pilot + 1, instance, CancellationToken.None);
         Assert.Empty(rig.Spawner.Removed);
-        await rig.Director.StopEditorAsync(Pilot, instance, CancellationToken.None);
+        await rig.Director.StopEditorAsync(Pilot + 1, null, CancellationToken.None);
+        Assert.Empty(rig.Spawner.Removed);
+        await rig.Director.StopEditorAsync(Pilot, null, CancellationToken.None);
         await rig.Director.StopEditorAsync(Pilot, instance, CancellationToken.None);
         Assert.Equal(spawned.Order(), rig.Spawner.Removed.Order());
         Assert.Empty(await rig.Director.ActivePocketsAsync());

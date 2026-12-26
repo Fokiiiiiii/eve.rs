@@ -110,15 +110,13 @@ internal sealed class ShipLogoGateway(PgShipLogoStore logos, PgCharacterStore ch
         if (await characters.GetAsync(target, token) is null || await itemTypes.GetAsync((int)shipType, token) is not { CategoryId: 6 })
             return 404;
         if (await logos.ChangeEntitlementAsync(target, (int)shipType, kind, grant, token))
-        {
             Publish(notices, target, (int)shipType, kind, grant, actor);
-            if (!grant && sessions.Of(target) is { } pilot && pilot.GetInt("shipid") is > 0 and var ship)
-            {
-                pilot.SendNotification("OnShipCosmeticsChanged", "charid", new PyLong(ship),
-                    PgShipLogoStore.Wire(await logos.FittingsAsync(ship, target, CancellationToken.None)));
-                if (space is not null)
-                    await space.RefreshShipLogosAsync(pilot);
-            }
+        if (!grant && sessions.Of(target) is { } pilot && pilot.GetInt("shipid") is > 0 and var ship)
+        {
+            pilot.SendNotification("OnShipCosmeticsChanged", "charid", new PyLong(ship),
+                PgShipLogoStore.Wire(await logos.FittingsAsync(ship, target, CancellationToken.None)));
+            if (space is not null)
+                await space.RefreshShipLogosAsync(pilot);
         }
         return 200;
     }

@@ -93,17 +93,26 @@ public sealed class UnportedFeatureRpcServicesTests
             RoomsByDungeonId = new Dictionary<long, IReadOnlyList<DungeonEditorRoom>> { [12] = [new(24, "Entry")] },
         };
         var stopped = new List<long>();
+        long? running = 99;
         var started = 0;
         var service = new KeeperService(new KeeperRpcCallbacks(ReadEditorCatalogAsync: _ => ValueTask.FromResult(catalog),
             PlayEditorAsync: (_, dungeon, room, _) =>
             {
                 Assert.Equal((12L, 24L), (dungeon, room));
-                return Task.FromResult(100L + ++started);
+                Assert.Null(running);
+                var instance = 100L + ++started;
+                running = instance;
+                return Task.FromResult(instance);
             },
             StopEditorAsync: (owner, id, _) =>
             {
                 Assert.Equal(42, owner);
-                stopped.Add(id);
+                long? requested = id;
+                if ((requested ?? running) is { } instance && instance == running)
+                {
+                    stopped.Add(instance);
+                    running = null;
+                }
                 return ValueTask.CompletedTask;
             }));
         var session = new ClientSession { UserId = 1, CharacterId = 42 };
@@ -116,10 +125,15 @@ public sealed class UnportedFeatureRpcServicesTests
             Kwargs = Py.Dict(("roomID", new PyInt(room)), ("godmode", new PyInt(1))),
         };
         await Assert.ThrowsAsync<MachoWrappedException>(() => service.PlayDungeon(Request("PlayDungeon", 25)).AsTask());
+        await service.ResetEditor(Request("Reset"));
+        Assert.Null(running);
+
+        // A fresh binding can also replace a playtest left by a previous Host.
+        running = 100;
         await service.PlayDungeon(Request("PlayDungeon"));
         session.Set("accountRole", new PyLong(0));
         await Assert.ThrowsAsync<MachoWrappedException>(() => service.PlayDungeon(Request("PlayDungeon")).AsTask());
-        Assert.Empty(stopped);
+        Assert.Equal(new long[] { 99, 100 }, stopped);
         session.Set("accountRole", new PyLong(GameMasterRoles.Content));
         await service.ResetEditor(Request("Reset"));
         await service.ResetEditor(Request("Reset"));
@@ -127,7 +141,7 @@ public sealed class UnportedFeatureRpcServicesTests
         var release = service.CaptureBoundObjectRelease(oid, session);
         service.OnBoundObjectReleased(oid, session);
         await release!(CancellationToken.None);
-        Assert.Equal(new long[] { 101, 102 }, stopped);
+        Assert.Equal(new long[] { 99, 100, 101, 102 }, stopped);
     }
 
     [Fact]

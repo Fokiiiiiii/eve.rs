@@ -105,31 +105,31 @@ internal sealed partial class CorporationProjectGateway
                 return Write(w => w.Message(2, Write(result => result.Uint(1, (ulong)units))));
             case "Deliver":
                 var receipt = request();
+                var projectId = id();
                 var destination = Field(data, 2);
                 var station = VarintOf(Message(destination, 1) ?? Field(destination, 2), 1);
                 var quantity = VarintOf(data, 4);
                 var source = Field(data, 5);
-                var delivery = await store.DeliverFreelanceAsync(items, actor, receipt, id(), station, VarintOf(Field(data, 3), 1),
-                    quantity, VarintOf(Field(source, 1), 1), VarintOf(Field(source, 2), 1),
+                var sourceId = VarintOf(Field(source, 1), 1);
+                var sourceFlag = VarintOf(Field(source, 2), 1);
+                var delivery = await store.DeliverFreelanceAsync(items, actor, receipt, projectId, station, VarintOf(Field(data, 3), 1),
+                    quantity, sourceId, sourceFlag,
                     async (draft, item) => await types.GetAsync(item, ct) is { } info &&
                         new ProjectContribution(2, quantity, Type: item, Group: info.GroupId).Count(draft) > 0, ct);
-                if (delivery is { } moved)
+                notices.Publish(Delivery + "ContributionSucceededNotice", Write(w =>
                 {
-                    notices.Publish(Delivery + "ContributionSucceededNotice", Write(w =>
-                    {
-                        w.Message(1, EncodeIdentifier(receipt));
-                        w.Uint(2, (ulong)quantity);
-                    }), actor);
-                    var (before, delivered) = moved;
-                    if (sessions?.Of(actor) is { } session && await types.GetAsync(before.TypeId, ct) is { } type)
-                    {
-                        var after = before.Id == delivered.Id ? delivered : before with { Quantity = before.Quantity - quantity };
-                        ShipNotifications.SendItemChange(session,
-                            new ItemChanged(after, before.LocationId, before.Flag, before.Quantity, before.OwnerId),
-                            item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
-                                item.Quantity, type.GroupId, type.CategoryId));
-                    }
-                }
+                    w.Message(1, EncodeIdentifier(receipt));
+                    w.Uint(2, (ulong)quantity);
+                }), actor);
+                if (delivery.ReplayProgress is { } progress)
+                    PublishFreelanceProgress(notices, projectId, actor, progress.Personal, progress.Total, progress.Contributors,
+                        progress.State == ProjectState.Completed, [actor]);
+                if (delivery.Item is { } after && sessions?.Of(actor) is { } session &&
+                    await types.GetAsync(after.TypeId, ct) is { } type)
+                    ShipNotifications.SendItemChange(session,
+                        new ItemChanged(after, sourceId, (int)sourceFlag, delivery.PreviousQuantity, actor),
+                        item => new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                            item.QuantityForClient(), type.GroupId, type.CategoryId));
                 return Success(Write(w => w.Message(1, EncodeIdentifier(receipt))));
             case "Get":
             case "GetForManager":
@@ -201,6 +201,33 @@ internal sealed partial class CorporationProjectGateway
         return Page(rows.Select(r => EncodeIdentifier(r.Project.Id)), list == FreelanceList.Unredeemed ? Message(data, 1) : null);
     }
 
+    private static void PublishFreelanceProgress(NoticeHub hub, Guid project, long actor, long personal, long total,
+        long contributors, bool completed, IEnumerable<long> audience)
+    {
+        var id = EncodeIdentifier(project);
+        hub.Publish(Api + "ParticipantContributedNotice", Write(w =>
+        {
+            w.Message(1, id);
+            w.Message(2, EncodeTypeId(actor));
+            w.Uint(3, (ulong)personal);
+        }), actor);
+        var progress = Write(w =>
+        {
+            w.Message(1, id);
+            w.Uint(2, (ulong)total);
+            w.Uint(3, (ulong)contributors);
+        });
+        var targets = audience.Distinct().ToArray();
+        foreach (var target in targets)
+            hub.Publish(Api + "ProgressedNotice", progress, target);
+        if (completed)
+        {
+            var finished = Write(w => w.Message(1, id));
+            foreach (var target in targets)
+                hub.Publish(Api + "CompletedNotice", finished, target);
+        }
+    }
+
     internal static void PublishFreelance(NoticeHub hub, ProjectChange change, IReadOnlyList<long> members, IReadOnlyList<long> viewers)
     {
         var project = change.Project;
@@ -235,17 +262,8 @@ internal sealed partial class CorporationProjectGateway
         }
         else if (change.Delta > 0)
         {
-            Send("ParticipantContributed", [change.Actor], w =>
-            {
-                w.Message(2, EncodeTypeId(change.Actor));
-                w.Uint(3, (ulong)change.Personal);
-            });
-            Send("Progressed", audience, w =>
-            {
-                w.Uint(2, (ulong)project.Progress);
-                w.Uint(3, (ulong)change.Contributors);
-            });
-            if (project.State == ProjectState.Completed) Send("Completed", audience);
+            PublishFreelanceProgress(hub, project.Id, change.Actor, change.Personal, project.Progress, change.Contributors,
+                project.State == ProjectState.Completed, audience);
         }
         else if (project.State == ProjectState.Active)
             Send("Created", project.Draft.Freelance!.AccessList is null ? members : [project.CreatorId], w =>

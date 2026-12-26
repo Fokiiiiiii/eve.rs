@@ -80,15 +80,20 @@ public sealed class StructurePaintworkTests
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var tx = await connection.BeginTransactionAsync())
         {
-            await loyalty.ApplyAsync(connection, tx, wallet, Issuer, 1000, "Test funding", "paint-funding");
+            await loyalty.ApplyAsync(connection, tx, wallet, Issuer, 2000, "Test funding", "paint-funding");
             await tx.CommitAsync();
         }
-        var purchase = await Ask(Licence + "Issue", issue);
+        var correlation = Guid.NewGuid().ToByteArray(bigEndian: true);
+        var purchase = await Ask(Licence + "Issue", issue, correlation);
         Assert.Equal(200u, purchase.StatusCode);
         Assert.True(subscription.Frames.Reader.TryRead(out _));
-        Assert.Equal(402u, (await Ask(Licence + "Issue", issue)).StatusCode);
 
         handlers = Open();
+        var replay = await Ask(Licence + "Issue", issue, correlation);
+        Assert.Equal(200u, replay.StatusCode);
+        Assert.Equal(purchase.Payload, replay.Payload);
+        Assert.Equal(new LoyaltyPointBalance(Issuer, 1000), Assert.Single(await loyalty.ReadAsync(wallet)));
+        Assert.False(subscription.Frames.Reader.TryRead(out _));
         var after = await Ask(Paint + "Get", get);
         Assert.Equal(200u, after.StatusCode);
         Assert.Single(SkillPlanWire.Messages((await Ask(Paint + "GetAllInSolarSystem", new ProtoWriter())).Payload, 1));
@@ -102,6 +107,11 @@ public sealed class StructurePaintworkTests
         Assert.True(subscription.Frames.Reader.TryRead(out _));
         Assert.Equal(404u, (await Ask(Paint + "Get", get)).StatusCode);
 
+        var afterRevocation = await Ask(Licence + "Issue", issue, correlation);
+        Assert.Equal(200u, afterRevocation.StatusCode);
+        Assert.Equal(purchase.Payload, afterRevocation.Payload);
+        Assert.Equal(404u, (await Ask(Paint + "Get", get)).StatusCode);
+
         Dictionary<string, GatewayHandler> Open()
         {
             var routes = new Dictionary<string, GatewayHandler>();
@@ -110,8 +120,9 @@ public sealed class StructurePaintworkTests
             return routes;
         }
 
-        async Task<GatewayAnswer> Ask(string name, ProtoWriter payload) =>
-            await handlers[name + "Request"](new GatewayRequest([], name + "Request", payload.ToArray(), character), CancellationToken.None);
+        async Task<GatewayAnswer> Ask(string name, ProtoWriter payload, byte[]? correlation = null) =>
+            await handlers[name + "Request"](new GatewayRequest(correlation ?? Guid.NewGuid().ToByteArray(bigEndian: true),
+                name + "Request", payload.ToArray(), character), CancellationToken.None);
         static byte[] Id(long id) => SkillPlanWire.EncodeTypeId(id);
     }
 }

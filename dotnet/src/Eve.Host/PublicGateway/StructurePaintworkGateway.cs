@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Eve.Corporations;
 using Eve.Data;
 using Eve.Scheduler;
@@ -31,12 +32,15 @@ internal sealed class StructurePaintworkGateway(
         Add(License + "Get", GetLicense);
         Add(License + "GetAllOwnedByCorporation", ListLicenses);
         Add(License + "GetCatalogue", (_, _, _) => Task.FromResult<(uint, byte[])>((200, Catalogue())));
-        Add(License + "Issue", (actor, payload, token) => Issue(actor, payload, false, token));
+        AddRequest(License + "Issue", (actor, request, token) => Issue(actor, request, false, token));
         Add(License + "Revoke", (actor, payload, token) => Revoke(actor, payload, false, token));
-        Add(License + "admin.Issue", (actor, payload, token) => Issue(actor, payload, true, token));
+        AddRequest(License + "admin.Issue", (actor, request, token) => Issue(actor, request, true, token));
         Add(License + "admin.Revoke", (actor, payload, token) => Revoke(actor, payload, true, token));
 
-        void Add(string stem, Func<long, byte[], CancellationToken, Task<(uint Status, byte[] Payload)>> handler)
+        void Add(string stem, Func<long, byte[], CancellationToken, Task<(uint Status, byte[] Payload)>> handler) =>
+            AddRequest(stem, (actor, request, token) => handler(actor, request.Payload, token));
+
+        void AddRequest(string stem, Func<long, GatewayRequest, CancellationToken, Task<(uint Status, byte[] Payload)>> handler)
         {
             handlers[stem + "Request"] = async (request, token) =>
             {
@@ -45,7 +49,7 @@ internal sealed class StructurePaintworkGateway(
                     return new GatewayAnswer(400, "no active character", response, []);
                 try
                 {
-                    var (status, payload) = await handler(actor, request.Payload, token);
+                    var (status, payload) = await handler(actor, request, token);
                     return new GatewayAnswer(status, "", response, payload);
                 }
                 catch (Exception error) when (error is FormatException or OverflowException)
@@ -83,8 +87,11 @@ internal sealed class StructurePaintworkGateway(
         }
     }
 
-    private async Task<(uint, byte[])> Issue(long actor, byte[] payload, bool admin, CancellationToken token)
+    private async Task<(uint, byte[])> Issue(long actor, GatewayRequest request, bool admin, CancellationToken token)
     {
+        var payload = request.Payload;
+        Guid? requestId = request.CorrelationUuid.Length == 16 ? new Guid(request.CorrelationUuid, bigEndian: true) : null;
+        var operation = admin ? "structure.paintwork.admin.issue" : "structure.paintwork.issue";
         var requested = SkillPlanWire.Messages(payload, 3).Select(value => SkillPlanWire.VarintOf(value, 1)).Distinct().Order().ToArray();
         if (requested.Length == 0 || requested[0] <= 0 || SkillPlanWire.Message(payload, 1) is not { } layout
             || SkillPlanWire.Message(payload, 2) is not { } period || SkillPlanWire.VarintOf(period, 2) != 0
@@ -94,10 +101,6 @@ internal sealed class StructurePaintworkGateway(
         var colors = Normalize(layout);
         if (colors is null)
             return (400, []);
-        var member = await corporations.MemberAsync(actor, token);
-        if (member is null || !await CanManage(actor, member.CorporationId, admin, token))
-            return (401, []);
-
         var unitPrice = Price(duration);
         if (admin && SkillPlanWire.VarintOf(payload, 4) == 0 && SkillPlanWire.Message(payload, 5) is { } price)
         {
@@ -114,6 +117,28 @@ internal sealed class StructurePaintworkGateway(
             await using var connection = await source.OpenConnectionAsync(token);
             await using var transaction = await connection.BeginTransactionAsync(token);
             var timestamp = now();
+            if (requestId is { } key)
+            {
+                var fingerprint = Convert.ToHexString(SHA256.HashData(payload));
+                if (await Sql.ExecuteAsync(connection, transaction, Q("""
+                    INSERT INTO {schema}.skinr_request_receipts (character_id, operation, request_id, fingerprint, created_ms)
+                    VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
+                    """), token, actor, operation, key, fingerprint, timestamp) == 0)
+                {
+                    await using var command = Sql.Command(connection, transaction, Q("""
+                        SELECT fingerprint, response_payload FROM {schema}.skinr_request_receipts
+                        WHERE character_id = $1 AND operation = $2 AND request_id = $3
+                        """), actor, operation, key);
+                    await using var reader = await command.ExecuteReaderAsync(token);
+                    if (!await reader.ReadAsync(token) || reader.GetString(0) != fingerprint)
+                        return (409, []);
+                    return (200, reader.GetFieldValue<byte[]>(1));
+                }
+            }
+
+            var member = await corporations.MemberAsync(actor, token);
+            if (member is null || !await CanManage(actor, member.CorporationId, admin, token))
+                return (401, []);
             var expires = checked(timestamp + duration * 1000);
             foreach (var id in requested)
             {
@@ -146,17 +171,22 @@ internal sealed class StructurePaintworkGateway(
                         duration_seconds = EXCLUDED.duration_seconds, paintwork = EXCLUDED.paintwork, expires_ms = EXCLUDED.expires_ms
                     """), token, work.Structure, work.Licence, work.Corporation, work.Activator, work.SolarSystem, work.IssuedMs,
                     work.Duration, work.Layout, expires);
+            var response = new ProtoWriter();
+            foreach (var work in issued)
+                response.Message(1, LicenseEntry(work, includeStructure: true));
+            var result = response.ToArray();
+            if (requestId is { } receiptId)
+                await Sql.ExecuteAsync(connection, transaction, Q("""
+                    UPDATE {schema}.skinr_request_receipts SET response_payload = $4
+                    WHERE character_id = $1 AND operation = $2 AND request_id = $3
+                    """), token, actor, operation, receiptId, result);
             await transaction.CommitAsync(token);
 
             if (balance is not null)
                 loyalty.AnnounceCommitted(balance);
-            var response = new ProtoWriter();
             foreach (var work in issued)
-            {
-                response.Message(1, LicenseEntry(work, includeStructure: true));
                 Announce(work.Structure, work.SolarSystem, work.Layout);
-            }
-            return (200, response.ToArray());
+            return (200, result);
         }
         finally
         {

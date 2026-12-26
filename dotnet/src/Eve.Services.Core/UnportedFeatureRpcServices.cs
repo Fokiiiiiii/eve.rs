@@ -105,7 +105,7 @@ public sealed record KeeperRpcCallbacks(
     Func<ClientSession, long, long, CancellationToken, ValueTask<bool>>? IsOperationSiteAsync = null,
     Func<CancellationToken, ValueTask<DungeonEditorCatalog>>? ReadEditorCatalogAsync = null,
     Func<ClientSession, long, long, CancellationToken, Task<long>>? PlayEditorAsync = null,
-    Func<long, long, CancellationToken, ValueTask>? StopEditorAsync = null);
+    Func<long, long?, CancellationToken, ValueTask>? StopEditorAsync = null);
 
 [Service("keeper")]
 public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)

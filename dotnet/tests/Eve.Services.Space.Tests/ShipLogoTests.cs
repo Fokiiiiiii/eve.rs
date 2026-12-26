@@ -65,8 +65,12 @@ public sealed class ShipLogoTests
         entitlement.Message(2, SkillPlanWire.EncodeTypeId(hull));
         var request = new ProtoWriter();
         request.Message(1, entitlement.ToArray());
-        await Send("eve_public.entitlement.character.ship.admin.corplogo.RevokeRequest", request);
+        // Simulate the revoke committing before the session receives its refreshed fittings.
+        Assert.True(await store.ChangeEntitlementAsync(character, hull, 1, false, CancellationToken.None));
         Assert.Empty(await store.FittingsAsync(ship, character, CancellationToken.None));
+        Assert.Equal(new SimSlimInt(1), Assert.Single(LastLogos().Items));
+
+        await Send("eve_public.entitlement.character.ship.admin.corplogo.RevokeRequest", request);
         Assert.Empty(LastLogos().Items);
 
         async Task Send(string method, ProtoWriter payload)

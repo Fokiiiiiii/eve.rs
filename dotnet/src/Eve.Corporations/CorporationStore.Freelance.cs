@@ -19,6 +19,8 @@ public sealed record FreelanceTerms(byte[] Configuration, long[] Systems, int Ca
 public enum Participation { None, Committed, Kicked, Resigned }
 public sealed record FreelanceParticipant(long Character, Participation State, long Progress, long Unclaimed);
 public sealed record FreelanceView(CorporationProject Project, FreelanceParticipant Mine, long Committed, long Total, long Contributors);
+public sealed record FreelanceDelivery(Item? Item, long PreviousQuantity,
+    (long Personal, long Total, long Contributors, ProjectState State)? ReplayProgress = null);
 public enum FreelanceList { Details, ManagerDetails, Broadcast, Corporation, Managed, Inactive, Committed, Unredeemed }
 
 public sealed partial class CorporationStore
@@ -208,21 +210,48 @@ public sealed partial class CorporationStore
         return (long?)await command.ExecuteScalarAsync(ct) ?? throw MissingProject();
     }
 
-    public Task<(Item Before, Item Delivered)?> DeliverFreelanceAsync(PgItemStore items, long actor, Guid request, Guid id,
+    public Task<FreelanceDelivery> DeliverFreelanceAsync(PgItemStore items, long actor, Guid request, Guid id,
         long station, long itemId, long quantity, long source, long flag,
         Func<ProjectDraft, int, Task<bool>> matches, CancellationToken ct) =>
-        WriteAsync<(Item Before, Item Delivered)?>(async (c, tx) =>
+        WriteAsync<FreelanceDelivery>(async (c, tx) =>
         {
             var pilot = await _characters.LockAndGetAsync(c, tx, actor, ct) ?? throw MissingProject();
-            await using var prior = Command(c, tx, $"""
-                SELECT project_id=$3 AND item_id=$4 AND quantity=$5 AND station_id=$6 AND source_id=$7 AND source_flag=$8
+            bool replay;
+            int? itemType = null;
+            long? beforeQuantity = null;
+            await using (var prior = Command(c, tx, $"""
+                SELECT project_id=$3 AND item_id=$4 AND quantity=$5 AND station_id=$6 AND source_id=$7 AND source_flag=$8,
+                    item_type_id, previous_quantity
                 FROM {_schema}.project_deliveries
                 WHERE character_id=$1 AND request_id=$2
-                """, actor, request, id, itemId, quantity, station, source, flag);
-            if (await prior.ExecuteScalarAsync(ct) is bool replay)
+                """, actor, request, id, itemId, quantity, station, source, flag))
+            await using (var reader = await prior.ExecuteReaderAsync(ct))
             {
-                if (!replay) throw new ProjectError(409, "conflicting delivery");
-                return null;
+                replay = await reader.ReadAsync(ct);
+                if (replay)
+                {
+                    if (!reader.GetBoolean(0)) throw new ProjectError(409, "conflicting delivery");
+                    itemType = reader.IsDBNull(1) ? null : reader.GetInt32(1);
+                    beforeQuantity = reader.IsDBNull(2) ? null : reader.GetInt64(2);
+                }
+            }
+            if (replay)
+            {
+                var current = await items.LockAndGetAsync(c, tx, itemId, ct);
+                itemType ??= current?.TypeId;
+                // Refresh the source stack without exposing a subsequent owner's item or restoring a stale quantity.
+                var after = current?.OwnerId == actor ? current : itemType is { } type
+                    ? new Item(itemId, type, actor, source, (int)flag, 0, false, null) : null;
+                await using var progress = Command(c, tx, $"""
+                    SELECT d.progress, p.progress, (SELECT count(*) FROM {_schema}.project_contributors WHERE project_id=$1), p.state
+                    FROM {_schema}.projects p
+                    JOIN {_schema}.project_contributors d ON d.project_id=p.id AND d.character_id=$2
+                    WHERE p.id=$1
+                    """, id, actor);
+                await using var stats = await progress.ExecuteReaderAsync(ct);
+                if (!await stats.ReadAsync(ct)) throw MissingProject();
+                var previous = beforeQuantity ?? (Math.Min(after?.Quantity ?? 0, long.MaxValue - quantity) + quantity);
+                return new(after, previous, (stats.GetInt64(0), stats.GetInt64(1), stats.GetInt64(2), (ProjectState)stats.GetInt32(3)));
             }
             var project = await LockProjectAsync(c, tx, id, ct);
             var now = _now();
@@ -254,9 +283,13 @@ public sealed partial class CorporationStore
                 throw new ProjectError(400, "invalid delivery quantity");
             var delivered = await items.MoveStackAsync(c, tx, item, quantity, project.CorporationId,
                 office.HangarLocationId, ItemFlags.Deliveries, ct);
-            await using var receipt = Command(c, tx, $"INSERT INTO {_schema}.project_deliveries VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", actor, request, id, itemId, quantity, station, source, flag);
+            await using var receipt = Command(c, tx, $"""
+                INSERT INTO {_schema}.project_deliveries
+                    (character_id, request_id, project_id, item_id, quantity, station_id, source_id, source_flag, item_type_id, previous_quantity)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                """, actor, request, id, itemId, quantity, station, source, flag, item.TypeId, item.Quantity);
             await receipt.ExecuteNonQueryAsync(ct);
-            return (item, delivered);
+            return new(item.Id == delivered.Id ? delivered : item with { Quantity = item.Quantity - quantity }, item.Quantity);
         }, ct, IsolationLevel.ReadCommitted);
 
     // DropboxContainer accepts these inventorycommon flags for items at the current dockable.

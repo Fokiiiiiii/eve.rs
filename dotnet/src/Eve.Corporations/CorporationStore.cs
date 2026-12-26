@@ -537,6 +537,9 @@ public sealed partial class CorporationStore
             );
             CREATE INDEX participant_commitments ON project_participants(character_id,project_id) WHERE state=1;
             """),
+        new Migration("026_freelance_delivery_item_change", """
+            ALTER TABLE project_deliveries ADD COLUMN item_type_id integer, ADD COLUMN previous_quantity bigint;
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);

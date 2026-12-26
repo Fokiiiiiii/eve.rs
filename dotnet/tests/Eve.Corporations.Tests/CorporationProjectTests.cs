@@ -29,11 +29,13 @@ public sealed class CorporationProjectTests
         const long system = 30000001;
         long stack;
         long container;
+        long officeHangar;
         await using (var c = await rig.Source.OpenConnectionAsync())
         await using (var tx = await c.BeginTransactionAsync())
         {
             await rig.Transactions.TransferAsync(c, tx, new(founder), new(owner.Id), 1_000_000, 10, "Funding", rig.Now, "fund", "test");
-            await rig.OfficeStore.RentAsync(c, tx, owner.Id, 110001, new(station, 1531, 1000044, system, 1), 10000, rig.Now);
+            var office = await rig.OfficeStore.RentAsync(c, tx, owner.Id, 110001, new(station, 1531, 1000044, system, 1), 10000, rig.Now);
+            officeHangar = office.HangarLocationId;
             container = await rig.Items.CreateAsync(c, tx, new(3293, pilot, station, Eve.Inventory.ItemFlags.Hangar, 1, Singleton: true));
             stack = await rig.Items.CreateAsync(c, tx, new(34, pilot, container, Eve.Inventory.ItemFlags.InSpace, 12));
             await tx.CommitAsync();
@@ -59,18 +61,34 @@ public sealed class CorporationProjectTests
             Assert.Empty(await rig.Store.FreelanceAsync(pilot, FreelanceList.Broadcast, default, systems: [system + 1]));
             await Assert.ThrowsAsync<ProjectError>(() => rig.Store.EditProjectAsync(founder, id, ProjectEdit.Close, 0, 0, default));
             var receipt = Guid.NewGuid();
-            Task<(Eve.Inventory.Item Before, Eve.Inventory.Item Delivered)?> Deliver() =>
+            Task<FreelanceDelivery> Deliver() =>
                 rig.ReopenStore().DeliverFreelanceAsync(rig.Items, pilot, receipt, id, station, stack, 6, container,
                     Eve.Inventory.ItemFlags.InSpace, (_, type) => Task.FromResult(type == 34), default);
             await Assert.ThrowsAsync<ProjectError>(() => Deliver());
             Task Join(long actor) => rig.Store.ChangeParticipationAsync(actor, id, Participation.Committed, actor, default);
             await Task.WhenAll(Join(pilot), Join(pilot));
             await Assert.ThrowsAsync<ProjectError>(() => Join(other));
-            var delivery = Assert.Single((await Task.WhenAll(Deliver(), Deliver())).OfType<(Eve.Inventory.Item Before, Eve.Inventory.Item Delivered)>());
-            Assert.NotEqual(stack, delivery.Delivered.Id);
+            var results = await Task.WhenAll(Deliver(), Deliver());
+            var delivery = Assert.Single(results, result => result.ReplayProgress is null);
+            var replay = Assert.Single(results, result => result.ReplayProgress is not null);
+            Assert.Equal((6L, 6L, 1L, ProjectState.Active), replay.ReplayProgress!.Value);
+            Assert.Equal(delivery.Item, replay.Item);
+            Assert.Equal(12L, replay.PreviousQuantity);
+            var refreshedStack = Assert.IsType<Eve.Inventory.Item>(replay.Item);
+            Assert.Equal((stack, pilot, Eve.Inventory.ItemFlags.InSpace, 6L),
+                (refreshedStack.Id, refreshedStack.OwnerId, refreshedStack.Flag, refreshedStack.Quantity));
+            var deposited = Assert.Single(await rig.Items.InContainerAsync(officeHangar), item => item.OwnerId == owner.Id);
+            Assert.NotEqual(stack, deposited.Id);
             Assert.Equal((owner.Id, Eve.Inventory.ItemFlags.Deliveries, 6L),
-                (delivery.Delivered.OwnerId, delivery.Delivered.Flag, delivery.Delivered.Quantity));
+                (deposited.OwnerId, deposited.Flag, deposited.Quantity));
             Assert.Equal(6, (await rig.Items.GetAsync(stack))!.Quantity);
+            await using (var c = await rig.Source.OpenConnectionAsync())
+            await using (var tx = await c.BeginTransactionAsync())
+            {
+                await rig.Items.MoveStackAsync(c, tx, refreshedStack, 1, pilot, station, Eve.Inventory.ItemFlags.Hangar);
+                await tx.CommitAsync();
+            }
+            Assert.Equal(5L, (await Deliver()).Item!.Quantity);
             Assert.Equal(6, await rig.ReopenStore().DeliveryStatusAsync(pilot, receipt, default));
             var reopened = rig.ReopenStore();
             var view = Assert.Single(await reopened.FreelanceAsync(pilot, FreelanceList.Committed, default));

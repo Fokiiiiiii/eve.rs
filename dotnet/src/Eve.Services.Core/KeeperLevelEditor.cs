@@ -78,7 +78,7 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
         try
         {
             RequireEditor(call);
-            await StopAsync(editor, call.Cancellation);
+            await StopAsync(editor, call.Cancellation, recover: play);
             if (play)
             {
                 RequireEditor(call);
@@ -123,23 +123,24 @@ public sealed partial class KeeperService : IBoundObjectReleaseHandler, ICapture
     public async ValueTask<PyValue> ResetEditor(ServiceCall call)
     {
         var editor = RequireEditor(call);
-        await ResetAsync(editor, call.Cancellation);
+        await ResetAsync(editor, call.Cancellation, recover: true);
         return PyNone.Instance;
     }
 
-    private async ValueTask StopAsync(EditorState editor, CancellationToken token)
+    private async ValueTask StopAsync(EditorState editor, CancellationToken token, bool recover)
     {
-        if (editor.InstanceId is not { } instance) return;
-        await callbacks!.StopEditorAsync!(editor.CharacterId, instance, token);
+        if (callbacks?.StopEditorAsync is not { } stop || (editor.InstanceId is null && !recover))
+            return;
+        await stop(editor.CharacterId, editor.InstanceId, token);
         editor.InstanceId = null;
     }
 
-    private async ValueTask ResetAsync(EditorState editor, CancellationToken token)
+    private async ValueTask ResetAsync(EditorState editor, CancellationToken token, bool recover = false)
     {
         await editor.Gate.WaitAsync(token);
         try
         {
-            await StopAsync(editor, token);
+            await StopAsync(editor, token, recover);
             editor.Rooms = [];
             editor.Room = null;
             editor.Selection = [];

@@ -76,7 +76,9 @@ internal sealed partial class CharacterServicesComposition
                     throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(result.Refusal ?? "The dungeon could not start.")));
                 return instance;
             },
-            StopEditorAsync: (owner, instance, token) => dungeonWavesDirector!.StopEditorAsync(owner, instance, token),
+            StopEditorAsync: (owner, instance, token) => dungeonWavesDirector is { } waves
+                ? waves.StopEditorAsync(owner, instance, token)
+                : ValueTask.CompletedTask,
             ActivateAccelerationGateAsync: async (session, gate, cancellationToken) =>
             {
                 if (accelerationGates is null)

@@ -18,13 +18,15 @@ public sealed record SkyhookSources(
 {
     public long OnliningMs { get; init; } = 1_800_000;
     public int ExitHour { get; init; } = SkyhookRules.DefaultExitHour;
+    public IReadOnlyDictionary<long, SkyhookReagentDefinition> Reagents { get; init; } = new Dictionary<long, SkyhookReagentDefinition>();
+    public Action<Skyhook>? ReagentsChanged { get; init; }
 }
 
 /// <summary>
 /// The orbital skyhooks a corporation deploys from a ship's hold: placed at the nearest planet, online after half an hour, shot, reinforced once and destroyed. The rows the skyhook
 /// windows read are the sovereignty table's (<see cref="SkyhookSources.SaveRecordAsync"/>); they begin when the skyhook is online.
 /// </summary>
-public sealed class SkyhookService
+public sealed partial class SkyhookService
 {
     private const int NoticeOnline = 281, NoticeLostShields = 282, NoticeUnderAttack = 283, NoticeDestroyed = 284, NoticeDeployed = 285;
 
@@ -105,17 +107,23 @@ public sealed class SkyhookService
     /// <summary>Puts online, takes out of the reinforcement and repairs what is due.</summary>
     public async Task SettleAsync(CancellationToken cancellationToken = default)
     {
-        foreach (var id in _store.All.Where(hook => !ReferenceEquals(SkyhookRules.Advance(hook, _world.Now), hook)).Select(hook => hook.ItemId))
+        foreach (var id in _store.All.Where(hook => !ReferenceEquals(Advance(hook, _world.Now), hook)).Select(hook => hook.ItemId))
         {
-            if (await _store.ChangeAsync(id, hook => SkyhookRules.Advance(hook, _world.Now), cancellationToken: cancellationToken) is not { } changed)
+            if (await _store.ChangeAsync(id, hook => Advance(hook, _world.Now), cancellationToken: cancellationToken) is not { } changed)
                 continue;
-            await TellStateAsync(changed.After, cancellationToken);
-            if (changed.Before.Online)
-                continue;
-            _world.Sim.SetSlimField(id, "component_activate", Activation(changed.After));
-            foreach (var session in _world.Space.SessionsInSystem(changed.After.SolarSystemId))
-                session.SendNotification("OnSkyhookFirstActivation", "clientID", new PyLong(id), new PyLong(changed.After.PlanetId));
-            await NotifyAsync(changed.After, NoticeOnline, $"online:{id}", []);
+            if (changed.Before.State != changed.After.State)
+            {
+                await TellStateAsync(changed.After, cancellationToken);
+                if (!changed.Before.Online)
+                {
+                    _world.Sim.SetSlimField(id, "component_activate", Activation(changed.After));
+                    foreach (var session in _world.Space.SessionsInSystem(changed.After.SolarSystemId))
+                        session.SendNotification("OnSkyhookFirstActivation", "clientID", new PyLong(id), new PyLong(changed.After.PlanetId));
+                    await NotifyAsync(changed.After, NoticeOnline, $"online:{id}", []);
+                }
+            }
+            if (changed.After.ReagentStock != changed.Before.ReagentStock)
+                TellReagents(changed.After);
         }
     }
 

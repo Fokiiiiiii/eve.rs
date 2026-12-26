@@ -268,7 +268,7 @@ private sealed record ShipHoldRule(
     /// How big a bay of a ship the character owns is and what is in it. The capacity of the ship the character flies is dogma's (its skills and modules act on it);
     /// the capacity of another ship in the hangar is its type's.
     /// </summary>
-    public async Task<Room?> RoomAsync(long characterId, long shipId, int flag, CancellationToken cancellationToken = default)
+    public async Task<Room?> RoomAsync(long characterId, long shipId, int flag, CancellationToken cancellationToken = default, bool settleTraining = true)
     {
         if (await items.GetAsync(shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
         {
@@ -278,7 +278,7 @@ private sealed record ShipHoldRule(
         var capacity = 0d;
         if (CapacityAttributeOf(flag) is { } attribute)
         {
-            capacity = await characters.GetAsync(characterId, cancellationToken) is { ShipId: { } active } && active == shipId && await LoadAsync(characterId, cancellationToken) is { } snapshot
+            capacity = await characters.GetAsync(characterId, cancellationToken) is { ShipId: { } active } && active == shipId && await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: settleTraining) is { } snapshot
                 ? snapshot.World.Get(shipId, attribute)
                 : statics.Type(ship.TypeId)?.Attributes.GetValueOrDefault(attribute, 0) ?? 0;
         }

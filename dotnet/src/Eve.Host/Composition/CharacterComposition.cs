@@ -245,7 +245,10 @@ internal sealed partial class CharacterServicesComposition
             () => DateTimeOffset.UtcNow,
             message => Console.Error.WriteLine($"eve-host: lp store: {message}"));
         lpStorePurchases = new Eve.Services.Wallet.LpStorePurchases(source, walletSchema, economyWallets, loyaltyPoints, items,
-            (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache, progress: ProjectDiscoveryTutorials);
+            (typeId, token) => itemTypes.GetAsync(typeId, token), lpStoreCache, progress: ProjectDiscoveryTutorials)
+        {
+            GrantEmblem = shipLogos is { } logos ? PurchaseShipEmblem(logos) : null,
+        };
         loyaltyAnnouncer = new LoyaltyPointAnnouncer(loyaltyPoints, characterSessions);
         dailyGoals = new DailyGoals.DailyGoalService(source, characterSchema, DailyGoals.DailyGoalCatalog.FromSetting(Env("EVE_DAILY_GOAL_MONTHLY_ITEM_REWARDS", "")), now, characters,
             economyWallets, loyaltyPoints, skills, items, itemTypes, characterSessions, account => omega.Resolve(new PyInt(account)).HasLicense,

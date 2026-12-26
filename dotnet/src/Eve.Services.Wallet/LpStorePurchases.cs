@@ -74,6 +74,8 @@ public sealed class LpStorePurchases
     private readonly Func<long> _nowMs;
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _lanes = new();
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, LpStorePurchaseRequest, ItemType, CancellationToken, Task<Action?>>? GrantEmblem { get; init; }
+
     public LpStorePurchases(
         NpgsqlDataSource source,
         string schema,
@@ -228,8 +230,11 @@ public sealed class LpStorePurchases
                 }
             }
 
+            var announceEmblem = GrantEmblem is { } grantEmblem && rewardType.GroupId == 4471
+                ? await grantEmblem(connection, transaction, request, rewardType, cancellationToken)
+                : null;
             // Blueprint offers quote runs per copy; ships quote units per offer.
-            var itemCount = singleton ? grantedQuantity : 1;
+            var itemCount = announceEmblem is not null ? 0 : singleton ? grantedQuantity : 1;
             var stackQuantity = singleton ? 1 : grantedQuantity;
             if (itemCount > MaximumGeneratedItems) throw Refused("INVALID_QUANTITY");
             for (var index = 0L; index < itemCount; index++)
@@ -271,6 +276,7 @@ public sealed class LpStorePurchases
             await transaction.CommitAsync(cancellationToken);
 
             if (lpChange is not null) _loyalty.AnnounceCommitted(lpChange);
+            announceEmblem?.Invoke();
             foreach (var entry in iskEntries)
             {
                 _wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));

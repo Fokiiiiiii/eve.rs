@@ -27,10 +27,11 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     private readonly Func<CancellationToken, Task<bool>>? _flushSkinCosmetics;
     private readonly string _inventorySchema;
     private readonly StaffActionAudit? _staffAudit;
+    private readonly Func<ServiceCall, Task<PyValue>>? _enabledLogos;
 
     public ShipCosmeticsMgrRpcService(GameStoreCache? store = null, GameStoreCache? logoStore = null, PgItemStore? items = null,
         NpgsqlDataSource? source = null, ShipCosmeticsCatalog? catalog = null, Func<long>? nowUnixMs = null, Action<long, long, long?>? shipSkinChanged = null, Action<long, long>? skinLicenseActivated = null, Func<long, Item, long, CancellationToken, ValueTask>? inventoryItemConsumed = null,
-        Func<CancellationToken, Task<bool>>? flushSkinCosmetics = null, string inventorySchema = PgItemStore.DefaultSchema, StaffActionAudit? staffAudit = null)
+        Func<CancellationToken, Task<bool>>? flushSkinCosmetics = null, string inventorySchema = PgItemStore.DefaultSchema, StaffActionAudit? staffAudit = null, Func<ServiceCall, Task<PyValue>>? enabledLogos = null)
     {
         _store = store;
         _logoStore = logoStore ?? store;
@@ -44,6 +45,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         _flushSkinCosmetics = flushSkinCosmetics;
         _inventorySchema = inventorySchema;
         _staffAudit = staffAudit;
+        _enabledLogos = enabledLogos;
     }
 
     public string Name => "shipCosmeticsMgr";
@@ -55,7 +57,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         call.Cancellation.ThrowIfCancellationRequested();
         return call.Method switch
         {
-            "GetEnabledCosmetics" => GetEnabledCosmetics(call),
+            "GetEnabledCosmetics" => _enabledLogos is { } readLogos ? await readLogos(call) : GetEnabledCosmetics(call),
             "GetFirstPartySkinData" => GetFirstPartySkinData(call),
             "GetLicencedSkins" => GetLicencedSkins(call),
             "GetLicencedSkinsForShipType" => GetLicencedSkinsForShipType(call),

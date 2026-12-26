@@ -95,7 +95,8 @@ internal sealed partial class CharacterServicesComposition
                     session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(row), changes, PyNone.Instance);
                     await industryMonitor.InventoryChangedAsync(session, ct);
                 },
-                inventorySchema: inventorySchema, staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
+                inventorySchema: inventorySchema, staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync,
+                enabledLogos: shipLogos is { } logos ? logos.EnabledAsync : null),
             new Eve.Host.DynamicItemRpcService(items, itemMutations, dogma, itemTypes, ships),
             new Eve.Host.CharacterEnergyMgrRpcService(mailCache, now,
                 (characterId, template, token) => characterEnergy.ReadCharacterEnergyAsync(characterId, template, now(), token)),

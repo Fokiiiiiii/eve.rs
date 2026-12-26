@@ -214,11 +214,15 @@ internal static class HostComposition
             var chatState = legacy.Cache;
             var notices = new PublicGateway.NoticeHub();
             var gatewayOmegaAccounts = new AccountOmegaStore(directory);
+            var skinrSchema = Env("EVE_SKINR_SCHEMA", Eve.Host.Persistence.PgShipSkinrStore.DefaultSchema);
+            await Eve.Host.Persistence.PgShipSkinrStore.MigrateAsync(source, skinrSchema);
+            var shipLogos = new Eve.Host.Persistence.PgShipLogoStore(source, contractItems, skinrSchema);
             Eve.FactionWarfare.FwService? factionWarfare = null;
             PublicGateway.SovHubGateway? sovHubGateway = null;
             DailyGoals.DailyGoalService? dailyGoals = null;
             Eve.Corporations.CorporationStore? projects = null;
             MercenaryDens.MercenaryDenService? mercenaryDens = null;
+            PublicGateway.SkyhookGateway? skyhookGateway = null;
             (characterServices, space, simulation, crimewatch, calendarStore, calendarAudience, calendarCspaBilling, gameRpcCallbacks, keeperRpcCallbacks, characterSessions, onlineStatusNotifications, contractBrokerFeeAdjustment, hasContractManagerRole, canManageCalendarGroupEvent, readCurrentCalendarGroups, readDynamicBounty, canTakeCorporateWalletDivision) = await CharacterServicesComposition.CharacterServicesAsync(source, directory, online, clock, foundations, legacy.Store, legacy.Owner, legacy.Cache,
                 options.NewCharacterExperienceMode, gatewayOmegaAccounts, connected, notices, hooks => characterEntryHooks = hooks,
                 containers => tournamentContainers = containers, ships => tournamentShips = ships, clusterOptions: options,
@@ -229,7 +233,8 @@ internal static class HostComposition
                 receiveMercenaryDens: service => mercenaryDens = service,
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game,
-                raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts);
+                raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts,
+                receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -241,8 +246,6 @@ internal static class HostComposition
                     new ItemTypeCatalog(new Eve.Sde.SdeReader(source))).Subscribe(foundations.Events);
             // the public gateway's skill plans: the tables are the skills module's (migration 0009, applied with its store)
             var gateway = new Dictionary<string, PublicGateway.GatewayHandler>(StringComparer.Ordinal);
-            var skinrSchema = Env("EVE_SKINR_SCHEMA", Eve.Host.Persistence.PgShipSkinrStore.DefaultSchema);
-            await Eve.Host.Persistence.PgShipSkinrStore.MigrateAsync(source, skinrSchema);
             var skinrStore = new Eve.Host.Persistence.PgShipSkinrStore(source, skinrSchema);
             var sde = new Eve.Sde.SdeReader(source);
             var clientBuild = await sde.BuildAsync()
@@ -257,7 +260,22 @@ internal static class HostComposition
             if (unresolved > 0)
                 Console.Error.WriteLine($"eve-host: {unresolved} active contract manifests could not be reconciled with escrow inventory");
             var gatewayOmega = new OmegaLicenses(gatewayOmegaAccounts, clock);
-            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega))
+            var logoGateway = characterSessions is { } logoSessions
+                ? new PublicGateway.ShipLogoGateway(shipLogos, contractCharacters, new ItemTypeCatalog(sde), logoSessions, notices)
+                : null;
+            PublicGateway.StructurePaintworkGateway? paintworks = null;
+            if (characterSessions is { } paintSessions)
+            {
+                var paintPrice = long.TryParse(Env("EVE_STRUCTURE_PAINTWORK_30_DAY_LP", "1000"), out var configuredPaintPrice)
+                    && configuredPaintPrice is > 0 and <= long.MaxValue / 6 ? configuredPaintPrice
+                    : throw new InvalidOperationException("Invalid 30-day structure paintwork price.");
+                paintworks = new PublicGateway.StructurePaintworkGateway(source, skinrSchema,
+                    new Eve.Structures.StructureStore(source, Env("EVE_STRUCTURES_SCHEMA", Eve.Structures.StructureStore.DefaultSchema)),
+                    contractCorporations, new LoyaltyPointStore(source, Env("EVE_WALLET_SCHEMA", PgWalletStore.DefaultSchema)),
+                    paintSessions, notices, clock, paintPrice);
+                await paintworks.RegisterExpiryAsync(foundations.Scheduler);
+            }
+            foreach (var (name, handler) in PublicGateway.ClientReadGateway.Handlers(clientBuild, gatewayOmega, logoGateway, paintworks))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.StargateLockGateway.Handlers(character =>
                 characterSessions?.Of(character) is { } session ? space?.ActiveEmanationLock(session) : null))
@@ -271,6 +289,8 @@ internal static class HostComposition
                 gateway[name] = handler;
             foreach (var (name, handler) in (await PublicGateway.SovResourceGateway.LoadAsync(sde)).Handlers())
                 gateway[name] = handler;
+            if (skyhookGateway is { } skyhooks)
+                skyhooks.Register(gateway);
             foreach (var (name, handler) in PublicGateway.DailyGoalGateway.Handlers(dailyGoals ?? throw new InvalidOperationException("The public gateway needs the daily goals.")))
                 gateway[name] = handler;
             new PublicGateway.CorporationProjectGateway(projects ?? throw new InvalidOperationException("The public gateway needs corporations."),

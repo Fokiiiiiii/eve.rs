@@ -1,0 +1,160 @@
+using Eve.Services;
+using Eve.Host.MercenaryDens;
+using Eve.Services.Space;
+
+namespace Eve.Host.PublicGateway;
+
+internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions sessions, long build, Func<long> now, NoticeHub notices, SpaceSessions space)
+{
+    private const string Api = "eve_public.sovereignty.skyhook.api.";
+
+    public void Register(Dictionary<string, GatewayHandler> handlers)
+    {
+        Add("Get", Get);
+        Add("GetAllLocal", Local);
+        Add("GetAllByCorporation", Corporation);
+        Add("Activate", (character, payload, token) => SetActive(character, payload, true, token));
+        Add("Deactivate", (character, payload, token) => SetActive(character, payload, false, token));
+
+        void Add(string method, Func<long, byte[], CancellationToken, Task<(uint Status, byte[] Payload)>> handle)
+        {
+            handlers[Api + method + "Request"] = async (request, token) =>
+            {
+                var response = Api + method + "Response";
+                if (request.CharacterId is not { } character || character <= 0)
+                    return new GatewayAnswer(400, "no active character", response, []);
+                try
+                {
+                    var (status, payload) = await handle(character, request.Payload, token);
+                    return new GatewayAnswer(status, "", response, payload);
+                }
+                catch (FormatException)
+                {
+                    return new GatewayAnswer(400, "invalid skyhook request", response, []);
+                }
+            };
+        }
+    }
+
+    private async Task<(uint, byte[])> Get(long character, byte[] payload, CancellationToken token)
+    {
+        if (skyhooks.Get(IdOf(payload)) is not { Online: true } hook)
+            return (404, []);
+        if (SystemOf(character) != hook.SolarSystemId && !await skyhooks.MayExtractAsync(character, hook, token))
+            return (403, []);
+        return (200, Encode(hook, 5, 5));
+    }
+
+    private Task<(uint, byte[])> Local(long character, byte[] payload, CancellationToken token)
+    {
+        var system = SystemOf(character);
+        if (system is not > 0)
+            return Task.FromResult<(uint, byte[])>((404, []));
+        return Task.FromResult<(uint, byte[])>((200, List(skyhooks.In((int)system.Value), system)));
+    }
+
+    private async Task<(uint, byte[])> Corporation(long character, byte[] payload, CancellationToken token)
+    {
+        var corporation = IdOf(payload);
+        if (corporation <= 0 || await skyhooks.CorporationOfAsync(character, token) != corporation)
+            return (403, []);
+        return (200, List(skyhooks.All.Where(hook => hook.CorporationId == corporation), null));
+    }
+
+    private async Task<(uint, byte[])> SetActive(long character, byte[] payload, bool active, CancellationToken token)
+    {
+        if (skyhooks.Get(IdOf(payload)) is not { Online: true } hook)
+            return (404, []);
+        if (!await skyhooks.MaySetProductionAsync(character, hook, token))
+            return (403, []);
+        if (await skyhooks.SetProductionAsync(hook.ItemId, active, token))
+        {
+            var notice = new ProtoWriter();
+            notice.Message(1, Id(hook.SolarSystemId));
+            notice.Message(2, Id(hook.PlanetId));
+            notice.Message(3, Id(hook.ItemId));
+            notice.Uint(4, active ? 1UL : 0);
+            Send(notices, space, hook.SolarSystemId, "ActivationNotice", notice.ToArray());
+        }
+        return (200, []);
+    }
+
+    private long? SystemOf(long character) => sessions.Of(character) is { } session
+        ? session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")
+        : null;
+
+    private static long IdOf(byte[] payload) => SkillPlanWire.Message(payload, 1) is { } id ? SkillPlanWire.VarintOf(id, 1) : 0;
+
+    private byte[] List(IEnumerable<Skyhook> hooks, long? system)
+    {
+        var writer = new ProtoWriter();
+        if (system is { } local)
+            writer.Message(1, Id(local));
+        foreach (var hook in hooks.Where(hook => hook.Online).OrderBy(hook => hook.ItemId))
+            writer.Message(system.HasValue ? 2 : 1, Encode(hook, system.HasValue ? 5 : 1, system.HasValue ? 3 : 1));
+        return writer.ToArray();
+    }
+
+    private byte[] Encode(Skyhook hook, int simulationId, int definitionId)
+    {
+        hook = skyhooks.ReagentSnapshot(hook, now());
+        var writer = new ProtoWriter();
+        writer.Message(1, Id(hook.ItemId));
+        writer.Uint(3, hook.Producing ? 1UL : 0);
+        if (hook.ReagentStock is { } stock && skyhooks.ReagentOf(hook) is { } definition)
+        {
+            writer.Message(2, Simulation(stock, definition.TypeId, simulationId));
+            var config = new ProtoWriter();
+            config.Uint(1, (ulong)definition.PerCycle);
+            config.Message(2, Id(definition.CycleSeconds));
+            config.Uint(3, (ulong)definition.SecuredPercentage);
+            config.Uint(4, (ulong)definition.SecuredCapacity);
+            config.Uint(5, (ulong)definition.UnsecuredCapacity);
+            var reagent = new ProtoWriter();
+            reagent.Message(definitionId, Id(definition.TypeId));
+            reagent.Message(2, config.ToArray());
+            writer.Message(4, reagent.ToArray());
+        }
+        writer.Uint(6, 1);
+        var workforce = new ProtoWriter();
+        if (hook.Workforce > 0)
+            workforce.Uint(1, (ulong)hook.Workforce);
+        else
+            workforce.Uint(2, 1);
+        writer.Message(7, workforce.ToArray());
+        writer.Message(8, Id(build));
+        return writer.ToArray();
+    }
+
+    public static void Publish(NoticeHub notices, SpaceSessions space, Skyhook hook, SkyhookReagentDefinition definition)
+    {
+        if (hook.ReagentStock is not { } stock)
+            return;
+        var writer = new ProtoWriter();
+        writer.Message(1, Id(hook.ItemId));
+        writer.Message(2, Id(hook.PlanetId));
+        writer.Message(3, Simulation(stock, definition.TypeId, 6));
+        Send(notices, space, hook.SolarSystemId, "ReagentSimulationsNotice", writer.ToArray());
+    }
+
+    private static void Send(NoticeHub notices, SpaceSessions space, int system, string type, byte[] payload)
+    {
+        foreach (var session in space.SessionsInSystem(system))
+            if (session.CharacterId is { } character)
+                notices.Publish(Api + type, payload, character: character);
+    }
+
+    private static byte[] Simulation(SkyhookReagentStock stock, int type, int idField)
+    {
+        var simulation = new ProtoWriter();
+        simulation.Uint(1, (ulong)stock.Secured);
+        simulation.Uint(2, (ulong)stock.Unsecured);
+        simulation.Message(3, Id(stock.CycleAtMs / 1000));
+        var writer = new ProtoWriter();
+        writer.Message(idField, Id(type));
+        writer.Message(4, simulation.ToArray());
+        return writer.ToArray();
+    }
+
+    private static byte[] Id(long value) => SkillPlanWire.EncodeTypeId(value);
+}

@@ -16,7 +16,8 @@ internal static class ClientReadGateway
     private const string ShipEntitlementGetAllRequest = "eve_public.entitlement.character.GetAllRequest";
     private const string ShipEntitlementGetAllResponse = "eve_public.entitlement.character.GetAllResponse";
 
-    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild, OmegaLicenses? omegaLicenses = null)
+    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild, OmegaLicenses? omegaLicenses = null, ShipLogoGateway? shipLogos = null,
+        StructurePaintworkGateway? paintworks = null)
     {
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
@@ -51,6 +52,8 @@ internal static class ClientReadGateway
         foreach (var (name, handler) in MapTagsGateway.Handlers(clientBuild))
             handlers[name] = handler;
         DefinitionGateway.Unavailable.Register(handlers);
+        shipLogos?.Register(handlers);
+        paintworks?.Register(handlers);
         if (omegaLicenses is not null)
             handlers[UserLicenseGateway.RequestType] = UserLicenseGateway.GetRequest(omegaLicenses);
         return handlers;

@@ -101,6 +101,23 @@ internal sealed partial class CharacterServicesComposition
                 vulnerability,
                 skyhookState));
         }
+        if (skyhooks is { } live)
+        {
+            for (var index = 0; index < result.Count; index++)
+            {
+                var row = result[index];
+                if (live.Get(row.SkyhookId) is not { } deployed)
+                    continue;
+                var current = live.ReagentSnapshot(deployed, now());
+                result[index] = row with
+                {
+                    ProductionActive = current.Producing,
+                    Reagents = live.ReagentOf(current) is { } definition && current.ReagentStock is { } stock
+                        ? [new Eve.Services.Core.SkyhookReagentResource(definition.TypeId, stock.Secured, stock.Unsecured)]
+                        : row.Reagents,
+                };
+            }
+        }
         return result;
     }
 
@@ -253,7 +270,16 @@ internal sealed partial class CharacterServicesComposition
             ReadSkyhookAsync,
             ReadCorporationSkyhooksAsync,
             AuthorizeSkyhookAsync,
-            skyhookActivationWriter.PersistAsync);
+            async (call, expected, active, token) =>
+            {
+                if (skyhooks is not { } live || live.Get(expected.SkyhookId) is null)
+                    return await skyhookActivationWriter.PersistAsync(call, expected, active, token);
+                var permission = active ? SkyhookResourcePermission.Activate : SkyhookResourcePermission.Deactivate;
+                if (!await AuthorizeSkyhookAsync(call, expected, permission, token))
+                    return null;
+                await live.SetProductionAsync(expected.SkyhookId, active, token);
+                return await ReadSkyhookAsync(expected.SkyhookId, token);
+            });
         skyhookResourceMgrService = new Eve.Services.Core.SkyhookResourceMgrService(skyhookResourceService);
     }
 }

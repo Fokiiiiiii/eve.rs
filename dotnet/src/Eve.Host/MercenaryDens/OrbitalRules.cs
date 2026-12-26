@@ -27,7 +27,11 @@ public sealed record Skyhook(
     /// <summary>The state whose attack the owner was told of: one notice for each layer.</summary>
     public int AttackToldState { get; init; }
 
+    public SkyhookReagentStock? ReagentStock { get; init; }
+    public bool? ProductionPaused { get; init; }
+
     public bool Online => State != OrbitalState.Offline;
+    public bool Producing => Online && ProductionPaused != true;
 }
 
 /// <summary>

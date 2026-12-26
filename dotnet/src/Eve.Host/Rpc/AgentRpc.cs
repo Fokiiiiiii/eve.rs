@@ -271,6 +271,7 @@ internal sealed partial class CharacterServicesComposition
                     CynoJammerOnlineSimTimeForSystem = CynoJammerOnlineSimTimeAsync,
                     InitiateBeaconLink = AnalysisBeaconLink,
                     CallMercenaryDen = CallDenComponentAsync,
+                    CallSkyhook = CallSkyhookComponentAsync,
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
                     AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
                     AnomalyEntranceForSystem = ResolveGatedSiteAsync,

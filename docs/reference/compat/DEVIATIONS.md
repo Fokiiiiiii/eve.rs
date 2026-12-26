@@ -6831,10 +6831,19 @@ The QA picker sends an optional starting system as the tenth creation argument (
 - **Deploying.** A skyhook needs the CEO or a Station Manager of a player corporation, a mercenary den the skill Mercenary Den Management and a skyhook that is online at a temperate planet. A skyhook comes online after 30 minutes, a den after 10 (`EVE_SKYHOOK_ACTIVATION_SECONDS`, `EVE_MERCENARY_DEN_ACTIVATION_SECONDS`).
 - **Reinforcement.** Both are reinforced once, when the shield is gone: the armour and the hull keep what they have, and the second fight goes to the end. The simulation reports an attack once a second, not every shot. A den that returns to space after a restart of the simulation has a full shield.
 - **Growth of a den.** Development and anarchy rise by one level in 4.8 hours, and the infomorphs come every hour in the band of the development stage. A reinforced den stops. The rules are applied for the time that passed, so a Host that was down gives the same as one that ran.
-- **Stock of a skyhook.** A new skyhook starts with no reagents.
+- **Stock of a skyhook.** Production uses the loaded SDE's planet-specific cycle, yield, and bay capacities. The secured share is based on the capacity split, as in the planet definitions feed. The orbital row retains fractional units between settlements so restarts and settlement frequency do not shift the split. An owner can extract secured stock into cargo or a colony resources hold. The stock change and ship inventory grant share a PostgreSQL transaction. The public gateway exposes stock and sends reagent notices to players in the system. PostgreSQL and graphical client verification are pending.
 - **Operations.** The site has the client's two rooms and its gate, without the scenery. The client does not say which ships are in it: the four waves are the reference's. The site is made at the first warp of the den's owner, one astronomical unit from the ship, and ends with the operation; the ships of the first wave come at once, in the room behind the gate. A fleet follows by fleet warp.
 - **Not built.** The theft of reagents from a skyhook in space, and the workforce that a den takes from the sovereignty hub of the system.
 - **Not checked in the client.** The whole section, at the time of writing.
+
+## Ship emblems and structure paintwork
+
+- **Ship emblems.** Paragon loyalty-store purchases of SDE emblem items grant a hull-specific entitlement directly. Only a single published hull with the matching SDE name qualifies. The grant and payment share a transaction. The client can list the entitlement and fit or clear it on the active ship. Revoking one removes its fitted slots. In-space ship slim items still need the emblem list to render the logo for remote observers.
+- **Structure paintwork.** The types come from the client's `cosmetics/common/structures/const.py`. A Director or Brand Manager can issue temporary paintwork for eligible, powered structures with an online service. Issuance debits the corporation's Paragon EverMarks wallet and applies the paint in the same transaction. The 30-day price is configured by `EVE_STRUCTURE_PAINTWORK_30_DAY_LP` and defaults to 1,000 EverMarks. The 90- and 180-day prices scale by duration. This server uses its own prices. Paintworks are read by system or structure and announced when applied, revoked or expired. PostgreSQL and graphical client verification are pending.
+
+## Notification interactions
+
+`notificationMgr.LogNotificationInteraction` keeps the client acknowledgement. Opening a notification no longer publishes an event without a consumer.
 
 ## Visions of Greatness and the items agents hand over (EveJS 261223.2, 2026-12-26)
 

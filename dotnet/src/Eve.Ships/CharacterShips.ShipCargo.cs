@@ -10,7 +10,7 @@ public sealed partial class CharacterShips
     /// otherwise one is made. Answers what the client is told changed; null when the ship is not the character's, so nothing is put in.
     /// </summary>
     public async Task<IReadOnlyList<ItemChanged>?> GrantToShipCargoAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken, bool merge = true)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, int typeId, long quantity, CancellationToken cancellationToken, bool merge = true, int flag = CargoFlag)
     {
         if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship || ship.OwnerId != characterId)
         {
@@ -19,12 +19,12 @@ public sealed partial class CharacterShips
         var changes = new List<ItemChanged>();
         var existing = merge
             ? (await items.InLocationAsync(shipId, characterId, cancellationToken))
-                .Where(i => i.Flag == CargoFlag && !i.Singleton && i.TypeId == typeId)
+                .Where(i => i.Flag == flag && !i.Singleton && i.TypeId == typeId)
                 .OrderBy(i => i.Id)
                 .FirstOrDefault()
             : null;
         if (existing is not null && await items.LockAndGetAsync(connection, transaction, existing.Id, cancellationToken) is { } stack
-            && (stack.TypeId, stack.OwnerId, stack.LocationId, stack.Flag, stack.Singleton) == (typeId, characterId, shipId, CargoFlag, false))
+            && (stack.TypeId, stack.OwnerId, stack.LocationId, stack.Flag, stack.Singleton) == (typeId, characterId, shipId, flag, false))
         {
             // the stack is locked and grown from what the lock finds
             var grown = stack with { Quantity = stack.Quantity + quantity };
@@ -33,8 +33,8 @@ public sealed partial class CharacterShips
         }
         else
         {
-            var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, shipId, CargoFlag, quantity), cancellationToken);
-            changes.Add(new ItemChanged(new Item(id, typeId, characterId, shipId, CargoFlag, quantity, false, null), 0, 0, quantity));
+            var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, shipId, flag, quantity), cancellationToken);
+            changes.Add(new ItemChanged(new Item(id, typeId, characterId, shipId, flag, quantity, false, null), 0, 0, quantity));
         }
         return changes;
     }

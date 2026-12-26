@@ -12,9 +12,11 @@ public sealed partial class BeyonceService
     /// <summary>A call of the <c>mercenaryDen</c> component: the den, the method and its arguments; set by the composition.</summary>
     public Func<ClientSession, long, string, IReadOnlyList<PyValue>, CancellationToken, Task<PyValue>>? CallMercenaryDen { get; set; }
 
+    public Func<ClientSession, long, string, IReadOnlyList<PyValue>, CancellationToken, Task<PyValue>>? CallSkyhook { get; set; }
+
     /// <summary>
     /// <c>CallComponentFromClient(itemID, componentName, methodName)</c> (eve-logic <c>remoteBallpark.CallComponentFromClient</c>): the host currently serves
-    /// the link of a CRAB and the extraction of a mercenary den; component calls without a host provider return None.
+    /// CRAB linking and extraction from orbital skyhooks and mercenary dens; component calls without a host provider return None.
     /// </summary>
     [Method("CallComponentFromClient")]
     public async ValueTask<PyValue> CallComponentFromClient(ServiceCall call)
@@ -32,6 +34,10 @@ public sealed partial class BeyonceService
         if (component == "linkWithShip" && method is "InitiateLink" or "InitiateLinkQuick" && InitiateBeaconLink is { } link)
         {
             await link(call.Session, (long)itemId);
+        }
+        if (component == "orbitalSkyhook" && CallSkyhook is { } skyhook)
+        {
+            return await skyhook(call.Session, (long)itemId, method, [call.Arg(3), call.Arg(4)], call.Cancellation);
         }
         if (component == "mercenaryDen" && CallMercenaryDen is { } den)
         {

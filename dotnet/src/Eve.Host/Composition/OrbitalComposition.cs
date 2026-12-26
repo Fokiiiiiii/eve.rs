@@ -15,6 +15,7 @@ internal sealed partial class CharacterServicesComposition
     private const string OrbitalJob = "sovereignty.orbitals.settle";
 
     private SkyhookService? skyhooks;
+    private PublicGateway.SkyhookGateway? skyhookGateway;
     private MercenaryDenService? mercenaryDens;
     private MercenaryOperations? mercenaryOperations;
 
@@ -31,7 +32,14 @@ internal sealed partial class CharacterServicesComposition
         var log = (string message) => Console.Error.WriteLine($"eve-host: orbitals: {message}");
         var world = new OrbitalWorld(sim, spaceSessions, dogma, ships, characters, corporations, now, log);
 
-        skyhooks = new SkyhookService(skyhookStore, world, new SkyhookSources(
+        var reagentDefinitions = new Dictionary<long, SkyhookReagentDefinition>();
+        if (await sde.HasTableAsync("planetResources"))
+        {
+            foreach (var row in await sde.ReadAsync("planetResources"))
+                if (SkyhookReagentDefinition.FromPlanet(row.Doc) is { } definition)
+                    reagentDefinitions.Add(row.Key, definition);
+        }
+        var skyhookService = new SkyhookService(skyhookStore, world, new SkyhookSources(
             async (system, token) => await PlanetCatalogLoader.PlanetsAsync(source, await PlanetIdsAsync(system, token), token),
             async (planet, token) => (await ReadPersistedSkyhooksAsync(token)).Any(hook => hook.PlanetId == planet),
             async (planet, token) => (await items.GetAsync(Customs.OfficeId(planet), token))?.OwnerId,
@@ -39,7 +47,17 @@ internal sealed partial class CharacterServicesComposition
             SaveSkyhookRecordAsync, NotifyOrbitalAsync)
         {
             OnliningMs = Milliseconds("EVE_SKYHOOK_ACTIVATION_SECONDS", 1_800),
+            Reagents = reagentDefinitions,
+            ReagentsChanged = hook =>
+            {
+                if (reagentDefinitions.TryGetValue(hook.PlanetId, out var definition))
+                    PublicGateway.SkyhookGateway.Publish(notices, spaceSessions, hook, definition);
+            },
         });
+        if (skyhookStore.All.Any(hook => hook.Online && hook.ReagentStock is null && hook.ProductionPaused is null))
+            await skyhookService.LoadLegacyReagentsAsync(await ReadPersistedSkyhooksAsync(CancellationToken.None), CancellationToken.None);
+        skyhooks = skyhookService;
+        skyhookGateway = new PublicGateway.SkyhookGateway(skyhookService, characterSessions, await sde.BuildAsync() ?? 0, now, notices, spaceSessions);
         mercenaryDens = new MercenaryDenService(denStore, world, skyhooks, new MercenaryDenSources(
             await DenOperationsAsync(),
             async (character, skill, token) =>
@@ -76,6 +94,27 @@ internal sealed partial class CharacterServicesComposition
 
         static long Milliseconds(string name, long seconds) =>
             long.TryParse(Env(name, ""), NumberStyles.None, CultureInfo.InvariantCulture, out var set) ? set * 1000 : seconds * 1000;
+    }
+
+    private async Task<PyValue> CallSkyhookComponentAsync(ClientSession session, long itemId, string method, IReadOnlyList<PyValue> arguments, CancellationToken cancellationToken)
+    {
+        if (skyhooks is not { } service)
+            return PyNone.Instance;
+        if (method == "IsCharacterAuthorised")
+            return session.CharacterId is { } character && service.Get(itemId) is { } hook
+                && await service.MayExtractAsync(character, hook, cancellationToken) ? PyBool.True : PyBool.False;
+        if (method != "ExtractReagentsToShip")
+            return PyNone.Instance;
+        if (arguments is not [var flag, var quantity] || Whole(flag) is not (5 or 185) || Whole(quantity) is not > 0)
+            throw MachoErrors.ThrowUserError("SkyhookExtractionFailed");
+        return new PyInt(await service.ExtractReagentsAsync(session, itemId, (int)Whole(flag), Whole(quantity), cancellationToken));
+
+        static long Whole(PyValue value) => value switch
+        {
+            PyInt small => small.Value,
+            PyLong large when large.Value >= long.MinValue && large.Value <= long.MaxValue => (long)large.Value,
+            _ => 0,
+        };
     }
 
     /// <summary>The component calls of a mercenary den.</summary>

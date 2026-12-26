@@ -32,6 +32,60 @@ public sealed partial class CharacterShips
         return changes;
     }
 
+    /// <summary>Assembles one container from a docked stack while keeping the other units in place.</summary>
+    public async Task<ShipOutcome> AssembleCargoContainerAsync(long characterId, long dockedLocation, long itemId,
+        Func<Item, CancellationToken, ValueTask<bool>> canTakeCorporationItem, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await LockAsync(connection, transaction, characterId, token);
+        if (await characters.LockAndGetAsync(connection, transaction, characterId, token) is not { } character
+            || (character.StructureId ?? character.StationId) != dockedLocation
+            || await items.LockAndGetAsync(connection, transaction, itemId, token) is not { Singleton: false } item)
+            return new NothingHappened();
+
+        await statics.EnsureTypesAsync([item.TypeId], token);
+        if (statics.Type(item.TypeId) is not { } type || !IsCargoContainerType(type)
+            || await items.IsInCustodyAsync(connection, transaction, item, token))
+            return new NothingHappened();
+
+        if (item.OwnerId != characterId)
+        {
+            if (item.OwnerId != character.CorporationId || !await canTakeCorporationItem(item, token))
+                return new NothingHappened();
+        }
+        else if (item.LocationId != dockedLocation || item.Flag != ItemFlags.Hangar)
+        {
+            if (item.Flag != CargoFlag ||
+                await items.LockAndGetAsync(connection, transaction, item.LocationId, token) is not
+                    { Singleton: true, Flag: ItemFlags.Hangar } carrier ||
+                carrier.OwnerId != characterId || carrier.LocationId != dockedLocation)
+                return new NothingHappened();
+            await statics.EnsureTypesAsync([carrier.TypeId], token);
+            if (statics.Type(carrier.TypeId) is not { CategoryId: ShipCategory }
+                || await RoomAsync(characterId, carrier.Id, CargoFlag, token, settleTraining: false) is not { } room)
+                return new NothingHappened();
+            var unpackedVolume = ItemVolumeOf(type);
+            var extraVolume = unpackedVolume - ItemVolumes.Packaged(item.TypeId, type.GroupId, unpackedVolume, type.PackagedVolume);
+            var available = Math.Max(0, room.Capacity - room.Used);
+            if (extraVolume > available + RoomTolerance)
+                return new ShipRefused(ShipRefusal.NotEnoughCargoSpace, Available: available, Volume: extraVolume);
+        }
+
+        var unit = item.Quantity > 1
+            ? await items.MoveStackAsync(connection, transaction, item, 1, item.OwnerId, item.LocationId, item.Flag, token)
+            : item;
+        await items.MakeSingletonAsync(connection, transaction, unit.Id, token);
+        await transaction.CommitAsync(token);
+
+        var changes = new List<ItemChanged>();
+        if (unit.Id != item.Id)
+            changes.Add(new ItemChanged(item with { Quantity = item.Quantity - 1 }, item.LocationId, item.Flag, item.Quantity));
+        changes.Add(new ItemChanged(unit with { Singleton = true, Quantity = 1 },
+            unit.Id == item.Id ? item.LocationId : 0, item.Flag, unit.Id == item.Id ? item.Quantity : 0));
+        return new ShipChanged(unit.Id, 0, [], [], changes);
+    }
+
     private async Task<ShipChanged?> AssembleOneAsync(
         long characterId, long locationId, long shipId, IReadOnlyList<long> subsystemIds, string? name, bool inShipCargo,
         long? subsystemContainerId, CancellationToken cancellationToken)

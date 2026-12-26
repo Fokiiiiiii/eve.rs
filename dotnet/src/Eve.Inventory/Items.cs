@@ -21,6 +21,7 @@ public static class ItemFlags
     public const int SpecializedMaterialBay = 151;
 
     public const int CorpDeliveries = 62;
+    public const int Locked = 63;
     public const int Deliveries = 184;
     public const int CapsuleerDeliveries = 187;
 

@@ -119,13 +119,17 @@ public static class HostInventoryServiceFactory
                 member,
                 stationId,
                 await corporations.TitlesAsync(corporationId, token));
+            if (operation == Eve.Services.Inventory.CorporationHangarOperation.Trash
+                && ((roles.CorpRole & Eve.Corporations.CorporationRoles.Director) == 0
+                    || divisionFlag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7))
+                return false;
             if (divisionFlag == ItemFlags.CorpDeliveries)
                 return (roles.CorpRole & Eve.Corporations.CorporationRoles.MarketDeliveries) != 0;
             return Eve.Corporations.CorporationRoles.HasHangarAccess(
                 roles,
                 stationId,
                 divisionFlag,
-                take: operation == Eve.Services.Inventory.CorporationHangarOperation.Take);
+                take: operation is Eve.Services.Inventory.CorporationHangarOperation.Take or Eve.Services.Inventory.CorporationHangarOperation.Trash);
         };
 
     public static Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>> IndustryMonitorLocationOf(

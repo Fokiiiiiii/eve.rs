@@ -300,6 +300,111 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task TrashItems_validates_the_entire_batch_and_deletes_only_an_authorized_batch()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var office = new NpcCorporationOffice(801, 802, Rig.Corporation, Rig.Station);
+        var sessions = new CharacterSessions();
+        var canTrashCorporationItem = false;
+        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
+            rig.Ships, rig.Statics, () => Rig.ClockMs,
+            corporationHangarAccess: (_, _, _, _, operation, _) =>
+                ValueTask.FromResult(operation != CorporationHangarOperation.Trash || canTrashCorporationItem),
+            characterSessions: sessions,
+            readNpcCorporationOffice: (_, _, _) => ValueTask.FromResult<NpcCorporationOffice?>(office));
+        var actorSink = new TrashNotificationSink();
+        var observerSink = new TrashNotificationSink();
+        var session = new ClientSession(actorSink) { SessionId = 1, ClientId = 1, CharacterId = Rig.Character };
+        var observer = new ClientSession(observerSink) { SessionId = 2, ClientId = 2, CharacterId = Rig.Character + 1 };
+        foreach (var pilot in new[] { session, observer })
+        {
+            pilot.Set("stationid", new PyLong(Rig.Station));
+            pilot.Set("corpid", new PyLong(Rig.Corporation));
+            sessions.Enter(pilot.CharacterId!.Value, pilot);
+        }
+
+        var broker = (IService)service;
+        var view = await broker.CallAsync(new ServiceCall
+        {
+            Method = "GetInventoryFromId", Session = observer, Args = [InventoryWire.Id(office.OfficeId)],
+        });
+        await broker.CallAsync(new ServiceCall
+        {
+            Method = "List", Session = observer, BoundObjectId = Rig.OidOf(view), Args = [new PyInt(ItemFlags.CorpSAG1)],
+        });
+        var ship = (await rig.Characters.GetAsync(Rig.Character))!.ShipId!.Value;
+        var single = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station);
+        var stack = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, ItemFlags.Cargo, quantity: 10);
+        var locked = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 2);
+        var foreign = await rig.AddAsync(Rig.Tritanium, Rig.Character + 1, Rig.Station);
+        var corporation = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.Station, ItemFlags.CorpSAG1);
+        var remote = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.OtherStation);
+        var storedShip = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.Station, singleton: true);
+        _ = await rig.AddAsync(Rig.Tritanium, Rig.Character, storedShip, ItemFlags.Cargo);
+        await rig.Items.SetQaLockAsync(locked, _ => true, locked: true);
+
+        Task<PyValue> Trash(long location, params long[] ids) => broker.CallAsync(new ServiceCall
+        {
+            Method = "TrashItems",
+            Session = session,
+            Args = [new PyList(ids.Select(InventoryWire.Id).ToArray()), InventoryWire.Id(location)],
+        }).AsTask();
+
+        var lockError = await Assert.ThrowsAsync<ItemLockedException>(() => Trash(Rig.Station, single, locked));
+        Assert.Equal(Rig.Tritanium, lockError.TypeId);
+        Assert.NotNull(await rig.Items.GetAsync(single));
+        Assert.NotNull(await rig.Items.GetAsync(locked));
+
+        var errors = Assert.IsType<PyList>(await Trash(Rig.Station, single, foreign, ship, corporation, remote, storedShip));
+        Assert.Equal(5, errors.Items.Count);
+        Assert.All(errors.Items, error => Assert.Equal(new PyStr("CannotTrashItem"), error));
+        Assert.NotNull(await rig.Items.GetAsync(single));
+        Assert.NotNull(await rig.Items.GetAsync(foreign));
+        Assert.NotNull(await rig.Items.GetAsync(ship));
+        Assert.NotNull(await rig.Items.GetAsync(corporation));
+        Assert.NotNull(await rig.Items.GetAsync(remote));
+        Assert.NotNull(await rig.Items.GetAsync(storedShip));
+
+        Assert.Same(PyNone.Instance, await Trash(Rig.Station, single, single));
+        Assert.Same(PyNone.Instance, await Trash(ship, stack));
+        Assert.Null(await rig.Items.GetAsync(single));
+        Assert.Null(await rig.Items.GetAsync(stack));
+        Assert.Same(PyNone.Instance, await Trash(Rig.Station, single));
+        Assert.Same(PyNone.Instance, await Trash(ship, stack));
+        Assert.Equal(2, actorSink.Packets.Count);
+        Assert.Empty(observerSink.Packets);
+
+        canTrashCorporationItem = true;
+        Assert.Same(PyNone.Instance, await Trash(Rig.Station, corporation));
+        Assert.Same(PyNone.Instance, await Trash(Rig.Station, corporation));
+        Assert.Null(await rig.Items.GetAsync(corporation));
+        Assert.Equal(3, actorSink.Packets.Count);
+        Assert.Single(observerSink.Packets);
+    }
+
+    [PgFact]
+    public async Task AssembleCargoContainer_assembles_one_unit_from_a_stack_in_place()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int cargoContainer = 3293;
+        var item = await rig.AddAsync(cargoContainer, Rig.Character, Rig.Station, quantity: 3);
+        var session = Rig.Session();
+        Assert.Same(PyNone.Instance, await rig.CallAsync(session, "AssembleCargoContainer", null,
+            InventoryWire.Id(item), PyNone.Instance, new PyReal(0)));
+        Assert.Equal(2, (await rig.Items.GetAsync(item))!.Quantity);
+        var assembled = Assert.Single(await rig.Items.InLocationAsync(Rig.Station, Rig.Character),
+            container => container.TypeId == cargoContainer && container.Singleton);
+        Assert.Equal(1, assembled.Quantity);
+        Assert.Equal(ItemFlags.Hangar, assembled.Flag);
+    }
+
+    private sealed class TrashNotificationSink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
+    [PgFact]
     public async Task Add_keeps_a_locked_cargo_stack_in_place_until_the_lock_is_released()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);

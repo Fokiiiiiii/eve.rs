@@ -847,7 +847,12 @@ public sealed partial class InvBrokerService(
     /// everything else is a list of rows.
     /// </summary>
     [Method("List")]
-    public async ValueTask<PyValue> List(ServiceCall call)
+    public ValueTask<PyValue> List(ServiceCall call) => ListAsync(call, FlagOf(call));
+
+    [Method("ListFighterBay")]
+    public ValueTask<PyValue> ListFighterBay(ServiceCall call) => ListAsync(call, CharacterShips.FighterBayFlag);
+
+    private async ValueTask<PyValue> ListAsync(ServiceCall call, int? flag)
     {
         PyValue result;
         if (ContextOf(call) is not { } context)
@@ -856,7 +861,6 @@ public sealed partial class InvBrokerService(
         }
         else
         {
-            var flag = FlagOf(call);
             var controlled = context.Kind is Kind.Structure or Kind.Hangar
                 ? await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) : null;
             var contents = controlled is not null && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
@@ -2147,6 +2151,38 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         return moved
             ? PyBool.True
             : throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("None of the selected items could be moved.")));
+    }
+
+    [Method("AssembleCargoContainer")]
+    public async ValueTask<PyValue> AssembleCargoContainer(ServiceCall call)
+    {
+        var session = call.Session;
+        if (session.CharacterId is not { } character || DockedLocationOf(session) is not { } docked || docked <= 0
+            || IdOf(call.Arg(0)) is not { } itemId || itemId <= 0)
+            return None;
+
+        space?.RequirePublicMoveSettled(session);
+        var corporation = CorporationIdOf(session);
+        NpcCorporationOffice? office = null;
+        async ValueTask<bool> CanTakeCorporationItem(Item item, CancellationToken token)
+        {
+            if (item.OwnerId != corporation) return false;
+            office = await OfficeAtAsync(session, token);
+            if (office is null || !MatchesOfficeSource(item, office)) return false;
+            if (!await CanTakeFromOfficeAsync(character, item, office, token))
+                throw OfficeAccessDenied();
+            return true;
+        }
+
+        switch (await ships.AssembleCargoContainerAsync(character, docked, itemId, CanTakeCorporationItem, call.Cancellation))
+        {
+            case ShipChanged changed:
+                await SendDockedMoveAsync(session, character, changed, office);
+                break;
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, statics);
+        }
+        return None;
     }
 
     private ItemRow DogmaRow(Item item) =>

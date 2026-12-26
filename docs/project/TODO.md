@@ -9,6 +9,8 @@
 
 ## Project status
 
+The [V24 inventory RPC audit](../reference/compat/INVENTORY_RPC_AUDIT.md) records the trash, container assembly, and fighter-bay routes and the remaining client windows with unregistered calls. PostgreSQL and graphical-client verification remain open.
+
 The fixes of the 2026-12-26 .NET audit (goods in custody, places that go away, stopped sweeps, trades, contracts, industry limits, receipt keys and the simulation link) are recorded in [audit-fixes-dotnet-2026-12-26.md](audit-fixes-dotnet-2026-12-26.md). Graphical-client verification remains open.
 
 PvE audit items 11, 14 and 16: NPC wreck pose and expiry now commit with loot and salvage; combat anomaly counts use database grouping for standard rows and retain the compatibility projection for legacy data; Abyssal startup skips runs with a committed terminal cleanup receipt. Older runs without that receipt remain eligible for recovery until cleanup commits. PostgreSQL restart and graphical client verification remain open.

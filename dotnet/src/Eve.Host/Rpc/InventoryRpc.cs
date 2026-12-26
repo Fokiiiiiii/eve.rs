@@ -64,6 +64,14 @@ internal sealed partial class CharacterServicesComposition
                 RequireStructureControl().MoveFittingAsync(session, structureId, itemId, flag, ships, structureControlReadModel, solarSystems, token, structureFuel),
             destroyControlledRig: (session, structureId, itemId, token) =>
                 RequireStructureControl().DestroyRigAsync(session, structureId, itemId, ships, structureControlReadModel, token)));
+        const long nonTrashableTypeList = 298;
+        marketInventoryBroker.CanTrashTypeAsync = async (typeId, token) =>
+        {
+            var type = await itemTypes.GetAsync(typeId, token);
+            var lists = await sde.ReadAsync("typeLists", [nonTrashableTypeList], token);
+            return type is not null && (lists.FirstOrDefault() is not { } list
+                || !EncodedItemsRpcService.IsInTypeList(list.Doc, type));
+        };
         marketInventoryBroker.CanDockForContractsAsync = StructureDockingAllowedAsync;
         var inventoryBroker = new IndustryInventoryChangePublisher(marketInventoryBroker, industryMonitor);
         var characterEnergy = new Eve.Services.Space.Beacons.AnalysisBeaconStore(source, spaceSchema);

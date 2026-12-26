@@ -162,8 +162,7 @@ impl Scene {
         let mut ships = Vec::with_capacity(passengers.len() + 1);
         ships.push(session);
         for ship_id in passengers {
-            let Some((&passenger, pilot)) =
-                self.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == *ship_id)
+            let Some((&passenger, pilot)) = self.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == *ship_id)
             else {
                 return refused("PASSENGER_NOT_IN_SPACE");
             };

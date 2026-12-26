@@ -542,11 +542,12 @@ impl Sim {
             // Unclassified mutations abort the proof rather than silently
             // stopping an unrelated system or risking a false snapshot.
             let affected = match &message {
-                Message::Command { command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args, .. } => {
-                    args.first()
-                        .filter(|&&system| is_id(system) && system <= i32::MAX as f64)
-                        .map(|&system| vec![SceneKey::solar_system(system as i32)])
-                }
+                Message::Command {
+                    command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args, ..
+                } => args
+                    .first()
+                    .filter(|&&system| is_id(system) && system <= i32::MAX as f64)
+                    .map(|&system| vec![SceneKey::solar_system(system as i32)]),
                 Message::Command { session_id, .. }
                 | Message::Activate { session_id, .. }
                 | Message::ShipSpec { session_id, .. }
@@ -1671,7 +1672,11 @@ impl Sim {
                 Some(scene) => scene.condition(session_id, now),
                 None => vec![Out::Refused { session: session_id, command: 19, reason: "NO_SHIP_IN_SPACE" }],
             },
-            Message::Command { session_id, command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED, args } => {
+            Message::Command {
+                session_id,
+                command: crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED,
+                args,
+            } => {
                 let command = crate::link::COMMAND_DEPART_NPC_IF_NOT_TACKLED;
                 let [system, ship] = args.as_slice() else {
                     return Ok(vec![Message::Refused {
@@ -1692,7 +1697,8 @@ impl Sim {
                 let scene_now = self.scene_clocks.observe(scene_key, now);
                 let removed = (|| {
                     let scene = self.scenes.get_mut(&scene_key).ok_or("NO_SHIP_IN_SPACE")?;
-                    let npc = scene.session_of(ship_id)
+                    let npc = scene
+                        .session_of(ship_id)
                         .filter(|session| is_npc_session(*session) && !scene.drones.contains_key(session))
                         .ok_or("NO_SHIP_IN_SPACE")?;
                     let pilot = scene.pilots.get(&npc).ok_or("NO_SHIP_IN_SPACE")?;

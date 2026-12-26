@@ -3053,7 +3053,8 @@ fn removing_a_spawned_ship_notifies_each_observer_and_only_changes_its_system() 
     assert!(matches!(refused.last(), Some(Message::Refused { reason, .. }) if reason == "WARP_SCRAMBLED"));
     assert_eq!(sim.scenes[&scene].session_of(hauler), Some(hauler_session));
 
-    sim.scenes.get_mut(&scene).unwrap().pilots.get_mut(&hauler_session).unwrap().incoming = Default::default();
+    sim.scenes.get_mut(&scene).unwrap().pilots.get_mut(&hauler_session).unwrap().incoming =
+        Default::default();
     let departed = sim.handle(depart, NOON).unwrap();
     assert!(matches!(departed.last(), Some(Message::Accepted { session_id: 8, .. })));
     assert!(!departed.iter().any(|message| matches!(message, Message::Destroyed { .. })));

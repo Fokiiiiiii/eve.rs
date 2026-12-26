@@ -571,6 +571,7 @@ public sealed partial class SpaceSessions
     /// <summary>The name of the static data's attribute an NPC's kill is worth (<c>entityKillBounty</c>, ISK).</summary>
     private const string EntityKillBountyAttributeName = "entityKillBounty";
 
+    public Func<long, int, decimal>? BountyMultiplier { get; set; }
     public Func<int, long, EventContext?, CancellationToken, Task<decimal>>? ReadIncursionBountyMultiplierAsync { get; set; }
 
     /// <summary>The first session number of the NPCs the simulation keeps (<c>NPC_SESSION_BASE</c> of the simulation).</summary>
@@ -594,7 +595,8 @@ public sealed partial class SpaceSessions
         var incursionMultiplier = ReadIncursionBountyMultiplierAsync is { } read
             ? await read(solarSystemId, now, context, cancellationToken)
             : 1m;
-        var systemMultiplier = (decimal)systemOutput.Output * incursionMultiplier;
+        var modMultiplier = BountyMultiplier?.Invoke(killerId, solarSystemId) ?? 1m;
+        var systemMultiplier = (decimal)systemOutput.Output * incursionMultiplier * modMultiplier;
         if (NpcBounty.AmountOf(bounty, authoredMultiplier, systemMultiplier) is not { } amount)
             return null;
         // in a system with an ESS the Main Bank takes its share of the bounty; the share commits with the pilot's bucket or not at all
@@ -602,7 +604,7 @@ public sealed partial class SpaceSessions
         var (pilotShare, mainShare, reserveShare) = EssRules.SplitBounty(amount, essOnline);
         var essShare = mainShare + reserveShare;
         var baseAmount = NpcBounty.Money(Math.Max(0, NpcBounty.Money(bounty)));
-        var multiplierChanged = authoredMultiplier != 1m || systemOutput.Output != 1 || incursionMultiplier != 1m;
+        var multiplierChanged = authoredMultiplier != 1m || systemOutput.Output != 1 || incursionMultiplier != 1m || modMultiplier != 1m;
         async Task SettleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token, bool includeEss)
         {
             if (includeEss && essShare > 0 && Ess is { } ess)
@@ -791,7 +793,7 @@ public sealed partial class SpaceSessions
     /// What a batch of NPCs comes into space around: a ship (the batch is placed from where it is), or a place of the system (a belt). A distance of 0 is the profile's own;
     /// a window of chance either way that is not given grows with the size of the batch.
     /// </summary>
-    private sealed record SpawnAnchor(int SolarSystemId, long ShipId, double[] Origin, double BaseDistance = 0, double? Window = null, long BeltId = 0, long Group = 0, long SiteId = 0);
+    private sealed record SpawnAnchor(int SolarSystemId, long ShipId, double[] Origin, double BaseDistance = 0, double? Window = null, long BeltId = 0, long Group = 0, long SiteId = 0, bool Exact = false, bool Published = false);
 
     /// <summary>The hulls of NPCs are known before they are armed, and the missiles the hulls launch with them.</summary>
     private async Task EnsureNpcTypesAsync(IEnumerable<int> shipTypes, CancellationToken cancellationToken)
@@ -834,9 +836,11 @@ public sealed partial class SpaceSessions
             }
             var profile = profiles[index];
             var type = _statics.Type(profile.ShipTypeId)!;
-            var shipId = reservedShipIds?[index] ?? (_bounties is { } npcStore
-                ? await npcStore.NextNpcShipIdAsync(cancellationToken)
-                : NpcIdBase + Interlocked.Increment(ref _npcs));
+            var shipId = reservedShipIds?[index] ?? (_bounties is not { } npcStore
+                ? NpcIdBase + Interlocked.Increment(ref _npcs)
+                : anchor.Published
+                    ? await npcStore.ReservePlacementAsync($"site:{anchor.SiteId}", anchor.SolarSystemId, cancellationToken)
+                    : await npcStore.NextNpcShipIdAsync(cancellationToken));
             var weapon = NpcArmament.HullWeapon(type, shipId, _statics);
             var aggression = Math.Max(NpcArmament.AggressionRange(type, _statics), aggressionRangeOverride);
             var identity = new SimNpcIdentity(hostileResponseThreshold, NpcFriendlyThreshold, aggression, weapon is null ? [] : [weapon], null, HostWreck: NpcWrecks is not null, SelfRepairs: NpcArmament.SelfRepairsOf(type, _statics));
@@ -855,7 +859,7 @@ public sealed partial class SpaceSessions
                 MaxTargetRange = Math.Max(hull.MaxTargetRange, aggression),
                 MaxLockedTargets = Math.Max(NpcMinimumLockSlots, hull.MaxLockedTargets),
             };
-            var distance = NpcSpawnDistance(anchor.BaseDistance > 0 ? anchor.BaseDistance : Math.Max(1_000, profile.SpawnDistanceMeters), anchor.Window ?? Math.Min(6_000, 800 + profiles.Count * 600), NpcFormationSpacing, index, Random.Shared.NextDouble());
+            var distance = anchor.Exact ? 0 : NpcSpawnDistance(anchor.BaseDistance > 0 ? anchor.BaseDistance : Math.Max(1_000, profile.SpawnDistanceMeters), anchor.Window ?? Math.Min(6_000, 800 + profiles.Count * 600), NpcFormationSpacing, index, Random.Shared.NextDouble());
             var direction = RandomUnitVector();
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), behavior, identity);
@@ -957,7 +961,7 @@ public sealed partial class SpaceSessions
     /// The NPCs of one wave of a cosmic site, made at the site's place: the wave's query rolled for <paramref name="amount"/> and placed as a batch is, around
     /// the place. Returns how many came into space (the simulation may cut a batch short).
     /// </summary>
-    internal async Task<int> SpawnSiteWaveAsync(int solarSystemId, long siteId, double[] position, string query, int amount, CancellationToken cancellationToken)
+    internal async Task<int> SpawnSiteWaveAsync(int solarSystemId, long siteId, double[] position, bool published, string query, int amount, CancellationToken cancellationToken)
     {
         if (amount <= 0 || Npcs is not { } selector)
         {
@@ -977,13 +981,13 @@ public sealed partial class SpaceSessions
             return 0;
         }
         await EnsureNpcTypesAsync(plan.Profiles.Select(profile => profile.ShipTypeId), cancellationToken).ConfigureAwait(false);
-        var anchor = new SpawnAnchor(solarSystemId, 0, position, SiteNpcDistanceMeters, SiteNpcSpreadMeters, SiteId: siteId);
+        var anchor = new SpawnAnchor(solarSystemId, 0, position, SiteNpcDistanceMeters, SiteNpcSpreadMeters, SiteId: siteId, Published: published);
         var (composition, _) = await SpawnGroupAsync(plan.Profiles, anchor, cancellationToken).ConfigureAwait(false);
         return composition.Sum(part => part.Count);
     }
 
     /// <summary>The exact profiles of one authored site wave, made at the site's place without a pool roll.</summary>
-    internal async Task<int> SpawnSiteProfilesWaveAsync(int solarSystemId, long siteId, double[] position, IReadOnlyList<string> profileIds, CancellationToken cancellationToken)
+    internal async Task<int> SpawnSiteProfilesWaveAsync(int solarSystemId, long siteId, double[] position, bool published, IReadOnlyList<string> profileIds, CancellationToken cancellationToken)
     {
         if (profileIds.Count == 0 || Npcs is not { } selector)
         {
@@ -1008,7 +1012,7 @@ public sealed partial class SpaceSessions
                 return 0;
             }
         }
-        var anchor = new SpawnAnchor(solarSystemId, 0, position, SiteNpcDistanceMeters, SiteNpcSpreadMeters, SiteId: siteId);
+        var anchor = new SpawnAnchor(solarSystemId, 0, position, SiteNpcDistanceMeters, SiteNpcSpreadMeters, SiteId: siteId, Published: published);
         var (composition, _) = await SpawnGroupAsync(profiles, anchor, cancellationToken).ConfigureAwait(false);
         return composition.Sum(part => part.Count);
     }
@@ -1016,10 +1020,18 @@ public sealed partial class SpaceSessions
     /// <summary>Whether the host tracks an NPC of a cosmic site in the simulation.</summary>
     internal bool HasSiteNpcs(long siteId) => siteId != 0 && _npcShips.Values.Any(npc => npc.SiteId == siteId);
 
-    internal Task<int> RemoveSiteNpcsAsync(long siteId, CancellationToken cancellationToken) =>
-        siteId > 0
-            ? RemoveAsync(_npcShips.Where(pair => pair.Value.SiteId == siteId).Select(pair => pair.Key).ToArray(), cancellationToken)
-            : Task.FromResult(0);
+    internal async Task RemoveSiteNpcsAsync(long siteId, bool published, CancellationToken cancellationToken)
+    {
+        if (siteId <= 0)
+            return;
+        if (published && _bounties is { } store)
+        {
+            foreach (var (ship, system) in await store.PlacementsAsync(cancellationToken, $"site:{siteId}"))
+                await CleanPlacementAsync(system, ship, cancellationToken);
+        }
+        else
+            await RemoveAsync(_npcShips.Where(pair => pair.Value.SiteId == siteId).Select(pair => pair.Key).ToArray(), cancellationToken);
+    }
 
     /// <summary>Whether the host currently has a pilot in the system.</summary>
     public bool HasPilotsIn(int solarSystemId) => _pilots.Values.Any(pilot => pilot.SolarSystemId == solarSystemId);
@@ -1031,6 +1043,62 @@ public sealed partial class SpaceSessions
         _firstAttacks.TryRemove(shipId, out _);
         if (_spawned.TryGetValue(shipId, out var hull) && hull.SolarSystemId == solarSystemId)
             _spawned.TryRemove(shipId, out _);
+    }
+
+    public async Task<long?> PlaceNpcAsync(string mod, int system, string profileId, double[] origin, bool spread, CancellationToken token)
+    {
+        if (_bounties is not { } store || _systems.Get(system) is null || origin.Length != 3 || !origin.All(double.IsFinite)
+            || Npcs?.Authority.Profile(profileId) is not { } profile)
+            return null;
+        await EnsureNpcTypesAsync([profile.ShipTypeId], token);
+        if (!NpcHull.HasHitPoints(_statics.Type(profile.ShipTypeId)))
+            return null;
+
+        var ship = await store.ReservePlacementAsync(mod, system, token);
+        try
+        {
+            var (made, _) = await SpawnGroupAsync([profile], new SpawnAnchor(system, 0, origin, Exact: !spread), token,
+                allowUnpilotedScene: true, reservedShipIds: [ship]);
+            if (made.Count != 0)
+                return ship;
+            await store.ForgetPlacementAsync(ship, CancellationToken.None);
+            return null;
+        }
+        catch
+        {
+            // The simulation may have received the spawn even if its reply was lost.
+            try { await CleanPlacementAsync(system, ship, CancellationToken.None); }
+            catch (Exception error) { _log?.Invoke($"NPC {ship} cleanup deferred to restart: {error.Message}"); }
+            throw;
+        }
+    }
+
+    public async Task<bool> RemovePlacedNpcAsync(string mod, long ship, CancellationToken token) =>
+        _bounties is { } store && await store.PlacementSystemAsync(mod, ship, token) is { } system
+            && await CleanPlacementAsync(system, ship, token);
+
+    private async Task<bool> CleanPlacementAsync(int system, long ship, CancellationToken token)
+    {
+        var reply = await _sim.RemoveSpawnedShipAsync(new SimRemoveSpawnedShip(NextSpawnRequest(), system, ship), token);
+        ForgetSpawnedShip(system, ship);
+        await _bounties!.ForgetPlacementAsync(ship, token);
+        return reply.Removed;
+    }
+
+    private sealed record Placement(long Ship, int System);
+
+    public async Task RestorePlacementCleanupAsync(DurableScheduler scheduler, CancellationToken token = default)
+    {
+        const string kind = "space.placed-npc.remove";
+        scheduler.Register(kind, async (job, ct) =>
+        {
+            var old = job.Payload<Placement>()!;
+            try { await CleanPlacementAsync(old.System, old.Ship, ct); }
+            catch (SimUnavailableException) { job.RunAgainAt(job.NowMs + 5_000); }
+        });
+        var old = await _bounties!.PlacementsAsync(token);
+        await scheduler.EnsureScheduledAsync<Placement>(kind,
+            [.. old.Select(p => ($"{p.Ship}", scheduler.Now, new Placement(p.Ship, p.System)))], token);
     }
 
     public async Task<NpcSpawnReport> SpawnNpcsAsync(ClientSession session, string query, int amount, CancellationToken cancellationToken, bool stationary = false)

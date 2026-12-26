@@ -16,14 +16,14 @@ namespace Eve.Host.Modding;
 /// <summary>What the host gives the mods to work on.</summary>
 internal sealed record ModServices(
     NpgsqlDataSource Source, Foundations Foundations, SdeReader Sde, WalletTransactions Wallets, PgWalletStore Balances, ModPlayers Players,
-    SlashService? Slash, Func<long> Clock, Action<string> Log, string StorageSchema, ModGame Game, ISpaceNpcs? Space)
+    SlashService? Slash, Func<long> Clock, Action<string> Log, string StorageSchema, ModGame Game, Eve.Services.Space.SpaceSessions? Space)
 {
     public ItemTypeNames ItemTypes { get; } = new(Sde);
 }
 
 /// <summary>The server as one mod sees it.</summary>
 internal sealed partial class ModContext : IModContext, IModConfig, IModEvents, IModJobs, IModCommands, IModWallet, IModItems, IModContent, IModStaticData, IModRpc,
-    IModSkills, IModStandings, IModMail, IModSpace
+    IModSkills, IModStandings, IModMail, IModSpace, IModChat, IModRules, IModWebhooks
 {
     private const string BuiltInAction = "emit";
     private const string RecurringKey = "every";
@@ -70,6 +70,9 @@ internal sealed partial class ModContext : IModContext, IModConfig, IModEvents, 
     public IModStandings Standings => this;
     public IModMail Mail => this;
     public IModSpace Space => this;
+    public IModChat Chat => this;
+    public IModRules Rules => this;
+    public IModWebhooks Webhooks => this;
     public IModContent Content => this;
     public IModStaticData StaticData => this;
     public IModRpc Rpc => this;

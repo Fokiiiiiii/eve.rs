@@ -42,6 +42,39 @@ public sealed class PgBountyStore
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
 
+    public async Task<long> ReservePlacementAsync(string owner, int system, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command("INSERT INTO {schema}.placed_npcs (owner_key, solar_system_id) VALUES ($1, $2) RETURNING ship_id", connection, null, owner, system);
+        return (long)(await command.ExecuteScalarAsync(token))!;
+    }
+
+    public async Task<IReadOnlyList<(long Ship, int System)>> PlacementsAsync(CancellationToken token, string? owner = null)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command("SELECT ship_id, solar_system_id FROM {schema}.placed_npcs WHERE $1::text IS NULL OR owner_key = $1",
+            connection, null, (object?)owner ?? DBNull.Value);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var result = new List<(long, int)>();
+        while (await reader.ReadAsync(token))
+            result.Add((reader.GetInt64(0), reader.GetInt32(1)));
+        return result;
+    }
+
+    public async Task<int?> PlacementSystemAsync(string mod, long ship, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command("SELECT solar_system_id FROM {schema}.placed_npcs WHERE owner_key = $1 AND ship_id = $2", connection, null, mod, ship);
+        return await command.ExecuteScalarAsync(token) as int?;
+    }
+
+    public async Task ForgetPlacementAsync(long ship, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Command("DELETE FROM {schema}.placed_npcs WHERE ship_id = $1", connection, null, ship);
+        await command.ExecuteNonQueryAsync(token);
+    }
+
     public async Task<long> NextNpcShipIdAsync(CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT nextval('{_schema}.npc_ship_id_seq')");

@@ -21,6 +21,7 @@ internal delegate Task<GatewayAnswer> GatewayHandler(GatewayRequest request, Can
 /// <summary>What the listener serves: the answers by request type, the notices of the open Notices.Consume streams, and who a request is for.</summary>
 internal sealed record PublicGatewayRoutes(IReadOnlyDictionary<string, GatewayHandler> Handlers, NoticeHub Notices, GatewayAuthority Authority)
 {
+    public Modding.ModWebhooks? Webhooks { get; init; }
     public CharacterTitleRewardService? CharacterTitleRewards { get; init; }
     public DefinitionGateway Definitions { get; init; } = DefinitionGateway.Unavailable;
 }
@@ -164,6 +165,8 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
 
     private static Task Route(HttpContext context, PublicGatewayRoutes routes, bool cdnOnClientPort)
     {
+        if (routes.Webhooks is { } hooks && context.Request.Path.StartsWithSegments("/mods"))
+            return hooks.DispatchAsync(context);
         if (AssetResponse(context, routes.Definitions) is { } response)
             return response;
 

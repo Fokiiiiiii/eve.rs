@@ -94,6 +94,63 @@ public sealed class ModHostTests : IDisposable
 
     private static string? Text(PyValue value) => value switch { PyStr text => text.Value, PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span), _ => null };
 
+    public sealed class WebhookMod : IMod
+    {
+        public Task InitializeAsync(IModContext mod, CancellationToken cancellationToken)
+        {
+            mod.Webhooks.Target("report");
+            mod.Webhooks.Receive("notify", async (hook, work, token) =>
+            {
+                await mod.Storage.UpdateAsync<int>(work, "received", count => count + 1, token);
+                await mod.Webhooks.EnqueueAsync(work, "report", hook.Body, token);
+                if (hook.Body.GetProperty("fail").GetBoolean())
+                    throw new InvalidOperationException();
+            });
+            return Task.CompletedTask;
+        }
+    }
+
+    [PgFact]
+    public async Task Webhook_receipts_and_jobs_commit_together_and_a_retry_keeps_its_id_after_restart()
+    {
+        AddFromTests<WebhookMod>("delivery");
+        var secret = Guid.NewGuid().ToString();
+        var url = new Uri("https://example.invalid/mods/delivery/notify");
+        File.WriteAllText(Path.Combine(_mods, "delivery", "config.json"), JsonSerializer.Serialize(new
+        {
+            webhooks = new { report = new { url, secret }, notify = new { secret } },
+        }));
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync(nowUnixMs: Now, modsDirectory: _mods);
+        var hooks = rig.Gateway.Webhooks!;
+        var unavailable = new ModExtensionTests.Receiver(HttpStatusCode.ServiceUnavailable);
+        using var first = new HttpClient(unavailable);
+        hooks.Transport = first;
+        const string kind = "mod.delivery.webhook.report";
+        using var rejected = ModWebhooks.Request(url, secret, ModWebhooks.Encode(new { fail = true }), Now / 1000);
+        Assert.Equal(500, await ModExtensionTests.PostAsync(hooks, rejected));
+        Assert.Empty(await rig.Scheduler.ListAsync(kind));
+        using var request = ModWebhooks.Request(url, secret, ModWebhooks.Encode(new { fail = false }), Now / 1000);
+        Assert.Equal(204, await ModExtensionTests.PostAsync(hooks, request));
+        Assert.Equal(204, await ModExtensionTests.PostAsync(hooks, request));
+        var identity = await unavailable.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await EventuallyAsync("pending", async () => (await rig.Scheduler.ListAsync(kind)).Single().State);
+        var job = Assert.Single(await rig.Scheduler.ListAsync(kind));
+        Assert.Equal(Now + 1000, job.RunAtMs);
+        Assert.DoesNotContain(secret, job.PayloadJson);
+        Assert.DoesNotContain(url.Host, job.LastError);
+        await rig.RestartAsync();
+        var ok = new ModExtensionTests.Receiver(HttpStatusCode.NoContent);
+        using var second = new HttpClient(ok);
+        rig.Gateway.Webhooks!.Transport = second;
+        Assert.Equal(204, await ModExtensionTests.PostAsync(rig.Gateway.Webhooks, request));
+        rig.AdvanceTo(job.RunAtMs);
+        rig.Scheduler.Wake();
+        Assert.Equal(identity, await ok.Seen.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await EventuallyAsync("0", async () => (await rig.Scheduler.ListAsync(kind)).Count.ToString());
+        await using var read = rig.Source.CreateCommand($"SELECT value::text FROM {rig.ModsSchema}.mod_values WHERE mod_id = 'delivery' AND key = 'received'");
+        Assert.Equal("1", await read.ExecuteScalarAsync());
+    }
+
     [PgFact]
     public async Task The_hunt_window_uses_the_registered_command_and_service()
     {
@@ -103,6 +160,7 @@ public sealed class ModHostTests : IDisposable
         var pilot = await rig.CreateCharacterAsync(accountId: account);
         var session = new ClientSession { SessionId = 84_001, ClientId = 84_002, UserId = account };
         await rig.Registry.Lookup("charUnboundMgr")!.CallAsync(new ServiceCall { Method = "SelectCharacterID", Args = [new PyLong(pilot)], Session = session });
+        Assert.Equal(ModHost.GameMasterOnly, await ChatAsync(rig.Mods!, pilot, "!huntsite 1"));
         var sink = new ModWindowTests.Sink(rendererOnly: true);
         session.Sink = sink;
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("modWindows"));

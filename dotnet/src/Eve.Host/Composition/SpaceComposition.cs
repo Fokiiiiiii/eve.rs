@@ -354,6 +354,7 @@ internal sealed partial class CharacterServicesComposition
                     return corporation is null ? null : new BountyTaxTerms(corporation.Id, corporation.IsNpc, corporation.TaxRate);
                 });
             spaceSessions.UseBounties(bountyStore);
+            await spaceSessions.RestorePlacementCleanupAsync(foundations.Scheduler);
             spaceSessions.ReadBountySharersAsync = FleetSharersAsync;
             spaceSessions.Ess = Ess;   // the Main Bank share of a bounty earned in an ESS system
             spaceSessions.PrepareSolarSystemForEntryAsync = (systemId, token) => PlaceEssBallAsync(sim, systemId, token);

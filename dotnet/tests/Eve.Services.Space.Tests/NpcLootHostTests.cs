@@ -15,6 +15,43 @@ public class NpcLootHostTests
     private static readonly double[] Place = [1000.5, -20.25, 300];
     private static readonly double[] Facing = [0, 1, 0];
 
+    [PgFact]
+    public async Task The_killers_rules_scale_the_wreck_and_gross_bounty_once()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var system = session.GetInt("solarsystemid")!.Value;
+        rig.Space.BountyMultiplier = (id, place) => id == character.CharacterId && place == system ? 2m : 1m;
+        rig.Space.NpcWrecks!.LootMultiplier = (id, place) => id == character.CharacterId && place == system ? 1.5m : 1m;
+        var spawn = await SpawnAsync(rig, session);
+        rig.Sim.Say(Destroyed(spawn, character.ShipId));
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimPlaceWreck>().Any() && rig.Bounties.PendingAsync().Result.Count == 1);
+        var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal(10, Assert.Single(await rig.Items.InContainerAsync(wreck.WreckId)).Quantity);
+        Assert.Equal(30_000m, Assert.Single(await rig.Bounties.PendingAsync()).Amount);
+    }
+
+    [PgFact]
+    public async Task Placed_profiles_use_the_requested_position_and_cleanup_survives_lost_memory()
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var profile = rig.Space.Npcs!.Authority.Profiles.First(p => p.ShipTypeId == 23245).Id;
+        Assert.Null(await rig.Space.PlaceNpcAsync("test", system, "missing", Place, false, default));
+        var ship = (await rig.Space.PlaceNpcAsync("test", system, profile, Place, false, default))!.Value;
+        Assert.Equal(Place, rig.Sim.Heard.OfType<SimSpawn>().Single(s => s.Ship.ShipId == ship).Position);
+        Assert.False(await rig.Space.RemovePlacedNpcAsync("another", ship, default));
+        Assert.True(await rig.Space.RemovePlacedNpcAsync("test", ship, default));
+        Assert.False(await rig.Space.RemovePlacedNpcAsync("test", ship, default));
+        var second = (await rig.Space.PlaceNpcAsync("test", system, profile, Place, true, default))!.Value;
+        Assert.NotEqual(Place, rig.Sim.Heard.OfType<SimSpawn>().Single(s => s.Ship.ShipId == second).Position.ToArray());
+        await rig.Space.RestorePlacementCleanupAsync(rig.Scheduler);
+        await rig.Scheduler.RunDueAsync();
+        Assert.Contains(rig.Sim.Heard.OfType<SimRemoveSpawnedShip>(), r => r.ShipId == second);
+        Assert.Empty(await rig.Bounties.PlacementsAsync(default));
+    }
+
     private static async Task<(Rig Rig, Eve.Characters.Created Character, ClientSession Session)> InSpaceAsync(bool npcLoot = true)
     {
         var rig = await Rig.CreateAsync(npcLoot: npcLoot);

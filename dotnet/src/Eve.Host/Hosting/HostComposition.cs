@@ -484,6 +484,13 @@ internal static class HostComposition
                         characterServices.OfType<SlashService>().FirstOrDefault(), clock, message => Console.Error.WriteLine($"eve-host: {message}"),
                         Env("EVE_MODS_SCHEMA", Eve.Host.Modding.ModStorage.DefaultSchema), modGame ?? throw new InvalidOperationException("Mods need the character services."), space),
                     modsDirectory, Flag("EVE_MODS_STRICT", false));
+                publicGateway = publicGateway with { Webhooks = mods.Webhooks };
+                if (space is not null)
+                {
+                    space.BountyMultiplier = mods.Rules.Bounty;
+                    if (space.NpcWrecks is { } wrecks)
+                        wrecks.LootMultiplier = mods.Rules.Loot;
+                }
             }
             else
             {
@@ -764,6 +771,8 @@ internal static class HostComposition
         if (mods is not null)
         {
             xmppHub.TryCommand = mods.TryChat;
+            mods.Chat.Hub = xmppHub;
+            xmppHub.Moderate = mods.Chat.ProcessAsync;
             mods.Connect(registry);
         }
         if (xmppSettings.Enabled)

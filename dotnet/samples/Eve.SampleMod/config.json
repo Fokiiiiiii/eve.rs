@@ -1,6 +1,12 @@
 {
   // ISK for every NPC a player destroys
   "bonusPerKill": 10000,
+  "bountyFactor": 1,
+  "lootFactor": 1,
+  // Supply webhooks.results and webhooks.news locally before enabling them.
+  "reportHunts": false,
+  "receiveNews": false,
+  "webhooks": {},
   // the NPCs to destroy in a hunt, its reward and how many minutes it lasts
   "huntKills": 10,
   "huntReward": 1000000,

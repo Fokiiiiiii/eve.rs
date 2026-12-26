@@ -29,6 +29,9 @@ public interface IModContext
     IModJobs Jobs { get; }
 
     IModCommands Commands { get; }
+    IModChat Chat { get; }
+    IModWebhooks Webhooks { get; }
+    IModRules Rules { get; }
     IModPlayers Players { get; }
     IModWindows Windows { get; }
     IModWallet Wallet { get; }
@@ -268,8 +271,19 @@ public interface IModMail
 /// <param name="Name">The name of the profile or pool they came from.</param>
 public sealed record ModNpcSpawn(string Name, int Spawned);
 
+public sealed record ModPosition(double X, double Y, double Z);
+public sealed record ModSite(long InstanceId, string Code, string Name, long ExpiresMs);
+
 public interface IModSpace
 {
+    /// <summary>Places one existing NPC profile at the given coordinates in metres. Returns its ship id.</summary>
+    Task<long> PlaceNpcAsync(int systemId, string profile, ModPosition position, CancellationToken cancellationToken = default);
+    Task<long> PlaceNearAsync(int systemId, string profile, long celestialId, CancellationToken cancellationToken = default);
+    Task<bool> RemoveNpcAsync(long shipId, CancellationToken cancellationToken = default);
+
+    /// <summary>Publishes a dungeon from the scanner site catalog. Expiry is absolute Unix time in milliseconds.</summary>
+    Task<ModSite> PublishSiteAsync(int systemId, int dungeonId, string name, long expiresMs, CancellationToken cancellationToken = default);
+
     /// <summary>Makes NPCs around the ship of a player in space, armed and hostile as in a site. They are named as in the game master's <c>/npc</c>: a profile or a pool, by its name or a part of it.</summary>
     /// <param name="amount">1 to 50.</param>
     /// <exception cref="ModRefusedException">There is no such NPC, or the character is not in space.</exception>

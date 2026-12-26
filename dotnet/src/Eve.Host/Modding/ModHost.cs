@@ -17,6 +17,9 @@ internal sealed class ModHost
     private sealed record LoadedCommand(ModCommand Command, IModLog Log);
 
     private readonly ModServices _services;
+    internal ModChat Chat { get; } = new();
+    internal ModRules Rules { get; } = new();
+    internal ModWebhooks Webhooks { get; } = new();
     private readonly List<LoadedMod> _mods = [];
     private readonly SortedDictionary<string, LoadedCommand> _commands = new(StringComparer.Ordinal);
     private readonly List<(IService Service, IModLog Log)> _addedServices = [];

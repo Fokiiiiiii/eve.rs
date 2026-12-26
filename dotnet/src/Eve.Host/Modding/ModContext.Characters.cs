@@ -137,6 +137,42 @@ internal sealed partial class ModContext
 
     // --- space
 
+    private Eve.Services.Space.SpaceSessions Simulation =>
+        _services.Space ?? throw new ModRefusedException("Space is unavailable.");
+
+    private Eve.Services.Space.Sites.CosmicSiteDirector Sites =>
+        _services.Game.Sites ?? throw new ModRefusedException("Sites are unavailable.");
+
+    public Task<long> PlaceNpcAsync(int systemId, string profile, ModPosition position, CancellationToken cancellationToken) =>
+        PlaceAsync(systemId, profile, [position.X, position.Y, position.Z], false, cancellationToken);
+
+    public async Task<long> PlaceNearAsync(int systemId, string profile, long celestialId, CancellationToken cancellationToken)
+    {
+        var anchor = await Sites.AnchorAsync(systemId, celestialId, cancellationToken)
+            ?? throw new ModRefusedException("The celestial is not in this system.");
+        return await PlaceAsync(systemId, profile, anchor.Position, true, cancellationToken);
+    }
+
+    private async Task<long> PlaceAsync(int systemId, string profile, double[] position, bool spread, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profile);
+        return await Simulation.PlaceNpcAsync(Manifest.Id, systemId, profile, position, spread, token)
+            ?? throw new ModRefusedException("The NPC profile, position or system is invalid, or the scene is unavailable.");
+    }
+
+    public Task<bool> RemoveNpcAsync(long shipId, CancellationToken cancellationToken) =>
+        Simulation.RemovePlacedNpcAsync(Manifest.Id, shipId, cancellationToken);
+
+    public async Task<ModSite> PublishSiteAsync(int systemId, int dungeonId, string name, long expiresMs, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var site = await Sites.PublishAsync(systemId, dungeonId, name, expiresMs, cancellationToken)
+            ?? throw new ModRefusedException("Unknown system or site dungeon, or the expiry has passed.");
+        if (_services.Game.RefreshSites is { } refresh)
+            await refresh(systemId);
+        return new(site.InstanceId, site.Code, name, site.ExpiresMs!.Value);
+    }
+
     public async Task<ModNpcSpawn> SpawnNpcsAsync(long characterId, string npc, int amount, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(npc);

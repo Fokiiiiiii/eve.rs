@@ -8,6 +8,10 @@ namespace Eve.SampleMod;
 /// <summary>The settings of the mod (<c>config.json</c>); the values here are used for what the file leaves out.</summary>
 public sealed record HuntingConfig
 {
+    public decimal BountyFactor { get; init; } = 1m;
+    public decimal LootFactor { get; init; } = 1m;
+    public bool ReportHunts { get; init; }
+    public bool ReceiveNews { get; init; }
     public decimal BonusPerKill { get; init; } = 10_000;
     public int HuntKills { get; init; } = 10;
     public decimal HuntReward { get; init; } = 1_000_000;
@@ -32,6 +36,34 @@ public sealed class HuntingMod : IMod
     {
         _mod = mod;
         _config = mod.Config.Get<HuntingConfig>();
+        mod.Rules.Multiply(ModRule.Bounty, _config.BountyFactor);
+        mod.Rules.Multiply(ModRule.NpcLootQuantity, _config.LootFactor);
+
+        mod.Chat.OnLine((line, _) =>
+        {
+            if (line.Text == "Hunt help")
+                mod.Chat.Tell(line.Channel, line.CharacterId, "Hunting desk", "Write !hunt to start.");
+            return Task.CompletedTask;
+        });
+
+        if (_config.ReportHunts)
+            mod.Webhooks.Target("results");
+        if (_config.ReceiveNews)
+            mod.Webhooks.Receive("news", (hook, work, _) =>
+            {
+                var text = hook.Body.GetProperty("text").GetString()!;
+                work.AfterCommit(() => mod.Players.Broadcast(text));
+                return Task.CompletedTask;
+            });
+
+        mod.Commands.Add(new ModCommand("huntsite", "Publish a hunt site by dungeon id.", async (call, token) =>
+        {
+            if (call.Player.SolarSystemId is not { } system || !int.TryParse(call.Argument, out var dungeon))
+                return "Specify a site dungeon id.";
+            var site = await mod.Space.PublishSiteAsync(checked((int)system), dungeon, "Hunting grounds",
+                mod.NowMs + (long)TimeSpan.FromMinutes(_config.HuntMinutes).TotalMilliseconds, token);
+            return $"{site.Name} is open at {site.Code}.";
+        }) { Access = ModCommandAccess.GameMaster });
 
         mod.Players.OnEntered((player, _) =>
         {
@@ -106,6 +138,8 @@ public sealed class HuntingMod : IMod
     {
         var hunter = hunt.Payload.Owner;
         await _mod.Wallet.AdjustAsync(hunt.Context, hunter, _config.HuntReward, "Hunt completed", $"hunt:{hunt.Payload.InstanceId}", cancellationToken);
+        if (_config.ReportHunts)
+            await _mod.Webhooks.EnqueueAsync(hunt.Context, "results", new { characterId = hunter, hunt.Payload.InstanceId }, cancellationToken);
         // the other mods can react to it: they subscribe to mod.hunting.completed
         await _mod.Events.PublishAsync(hunt.Context, "completed", new { characterId = hunter }, cancellationToken: cancellationToken);
         if (_config.HuntGift.Length > 0 && await _mod.StaticData.FindTypeAsync(_config.HuntGift, cancellationToken) is { } gift)

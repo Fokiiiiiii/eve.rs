@@ -99,6 +99,9 @@ public sealed class GreeterMod : IMod
 | `Events` | Handle game events and announce the mod's own. Each is delivered exactly once per handler, also after a restart. |
 | `Jobs` | Do something later or periodically. Jobs survive a restart. |
 | `Commands` | Add `!name` for players or, with `Access = GameMaster`, for game masters. `!help` lists them, `/mods` lists the mods. |
+| `Chat` | Observe or moderate XMPP room messages and post system lines. |
+| `Webhooks` | Deliver signed JSON by durable job and handle signed POSTs on the public gateway. |
+| `Rules` | Multiply NPC bounty and loot quantities across mods. |
 | `Players` | See who is online and where, show a message, react to entering, leaving, docking, undocking and jumping. |
 | `Windows` | Open, update and close a form for a player and handle its answers. |
 | `Wallet` | Read, pay and take ISK. |
@@ -106,7 +109,7 @@ public sealed class GreeterMod : IMod
 | `Skills` | Read and set skill levels, give free skill points. |
 | `Standings` | Read and change what NPC corporations, factions and agents think of a character; read the security status. |
 | `Mail` | Send a mail of the game, also to a character that is not in the game. |
-| `Space` | Make NPCs around a player's ship. |
+| `Space` | Spawn and remove NPCs, or publish a temporary scanner site. |
 | `Content` | Run missions, events and achievements with objectives and a deadline. |
 | `Storage` | Keep values as JSON by key, or own tables in the schema `mod_<id>`. |
 | `StaticData` | Look up item types and solar systems; `Reader` reads every table of the official static data. |
@@ -115,6 +118,84 @@ public sealed class GreeterMod : IMod
 
 Methods that refuse for a reason a player can understand throw `ModRefusedException`. A command shows its message to the player; any other exception goes
 to the log and the player reads only that the command failed.
+
+### Chat
+
+Register `Chat.OnLine` for a live, immutable snapshot (room name without domain, character ID, text, Unix milliseconds).
+All player rooms use the same path, including local, corporation, alliance, fleet and private conversations.
+Access checks and private command handling come first. Observers receive the original line even if a filter refuses it.
+A `Chat.Filter` returns the text to send to the next filter, or null to refuse the message. Only the final text goes
+through the normal block checks and history. The sender's client keeps its own local echo and marks a refusal undelivered.
+
+Observers run independently. Filters run in load order with a shared 200 ms deadline. Failure, timeout or invalid
+replacement text logs a warning or error and preserves the last valid text. Respect cancellation, as a trusted DLL
+can continue running after its result has been discarded.
+
+`Chat.Send(channel, speaker, text)` addresses current occupants. `Chat.Tell(channel, characterId, speaker, text)`
+addresses just that occupant and returns false if absent. Both use the room administrator's `speak` message,
+with the system owner and a visible `[speaker]` prefix. They never trigger filters. See V24.01
+`xmppchatclient/xmppchatsvc.py` (`_HandleMessageFromAdmin`) and `xmppchatwindow.py` (`Receive`).
+Try sending `Hunt help` with the sample installed.
+
+### Webhooks
+
+Set `webhooks.<name>.secret` in the mod's local `config.json` and, for outgoing deliveries, set
+`webhooks.<name>.url` there too. Give each endpoint its own secret. Never commit these values.
+Names use 2–32 lower-case letters, digits or underscores. Register `Webhooks.Target("results")`
+in initialization at every start. `Webhooks.EnqueueAsync("results", body, token)` schedules a POST.
+Use `Webhooks.EnqueueAsync(work, "results", body, token)` to commit it with other changes.
+The scheduler stores the JSON bytes and delivery ID. It reads the destination and signing secret from the
+registration on this boot. Only HTTP and HTTPS are accepted. Redirects are disabled. A non-2xx status or a
+10-second timeout causes a retry under the scheduler's exponential backoff (five attempts by default).
+Deduplicate by `Idempotency-Key` because the remote action may succeed before the job commits.
+
+Register `Webhooks.Receive("news", handler)` for POST `/mods/<mod-id>/news` on the existing public gateway.
+Use HTTP/2 on the cleartext gateway or HTTP/1.1 or HTTP/2 with TLS. Both directions carry at most 64 KiB of JSON.
+The signature covers the exact body bytes. Send these three headers:
+
+- `X-Eve-Timestamp` — decimal Unix seconds, within five minutes of the host clock.
+- `Idempotency-Key` — a UUID in hyphenated form, stable across retries.
+- `X-Eve-Signature` — hex HMAC-SHA256 using the UTF-8 secret, over the ASCII timestamp, a dot, the ASCII
+  idempotency key, a dot, then the raw UTF-8 body. Sign again with the new timestamp for each retry.
+
+The handler receives a `ModWebhook`, a `ModWork` and cancellation. Use that work for database effects.
+The receipt commits with the handler and suppresses repeated IDs on the same route for a day, including across restarts.
+Success and duplicates return 204. Invalid signatures or stale timestamps return 401. Failed transactions may be retried.
+The sample enables each direction separately with `reportHunts` (target `results`) and `receiveNews`
+(route `news`, body with a string field `text`).
+
+### NPCs and temporary sites
+
+`Space.PlaceNpcAsync(systemId, profile, new ModPosition(x, y, z), token)` uses metres in system coordinates.
+Use an exact NPC profile ID from the server catalog. `Space.PlaceNearAsync(systemId, profile, celestialId, token)`
+uses that profile's normal spread around a planet, moon, belt, NPC station or stargate in the selected system.
+The simulation creates the system scene on demand and returns the ship ID after confirming the spawn
+(`crates/eve-space/src/sim/spawn.rs`, `spawn`).
+`Space.RemoveNpcAsync(shipId, token)` removes a placement of this mod. The host reserves each ship ID in
+PostgreSQL before spawning. A space host schedules removal of previous placements at startup, even if the mod is gone.
+
+`Space.PublishSiteAsync(systemId, dungeonId, name, expiresMs, token)` returns an instance ID, scanner code,
+event name and absolute Unix expiry in milliseconds. Choose an existing dungeon with a scanner template in
+`SiteTemplates`. It uses the site's normal anomaly or probe path, objectives, rooms and expiry jobs. It survives
+a restart and can end early on completion. The event name is stored with the site. V24.01 localizes scanner labels
+by `dungeonNameID` (`sensorsuite` scripts `anomalies.py` and `signatures.py`). Use the returned code to point
+players to the site, as the sample's game-master-only `!huntsite <dungeon-id>` does.
+
+### Gameplay multipliers
+
+Register `Rules.Multiply(ModRule.Bounty, 1.5m)` or pass a synchronous function of character ID and solar system ID.
+The default is 1. All nonnegative factors for the same rule multiply in load order. A throwing or negative
+callback is logged and skipped. Keep callbacks fast and deterministic. Bounty uses the final blow character
+before the ESS and fleet split. `ModRule.NpcLootQuantity` scales rolled stacks, rounding down once. Singletons
+are copied individually. Authored mission cargo is added afterwards. The sample reads `bountyFactor` and `lootFactor`.
+
+Two values are deliberately excluded. V24.01 predicts queue times locally (`skillQueueSvc.py`,
+`GetAddedSpAndAddedTimeForSkill`) and displays mining amount and rate from effective dogma attributes
+(`moduleButtonTooltip.py`, `AddMiningLaserInfo`, and `droneTooltip.py`, `AddMiningDroneInfo`).
+Changing only the server's training or mining settlement would give players incorrect numbers.
+
+These APIs grant no player permissions. Register privileged commands with `ModCommandAccess.GameMaster`.
+Only install trusted DLLs.
 
 ### Windows
 

@@ -14,6 +14,7 @@ namespace Eve.Services.Space.Sites;
 public sealed record SiteRecord(long InstanceId, int SolarSystemId, string Kind, int Slot, string TemplateId, string Code, double[] Position, long? ExpiresMs)
 {
     public bool IsAnomaly => Kind == SiteTemplate.Anomaly;
+    public string? Name { get; init; }
 
     /// <summary>The record of an instance the director made, or null for content of the same kind that it did not make.</summary>
     public static SiteRecord? Of(ContentInstance instance)
@@ -24,7 +25,7 @@ public sealed record SiteRecord(long InstanceId, int SolarSystemId, string Kind,
             return null;
         }
         return new SiteRecord(instance.Id, (int)instance.Owner, instance.Kind, (int?)data["slot"] ?? 0, (string?)data["template"] ?? "", (string?)data["targetID"] ?? "",
-            [(double)position[0]!, (double)position[1]!, (double)position[2]!], instance.ExpiresMs);
+            [(double)position[0]!, (double)position[1]!, (double)position[2]!], instance.ExpiresMs) { Name = (string?)data["name"] };
     }
 }
 
@@ -106,10 +107,10 @@ public sealed class CosmicSiteDirector
                 foreach (var wave in template.Response)
                 {
                     if (wave.ProfileCounts is { Count: > 0 } profiles)
-                        await space.SpawnSiteProfilesWaveAsync(site.SolarSystemId, site.InstanceId, site.Position,
+                        await space.SpawnSiteProfilesWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, site.Name is not null,
                             [.. profiles.SelectMany(p => Enumerable.Repeat(p.ProfileId, p.Count))], token);
                     else
-                        await space.SpawnSiteWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, wave.Query, wave.Amount, token);
+                        await space.SpawnSiteWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, site.Name is not null, wave.Query, wave.Amount, token);
                 }
             }
             job.RunAgainAt(job.NowMs + 30_000, due with { Response = true });
@@ -146,6 +147,35 @@ public sealed class CosmicSiteDirector
     }
 
     public SiteTemplates Templates => _templates;
+
+    public async Task<SiteAnchor?> AnchorAsync(int system, long id, CancellationToken token) =>
+        _systems.Get(system) is null ? null : (await _anchors.OfAsync(system, token)).FirstOrDefault(anchor => anchor.Id == id);
+
+    /// <summary>Additional sites use the upper half of the scanner's slot range, outside the normal and sovereignty draws.</summary>
+    public async Task<SiteRecord?> PublishAsync(int system, int dungeonId, string name, long expiresMs, CancellationToken token = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (expiresMs <= Now || dungeonId <= 0 || (BandOf(system) is null && WormholeClassOf(system) is null)
+            || _templates.All.FirstOrDefault(t => t.DungeonId == dungeonId && (!t.Gated || Rooms is not null)) is not { } template)
+            return null;
+
+        var anchors = await _anchors.OfAsync(system, token);
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await Eve.Data.Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", token, $"site.publish:{system}");
+        var active = await ActiveAsync(system, token);
+        var slots = active.Select(site => site.Slot).ToHashSet();
+        var slot = Enumerable.Range(SiteSlotsPerSystem / 2, SiteSlotsPerSystem / 2).First(index => !slots.Contains(index));
+        if (expiresMs <= Now)
+            return null;
+        var key = $"system:{system}:published:{Guid.NewGuid():N}";
+        var id = await StartSiteAsync(connection, transaction, template, system, slot, key, key, anchors,
+            active.Select(site => site.Code).ToHashSet(StringComparer.Ordinal), token, name, expiresMs);
+        var site = SiteRecord.Of((await _content.GetForUpdateAsync(connection, transaction, id, token))!)!;
+        await transaction.CommitAsync(token);
+        _scheduler.Wake();
+        return site;
+    }
 
     /// <summary>The pirates that hold a system's region (the keys of <c>NpcAuthority.PirateOfRegion</c>), or null.</summary>
     public Func<int, string?>? PiratesOf { get; set; }
@@ -474,8 +504,9 @@ public sealed class CosmicSiteDirector
     public int? WormholeClassOf(int solarSystemId) => _wormholeClassOf?.Invoke(solarSystemId);
 
     /// <summary>Starts one site of a template in its slot: placed beside a celestial by the seed, its code unique in the system, its containers in the same transaction.</summary>
-    private async Task StartSiteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteTemplate template,
-        int solarSystemId, int index, string uniqueKey, string seed, IReadOnlyList<SiteAnchor> anchors, HashSet<string> codes, CancellationToken cancellationToken)
+    private async Task<long> StartSiteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteTemplate template,
+        int solarSystemId, int index, string uniqueKey, string seed, IReadOnlyList<SiteAnchor> anchors, HashSet<string> codes, CancellationToken cancellationToken,
+        string? name = null, long? expiresMs = null)
     {
         var (anchor, position) = SitePlacement.Place(anchors, seed);
         var code = SiteSeed.Code(seed);
@@ -483,18 +514,24 @@ public sealed class CosmicSiteDirector
         {
             code = SiteSeed.Code($"{seed}:{attempt}");
         }
-        var started = await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, Data(template, solarSystemId, index, code, position, anchor), uniqueKey,
-            cancellationToken: cancellationToken);
+        var data = Data(template, solarSystemId, index, code, position, anchor);
+        if (name is not null)
+            data["name"] = name;
+        var duration = expiresMs - Now;
+        var started = await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, data, uniqueKey, duration, cancellationToken);
+        if (started.Created && expiresMs is not null)
+            await _content.UpdateDataAndDeadlineAsync(connection, transaction, started.Id, data, expiresMs, cancellationToken);
         if (started.Created && template.Pool == "ghost")
             await ScheduleGhostAsync(connection, transaction, started.Id, cancellationToken);
         if (started.Created && template.Gated && Rooms is { } rooms)
         {
-            await rooms.StartAsync(connection, transaction, template.DungeonId, solarSystemId, position, started.Id, Lifetime, cancellationToken);
+            await rooms.StartAsync(connection, transaction, template.DungeonId, solarSystemId, position, started.Id,
+                duration is { } ms ? TimeSpan.FromMilliseconds(ms) : Lifetime, cancellationToken);
         }
         if (started.Created && Containers is { } containerStore && ContainerType is { } typeOf)
         {
             await PlaceContainersAsync(connection, transaction, containerStore, typeOf, template, started.Id, solarSystemId,
-                position, seed, _scheduler.Now + (long)Lifetime.TotalMilliseconds);
+                position, seed, expiresMs ?? _scheduler.Now + (long)Lifetime.TotalMilliseconds);
         }
         if (started.Created)
         {
@@ -504,6 +541,7 @@ public sealed class CosmicSiteDirector
                 await place(solarSystemId, started.Id, template, position);
             }
         }
+        return started.Id;
     }
 
     /// <summary>

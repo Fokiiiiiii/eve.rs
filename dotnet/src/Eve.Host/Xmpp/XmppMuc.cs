@@ -293,17 +293,26 @@ public sealed partial class XmppChatHub
             LeaveRoom(link, room);
     }
 
+    internal Func<Eve.Modding.ModChatLine, CancellationToken, Task<string?>>? Moderate { get; set; }
+
+    internal static string? BodyError(string body)
+    {
+        if (body.Length == 0)
+            return "empty message body";
+        if (body.Length > MaxRoomMessageCharacters && body.EnumerateRunes().Count() > MaxRoomMessageCharacters)
+            return "message exceeds character limit";
+        if (body.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
+            return "message contains disallowed control characters";
+        return null;
+    }
+
     internal enum RoomMessageResult { Sent, Invalid, Forbidden, RateLimited }
 
     internal async ValueTask<(RoomMessageResult Result, string Reason)> SendRoomMessageAsync(
         XmppLink link, string room, string body, string? requestId, CancellationToken cancellationToken)
     {
-        if (body.Length == 0)
-            return (RoomMessageResult.Invalid, "empty message body");
-        if (body.Length > MaxRoomMessageCharacters && body.EnumerateRunes().Count() > MaxRoomMessageCharacters)
-            return (RoomMessageResult.Invalid, "message exceeds character limit");
-        if (body.Any(character => char.IsControl(character) && character is not '\n' and not '\t'))
-            return (RoomMessageResult.Invalid, "message contains disallowed control characters");
+        if (BodyError(body) is { } error)
+            return (RoomMessageResult.Invalid, error);
         PruneRoomMembers(room);
         var session = SessionOf(link.CharacterId);
         if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
@@ -361,6 +370,14 @@ public sealed partial class XmppChatHub
             if (isCommand)
                 return (RoomMessageResult.Sent, "");
         }
+        if (Moderate is { } moderate)
+        {
+            var message = await moderate(new(room, link.CharacterId, body, now.ToUnixTimeMilliseconds()), cancellationToken);
+            if (message is null)
+                return (RoomMessageResult.Forbidden, "message refused by moderation");
+            if (message != body)
+                safeBody = XmppXml.Escape(message);
+        }
         while (true)
         {
             var recipientIds = recipients.Where(recipient => !ReferenceEquals(recipient.Link, link))
@@ -417,8 +434,30 @@ public sealed partial class XmppChatHub
     private const int SystemOwnerId = 1; // const.ownerSystem of the client
 
     /// <summary>
-    /// Shows one client a line of the game's system in a channel: the <c>speak</c> command of the room's administrator (<c>xmppchatsvc.py</c>, <c>_HandleMessageFromAdmin</c>).
+    /// Shows a system line to one or all occupants through the <c>speak</c> command of the room's administrator (<c>xmppchatsvc.py</c>, <c>_HandleMessageFromAdmin</c>).
     /// </summary>
+    internal int SendSystem(string room, long? characterId, string speaker, string text)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(speaker);
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        var line = $"[{speaker}] {text}";
+        if (BodyError(line) is not null)
+            throw new ArgumentException("Invalid system line.", nameof(text));
+        PruneRoomMembers(room);
+        lock (_gate)
+        {
+            var count = 0;
+            foreach (var occupant in RoomOccupants(room))
+            {
+                if (characterId is not null && occupant.Link.CharacterId != characterId)
+                    continue;
+                SendSystemLine(occupant.Link, room, line);
+                count++;
+            }
+            return count;
+        }
+    }
+
     private void SendSystemLine(XmppLink link, string room, string text)
     {
         var command = System.Text.Json.JsonSerializer.Serialize(new { cmd = "speak", charid = SystemOwnerId, messageText = text.Replace("\n", "<br>", StringComparison.Ordinal) });

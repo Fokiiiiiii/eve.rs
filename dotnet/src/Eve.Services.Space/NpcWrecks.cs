@@ -15,6 +15,23 @@ public sealed class NpcWrecks
     private readonly object _gate = new();
     private Task<NpcLoot>? _loading;
     private readonly CharacterShips _ships;
+
+    public Func<long, int, decimal>? LootMultiplier { get; set; }
+
+    internal static IEnumerable<WreckContent> ScaleLoot(IEnumerable<WreckContent> drops, decimal factor)
+    {
+        foreach (var drop in drops)
+        {
+            var units = (long)decimal.Floor((drop.Singleton ? 1 : drop.Quantity) * factor);
+            if (drop.Singleton)
+            {
+                for (long copy = 0; copy < units; copy++)
+                    yield return drop;
+            }
+            else if (units > 0)
+                yield return drop with { Quantity = units };
+        }
+    }
     private readonly Func<double> _random;
 
     /// <param name="tableOf">The loot table of a profile's loot table id.</param>
@@ -63,6 +80,8 @@ public sealed class NpcWrecks
         var place = profile is null || PlaceOf is not { } placeOf ? null : await placeOf(solarSystemId, shipId, cancellationToken);
         var drops = loot.Roll(_tableOf(lootTableId), profile is null ? null : loot.DropperOf(profile, hull), _random, _tableOf, place);
         var contents = drops.Select(d => new WreckContent(d.TypeId, d.Quantity, d.Singleton) { BlueprintRuns = d.BlueprintRuns }).ToArray();
+        if (LootMultiplier?.Invoke(pose?.CharacterId ?? ownerId, solarSystemId) is { } factor && factor != 1m)
+            contents = ScaleLoot(contents, factor).ToArray();
         if (shipId != 0 && CargoOf is { } cargoOf)
             contents = [.. contents, .. await cargoOf(solarSystemId, shipId, cancellationToken)];
         return context is null

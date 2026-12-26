@@ -298,6 +298,25 @@ public sealed class SiteNpcTests
     }
 
     [PgFact]
+    public async Task A_published_wave_leaves_no_ships_or_reservations_after_expiry()
+    {
+        var (rig, _, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var template = host.Templates.All.First(t => t.DungeonId > 0 && !t.Gated && t.IsAnomaly && t.NpcCount > 0);
+        var site = Assert.IsType<SiteRecord>(await host.Director.PublishAsync(system, template.DungeonId, "Event", rig.Now + 60_000));
+        await host.Waves.SpawnForSystemAsync(system);
+        var ids = SiteSpawns(rig, [site]).Select(spawn => spawn.Ship.ShipId).Order().ToArray();
+        Assert.NotEmpty(ids);
+        Assert.Equal(ids, (await rig.Bounties.PlacementsAsync(default)).Select(row => row.Ship).Order().ToArray());
+        rig.Now += 61_000;
+        await rig.Scheduler.RunDueAsync();
+        await WaitForAsync(rig, async () => (await rig.Bounties.PlacementsAsync(default)).Count == 0);
+        Assert.All(ids, id => Assert.Contains(rig.Sim.Heard.OfType<SimRemoveSpawnedShip>(), removal => removal.ShipId == id));
+    }
+
+    [PgFact]
     public async Task Without_a_pilot_in_the_system_no_wave_is_made()
     {
         await using var rig = await Rig.CreateAsync();

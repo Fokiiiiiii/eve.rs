@@ -58,7 +58,7 @@ internal sealed partial class CharacterServicesComposition
             receiveEntryHooks?.Invoke(composition.characterEntryHooks);
             receiveTournamentShips?.Invoke(composition.ships);
             receiveModGame?.Invoke(new Modding.ModGame(composition.characters, composition.ships, composition.mailSendWriter, composition.storeRuntime,
-                composition.skillCatalog, composition.skills, composition.training, composition.announcer));
+                composition.skillCatalog, composition.skills, composition.training, composition.announcer, composition.cosmicSites, composition.EnsureSitesAsync));
             receiveFactionWarfare?.Invoke(composition.factionWarfare);
             if (receiveSovHubGateway is not null)
                 receiveSovHubGateway(await composition.CreateSovHubGatewayAsync());

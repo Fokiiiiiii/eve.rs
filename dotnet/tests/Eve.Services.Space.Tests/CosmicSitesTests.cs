@@ -207,6 +207,37 @@ public sealed class CosmicSiteDirectorTests
     private const int NullSystem = 30_000_001;
 
     [PgFact]
+    public async Task Published_sites_are_scannable_across_restart_and_expire_without_replacement()
+    {
+        await using var rig = await SiteRig.CreateAsync();
+        var director = rig.Director;
+        var template = director.Templates.All.First(t => !t.IsAnomaly && !t.Gated && t.DungeonId > 0 && t.NpcCount > 0);
+        var expiry = director.Now + 60_000;
+        Assert.Null(await director.PublishAsync(NullSystem, template.DungeonId, "Event", director.Now));
+        Assert.Null(await director.PublishAsync(NullSystem, -1, "Event", expiry));
+        Assert.Equal(SiteRig.Anchors[0], await director.AnchorAsync(NullSystem, SiteRig.Anchors[0].Id, default));
+        Assert.Null(await director.AnchorAsync(NullSystem, -1, default));
+        var sites = await Task.WhenAll(Enumerable.Range(0, 2).Select(i => director.PublishAsync(NullSystem, template.DungeonId, $"Event {i}", expiry)));
+        Assert.NotEqual(sites[0]!.Slot, sites[1]!.Slot);
+        Assert.NotEqual(sites[0]!.Code, sites[1]!.Code);
+        await rig.RestartAsync();
+        var scanner = new ContentCosmicSites(rig.Director);
+        var targets = await scanner.SitesInAsync(NullSystem);
+        var active = await rig.Director.ActiveAsync(NullSystem);
+        foreach (var site in sites.OfType<SiteRecord>())
+        {
+            var restored = Assert.Single(active, s => s.InstanceId == site.InstanceId);
+            Assert.Equal(site.Name, restored.Name);
+            Assert.Equal(expiry, restored.ExpiresMs);
+            Assert.Contains(targets, t => t.Code == site.Code && t.DungeonId == template.DungeonId);
+        }
+        rig.Advance(TimeSpan.FromMinutes(2));
+        await rig.RunDueAndDeliverAsync();
+        Assert.DoesNotContain(await rig.Director.ActiveAsync(NullSystem), s => s.Name is not null);
+        Assert.DoesNotContain(await scanner.SitesInAsync(NullSystem), t => sites.Any(s => s!.Code == t.Code));
+    }
+
+    [PgFact]
     public async Task The_first_pilot_gets_the_smuggler_containers_even_when_the_site_was_saved_without_them()
     {
         await using var rig = await SiteRig.CreateAsync();

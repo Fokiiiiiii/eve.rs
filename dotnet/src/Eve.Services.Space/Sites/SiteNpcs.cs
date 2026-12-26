@@ -49,7 +49,12 @@ public sealed class SiteNpcs
         else if (data.TryGetProperty("instanceId", out var instance) && instance.ValueKind == JsonValueKind.Number && instance.TryGetInt64(out var siteId))
         {
             await _gate.WaitAsync(cancellationToken);
-            try { await _space.RemoveSiteNpcsAsync(siteId, cancellationToken); }
+            try
+            {
+                var published = data.TryGetProperty("data", out var details) && details.ValueKind == JsonValueKind.Object
+                    && details.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String;
+                await _space.RemoveSiteNpcsAsync(siteId, published, cancellationToken);
+            }
             finally { _gate.Release(); }
         }
     }
@@ -114,11 +119,11 @@ public sealed class SiteNpcs
                 var exactProfiles = await RemainingExactProfilesAsync(site.InstanceId, template, wave.Index, wave, cancellationToken);
                 if (exactProfiles is not null && exactProfiles.Count == left)
                 {
-                    await _space.SpawnSiteProfilesWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, exactProfiles, cancellationToken);
+                    await _space.SpawnSiteProfilesWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, site.Name is not null, exactProfiles, cancellationToken);
                     return;
                 }
             }
-            await _space.SpawnSiteWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, waveTemplate.Query, left, cancellationToken);
+            await _space.SpawnSiteWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, site.Name is not null, waveTemplate.Query, left, cancellationToken);
         }
         finally
         {

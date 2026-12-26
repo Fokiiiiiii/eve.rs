@@ -75,7 +75,7 @@ public class MobileWarpDisruptorHostTests
             Assert.Equal(kind, record.Kind);
             Assert.Equal(rig.Now + 60_000, record.ActivateAtMs);
             Assert.Equal(rig.Now + hours * 3_600_000L, record.ExpiresAtMs);
-            Assert.Equal(type.Attributes.GetValueOrDefault(162), record.Radius);
+            Assert.Equal(1, record.Radius); // neither type has a radius in the SDE
             Assert.False(Assert.Single(rig.Sim.Heard.OfType<SimPlaceDisruptor>()).Active);
             rig.Sim.Heard.Clear();
             rig.Now = record.ActivateAtMs;
@@ -97,6 +97,7 @@ public class MobileWarpDisruptorHostTests
         await using var rig = await Rig.CreateAsync();
         var type = (await rig.Statics.TypesInGroupsAsync(["Mobile Tractor Unit"])).Single(t => t.Name == "Mobile Tractor Unit");
         var (session, id) = await PilotWithDisruptorAsync(rig, typeId: type.TypeId);
+        session.Set("solarsystemid2", new PyInt(rig.Space.SolarSystemOf(session)!.Value));
         Assert.Equal(id, await rig.Containers.LaunchFromShipAsync(session, id, CancellationToken.None));
         var unit = (await rig.Deployed.GetAsync(id))!;
         Assert.Equal("mobile_tractor_unit", unit.Kind);

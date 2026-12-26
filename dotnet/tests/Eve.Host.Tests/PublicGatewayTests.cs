@@ -1532,8 +1532,8 @@ public sealed class PublicGatewayTests
         Assert.Equal(403u, (await Send("Delete", member, plan)).StatusCode);
 
         await using (var transfer = rig.Source.CreateCommand($"""
-            UPDATE {rig.CharactersSchema}.characters SET corporation_id = $2 WHERE id = $1;
-            UPDATE {rig.CorporationsSchema}.members SET corporation_id = $2 WHERE character_id = $1;
+            WITH moved AS (UPDATE {rig.CharactersSchema}.characters SET corporation_id = $2 WHERE id = $1)
+            UPDATE {rig.CorporationsSchema}.members SET corporation_id = $2 WHERE character_id = $1
             """))
         {
             transfer.Parameters.AddWithValue(member);

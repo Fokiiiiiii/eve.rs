@@ -329,10 +329,9 @@ impl Scene {
         }
         if !subject.static_body {
             // a battery has no cloak: it selects only what an uncloaked observer can select
-            let target_cloak = self
-                .pilots
-                .values()
-                .find(|pilot| pilot.ship.spec.ship_id == subject.id)
+            let target_cloak = subject
+                .session
+                .and_then(|session| self.pilots.get(&session))
                 .map_or(CloakState::Uncloaked, |pilot| pilot.cloak);
             let observer = Presence { position: battery.position, warping: false };
             let target = Presence { position: subject.position, warping: false };

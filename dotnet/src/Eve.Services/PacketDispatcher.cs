@@ -710,10 +710,8 @@ public sealed class PacketDispatcher
         }
 
         var refIds = ReleasedRefIds(carriers);
-        var owned = session.BoundOids.ToHashSet(StringComparer.Ordinal);
-        foreach (var oid in ordered)
+        foreach (var oid in session.OwnedBoundObjects(ordered))
         {
-            if (!owned.Contains(oid)) continue;
             await _registry.UnregisterBoundObjectAsync(oid, session, refIds.GetValueOrDefault(oid), cancellationToken).ConfigureAwait(false);
         }
     }

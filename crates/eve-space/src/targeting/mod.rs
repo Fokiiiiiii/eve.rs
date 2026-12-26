@@ -189,11 +189,12 @@ fn fail_lock_notification(session: SessionId, target: i64) -> Out {
 
 impl Scene {
     pub(crate) fn subject(&self, target: i64, now: i64) -> Option<Subject> {
-        if let Some((session, pilot)) = self.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == target) {
+        if let Some(session) = self.session_of(target) {
+            let pilot = &self.pilots[&session];
             let spec = &pilot.ship.spec;
             return Some(Subject {
                 id: target,
-                session: Some(*session),
+                session: Some(session),
                 position: pilot.ship.position,
                 radius: spec.radius,
                 type_id: spec.type_id,
@@ -204,7 +205,7 @@ impl Scene {
                 warping: pilot.flight.as_ref().is_some_and(|f| f.is_warping()),
                 protected: spec.group_id == crate::pochven_population::EMPIRE_SENTRY_GROUP_ID
                     || pilot.protected_until > now
-                    || self.is_tethered_session(*session, now),
+                    || self.is_tethered_session(session, now),
                 static_body: false,
             });
         }

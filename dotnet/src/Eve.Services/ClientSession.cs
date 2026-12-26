@@ -107,17 +107,16 @@ public sealed class ClientSession
 
     public Dictionary<string, BoundObjectState> BoundObjectStates { get; } = new(StringComparer.Ordinal);
 
-    private readonly List<string> _boundOids = [];
+    private readonly LinkedList<string> _boundOids = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _boundNodes = new(StringComparer.Ordinal);
 
     /// <summary>Notes that a bound object was handed to this session (the dispatcher does it when a call answers with one).</summary>
     public void RememberBoundObject(string oid)
     {
         lock (_gate)
         {
-            if (!_boundOids.Contains(oid))
-            {
-                _boundOids.Add(oid);
-            }
+            if (!_boundNodes.ContainsKey(oid))
+                _boundNodes.Add(oid, _boundOids.AddLast(oid));
         }
     }
 
@@ -126,8 +125,16 @@ public sealed class ClientSession
     {
         lock (_gate)
         {
-            _boundOids.Remove(oid);
+            if (_boundNodes.Remove(oid, out var node))
+                _boundOids.Remove(node);
         }
+    }
+
+    // Take one ownership snapshot before the first asynchronous release, in packet order.
+    internal string[] OwnedBoundObjects(List<string> requested)
+    {
+        lock (_gate)
+            return [.. requested.Where(_boundNodes.ContainsKey)];
     }
 
     /// <summary>The bound objects handed to this session that are still there, oldest first.</summary>

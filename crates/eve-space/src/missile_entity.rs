@@ -382,20 +382,20 @@ impl Scene {
 
     /// The pilots that have bound the ballpark and can see this place (a missile is seen where it was fired from).
     pub(crate) fn missile_audience(&self, position: Vec3) -> Vec<SessionId> {
-        self.in_entry_order()
-            .into_iter()
-            .filter(|s| !is_npc_session(*s) && self.pilots[s].bound)
-            .filter(|s| {
-                let pilot = &self.pilots[s];
-                can_see(
-                    Presence {
-                        position: pilot.ship.position,
-                        warping: pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()),
-                    },
-                    Presence { position, warping: false },
-                )
+        let mut viewers: Vec<_> = self
+            .pilots
+            .range(..crate::npc::NPC_SESSION_BASE)
+            .filter_map(|(&session, pilot)| {
+                let observer = Presence {
+                    position: pilot.ship.position,
+                    warping: pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode()),
+                };
+                (pilot.bound && can_see(observer, Presence { position, warping: false }))
+                    .then_some((pilot.entered, session))
             })
-            .collect()
+            .collect();
+        viewers.sort_unstable();
+        viewers.into_iter().map(|(_, session)| session).collect()
     }
 
     /// corporation or alliance, not in warp and not in its undock protection. The aggressions the scene has recorded name who fired on whom; a drone's shots are
@@ -539,7 +539,7 @@ impl Scene {
         let stamp = self.next_stamp(at);
         let mut out = Vec::new();
         if let Ok(actions) = launch_actions(stamp, &missile, target.radius) {
-            out.extend(watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())));
+            out = Self::broadcast_update(watchers, actions);
         }
         let war_faction_id = self.pilots.get(&session).map_or(0, |pilot| pilot.ship.spec.war_faction_id);
         let registration = self.publish_sim_damageable_entity(
@@ -758,12 +758,13 @@ impl Scene {
             ));
         }
         actions.push(payload::remove_ships(stamp, [missile.id]));
-        let mut out: Vec<Out> = missile
+        let recipients = missile
             .watchers
             .iter()
+            .copied()
             .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
-            .map(|watcher| Self::update(*watcher, actions.clone()))
             .collect();
+        let mut out = Self::broadcast_update(recipients, actions);
         if let Some(removed) = self.remove_sim_damageable_entity(missile.id) {
             out.push(removed);
         }

@@ -22,6 +22,7 @@ mod heat;
 mod jump;
 mod moon_chunks;
 mod movement;
+mod pilots;
 mod scan_targets;
 mod session;
 mod structures;
@@ -962,7 +963,7 @@ pub(crate) struct AbyssalRewardCacheReceipt {
 pub struct Scene {
     system: Arc<SolarSystem>,
     collision_bodies: (std::sync::Weak<SolarSystem>, collision_index::CollisionIndex),
-    pub(crate) pilots: BTreeMap<SessionId, Pilot>,
+    pub(crate) pilots: pilots::Pilots,
     pub(crate) tournament: tournament::TournamentTracker,
     pub(crate) tournament_metrics: tournament_metrics::DamageLedger,
     next_stamp: u32,
@@ -1103,7 +1104,7 @@ impl Scene {
         Self {
             system,
             collision_bodies: Default::default(),
-            pilots: BTreeMap::new(),
+            pilots: pilots::Pilots::default(),
             tournament: tournament::TournamentTracker::default(),
             tournament_metrics: tournament_metrics::DamageLedger::default(),
             next_stamp: 0,

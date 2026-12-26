@@ -52,6 +52,199 @@ fn fired(attacker: &Kinematics, target: &Kinematics, spec: Missile) -> MissileEn
     )
 }
 
+#[test]
+fn crowded_scene_matches_ordered_scans_and_individual_updates() {
+    use crate::brains::rat_tests::{LATER, RAT_SHIP, rat_identity, rat_spec, system};
+    use crate::npc::NpcPlace;
+    use crate::scene::tests::{STATION, spec};
+    use std::hint::black_box;
+
+    fn measure(name: &str, mut run: impl FnMut()) {
+        run();
+        let mut samples = [0; 7];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            run();
+            *sample = start.elapsed().as_nanos();
+        }
+        samples.sort_unstable();
+        eprintln!("{name}: {} ns", samples[3]);
+    }
+
+    fn encoded(updates: Vec<Out>) -> Vec<(SessionId, eve_marshal::Bytes)> {
+        updates
+            .into_iter()
+            .map(|out| match out {
+                Out::Notify { session, name: "DoDestinyUpdate", id_type: "clientID", args } => {
+                    (session, args.into_bytes())
+                }
+                _ => panic!("unexpected output"),
+            })
+            .collect()
+    }
+
+    let mut scene = Scene::new(system());
+    let mut viewers = Vec::new();
+    for i in 1..=128 {
+        let mut hull = spec();
+        hull.ship_id += i;
+        hull.character_id += i;
+        let session = (i * 73 % 131) as u64;
+        scene.undock(session, hull, STATION, LATER).unwrap();
+        viewers.push(session);
+    }
+    let subject = viewers.pop().unwrap();
+    let origin = scene.pilots[&subject].ship.position;
+    for i in 0..512 {
+        let mut rat = rat_spec();
+        rat.ship_id = RAT_SHIP + i;
+        let position = Vec3::new(origin.x + 500.0 + (511 - i) as f64 * 20.0, origin.y, origin.z);
+        scene.insert_npc(rat, rat_identity(0.0), NpcPlace::at_rest(position), LATER);
+    }
+    for &session in &viewers {
+        scene.pilots.get_mut(&session).unwrap().bound = true;
+    }
+    let mut ordered: Vec<_> = scene.pilots.keys().copied().collect();
+    ordered.sort_by_key(|s| (scene.pilots[s].entered, *s));
+    assert_eq!(scene.in_entry_order(), ordered);
+    assert_eq!(scene.missile_audience(origin), viewers);
+    let ids: Vec<_> = ordered.iter().map(|s| scene.pilots[s].ship.spec.ship_id).collect();
+    for &id in ids.iter().chain([&-1]) {
+        let expected = scene.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == id).map(|(&s, _)| s);
+        assert_eq!(scene.session_of(id), expected);
+    }
+    measure("ship lookup batch", || {
+        for &id in &ids {
+            black_box(scene.session_of(id));
+        }
+    });
+    measure("missile audiences x64", || {
+        for _ in 0..64 {
+            black_box(scene.missile_audience(origin));
+        }
+    });
+    let opponents = || scene.opponents_of_with_range(subject, LATER, 100_000.0);
+    assert_eq!(opponents(), (RAT_SHIP..RAT_SHIP + 512).rev().collect::<Vec<_>>());
+    measure("drone candidates", || {
+        black_box(opponents());
+    });
+    scene.drone_threats.insert(subject, vec![(RAT_SHIP, LATER), (RAT_SHIP, LATER - 1)]);
+    let mut prioritized = vec![RAT_SHIP];
+    for id in (RAT_SHIP..RAT_SHIP + 512).rev() {
+        if !prioritized.contains(&id) {
+            prioritized.push(id);
+        }
+    }
+    assert_eq!(scene.opponents_of_with_range(subject, LATER, 100_000.0), prioritized);
+
+    // Saturate the stamp lead to compare repeated deliveries at exactly the same stamp.
+    for _ in 0..3 {
+        scene.next_stamp(LATER);
+    }
+    let stamp = scene.next_stamp(LATER);
+    let add = scene.introduction(subject, LATER).unwrap();
+    let prime = scene.station_undock_movement_prime(subject, stamp).unwrap();
+    let expected = encoded(
+        viewers
+            .iter()
+            .flat_map(|&s| {
+                [
+                    Scene::notify(s, "DoDestinyUpdate", payload::destiny_update(add.clone(), true)),
+                    Scene::update(s, prime.clone()),
+                ]
+            })
+            .collect(),
+    );
+    let mut arrival = || {
+        for &s in &viewers {
+            scene.pilots.get_mut(&s).unwrap().sees.remove(&subject);
+        }
+        encoded(scene.announce_arrival(subject, LATER))
+    };
+    assert_eq!(arrival(), expected);
+    measure("arrival and encode", || {
+        black_box(arrival());
+    });
+    assert_eq!(scene.observers_of(subject), viewers);
+    measure("observers x64", || {
+        for _ in 0..64 {
+            black_box(scene.observers_of(subject));
+        }
+    });
+    let mut missile = fired(&at_rest(0.0), &at_rest(3000.0), scourge());
+    missile.watchers.extend(&viewers);
+    missile.watchers.insert(subject);
+    let removal = payload::remove_ships(stamp, [missile.id]);
+    let expected = encoded(
+        missile
+            .watchers
+            .iter()
+            .filter(|&&s| s != subject)
+            .map(|&s| Scene::update(s, vec![removal.clone()]))
+            .collect(),
+    );
+    assert_eq!(encoded(scene.missile_gone(&missile, false, LATER)), expected);
+    measure("missile removal and encode", || {
+        black_box(encoded(scene.missile_gone(&missile, false, LATER)));
+    });
+    let removed = scene.pilots.remove(&subject).unwrap();
+    assert_eq!(scene.session_of(removed.ship.spec.ship_id), None);
+    assert!(!scene.in_entry_order().contains(&subject));
+
+    let mut mixed = Scene::new(system());
+    for i in 1..=32 {
+        let mut hull = spec();
+        hull.ship_id += i;
+        hull.character_id += i;
+        let position = [1_000_000.0, 5000.0 * i as f64, 0.0];
+        mixed.enter_in_space(i as u64, hull, position, [1.0, 0.0, 0.0], LATER).unwrap();
+        let mut drone = spec();
+        drone.ship_id += 1000 + i;
+        drone.character_id = 0;
+        drone.modules.clear();
+        let flight = crate::drones::DroneFlight {
+            weapon: None,
+            graphic_id: 1,
+            orbit_distance: 700.0,
+            attack_range: 2000.0,
+            cruise_fraction: 0.5,
+            work: Default::default(),
+            effect: None,
+        };
+        mixed.launch_drone(i as u64, drone, flight, LATER).unwrap();
+    }
+    for i in 0..256 {
+        let mut rat = rat_spec();
+        rat.ship_id = RAT_SHIP + i;
+        let place = NpcPlace::at_rest(Vec3::new(1_100_000.0, 1000.0 * i as f64, 0.0));
+        mixed.insert_npc(rat, rat_identity(0.0), place, LATER);
+        let missile = MissileEntity::launch(
+            MISSILE_ID_BASE + i,
+            shooter(),
+            RAT_SHIP + i,
+            scourge(),
+            [0.0; 4],
+            &at_rest(0.0),
+            &at_rest(1_100_000.0),
+            LATER,
+        );
+        mixed.missiles.insert(missile.id, missile);
+    }
+    let mut now = LATER;
+    measure("mixed poll", || {
+        now += SECOND / 10;
+        black_box(mixed.poll(now));
+    });
+    assert_eq!(mixed.missiles.len(), 256);
+    let mut replacement = mixed.pilots[&1].ship.spec.clone();
+    let old = replacement.ship_id;
+    assert_eq!(mixed.session_of(old), Some(1));
+    replacement.ship_id += 5000;
+    mixed.respec(1, replacement, now);
+    assert_eq!(mixed.session_of(old), None);
+    assert_eq!(mixed.session_of(old + 5000), Some(1));
+}
+
 fn at_rest(x: f64) -> Kinematics {
     kin([x, 0.0, 0.0], [0.0; 3], 50.0)
 }

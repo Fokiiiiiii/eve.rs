@@ -13,52 +13,39 @@ impl Scene {
         let Some(controller_ship) = self.pilots.get(&controller).map(|pilot| pilot.ship.spec.ship_id) else {
             return Vec::new();
         };
-        let reachable = |scene: &Scene, session: SessionId| {
-            crate::npc::is_npc_session(session)
-                && scene.controller_of_drone(session).is_none()
-                && scene.apart(controller, session).is_some_and(|apart| apart <= control_range)
-        };
-        let mut found: Vec<i64> = Vec::new();
-        let keep = |ship: i64, found: &mut Vec<i64>| {
-            if !found.contains(&ship) {
-                found.push(ship);
+        let distance = |session| {
+            if !crate::npc::is_npc_session(session) || self.controller_of_drone(session).is_some() {
+                return None;
             }
+            self.apart(controller, session).filter(|apart| *apart <= control_range)
         };
-        let mut recent: Vec<(i64, i64)> = self.drone_threats.get(&controller).cloned().unwrap_or_default();
+        let mut recent = self.drone_threats.get(&controller).cloned().unwrap_or_default();
         recent.retain(|(_, at)| now - at <= THREAT_MEMORY);
         recent.sort_by_key(|(ship, at)| (std::cmp::Reverse(*at), *ship));
-        for (ship, _) in recent {
-            if self.session_of(ship).is_some_and(|session| reachable(self, session)) {
-                keep(ship, &mut found);
+
+        let mine: std::collections::HashSet<_> =
+            std::iter::once(controller_ship).chain(self.drones_of(controller)).collect();
+        let mut locking = Vec::new();
+        let mut near = Vec::new();
+        for (&session, pilot) in self.pilots.range(crate::npc::NPC_SESSION_BASE..) {
+            let Some(apart) = distance(session) else { continue };
+            if pilot.targeting.targets().iter().any(|locked| mine.contains(locked)) {
+                locking.push(pilot.ship.spec.ship_id);
             }
+            near.push((apart, pilot.ship.spec.ship_id));
         }
-        // those that have the controller or a drone of it locked
-        let mine: Vec<i64> = std::iter::once(controller_ship).chain(self.drones_of(controller)).collect();
-        let mut locking: Vec<i64> = self
-            .pilots
-            .iter()
-            .filter(|(session, pilot)| {
-                reachable(self, **session)
-                    && pilot.targeting.targets().iter().any(|locked| mine.contains(locked))
-            })
-            .map(|(_, pilot)| pilot.ship.spec.ship_id)
-            .collect();
         locking.sort_unstable();
-        for ship in locking {
-            keep(ship, &mut found);
-        }
-        // then the nearest
-        let mut near: Vec<(f64, i64)> = self
-            .pilots
-            .iter()
-            .filter(|(session, _)| reachable(self, **session))
-            .filter_map(|(session, pilot)| Some((self.apart(controller, *session)?, pilot.ship.spec.ship_id)))
-            .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        for (_, ship) in near {
-            keep(ship, &mut found);
-        }
-        found
+
+        // Priority is recent attackers, then ships holding locks, then nearest. Keep the first occurrence.
+        let mut seen = std::collections::HashSet::with_capacity(near.len());
+        recent
+            .into_iter()
+            .filter_map(|(ship, _)| self.session_of(ship).and_then(distance).map(|_| ship))
+            .chain(locking)
+            .chain(near.into_iter().map(|(_, ship)| ship))
+            .filter(|ship| seen.insert(*ship))
+            .collect()
     }
 
     /// Idle drones take up the fight when the controller or a followed pilot is attacked.

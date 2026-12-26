@@ -10,6 +10,7 @@ public sealed class CharacterSessions
 {
     private readonly ConcurrentDictionary<long, ClientSession> _byCharacter = new();
     private readonly object _presenceGate = new();
+    private readonly Dictionary<ClientSession, long> _characterBySession = new(ReferenceEqualityComparer.Instance);
     private readonly Action<long, bool, IReadOnlyList<(long CharacterId, ClientSession Session)>>? _presenceChanged;
 
     public CharacterSessions(Action<long, bool, IReadOnlyList<(long CharacterId, ClientSession Session)>>? presenceChanged = null) =>
@@ -24,23 +25,25 @@ public sealed class CharacterSessions
             if (session.IsClosed)
                 return;
 
-            foreach (var (previousCharacterId, previousSession) in _byCharacter)
-                if (previousCharacterId != characterId && ReferenceEquals(previousSession, session) &&
-                    _byCharacter.TryRemove(new KeyValuePair<long, ClientSession>(previousCharacterId, session)))
-                    _presenceChanged?.Invoke(previousCharacterId, false, Snapshot());
+            if (_characterBySession.TryGetValue(session, out var previousCharacterId) &&
+                previousCharacterId != characterId && Remove(previousCharacterId, session))
+                _presenceChanged?.Invoke(previousCharacterId, false, Snapshot());
 
             var wasPresent = _byCharacter.TryGetValue(characterId, out var current) && current.CharacterId == characterId;
             var alreadyRegistered = wasPresent && ReferenceEquals(current, session);
             if (!alreadyRegistered)
             {
                 session.CharacterEnteredFiletime = DateTimeOffset.UtcNow.ToFileTime();
-                session.Closed += () => OnClosed(characterId, session);
+                session.Closed += () => Leave(characterId, session);
             }
+            if (current is not null && !ReferenceEquals(current, session))
+                _characterBySession.Remove(current);
             _byCharacter[characterId] = session;
+            _characterBySession[session] = characterId;
 
             if (session.IsClosed)
             {
-                if (_byCharacter.TryRemove(new KeyValuePair<long, ClientSession>(characterId, session)) && wasPresent)
+                if (Remove(characterId, session) && wasPresent)
                     _presenceChanged?.Invoke(characterId, false, Snapshot());
                 return;
             }
@@ -54,15 +57,17 @@ public sealed class CharacterSessions
     {
         ArgumentNullException.ThrowIfNull(session);
         lock (_presenceGate)
-            if (_byCharacter.TryRemove(new KeyValuePair<long, ClientSession>(characterId, session)))
+            if (Remove(characterId, session))
                 _presenceChanged?.Invoke(characterId, false, Snapshot());
     }
 
-    private void OnClosed(long characterId, ClientSession session)
+    // Called under _presenceGate. A late close must not evict the replacement session.
+    private bool Remove(long characterId, ClientSession session)
     {
-        lock (_presenceGate)
-            if (_byCharacter.TryRemove(new KeyValuePair<long, ClientSession>(characterId, session)))
-                _presenceChanged?.Invoke(characterId, false, Snapshot());
+        if (!_byCharacter.TryRemove(new KeyValuePair<long, ClientSession>(characterId, session)))
+            return false;
+        _characterBySession.Remove(session);
+        return true;
     }
 
     private IReadOnlyList<(long CharacterId, ClientSession Session)> Snapshot() =>

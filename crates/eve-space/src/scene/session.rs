@@ -773,6 +773,9 @@ impl Scene {
         if new.max_velocity != old.max_velocity {
             actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id, real(new.max_velocity)]));
         }
+        if ship != old.ship_id {
+            self.pilots.invalidate_ship_ids();
+        }
         let mut told: Vec<Out> = Self::health_told(session, owner, ship, now, &changes).into_iter().collect();
         for weapon in drone_weapons {
             // Hull weapons use the drone item ID. Preserve the AI task and its next shot time.

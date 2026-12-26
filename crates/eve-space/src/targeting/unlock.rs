@@ -30,7 +30,7 @@ impl Scene {
     }
 
     pub(super) fn session_of_ship(&self, ship_id: i64) -> Option<SessionId> {
-        self.pilots.iter().find(|(_, p)| p.ship.spec.ship_id == ship_id).map(|(s, _)| *s)
+        self.session_of(ship_id)
     }
 
     /// A ship lets go of everything: what is going is given up, what is held is let go and the ship is told once (`clear`); the ships that were

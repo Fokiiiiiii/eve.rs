@@ -59,10 +59,9 @@ impl Scene {
         }
         let observer = crate::visibility::Presence { position: source.ship.position, warping: false };
         let subject = crate::visibility::Presence { position: target.position, warping: false };
-        let target_cloak = self
-            .pilots
-            .values()
-            .find(|pilot| pilot.ship.spec.ship_id == target.id)
+        let target_cloak = target
+            .session
+            .and_then(|session| self.pilots.get(&session))
             .map_or(crate::visibility::CloakState::Uncloaked, |pilot| pilot.cloak);
         // the static bodies of a system are in view at any distance (visibility.rs): for them only the cloaks and the range decide
         let selectable = if target.static_body {

@@ -17,6 +17,92 @@ public class SessionChangeTests
         return (new ClientSession(sink) { SessionId = 26_859_804_797_290, ClientId = 20_065_450, NodeId = 65_450, UserId = userId }, sink);
     }
 
+    [Fact]
+    public void Character_registration_matches_a_scan_across_switches_replacements_and_close()
+    {
+        var sessions = new CharacterSessions();
+        var clients = Enumerable.Range(1, 2048).Select(i => new ClientSession { CharacterId = i }).ToArray();
+        var expected = new Dictionary<long, ClientSession>();
+        foreach (var client in clients)
+        {
+            expected.Add(client.CharacterId!.Value, client);
+            sessions.Enter(client.CharacterId.Value, client);
+        }
+
+        var samples = new long[7];
+        for (var pass = 0; pass < samples.Length; pass++)
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            foreach (var client in clients)
+                sessions.Enter(client.CharacterId!.Value, client);
+            samples[pass] = System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks;
+        }
+        Array.Sort(samples);
+        Console.WriteLine($"Register {clients.Length} existing sessions: {samples[3] / 10.0} us");
+
+        void Switch(ClientSession client, long id)
+        {
+            foreach (var old in expected.Where(pair => pair.Value == client).Select(pair => pair.Key).ToArray())
+                expected.Remove(old);
+            expected[id] = client;
+            client.CharacterId = id;
+            sessions.Enter(id, client);
+            Assert.Equal(expected.Keys.Order(), sessions.CharacterIds().Order());
+            foreach (var pair in expected)
+                Assert.Same(pair.Value, sessions.Of(pair.Key));
+        }
+
+        Switch(clients[0], 2);
+        Switch(clients[1], 3);
+        sessions.Leave(2, clients[1]);
+        clients[2].Close();
+        Switch(clients[0], 4);
+        clients[1].Close();
+        Assert.Null(sessions.Of(3));
+        Assert.Same(clients[0], sessions.Of(4));
+        sessions.Leave(4, clients[0]);
+        Assert.Null(sessions.Of(4));
+    }
+
+    [Fact]
+    public void Bound_object_churn_matches_an_ordered_list()
+    {
+        var session = new ClientSession();
+        var ids = Enumerable.Range(1, 4096).Select(i => $"N=1:{i}").ToArray();
+        var samples = new long[7];
+        for (var pass = 0; pass < samples.Length; pass++)
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            foreach (var id in ids) session.RememberBoundObject(id);
+            foreach (var id in ids) session.RememberBoundObject(id);
+            foreach (var id in ids) session.ForgetBoundObject(id);
+            samples[pass] = System.Diagnostics.Stopwatch.GetElapsedTime(start).Ticks;
+            Assert.Empty(session.BoundOids);
+        }
+        Array.Sort(samples);
+        Console.WriteLine($"Bind, repeat and release {ids.Length} objects: {samples[3] / 10.0} us");
+
+        var expected = new List<string>();
+        foreach (var id in ids.Take(64).Concat(ids.Take(32)).Append("n=1:1"))
+        {
+            if (!expected.Contains(id)) expected.Add(id);
+            session.RememberBoundObject(id);
+        }
+        foreach (var id in ids.Take(96).Where((_, i) => i % 3 == 0))
+        {
+            expected.Remove(id);
+            session.ForgetBoundObject(id);
+        }
+        session.RememberBoundObject(ids[0]);
+        expected.Add(ids[0]);
+        Assert.Equal(expected, session.BoundOids);
+        List<string> requested = [ids[9], ids[10], ids[0], "missing", "n=1:1"];
+        var owned = session.OwnedBoundObjects(requested);
+        session.ForgetBoundObject(ids[0]);
+        Assert.Equal(requested.Where(expected.Contains), owned);
+        Assert.Equal(requested.Where(session.BoundOids.Contains), session.OwnedBoundObjects(requested));
+    }
+
     private static PyValue[] State(PyValue packet) => [.. ((PyTuple)((PyObject)packet).Args).Items];
 
     private static List<(string Name, PyValue Old, PyValue New)> Changes(PyValue packet)

@@ -230,7 +230,7 @@ impl Scene {
 
     /// The session of the ship with this item id.
     pub(crate) fn session_of(&self, ship_id: i64) -> Option<SessionId> {
-        self.pilots.iter().find(|(_, pilot)| pilot.ship.spec.ship_id == ship_id).map(|(session, _)| *session)
+        self.pilots.session_of(ship_id)
     }
 
     /// What a ship of the scene is to a ship that follows or orbits it: where it is and how big.

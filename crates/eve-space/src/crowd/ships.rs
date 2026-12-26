@@ -59,15 +59,13 @@ impl Scene {
 
     /// The sessions of the pilots, in the order they came into the scene.
     pub(crate) fn in_entry_order(&self) -> Vec<SessionId> {
-        let mut order: Vec<SessionId> = self.pilots.keys().copied().collect();
-        order.sort_unstable_by_key(|session| (self.pilots[session].entered, *session));
-        order
+        self.pilots.in_entry_order().to_vec()
     }
 
     /// Every client that currently has a scene view, ordered by pilot arrival then observer session.
     pub(crate) fn view_sessions(&self) -> Vec<SessionId> {
         let mut sessions: Vec<_> =
-            self.in_entry_order().into_iter().filter(|session| self.pilots[session].bound).collect();
+            self.pilots.in_entry_order().iter().copied().filter(|session| self.pilots[session].bound).collect();
         sessions.extend(
             self.controlled_structures
                 .iter()
@@ -219,11 +217,7 @@ impl Scene {
     }
 
     pub(crate) fn update(session: SessionId, actions: Vec<Value>) -> Out {
-        Self::update_wait(session, actions, false)
-    }
-
-    fn update_wait(session: SessionId, actions: Vec<Value>, wait: bool) -> Out {
-        Scene::notify(session, "DoDestinyUpdate", payload::destiny_update(actions, wait))
+        Scene::notify(session, "DoDestinyUpdate", payload::destiny_update(actions, false))
     }
 
     /// What happened to a ship, told to it and to everyone who has it in view: one update each, the same stamp.
@@ -236,23 +230,19 @@ impl Scene {
         Self::broadcast_update(recipients, actions)
     }
 
-    fn broadcast_update(recipients: Vec<SessionId>, actions: Vec<Value>) -> Vec<Out> {
+    pub(crate) fn broadcast_update(recipients: Vec<SessionId>, actions: Vec<Value>) -> Vec<Out> {
         match recipients.as_slice() {
             [] => Vec::new(),
             &[session] => vec![Self::update(session, actions)],
             _ => {
                 let args = crate::scene::NotifyArgs::shared(payload::destiny_update(actions, false));
-                recipients
-                    .into_iter()
-                    .map(|session| Out::Notify {
-                        session,
-                        name: "DoDestinyUpdate",
-                        id_type: "clientID",
-                        args: args.clone(),
-                    })
-                    .collect()
+                recipients.into_iter().map(|session| Self::shared_update(session, &args)).collect()
             }
         }
+    }
+
+    fn shared_update(session: SessionId, args: &crate::scene::NotifyArgs) -> Out {
+        Out::Notify { session, name: "DoDestinyUpdate", id_type: "clientID", args: args.clone() }
     }
 
     /// As [`Scene::tell_all`], with one set of actions for the ship's own client and another for those who watch it (an empty set says nothing).
@@ -332,14 +322,17 @@ impl Scene {
         let Some(actions) = self.introduction_at(subject, stamp, now) else { return Vec::new() };
         let movement_prime = self.station_undock_movement_prime(subject, stamp);
         let wait_for_add = self.pilots.get(&subject).is_some_and(|pilot| pilot.leaving_station.is_some());
-        let mut out = Vec::new();
+        let add = crate::scene::NotifyArgs::shared(payload::destiny_update(actions, wait_for_add));
+        let prime = movement_prime
+            .map(|actions| crate::scene::NotifyArgs::shared(payload::destiny_update(actions, false)));
+        let mut out = Vec::with_capacity(watchers.len() * if prime.is_some() { 2 } else { 1 });
         self.ship_points.remove(&subject);
         for watcher in watchers {
             self.set_sees_ship(watcher, subject, true);
             // Keep the AddBalls update waiting until its same-stamp movement-prime update arrives.
-            out.push(Self::update_wait(watcher, actions.clone(), wait_for_add));
-            if let Some(prime) = movement_prime.as_ref() {
-                out.push(Self::update(watcher, prime.clone()));
+            out.push(Self::shared_update(watcher, &add));
+            if let Some(prime) = prime.as_ref() {
+                out.push(Self::shared_update(watcher, prime));
             }
         }
         out
@@ -354,13 +347,12 @@ impl Scene {
         }
         let stamp = self.next_stamp(now);
         let removal = payload::remove_ships(stamp, [ship_id]);
-        watchers.into_iter().map(|watcher| Self::update(watcher, vec![removal.clone()])).collect()
+        Self::broadcast_update(watchers, vec![removal])
     }
 
     /// Brings each bound pilot and structure view into line with the ships it can see.
     pub(crate) fn reconcile(&mut self, now: i64) -> Vec<Out> {
-        let order = self.in_entry_order();
-        let viewers = self.view_sessions();
+        let order = self.pilots.in_entry_order();
         if order.is_empty() {
             self.boxes.clear();
             self.warped_last = false;
@@ -387,6 +379,7 @@ impl Scene {
         if !warping && !self.warped_last && boxes == self.boxes && !cloak_ended {
             return Vec::new();
         }
+        let viewers = self.view_sessions();
         let previous = std::mem::take(&mut self.ship_points);
         let points: std::collections::HashMap<_, _> =
             order.iter().chain(self.controlled_structures.keys()).map(|&s| (s, self.view_point(s))).collect();
@@ -399,7 +392,7 @@ impl Scene {
                 changes.entry(point.grid()).or_default();
             }
         }
-        for &subject in &order {
+        for &subject in order {
             let point = points[&subject];
             let old = previous.get(&subject).copied();
             if old.is_some_and(|old| !point.changed_as_subject(old)) && !self.pilots[&subject].cloak_ended {
@@ -447,7 +440,7 @@ impl Scene {
             let mut gone = Vec::new();
             let moved = look_at_all
                 || previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
-            for subject in if moved { &order } else { &changes[&points[&observer].grid()] } {
+            for subject in if moved { order } else { &changes[&points[&observer].grid()] } {
                 if *subject == observer {
                     continue;
                 }

@@ -187,12 +187,14 @@ impl Scene {
     /// Puts a structure in space where the host placed it (protocol 59): a body of the system, told to those who see it. Given once; one already
     /// in space only refreshes its jump bridge destination.
     pub(crate) fn place_structure(&mut self, placement: StructurePlacement, now: i64) -> Vec<Out> {
-        // A POS already owns its deployable ball and slim fields. Attach only the combat layers.
-        if self
-            .deployables
-            .get(&placement.structure_id)
-            .is_some_and(|unit| matches!(unit.role, crate::deployable::Role::ControlTower { .. }))
-        {
+        // These deployables own their ball and slim fields. Attach only the combat layers.
+        if self.deployables.get(&placement.structure_id).is_some_and(|unit| {
+            matches!(
+                unit.role,
+                crate::deployable::Role::ControlTower { .. } | crate::deployable::Role::AnalysisBeacon { .. }
+            )
+        }) {
+            let fresh = !self.structure_health.contains_key(&placement.structure_id);
             let health = self.structure_health.entry(placement.structure_id).or_insert_with(|| {
                 let mut health = StructureHealth::new(
                     placement.vitals,
@@ -207,9 +209,11 @@ impl Scene {
             });
             if placement.status.state == 221 {
                 health.reinforce_at_quarter_shield(now);
-                if let Some(subject) = self.subject(placement.structure_id, now) {
-                    return self.announce_damage_state(&subject, now);
-                }
+            }
+            if (fresh || placement.status.state == 221)
+                && let Some(subject) = self.subject(placement.structure_id, now)
+            {
+                return self.announce_damage_state(&subject, now);
             }
             return Vec::new();
         }
@@ -498,7 +502,10 @@ impl Scene {
         aggressor_id: i64,
     ) -> (Vec<Out>, Option<f64>) {
         if let Some(unit) = self.deployables.get(&structure_id)
-            && matches!(unit.role, crate::deployable::Role::ControlTower { .. })
+            && matches!(
+                unit.role,
+                crate::deployable::Role::ControlTower { .. } | crate::deployable::Role::AnalysisBeacon { .. }
+            )
         {
             if matches!(unit.slim_fields.get("posState"), Some(crate::link::SlimValue::Int(3))) {
                 return (Vec::new(), None);

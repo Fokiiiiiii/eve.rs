@@ -534,8 +534,11 @@ impl Scene {
     /// A squadron flies to within `range` of its locked target (the reference's `syncFighterOffensiveMovement`: a target beyond reach is followed).
     /// A squadron within reach, or already following the target, is left as it is.
     pub(super) fn close_in(&mut self, session: SessionId, target_id: i64, range: f64, at: i64) -> Vec<Out> {
-        let Some(target) = self.session_of(target_id) else { return Vec::new() };
-        if self.apart(session, target).is_some_and(|apart| apart <= range + REACH_SLACK_METERS) {
+        let (Some(source), Some(target)) = (self.kinematics_of(session), self.target_kinematics(target_id))
+        else {
+            return Vec::new();
+        };
+        if crate::weapons::surface_distance(&source, &target) <= range + REACH_SLACK_METERS {
             return Vec::new();
         }
         let following = self.pilots.get(&session).is_some_and(
@@ -568,11 +571,15 @@ impl Scene {
             _ => return Vec::new(),
         };
         self.set_reach_poll(session, index, poll + REACH_POLL_TICKS);
-        let Some(target_session) = self.session_of(target_id) else { return Vec::new() };
-        let within =
-            self.apart(session, target_session).is_some_and(|apart| apart <= reach + REACH_SLACK_METERS);
-        let protected = self.is_tethered_session(target_session, at)
-            || self.pilots.get(&target_session).is_some_and(|target| target.protected_until > at);
+        let (Some(source), Some(target)) = (self.kinematics_of(session), self.target_kinematics(target_id))
+        else {
+            return Vec::new();
+        };
+        let target_session = self.session_of(target_id);
+        let within = crate::weapons::surface_distance(&source, &target) <= reach + REACH_SLACK_METERS;
+        let protected = target_session.is_some_and(|target| {
+            self.is_tethered_session(target, at) || self.pilots[&target].protected_until > at
+        });
         if !within {
             return self.close_in(session, target_id, reach, at);
         }
@@ -582,15 +589,12 @@ impl Scene {
         let damage = match action {
             Some(Action::Kamikaze { damage, .. }) => damage,
             Some(Action::Missile { damage, blast, .. }) => {
-                let (signature, speed) = self.pilots.get(&target_session).map_or((0.0, 0.0), |target| {
-                    let v = target.ship.velocity;
-                    (target.ship.spec.signature_radius, (v.x * v.x + v.y * v.y + v.z * v.z).sqrt())
-                });
+                let speed = target.velocity.iter().map(|value| value * value).sum::<f64>().sqrt();
                 let factors = self.pilots[&session].incoming.missile_factors();
                 let mut blast = blast;
                 blast.explosion_radius *= factors.explosion_radius;
                 blast.explosion_velocity *= factors.explosion_velocity;
-                blast.applied(damage, signature, speed)
+                blast.applied(damage, target.signature_radius, speed)
             }
             _ => return Vec::new(),
         };
@@ -599,7 +603,19 @@ impl Scene {
         {
             run.doomsday_hit = true;
         }
-        let mut out = self.damage_ship(session, module_type, (target_session, target_id), damage, at);
+        let mut out = if let Some(target_session) = target_session {
+            self.damage_ship(session, module_type, (target_session, target_id), damage, at)
+        } else {
+            let shot = crate::weapons::Shot {
+                hit: true,
+                wrecking: false,
+                quality: 1.0,
+                chance_to_hit: 1.0,
+                roll: 0.0,
+                damage,
+            };
+            self.hit_structure(session, target_id, module_type, &shot, at, 0)
+        };
         if kamikaze {
             out.extend(self.destroy(session, None, at));
         }

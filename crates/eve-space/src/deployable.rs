@@ -700,11 +700,18 @@ impl Scene {
             }
             for id in coming {
                 let stamp = self.next_stamp(now);
-                let Some(actions) =
+                let Some(mut actions) =
                     self.deployables.get(&id).and_then(|deployable| release_actions(stamp, deployable).ok())
                 else {
                     continue;
                 };
+                if let Some(health) = self.structure_health.get(&id) {
+                    actions.push(payload::action(
+                        stamp,
+                        "OnDamageStateChange",
+                        [crate::wire::id(id), payload::damage_state(&health.state_at(now), now)],
+                    ));
+                }
                 out.push(Self::update(observer, actions));
                 if let Some(deployable) = self.deployables.get_mut(&id) {
                     deployable.watchers.insert(observer);
@@ -1247,7 +1254,17 @@ impl Scene {
             return Vec::new();
         }
         let Some(deployable) = self.deployables.remove(&deployable_id) else { return Vec::new() };
-        self.depart(&deployable, false, at)
+        let beacon = matches!(deployable.role, Role::AnalysisBeacon { .. });
+        let destroyed = beacon
+            && self
+                .structure_health
+                .get(&deployable_id)
+                .is_some_and(|health| health.state_at(at).structure <= 0.0);
+        let mut out = self.depart(&deployable, destroyed, at);
+        if beacon {
+            out.extend(self.stop_tracking_item(deployable_id, at));
+        }
+        out
     }
 
     /// The host puts an online POS control tower's force field in its system (protocol 104): a ball of `radius` metres around `position`, whose harmonic is
@@ -1394,8 +1411,10 @@ impl Scene {
 
     /// A deployable is taken out of the scene: a bomb's explosion is played, and the pilots who were told of it are told it is gone.
     fn depart(&mut self, deployable: &Deployable, explode: bool, now: i64) -> Vec<Out> {
-        if matches!(deployable.role, Role::ControlTower { .. }) {
+        if matches!(deployable.role, Role::ControlTower { .. } | Role::AnalysisBeacon { .. }) {
             self.structure_health.remove(&deployable.id);
+        }
+        if matches!(deployable.role, Role::ControlTower { .. }) {
             self.batteries.remove(&deployable.id);
             self.pending_sentry_bindings.remove(&deployable.id);
             self.forget_tower(deployable.id);

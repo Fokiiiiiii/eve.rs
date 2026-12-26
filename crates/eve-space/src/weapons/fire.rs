@@ -560,6 +560,19 @@ impl Scene {
         };
         let roll = self.rng.random();
         let shot = resolve_shot(turret, &attacker, &target, roll);
+        let bank = self.weapon_bank(session, effect.module_id);
+        self.hit_structure(session, effect.target_id, turret.weapon_type_id, &shot, at, bank)
+    }
+
+    pub(crate) fn hit_structure(
+        &mut self,
+        session: SessionId,
+        target_id: i64,
+        weapon_type: i32,
+        shot: &Shot,
+        at: i64,
+        bank: i64,
+    ) -> Vec<Out> {
         let Some(attacker_ship) = self
             .controlled_structure_id(session)
             .or_else(|| self.pilots.get(&session).map(|pilot| pilot.ship.spec.ship_id))
@@ -572,10 +585,9 @@ impl Scene {
             attacker_ship,
             aggressor_ship: if reporter == session { attacker_ship } else { self.ship_id_of(reporter) },
             owner: self.combat_owner(session),
-            weapon: turret.weapon_type_id,
+            weapon: weapon_type,
         };
-        let bank = self.weapon_bank(session, effect.module_id);
-        self.damage_structure_for_shot(shooter, effect.target_id, &shot, at, bank)
+        self.damage_structure_for_shot(shooter, target_id, shot, at, bank)
     }
 
     fn damage_structure_for_shot(

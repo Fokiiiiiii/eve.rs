@@ -246,8 +246,11 @@ impl Scene {
         }
         if let Some(container) = self.deployables.get(&target).filter(|deployed| {
             (deployed.role == crate::deployable::Role::SiteContainer
-                || (matches!(deployed.role, crate::deployable::Role::ControlTower { .. })
-                    && self.structure_health.contains_key(&target)))
+                || (matches!(
+                    deployed.role,
+                    crate::deployable::Role::ControlTower { .. }
+                        | crate::deployable::Role::AnalysisBeacon { .. }
+                ) && self.structure_health.contains_key(&target)))
                 && deployed.ends_at > now
         }) {
             return Some(Subject {

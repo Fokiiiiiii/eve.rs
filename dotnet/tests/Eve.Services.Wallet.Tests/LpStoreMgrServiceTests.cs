@@ -149,11 +149,24 @@ public class LpStoreMgrServiceTests
         await rig.SeedItem(Character, Required, 10);
         var session = rig.Pilot(new Sink(), PayerCorporation);
         session.Set("corpAccountKey", new PyInt(1001));
+        var memberSink = new Sink();
+        var member = rig.Pilot(memberSink, PayerCorporation);
+        member.CharacterId = Character + 1;
+        var outsiderSink = new Sink();
+        var outsider = rig.Pilot(outsiderSink);
+        outsider.CharacterId = Character + 2;
+        var sessions = new CharacterSessions();
+        sessions.Enter(Character, session);
+        sessions.Enter(Character + 1, member);
+        sessions.Enter(Character + 2, outsider);
+        using var announcer = new LoyaltyPointAnnouncer(rig.Loyalty, sessions);
         var corpHolder = new LoyaltyHolder(LoyaltyHolderKind.Corporation, PayerCorporation);
 
         await Assert.ThrowsAnyAsync<Exception>(() => rig.Service((_, _, _) => ValueTask.FromResult(false))
             .CallAsync(Call("TakeOfferForCorporation", session, new PyInt(Corporation), new PyInt(Offer), new PyInt(1))).AsTask());
         Assert.Equal(6000L, await rig.LpBalance(corpHolder, Corporation));
+        Assert.Empty(memberSink.Packets);
+        Assert.Empty(outsiderSink.Packets);
 
         var result = await rig.Service((_, _, _) => ValueTask.FromResult(true))
             .CallAsync(Call("TakeOfferForCorporation", session, new PyInt(Corporation), new PyInt(Offer), new PyInt(1)));
@@ -163,6 +176,9 @@ public class LpStoreMgrServiceTests
         Assert.Equal(400000m, await rig.Isk(PayerCorporation, 1001));
         Assert.Equal((26, -100000m), await rig.LastIskJournal(PayerCorporation, 1001));
         Assert.Single(await rig.ItemsAt(Character, Reward));
+        var notice = Assert.IsType<MachoPacket>(MachoPacket.Decode(Assert.Single(memberSink.Packets)));
+        Assert.Equal("OnCorpLPChange", notice.Dest.BroadcastId);
+        Assert.Empty(outsiderSink.Packets);
     }
 
     [LpPgFact]

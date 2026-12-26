@@ -785,10 +785,12 @@ internal sealed partial class CharacterServicesComposition
                     "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(now())))
             {
                 InterferenceChanged = NotifyInterferenceChanged,
+                OwnerSession = characterSessions.Of,
             };
             await beacons.AttachAsync();
             spaceContainers.RegisterDeployedKind(Eve.Services.Space.Beacons.AnalysisBeaconDirector.Kind, beacons.ExpireAsync, beacons.RestoreAsync);
             spaceContainers.LaunchAnalysisBeacon = beacons.LaunchAsync;
+            spaceContainers.AnalysisBeaconDamagedAsync = beacons.ApplyDamageAsync;
             analysisBeacons = beacons;
             // the Sansha incursions (B-L1): their lifecycle, and their staging sites on the dungeon waves (B-S1); the map and the rewards read them
             await Eve.Services.Space.Incursions.IncursionDirector.MigrateAsync(source, spaceSchema);

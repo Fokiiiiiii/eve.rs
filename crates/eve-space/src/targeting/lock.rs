@@ -222,7 +222,11 @@ impl Scene {
                 let pilot = &self.pilots[s];
                 pilot.bound
                     && (subject.session == Some(*s)
-                        || subject.session.is_none()
+                        || (subject.session.is_none()
+                            && self
+                                .deployables
+                                .get(&subject.id)
+                                .is_none_or(|unit| unit.watchers.contains(s)))
                         || subject.session.is_some_and(|t| pilot.sees.contains(&t))
                         || pilot.targeting.locked.iter().any(|l| l.target == subject.id))
             })

@@ -127,6 +127,11 @@ public sealed partial class SpaceContainers
         var now = _nowUnixMs();
         var preview = await _deployed.GetAsync(id, ct);
         if (preview is null) return;
+        if (preview.Kind == Beacons.AnalysisBeaconDirector.Kind && AnalysisBeaconDamagedAsync is { } damageBeacon)
+        {
+            await StructureDamagePersistence.RetryBoundaryAsync(id, () => damageBeacon(damage, ct), _log);
+            return;
+        }
         await using var connection = await _source.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         // Match the parent-first lock order used by production and module onlining.

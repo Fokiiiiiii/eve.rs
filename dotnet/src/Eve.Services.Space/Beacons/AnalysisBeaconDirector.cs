@@ -67,6 +67,7 @@ public sealed class AnalysisBeaconDirector
     private readonly Action<ClientSession, CharacterEnergyState>? _characterEnergyChanged;
     private readonly SemaphoreSlim _interferenceNotifications = new(1);
     public Action<int, double, long>? InterferenceChanged { get; init; }
+    public Func<long, ClientSession?>? OwnerSession { get; init; }
 
     public AnalysisBeaconDirector(
         NpgsqlDataSource source, string schema, AnalysisBeaconRules rules, DurableScheduler scheduler, EventBus bus, ISimulation sim, CharacterShips ships,
@@ -170,14 +171,14 @@ public sealed class AnalysisBeaconDirector
         var expiresAt = now + (long)AnalysisBeaconRules.Lifetime.TotalMilliseconds;
         var corporation = (int)(session.GetInt("corpid") ?? 0);
         var alliance = (int)(session.GetInt("allianceid") ?? 0);
-        await _deployed.SaveAsync(new DeployedRecord(
-            beacon.Id, Kind, system, type.Name, item.TypeId, type.GroupId, position, radius, character, corporation, alliance, shipId, expiresAt, activateAt, 0),
-            cancellationToken);
+        var record = new DeployedRecord(
+            beacon.Id, Kind, system, type.Name, item.TypeId, type.GroupId, position, radius, character, corporation, alliance, shipId, expiresAt, activateAt, 0);
+        var row = new BeaconRow(beacon.Id, item.TypeId, system, character, shipId, now, activateAt, false, 1, 0, 0, 0, 0, null, false, 0);
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
-            await _store.InsertAsync(connection, transaction, new BeaconRow(
-                beacon.Id, item.TypeId, system, character, shipId, now, activateAt, false, 1, 0, 0, 0, 0, null, false, 0), cancellationToken);
+            await _store.InsertAsync(connection, transaction, row, cancellationToken);
+            await _deployed.SaveAsync(connection, transaction, record, cancellationToken);
             await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(ActivateJob, activateAt)
             {
                 Key = $"beacon:{beacon.Id}",
@@ -186,9 +187,7 @@ public sealed class AnalysisBeaconDirector
             }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
-        _sim.PlaceAnalysisBeacon(new SimPlaceAnalysisBeacon(
-            beacon.Id, system, type.Name, item.TypeId, type.GroupId, position, radius, character, corporation, alliance, shipId,
-            StateOf(new BeaconRow(beacon.Id, item.TypeId, system, character, shipId, now, activateAt, false, 1, 0, 0, 0, 0, null, false, 0))));
+        await PlaceAsync(record, row, CancellationToken.None);
         _scheduler.Wake();
         return beacon.Id;
     }
@@ -238,6 +237,8 @@ public sealed class AnalysisBeaconDirector
             return ("the beacon is no longer deployed", []);
         }
         var result = await _spawner.SpawnAsync(row.SolarSystemId, record.Position, selection, wave.Amount, cancellationToken);
+        if (result.SceneUnavailable && result.ShipIds.Count == 0)
+            return (null, []);
         await _store.AddDronesAsync(connection, transaction, row.DeployableId, result.ShipIds, cancellationToken);
         await _store.SetWavesAsync(connection, transaction, row.DeployableId, row.WavesMade + 1, cancellationToken);
         string? failure = result.Error is not null || result.ShipIds.Count < wave.Amount
@@ -414,6 +415,7 @@ public sealed class AnalysisBeaconDirector
     {
         BeaconRow row;
         IReadOnlyList<long>? failedDrones = null;
+        long[] missingDrones;
         List<ItemChanged>? changes = null;
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
@@ -422,14 +424,21 @@ public sealed class AnalysisBeaconDirector
                     { Active: true, LinkState: 3, Outcome: null, ScanUpdatedMs: > 0 } scanning || scanning.ScanUpdatedMs >= now)
                 return;
             row = scanning;
-            var drones = await _store.DronesAliveAsync(connection, transaction, id, cancellationToken);
+            if (!_spawner.HasPilotsInSystem(row.SolarSystemId))
+            {
+                await _store.SetScanAsync(connection, transaction, id, row.ScanMs, now, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return;
+            }
+            var drones = await _store.DroneIdsAsync(connection, transaction, id, cancellationToken);
+            missingDrones = drones.Where(ship => !_spawner.IsNpcTracked(row.SolarSystemId, ship)).ToArray();
             var duration = (long)AnalysisBeaconRules.ScanOf(row.TypeId).TotalMilliseconds;
-            var advance = drones == 0 ? now - row.ScanUpdatedMs : 0;
+            var advance = drones.Count == 0 && row.WavesMade > 0 ? now - row.ScanUpdatedMs : 0;
             var progress = Math.Min(duration, row.ScanMs + advance);
             await _store.SetScanAsync(connection, transaction, id, progress, now, cancellationToken);
             // The next wave comes when the scan reaches its progress; its drones block the scan until they are dead.
             var rule = _rules.For(row.TypeId)!;
-            if (row.WavesMade < rule.Waves.Count && progress >= rule.Waves[row.WavesMade].AtScanProgress * duration)
+            if (drones.Count == 0 && row.WavesMade < rule.Waves.Count && progress >= rule.Waves[row.WavesMade].AtScanProgress * duration)
             {
                 var (failure, made) = await MakeWaveAsync(connection, transaction, row, rule.Waves[row.WavesMade], cancellationToken);
                 if (failure is not null)
@@ -438,7 +447,7 @@ public sealed class AnalysisBeaconDirector
                     failedDrones = made;
                 }
             }
-            else if (progress >= duration)
+            else if (drones.Count == 0 && progress >= duration)
             {
                 var rewards = rule.Rewards;
                 await _statics.EnsureTypesAsync(rewards.Select(reward => reward.TypeId).ToArray(), cancellationToken);
@@ -460,6 +469,8 @@ public sealed class AnalysisBeaconDirector
             }
             await transaction.CommitAsync(cancellationToken);
         }
+        if (missingDrones.Length > 0 && row.WavesMade > 0)
+            await RestoreWaveAsync(row, missingDrones, cancellationToken);
         if (failedDrones is not null)
         {
             if (failedDrones.Count > 0)
@@ -485,6 +496,43 @@ public sealed class AnalysisBeaconDirector
             }
             _sim.SetAnalysisBeaconState(row.DeployableId, StateOf(row with { Outcome = "completed" }));
         }
+    }
+
+    private async Task RestoreWaveAsync(BeaconRow row, long[] missing, CancellationToken cancellationToken)
+    {
+        if (_rules.For(row.TypeId) is not { } rule || row.WavesMade > rule.Waves.Count ||
+            await _deployed.GetAsync(row.DeployableId, cancellationToken) is not { } record)
+            return;
+        var (selection, refusal) = WaveComposition.Resolve(_selector, rule.Waves[row.WavesMade - 1].SpawnPool);
+        if (selection is null)
+        {
+            _log?.Invoke($"the wave of beacon {row.DeployableId} could not be restored: {refusal}");
+            return;
+        }
+        var result = await _spawner.SpawnAsync(row.SolarSystemId, record.Position, selection, missing.Length, cancellationToken,
+            async (ids, token) =>
+            {
+                await using var connection = await _source.OpenConnectionAsync(token);
+                await using var transaction = await connection.BeginTransactionAsync(token);
+                if (ids.Count != missing.Length ||
+                    await _store.GetAsync(connection, transaction, row.DeployableId, forUpdate: true, token) is not { Outcome: null } current ||
+                    current.WavesMade != row.WavesMade || missing.Any(ship => _spawner.IsNpcTracked(row.SolarSystemId, ship)) ||
+                    await _bus.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, token) ||
+                    await _bus.HasUnprocessedAsync(connection, transaction, KillSubscriber, NpcKilledTopic, long.MaxValue, token))
+                    return false;
+                if (await _store.ReplaceDronesAsync(connection, transaction, row.DeployableId, missing, ids.ToArray(), token) != missing.Length)
+                    return false;
+                await transaction.CommitAsync(token);
+                return true;
+            });
+        if (result.ShipIds.Count > 0)
+        {
+            await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+            if (await _store.GetAsync(connection, null, row.DeployableId, forUpdate: false, cancellationToken) is { Outcome: not null })
+                _spawner.Remove(result.ShipIds);
+        }
+        if (result.Error is not null && !result.SceneUnavailable)
+            _log?.Invoke($"the wave of beacon {row.DeployableId} could not be fully restored: {result.Error}");
     }
 
     /// <summary>After the 120-second linking-pilot window, move the beacon cargo intact into its public wreck.</summary>
@@ -578,21 +626,70 @@ public sealed class AnalysisBeaconDirector
         await _ships.DeleteDisruptorAsync(due.DeployableId);
     }
 
-    /// <summary>A ship came into the system: a beacon whose hour is not up is put back in space with the state its row keeps (the drones it made are not re-attached).</summary>
-    public async Task RestoreAsync(DeployedRecord record, long now)
+    public async Task ApplyDamageAsync(SimStructureDamaged damage, CancellationToken cancellationToken)
     {
-        BeaconRow? row;
-        await using (var connection = await _source.OpenConnectionAsync())
+        if (damage.Attack is not { } hit) return;
+        var id = damage.StructureId;
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await _store.GetAsync(connection, transaction, id, forUpdate: true, cancellationToken) is not { Outcome: not ("expired" or "destroyed") } row ||
+            await _deployed.LockAndGetAsync(connection, transaction, id, cancellationToken) is not { Kind: Kind } record)
+            return;
+        if (hit.Hull > 0)
         {
-            row = await _store.GetAsync(connection, null, record.DeployableId, forUpdate: false, CancellationToken.None);
-        }
-        if (row is null)
-        {
+            await _deployed.SaveAsync(connection, transaction, record with
+            {
+                ShieldFraction = hit.Shield, ArmorFraction = hit.Armor, HullFraction = hit.Hull,
+            }, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return;
         }
-        await _sim.QueueOneWayAsync(new SimPlaceAnalysisBeacon(
+
+        await _store.EndAsync(connection, transaction, id, "destroyed", "its hull was depleted", cancellationToken);
+        var drones = await _store.TakeDronesAsync(connection, transaction, id, cancellationToken);
+        await _ships.RemoveContainerAsync(connection, transaction, id, withContents: true, cancellationToken);
+        await _deployed.RemoveAsync(connection, transaction, id, cancellationToken);
+        foreach (var job in new[] { ActivateJob, LinkJob, RewardWreckJob })
+            await _scheduler.CancelAsync(connection, transaction, job, $"beacon:{id}", cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        _spawner.Remove(drones);
+        await _sim.RemoveDeployedAsync(id, cancellationToken);
+        OwnerSession?.Invoke(row.OwnerId)?.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
+            new PyDict([new(new PyStr("notify"), new PyStr("Your CONCORD Rogue Analysis Beacon was destroyed."))]));
+    }
+
+    /// <summary>Restore the beacon's slim state and combat layers together before the entering pilot sees the scene.</summary>
+    public async Task RestoreAsync(DeployedRecord record, long now)
+    {
+        var ct = CancellationToken.None;
+        await using var connection = await _source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        if (await _store.GetAsync(connection, transaction, record.DeployableId, forUpdate: true, ct) is not { Outcome: not "destroyed" } row ||
+            await _deployed.LockAndGetAsync(connection, transaction, record.DeployableId, ct) is not { Kind: Kind } current ||
+            current.ExpiresAtMs <= now)
+            return;
+        await PlaceAsync(current, row, ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    private async Task PlaceAsync(DeployedRecord record, BeaconRow row, CancellationToken cancellationToken)
+    {
+        await _statics.EnsureTypesAsync([record.TypeId], cancellationToken);
+        var type = _statics.Type(record.TypeId) ?? throw new InvalidOperationException("Missing analysis beacon type.");
+        var health = SpaceStructures.HealthOf(type) with
+        {
+            PerSecondLimit = [double.MaxValue, double.MaxValue, double.MaxValue],
+            RepairPause = [double.MaxValue, double.MaxValue, double.MaxValue],
+        };
+        if (!await _sim.QueueOneWayAsync(new SimPlaceAnalysisBeacon(
             record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius, record.OwnerId, record.CorporationId,
-            record.AllianceId, record.ShipId, StateOf(row)));
+            record.AllianceId, record.ShipId, StateOf(row)), cancellationToken))
+            return;
+        await _sim.QueueOneWayAsync(new SimPlaceStructure(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId,
+            record.GroupId, record.Position, record.Radius, record.OwnerId, record.CorporationId, record.AllianceId, health,
+            new SimStructureStatus(220, 0, null, null, null),
+            Condition: new SimCondition(1 - record.HullFraction, 1 - record.ArmorFraction, record.ShieldFraction, 1)), cancellationToken);
     }
 
     // ── helpers ────────────────────────────────────────────────────────────

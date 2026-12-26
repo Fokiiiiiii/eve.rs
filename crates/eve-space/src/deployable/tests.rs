@@ -1703,6 +1703,100 @@ fn a_link_that_completes_near_the_last_tick_holds_without_overflow() {
 }
 
 #[test]
+fn a_crab_uses_deployable_combat_layers_and_its_destruction_reaches_both_watchers() {
+    let (mut scene, now) = crowd();
+    place(&mut scene, A, Vec3::new(1_000_000.0, 1_000_000.0, 1_000_000.0));
+    place(&mut scene, B, Vec3::new(1_005_000.0, 1_000_000.0, 1_000_000.0));
+    let state = AnalysisBeaconState {
+        active: true,
+        activate_at: 0,
+        deployed_at: now,
+        activation_seconds: 20,
+        link_state: 1,
+        link_complete_at: 0,
+        linked_ship_id: 0,
+    };
+    let beacon = crab_placement(&scene, state);
+    let mut combat = crate::scene::tests::structure_placement(&scene, now);
+    combat.structure_id = CRAB;
+    combat.type_id = beacon.type_id;
+    combat.group_id = beacon.group_id;
+    combat.position = beacon.position;
+    combat.radius = beacon.radius;
+    combat.status.state = 220;
+    scene.place_analysis_beacon(beacon, now);
+    assert_eq!(scene.deployables[&CRAB].watchers, BTreeSet::from([A, B]));
+    scene.place_structure(combat.clone(), now);
+    assert!(scene.structure_body(CRAB).is_none());
+    assert!(scene.struck_structure(CRAB));
+
+    scene.target_order(A, crate::targeting::Order::Lock(CRAB), now);
+    let locked_at = now + 20 * SECOND;
+    scene.poll(locked_at);
+    assert!(scene.locked_by(A).contains(&CRAB));
+
+    scene.damage_structure_from(CRAB, [800.0, 0.0, 0.0, 0.0], locked_at, 7);
+    scene.place_structure(combat, locked_at);
+    assert!((scene.structure_health[&CRAB].state_at(locked_at).shield - 0.2).abs() < 1.0e-9);
+    let mut fighter = other_spec();
+    fighter.ship_id += 4;
+    fighter.character_id = 0;
+    fighter.type_id = 23_055;
+    fighter.group_id = 1_652;
+    fighter.category_id = 87;
+    let (squadron, _) = scene.launch_fighter(A, fighter, 1_200, 0.5, 6, locked_at).unwrap();
+    let missile = Effect {
+        burns_fuel: false,
+        module_id: MODULE,
+        module_type: 23_055,
+        effect_id: 6_441,
+        fx: String::new(),
+        duration_ms: 6_000.0,
+        capacitor_need: 0.0,
+        fallback_capacitor_need: 0.0,
+        repeat: 1,
+        target_id: CRAB,
+        turret: None,
+        action: Some(Action::Missile {
+            damage: [1_800.0, 0.0, 0.0, 0.0],
+            reach: 5_000.0,
+            blast: crate::missiles::Blast {
+                explosion_radius: 1.0,
+                explosion_velocity: 1.0,
+                reduction_factor: 1.0,
+                reduction_sensitivity: 5.5,
+            },
+        }),
+        on: None,
+        off: None,
+        on_changes: Vec::new(),
+        off_changes: Vec::new(),
+        rules: Default::default(),
+    };
+    let fired_at = locked_at + SECOND;
+    let mut hit = scene.activate(squadron, missile, fired_at);
+    let destroyed_at = fired_at + SECOND;
+    hit.extend(scene.poll(destroyed_at));
+    assert!(
+        hit.iter().any(|event| matches!(
+            event,
+            Out::StructureDamaged { structure_id: CRAB, depleted: Some(crate::health::Layer::Structure), .. }
+        )),
+        "{hit:?}"
+    );
+
+    let removed = scene.remove_field(CRAB, destroyed_at);
+    for watcher in [A, B] {
+        let updates: Vec<_> = removed.iter().filter(|event| event.session() == watcher).cloned().collect();
+        let names = crate::brains::rat_tests::actions_named(&updates, "TerminalPlayDestructionEffect");
+        assert_eq!(names.len(), 1, "{updates:?}");
+        assert_eq!(crate::brains::rat_tests::actions_named(&updates, "RemoveBalls").len(), 1, "{updates:?}");
+    }
+    assert!(scene.subject(CRAB, destroyed_at).is_none());
+    assert!(!scene.structure_health.contains_key(&CRAB));
+}
+
+#[test]
 fn a_starbase_uses_one_ball_and_freezes_its_layers_until_the_host_ends_reinforcement() {
     let (mut scene, now) = crowd();
     let mut unit = crate::scene::tests::structure_placement(&scene, now);

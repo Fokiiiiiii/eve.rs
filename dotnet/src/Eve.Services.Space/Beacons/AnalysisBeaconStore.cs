@@ -126,7 +126,7 @@ public sealed class AnalysisBeaconStore(NpgsqlDataSource source, string schema)
 
     /// <summary>Ends a beacon's run with its outcome (completed, failed or expired) and why.</summary>
     public Task EndAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId, string outcome, string reason, CancellationToken cancellationToken) =>
-        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.analysis_beacons SET outcome = $2, outcome_reason = $3 WHERE deployable_id = $1 AND outcome IS NULL"),
+        Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.analysis_beacons SET outcome = $2, outcome_reason = $3 WHERE deployable_id = $1 AND (outcome IS NULL OR $2 = 'destroyed')"),
             cancellationToken, deployableId, outcome, reason);
 
     /// <summary>Marks the reward of a completed scan as granted (once).</summary>
@@ -254,6 +254,26 @@ public sealed class AnalysisBeaconStore(NpgsqlDataSource source, string schema)
     /// <summary>How many of a beacon's drones are alive.</summary>
     public async Task<long> DronesAliveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId, CancellationToken cancellationToken) =>
         Convert.ToInt64(await Sql.ScalarAsync(connection, transaction, Q("SELECT COUNT(*) FROM {schema}.analysis_beacon_drones WHERE deployable_id = $1"), cancellationToken, deployableId));
+
+    public async Task<IReadOnlyList<long>> DroneIdsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId, CancellationToken cancellationToken)
+    {
+        var ships = new List<long>();
+        await using var command = Sql.Command(connection, transaction,
+            Q("SELECT ship_id FROM {schema}.analysis_beacon_drones WHERE deployable_id = $1 ORDER BY ship_id"), deployableId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            ships.Add(reader.GetInt64(0));
+        return ships;
+    }
+
+    public Task<int> ReplaceDronesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId,
+        long[] oldIds, long[] newIds, CancellationToken cancellationToken) =>
+        Sql.ExecuteAsync(connection, transaction, Q("""
+            UPDATE {schema}.analysis_beacon_drones AS drone SET ship_id = replacement.new_id
+            FROM unnest($2::bigint[], $3::bigint[]) AS replacement(old_id, new_id)
+            WHERE drone.deployable_id = $1 AND drone.ship_id = replacement.old_id
+            """), cancellationToken, deployableId, oldIds, newIds);
 
     /// <summary>Takes the drones of a beacon out of the rows: the ids of the ships (for the simulation to take out).</summary>
     public async Task<IReadOnlyList<long>> TakeDronesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long deployableId, CancellationToken cancellationToken)

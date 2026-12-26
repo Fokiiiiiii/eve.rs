@@ -2,6 +2,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Npc;
 using Eve.Services.Space.Beacons;
+using Eve.Services.Space.Waves;
 using Eve.Events;
 using Eve.Scheduler;
 using Eve.Ships;
@@ -50,17 +51,22 @@ public sealed class AnalysisBeaconHostTests
     }
 
     /// <summary>The director over the rig's own scheduler, bus, simulation and space; wired as the composition wires it (launch, record kind, link).</summary>
-    private static async Task<AnalysisBeaconDirector> DirectorAsync(Rig rig, DurableScheduler? scheduler = null, EventBus? bus = null)
+    private static async Task<AnalysisBeaconDirector> DirectorAsync(
+        Rig rig, DurableScheduler? scheduler = null, EventBus? bus = null, IDungeonNpcSpawner? spawner = null)
     {
         await AnalysisBeaconDirector.MigrateAsync(rig.Source, rig.SpaceSchema);
         var director = new AnalysisBeaconDirector(
             rig.Source, rig.SpaceSchema, AnalysisBeaconRules.LoadEmbedded(), scheduler ?? rig.Scheduler, bus ?? rig.Bus!, rig.Sim, rig.Ships, rig.Items, rig.Statics, rig.Space,
-            rig.Deployed, new SpaceDungeonNpcs(rig.Space), new NpcSelector(NpcAuthority.Load()), () => rig.Now,
+            rig.Deployed, spawner ?? new SpaceDungeonNpcs(rig.Space), new NpcSelector(NpcAuthority.Load()), () => rig.Now,
             initialCharacterEnergy: (_, now) => CharacterEnergyState.Default(now),
             characterEnergyChanged: (session, state) => session.SendNotification(
-                "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(rig.Now)));
+                "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(rig.Now)))
+        {
+            OwnerSession = rig.CharacterSessions.Of,
+        };
         await director.AttachAsync();
         rig.Containers.LaunchAnalysisBeacon = director.LaunchAsync;
+        rig.Containers.AnalysisBeaconDamagedAsync = director.ApplyDamageAsync;
         rig.Containers.RegisterDeployedKind(AnalysisBeaconDirector.Kind, director.ExpireAsync, director.RestoreAsync);
         rig.Beyonce.InitiateBeaconLink = (session, beacon) => director.InitiateLinkAsync(session, beacon);
         await (bus ?? rig.Bus!).PumpAsync();
@@ -578,6 +584,95 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Null(await rig.Items.GetAsync(beacon));
         Assert.Null(await rig.Deployed.GetAsync(beacon));
         Assert.Equal(0, await AddedToCargoAsync(rig, session, shipId, RewardAnalysisData));
+    }
+
+    [PgFact]
+    public async Task A_crab_restores_damage_and_destruction_ends_the_site_without_a_reward()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.UseBusAsync();
+        await DirectorAsync(rig);
+        var (owner, shipId, beacon) = await PilotWithBeaconAsync(rig);
+        await rig.Containers.LaunchFromShipAsync(owner, beacon, CancellationToken.None);
+        await AdvanceAsync(rig, TwentySeconds);
+        var bound = await rig.BindBeyonceAsync(owner);
+        await rig.BeyonceCallAsync(owner, "CallComponentFromClient", bound, new PyLong(beacon),
+            PyStrOfClient("linkWithShip"), PyStrOfClient("InitiateLink"));
+        var firstAttack = new SimStructureAttack(7, 220, 0, 0.5, 1);
+        rig.Sim.Report(new SimStructureDamaged(beacon, 1, false, firstAttack));
+        await RunAsync(rig);
+
+        var scheduler = new DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
+        var bus = new EventBus(rig.Source, scheduler, null, rig.EventsSchema);
+        var waves = new LoadableWaveSpawner(rig.Space);
+        var restarted = await DirectorAsync(rig, scheduler, bus, waves);
+        var saved = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(beacon));
+        rig.Sim.Heard.Clear();
+        await restarted.RestoreAsync(saved, rig.Now);
+        Assert.Equal(2, Assert.Single(rig.Sim.Heard.OfType<SimPlaceAnalysisBeacon>()).State.LinkState);
+        Assert.Equal(new SimCondition(0, 0.5, 0, 1),
+            Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>()).Condition);
+
+        waves.Loaded = false;
+        rig.Now += FourMinutes;
+        await RunAsync(rig, scheduler, bus);
+        Assert.Empty(rig.Sim.Heard.OfType<SimSpawn>());
+        waves.Loaded = true;
+        rig.Now += Step;
+        await RunAsync(rig, scheduler, bus);
+        var oldDrones = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).ToArray();
+        Assert.NotEmpty(oldDrones);
+        rig.Space.RemoveDungeonNpcs(oldDrones);
+        rig.Sim.Heard.Clear();
+        rig.Now += Step;
+        await RunAsync(rig, scheduler, bus);
+        var drones = rig.Sim.Heard.OfType<SimSpawn>().Select(spawn => spawn.Ship.ShipId).ToArray();
+        Assert.Equal(oldDrones.Length, drones.Length);
+        Assert.Empty(oldDrones.Intersect(drones));
+        rig.Sim.Heard.Clear();
+
+        var sent = ((Sink)owner.Sink!).Sent;
+        var before = sent.Count;
+        var lethal = new SimStructureDamaged(beacon, 3, false, firstAttack with { Armor = 0, Hull = 0 });
+        rig.Sim.Report(lethal);
+        rig.Sim.Report(lethal);
+        await RunAsync(rig, scheduler, bus);
+
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveDeployed>(), removal => removal.DeployableId == beacon);
+        Assert.Single(sent.Skip(before).Select(MachoPacket.Decode), packet => packet?.Dest.BroadcastId == "OnRemoteMessage");
+        Assert.Equal(drones.Order(), rig.Sim.Heard.OfType<SimDestroy>().Select(command => command.ShipId).Order());
+        Assert.Null(await rig.Items.GetAsync(beacon));
+        Assert.Null(await rig.Deployed.GetAsync(beacon));
+        var store = new AnalysisBeaconStore(rig.Source, rig.SpaceSchema);
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        var row = Assert.IsType<BeaconRow>(await store.GetAsync(connection, null, beacon, false, CancellationToken.None));
+        Assert.Equal("destroyed", row.Outcome);
+        Assert.False(row.Rewarded);
+        await using (var transaction = await connection.BeginTransactionAsync())
+            Assert.Equal(0, await store.DronesAliveAsync(connection, transaction, beacon, CancellationToken.None));
+
+        rig.Sim.Heard.Clear();
+        await restarted.RestoreAsync(saved, rig.Now);
+        rig.Now += TenMinutes;
+        await RunAsync(rig, scheduler, bus);
+        Assert.DoesNotContain(rig.Sim.Heard, m => m is SimPlaceAnalysisBeacon or SimPlaceWreck);
+        Assert.Equal(0, await AddedToCargoAsync(rig, owner, shipId, RewardAnalysisData));
+    }
+
+    private sealed class LoadableWaveSpawner(SpaceSessions space) : IDungeonNpcSpawner
+    {
+        private readonly SpaceDungeonNpcs _space = new(space);
+        public bool Loaded { get; set; } = true;
+
+        public bool HasPilotsInSystem(int solarSystemId) => Loaded && _space.HasPilotsInSystem(solarSystemId);
+        public bool IsPilotInSystem(long characterId, int solarSystemId) => Loaded && _space.IsPilotInSystem(characterId, solarSystemId);
+        public bool IsNpcTracked(int solarSystemId, long shipId) => _space.IsNpcTracked(solarSystemId, shipId);
+        public void Remove(IReadOnlyList<long> shipIds) => _space.Remove(shipIds);
+
+        public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount,
+            CancellationToken cancellationToken, Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null) =>
+            Loaded ? _space.SpawnAsync(solarSystemId, origin, selection, amount, cancellationToken, register)
+                : Task.FromResult(new DungeonSpawnResult([], null, SceneUnavailable: true));
     }
 
     [PgFact]

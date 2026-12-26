@@ -21,6 +21,8 @@ public sealed partial class SpaceContainers
     /// <summary>The launch of a CRAB from the hold, set by the composition (<see cref="Beacons.AnalysisBeaconDirector.LaunchAsync"/>).</summary>
     public Func<ClientSession, long, CancellationToken, Task<long?>>? LaunchAnalysisBeacon { get; set; }
 
+    public Func<SimStructureDamaged, CancellationToken, Task>? AnalysisBeaconDamagedAsync { get; set; }
+
     /// <summary>Deploys an Orbital Skyhook or a Mercenary Den, which have services of their own: the session, the item, its type and its group. Set by the composition.</summary>
     public Func<ClientSession, long, int, int, CancellationToken, Task<long?>>? LaunchOrbital { get; set; }
 

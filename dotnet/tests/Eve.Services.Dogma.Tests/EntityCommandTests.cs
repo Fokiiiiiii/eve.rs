@@ -16,24 +16,20 @@ public class EntityCommandTests
     private const int BloodRaiderFrigate = 36939;
     private const int Rifter = 587;
 
-    private sealed class FakeSpawns : ISpaceSpawns
+    private sealed class FakeSpawns
     {
         private long _next = 9100;
 
         public SpawnResult? Refusal { get; set; }
 
-        public List<(int TypeId, int Count, double Deviation)> Deploys { get; } = [];
+        public List<(int TypeId, int Count)> Deploys { get; } = [];
 
-        public Task<SpawnResult> SpawnHullsAsync(ClientSession session, int typeId, int count, double deviationMeters, CancellationToken cancellationToken)
+        public Task<SpawnResult> DeployAsync(ClientSession session, int typeId, int count, CancellationToken cancellationToken)
         {
-            Deploys.Add((typeId, count, deviationMeters));
+            Deploys.Add((typeId, count));
             if (Refusal is { } refusal) return Task.FromResult(refusal);
             return Task.FromResult(new SpawnResult(Enumerable.Range(0, count).Select(_ => _next++).ToArray()));
         }
-
-        public Task<SpawnedView?> SpawnedAsync(ClientSession session, CancellationToken cancellationToken) => Task.FromResult<SpawnedView?>(null);
-
-        public Task<int> RemoveAsync(IReadOnlyList<long> shipIds, CancellationToken cancellationToken) => Task.FromResult(0);
     }
 
     [PgFact]
@@ -41,7 +37,7 @@ public class EntityCommandTests
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Rig.Url!));
         var fake = new FakeSpawns();
-        var commands = new EntityCommands(new ItemTypeNames(new SdeReader(source)), fake);
+        var commands = new EntityCommands(new ItemTypeNames(new SdeReader(source)), fake.DeployAsync);
 
         Assert.Equal("Select a character before using /entity.", await commands.RunAsync(new ClientSession(), "deploy 2 36939", default));
         Assert.Equal(EntityCommands.DeployUsage, await commands.RunAsync(Rig.Session(1001), "deploy", default));
@@ -50,7 +46,7 @@ public class EntityCommandTests
         Assert.Empty(fake.Deploys);
 
         Assert.Equal("Deployed 2 Blood Raider Frigate in space around you: 9100, 9101.", await commands.RunAsync(Rig.Session(1001), $"deploy 2 {BloodRaiderFrigate}", default));
-        Assert.Equal((BloodRaiderFrigate, 2, 0d), Assert.Single(fake.Deploys));
+        Assert.Equal((BloodRaiderFrigate, 2), Assert.Single(fake.Deploys));
 
         fake.Refusal = new SpawnResult([], SpawnResult.NotInSpace);
         Assert.Equal("You must be in space before using /entity.", await commands.RunAsync(Rig.Session(1001), $"deploy 1 {BloodRaiderFrigate}", default));

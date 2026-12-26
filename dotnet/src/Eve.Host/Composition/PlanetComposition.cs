@@ -30,8 +30,10 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             spaceSessions.SystemEntered += system => _ = planetMgr.PlaceOfficesAsync(system);
         planetRegistry = new PlanetOrbitalRegistryService(planetMgr, now,
-            structureDeployment.SkyhookOrbitalSettingsAsync,
-            structureDeployment.UpdateSkyhookOrbitalSettingsAsync,
+            async (id, token) => skyhooks?.GetOrbitalSettings(id) ?? await structureDeployment.SkyhookOrbitalSettingsAsync(id, token),
+            (call, id, settings, token) => skyhooks is { } service && service.Get(id) is not null
+                ? service.UpdateOrbitalSettingsAsync(call, id, settings, token)
+                : structureDeployment.UpdateSkyhookOrbitalSettingsAsync(call, id, settings, token),
             async (session, groupId, token) =>
             {
                 if (session.CharacterId is not { } characterId || session.GetInt("corpid") is not { } corporationId || corporationId <= 0)

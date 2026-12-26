@@ -91,8 +91,14 @@ public sealed partial class SkyhookService
 
     internal IReadOnlyCollection<Skyhook> All => _store.All;
 
-    internal async Task<bool> MayExtractAsync(long character, Skyhook hook, CancellationToken cancellationToken) =>
-        await _world.Corporations.MemberAsync(character, cancellationToken) is { } member && member.CorporationId == hook.CorporationId;
+    internal async Task<bool> MayExtractAsync(long character, Skyhook hook, CancellationToken cancellationToken)
+    {
+        if (await _world.Corporations.MemberAsync(character, cancellationToken) is { } member && member.CorporationId == hook.CorporationId)
+            return true;
+
+        return hook.Settings?.AccessGroupId is { } group && _sources.CanTakeFromGroup is { } canTake &&
+            await canTake(character, group, cancellationToken);
+    }
 
     internal async Task<long?> CorporationOfAsync(long character, CancellationToken cancellationToken) =>
         (await _world.Corporations.MemberAsync(character, cancellationToken))?.CorporationId;

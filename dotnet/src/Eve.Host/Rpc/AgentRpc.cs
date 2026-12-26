@@ -248,7 +248,7 @@ internal sealed partial class CharacterServicesComposition
                     (table, path, data) => mailCache.Write(table, path, data),
                     (table, token) => mailCache.FlushTableAsync(table, token),
                     () => sovereigntyWriteGate).SetStateAsync),
-                spaceSessions is null ? null : new EntityCommands(new ItemTypeNames(sde), spaceSessions),
+                spaceSessions is null ? null : new EntityCommands(new ItemTypeNames(sde), spaceSessions.SpawnEntitiesAsync),
                 spaceSessions is null ? null : new EssCommands(new ShipTypeNames(sde), dogma, ships, (session, token) => EssMgr.AttemptLinkToMainBank(new ServiceCall { Method = "AttemptLinkToMainBank", Args = [], Session = session, Cancellation = token })),
                 structureGm: new StructureGmCommands(structureGm.ExecuteAsync), hasLegacyAccess: HasLegacySlashAccess,
                 audit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
@@ -279,7 +279,7 @@ internal sealed partial class CharacterServicesComposition
                             await beacon(session, item);
                     },
                     CallMercenaryDen = CallDenComponentAsync,
-                    CallSkyhook = CallSkyhookComponentAsync,
+                    CallSkyhook = (session, id, method, args, token) => CallSkyhookComponentAsync(skyhooks, session, id, method, args, token),
                     LaunchTargetForCharacter = LaunchWarpTargetForCharacterAsync,
                     AnomalyWarpForSystem = cosmicSites is { } anomalySites ? anomalySites.ResolveAnomalyWarpAsync : null,
                     AnomalyEntranceForSystem = ResolveGatedSiteAsync,

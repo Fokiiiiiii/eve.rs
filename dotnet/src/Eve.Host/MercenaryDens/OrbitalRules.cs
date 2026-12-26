@@ -30,6 +30,7 @@ public sealed record Skyhook(
     public SkyhookReagentStock? ReagentStock { get; init; }
     public SkyhookSilo? Silo { get; init; }
     public bool? ProductionPaused { get; init; }
+    public Eve.Services.Planets.OrbitalSettings? Settings { get; init; }
 
     public bool Online => State != OrbitalState.Offline;
     public bool Producing => Online && ProductionPaused != true;

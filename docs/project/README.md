@@ -18,6 +18,14 @@ A route count does not prove wire-shape parity or a connected runtime provider. 
 - EVE University Wiki pages describe gameplay behavior, not RPC argument or return types. Use them for game-rule checks and EveLogic/EveJS for the internal client contract.
 - The manifest contains service/method names and counts only. Method-level wire evidence that has not been recorded remains unknown; do not mark it compliant by inference.
 
+## Playtesting the Dungeon Editor
+
+Grant the account `CONTENT` (the client's `ROLE_CONTENT`) and sign in again.
+Enter space and press **Ctrl+Shift+D**. The client exposes the action as
+**Open Dungeon Editor** in its shortcut settings. This is a client shortcut.
+For room operations, the client calls `keeper.GetLevelEditor` and binds the
+returned editor object. An account with only GM roles does not get the shortcut.
+
 ## Verification baseline
 
 - Before the final upstream fast-forward to `4c84224`, `dotnet test dotnet/EveRs.slnx -m:1` ran against PostgreSQL test database `eve_rs_test`: 4,282 passed, 0 failed, 0 skipped.

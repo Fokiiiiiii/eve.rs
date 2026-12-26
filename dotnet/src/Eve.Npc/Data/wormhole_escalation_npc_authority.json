@@ -55,6 +55,16 @@
    "spawnDistanceMeters": 20000
   },
   {
+   "id": "drifter_battleship",
+   "name": "Drifter Battleship",
+   "entityType": "npc",
+   "shipTypeID": 34495,
+   "corporationID": 1000274,
+   "factionID": 500024,
+   "loadoutID": "retail_empty_npc_entity_loadout",
+   "shipNameTemplate": "Drifter Battleship"
+  },
+  {
    "id": "wormhole_transmission_relay",
    "name": "Decloaked Transmission Relay",
    "aliases": [],

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Eve.Npc;
 using Eve.Services;
 using Eve.Space;
 using Eve.Ships;
@@ -13,6 +14,26 @@ public sealed partial class SpaceSessions : ISpaceSpawns
     private readonly ConcurrentDictionary<long, SpawnedNpc> _spawned = new();
 
     private sealed record SpawnedNpc(int SolarSystemId, int TypeId);
+
+    public async Task<SpawnResult> SpawnEntitiesAsync(ClientSession session, int typeId, int count, CancellationToken cancellationToken)
+    {
+        if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
+            return new SpawnResult([], SpawnResult.NotInSpace);
+        if (!_sim.IsConnected)
+            return new SpawnResult([], SpawnResult.SpaceUnavailable);
+        // Types nobody armed still come as the bare hull they always were.
+        if (Npcs?.Authority.Profiles.FirstOrDefault(profile => profile.ShipTypeId == typeId) is not { } profile)
+            return await SpawnHullsAsync(session, typeId, count, 0, cancellationToken);
+
+        await EnsureNpcTypesAsync([typeId], cancellationToken);
+        if (!NpcHull.HasHitPoints(_statics.Type(typeId)))
+            return new SpawnResult([], SpawnResult.SpawnFailed);
+
+        var ids = new List<long>();
+        await SpawnGroupAsync([.. Enumerable.Repeat(profile, count)], new SpawnAnchor(pilot.SolarSystemId, pilot.ShipId, [0, 0, 0]),
+            cancellationToken, shipIds: ids);
+        return new SpawnResult(ids, ids.Count == 0 ? SpawnResult.SpawnFailed : null);
+    }
 
     public async Task<SpawnResult> SpawnHullsAsync(ClientSession session, int typeId, int count, double deviationMeters, CancellationToken cancellationToken)
     {

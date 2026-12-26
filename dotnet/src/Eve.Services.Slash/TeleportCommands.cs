@@ -61,8 +61,8 @@ public sealed class TeleportCommands(
                 new PyList([.. moveMeLocations().Order(StringComparer.OrdinalIgnoreCase).Select(name => (PyValue)new PyStr(name))]));
             return "Choose a solar system.";
         }
-        if (!moveMeLocations().Contains(destination, StringComparer.OrdinalIgnoreCase) ||
-            await relocation.FindSolarSystemAsync(destination, token) is not { } system)
+        if (await relocation.FindSolarSystemAsync(destination, token) is not { } system ||
+            !moveMeLocations().Contains(system.Name, StringComparer.OrdinalIgnoreCase))
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unknown QA solar system.")));
         var target = new GmDestination(system.Id, system.Name, system.Position, system.Direction);
         if (await relocation.MoveAsync(session, target, token) is { } error)

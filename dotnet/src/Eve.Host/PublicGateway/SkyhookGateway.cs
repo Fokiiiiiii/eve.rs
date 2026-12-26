@@ -40,7 +40,7 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
 
     private async Task<(uint, byte[])> Get(long character, byte[] payload, CancellationToken token)
     {
-        if (skyhooks.Get(IdOf(payload)) is not { Online: true } hook)
+        if (skyhooks.Get(IdOf(payload)) is not { } hook)
             return (404, []);
         if (SystemOf(character) != hook.SolarSystemId && !await skyhooks.MayExtractAsync(character, hook, token))
             return (403, []);
@@ -92,19 +92,29 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
         var writer = new ProtoWriter();
         if (system is { } local)
             writer.Message(1, Id(local));
-        foreach (var hook in hooks.Where(hook => hook.Online).OrderBy(hook => hook.ItemId))
+        foreach (var hook in hooks.OrderBy(hook => hook.ItemId))
             writer.Message(system.HasValue ? 2 : 1, Encode(hook, system.HasValue ? 5 : 1, system.HasValue ? 3 : 1));
         return writer.ToArray();
     }
 
-    private byte[] Encode(Skyhook hook, int simulationId, int definitionId)
+    internal void PublishSystem(int system)
+    {
+        var writer = new ProtoWriter();
+        foreach (var hook in skyhooks.In(system).OrderBy(hook => hook.ItemId))
+            writer.Message(1, Encode(hook, 5, 6, workforceField: 9, versionField: 10));
+        writer.Message(2, Id(system));
+        Send(notices, space, system, "AllInSolarSystemNotice", writer.ToArray());
+    }
+
+    private byte[] Encode(Skyhook hook, int simulationId, int definitionId, int workforceField = 7, int versionField = 8)
     {
         hook = skyhooks.ReagentSnapshot(hook, now());
         var writer = new ProtoWriter();
         writer.Message(1, Id(hook.ItemId));
         writer.Uint(3, hook.Producing ? 1UL : 0);
-        if (hook.ReagentStock is { } stock && skyhooks.ReagentOf(hook) is { } definition)
+        if (skyhooks.ReagentOf(hook) is { } definition)
         {
+            var stock = hook.ReagentStock ?? new SkyhookReagentStock(0, 0, hook.OnlineAtMs);
             writer.Message(2, Simulation(stock, definition.TypeId, simulationId));
             var config = new ProtoWriter();
             config.Uint(1, (ulong)definition.PerCycle);
@@ -123,8 +133,8 @@ internal sealed class SkyhookGateway(SkyhookService skyhooks, CharacterSessions 
             workforce.Uint(1, (ulong)hook.Workforce);
         else
             workforce.Uint(2, 1);
-        writer.Message(7, workforce.ToArray());
-        writer.Message(8, Id(build));
+        writer.Message(workforceField, workforce.ToArray());
+        writer.Message(versionField, Id(build));
         return writer.ToArray();
     }
 

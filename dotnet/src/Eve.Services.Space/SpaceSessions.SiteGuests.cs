@@ -95,13 +95,7 @@ public sealed partial class SpaceSessions
         }
         var ships = new List<long>();
         await SpawnGroupAsync([.. Enumerable.Repeat(profile, count)], new SpawnAnchor(solarSystemId, 0, position, profile.SpawnDistanceMeters, SiteNpcSpreadMeters),
-            cancellationToken, shipIds: ships, stationary: stationary,
-            behavior: profile.ShipTypeId switch
-            {
-                37472 => "wormhole avenger",
-                37473 or 86498 => "wormhole drifter",
-                _ => NpcBehavior,
-            }, onFirstAttack: onFirstAttack);
+            cancellationToken, shipIds: ships, stationary: stationary, onFirstAttack: onFirstAttack);
         return ships;
     }
 

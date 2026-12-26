@@ -3,6 +3,7 @@ using Eve.Corporations;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
+using Eve.Services.Planets;
 using Eve.Services.Space;
 using Eve.Space;
 
@@ -21,6 +22,8 @@ public sealed record SkyhookSources(
     public int ExitHour { get; init; } = SkyhookRules.DefaultExitHour;
     public IReadOnlyDictionary<long, SkyhookReagentDefinition> Reagents { get; init; } = new Dictionary<long, SkyhookReagentDefinition>();
     public Action<Skyhook>? ReagentsChanged { get; init; }
+    public Action<int>? SystemChanged { get; init; }
+    public Func<long, long, CancellationToken, Task<bool>>? CanTakeFromGroup { get; init; }
     public Action<Skyhook, string>? WindowChanged { get; init; }
     public Func<int, int, long?, IEnumerable<long>>? NearbyCharacters { get; init; }
     public Func<long, CancellationToken, Task<int>>? ReinforceHour { get; init; }
@@ -58,6 +61,31 @@ public sealed partial class SkyhookService
 
     public Skyhook? Get(long skyhookId) => _store.Get(skyhookId);
 
+    internal OrbitalSettings? GetOrbitalSettings(long skyhookId) => Get(skyhookId) is { } hook
+        ? hook.Settings ?? new OrbitalSettings(_sources.ExitHour, Customs.OwnerTaxRates.Default, 0, false, false, null)
+        : null;
+
+    internal async Task UpdateOrbitalSettingsAsync(ServiceCall call, long skyhookId, OrbitalSettings settings, CancellationToken token)
+    {
+        if (Get(skyhookId) is not { } hook)
+            throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+
+        var rates = settings.TaxRates;
+        if (new[] { rates.Corporation, rates.Alliance, rates.Excellent, rates.Good, rates.Neutral, rates.Bad, rates.Terrible }
+            .Any(rate => !double.IsFinite(rate) || rate is < 0 or > 1))
+            throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+
+        if (call.Session.CharacterId is not { } actor ||
+            await _world.Corporations.MemberAsync(actor, token) is not { } member || member.CorporationId != hook.CorporationId ||
+            await _world.Corporations.GetAsync(hook.CorporationId, token) is not { IsNpc: false, Deleted: false } corporation ||
+            !(corporation.CeoId == actor && !corporation.CeoRolesSuspended ||
+              await _world.Corporations.HasRoleAsync(actor, corporation.Id, CorporationRoles.StationManager, token)))
+            throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
+
+        if (await _store.ChangeAsync(skyhookId, current => current with { Settings = settings }, cancellationToken: token) is null)
+            throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+    }
+
     public IReadOnlyList<Skyhook> In(int solarSystemId) => [.. _store.All.Where(hook => hook.SolarSystemId == solarSystemId)];
 
     /// <summary>Takes a skyhook out of the pilot's hold and puts it at the nearest planet, for the pilot's corporation. A refusal is the client's notice.</summary>
@@ -89,6 +117,7 @@ public sealed partial class SkyhookService
                 type.Attributes.GetValueOrDefault(162), now + _sources.OnliningMs, await _sources.WorkforceOf(planet.PlanetId, cancellationToken));
             await _store.AddAsync(hook, cancellationToken);
             await PlaceAsync(hook, cancellationToken);
+            _sources.SystemChanged?.Invoke(system);
             await NotifyAsync(hook, NoticeDeployed, $"deployed:{id}", new JsonObject
             {
                 ["ownerCorpName"] = corporation.Name, ["ownerCorpLinkData"] = OrbitalWorld.ShowInfo(2, corporation.Id), ["timeLeft"] = _sources.OnliningMs * 10_000,
@@ -125,16 +154,7 @@ public sealed partial class SkyhookService
             if (await _store.ChangeAsync(id, hook => Advance(hook, _world.Now), cancellationToken: cancellationToken) is not { } changed)
                 continue;
             if (changed.Before.State != changed.After.State)
-            {
-                await TellStateAsync(changed.After, cancellationToken);
-                if (!changed.Before.Online)
-                {
-                    _world.Sim.SetSlimField(id, "component_activate", Activation(changed.After));
-                    foreach (var session in _world.Space.SessionsInSystem(changed.After.SolarSystemId))
-                        session.SendNotification("OnSkyhookFirstActivation", "clientID", new PyLong(id), new PyLong(changed.After.PlanetId));
-                    await NotifyAsync(changed.After, NoticeOnline, $"online:{id}", []);
-                }
-            }
+                await TellStateAsync(changed.Before, changed.After, cancellationToken);
             if (changed.After.ReagentStock != changed.Before.ReagentStock)
                 TellReagents(changed.After);
         }
@@ -164,13 +184,13 @@ public sealed partial class SkyhookService
         }
         if (await _store.ChangeAsync(hit.StructureId, hook =>
             {
-                var after = SkyhookRules.Hit(SkyhookRules.Advance(hook, now), hit.Depleted, now, _sources.ExitHour, roll);
+                var after = SkyhookRules.Hit(SkyhookRules.Advance(hook, now), hit.Depleted, now, hook.Settings?.ReinforceHour ?? _sources.ExitHour, roll);
                 return after.State == hook.State && after.AttackToldState != after.State ? after with { AttackToldState = after.State } : after;
             }) is not { } changed)
             return;
         var (before, after) = changed;
         if (before.State != after.State)
-            await TellStateAsync(after);
+            await TellStateAsync(before, after);
         if (after.State == OrbitalState.ArmorReinforce && before.State != after.State)
         {
             await NotifyAsync(after, NoticeLostShields, $"shields:{after.ItemId}:{after.TimerStartMs}", new JsonObject
@@ -217,6 +237,7 @@ public sealed partial class SkyhookService
             _world.Sim.PlaceWreck(wreck);
         await StructureDamagePersistence.RetryBoundaryAsync(skyhookId,
             () => _sources.SaveRecordAsync(hook, true, CancellationToken.None), _world.Log);
+        _sources.SystemChanged?.Invoke(hook.SolarSystemId);
         await NotifyAsync(hook, NoticeDestroyed, $"destroyed:{skyhookId}", []);
         if (Destroyed is { } destroyed)
             await destroyed(hook, aggressorId);
@@ -231,10 +252,18 @@ public sealed partial class SkyhookService
             await PlaceSiloAsync(hook, cancellationToken);
     }
 
-    private async Task TellStateAsync(Skyhook hook, CancellationToken cancellationToken = default)
+    private async Task TellStateAsync(Skyhook before, Skyhook hook, CancellationToken cancellationToken = default)
     {
         _world.Sim.SetStructureState(new SimSetStructureState(hook.SolarSystemId, hook.ItemId, StatusOf(hook)));
         await _sources.SaveRecordAsync(hook, false, cancellationToken);
+        if (!before.Online && hook.Online)
+        {
+            _world.Sim.SetSlimField(hook.ItemId, "component_activate", Activation(hook));
+            foreach (var session in _world.Space.SessionsInSystem(hook.SolarSystemId))
+                session.SendNotification("OnSkyhookFirstActivation", "clientID", new PyLong(hook.ItemId), new PyLong(hook.PlanetId));
+            _sources.SystemChanged?.Invoke(hook.SolarSystemId);
+            await NotifyAsync(hook, NoticeOnline, $"online:{hook.ItemId}", []);
+        }
     }
 
     private static SimStructureStatus StatusOf(Skyhook hook) => OrbitalWorld.Status(hook.State, hook.TimerStartMs, hook.TimerEndMs);

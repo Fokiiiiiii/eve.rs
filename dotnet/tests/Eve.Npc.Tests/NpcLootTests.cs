@@ -203,8 +203,8 @@ public sealed class NpcLootTests
         var authority = NpcAuthority.Load();
         Assert.Equal(82, authority.LootTableCount);
         // the relay of the escalated wormhole sites is a device that calls a Drifter: it carries nothing
-        Assert.Equal(["wormhole_transmission_relay"], authority.Profiles.Where(p => p.LootTableId is null or "").Select(p => p.Id));
-        Assert.All(authority.Profiles.Where(p => p.Id != "wormhole_transmission_relay"), p => Assert.NotNull(authority.LootTable(p.LootTableId)));
+        Assert.Equal(["drifter_battleship", "wormhole_transmission_relay"], authority.Profiles.Where(p => p.LootTableId is null or "").Select(p => p.Id));
+        Assert.All(authority.Profiles.Where(p => p.Id is not ("drifter_battleship" or "wormhole_transmission_relay")), p => Assert.NotNull(authority.LootTable(p.LootTableId)));
 
         var small = authority.LootTable("loot_belt_normal_small")!;
         Assert.Equal(("rule", 1, 3, 0.22, false), (small.Mode, small.MinEntries, small.MaxEntries, small.EmptyChance, small.AllowDuplicates));

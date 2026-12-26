@@ -63,6 +63,32 @@ public sealed class TeleportCommandTests
         return relocation;
     }
 
+    [Theory]
+    [InlineData("/moveme 30004759")]
+    [InlineData("/moveme 1dq1-a")]
+    public async Task Move_me_dispatch_accepts_the_ID_and_name_of_a_listed_system(string command)
+    {
+        var relocation = new FakeRelocation();
+        var system = new GmSolarSystem(30004759, "1DQ1-A");
+        relocation.Systems["30004759"] = system;
+        relocation.Systems[system.Name] = system;
+        var registry = new ServiceRegistry();
+        registry.Register(new SlashService(new ShipHealthCommands(null!, null!, () => 0),
+            teleport: new TeleportCommands(relocation, moveMeLocations: () => [system.Name])));
+        var session = Rig.Session(1001);
+        session.Set("accountRole", new Eve.Marshal.PyLong(GameMasterRoles.Qa));
+
+        var answer = await registry.Lookup("slash")!.CallAsync(new ServiceCall
+        {
+            Method = "SlashCmd",
+            Args = [new Eve.Marshal.PyStr(command)],
+            Session = session,
+        });
+
+        Assert.Equal(new Eve.Marshal.PyStr("Moved to 1DQ1-A."), answer);
+        Assert.Equal((session.SessionId, new GmDestination(system.Id, system.Name)), Assert.Single(relocation.Moves));
+    }
+
     [Fact]
     public async Task Solar_without_a_name_gives_the_usage()
     {

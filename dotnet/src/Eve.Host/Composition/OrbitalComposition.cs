@@ -66,6 +66,10 @@ internal sealed partial class CharacterServicesComposition
                 return (await structureStore.GetAsync(connection, null, id, false, token))?.Snapshot.ReinforceHour ?? SkyhookRules.DefaultExitHour;
             },
             WindowChanged = (hook, transition) => PublicGateway.SkyhookGateway.PublishWindow(notices, spaceSessions, hook, transition),
+            SystemChanged = system => skyhookGateway?.PublishSystem(system),
+            CanTakeFromGroup = async (character, group, token) =>
+                await characters.GetAsync(character, token) is { } pilot &&
+                await accessGroups.GroupSummaryAsync(new(character, pilot.CorporationId, pilot.AllianceId ?? 0), group, token) is not null,
             ReagentsChanged = hook =>
             {
                 if (reagentDefinitions.TryGetValue(hook.PlanetId, out var definition))
@@ -114,9 +118,9 @@ internal sealed partial class CharacterServicesComposition
             long.TryParse(Env(name, ""), NumberStyles.None, CultureInfo.InvariantCulture, out var set) ? set * 1000 : seconds * 1000;
     }
 
-    private async Task<PyValue> CallSkyhookComponentAsync(ClientSession session, long itemId, string method, IReadOnlyList<PyValue> arguments, CancellationToken cancellationToken)
+    internal static async Task<PyValue> CallSkyhookComponentAsync(SkyhookService? service, ClientSession session, long itemId, string method, IReadOnlyList<PyValue> arguments, CancellationToken cancellationToken)
     {
-        if (skyhooks is not { } service)
+        if (service is null)
             return PyNone.Instance;
         if (method == "IsCharacterAuthorised")
             return session.CharacterId is { } character && service.Get(itemId) is { } hook

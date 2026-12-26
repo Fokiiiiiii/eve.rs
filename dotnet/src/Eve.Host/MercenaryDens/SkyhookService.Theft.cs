@@ -49,7 +49,7 @@ public sealed partial class SkyhookService
         if (previous is null || now >= previous.EndMs)
         {
             var item = previous?.ItemId ?? await _world.Ships.AllocateSiloIdAsync(token);
-            next = SkyhookSilo.Schedule(item, now, await HourAsync(id, token));
+            next = SkyhookSilo.Schedule(item, now, hook.Settings?.ReinforceHour ?? await HourAsync(id, token));
         }
         else if (previous.Opened != (hook.Producing && previous.Open(now)))
             next = previous with { Opened = !previous.Opened, Shield = 1 };

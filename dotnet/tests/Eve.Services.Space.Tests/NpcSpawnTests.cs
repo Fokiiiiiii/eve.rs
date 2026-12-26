@@ -1,3 +1,5 @@
+using Eve.Marshal;
+using Eve.Services.Slash;
 using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
@@ -13,6 +15,29 @@ public class NpcSpawnTests
         var oid = await rig.BindShipAsync(session);
         await rig.ShipCallAsync(session, "Undock", oid, new Eve.Marshal.PyLong(session.GetInt("shipid")!.Value), Eve.Marshal.PyBool.False);
         return (rig, character, session);
+    }
+
+    [PgFact]
+    public async Task Entity_deploy_dispatch_sends_the_armed_Drifter_to_the_simulation()
+    {
+        const int typeId = 34495;
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        session.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
+        rig.Registry.Register(new SlashService(new ShipHealthCommands(null!, null!, () => rig.Now),
+            entity: new EntityCommands(new ItemTypeNames(new Eve.Sde.SdeReader(rig.Source)), rig.Space.SpawnEntitiesAsync)));
+
+        var answer = await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr("/entity deploy 1 34495"));
+
+        var spawn = Assert.Single(rig.Sim.Heard.OfType<SimSpawn>());
+        Assert.Contains(spawn.Ship.ShipId.ToString(System.Globalization.CultureInfo.InvariantCulture), Assert.IsType<PyStr>(answer).Value);
+        Assert.Equal(typeId, spawn.Ship.TypeId);
+        Assert.Equal(character.ShipId, spawn.AnchorShipId);
+        Assert.Equal("wormhole drifter", spawn.Behavior);
+        Assert.False(spawn.Identity.Hull);
+        Assert.True(Assert.Single(spawn.Identity.Weapons).RawDamage.Sum() > 0);
+        Assert.True(spawn.Ship.MaxLockedTargets > 0);
+        Assert.Equal(1, await rig.Space.RemoveAsync([spawn.Ship.ShipId], CancellationToken.None));
     }
 
     [PgFact]

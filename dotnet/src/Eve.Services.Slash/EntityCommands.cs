@@ -8,7 +8,7 @@ namespace Eve.Services.Slash;
 /// (SDE category 11: the NPC ship groups such as the Blood Raider frigate) in space around the pilot's ship, as <c>/spawn</c> makes ship hulls. The entities are
 /// the spawned NPCs <c>/unspawn</c> and <c>/nuke</c> take out again.
 /// </summary>
-public sealed class EntityCommands(ItemTypeNames names, ISpaceSpawns spawns)
+public sealed class EntityCommands(ItemTypeNames names, Func<ClientSession, int, int, CancellationToken, Task<SpawnResult>> deploy)
 {
     public const string DeployUsage = "Usage: /entity deploy <amount> <entity type|typeID>";
     private const int EntityCategory = 11;
@@ -31,7 +31,7 @@ public sealed class EntityCommands(ItemTypeNames names, ISpaceSpawns spawns)
         var entry = named.Count == 1 ? named[0] : (await names.FindAsync(type, cancellationToken)).Type!;
         if (entry.CategoryId != EntityCategory)
             return $"{entry.Name} is not an entity type. /entity deploy makes entities only.";
-        var made = await spawns.SpawnHullsAsync(session, entry.TypeId, amount, 0, cancellationToken);
+        var made = await deploy(session, entry.TypeId, amount, cancellationToken);
         return made.Error switch
         {
             SpawnResult.NotInSpace => "You must be in space before using /entity.",

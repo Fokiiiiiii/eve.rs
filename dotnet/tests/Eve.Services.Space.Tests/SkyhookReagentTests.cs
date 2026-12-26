@@ -3,6 +3,8 @@ using Eve.Host.MercenaryDens;
 using Eve.Host.PublicGateway;
 using Eve.Host;
 using Eve.Marshal;
+using Eve.Planets;
+using Eve.Services.Planets;
 using Eve.Ships;
 using Eve.Space;
 
@@ -227,6 +229,123 @@ public sealed class SkyhookReagentTests
         var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
         Assert.Equal(SkyhookRules.WreckTypeId, wreck.Kind.TypeId);
         Assert.Equal(wreck.WreckId, Assert.Single(await rig.SpaceItems.InSystemAsync(SystemId)).ItemId);
+    }
+
+    [PgFact]
+    public async Task An_ordinary_corporation_deploys_configures_and_extracts_from_the_same_skyhook()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var (corporationSchema, sovereigntySchema) = ($"sdc_{suffix}", $"sds_{suffix}");
+        rig.KeepSchemas([corporationSchema, sovereigntySchema]);
+        await CorporationStore.MigrateAsync(rig.Source, corporationSchema);
+        await SovDevelopmentIndex.MigrateAsync(rig.Source, sovereigntySchema);
+        var corporations = new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.WalletTransactions, rig.Skills,
+            () => rig.Now, corporationSchema);
+        var created = await rig.NewCharacterAsync();
+        var (character, ship) = (created.CharacterId, created.ShipId);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var system = rig.Systems.Get(SystemId)!;
+            await rig.Characters.SetLocationAsync(connection, transaction, character, SystemId, system.ConstellationId, system.RegionId);
+            await rig.Skills.GrantAsync(connection, transaction, character, [new Eve.Skills.CharacterSkill(3363, 1, 1_000)]);
+            await rig.WalletTransactions.AdjustAsync(connection, transaction, character, 1_000_000_000m, 0, 10, "", rig.Now, $"deploy:{character}");
+            await transaction.CommitAsync();
+        }
+
+        var corporation = await corporations.CreateAsync(character, new NewCorporation("Deployment Test", "DPLY", "", "", 0), $"found:{character}");
+        Assert.NotNull(await rig.Ships.CreateInShipCargoAsync(character, ship, SkyhookRules.TypeId, 1));
+        var item = (await rig.Items.InContainerAsync(ship)).Single(value => value.TypeId == SkyhookRules.TypeId).Id;
+        var session = await rig.SessionAsync(created);
+        await rig.ShipCallAsync(session, "Undock", await rig.BindShipAsync(session), new PyLong(ship), PyBool.False);
+        session.Set("solarsystemid", new PyInt(SystemId));
+        session.Set("solarsystemid2", new PyInt(SystemId));
+        var shipBound = await rig.BindShipInSpaceAsync(session);
+        var parkBound = await rig.BindBeyonceAsync(session);
+
+        var planet = new PlanetBody(Planet, 12, SystemId, 6_000_000, 1, 1e11, 0, 0);
+        rig.Sim.PositionAnswers[ship] = [planet.X, 0, -2 * planet.Radius - 50_000];
+        var store = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
+        var hub = new NoticeHub();
+        var subscriber = hub.Subscribe(null);
+        subscriber.Character = character;
+        SkyhookGateway gateway = null!;
+        var service = new SkyhookService(store, world, new SkyhookSources(
+            (_, _) => Task.FromResult<IReadOnlyList<PlanetBody>>([planet]), (_, _) => Task.FromResult(false),
+            (_, _) => Task.FromResult<long?>(null), (_, _) => Task.FromResult(0L), (_, _, _) => Task.CompletedTask,
+            (_, _, _, _, _, _) => Task.CompletedTask)
+        {
+            Reagents = new Dictionary<long, SkyhookReagentDefinition> { [Planet] = Definition },
+            SystemChanged = system => gateway.PublishSystem(system),
+        });
+        var routes = new Dictionary<string, GatewayHandler>();
+        gateway = new SkyhookGateway(service, rig.CharacterSessions, 3_396_210, () => rig.Now, hub, rig.Space);
+        gateway.Register(routes);
+        rig.Containers.LaunchOrbital = (who, id, _, _, token) => service.DeployAsync(who, id, token);
+        rig.Beyonce.CallSkyhook = (who, id, method, args, token) =>
+            CharacterServicesComposition.CallSkyhookComponentAsync(service, who, id, method, args, token);
+        rig.Registry.Register(new PlanetOrbitalRegistryService(null!, () => rig.Now,
+            (id, _) => Task.FromResult(service.GetOrbitalSettings(id)), service.UpdateOrbitalSettingsAsync,
+            (_, _, _) => Task.FromResult(false)));
+
+        Assert.DoesNotContain(ProtoReader.Fields((await GetLocal()).Payload), field => field.Number == 2);
+        var dropped = Assert.IsType<PyDict>(await rig.RegisteredCallAsync(session, shipBound, "Drop", new PyList([new PyLong(item)])));
+        var id = (long)Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(Assert.Single(dropped.Entries).Value).Items)).Value;
+        Assert.Equal(corporation.Id, service.Get(id)!.CorporationId);
+        Assert.True(subscriber.Frames.Reader.TryRead(out var frame));
+        Assert.NotNull(frame);
+        var notice = SkillPlanWire.Message(frame.AsMemory(5), 5)!.Value;
+        Assert.EndsWith("AllInSolarSystemNotice",
+            System.Text.Encoding.UTF8.GetString(SkillPlanWire.Message(notice, 1)!.Value.Span));
+        var snapshot = SkillPlanWire.Message(notice, 2)!.Value;
+        Assert.Equal(SystemId, SkillPlanWire.VarintOf(SkillPlanWire.Message(snapshot, 2)!.Value, 1));
+        var announced = SkillPlanWire.Message(snapshot, 1)!.Value;
+        Assert.Equal(id, SkillPlanWire.VarintOf(SkillPlanWire.Message(announced, 1)!.Value, 1));
+        Assert.Equal(Reagent, SkillPlanWire.VarintOf(SkillPlanWire.Message(SkillPlanWire.Message(announced, 4)!.Value, 6)!.Value, 1));
+
+        var pending = await LocalRow();
+        Assert.Equal(id, SkillPlanWire.VarintOf(SkillPlanWire.Message(pending, 1)!.Value, 1));
+        Assert.Equal(0, SkillPlanWire.VarintOf(pending, 3));
+        Assert.Equal(Reagent, SkillPlanWire.VarintOf(SkillPlanWire.Message(SkillPlanWire.Message(pending, 4)!.Value, 3)!.Value, 1));
+
+        const string registry = "planetOrbitalRegistryBroker";
+        var settings = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, registry, "GetSettingsInfo", new PyLong(id)));
+        Assert.Equal(6, settings.Items.Count);
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, registry, "UpdateSettings", new PyLong(id),
+            new PyInt(17), settings.Items[1], settings.Items[2], settings.Items[3], settings.Items[4], settings.Items[5]));
+        Assert.Equal(17, service.Get(id)!.Settings!.ReinforceHour);
+
+        rig.Now += 1_800_000 + 3_600_000;
+        await service.SettleAsync();
+        Assert.Equal(1, SkillPlanWire.VarintOf(await LocalRow(), 3));
+        rig.Sim.PositionAnswers[ship] = service.Get(id)!.Position;
+        rig.Sim.PositionAnswers[id] = service.Get(id)!.Position;
+        Assert.Same(PyBool.True, await rig.RegisteredCallAsync(session, parkBound, "CallComponentFromClient",
+            new PyLong(id), new PyStr("orbitalSkyhook"), new PyStr("IsCharacterAuthorised")));
+        Assert.Equal(new PyInt(3), await rig.RegisteredCallAsync(session, parkBound, "CallComponentFromClient",
+            new PyLong(id), new PyStr("orbitalSkyhook"), new PyStr("ExtractReagentsToShip"), new PyInt(CharacterShips.CargoFlag), new PyInt(3)));
+        Assert.Equal(3, (await rig.Items.InContainerAsync(ship)).Single(value => value.TypeId == Reagent).Quantity);
+        Assert.Equal(17, service.Get(id)!.ReagentStock!.Secured);
+
+        var reloaded = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await reloaded.LoadAsync();
+        Assert.Equal(17, reloaded.Get(id)!.Settings!.ReinforceHour);
+        Assert.Equal(17, reloaded.Get(id)!.ReagentStock!.Secured);
+
+        Task<GatewayAnswer> GetLocal()
+        {
+            const string request = "eve_public.sovereignty.skyhook.api.GetAllLocalRequest";
+            return routes[request](new GatewayRequest([], request, [], character), CancellationToken.None);
+        }
+
+        async Task<ReadOnlyMemory<byte>> LocalRow()
+        {
+            var answer = await GetLocal();
+            Assert.Equal(200u, answer.StatusCode);
+            return SkillPlanWire.Message(answer.Payload, 2)!.Value;
+        }
     }
 
     [PgFact]

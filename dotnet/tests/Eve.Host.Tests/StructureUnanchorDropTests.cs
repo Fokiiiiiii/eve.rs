@@ -209,6 +209,96 @@ public sealed class StructureUnanchorDropTests
     }
 
     [PgFact]
+    public async Task A_locked_blueprint_does_not_stop_the_destruction_and_drops_unlocked()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        var blueprint = await CreateLockedBlueprintAsync(fixture, 90000001);
+
+        var drop = await fixture.CompleteDestructionAsync();
+
+        var dropped = (await fixture.Items.GetAsync(blueprint))!;
+        Assert.Equal((drop!.FittingsContainerItemId, false), (dropped.LocationId, dropped.BlueprintLocked));
+    }
+
+    [PgFact]
+    public async Task The_asset_safety_wrap_of_a_destruction_takes_a_locked_blueprint_with_its_lock()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        var blueprint = await CreateLockedBlueprintAsync(fixture, 140_000_001);
+        var (model, schemas) = await RealWrapAsync(fixture);
+        try
+        {
+            await fixture.CompleteDestructionAsync(StructureDestructionLootAuthority.WrapWith(() => model));
+
+            var wrapped = (await fixture.Items.GetAsync(blueprint))!;
+            Assert.True(wrapped.BlueprintLocked);
+            Assert.NotEqual(StructureId, wrapped.LocationId);
+            Assert.Equal(140_000_001, (await fixture.Items.GetAsync(wrapped.LocationId))!.OwnerId);
+        }
+        finally
+        {
+            await using var connection = await fixture.Source.OpenConnectionAsync();
+            foreach (var schema in schemas)
+            {
+                await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE", connection);
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Unanchoring_hands_over_the_goods_of_visitors()
+    {
+        const long visitor = 140_000_002;
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        long goods;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            goods = await fixture.Items.CreateAsync(connection, transaction,
+                new NewItem(Tritanium, visitor, StructureId, ItemFlags.Hangar, Quantity: 500));
+            await transaction.CommitAsync();
+        }
+        var asked = new List<(long Owner, bool Corporation)>();
+        var authority = new StructureUnanchorDropAuthority(fixture.Items, fixture.SpaceItems, fixture.Statics,
+            new StructureDestructionLootAuthority(fixture.Items, fixture.SpaceItems, fixture.Statics, (_, _, _, _, owner, corporation, _) =>
+            {
+                asked.Add((owner, corporation));
+                return Task.FromResult(Eve.Services.Core.AssetSafetyActionState.AssetSafetyUnavailable);
+            }));
+
+        StructureUnanchorDrop drop;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            drop = await authority.CompleteAsync(connection, transaction, (await fixture.Structures.GetAsync(connection, transaction, StructureId, true))!);
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal([(visitor, false)], asked);
+        Assert.True(drop.GoodsContainerItemId > 0);
+        var left = (await fixture.Items.GetAsync(goods))!;
+        Assert.Equal((visitor, drop.GoodsContainerItemId, 500L), (left.OwnerId, left.LocationId, left.Quantity));
+        Assert.Empty(await fixture.Items.InContainerAsync(StructureId));
+        Assert.NotNull(await fixture.SpaceItems.GetAsync(drop.GoodsContainerItemId));
+    }
+
+    private static async Task<long> CreateLockedBlueprintAsync(Fixture fixture, long owner)
+    {
+        const int blueprintType = 681;
+        await using var connection = await fixture.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var blueprint = await fixture.Items.CreateAsync(connection, transaction,
+            new NewItem(blueprintType, owner, StructureId, ItemFlags.Hangar, Quantity: 1, Singleton: true));
+        await fixture.Items.SetJobBlueprintLockedAsync(connection, transaction, owner, blueprint, blueprintType, StructureId, ItemFlags.Hangar, false, true);
+        await transaction.CommitAsync();
+        return blueprint;
+    }
+
+    [PgFact]
     public async Task Destruction_wraps_each_owner_first_and_loots_only_what_the_wrap_leaves()
     {
         await using var fixture = await Fixture.CreateAsync();

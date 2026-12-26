@@ -42,6 +42,29 @@ public sealed class IndustryReadyTests
     }
 
     [Fact]
+    public async Task The_jobs_of_a_facility_that_goes_away_end_and_unlock_their_blueprints()
+    {
+        var (rig, owner, job) = await InstallAsync();
+        await using var _ = rig;
+        var blueprint = Assert.Single(await rig.Items(owner, Blueprint));
+        Assert.True(blueprint.BlueprintLocked);
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            Assert.Equal(pass == 0 ? 1 : 0, await rig.ReadyJobs.EndFacilityJobsAsync(connection, transaction, rig.ItemStore, rig.Station.Id, default));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(102, (await rig.JobRow(job)).Status);
+        Assert.False((await rig.Blueprint(blueprint.Id)).BlueprintLocked);
+        rig.Now += (ManufacturingSeconds + 1) * 1000L;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(102, (await rig.JobRow(job)).Status);
+    }
+
+    [Fact]
     public async Task Readiness_is_idempotent_a_second_run_changes_nothing()
     {
         var (rig, _, job) = await InstallAsync();

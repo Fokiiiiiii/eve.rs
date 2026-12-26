@@ -525,4 +525,130 @@ public sealed class RafflePersistenceTests
             }
         }
     }
+
+    [Fact]
+    public async Task A_raffle_without_its_prize_refunds_its_buyers_and_does_not_stop_the_others()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var inventory = "rf_lost_i_" + suffix;
+        var wallet = "rf_lost_w_" + suffix;
+        var raffle = "rf_lost_r_" + suffix;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await PgItemStore.MigrateAsync(source, inventory);
+            await PgWalletStore.MigrateAsync(source, wallet);
+            var items = new PgItemStore(source, inventory);
+            var wallets = new PgWalletStore(source, wallet);
+            var store = new RaffleProxyStore(source, items, new WalletTransactions(source, wallet), schema: raffle);
+            await store.MigrateAsync();
+            const long owner = 90000501, buyer = 90000502, station = 60003760;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var raffles = new List<(long RaffleId, long ItemId)>();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.OpenAsync(connection, transaction, owner, 0m, 0);
+                await wallets.OpenAsync(connection, transaction, buyer, 1000m, 0);
+                for (var index = 0; index < 3; index++)
+                {
+                    var itemId = await items.CreateAsync(connection, transaction, new NewItem(587, owner, station, ItemFlags.Hangar, 1));
+                    await items.PutInRaffleEscrowAsync(connection, transaction, itemId, owner, station);
+                    await using var insert = new NpgsqlCommand($"""
+                        INSERT INTO {raffle}.raffle_records
+                            (owner_id,item_id,type_id,location_id,ticket_count,ticket_price,created_at_ms,expires_at_ms,status)
+                        VALUES ({owner},{itemId},587,{station},8,125,{now},{now + 1000},6) RETURNING raffle_id
+                        """, connection, transaction);
+                    raffles.Add(((long)(await insert.ExecuteScalarAsync())!, itemId));
+                }
+                await transaction.CommitAsync();
+            }
+            foreach (var (raffleId, _) in raffles)
+                await store.BuyTicketsAsync(raffleId, buyer, [0], now);
+            Assert.Equal(625m, (await wallets.GetAsync(buyer))!.Isk);
+            await using (var lose = source.CreateCommand($"DELETE FROM {inventory}.items WHERE id={raffles[0].ItemId}"))
+                Assert.Equal(1, await lose.ExecuteNonQueryAsync());
+
+            // a prize that is not there sells no more tickets
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => store.BuyTicketsAsync(raffles[0].RaffleId, buyer, [1], now));
+            Assert.Equal("raffles.TicketUnavailableError", refused.Message);
+            await store.ExpireDueAsync(now + 1000);
+
+            Assert.Equal(1000m, (await wallets.GetAsync(buyer))!.Isk);
+            await using var open = source.CreateCommand($"SELECT count(*) FROM {raffle}.raffle_records WHERE status<>9");
+            Assert.Equal(0L, await open.ExecuteScalarAsync());
+            Assert.Equal(ItemFlags.Hangar, (await items.GetAsync(raffles[1].ItemId))!.Flag);
+        }
+        finally
+        {
+            foreach (var schema in new[] { raffle, inventory, wallet })
+            {
+                await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Raffles_at_a_place_that_goes_away_end_before_their_time_and_release_their_prizes()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var inventory = "rf_gone_i_" + suffix;
+        var wallet = "rf_gone_w_" + suffix;
+        var raffle = "rf_gone_r_" + suffix;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await PgItemStore.MigrateAsync(source, inventory);
+            await PgWalletStore.MigrateAsync(source, wallet);
+            var items = new PgItemStore(source, inventory);
+            var wallets = new PgWalletStore(source, wallet);
+            var store = new RaffleProxyStore(source, items, new WalletTransactions(source, wallet), schema: raffle);
+            await store.MigrateAsync();
+            const long owner = 90000601, buyer = 90000602, structure = 1_030_000_000_001;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var raffles = new List<(long RaffleId, long ItemId)>();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.OpenAsync(connection, transaction, owner, 0m, 0);
+                await wallets.OpenAsync(connection, transaction, buyer, 2000m, 0);
+                for (var index = 0; index < 2; index++)
+                {
+                    var itemId = await items.CreateAsync(connection, transaction, new NewItem(587, owner, structure, ItemFlags.Hangar, 1));
+                    await items.PutInRaffleEscrowAsync(connection, transaction, itemId, owner, structure);
+                    await using var insert = new NpgsqlCommand($"""
+                        INSERT INTO {raffle}.raffle_records
+                            (owner_id,item_id,type_id,location_id,ticket_count,ticket_price,created_at_ms,expires_at_ms,status)
+                        VALUES ({owner},{itemId},587,{structure},8,125,{now},{now + 86_400_000},6) RETURNING raffle_id
+                        """, connection, transaction);
+                    raffles.Add(((long)(await insert.ExecuteScalarAsync())!, itemId));
+                }
+                await transaction.CommitAsync();
+            }
+            await store.BuyTicketsAsync(raffles[0].RaffleId, buyer, [0, 1], now);
+            await store.BuyTicketsAsync(raffles[1].RaffleId, buyer, [0, 1, 2, 3, 4, 5, 6, 7], now); // sold out: won, not yet claimed
+
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                Assert.Equal(2, await store.EndAtLocationAsync(connection, transaction, structure, now));
+                await transaction.CommitAsync();
+            }
+
+            Assert.Equal(1000m, (await wallets.GetAsync(buyer))!.Isk);
+            var returned = (await items.GetAsync(raffles[0].ItemId))!;
+            var won = (await items.GetAsync(raffles[1].ItemId))!;
+            Assert.Equal((owner, ItemFlags.Hangar), (returned.OwnerId, returned.Flag));
+            Assert.Equal((buyer, ItemFlags.Hangar), (won.OwnerId, won.Flag));
+        }
+        finally
+        {
+            foreach (var schema in new[] { raffle, inventory, wallet })
+            {
+                await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
 }

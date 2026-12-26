@@ -430,6 +430,44 @@ public sealed class IndustryJobPersistenceTests
     }
 
     [Fact]
+    public async Task An_assembled_item_is_never_consumed_as_material()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 85);
+        var assembled = await rig.CreateItem(new NewItem(Material, owner, rig.Station.Id, ItemFlags.Hangar, 1, true));
+
+        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Install(owner, blueprint, IndustryRules.Manufacturing));
+        Assert.Equal(0, await rig.JobCount());
+
+        await rig.Give(owner, Material, 1);
+        await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+
+        Assert.Equal((assembled, true), await rig.Items(owner, Material) is [var left] ? (left.Id, left.Singleton) : default);
+    }
+
+    [Theory]
+    [InlineData(5_000)] // 5,000 runs of 10 minutes: the last one starts after more than 30 days
+    [InlineData(1_000_001)]
+    [InlineData(int.MaxValue)]
+    public async Task Jobs_longer_than_the_client_allows_are_refused_without_side_effects(int runs)
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner(1_000_000_000_000m);
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 200_000_000_000);
+        var balanceBefore = await rig.Balance(owner);
+
+        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.Install(owner, blueprint, IndustryRules.Manufacturing, runs: runs));
+
+        Assert.Equal(0, await rig.JobCount());
+        Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
+        Assert.Equal(balanceBefore, await rig.Balance(owner));
+        Assert.Equal(200_000_000_000, await rig.Quantity(owner, Material));
+    }
+
+    [Fact]
     public async Task Insufficient_materials_refuse_the_install_without_charging_or_locking()
     {
         await using var rig = await IndustryRig.CreateAsync();

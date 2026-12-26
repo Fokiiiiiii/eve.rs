@@ -53,7 +53,7 @@ public partial class HostServerTests
             registry.Register(new DynamicResourceCacheMgrService(
                 listSystems: _ => ValueTask.FromResult<IReadOnlyList<EssMgrSystemData>>(resourceSystems),
                 listDbsSystems: _ => ValueTask.FromResult<IReadOnlyList<DynamicBountyMapEntry>>(bountySystems)));
-        });
+        }, sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Content)));
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
         await front.SendAsync(open);

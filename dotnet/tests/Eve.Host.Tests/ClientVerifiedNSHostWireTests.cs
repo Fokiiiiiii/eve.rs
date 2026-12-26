@@ -177,7 +177,7 @@ public partial class HostServerTests
     [Fact]
     public async Task Abyssal_content_tool_calls_keep_the_evejs_rejected_method_none_reply_over_host_wire()
     {
-        Start();
+        Start(sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Qa)));
         var (front, open) = await OpenFrontAsync();
 
         Assert.Same(PyNone.Instance, await HostRpcAsync(front, open, 1,

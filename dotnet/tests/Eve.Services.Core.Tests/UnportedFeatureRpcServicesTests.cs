@@ -21,6 +21,7 @@ public sealed class UnportedFeatureRpcServicesTests
     {
         var service = new TourneyMgrService(nowUnixMs: () => 1_700_000_000_000);
         var session = new ClientSession { SessionId = 11 };
+        session.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
         var nested = Py.Tuple(new PyStr("GetMatchSystem"), Py.Tuple());
         var result = Assert.IsType<PyTuple>(await service.MachoBindObject(
             Call("MachoBindObject", session, new PyLong(30_000_142), nested)));
@@ -28,7 +29,9 @@ public sealed class UnportedFeatureRpcServicesTests
         var oid = Assert.Single(BoundObjects.Registrations(result)).Oid;
         var call = new ServiceCall { Method = "GetMatchSystem", Args = [], Session = session, BoundObjectId = oid };
         Assert.Equal(new PyInt(30_000_142), service.GetMatchSystem(call));
-        var other = new ServiceCall { Method = "GetMatchSystem", Args = [], Session = new ClientSession { SessionId = 12 }, BoundObjectId = oid };
+        var otherSession = new ClientSession { SessionId = 12 };
+        otherSession.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
+        var other = new ServiceCall { Method = "GetMatchSystem", Args = [], Session = otherSession, BoundObjectId = oid };
         Assert.ThrowsAny<Exception>(() => service.GetMatchSystem(other));
         service.OnBoundObjectReleased(oid, session);
         Assert.ThrowsAny<Exception>(() => service.GetMatchSystem(call));

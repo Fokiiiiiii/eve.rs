@@ -1,4 +1,5 @@
 using Eve.Marshal;
+using Eve.Services;
 
 namespace Eve.Host.Tests;
 
@@ -7,7 +8,7 @@ public partial class HostServerTests
     [Fact]
     public async Task Petitioner_client_calls_return_reference_shapes_through_host_registration()
     {
-        Start();
+        Start(sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Petitionee)));
         var front = await Handshaken(await ConnectAsync());
         var open = Open();
         await front.SendAsync(open);

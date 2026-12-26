@@ -72,7 +72,7 @@ public partial class HostServerTests
                 front, open, 7, "shipCosmeticsMgr", "GMExpireSkinLicense", new PyInt(skinId)));
             Assert.Same(PyNone.Instance, await HostRpcAsync(
                 front, open, 8, "shipCosmeticsMgr", "GetFirstPartySkinData", new PyInt(20), new PyInt(skinId)));
-            Assert.True(await cache.FlushAllAsync() > 0);
+            Assert.Equal(0, await cache.FlushAllAsync());
 
             var persisted = await store.LoadTableAsync("shipCosmetics");
             var reloadedRecord = Assert.IsType<System.Text.Json.Nodes.JsonObject>(

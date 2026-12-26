@@ -679,7 +679,6 @@ public sealed class IndustryFacilityHostFlowTests
 
         var capture = new Capture();
         var session = Session(capture, characterId, role: 0);
-        session.Set("accountRole", new PyLong(GameMasterRoles.Qa));
         session.Set("stationid", new PyLong(station.Id));
         session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
         session.Set("regionid", new PyInt(station.RegionId));
@@ -706,6 +705,7 @@ public sealed class IndustryFacilityHostFlowTests
             Assert.Equal(new PyInt(4), Assert.IsType<PyTuple>(costIndex).Items[4]);
         }
 
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
         await CallAsync(fixture, "slash", "SlashCmd", new PyStr($"/giveitem {BlueprintTypeId}"));
         await CallAsync(fixture, "slash", "SlashCmd", new PyStr("/giveitem 38 3"));
         var inventory = new PgItemStore(rig.Source, rig.InventorySchema);

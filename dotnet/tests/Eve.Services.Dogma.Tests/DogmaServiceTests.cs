@@ -3,6 +3,7 @@ using Eve.Characters;
 using Eve.Dogma;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Slash;
 
 namespace Eve.Services.Dogma.Tests;
 
@@ -177,10 +178,22 @@ public class DogmaServiceTests
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync("Charge row", shipTypeId: 587);
         var session = Rig.Session(pilot.CharacterId);
+        session.Set("shipid", new PyLong(pilot.ShipId));
+        const string load = "/load me Antimatter Charge S 10";
+        session.Set("accountRole", new PyLong(0));
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(session, load));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
         Assert.StartsWith("Created and fitted", await rig.SlashAsync(session, "/fit me Light Neutron Blaster I"));
-        Assert.Equal("Loaded 10x Antimatter Charge S into your ship's modules.", await rig.SlashAsync(session, "/load me Antimatter Charge S 10"));
-        var charge = Assert.Single((await rig.Ships.LoadAsync(pilot.CharacterId))!.Charges);
+        var loaded = Assert.IsType<PyList>(await rig.SlashValueAsync(session, load));
+        var snapshot = (await rig.Ships.LoadAsync(pilot.CharacterId))!;
+        Assert.Empty(snapshot.Charges);
+        var module = Assert.Single(snapshot.Fitted);
+        session.Set("accountRole", new PyLong(0));
         var oid = await rig.BindAsync(session);
+        Assert.Same(PyNone.Instance, await rig.CallAsync(session, "LoadAmmo", oid, new PyLong(pilot.ShipId),
+            new PyList([new PyLong(module.Id)]), loaded, new PyLong(pilot.ShipId)));
+        var charge = Assert.Single((await rig.Ships.LoadAsync(pilot.CharacterId))!.Charges);
+        Assert.Equal(10, charge.Quantity);
         var info = await rig.CallAsync(session, "GetAllInfo", oid, Everything);
         var state = (PyTuple)Field(info, "shipState");
         var slots = Dict(Dict(state.Items[1]).Entries.Single().Value);

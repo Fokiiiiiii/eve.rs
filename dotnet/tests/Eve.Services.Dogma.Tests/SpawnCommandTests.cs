@@ -47,21 +47,15 @@ public class SpawnCommandTests
         }
     }
 
-    private static ClientSession Gm(ClientSession session)
-    {
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
-        return session;
-    }
-
     private static SpawnedView Ships(params (long Id, double[]? At)[] ships) =>
         new([0d, 0d, 0d], ships.Select(ship => new SpawnedShip(ship.Id, 587, ship.At)).ToArray());
 
-    private static async Task<PyValue> CallAsync(SlashService service, string command, ClientSession? session = null) =>
+    private static async Task<PyValue> CallAsync(SlashService service, string command, ClientSession session) =>
         (await ((IService)service).CallAsync(new ServiceCall
         {
             Method = "SlashCmd",
             Args = [new PyStr(command)],
-            Session = session ?? Gm(new ClientSession()),
+            Session = session,
             CallId = new PyInt(1),
         }));
 
@@ -72,7 +66,7 @@ public class SpawnCommandTests
         var fake = new FakeSpawns();
         var commands = new SpawnCommands(new ItemTypeNames(new SdeReader(source)), fake);
 
-        Assert.Equal("Select a character before using /spawn.", await commands.SpawnAsync(Gm(new ClientSession()), "Rifter", default));
+        Assert.Equal("Select a character before using /spawn.", await commands.SpawnAsync(new ClientSession(), "Rifter", default));
         Assert.Equal(SpawnCommands.SpawnUsage, await commands.SpawnAsync(Rig.Session(1001), "  ", default));
         Assert.StartsWith("Ship type not found: Nonsuch Hull.", await commands.SpawnAsync(Rig.Session(1001), "Nonsuch Hull", default));
         Assert.Equal("Tritanium is not a ship type. /spawn makes ship hulls only.", await commands.SpawnAsync(Rig.Session(1001), "Tritanium", default));
@@ -138,13 +132,16 @@ public class SpawnCommandTests
         Assert.Equal("You must be in space before using /unspawn.", await outside.UnspawnAsync(Rig.Session(1001), "range=500", default));
     }
 
-    [PgFact]
+    [Fact]
     public async Task Nuke_takes_out_every_spawned_ship_of_the_system_and_then_there_are_none()
     {
-        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Rig.Url!));
         var fake = new FakeSpawns { View = Ships((1001, null), (1002, null)) };
-        var service = new SlashService(new ShipHealthCommands(null!, null!, () => 0), spawn: new SpawnCommands(new ItemTypeNames(new SdeReader(source)), fake));
-        var pilot = Gm(Rig.Session(1001));
+        var service = new SlashService(new ShipHealthCommands(null!, null!, () => 0),
+            spawn: new SpawnCommands(null!, fake));
+        var pilot = new ClientSession { CharacterId = 1001 };
+        Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/nuke", pilot));
+        Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/unspawn range=5 only=categoryShip", pilot));
+        pilot.Set("accountRole", new PyLong(GameMasterRoles.WorldMod));
 
         Assert.Equal(new PyStr("Removed 2 NPC ships from your solar system."), await CallAsync(service, "/nuke", pilot));
         Assert.Equal(new PyStr("No spawned NPC ship is in your solar system."), await CallAsync(service, "/nuke", pilot));
@@ -155,9 +152,12 @@ public class SpawnCommandTests
     public async Task The_bare_and_slashed_spawn_names_reach_the_commands()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Rig.Url!));
-        var service = new SlashService(new ShipHealthCommands(null!, null!, () => 0), spawn: new SpawnCommands(new ItemTypeNames(new SdeReader(source)), new FakeSpawns()));
+        var service = new SlashService(new ShipHealthCommands(null!, null!, () => 0),
+            spawn: new SpawnCommands(new ItemTypeNames(new SdeReader(source)), new FakeSpawns()));
 
-        var pilot = Gm(Rig.Session(1001));
+        var pilot = new ClientSession { CharacterId = 1001 };
+        Assert.Equal(new PyStr(SlashService.NotGameMaster), await CallAsync(service, "/spawn Rifter", pilot));
+        pilot.Set("accountRole", new PyLong(GameMasterRoles.Spawn));
 
         Assert.Equal(new PyLong(9000), await CallAsync(service, "spawn Rifter", pilot));
         Assert.Equal(new PyLong(9001), await CallAsync(service, "/spawn Rifter", pilot));

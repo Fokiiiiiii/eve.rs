@@ -95,6 +95,7 @@ public sealed class CharacterRpcWireTests : IAsyncLifetime
                 session.Set("corporationID", new PyInt(90_000_001));
                 session.Set("structureid", new PyInt(700));
                 session.Set("charid", new PyInt(42));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Petitionee));
                 sessions.Enter(42, session);
                 var other = new ClientSession();
                 other.Set("charid", new PyInt(12));

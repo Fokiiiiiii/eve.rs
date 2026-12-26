@@ -33,13 +33,14 @@ public sealed class ShipSkinrNoticeDeliveryTests
         }
         Assert.True(shipIds[1] > int.MaxValue);
 
-        var session = new ClientSession { CharacterId = character };
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        var staff = new ClientSession { UserId = 1, CharacterId = character };
+        staff.Set("accountRole", new PyLong(GameMasterRoles.Gml));
         var service = Assert.IsType<ShipCosmeticsMgrRpcService>(rig.Registry.Lookup("shipCosmeticsMgr"));
         await service.CallAsync(new ServiceCall
         {
-            Method = "GiveSkin", Session = session, Args = [new PyInt(skin.SkinId)],
+            Method = "GiveSkin", Session = staff, Args = [new PyInt(skin.SkinId)],
         });
+        var session = new ClientSession { UserId = 1, CharacterId = character };
         var subscriber = rig.Gateway.Notices.Subscribe(account: 1);
         subscriber.Character = character;
         var other = rig.Gateway.Notices.Subscribe(account: 2);

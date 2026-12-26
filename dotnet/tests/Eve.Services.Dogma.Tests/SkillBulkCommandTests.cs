@@ -10,9 +10,9 @@ namespace Eve.Services.Dogma.Tests;
 /// </summary>
 public class SkillBulkCommandTests
 {
-    private static ClientSession Gm(ClientSession session)
+    private static ClientSession Gm(ClientSession session, long role)
     {
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.Set("accountRole", new PyLong(role));
         return session;
     }
 
@@ -21,7 +21,7 @@ public class SkillBulkCommandTests
     {
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync("Starter Pilot");
-        var gm = Gm(Rig.Session(pilot.CharacterId));
+        var gm = Gm(Rig.Session(pilot.CharacterId), GameMasterRoles.Qa);
         var starter = rig.Catalog.StartingSet(1)!;
         Assert.NotEmpty(starter);
         var lowered = starter.First(skill => skill.Level > 0);
@@ -32,6 +32,7 @@ public class SkillBulkCommandTests
             await transaction.CommitAsync();
         }
 
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(new ClientSession { CharacterId = pilot.CharacterId }, "/givestarterskills me"));
         var first = await rig.SlashAsync(gm, "/givestarterskills me");
         Assert.StartsWith("Gave the starting skills of race 1", first);
         var notices = Events.Of(gm).Select(notice => notice.Name).ToList();
@@ -53,8 +54,9 @@ public class SkillBulkCommandTests
     {
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync("Random Pilot");
-        var gm = Gm(Rig.Session(pilot.CharacterId));
+        var gm = Gm(Rig.Session(pilot.CharacterId), GameMasterRoles.Qa);
 
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(new ClientSession { CharacterId = pilot.CharacterId }, "/randomizeskills"));
         var reply = await rig.SlashAsync(gm, "/randomizeskills");
         Assert.StartsWith("Randomized the published skills of character(" + pilot.CharacterId + ")", reply);
         var notices = Events.Of(gm).Select(notice => notice.Name).ToList();
@@ -77,7 +79,7 @@ public class SkillBulkCommandTests
         await using var rig = await Rig.CreateAsync();
         var donor = await rig.NewCharacterAsync("Skill Donor");
         var taker = await rig.NewCharacterAsync("Skill Taker");
-        var gm = Gm(Rig.Session(donor.CharacterId));
+        var gm = Gm(Rig.Session(donor.CharacterId), GameMasterRoles.Gmh);
         var takerSession = Rig.Session(taker.CharacterId, id: 2);
         rig.SetOnline(takerSession);
         Assert.StartsWith("Gave the starting skills", await rig.SlashAsync(gm, "/givestarterskills me"));
@@ -92,7 +94,9 @@ public class SkillBulkCommandTests
             [new QueueEntry(extra.TypeId, 1)], activate: true, [donor.CharacterId, taker.CharacterId]));
 
         var callerEventCount = Events.Of(gm).Count;
-        var reply = await rig.SlashAsync(gm, $"/skillscopy \"Skill Donor\" \"Skill Taker\"");
+        const string copy = "/skillscopy \"Skill Donor\" \"Skill Taker\"";
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(new ClientSession { CharacterId = donor.CharacterId }, copy));
+        var reply = await rig.SlashAsync(gm, copy);
         Assert.StartsWith($"Copied", reply);
         Assert.Equal(callerEventCount, Events.Of(gm).Count);
         var targetNotices = Events.Of(takerSession).Select(notice => notice.Name).ToList();

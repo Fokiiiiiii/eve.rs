@@ -1,6 +1,7 @@
 using Eve.Host;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services;
 
 namespace Eve.Host.Tests;
 
@@ -9,7 +10,7 @@ public partial class HostServerTests
     [Fact]
     public async Task Petition_support_reads_and_mutations_keep_the_EveJS_wire_shapes_through_the_host()
     {
-        Start(strictRpc: true);
+        Start(strictRpc: true, sessionOpened: session => session.Set("accountRole", new PyLong(GameMasterRoles.Petitionee)));
         var (front, open) = await OpenFrontAsync();
         var kwargs = new PyDict([new(new PyStr("machoVersion"), new PyInt(1))]);
         uint callId = 0;

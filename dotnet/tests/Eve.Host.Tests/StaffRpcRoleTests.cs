@@ -150,12 +150,14 @@ public sealed class StaffRpcRoleTests
     [Theory]
     [InlineData(GameMasterRoles.Gml, "/giveitem", SlashService.NotGameMaster)]
     [InlineData(GameMasterRoles.Gmh, "/giveitem", "Usage: /giveitem <item name|typeID> [amount]")]
+    [InlineData(0L, "/setstanding", SlashService.NotGameMaster)]
+    [InlineData(GameMasterRoles.Gmh, "/setstanding", StandingCommands.Usage)]
     [InlineData(GameMasterRoles.Content, "/online", SlashService.NotGameMaster)]
     [InlineData(GameMasterRoles.WorldMod, "/online", "Select a character before using /online.")]
     public async Task Slash_roles_distinguish_item_grants_from_gm_menu_operations(long role, string command, string expected)
     {
         IService service = new SlashService(new ShipHealthCommands(null!, null!, () => 0),
-            items: new ItemCommands(null!, null!, null!, () => 0));
+            items: new ItemCommands(null!, null!, null!, () => 0), standings: new StandingCommands(null!, null!));
         var call = Call("SlashCmd", role, [new PyStr(command)]);
         call.Session.CharacterId = null;
         Assert.Equal(new PyStr(expected), await service.CallAsync(call));

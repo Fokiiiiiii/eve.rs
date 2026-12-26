@@ -6,9 +6,9 @@ namespace Eve.Services.Dogma.Tests;
 
 public class SkillAdminCommandTests
 {
-    private static ClientSession Gm(ClientSession session)
+    private static ClientSession Gm(ClientSession session, long role = GameMasterRoles.Gmh)
     {
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.Set("accountRole", new PyLong(role));
         return session;
     }
 
@@ -49,8 +49,13 @@ public class SkillAdminCommandTests
         await GrantAsync(rig, caller.CharacterId, Skill(rig, 3300, 4));
         await GrantAsync(rig, target.CharacterId, Skill(rig, 3300, 1), Skill(rig, 3301, 0));
 
+        var ordinary = new ClientSession { CharacterId = caller.CharacterId };
+        var give = $"/giveskill {target.CharacterId} Gunnery 3";
+        const string remove = "/removeskill \"Skill Target\" Gunnery";
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(ordinary, give));
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(ordinary, remove));
         Assert.StartsWith($"Set Gunnery(3300) for character({target.CharacterId})",
-            await rig.SlashAsync(callerSession, $"/giveskill {target.CharacterId} Gunnery 3"));
+            await rig.SlashAsync(callerSession, give));
         Assert.Equal(4, Assert.Single(await rig.Skills.ForCharacterAsync(caller.CharacterId), skill => skill.TypeId == 3300).Level);
         Assert.Equal(3, Assert.Single(await rig.Skills.ForCharacterAsync(target.CharacterId), skill => skill.TypeId == 3300).Level);
         Assert.Empty(Events.Of(callerSession));
@@ -65,7 +70,7 @@ public class SkillAdminCommandTests
         Assert.Contains("OnNewSkillQueueSaved", Events.Of(targetSession).Select(notice => notice.Name));
 
         Assert.Equal($"Removed Gunnery(3300) from character({target.CharacterId}).",
-            await rig.SlashAsync(callerSession, "/removeskill \"Skill Target\" Gunnery"));
+            await rig.SlashAsync(callerSession, remove));
         Assert.DoesNotContain(await rig.Skills.ForCharacterAsync(target.CharacterId), skill => skill.TypeId == 3300);
         var removed = Events.Of(targetSession);
         Assert.Equal("OnServerSkillsRemoved", removed[0].Name);
@@ -147,7 +152,7 @@ public class SkillAdminCommandTests
         {
             var target = await rig.NewCharacterAsync("Random Target");
             var targetAccount = await AccountOfAsync(rig, target.CharacterId);
-            var session = Gm(Rig.Session(target.CharacterId));
+            var session = Gm(Rig.Session(target.CharacterId), GameMasterRoles.Qa);
             var published = rig.Catalog.Skills.Where(skill => skill.Published)
                 .Select(skill => new CharacterSkill(skill.TypeId, SkillPoints.MaxLevel, SkillPoints.At(skill.Rank, SkillPoints.MaxLevel)))
                 .ToList();

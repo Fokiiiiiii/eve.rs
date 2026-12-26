@@ -32,7 +32,7 @@ public partial class HostServerTests
         var relations = new RelationStore(source, scheduler, events, relationSchema);
         ClientSession? hostSession = null;
         var commands = new StandingCommands(
-            new TestStandingDirectory(ownerId),
+            new TestStandingDirectory(ownerId, characterId),
             relations,
             (character, owner, standing) => StandingSetNotification.Send(hostSession, character, owner, standing));
         Start(
@@ -43,12 +43,13 @@ public partial class HostServerTests
                 hostSession = session;
                 session.CharacterId = characterId;
                 session.Set("charid", new PyLong(characterId));
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
             });
         var (front, open) = await OpenFrontAsync();
 
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(
-            Packets.Call(open, 1, "slash", "SlashCmd", [new PyStr("/setstanding 2.5 500001")]))));
+            Packets.Call(open, 1, "slash", "SlashCmd",
+                [new PyStr("/setstanding \"500001\" 900001 2.5 \"Standing adjustment\"")]))));
         var notice = await ReadStandingNotificationAsync(front);
         var response = Assert.IsType<Send>(await front.ReceiveAsync());
         Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(response.Payload))).Type);
@@ -73,7 +74,7 @@ public partial class HostServerTests
         }));
     }
 
-    private sealed class TestStandingDirectory(long ownerId) : IStandingDirectory
+    private sealed class TestStandingDirectory(long ownerId, long characterId) : IStandingDirectory
     {
         public Task<StandingOwner?> FindOwnerAsync(string token, CancellationToken cancellationToken) =>
             Task.FromResult<StandingOwner?>(token == ownerId.ToString(CultureInfo.InvariantCulture)
@@ -84,9 +85,9 @@ public partial class HostServerTests
             Task.FromResult<IReadOnlyList<StandingOwner>>([new(ownerId, "Owner", IsFaction: true)]);
 
         public Task<long?> FindCharacterAsync(string token, CancellationToken cancellationToken) =>
-            Task.FromResult<long?>(null);
+            Task.FromResult<long?>(token == characterId.ToString(CultureInfo.InvariantCulture) ? characterId : null);
 
-        public Task<string?> CharacterNameAsync(long characterId, CancellationToken cancellationToken) =>
+        public Task<string?> CharacterNameAsync(long id, CancellationToken cancellationToken) =>
             Task.FromResult<string?>(null);
     }
 

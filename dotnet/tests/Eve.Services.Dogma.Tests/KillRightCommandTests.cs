@@ -11,7 +11,7 @@ public class KillRightCommandTests
 {
     private static ClientSession Gm(ClientSession session)
     {
-        session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
         return session;
     }
 
@@ -23,7 +23,9 @@ public class KillRightCommandTests
         var target = await rig.NewCharacterAsync("Right Target");
         var gm = Gm(Rig.Session(owner.CharacterId));
 
-        var reply = await rig.SlashAsync(gm, "/killright \"Right Target\"");
+        const string command = "/killright \"Right Target\"";
+        Assert.Equal(SlashService.NotGameMaster, await rig.SlashAsync(new ClientSession { CharacterId = owner.CharacterId }, command));
+        var reply = await rig.SlashAsync(gm, command);
 
         Assert.StartsWith("Made kill right ", reply);
         var right = Assert.Single(await rig.Crimewatch.KillRightsOfAsync(owner.CharacterId));

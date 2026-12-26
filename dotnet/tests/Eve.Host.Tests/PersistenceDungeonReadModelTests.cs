@@ -83,7 +83,7 @@ public sealed class PersistenceDungeonReadModelTests
             (_, _) => Task.FromResult<IReadOnlyList<ContentInstance>>([]),
             (_, _) => Task.FromResult(new JsonObject()), () => 0);
         var service = new DungeonService(model.ReadEditorCatalogAsync, model.ReadRoomObjectPaletteAsync);
-        var result = await service.CallAsync(Request("DEGetRoomObjectPaletteData"));
+        var result = await service.CallAsync(Request("DEGetRoomObjectPaletteData", GameMasterRoles.Content));
         var palette = Assert.IsType<PyDict>(MarshalCodec.Decode(MarshalCodec.Encode(result)));
         var group = Assert.Single(palette.Entries);
         Assert.Equal(Py.Tuple(new PyInt(10), new PyBytes("Gate"u8.ToArray())), group.Key);
@@ -174,7 +174,7 @@ public sealed class PersistenceDungeonReadModelTests
         Assert.Empty(Assert.IsType<PyDict>(catalog.RoomObjectPaletteData).Entries);
 
         var dungeonService = new DungeonService(readModel.ReadEditorCatalogAsync);
-        var dungeonRows = Assert.IsType<PyList>(await dungeonService.CallAsync(Request("DEGetDungeons")));
+        var dungeonRows = Assert.IsType<PyList>(await dungeonService.CallAsync(Request("DEGetDungeons", GameMasterRoles.Content)));
         Assert.Single(dungeonRows.Items);
 
         var snapshot = await readModel.ReadCacheSnapshotAsync(CancellationToken.None);
@@ -242,12 +242,12 @@ public sealed class PersistenceDungeonReadModelTests
         return new SdeRow(key, document.RootElement.Clone());
     }
 
-    private static ServiceCall Request(string method) => new()
+    private static ServiceCall Request(string method, long role = 0)
     {
-        Method = method,
-        Args = [],
-        Session = new ClientSession(),
-    };
+        var session = new ClientSession();
+        session.Set("accountRole", new PyLong(role));
+        return new ServiceCall { Method = method, Args = [], Session = session };
+    }
 
     private static PyValue Lookup(PyDict dictionary, long key) => dictionary.Entries
         .Single(entry => Assert.IsType<PyInt>(entry.Key).Value == key).Value;

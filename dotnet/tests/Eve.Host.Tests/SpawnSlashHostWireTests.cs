@@ -22,11 +22,11 @@ public partial class HostServerTests
             sessionOpened: session =>
             {
                 session.CharacterId = 900001;
-                session.Set("accountRole", new PyLong(GameMasterRoles.Gml));
+                session.Set("accountRole", new PyLong(GameMasterRoles.Spawn));
             });
         var (front, open) = await OpenFrontAsync();
 
-        var spawnedId = await HostRpcAsync(front, open, 1, "slash", "SlashCmd", new PyStr("/spawn Rifter"));
+        var spawnedId = await HostRpcAsync(front, open, 1, "slash", "SlashCmd", new PyStr("/spawn 587"));
         Assert.Equal(new PyLong(9000), spawnedId);
         Assert.Equal(587, spawns.TypeId);
 

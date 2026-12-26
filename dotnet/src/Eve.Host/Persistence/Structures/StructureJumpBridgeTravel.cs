@@ -51,6 +51,8 @@ internal sealed class StructureJumpBridgeTravel(
     private const decimal MaximumIskPerLiquidOzone = 2_000;
     private const string FeeReason = "Ansiblex jump bridge activation";
 
+    internal static bool IsWithinRange(double? distanceLy) => distanceLy is >= 0 and <= MaximumRangeLy + 0.000001;
+
     public async ValueTask<PyValue> TravelAsync(ServiceCall call)
     {
         var structureId = call.Arg(0) switch
@@ -126,6 +128,9 @@ internal sealed class StructureJumpBridgeTravel(
             throw Notify("That jump bridge is not linked to a reciprocal destination.");
 
         var destination = locked[travel.DestinationStructureId];
+        if (StructureStore.JumpBridgeDestination(sourceRecord.Doc) != destination.SolarSystemId ||
+            StructureStore.JumpBridgeDestination(destination.Doc) != sourceRecord.SolarSystemId)
+            throw Notify("That jump bridge is not linked to a reciprocal destination.");
         if (destination.SolarSystemId != travel.DestinationSolarSystemId || !travel.DestinationServiceOnline ||
             !await StructureServiceOnlineAsync(connection, transaction, destination.Snapshot.StructureId, call.Cancellation))
             throw Notify("The destination jump bridge service is offline.");
@@ -145,7 +150,7 @@ internal sealed class StructureJumpBridgeTravel(
             throw Notify("You cannot use an Ansiblex while warp disrupted.");
 
         var distanceLy = systems.LightYearsBetween(sourceRecord.SolarSystemId, destination.SolarSystemId);
-        if (distanceLy is > MaximumRangeLy + 0.000001)
+        if (!IsWithinRange(distanceLy))
             throw Notify("That jump bridge connection is beyond the maximum Ansiblex range.");
         var shipMass = await space.ActiveShipMassAsync(call.Session, call.Cancellation);
         if (shipMass is not { } mass || !double.IsFinite(mass) || mass <= 0)

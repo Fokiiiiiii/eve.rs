@@ -21,6 +21,7 @@ internal sealed class PersistenceShipKillmailRecorder(
     Eve.Host.Persistence.Mail.PersistenceTransactionMailbox mailbox,
     PgCharacterStore characters,
     PgCrimewatchStore crimewatch,
+    Eve.Relations.RelationStore relations,
     Func<IReadOnlyList<long>, CancellationToken, Task<IReadOnlyDictionary<long, decimal>>> readBasePrices,
     Func<long, CancellationToken, Task<double>> readSecurityStatus,
     Eve.Services.Crimewatch.PlayerBountyKills playerBountyKills,
@@ -134,6 +135,10 @@ internal sealed class PersistenceShipKillmailRecorder(
         var itemLost = ItemValue(occurred.Items, prices, destroyedOnly: false);
         var itemDestroyed = ItemValue(occurred.Items, prices, destroyedOnly: true);
         var shipPrice = prices.GetValueOrDefault(occurred.ShipTypeId);
+        var war = finalInput is null || occurred.SelfDestructed ? null : await WarReportReadModel.FindWarAsync(relations,
+            new[] { finalCorp, finalAlliance }.Where(id => id > 0).ToArray(),
+            new[] { occurred.CorporationId, occurred.AllianceId }.Where(id => id > 0).ToArray(),
+            occurred.OccurredAtMs, cancellationToken);
         var recordObject = new JsonObject
         {
             ["killID"] = killId,
@@ -156,7 +161,8 @@ internal sealed class PersistenceShipKillmailRecorder(
             ["finalWeaponTypeID"] = Positive(finalInput?.WeaponTypeId ?? 0),
             ["finalSecurityStatus"] = finalSecurityStatus,
             ["finalDamageDone"] = damage.Final,
-            ["warID"] = null,
+            ["warID"] = war is { } activeWar ? JsonValue.Create(activeWar.Id) : null,
+            ["warVictimSide"] = war?.VictimSide,
             ["iskLost"] = Math.Max(0, shipPrice + itemLost),
             ["iskDestroyed"] = Math.Max(0, shipPrice + itemDestroyed),
             ["bountyClaimed"] = bountyClaimed,

@@ -812,6 +812,26 @@ public sealed class ContentRuntime
         return instances;
     }
 
+    public async Task<IReadOnlyList<ContentInstance>> PendingWormholeRelaysAsync(
+        long[] systems, CancellationToken cancellationToken = default)
+    {
+        if (systems.Length == 0)
+            return [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = Sql.Command(connection, null, Q($$"""
+            SELECT {{InstanceColumns}} FROM {schema}.instances
+            WHERE owner = ANY($1) AND state IN ('active', 'completed')
+              AND data->>'wormholeRelay' IN ('awaitingAttack', 'drifter', 'response')
+              AND (expires_ms IS NULL OR expires_ms > $2)
+            ORDER BY id
+            """), systems, _scheduler.Now);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var pending = new List<ContentInstance>();
+        while (await reader.ReadAsync(cancellationToken))
+            pending.Add(ReadInstance(reader));
+        return pending;
+    }
+
     public Task<IReadOnlyList<ContentInstance>> ActiveByKindAsync(string kind, CancellationToken cancellationToken = default) =>
         ReadActiveAsync("kind = $1", cancellationToken, kind);
 

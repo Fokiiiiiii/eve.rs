@@ -176,13 +176,47 @@ internal sealed partial class CharacterServicesComposition
         if (type.Attributes.TryGetValue(StarbaseMinSecurityAttributeId, out var minimumSecurity) && security < minimumSecurity)
             return false;
 
-        // EveJS also requires the owning alliance's live sovereignty claim, strategic index,
-        // and powered hub upgrade for profiles whose SDE type names those requirements.
-        // Host does not yet have authoritative hub-upgrade power/fuel state (TODO.md ST-17 c),
-        // so keep such arrays listed but offline instead of exposing a false online facility.
-        return !type.Attributes.TryGetValue(StarbaseRequiredSovereigntyAttributeId, out var requiredSovereigntyLevel) || requiredSovereigntyLevel <= 0
-            ? !type.Attributes.TryGetValue(StarbaseRequiredHubUpgradeAttributeId, out var requiredHubUpgrade) || requiredHubUpgrade <= 0
-            : false;
+        var requiredUpgrade = type.Attributes.GetValueOrDefault(StarbaseRequiredHubUpgradeAttributeId);
+        var requiredLevel = type.Attributes.GetValueOrDefault(StarbaseRequiredSovereigntyAttributeId);
+        if (requiredUpgrade <= 0 && requiredLevel <= 0)
+            return true;
+        if (await corporations.GetAsync(module.CorporationId, token) is not { AllianceId: > 0 and var alliance })
+            return false;
+
+        var snapshot = await sovereigntyReadModel.ReadSnapshotAsync(token);
+        var claimAlliance = snapshot.ClaimsBySolarSystemId.GetValueOrDefault(module.SolarSystemId)?.AllianceId;
+        var hub = snapshot.HubsBySolarSystemId.GetValueOrDefault(module.SolarSystemId);
+        if (requiredLevel > 0)
+        {
+            // Claim time is written when sovereignty is captured. Older claims may only have stored index days.
+            var claimedFor = hub?.ClaimTimeFileTime is > 0 and var claimedAt
+                ? Math.Max(0, Py.FileTimeFromUnixMs(now()) - claimedAt) / TimeSpan.TicksPerDay
+                : (await sovereigntyReadModel.ReadAllDevelopmentIndicesAsync(token))
+                    .FirstOrDefault(index => index.SolarSystemId == module.SolarSystemId)?.ClaimedFor ?? 0;
+            if (!StarbaseSovereigntyLevelMet(alliance, claimAlliance, claimedFor, requiredLevel))
+                return false;
+        }
+        if (requiredUpgrade <= 0)
+            return true;
+
+        if (system.FactionId != 0 || hub is not { HubId: > 0 } || hub.AllianceId != alliance || claimAlliance != alliance)
+            return false;
+        return StarbaseHubUpgradeOnline(requiredUpgrade, cosmicSites?.Sovereignty?.UpgradesOf(module.SolarSystemId));
+    }
+
+    internal static bool StarbaseSovereigntyLevelMet(long alliance, long? claimAlliance, long claimedForDays, double requiredLevel) =>
+        alliance > 0 && alliance == claimAlliance &&
+        requiredLevel <= (claimedForDays switch { >= 100 => 5, >= 65 => 4, >= 35 => 3, >= 21 => 2, >= 7 => 1, _ => 0 });
+
+    internal static bool StarbaseHubUpgradeOnline(double requiredUpgrade, IReadOnlyCollection<int>? online)
+    {
+        // In SDE 3396210, type 24575 requires Deprecated Supercapital Construction Facilities.
+        // The modern item of the same name is type 81623 (also inventorycommon.const.typeSuperCapitalConstruction).
+        const int deprecatedSupercapitalConstruction = 2009, supercapitalConstruction = 81623;
+        if (requiredUpgrade is <= 0 or > int.MaxValue || requiredUpgrade != Math.Truncate(requiredUpgrade))
+            return false;
+        var typeId = (int)requiredUpgrade;
+        return online?.Contains(typeId == deprecatedSupercapitalConstruction ? supercapitalConstruction : typeId) == true;
     }
 
     private static IReadOnlyList<Eve.Services.Core.IndustryBonus> StarbaseAssemblyBonuses(StarbaseAssemblyProfile profile)

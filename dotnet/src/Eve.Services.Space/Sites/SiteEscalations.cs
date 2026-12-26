@@ -39,15 +39,21 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
     public static readonly TimeSpan Watch = TimeSpan.FromSeconds(5);
 
     private readonly HashSet<int> _capitals = [.. rules.ShipGroups];
-    private readonly HashSet<long> _relays = [];
+    private const string RelayField = "wormholeRelay";
+    private const string AwaitingAttack = "awaitingAttack";
+    private const string Drifter = "drifter";
+    private const string Response = "response";
+    private const string Finished = "finished";
+    private readonly Dictionary<long, long> _relays = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public void Register(EventBus events) => events.Subscribe(SubscriberName, ["content.anomaly.objective_completed", "content.signature.objective_completed"],
         (context, token) => OnObjectiveCompletedAsync(context.Event.Json(), token));
 
-    /// <summary>Brings the escalation of every site that a capital ship is near.</summary>
+    /// <summary>Restores pending relays and brings the escalation of every site that a capital ship is near.</summary>
     public async Task WatchCapitalsAsync(CancellationToken cancellationToken = default)
     {
+        await RestoreRelaysAsync(cancellationToken);
         foreach (var system in space.SystemsWithShipsOf(_capitals))
         {
             foreach (var site in await director.ActiveAsync(system, cancellationToken))
@@ -91,17 +97,57 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
         {
             return;
         }
-        await _gate.WaitAsync(cancellationToken);
+        await using (var connection = await source.OpenConnectionAsync(cancellationToken))
+        await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+        {
+            if (await content.GetForUpdateAsync(connection, transaction, site.InstanceId, cancellationToken) is not
+                { State: "active" or "completed" } locked)
+                return;
+            var data = JsonNode.Parse(locked.DataJson)!.AsObject();
+            if (data[RelayField] is null)
+                await SaveRelayStateAsync(connection, transaction, locked.Id, data, AwaitingAttack, cancellationToken);
+        }
+
+        await ReconcileRelayAsync(site, cancellationToken);
+    }
+
+    internal async Task RestoreRelaysAsync(CancellationToken cancellationToken = default)
+    {
+        foreach (var instance in await content.PendingWormholeRelaysAsync(space.SystemsWithSitePilots(), cancellationToken))
+        {
+            if (SiteRecord.Of(instance) is { } site && rules.CapitalNpcs.ContainsKey(site.TemplateId))
+                await ReconcileRelayAsync(site, cancellationToken);
+        }
+    }
+
+    private async Task ReconcileRelayAsync(SiteRecord site, CancellationToken token)
+    {
+        if (!space.HasPilotsIn(site.SolarSystemId))
+            return;
+        await _gate.WaitAsync(token);
         try
         {
-            // an event can be delivered twice
-            if (_relays.Contains(site.InstanceId)
-                || await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.RelayProfile, 1, true, cancellationToken) is not [var relay])
-            {
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (await content.GetForUpdateAsync(connection, transaction, site.InstanceId, token) is not
+                { State: "active" or "completed" } instance)
                 return;
+            var data = JsonNode.Parse(instance.DataJson)!.AsObject();
+            switch ((string?)data[RelayField])
+            {
+                case AwaitingAttack:
+                    if (_relays.TryGetValue(site.InstanceId, out var existing) && space.TracksSiteRelay(existing))
+                        return;
+                    if (await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.RelayProfile, 1, true, token,
+                            () => RecordRelayAttackAsync(site)) is [var relay])
+                        _relays[site.InstanceId] = relay;
+                    break;
+                case Drifter or Response:
+                    var profile = (string?)data[RelayField] == Response ? rules.ResponseProfile : rules.DrifterProfile;
+                    if (await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, profile, 1, false, token) is [_])
+                        await SaveRelayStateAsync(connection, transaction, site.InstanceId, data, Finished, token);
+                    break;
             }
-            _relays.Add(site.InstanceId);
-            space.OnFirstAttack(relay, () => BringDrifterAsync(site, EscalatedEarly(instance) == true));
         }
         finally
         {
@@ -109,10 +155,39 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
         }
     }
 
-    private async Task BringDrifterAsync(SiteRecord site, bool escalatedEarly)
+    private async Task RecordRelayAttackAsync(SiteRecord site)
     {
-        var response = escalatedEarly && await space.IsShipOfNearAsync(site.SolarSystemId, _capitals, site.Position, rules.RangeMeters, CancellationToken.None);
-        await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, response ? rules.ResponseProfile : rules.DrifterProfile, 1, false, CancellationToken.None);
+        var token = CancellationToken.None;
+        await _gate.WaitAsync(token);
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (await content.GetForUpdateAsync(connection, transaction, site.InstanceId, token) is not
+                { State: "active" or "completed" } instance)
+                return;
+            var data = JsonNode.Parse(instance.DataJson)!.AsObject();
+            if ((string?)data[RelayField] != AwaitingAttack)
+                return;
+
+            var stronger = EscalatedEarly(instance) == true &&
+                await space.IsShipOfNearAsync(site.SolarSystemId, _capitals, site.Position, rules.RangeMeters, token);
+            await SaveRelayStateAsync(connection, transaction, site.InstanceId, data, stronger ? Response : Drifter, token);
+            _relays.Remove(site.InstanceId);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        await ReconcileRelayAsync(site, token);
+    }
+
+    private async Task SaveRelayStateAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long instanceId, JsonObject data, string state, CancellationToken token)
+    {
+        data[RelayField] = state;
+        await content.UpdateDataAsync(connection, transaction, instanceId, data, token);
+        await transaction.CommitAsync(token);
     }
 
     private static bool? EscalatedEarly(ContentInstance instance)

@@ -12,6 +12,7 @@ using Eve.Services.Space;
 using Eve.Space;
 using Eve.Ships;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host;
@@ -74,6 +75,7 @@ public sealed class StructureAnchorAuthority
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, NewStructure, long, CancellationToken, Task<StructureTransition?>>? _anchorWithDuration;
     private readonly Func<int, CancellationToken, Task<IReadOnlyList<SimDeploymentBall>>>? _readDeploymentBalls;
     private readonly MoonResourceProfiles? _moonProfiles;
+    private readonly SolarSystemCatalog? _systems;
 
     public StructureAnchorAuthority(
         NpgsqlDataSource source, StructureStore store, StructureTimers timers, StructureRulesSource rules, DurableScheduler scheduler, EventBus events,
@@ -85,7 +87,7 @@ public sealed class StructureAnchorAuthority
         Func<ClientSession, int?>? solarSystemOf = null,
         Func<ClientSession, long?>? shipIdOf = null,
         Func<int, CancellationToken, Task<IReadOnlyList<SimDeploymentBall>>>? readDeploymentBalls = null,
-        MoonResourceProfiles? moonProfiles = null)
+        MoonResourceProfiles? moonProfiles = null, SolarSystemCatalog? systems = null)
     {
         _source = source;
         _store = store;
@@ -101,6 +103,7 @@ public sealed class StructureAnchorAuthority
         _shipIdOf = shipIdOf;
         _readDeploymentBalls = readDeploymentBalls;
         _moonProfiles = moonProfiles;
+        _systems = systems;
         _isWarping = isWarping;
         _placed = placed;
         _profiles = profiles;
@@ -170,6 +173,9 @@ public sealed class StructureAnchorAuthority
             throw MachoErrors.ThrowUserError("CantDeployBlocked", ("typeID", new PyInt(item.TypeId)));
         }
 
+        int? destinationId = item.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
+            ? ValidateJumpBridgeDestination(systemId, rules.Band, request.ExtraConfig)
+            : null;
         var profileId = await ResolveProfileIdAsync(corporationId, request.ProfileId, cancellationToken);
         var ship = await _shipPosition(session, shipId, cancellationToken);
         if (ship is not { } shipAt || shipAt.SolarSystemId != systemId)
@@ -214,7 +220,7 @@ public sealed class StructureAnchorAuthority
         }
         var structure = new NewStructure(
             structureId, item.TypeId, systemId, x, y, z, request.RotationYaw ?? 0, corporationId, allianceId, name, request.Bio.Trim(), profileId,
-            (int)weekday, (int)hour, AnchoringMs: anchoringMs);
+            (int)weekday, (int)hour, AnchoringMs: anchoringMs, JumpBridgeDestinationId: destinationId);
 
         var transition = _anchorWithDuration is null
             ? await _timers.AnchorAsync(connection, transaction, structure, cancellationToken)
@@ -372,6 +378,35 @@ public sealed class StructureAnchorAuthority
             return requested.ProfileId;
         return profiles.FirstOrDefault(profile => profile.ProfileId > 0 && profile.IsDefault)?.ProfileId
             ?? throw Notice("The corporation has no usable default structure profile.");
+    }
+
+    private int ValidateJumpBridgeDestination(int sourceId, SecurityBand sourceBand, PyValue config)
+    {
+        var fields = config switch
+        {
+            PyObject { Args: PyDict attributes } => attributes,
+            PyObjectEx { Kind: ObjectExKind.Ex1, Header: PyTuple { Items: [PyToken, PyTuple, PyDict state, ..] } } => state,
+            PyDict dictionary => dictionary,
+            _ => null,
+        };
+        var destination = fields?.Entries.FirstOrDefault(entry =>
+            entry.Key is PyStr { Value: "destinationSolarsystemID" }).Value switch
+        {
+            PyInt value => value.Value,
+            PyLong value => value.Value,
+            _ => 0,
+        };
+        if (destination is <= 0 or > int.MaxValue || destination == sourceId)
+            throw Notice("Select a different solar system for the jump bridge.");
+
+        var destinationId = (int)destination;
+        if (sourceBand != SecurityBand.NullSec || _systems?.Get(sourceId) is not { FactionId: 0 } ||
+            _systems.Get(destinationId) is not { FactionId: 0 } ||
+            _rules.RulesOf(StructureStore.AnsiblexJumpBridgeTypeId, destinationId).Band != SecurityBand.NullSec ||
+            !StructureJumpBridgeTravel.IsWithinRange(_systems.LightYearsBetween(sourceId, destinationId)))
+            throw Notice("The jump bridge destination must be in claimable null security space within five light years.");
+
+        return destinationId;
     }
 
     internal async ValueTask<long> ResolveSovereigntyAnchoringMsAsync(

@@ -13,6 +13,7 @@ using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Sde;
 using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 using Xunit;
 
@@ -66,7 +67,7 @@ public sealed class StructureAnchorTests
         public SovFwReadSnapshot SovSnapshot { get; set; } = SovFwReadSnapshot.Empty;
         public IReadOnlyList<DevelopmentIndexRecord> DevelopmentIndices { get; set; } = [];
 
-        public static async Task<Route> CreateAsync(string pgUrl, bool enableAnchorDuration = false)
+        public static async Task<Route> CreateAsync(string pgUrl, bool enableAnchorDuration = false, SolarSystemCatalog? systems = null)
         {
             var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(pgUrl));
             var sde = new SdeReader(source);
@@ -100,7 +101,7 @@ public sealed class StructureAnchorTests
                 id2 => { placed.Add(id2); return Task.CompletedTask; },
                 (_, _) => ValueTask.FromResult(route.Profiles),
                 _ => ValueTask.FromResult((route.SovSnapshot, route.DevelopmentIndices)),
-                anchorWithDuration);
+                anchorWithDuration, systems: systems);
             route = new Route(schemas, source, items, structures, scheduler, bus, authority, placed, new Sink());
             bus.Subscribe("anchor.collector", [StructureAnchorAuthority.AnchoredTopic], (context, _) =>
             {
@@ -172,6 +173,73 @@ public sealed class StructureAnchorTests
     private static string PgUrl() => Environment.GetEnvironmentVariable("EVE_PG_URL") ?? throw new InvalidOperationException("EVE_PG_URL is not set");
 
     private static ServiceCall Call(ClientSession session) => new() { Method = "Anchor", Args = [], Session = session };
+
+    [PgFact]
+    public async Task Ansiblex_deployment_persists_the_selected_system_and_links_only_to_a_live_reciprocal_gate()
+    {
+        const int origin = 30_000_208;
+        const int destination = 30_000_209;
+        const int elsewhere = 30_000_210;
+        var systems = new SolarSystemCatalog([
+            new(origin, "Origin", 0, 0, -0.5),
+            new(destination, "Destination", 0, 0, -0.5, X: SolarSystemCatalog.MetersPerLightYear),
+            new(elsewhere, "Elsewhere", 0, 0, -0.5, X: 2 * SolarSystemCatalog.MetersPerLightYear),
+        ]);
+        await using var route = await Route.CreateAsync(PgUrl(), systems: systems);
+        var deployment = new StructureRpcService("structureDeployment", new StructureRpcCallbacks
+        {
+            AnchorAsync = (call, request) => new ValueTask(route.Authority.AnchorAsync(call, request)),
+        });
+        var directory = new PersistenceStructureDirectoryReadModel(
+            async (table, token) => table == "structures" ? await route.Structures.ReadLegacyTableAsync(token) : new JsonObject(),
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(Corporation, null, null)),
+            new SdeReader(route.Source), null);
+
+        Task<PyValue> Anchor(long id, int from, int to)
+        {
+            route.ShipPlace = Spot with { SolarSystemId = from };
+            return deployment.CallAsync(new ServiceCall
+            {
+                Method = "Anchor",
+                Session = route.Pilot(system: from),
+                Args = [new PyLong(id), new PyInt(0), new PyInt(0), new PyReal(0.5), PyNone.Instance,
+                    new PyStr("Test gate"), new PyStr(""), new PyInt(2), new PyInt(10),
+                    Py.KeyVal(("destinationSolarsystemID", new PyInt(to)))],
+            }).AsTask();
+        }
+
+        var first = await route.GiveAsync(StructureStore.AnsiblexJumpBridgeTypeId, Ship);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Anchor(first, origin, origin));
+        Assert.NotNull(await route.Items.GetAsync(first));
+        Assert.Null(await route.Structures.GetAsync(first));
+        await Anchor(first, origin, destination);
+        Assert.Equal((long?)destination, await directory.GetJbStructureDestinationAsync(first, default));
+        Assert.Null(await directory.GetLinkedStructureAsync(first, default));
+
+        var second = await route.GiveAsync(StructureStore.AnsiblexJumpBridgeTypeId, Ship);
+        await Anchor(second, destination, origin);
+        Assert.Equal((second, (long)destination), (await directory.GetLinkedStructureAsync(first, default))!.Value);
+
+        await using var connection = await route.Source.OpenConnectionAsync();
+        await using (var command = new NpgsqlCommand(
+            $"""UPDATE "{route.Structures.Schema}".structures SET doc = jsonb_set(doc, ARRAY['devFlags', 'destinationSolarsystemID'], to_jsonb($1::integer)) WHERE structure_id = $2""",
+            connection))
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = elsewhere });
+            command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = second });
+            await command.ExecuteNonQueryAsync();
+            Assert.Null(await directory.GetLinkedStructureAsync(first, default));
+            command.Parameters[0].Value = origin;
+            await command.ExecuteNonQueryAsync();
+        }
+        Assert.NotNull(await directory.GetLinkedStructureAsync(first, default));
+        await using var transaction = await connection.BeginTransactionAsync();
+        var partner = await route.Structures.GetAsync(connection, transaction, second, true);
+        Assert.NotNull(partner);
+        await route.Structures.SaveAsync(connection, transaction, partner.Snapshot with { DestroyedMs = Now });
+        await transaction.CommitAsync();
+        Assert.Null(await directory.GetLinkedStructureAsync(first, default));
+    }
 
     [PgFact]
     public async Task An_anchored_structure_is_dockable_by_its_owner_corporation_pilot_with_the_default_profile()

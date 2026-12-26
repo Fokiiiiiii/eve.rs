@@ -64,12 +64,12 @@ internal static class CorporationNotificationAdapter
             .ToArray();
     }
 
-    public static void MemberChanged(CharacterSessions? sessions,ServiceCall call,long corporationId,long characterId,
+    public static void MemberChanged(CharacterSessions? sessions,ServiceCall? call,long corporationId,long characterId,
         Member? before,Member? after)
     {
         if (sessions is null) return;
         PyValue[] payload = [CorporationWire.Id(corporationId),CorporationWire.Id(characterId),MemberChange(before,after)];
-        call.Session.AfterResponse(() =>
+        void Notify()
         {
             IEnumerable<ClientSession> recipients = sessions.OfCorporation(corporationId);
             if (before is not null && before.CorporationId != corporationId)
@@ -82,7 +82,12 @@ internal static class CorporationNotificationAdapter
                     Send(session,"OnCorporationMemberChanged","corpid",payload);
             if (sessions.Of(characterId) is { } member && sent.Add(member))
                 Send(member,"OnCorporationMemberChanged","clientID",payload);
-        });
+        }
+
+        if (call is null)
+            Notify();
+        else
+            call.Session.AfterResponse(Notify);
     }
 
     public static void MemberRolesChanged(CharacterSessions sessions,long corporationId,Member before,Member after)

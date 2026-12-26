@@ -818,7 +818,8 @@ public sealed partial class SpaceSessions
         Action? sceneUnavailable = null,
         bool allowUnpilotedScene = false,
         IReadOnlyList<long>? reservedShipIds = null,
-        string behavior = NpcBehavior)
+        string behavior = NpcBehavior,
+        Func<Task>? onFirstAttack = null)
     {
         var composition = new List<(string Name, int Count)>();
         var unarmed = 0;
@@ -857,10 +858,20 @@ public sealed partial class SpaceSessions
             double[] place = [anchor.Origin[0] + direction[0] * distance, anchor.Origin[1] + direction[1] * distance, anchor.Origin[2] + direction[2] * distance];
             var spawn = new SimSpawn(NextSpawnRequest(), SimSceneKey.SolarSystem(anchor.SolarSystemId), ship, anchor.ShipId, place, [0, 0, 0], RandomUnitVector(), behavior, identity);
             var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
-            if (await SpawnAsync(spawn, "npc", cancellationToken, sceneUnavailable, npc: npc) is null)
+            if (onFirstAttack is not null)
+                _firstAttacks[shipId] = onFirstAttack;
+            var spawned = false;
+            try
             {
-                break;
+                spawned = await SpawnAsync(spawn, "npc", cancellationToken, sceneUnavailable, npc: npc) is not null;
             }
+            finally
+            {
+                if (!spawned && onFirstAttack is not null)
+                    _firstAttacks.TryRemove(shipId, out _);
+            }
+            if (!spawned)
+                break;
             shipIds?.Add(shipId);
             unarmed += weapon is null ? 1 : 0;
             var name = profile.Name.Length > 0 ? profile.Name : profile.Id;

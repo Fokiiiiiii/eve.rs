@@ -92,7 +92,7 @@ internal sealed partial class CharacterServicesComposition
         corporations.ItemLockChanged += change => Eve.Services.Corporations.ItemLockingService.NotifyChanged(characterSessions, change);
         corporations.VoteCaseResolved += (corporationId, voteCaseId) =>
             Eve.Services.Corporations.VoteManagerService.NotifyResolved(characterSessions, corporationId, voteCaseId);
-        corporationLogin = new Eve.Services.Corporations.CorporationLoginHook(corporations, characters, WarFactionSessionOfAsync);
+        corporationLogin = new Eve.Services.Corporations.CorporationLoginHook(corporations, characters, WarFactionSessionOfAsync, characterSessions);
         corporations.CeoVoteResolved += async (corporationId, change) =>
         {
             try
@@ -106,6 +106,9 @@ internal sealed partial class CharacterServicesComposition
             }
         };
         await corporations.SeedNpcAsync(sde);
+        foundations.Scheduler.Register("corporation.pending-kicks",
+            async (_, token) => await corporationLogin.ReconcilePendingKicksAsync(token));
+        await foundations.Scheduler.EnsureRecurringAsync("corporation.pending-kicks", "reconcile", TimeSpan.FromSeconds(10));
         foundations.Scheduler.Register("corporation.votes.resolve",
             async (_, token) => await corporations.ResolveAllExpiredVotesAsync(token));
         await foundations.Scheduler.EnsureRecurringAsync(

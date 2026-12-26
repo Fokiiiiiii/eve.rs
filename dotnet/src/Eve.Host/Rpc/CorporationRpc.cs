@@ -40,6 +40,8 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>Corporations: management, registry, standings, wars and votes.</summary>
     private IReadOnlyList<IService> CorporationRpc()
     {
+        if (spaceSessions is not null)
+            spaceSessions.ApplyPendingCorporationRemoval = corporationLogin.AfterDockingAsync;
         Eve.Services.Corporations.CorporationShareNotifications.Register(corporations, characters, characterSessions, foundations.Events);
         var mutualWarInvites = new Eve.Services.Corporations.MutualWarInviteRuntimeState(
             source, foundations.Relations, characterSessions, now, CanManageWarAsync);

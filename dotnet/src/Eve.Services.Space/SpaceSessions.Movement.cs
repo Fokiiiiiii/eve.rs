@@ -21,6 +21,7 @@ public sealed partial class SpaceSessions
 {
     /// <summary>Told after a pilot has docked (the mission runtime's courier delivery); null when nothing listens.</summary>
     public Func<long, long, CancellationToken, Task>? PilotDocked { get; set; }
+    public Func<long, CancellationToken, Task>? ApplyPendingCorporationRemoval { get; set; }
 
     public async Task<PyValue> DockAsync(ClientSession session, long stationId, CancellationToken cancellationToken)
     {
@@ -773,7 +774,11 @@ public sealed partial class SpaceSessions
                 _log?.Invoke($"docking of character {pilot.CharacterId} at {stationId} failed: {transition.Refusal}");
             }
             else
+            {
                 await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
+                if (ApplyPendingCorporationRemoval is { } applyRemoval)
+                    await applyRemoval(pilot.CharacterId, CancellationToken.None);
+            }
         }
         catch (Exception error)
         {

@@ -253,21 +253,7 @@ public sealed partial class CorporationStore
         },token);
 
     public Task KickAsync(long actor,long target,long npcCorporation,CancellationToken token = default) =>
-        WriteAsync(async (connection,tx) =>
-        {
-            var character = await _characters.LockAndGetAsync(connection,tx,target,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
-            var corp = await RequireRoleAsync(connection,tx,character.CorporationId,actor,CorporationRoles.Director,token);
-            if (corp.CeoId == target) throw new CorporationError("CEO_MUST_RESIGN");
-            var npc = await GetAsync(connection,tx,npcCorporation,true,token);
-            if (npc is null || !npc.IsNpc) throw new CorporationError("NPC_CORPORATION_REQUIRED");
-            var now = _now();
-            await CanLeaveAsync(connection,tx,character,token);
-            var member = await MemberAsync(connection,tx,target,token);
-            if (member?.CorporationId != corp.Id) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            if (member.StasisUntilMs > now) throw new CorporationError("CORPORATION_ROLE_STASIS");
-            await MoveAsync(connection,tx,character,npc.Id,null,now,false,token);
-            return 0;
-        },token);
+        RequestMemberKickAsync(actor, target, npcCorporation, static () => false, token);
 
     public Task ResignAsync(long actor,long successor,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>

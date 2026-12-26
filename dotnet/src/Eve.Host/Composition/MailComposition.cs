@@ -346,6 +346,7 @@ internal sealed partial class CharacterServicesComposition
         await mailSendWriter.InitializeMailIdsAsync(CancellationToken.None);
         CrimewatchKillRightEvents.Subscribe(foundations.Events, mailSendWriter, characterSessions);
         SubscribeMoonOwnerNotifications();
+        await mailStore.EnsureWarKillmailIndexAsync();
         SubscribeShipKillmailNotifications();
         if (allianceMaintenanceBillWorker is { } maintenanceWorker)
         {
@@ -362,7 +363,7 @@ internal sealed partial class CharacterServicesComposition
         var mailbox = notificationMailbox ?? throw new InvalidOperationException("The notification mailbox is not composed.");
         mapKills.Load(mailCache.Read("killmails").Data!.AsObject(), now());
         new Eve.Host.Persistence.Killmails.PersistenceShipKillmailRecorder(
-            mailStore, mailStoreOwner, mailCache, mailbox, characters, crimewatchStore,
+            mailStore, mailStoreOwner, mailCache, mailbox, characters, crimewatchStore, foundations.Relations,
             ReadBasePricesAsync, securityStatusOf,
             playerBountyKills ?? throw new InvalidOperationException("Player bounty kills are not composed."),
             FleetSharersAsync, SchedulePlayerBountyPayoutAsync,

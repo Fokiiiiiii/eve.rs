@@ -139,9 +139,12 @@ public sealed class SiteNpcTests
     }
 
     [PgTheory]
-    [InlineData(true, 37473)]
-    [InlineData(false, 86498)]
-    public async Task A_capital_escalates_a_site_once_and_the_relay_brings_the_drifter_that_fits(bool capitalStays, int drifter)
+    [InlineData(true, 37473, false)]
+    [InlineData(false, 86498, false)]
+    [InlineData(true, 37473, true)]
+    [InlineData(false, 86498, true)]
+    public async Task A_capital_escalates_a_site_once_and_the_relay_brings_the_drifter_that_fits(
+        bool capitalStays, int drifter, bool restoreRelay)
     {
         var (rig, character, session) = await InSpaceAsync();
         await using var _ = rig;
@@ -149,8 +152,11 @@ public sealed class SiteNpcTests
         var system = (int)session.GetInt("solarsystemid")!.Value;
         var site = await host.StartCoreCitadelAsync(system);
         // the test's own ship stands for the capital
-        var escalations = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space,
-            SiteEscalationRules.Load() with { ShipGroups = [rig.Statics.Type(rig.Space.ShipTypeIdOf(session)!.Value)!.GroupId] });
+        var rules = SiteEscalationRules.Load() with
+        {
+            ShipGroups = [rig.Statics.Type(rig.Space.ShipTypeIdOf(session)!.Value)!.GroupId],
+        };
+        var escalations = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space, rules);
         escalations.Register(rig.Bus!);
         await rig.Bus!.PumpAsync();
         SimSpawn[] Of(int typeId) => [.. rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => spawn.Ship.TypeId == typeId)];
@@ -180,11 +186,26 @@ public sealed class SiteNpcTests
         }
         await WaitForAsync(rig, () => Task.FromResult(Of(41589).Length == 1));
 
+        if (restoreRelay)
+        {
+            var previous = Assert.Single(Of(41589));
+            Assert.Equal(1, await rig.Space.RemoveAsync([previous.Ship.ShipId], default));
+            var reopened = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space, rules);
+            await reopened.RestoreRelaysAsync();
+            await reopened.RestoreRelaysAsync();
+            Assert.Equal(2, Of(41589).Length);
+            Assert.NotEqual(previous.Ship.ShipId, Of(41589)[^1].Ship.ShipId);
+            escalations = reopened;
+        }
+
         if (!capitalStays)
             rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 150_000, site.Position[1], site.Position[2]];
-        rig.Sim.Say(Destroyed(Of(41589)[0], character.ShipId));
+        rig.Sim.Say(Destroyed(Of(41589)[^1], character.ShipId));
         await WaitForAsync(rig, () => Task.FromResult(Of(drifter).Length == 1));
         Assert.Empty(Of(drifter == 37473 ? 86498 : 37473));
+        await escalations.RestoreRelaysAsync();
+        Assert.Equal(restoreRelay ? 2 : 1, Of(41589).Length);
+        Assert.Single(Of(drifter));
     }
 
     [Fact]

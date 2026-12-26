@@ -51,7 +51,8 @@ public sealed record GameRpcCallbacks(
     Func<ServiceCall, string, ValueTask<ProjectDiscoveryPlayerState?>>? TransitionProjectDiscoveryTutorialCall = null,
     bool NotifyProjectDiscoveryStateAfterSubmit = false,
     Func<int>? ReadProjectDiscoveryProjectId = null,
-    Action<ClientSession, long, long>? AnnounceProjectDiscoveryRewardItem = null);
+    Action<ClientSession, long, long>? AnnounceProjectDiscoveryRewardItem = null,
+    WarReportCallbacks? WarReports = null);
 
 public sealed record RaffleProxyCallbacks(
     Func<string, ServiceCall, CancellationToken, ValueTask<PyValue>>? InvokeAsync = null);
@@ -1626,7 +1627,7 @@ public sealed partial class SurveyService(
 [Service("warStatisticMgr")]
 public sealed partial class WarStatisticMgrService(
     Func<long, CancellationToken, ValueTask<JsonObject?>>? readKillmailAsync = null,
-    Func<long>? nowUnixMs = null)
+    Func<long>? nowUnixMs = null, WarReportCallbacks? reports = null)
 {
     [Method("GetKillMail")]
     public async ValueTask<PyValue> GetKillMail(ServiceCall call)

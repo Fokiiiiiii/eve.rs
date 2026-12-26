@@ -154,6 +154,16 @@ public sealed partial class WarRegistryService(
 
     private async Task<IReadOnlyList<WarsInfoMgrService.WarRecord>> WarsAsync(CancellationToken token) => await WarsInfoMgrService.ReadWarsAsync(relations, token);
 
+    public static async Task<(PyValue War, PyValue Allies, long AttackerId, long DefenderId, long[] DefenderAllyIds)?> ReadReportWarAsync(
+        RelationStore relations, long warId, CancellationToken token)
+    {
+        var war = await WarsInfoMgrService.ReadWarAsync(relations, warId, token);
+        if (war is null)
+            return null;
+
+        return (Payload(war), AlliesPayload(war), war.DeclaredById, war.AgainstId, [.. war.Allies.Select(ally => ally.AllyId)]);
+    }
+
     internal static PyValue Payload(WarsInfoMgrService.WarRecord war) => Py.KeyVal(
         ("warID", InventoryWire.Id(war.WarId)),
         ("declaredByID", InventoryWire.Id(war.DeclaredById)),
@@ -173,10 +183,13 @@ public sealed partial class WarRegistryService(
         ("reasonEnded", OptionalId(war.ReasonEnded)),
         ("reasonStarted", OptionalId(war.ReasonStarted)),
         ("reward", Py.Number(war.Reward)),
-        ("allies", new PyDict([.. war.Allies.Select(ally => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(ally.AllyId), Py.KeyVal(
+        ("allies", AlliesPayload(war)));
+
+    private static PyDict AlliesPayload(WarsInfoMgrService.WarRecord war) =>
+        new([.. war.Allies.Select(ally => new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(ally.AllyId), Py.KeyVal(
             ("allyID", InventoryWire.Id(ally.AllyId)),
             ("timeStarted", new PyLong(ally.TimeStarted)),
-            ("timeFinished", OptionalTime(ally.TimeFinished)))))])));
+            ("timeFinished", OptionalTime(ally.TimeFinished)))))]);
 
     private static PyValue OptionalId(long? id) => id is > 0 ? InventoryWire.Id(id.Value) : PyNone.Instance;
 

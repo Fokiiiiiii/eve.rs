@@ -202,7 +202,8 @@ public partial class HostServerTests
                     {
                         await structures.CreateAsync(connection, transaction,
                             new NewStructure(id, 35_841, systemId, 0, 0, 0, 0, character.CorporationId,
-                                0, name, "", JumpBridgeProfile));
+                                0, name, "", JumpBridgeProfile,
+                                JumpBridgeDestinationId: id == JumpBridgeSource ? destination.System.Id : origin));
                         await structures.SaveAsync(connection, transaction, new StructureSnapshot
                         {
                             StructureId = id,

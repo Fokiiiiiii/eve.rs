@@ -15,7 +15,7 @@ public sealed record StructureServiceFuelCycle(int ServiceId, int State, long On
 public sealed record NewStructure(
     long StructureId, int TypeId, int SolarSystemId, double X, double Y, double Z, double Yaw, long OwnerCorporationId, long AllianceId, string Name, string Bio,
     long ProfileId = 0, int ReinforceWeekday = StructureTimes.DefaultReinforceWeekday, int ReinforceHour = StructureTimes.DefaultReinforceHour,
-    long AnchoringMs = StructureTimes.AnchoringMs);
+    long AnchoringMs = StructureTimes.AnchoringMs, int? JumpBridgeDestinationId = null);
 
 /// <summary>
 /// caller's connection and transaction, so a change, its event and its deadline job commit together (FOUNDATIONS rule 1). <see cref="ReadLegacyTableAsync"/> gives the directory
@@ -334,11 +334,12 @@ public sealed partial class StructureStore
     /// <summary>Inserts a fresh structure in the Unanchored state. Returns false when the id is taken.</summary>
     public async Task<bool> CreateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, NewStructure n, CancellationToken cancellationToken = default) =>
         await Sql.ExecuteAsync(connection, transaction, Q("""
-            INSERT INTO {schema}.structures (structure_id, type_id, solar_system_id, x, y, z, yaw, owner_corporation_id, alliance_id, name, bio, profile_id, reinforce_weekday, reinforce_hour, anchoring_ms)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            INSERT INTO {schema}.structures (structure_id, type_id, solar_system_id, x, y, z, yaw, owner_corporation_id, alliance_id, name, bio, profile_id, reinforce_weekday, reinforce_hour, anchoring_ms, doc)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                CASE WHEN $16 > 0 THEN jsonb_build_object('devFlags', jsonb_build_object('destinationSolarsystemID', $16)) ELSE '{}'::jsonb END)
             ON CONFLICT (structure_id) DO NOTHING
             """), cancellationToken, n.StructureId, n.TypeId, n.SolarSystemId, n.X, n.Y, n.Z, n.Yaw, n.OwnerCorporationId, n.AllianceId, n.Name, n.Bio, n.ProfileId,
-            (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs) > 0;
+            (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs, n.JumpBridgeDestinationId ?? 0) > 0;
 
     /// <summary>Writes the timeline columns of a snapshot (the caller holds the row lock) and counts the version up.</summary>
     public async Task SaveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot s, CancellationToken cancellationToken = default) =>

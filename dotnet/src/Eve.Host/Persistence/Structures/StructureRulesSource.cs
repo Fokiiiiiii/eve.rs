@@ -64,8 +64,8 @@ public sealed class StructureRulesSource : IStructureRulesSource
         return new StructureRulesSource(types, rigSizes, factionFortizars, systems);
     }
 
-    /// <summary>Whether the type is an Upwell structure that can be anchored (it has a size: the Flex structures are not in this package).</summary>
-    public bool IsAnchorable(int typeId) => _rigSizes.ContainsKey(typeId);
+    /// <summary>Whether the type is supported by the Upwell deployment service.</summary>
+    public bool IsAnchorable(int typeId) => _rigSizes.ContainsKey(typeId) || typeId == StructureStore.AnsiblexJumpBridgeTypeId;
 
     /// <summary>Whether the SDE forbids this type's category or group in the solar system.</summary>
     public bool IsAnchorRestricted(int typeId, int solarSystemId, int groupId, int categoryId)

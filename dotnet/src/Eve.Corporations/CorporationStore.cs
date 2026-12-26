@@ -851,6 +851,7 @@ public sealed partial class CorporationStore
                 title='',base_id=NULL,title_mask=0,block_roles=false,account_key=1000,division_id=0,squadron_id=0,role_stasis_ms=NULL
             """,character.Id,corporation,now,founder ? CorporationRoles.Director : 0L))
             await member.ExecuteNonQueryAsync(token);
+        await ClearPendingMemberKickAsync(connection, tx, character.Id, token);
         var destination = await GetAsync(connection,tx,corporation,false,token);
         await _characters.SetAffiliationAsync(connection,tx,character.Id,corporation,alliance,destination is null ? null : Faction(destination),token);
         if (CorporationMemberAffiliationWriter is { } writeMemberAffiliation)

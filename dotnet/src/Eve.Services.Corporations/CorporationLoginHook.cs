@@ -8,8 +8,32 @@ namespace Eve.Services.Corporations;
 public sealed class CorporationLoginHook(
     CorporationStore store,
     PgCharacterStore characters,
-    Func<long, CancellationToken, ValueTask<long?>>? readWarFaction = null) : ICharacterEntryHook
+    Func<long, CancellationToken, ValueTask<long?>>? readWarFaction = null,
+    CharacterSessions? sessions = null) : ICharacterEntryHook
 {
+    public async ValueTask OnCharacterLoggedOffAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        await ApplyPendingKickAsync(characterId, loggingOff: true, cancellationToken);
+
+    public Task AfterDockingAsync(long characterId, CancellationToken token) =>
+        ApplyPendingKickAsync(characterId, loggingOff: false, token);
+
+    public async Task ReconcilePendingKicksAsync(CancellationToken token)
+    {
+        foreach (var (characterId, _) in await store.PendingAutoKicksAsync(null, token))
+            await ApplyPendingKickAsync(characterId, loggingOff: false, token);
+    }
+
+    private async Task ApplyPendingKickAsync(long characterId, bool loggingOff, CancellationToken token)
+    {
+        bool Ready() => loggingOff || sessions?.Of(characterId) is not { DockedLocationId: null };
+        if (!Ready() || await store.ApplyPendingMemberKickAsync(characterId, Ready, token) is not { } before)
+            return;
+
+        CorporationNotificationAdapter.MemberChanged(sessions, null, before.CorporationId, characterId, before, null);
+        if (!loggingOff && sessions?.Of(characterId) is { } session)
+            await OnCharacterEnteredAsync(session, characterId, token);
+    }
+
     public async ValueTask OnCharacterEnteredAsync(ClientSession session,long characterId,CancellationToken cancellationToken) =>
         session.Change((await GetSessionAttributesAsync(session,characterId,cancellationToken)).ToArray());
 

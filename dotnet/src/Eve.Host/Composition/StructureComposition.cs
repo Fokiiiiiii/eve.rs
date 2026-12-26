@@ -481,7 +481,7 @@ internal sealed partial class CharacterServicesComposition
                     throw new InvalidOperationException($"the simulation could not read deployment balls for system {systemId}: {error}");
                 return response.Balls;
             },
-            moonProfiles: moonProfiles);
+            moonProfiles: moonProfiles, systems: solarSystems);
         // ST-6a: the moon drill starts a chunk (StartNewExtraction); the fracture and the cancel follow in (d)
         var moonRules = await MoonRulesSource.LoadAsync(sde);
         var moonRigRules = new MoonRigReadModel(items, dogma, moonRules, structureStore);

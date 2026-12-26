@@ -1212,8 +1212,9 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             return PyNone.Instance;
         var kicked = await characters.GetAsync(target,call.Cancellation) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
         var fallback = await store.GetAsync(StarterCorporation(kicked),call.Cancellation) ?? throw new CorporationError("NPC_CORPORATION_REQUIRED");
-        await store.KickAsync(actor,target,fallback.Id,call.Cancellation);
-        CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,target,member,null);
+        var removed = await store.RequestMemberKickAsync(actor, target, fallback.Id, () => MustWaitForDockOrLogoff(target), call.Cancellation);
+        if (removed is null) return PyNone.Instance;
+        CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,target,removed,null);
         await RefreshRoleSessionsAsync([target],call);
         return MoveResult(target,fallback);
     }
@@ -1249,9 +1250,14 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 notKicked.Add(new PyInt(target));
                 continue;
             }
-            var corporationId = before.CorporationId;
-            await store.KickAsync(actor,target,StarterCorporation(character),call.Cancellation);
-            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corporationId,target,before,null);
+            var removed = await store.RequestMemberKickAsync(actor, target, StarterCorporation(character),
+                () => MustWaitForDockOrLogoff(target), call.Cancellation);
+            if (removed is null)
+            {
+                notKicked.Add(new PyInt(target));
+                continue;
+            }
+            CorporationNotificationAdapter.MemberChanged(characterSessions,call,removed.CorporationId,target,removed,null);
             kicked.Add(new PyInt(target));
             kickedCharacterIds.Add(target);
         }
@@ -1833,7 +1839,18 @@ private static int MemberFieldInteger(PyValue value)
       }
 
       [Method("GetPendingAutoKicks")]
-      public PyValue GetPendingAutoKicks(ServiceCall call) => new PyList([]);
+      public async ValueTask<PyValue> GetPendingAutoKicks(ServiceCall call)
+      {
+          if (await Current(call) is not { IsNpc: false } corp || !await CanAdminister(call))
+              return new PyList([]);
+
+          var pending = await store.PendingAutoKicksAsync(corp.Id, call.Cancellation);
+          return new PyList([.. pending.Select(kick => (PyValue)Py.Tuple(
+              CorporationWire.Id(kick.CharacterId), CorporationWire.Id(kick.RequestedBy)))]);
+      }
+
+      private bool MustWaitForDockOrLogoff(long target) =>
+          characterSessions?.Of(target) is { DockedLocationId: null };
 
       [Method("PayoutDividend")]
       public async ValueTask<PyValue> PayoutDividend(ServiceCall call)

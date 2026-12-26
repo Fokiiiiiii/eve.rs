@@ -42,7 +42,8 @@ public sealed class ShipSkinrNoticeDeliveryTests
         });
         var session = new ClientSession { UserId = 1, CharacterId = character };
         var subscriber = rig.Gateway.Notices.Subscribe(account: 1);
-        subscriber.Character = character;
+        var otherCharacter = rig.Gateway.Notices.Subscribe(account: 1);
+        otherCharacter.Character = character + 2;
         var other = rig.Gateway.Notices.Subscribe(account: 2);
         other.Character = character + 1;
         await using var persistence = new PersistenceStore(rig.Source, rig.GameStoreSchema);
@@ -76,6 +77,7 @@ public sealed class ShipSkinrNoticeDeliveryTests
             Assert.Equal((ulong)character, NoticeCharacter(frame));
             Assert.Equal(response.Payload, NoticePayload(frame).ToArray());
             Assert.False(other.Frames.Reader.TryRead(out _));
+            Assert.False(otherCharacter.Frames.Reader.TryRead(out _));
 
             var persisted = await persistence.LoadTableAsync("shipCosmetics");
             var row = Assert.IsType<System.Text.Json.Nodes.JsonObject>(

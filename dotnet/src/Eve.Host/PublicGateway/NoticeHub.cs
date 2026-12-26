@@ -180,8 +180,21 @@ internal sealed class NoticeHub
         NoticeSubscriber[] targets;
         lock (_gate)
         {
-            targets = character is { } id ? _byCharacter.GetValueOrDefault(id) ?? []
-                : account is { } user ? [.. _subscribers.Keys.Where(subscriber => subscriber.Account == user)] : [];
+            if (character is { } id)
+            {
+                targets = _byCharacter.GetValueOrDefault(id) ?? [];
+                if (account is { } owner)
+                {
+                    // An account's notice stream can open before its first character RPC.
+                    targets = [.. targets, .. _subscribers
+                        .Where(entry => entry.Value is null && entry.Key.Account == owner)
+                        .Select(entry => entry.Key)];
+                }
+            }
+            else
+            {
+                targets = account is { } user ? [.. _subscribers.Keys.Where(subscriber => subscriber.Account == user)] : [];
+            }
         }
         if (targets.Length == 0)
             return false;

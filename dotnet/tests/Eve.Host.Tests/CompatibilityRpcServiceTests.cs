@@ -317,7 +317,11 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
             long consumedItemId = 0;
             long consumedQuantity = -1;
             var wiredCosmetics = new ShipCosmeticsMgrRpcService(cache, cache, items, source, skinCatalog, () => now,
-                (_, _, skinId) => appliedSkinId = skinId,
+                (_, _, _, skinId) =>
+                {
+                    appliedSkinId = skinId;
+                    return Task.CompletedTask;
+                },
                 (_, skinId) => activatedSkinId = skinId,
                 (_, item, quantity, _) => { consumedItemId = item.Id; consumedQuantity = quantity; return ValueTask.CompletedTask; },
                 inventorySchema: inventorySchema);

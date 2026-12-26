@@ -21,7 +21,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     private readonly NpgsqlDataSource? _source;
     private readonly ShipCosmeticsCatalog? _catalog;
     private readonly Func<long> _now;
-    private readonly Action<long, long, long?>? _shipSkinChanged;
+    private readonly Func<ClientSession, long, long, long?, Task>? _shipSkinChanged;
     private readonly Action<long, long>? _skinLicenseActivated;
     private readonly Func<long, Item, long, CancellationToken, ValueTask>? _inventoryItemConsumed;
     private readonly Func<CancellationToken, Task<bool>>? _flushSkinCosmetics;
@@ -30,7 +30,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
     private readonly Func<ServiceCall, Task<PyValue>>? _enabledLogos;
 
     public ShipCosmeticsMgrRpcService(GameStoreCache? store = null, GameStoreCache? logoStore = null, PgItemStore? items = null,
-        NpgsqlDataSource? source = null, ShipCosmeticsCatalog? catalog = null, Func<long>? nowUnixMs = null, Action<long, long, long?>? shipSkinChanged = null, Action<long, long>? skinLicenseActivated = null, Func<long, Item, long, CancellationToken, ValueTask>? inventoryItemConsumed = null,
+        NpgsqlDataSource? source = null, ShipCosmeticsCatalog? catalog = null, Func<long>? nowUnixMs = null, Func<ClientSession, long, long, long?, Task>? shipSkinChanged = null, Action<long, long>? skinLicenseActivated = null, Func<long, Item, long, CancellationToken, ValueTask>? inventoryItemConsumed = null,
         Func<CancellationToken, Task<bool>>? flushSkinCosmetics = null, string inventorySchema = PgItemStore.DefaultSchema, StaffActionAudit? staffAudit = null, Func<ServiceCall, Task<PyValue>>? enabledLogos = null)
     {
         _store = store;
@@ -213,7 +213,8 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         });
         if (!write.Success) throw new InvalidOperationException($"Could not save ship skin: {write.ErrorMsg}");
         await _store.FlushTableAndWaitAsync("shipCosmetics");
-        _shipSkinChanged?.Invoke(pilotId, shipId, skinId > 0 ? skinId : null);
+        if (_shipSkinChanged is { } publishSkin)
+            await publishSkin(call.Session, pilotId, shipId, skinId > 0 ? skinId : null);
         return PyNone.Instance;
     }
 

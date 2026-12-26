@@ -224,7 +224,7 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         return (
             Encoding.UTF8.GetString(any.Single(field => field.Number == 1).Bytes.Span),
             any.Single(field => field.Number == 2).Bytes.ToArray(),
-            account.Number == 3 ? checked((long)account.Scalar) : null);
+            account.Number == 3 ? (long)(account.Scalar >> 1) ^ -(long)(account.Scalar & 1) : null);
     }
 
     private async Task<long> PlexBalanceAsync(IService vault, ClientSession session, long callId) =>

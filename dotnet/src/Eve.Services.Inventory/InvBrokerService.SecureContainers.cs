@@ -14,6 +14,10 @@ public sealed partial class InvBrokerService
     private const int AuditContainerGroup = 448;
     private const int GeneralPassword = 1;
     private const int ConfigurationPassword = 2;
+    private const int PasswordToOpen = 1;
+    private const int PasswordToLock = 2;
+    private const int PasswordToUnlock = 4;
+    private const int PasswordToReadAuditLog = 8;
     private const long EquipmentConfigRoles = (1L << 41) | 1L;
 
     private static int PasswordType(PyValue value) => IdOf(value) switch
@@ -91,10 +95,14 @@ public sealed partial class InvBrokerService
     }
 
     private async Task RequireSecurePasswordAsync(ServiceCall call, NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Item item, int type)
+        Item item, int type, bool requireEntry = false)
     {
-        if (await items.ReadSecurePasswordAsync(connection, transaction, item.Id, type, call.Cancellation) is { } password
-            && !call.Session.HasSecureContainerGrant(item.Id, type, password.Revision))
+        if (await items.ReadSecurePasswordAsync(connection, transaction, item.Id, type, call.Cancellation) is not { } password)
+            return;
+        var authorized = requireEntry
+            ? call.Session.ConsumeSecureContainerPasswordEntry(item.Id, type, password.Revision)
+            : call.Session.HasSecureContainerGrant(item.Id, type, password.Revision);
+        if (!authorized)
             throw SecurePasswordError(type);
     }
 
@@ -116,7 +124,7 @@ public sealed partial class InvBrokerService
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         return await SecureContainerCallAsync(call, auditOnly: true, manage: true, async (connection, transaction, item, _) =>
         {
-            await RequireSecurePasswordAsync(call, connection, transaction, item, ConfigurationPassword);
+            await RequireSecurePasswordAsync(call, connection, transaction, item, ConfigurationPassword, requireEntry: true);
             var previous = await items.ReadSecureConfigurationAsync(connection, transaction, item.Id, call.Cancellation);
             if (previous != value)
             {
@@ -142,8 +150,10 @@ public sealed partial class InvBrokerService
         var token = call.Cancellation;
         var changed = await SecureContainerCallAsync(call, auditOnly: true, manage: true, async (connection, transaction, container, _) =>
         {
-            await RequireSecurePasswordAsync(call, connection, transaction, container, GeneralPassword);
             var configuration = await items.ReadSecureConfigurationAsync(connection, transaction, container.Id, token);
+            var requireEntry = (configuration & (locked ? PasswordToLock : PasswordToUnlock)) != 0;
+            if (requireEntry || (configuration & PasswordToOpen) != 0)
+                await RequireSecurePasswordAsync(call, connection, transaction, container, GeneralPassword, requireEntry);
 
             await items.SetSecureConfigurationAsync(connection, transaction, container.Id, configuration, token);
             var changes = new List<ItemChanged>();
@@ -176,7 +186,7 @@ public sealed partial class InvBrokerService
         var logs = await SecureContainerCallAsync(call, auditOnly: true, manage: false, async (connection, transaction, item, _) =>
         {
             var configuration = await items.ReadSecureConfigurationAsync(connection, transaction, item.Id, call.Cancellation);
-            if ((configuration & 8) != 0)
+            if ((configuration & PasswordToReadAuditLog) != 0)
                 await RequireSecurePasswordAsync(call, connection, transaction, item, GeneralPassword);
             return await items.ReadSecureLogAsync(connection, transaction, item.Id, fromMs, fromId, forward, call.Cancellation);
         });
@@ -236,7 +246,7 @@ public sealed partial class InvBrokerService
         if (!accepted.valid)
             throw WrongSecurePassword();
         if (accepted.Revision is { } revision)
-            call.Session.GrantSecureContainerAccess(ContextOf(call)!.ItemId, type, revision);
+            call.Session.GrantSecureContainerAccess(ContextOf(call)!.ItemId, type, revision, entered: true);
         return PyBool.True;
     }
 

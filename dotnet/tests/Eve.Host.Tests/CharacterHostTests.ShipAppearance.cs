@@ -43,6 +43,37 @@ public sealed partial class CharacterHostTests
     }
 
     [PgFact]
+    public async Task Docked_boarding_primes_each_hull_before_announcing_the_active_ship()
+    {
+        await using var simulation = IdleSimulationLink.Start();
+        await using var rig = await CharacterHostRig.CreateAsync(simSocket: simulation.Endpoint);
+        var character = await rig.CreateCharacterAsync();
+        await rig.SetSkillLevelAsync(character, 3327, 5);
+        await rig.SetSkillLevelAsync(character, 3330, 5);
+        var first = await GiveItemAsync(rig, character, 603, rig.Station, ItemFlags.Hangar, singleton: true);
+        var second = await GiveItemAsync(rig, character, 603, rig.Station, ItemFlags.Hangar, singleton: true);
+        await SetShipAsync(rig, character, first);
+        var sink = new RecordingPacketSink();
+        var session = ShipAppearanceSession(rig, sink, character, first);
+
+        var previous = first;
+        foreach (var next in new[] { second, first, second })
+        {
+            var state = await ShipAppearanceBoundAsync(rig, session, sink, "ship", "Board", new PyLong(next), new PyLong(previous));
+            Assert.Equal(4, Assert.IsType<PyTuple>(state).Items.Count);
+            Assert.Equal(next, session.GetInt("shipid"));
+            var primed = Assert.Single(Notifications(sink), notice => notice.Name == "OnItemChange");
+            Assert.Equal(next, ShipAppearanceItemId(primed.Args[0]));
+            Assert.Empty(Assert.IsType<PyDict>(primed.Args[1]).Entries);
+            Assert.Equal(
+                [MachoMessage.Notification, MachoMessage.SessionChangeNotification, MachoMessage.CallRsp],
+                sink.Sent.Select(ShipAppearancePacketType));
+            Assert.Equal(next, ShipAppearanceItemId(await ShipAppearanceInventoryItemAsync(rig, session, sink, next)));
+            previous = next;
+        }
+    }
+
+    [PgFact]
     public async Task Ship_appearance_emblem_empty_read_display_notice_and_clear_use_the_same_hull_slot()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

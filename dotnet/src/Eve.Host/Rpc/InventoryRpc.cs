@@ -41,6 +41,30 @@ internal sealed partial class CharacterServicesComposition
     private DogmaIMService dogmaService = default!;
     private IndustryMonitorRpcService industryMonitor = default!;
 
+    private async Task PublishFirstPartyShipSkinAsync(ClientSession pilot, long characterId, long shipId, long? skinId)
+    {
+        const string notice = "eve_public.cosmetic.ship.api.SetNotice";
+        var payload = PublicGateway.ShipSkinrSequencingGateway.EncodeShipSkinState(shipId, characterId, skinId ?? 0, null, null);
+        notices.Publish(notice, payload, character: characterId, account: pilot.UserId);
+
+        if (spaceSessions is not { } space || space.ShipIdOf(pilot) != shipId)
+            return;
+        Func<ClientSession, bool> sameGrid;
+        try
+        {
+            sameGrid = await space.GridRecipientsAsync(pilot, CancellationToken.None);
+        }
+        catch (Eve.Space.SimUnavailableException)
+        {
+            // The saved skin will still be returned by the next state read.
+            return;
+        }
+
+        foreach (var recipient in connected.Snapshot())
+            if (recipient.CharacterId is { } viewer && viewer != characterId && sameGrid(recipient))
+                notices.Publish(notice, payload, character: viewer, account: recipient.UserId);
+    }
+
     /// <summary>Inventory broker, crates, ship cosmetics, dynamic items, energy, dogma and planets.</summary>
     private IReadOnlyList<IService> InventoryRpc()
     {
@@ -90,8 +114,7 @@ internal sealed partial class CharacterServicesComposition
             inventoryBroker,
             new Eve.Services.Core.CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings)),
             new Eve.Host.ShipCosmeticsMgrRpcService(mailCache, mailCache, items, source, skinCosmeticsCatalog, now,
-                (characterId, shipId, skinId) =>
-                    PublicGateway.ShipSkinrSequencingGateway.PublishFirstPartyShipSkinState(notices, characterId, shipId, skinId),
+                PublishFirstPartyShipSkinAsync,
                 (characterId, skinId) =>
                 {
                     if (characterSessions.Of(characterId) is { } session)

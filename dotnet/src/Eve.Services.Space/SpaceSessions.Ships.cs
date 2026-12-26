@@ -425,6 +425,9 @@ public sealed partial class SpaceSessions
                         return false;
                     }
                     dockedState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
+                    var next = fitting.Ship;
+                    ShipNotifications.SendItemChange(session, new ItemChanged(next, next.LocationId, next.Flag, next.Quantity),
+                        item => ShipRow(item, _statics.Type(item.TypeId)));
                     session.Change(("shipid", new PyLong(shipId)));
                     return true;
                 },

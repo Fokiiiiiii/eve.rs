@@ -80,7 +80,7 @@ internal static class GatewayEnvelope
         if (character is { } id)
             target.Uint(4, (ulong)id);
         else
-            target.Uint(3, (ulong)(account ?? 0));
+            target.Uint(3, (ulong)account.GetValueOrDefault() << 1); // User target is a positive sint32.
         writer.Message(6, target.ToArray());
         return writer.ToArray();
     }

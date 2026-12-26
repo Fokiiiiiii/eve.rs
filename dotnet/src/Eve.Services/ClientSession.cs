@@ -24,6 +24,7 @@ public sealed class ClientSession
     private readonly Dictionary<long, Action<PyValue?>> _clientCalls = new();
     private readonly AsyncLocal<NotificationBatch?> _notificationBatch = new();
     private Dictionary<(long CharacterId, long ItemId, int Type), Guid>? _secureContainerGrants;
+    private Dictionary<(long CharacterId, long ItemId, int Type), Guid>? _secureContainerEnteredPasswords;
     private TaskCompletionSource? _locationChange;
     private int _locationChanges;
 
@@ -43,11 +44,24 @@ public sealed class ClientSession
                 && _secureContainerGrants.TryGetValue((character, itemId, type), out var current) && current == revision;
     }
 
-    public void GrantSecureContainerAccess(long itemId, int type, Guid revision)
+    public void GrantSecureContainerAccess(long itemId, int type, Guid revision, bool entered = false)
     {
         lock (_gate)
-            if (CharacterId is { } character)
-                (_secureContainerGrants ??= new())[(character, itemId, type)] = revision;
+        {
+            if (CharacterId is not { } character)
+                return;
+            var key = (character, itemId, type);
+            (_secureContainerGrants ??= new())[key] = revision;
+            if (entered)
+                (_secureContainerEnteredPasswords ??= new())[key] = revision;
+        }
+    }
+
+    public bool ConsumeSecureContainerPasswordEntry(long itemId, int type, Guid revision)
+    {
+        lock (_gate)
+            return CharacterId is { } character && _secureContainerEnteredPasswords is not null
+                && _secureContainerEnteredPasswords.Remove((character, itemId, type), out var entered) && entered == revision;
     }
 
     /// <summary>Holds new RPCs until this server-side location change has been applied and announced.</summary>

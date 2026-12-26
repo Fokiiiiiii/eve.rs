@@ -176,10 +176,6 @@ internal sealed class ShipSkinrSequencingGateway(
     private static long ReadSavedId(JsonNode? value) =>
         long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
 
-    internal static void PublishFirstPartyShipSkinState(NoticeHub notices, long character, long shipId, long? skinId) =>
-        notices.Publish("eve_public.cosmetic.ship.api.SetNotice",
-            EncodeShipSkinState(shipId, character, skinId ?? 0, null, null), character: character);
-
     internal static byte[] EncodeShipSkinState(long shipId, long character, long firstParty, string? hex, byte[]? layout)
     {
         var response = new ProtoWriter();

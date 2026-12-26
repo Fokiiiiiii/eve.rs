@@ -203,7 +203,7 @@ public sealed class CorporationProjectGatewayTests
         var balance = await wallet.AccountBalanceAsync(new(corporation));
         await Request("Close", issuer, Project(listed));
         await rig.Events.PumpAsync();
-        Assert.Empty(notices.FreelanceReaders(listed));
+        await CharacterDisconnectHostTests.WaitUntilAsync(() => notices.FreelanceReaders(listed).Length == 0); // the background pump may hold the event
         Assert.Equal(balance + 2_000_000m, await wallet.AccountBalanceAsync(new(corporation)));
         Assert.Equal(unlisted, Assert.Single(await Managed()));
         var corporationList = await Request("GetAllActiveForCorporation", viewer,
@@ -249,7 +249,7 @@ public sealed class CorporationProjectGatewayTests
         Assert.True(completed);
         Assert.Equal(200u, answer.StatusCode);
         Assert.Equal((long)ProjectState.Completed, VarintOf(Field(answer.Payload, 1), 3));
-        Assert.Empty(notices.FreelanceReaders(completing));
+        await CharacterDisconnectHostTests.WaitUntilAsync(() => notices.FreelanceReaders(completing).Length == 0);
     }
 
     [PgFact]

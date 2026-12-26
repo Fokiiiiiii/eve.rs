@@ -22,7 +22,7 @@ public class DispatchGoldenTests
     private const int ErrorResponseCommand = 15;
 
     /// <summary>
-    /// method, or a handler that throws or rejects. The V24.01 server answers them with a wrapped error, so the recording
+    /// method or bound object, or a handler that throws or rejects. The V24.01 server answers them with a wrapped error, so the recording
     /// is not replayed for them (DEVIATIONS.md, "Unknown service and method" and "A failing handler"); each one is still
     /// checked for its state.
     /// </summary>
@@ -36,6 +36,9 @@ public class DispatchGoldenTests
         ("packets:arguments", "a table-string method name"),
         ("packets:arguments", "a list-valued argument"),
         ("packets:malformed", "not a call body"),
+        ("bound:release", "call the released object"),
+        ("bound:release-remote-object", "first is gone"),
+        ("bound:lifecycle", "a call to an unknown bound object"),
     ];
 
     private static int CommandOf(string hex) =>

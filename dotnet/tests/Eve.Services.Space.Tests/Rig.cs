@@ -130,7 +130,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         FleetStore = new Eve.Services.Space.FleetStore(source, $"pl_{suffix}",
             maxFleetJoinRequests ?? Eve.Services.Space.FleetStore.DefaultMaxJoinRequests);
         _suffix = suffix;
-        _schemas = [$"pc_{suffix}", $"pi_{suffix}", $"ps_{suffix}", $"pw_{suffix}", $"pf_{suffix}", $"pn_{suffix}", $"pp_{suffix}", $"pd_{suffix}", $"pe_{suffix}", $"pl_{suffix}", $"pt_{suffix}"];
+        _schemas = Schemas(suffix);
         Events = new Eve.Events.EventBus(source, new Eve.Scheduler.DurableScheduler(source, () => Now, null, _schemas[7]), null, _schemas[8]);
         CharacterSessions = new CharacterSessions();
         new ControlTowerFuelNotifications(CharacterSessions, statics).Subscribe(Events);
@@ -325,24 +325,92 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         localTimers ??= CooldownElapsedTimers();
         CharacterNames.EnsureUnicodeSupport();
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url!));
-        var sde = new SdeReader(source);
-        Assert.True(await sde.BuildAsync() is not null, "no SDE is loaded: run `cargo run -p eve-sde -- ensure --pg $EVE_PG_URL`");
         var suffix = Guid.NewGuid().ToString("N")[..12];
-        var characters = new PgCharacterStore(source, $"pc_{suffix}");
-        var items = new PgItemStore(source, $"pi_{suffix}");
-        var skills = new PgSkillStore(source, $"ps_{suffix}");
-        var wallets = new PgWalletStore(source, $"pw_{suffix}");
-        var modules = new PgModuleStateStore(source, $"pf_{suffix}");
-        await PgCharacterStore.MigrateAsync(source, $"pc_{suffix}");
-        await PgItemStore.MigrateAsync(source, $"pi_{suffix}");
-        await PgSkillStore.MigrateAsync(source, $"ps_{suffix}");
-        await PgWalletStore.MigrateAsync(source, $"pw_{suffix}");
-        await PgModuleStateStore.MigrateAsync(source, $"pf_{suffix}");
-        await Eve.Npc.PgBountyStore.MigrateAsync(source, $"pn_{suffix}");
-        await PgSpaceItemStore.MigrateAsync(source, $"pp_{suffix}");
-        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, $"pd_{suffix}");
-        await Eve.Events.EventBus.MigrateAsync(source, $"pe_{suffix}");
-        await Eve.Data.Migrations.ApplyAsync(source, $"pl_{suffix}",
+        try
+        {
+            var sde = Catalogs.Reader(source);
+            var build = await sde.BuildAsync();
+            Assert.True(build is not null, "no SDE is loaded: run `cargo run -p eve-sde -- ensure --pg $EVE_PG_URL`");
+            var shared = await Catalogs.GetAsync(sde, build.Value, Station, useEmbeddedFlags: false);
+            var statics = shared.CreateDogma(sde);
+            if (staticsOverride is not null)
+                statics = await staticsOverride(statics);
+            var stations = shared.Stations;
+            var systems = clientFlags is null ? shared.Systems : await SolarSystemCatalog.LoadAsync(sde, clientFlags);
+            if (homeSystemSecurity is { } security)
+            {
+                var homeSystem = stations.Get(Station)!.SolarSystemId;
+                systems = new SolarSystemCatalog(systems.Systems.Select(system =>
+                    system.Id == homeSystem ? system with { Security = security } : system));
+            }
+
+            await MigrateAsync(source, suffix);
+            var characters = new PgCharacterStore(source, $"pc_{suffix}");
+            var items = new PgItemStore(source, $"pi_{suffix}");
+            var skills = new PgSkillStore(source, $"ps_{suffix}");
+            var wallets = new PgWalletStore(source, $"pw_{suffix}");
+            var modules = new PgModuleStateStore(source, $"pf_{suffix}");
+            var catalog = CockroachCatalog(shared.Creation);
+            var creation = new CharacterCreation(
+                source, characters, items, skills, shared.Skills, wallets, new StartingWallet(), catalog, modules);
+            return new Rig(source, suffix, statics, creation, catalog, stations, systems, modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests, expertSystems);
+        }
+        catch
+        {
+            await DropSchemasAsync(source, Schemas(suffix));
+            throw;
+        }
+    }
+
+    private static readonly Eve.Host.StaticCatalogCache Catalogs = new();
+
+    private static string[] Schemas(string suffix) =>
+        [$"pc_{suffix}", $"pi_{suffix}", $"ps_{suffix}", $"pw_{suffix}", $"pf_{suffix}", $"pn_{suffix}", $"pp_{suffix}", $"pd_{suffix}", $"pe_{suffix}", $"pl_{suffix}", $"pt_{suffix}"];
+
+    // Only for brand-new, unique schemas. Keep the module SQL and its migration ledger together;
+    // a restart still uses the normal migrator and must find every migration already recorded.
+    private static readonly Lazy<string> MigrationSql = new(() =>
+    {
+        var sql = new System.Text.StringBuilder();
+        Add("pc", PgCharacterStore.MigrationSet());
+        Add("pi", PgItemStore.MigrationSet());
+        Add("ps", PgSkillStore.MigrationSet());
+        Add("pw", PgWalletStore.MigrationSet());
+        Add("pf", PgModuleStateStore.MigrationSet());
+        Add("pn", Eve.Npc.PgBountyStore.MigrationSet());
+        Add("pp", PgSpaceItemStore.MigrationSet());
+        Add("pd", Eve.Scheduler.DurableScheduler.MigrationSet());
+        Add("pe", Eve.Events.EventBus.MigrationSet());
+        Add("pl", FleetMigrations());
+        return sql.ToString();
+
+        void Add(string prefix, IReadOnlyList<Migration> migrations)
+        {
+            var schema = Sql.QuoteSchema(prefix + "_rigsuffix");
+            sql.AppendLine($"CREATE SCHEMA {schema};");
+            sql.AppendLine($"CREATE TABLE {schema}.migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());");
+            foreach (var migration in migrations.OrderBy(m => m.Name, StringComparer.Ordinal))
+            {
+                sql.AppendLine($"SET LOCAL search_path TO {schema};");
+                sql.AppendLine(migration.Sql).AppendLine(";");
+                sql.AppendLine($"INSERT INTO {schema}.migrations (name) VALUES ('{migration.Name.Replace("'", "''")}');");
+            }
+        }
+    });
+
+    internal static string SchemaSql(string suffix) =>
+        MigrationSql.Value.Replace("_rigsuffix", Sql.CheckSchema("_" + suffix), StringComparison.Ordinal);
+
+    private static async Task MigrateAsync(NpgsqlDataSource source, string suffix)
+    {
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand(SchemaSql(suffix), connection, transaction);
+        await command.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+    }
+
+    private static IReadOnlyList<Migration> FleetMigrations() =>
         [
             new Eve.Data.Migration("001_fleet_core", """
                 CREATE TABLE fleets (
@@ -426,25 +494,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
             Eve.Services.Space.FleetStore.FleetFinderAdvertPayloadMigration,
             Eve.Services.Space.FleetStore.FleetJoinRequestProfileMigration,
             Eve.Services.Space.FleetStore.FleetReconnectMigration
-        ], CancellationToken.None);
-        var catalog = CockroachCatalog(await CreationCatalog.LoadAsync(sde, Station));
-        var creation = new CharacterCreation(
-            source, characters, items, skills, await SkillCatalog.LoadAsync(sde), wallets, new StartingWallet(), catalog, modules);
-        var statics = await DogmaStatic.LoadAsync(sde);
-        if (staticsOverride is { } customizeStatics)
-        {
-            statics = await customizeStatics(statics);
-        }
-        var stations = await StationCatalog.LoadAsync(sde);
-        var systems = await SolarSystemCatalog.LoadAsync(sde, clientFlags);
-        if (homeSystemSecurity is { } security)
-        {
-            var homeSystem = stations.Get(Station)!.SolarSystemId;
-            systems = new SolarSystemCatalog(systems.Systems.Select(system =>
-                system.Id == homeSystem ? system with { Security = security } : system));
-        }
-        return new Rig(source, suffix, statics, creation, catalog, stations, systems, modules, protection ?? Timeout.InfiniteTimeSpan, jumpCloak ?? Timeout.InfiniteTimeSpan, npcLoot, beltRats, localTimers, npcAuthority, maxFleetJoinRequests, expertSystems);
-    }
+        ];
 
     public string InventorySchema => _schemas[1];
 
@@ -650,20 +700,24 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
 
     public async ValueTask DisposeAsync()
     {
-        Containers.Dispose();
-        Space.Dispose();
-        foreach (var schema in _schemas.Concat(_extraSchemas))
+        try
         {
-            try
-            {
-                await using var command = Source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
-                await command.ExecuteNonQueryAsync();
-            }
-            catch (NpgsqlException)
-            {
-                // Leaving a scratch schema behind is better than failing the test.
-            }
+            Containers.Dispose();
+            Space.Dispose();
         }
-        await Source.DisposeAsync();
+        finally
+        {
+            await DropSchemasAsync(Source, _schemas.Concat(_extraSchemas));
+        }
+    }
+
+    private static async Task DropSchemasAsync(NpgsqlDataSource source, IEnumerable<string> schemas)
+    {
+        await using (source)
+        {
+            var names = string.Join(", ", schemas.Distinct().Select(Sql.QuoteSchema));
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {names} CASCADE");
+            await command.ExecuteNonQueryAsync();
+        }
     }
 }

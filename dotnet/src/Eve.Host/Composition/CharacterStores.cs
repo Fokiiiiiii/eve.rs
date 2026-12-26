@@ -37,6 +37,8 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private StaticCatalogCache? catalogCache;
+
     private async Task OpenStorageAndCrimewatch()
     {
         miningLedgerReads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string>
@@ -58,14 +60,18 @@ internal sealed partial class CharacterServicesComposition
         await Eve.Agents.ResearchProjectStore.MigrateAsync(source, agentMissionStore.Schema);
         agentLocates = new Eve.Agents.LocateStore(source, agentMissionStore.Schema);
 
-        sde = new SdeReader(source);
+        sde = catalogCache?.Reader(source) ?? new SdeReader(source);
     }
 
     private async Task LoadCatalogsAndStores()
     {
         startText = Env("EVE_START_STATION", "60015249");
         startStation = startText == "school" ? null : long.Parse(startText, System.Globalization.CultureInfo.InvariantCulture);
-        catalog = await CreationCatalog.LoadAsync(sde, startStation);
+        var directory = Env(ClientStaticData.DirectoryVariable, "");
+        var shared = catalogCache is not null && string.IsNullOrWhiteSpace(directory)
+            ? await catalogCache.GetAsync(sde, build, startStation, useEmbeddedFlags: true)
+            : null;
+        catalog = shared?.Creation ?? await CreationCatalog.LoadAsync(sde, startStation);
         npcCharacterCorporations = (await sde.ReadAsync("npcCharacters"))
             .Where(row => row.Doc.TryGetProperty("corporationID", out var corporationId) &&
                 corporationId.TryGetInt64(out var value) && value > 0)
@@ -75,13 +81,13 @@ internal sealed partial class CharacterServicesComposition
         spaceItemStore = new PgSpaceItemStore(source, spaceSchema);
         itemTypes = new ItemTypeCatalog(sde);
         skills = new PgSkillStore(source, skillsSchema);
-        skillCatalog = await SkillCatalog.LoadAsync(sde);
+        skillCatalog = shared?.Skills ?? await SkillCatalog.LoadAsync(sde);
         wallets = new PgWalletStore(source, walletSchema);
         modules = new PgModuleStateStore(source, fittingSchema);
         savedFittings = new PgSavedFittingStore(source, fittingSchema);
-        stations = await StationCatalog.LoadAsync(sde);
+        stations = shared?.Stations ?? await StationCatalog.LoadAsync(sde);
         // the client's disallowCyno and disallowScanning flags: the embedded client data, or the export named by EVE_CLIENT_SDE_DIR where it holds the file
-        solarSystems = await SolarSystemCatalog.LoadAsync(sde, await ClientSystemFlags.LoadAsync(Env(ClientStaticData.DirectoryVariable, "")));
-        dogma = await DogmaStatic.LoadAsync(sde);
+        solarSystems = shared?.Systems ?? await SolarSystemCatalog.LoadAsync(sde, await ClientSystemFlags.LoadAsync(directory));
+        dogma = shared?.CreateDogma(sde) ?? await DogmaStatic.LoadAsync(sde);
     }
 }

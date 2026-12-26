@@ -37,6 +37,19 @@ public sealed class DogmaStatic
 
     private volatile DogmaTables _tables;
 
+    private DogmaStatic(SdeReader reader, DogmaTables definitions)
+    {
+        _sde = reader;
+        _tables = definitions with { Types = new() };
+    }
+
+    /// <summary>Capture immutable definitions without retaining the loading reader or its lazy type cache.</summary>
+    public Func<SdeReader, DogmaStatic> CreateSessionFactory()
+    {
+        var definitions = _tables with { Types = new() };
+        return reader => new DogmaStatic(reader, definitions);
+    }
+
     public DogmaStatic(IEnumerable<AttributeDef> attributes, IEnumerable<EffectDef> effects, IEnumerable<TypeDef> types, SdeReader? sde = null, IReadOnlyDictionary<int, int>? categoryOfGroup = null, IReadOnlyDictionary<int, string>? groupNames = null, IReadOnlyDictionary<int, string>? categoryNames = null, IReadOnlyDictionary<int, string>? factionNames = null, IReadOnlySet<int>? missileLauncherGroups = null, IReadOnlySet<int>? academyTypeIds = null,
         IReadOnlySet<int>? capitalShipGroups = null, IReadOnlyDictionary<int, BuffCollection>? buffCollections = null)
     {

@@ -492,9 +492,7 @@ public sealed class CharacterReSculptHostTests : IAsyncLifetime
         return ids;
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 
     private sealed class Sink : IPacketSink
     {

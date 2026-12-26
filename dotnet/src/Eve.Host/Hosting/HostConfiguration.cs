@@ -46,7 +46,10 @@ internal sealed record XmppSettings(
     internal static XmppSettings Disabled { get; } = new(false, "127.0.0.1", 5222, "localhost", "localhost", null, null);
 }
 
-internal sealed record HostSettings(string Endpoint, string NewCharacterExperienceMode, ClusterOptions Options, AccountOptions AccountOptions, bool StrictRpc, XmppSettings? Xmpp = null);
+internal sealed record HostSettings(string Endpoint, string NewCharacterExperienceMode, ClusterOptions Options, AccountOptions AccountOptions, bool StrictRpc, XmppSettings? Xmpp = null)
+{
+    internal StaticCatalogCache? Catalogs { get; init; }
+}
 
 /// <summary>Every EVE_* read of the host, in one place. The catalogue of variables is below.</summary>
 internal static class HostConfiguration

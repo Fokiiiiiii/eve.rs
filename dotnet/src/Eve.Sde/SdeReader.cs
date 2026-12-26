@@ -133,7 +133,18 @@ public sealed partial class SdeReader
         }
     }
 
+    /// <summary>Shares only build-keyed rows of the same default export across short-lived data sources.</summary>
+    public sealed class CacheScope
+    {
+        private readonly SdeBuildCache _rows = new();
+
+        public SdeReader CreateReader(NpgsqlDataSource source) => new(source, DefaultSchema, _rows);
+    }
+
     public SdeReader(NpgsqlDataSource source, string schema = DefaultSchema)
+        : this(source, schema, SdeBuildCaches.GetValue(source, static _ => new SdeBuildCache())) { }
+
+    private SdeReader(NpgsqlDataSource source, string schema, SdeBuildCache cache)
     {
         if (!SchemaName().IsMatch(schema))
         {
@@ -141,7 +152,7 @@ public sealed partial class SdeReader
         }
         _source = source;
         _schema = schema;
-        _sdeBuildCache = SdeBuildCaches.GetValue(source, static _ => new SdeBuildCache());
+        _sdeBuildCache = cache;
     }
 
     /// <summary>The build number of the loaded export, or null when none is loaded.</summary>

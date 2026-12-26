@@ -129,7 +129,7 @@ public class SpaceEventsTests
         Assert.Contains(rig.Log, line => line.Contains("a handler of NpcDestroyed failed: a handler that fails"));
         // a ship the host did not spawn is not an NPC of ours
         rig.Sim.Say(new SimDestroyed(1UL << 62, 4_200_000_000_000_001, 0, Place, Facing, 47, c.ShipId));
-        await Task.Delay(300);
+        await rig.Space.QuiesceAsync();
         Assert.Equal(2, kills.Count);
     }
 

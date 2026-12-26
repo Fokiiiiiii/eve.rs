@@ -417,7 +417,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
         session.Set("stationid", new PyInt(rig.Station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(station => station.Id).First(station => station.Id != rig.Station);
         const int genolutionCapsuleTypeId = 33328;
         var statics = await Eve.Dogma.DogmaStatic.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
@@ -446,7 +446,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession { CharacterId = character, Sink = sink };
         session.Set("stationid", new PyInt(rig.Station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(s => s.Id).Where(s => s.Id != rig.Station).First();
 
         // the pilot is in its capsule, with one implant plugged in, and 1,000,000 ISK
@@ -518,7 +518,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession { CharacterId = character, Sink = sink };
         session.Set("stationid", new PyInt(rig.Station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(station => station.Id).First(station => station.Id != rig.Station);
 
         var capsule = await GiveItemAsync(rig, character, CharacterShips.CapsuleTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
@@ -556,7 +556,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession { CharacterId = character, Sink = sink };
         session.Set("stationid", new PyInt(rig.Station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(s => s.Id).First(s => s.Id != rig.Station);
 
         var capsule = await GiveItemAsync(rig, character, CharacterShips.CapsuleTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
@@ -603,7 +603,7 @@ public sealed partial class CharacterHostTests
         rig.Sessions.Enter(character, session);
         var cloneService = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
         var skillHandler = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("skillHandler"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(station => station.Id).First(station => station.Id != rig.Station);
         var catalog = await SkillCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
         var owned = (await new PgSkillStore(rig.Source, rig.SkillsSchema).ForCharacterAsync(character))
@@ -652,7 +652,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession { CharacterId = character, Sink = new RecordingPacketSink() };
         session.Set("stationid", new PyInt(rig.Station));
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var destinations = stations.All.Where(station => station.Id != rig.Station).OrderBy(station => station.Id).Take(2).ToArray();
         Assert.Equal(2, destinations.Length);
         var capsule = await GiveItemAsync(rig, character, 670, rig.Station, 4, singleton: true);
@@ -701,7 +701,7 @@ public sealed partial class CharacterHostTests
         session.Set("stationid", new PyInt(rig.Station));
         rig.Sessions.Enter(character, session);
         var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("jumpCloneSvc"));
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         var away = stations.All.OrderBy(s => s.Id).Where(s => s.Id != rig.Station).First();
         const int improvedCrashBooster = 10151;
         const int standardCerebralAccelerator = 49539;
@@ -2684,7 +2684,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         var character = await rig.CreateCharacterAsync();
         var catalog = await SkillCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
         var injectorType = catalog.ItemTypeId("Large Skill Injector")!.Value;
-        var remoteStation = (await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source))).All.First(station => station.Id != rig.Station).Id;
+        var remoteStation = (await HostTestDatabase.StationsAsync(rig.Source)).All.First(station => station.Id != rig.Station).Id;
         var remote = await CreateHostItemAsync(rig, new PgItemStore(rig.Source, rig.InventorySchema),
             new NewItem(injectorType, character, remoteStation, 4, 1, Singleton: true));
         var wrongFlag = await CreateHostItemAsync(rig, new PgItemStore(rig.Source, rig.InventorySchema),
@@ -3976,7 +3976,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
 
             await using var rig = await CharacterHostRig.CreateAsync(simSocket: $"tcp:{endpoint}");
             await rig.WaitForSimulationConnectionAsync();
-            var targetStation = (await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source)))
+            var targetStation = (await HostTestDatabase.StationsAsync(rig.Source))
                 .InSystem(30000143).OrderBy(station => station.Id).First();
             var targetCharacter = await rig.CreateCharacterAsync();
             await using (var connection = await rig.Source.OpenConnectionAsync())
@@ -4241,7 +4241,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
 
     private static async Task<long> CloneFacilityStationAsync(CharacterHostRig rig)
     {
-        var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+        var stations = await HostTestDatabase.StationsAsync(rig.Source);
         return stations.All.First(station => stations.HasCloneFacility(station.Id)).Id;
     }
 
@@ -4877,7 +4877,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 await transaction.CommitAsync();
             }
 
-            var station = (await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(Source))).All.Single(row => row.Id == officeStationId);
+            var station = (await HostTestDatabase.StationsAsync(Source)).All.Single(row => row.Id == officeStationId);
             var rentedAt = NowUnixMs;
             await using (var connection = await Source.OpenConnectionAsync())
             await using (var command = new NpgsqlCommand(
@@ -4930,14 +4930,28 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             try
             {
                 var (runtime, shutdown) = await BuildHostAsync(schemas, clock is null ? null : clock.Read, simSocket, clusterOptions, modsDirectory);
-                var stations = await StationCatalog.LoadAsync(new Eve.Sde.SdeReader(source));
-                var station = stations.InSystem(30000142).OrderBy(s => s.Id).First().Id;
-                return new CharacterHostRig(source, schemas, runtime, shutdown, station, clock, simSocket, clusterOptions, modsDirectory);
+                try
+                {
+                    var stations = await HostTestDatabase.StationsAsync(source);
+                    var station = stations.InSystem(30000142).OrderBy(s => s.Id).First().Id;
+                    return new CharacterHostRig(source, schemas, runtime, shutdown, station, clock, simSocket, clusterOptions, modsDirectory);
+                }
+                catch
+                {
+                    await shutdown();
+                    throw;
+                }
             }
             catch
             {
-                await DropSchemasAsync(source, schemas.Values);
-                await source.DisposeAsync();
+                try
+                {
+                    await HostTestDatabase.DropSchemasAsync(source, schemas.Values);
+                }
+                finally
+                {
+                    await source.DisposeAsync();
+                }
                 throw;
             }
         }
@@ -5069,7 +5083,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             {
                 try
                 {
-                    await DropSchemasAsync(Source, _schemas.Values);
+                    await HostTestDatabase.DropSchemasAsync(Source, _schemas.Values);
                 }
                 finally
                 {
@@ -5094,7 +5108,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 if (simSocket is not null)
                     Environment.SetEnvironmentVariable("EVE_SIM_SOCKET", simSocket);
                 Environment.SetEnvironmentVariable("EVE_WORMHOLES", "off");
-                var settings = HostConfiguration.Read();
+                var settings = HostConfiguration.Read() with { Catalogs = HostTestDatabase.Catalogs };
                 if (clusterOptions is not null)
                     settings = settings with { Options = clusterOptions };
                 var host = await HostComposition.BuildAsync(settings, clockOverride);
@@ -5104,16 +5118,6 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             {
                 foreach (var (variable, value) in previous)
                     Environment.SetEnvironmentVariable(variable, value);
-            }
-        }
-
-        private static async Task DropSchemasAsync(NpgsqlDataSource source, IEnumerable<string> schemas)
-        {
-            foreach (var schema in schemas)
-            {
-                await using var connection = await source.OpenConnectionAsync();
-                await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE", connection);
-                await command.ExecuteNonQueryAsync();
             }
         }
 

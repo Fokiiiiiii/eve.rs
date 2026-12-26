@@ -235,7 +235,6 @@ public class PlayerDeathTests
         // the old ship's death again: the pilot is in the capsule and nothing more happens
         rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
         await rig.Space.QuiesceAsync();
-        await Task.Delay(300);
         Assert.Equal(capsule, session.GetInt("shipid"));
         Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
         Assert.Single(rig.Sim.Heard.OfType<SimRespawn>());
@@ -249,7 +248,6 @@ public class PlayerDeathTests
         rig.Sim.Say(Destroyed(session, c.ShipId, null));
         await rig.Space.QuiesceAsync();
         await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimRespawn>().Any());
-        await Task.Delay(200);
         Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
         Assert.DoesNotContain("OnItemChange", Sequence.Of(session));
     }
@@ -263,7 +261,6 @@ public class PlayerDeathTests
         rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
         await rig.Space.QuiesceAsync();
         await Rig.UntilAsync(() => session.GetInt("shipid") != c.ShipId);
-        await Task.Delay(300);
         var recoveredCapsule = await rig.Items.GetAsync(session.GetInt("shipid")!.Value);
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar, Eve.Ships.CharacterShips.CapsuleTypeId),
             (recoveredCapsule!.LocationId, recoveredCapsule.Flag, recoveredCapsule.TypeId));
@@ -283,7 +280,6 @@ public class PlayerDeathTests
         rig.Sim.Say(Destroyed(session, c.ShipId, FrigateWreck));
         await rig.Space.QuiesceAsync();
         await Rig.UntilAsync(() => session.GetInt("shipid") != c.ShipId);
-        await Task.Delay(300);
 
         Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
         var wreck = Assert.Single(await rig.Items.InLocationAsync(system, c.CharacterId), item => item.TypeId == FrigateWreck.TypeId);

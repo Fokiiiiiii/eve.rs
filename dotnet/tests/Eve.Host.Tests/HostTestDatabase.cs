@@ -4,6 +4,52 @@ namespace Eve.Host.Tests;
 
 internal static class HostTestDatabase
 {
+    // Composition tests change process-wide settings and run serially. Never carry a snapshot to another database.
+    private static string? _url;
+    private static StaticCatalogCache? _catalogs;
+    private static (long Build, Eve.Universe.StationCatalog Value)? _stations;
+
+    internal static StaticCatalogCache Catalogs
+    {
+        get
+        {
+            var url = Environment.GetEnvironmentVariable("EVE_PG_URL");
+            if (_url != url)
+            {
+                _url = url;
+                _catalogs = null;
+                _stations = null;
+            }
+            return _catalogs ??= new StaticCatalogCache();
+        }
+    }
+
+    internal static HostSettings Settings() => new(
+        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
+        new Eve.Identity.AccountOptions { AutoCreate = true }, StrictRpc: true) { Catalogs = Catalogs };
+
+    internal static Task<Eve.Universe.StationCatalog> StationsAsync(NpgsqlDataSource source) =>
+        StationsAsync(Catalogs.Reader(source));
+
+    internal static async Task<Eve.Universe.StationCatalog> StationsAsync(Eve.Sde.SdeReader reader)
+    {
+        var build = await reader.BuildAsync() ?? throw new InvalidOperationException("No SDE is loaded.");
+        if (Catalogs.Loaded(build) is { } loaded)
+            return loaded.Stations;
+        if (_stations is { } previous && previous.Build == build)
+            return previous.Value;
+        var stations = await Eve.Universe.StationCatalog.LoadAsync(reader);
+        _stations = (build, stations);
+        return stations;
+    }
+
+    internal static async Task DropSchemasAsync(NpgsqlDataSource source, IEnumerable<string> schemas)
+    {
+        var names = string.Join(", ", schemas.Distinct().Select(Eve.Data.Sql.QuoteSchema));
+        await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {names} CASCADE");
+        await command.ExecuteNonQueryAsync();
+    }
+
     internal static async Task AttachSdeAsync(NpgsqlDataSource target, NpgsqlConnectionStringBuilder source)
     {
         static string Literal(string value) => "'" + value.Replace("'", "''") + "'";

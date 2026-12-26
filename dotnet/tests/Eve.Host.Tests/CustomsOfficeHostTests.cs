@@ -1101,7 +1101,5 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args).Entries
             .Single(entry => Assert.IsType<PyStr>(entry.Key).Value == name).Value;
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 }

@@ -847,26 +847,38 @@ internal sealed class IndustryRig : IAsyncDisposable
         bool expertSystems = false, bool loadDogma = false)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
-        var sde = new SdeReader(source);
-        var stations = await StationCatalog.LoadAsync(sde);
-        var rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations,
-            expertSystems ? await ExpertSystemCatalog.LoadAsync(sde) : null,
-            loadDogma ? await Eve.Dogma.DogmaStatic.LoadAsync(sde) : null);
-        await MarketStore.MigrateAsync(source, rig._schemas[0]);
-        await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
-        await PgWalletStore.MigrateAsync(source, rig._schemas[2]);
-        await PgItemStore.MigrateAsync(source, rig._schemas[3]);
-        await PgSkillStore.MigrateAsync(source, rig._schemas[4]);
-        await CorporationStore.MigrateAsync(source, rig._schemas[5]);
-        if (includeOffices)
-            await CorporationOfficeStore.MigrateAsync(source, rig._schemas[5]);
-        await DurableScheduler.MigrateAsync(source, rig._schemas[6]);
-        await EventBus.MigrateAsync(source, rig._schemas[7]);
-        await Migrations.ApplyAsync(source, rig._schemas[8],
-            [IndustryJobsSchema.Jobs(rig._schemas[3]), IndustryJobsSchema.BlueprintHistory(rig._schemas[3]),
-                IndustryJobsSchema.DeliveredStatus(), IndustryJobsSchema.StructureService()]);
-        await rig._prices.ReplaceAsync([new AdjustedPriceRow(Material, 10.0, 10.0), new AdjustedPriceRow(16657, 2.0, 2.0), new AdjustedPriceRow(16661, 3.0, 3.0)], rig.Now);
-        return rig;
+        IndustryRig? rig = null;
+        try
+        {
+            var sde = HostTestDatabase.Catalogs.Reader(source);
+            var stations = await HostTestDatabase.StationsAsync(sde);
+            rig = new IndustryRig(source, sde, stations, solarSystemId, resolveIndustryLocations,
+                expertSystems ? await ExpertSystemCatalog.LoadAsync(sde) : null,
+                loadDogma ? await Eve.Dogma.DogmaStatic.LoadAsync(sde) : null);
+            await MarketStore.MigrateAsync(source, rig._schemas[0]);
+            await PgCharacterStore.MigrateAsync(source, rig._schemas[1]);
+            await PgWalletStore.MigrateAsync(source, rig._schemas[2]);
+            await PgItemStore.MigrateAsync(source, rig._schemas[3]);
+            await PgSkillStore.MigrateAsync(source, rig._schemas[4]);
+            await CorporationStore.MigrateAsync(source, rig._schemas[5]);
+            if (includeOffices)
+                await CorporationOfficeStore.MigrateAsync(source, rig._schemas[5]);
+            await DurableScheduler.MigrateAsync(source, rig._schemas[6]);
+            await EventBus.MigrateAsync(source, rig._schemas[7]);
+            await Migrations.ApplyAsync(source, rig._schemas[8],
+                [IndustryJobsSchema.Jobs(rig._schemas[3]), IndustryJobsSchema.BlueprintHistory(rig._schemas[3]),
+                    IndustryJobsSchema.DeliveredStatus(), IndustryJobsSchema.StructureService()]);
+            await rig._prices.ReplaceAsync([new AdjustedPriceRow(Material, 10.0, 10.0), new AdjustedPriceRow(16657, 2.0, 2.0), new AdjustedPriceRow(16661, 3.0, 3.0)], rig.Now);
+            return rig;
+        }
+        catch
+        {
+            if (rig is null)
+                await source.DisposeAsync();
+            else
+                await rig.DisposeAsync();
+            throw;
+        }
     }
 
     public Task SetAdjustedPrice(int typeId, double price) =>
@@ -1159,11 +1171,7 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var schema in _schemas)
-        {
-            await using var command = _source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
-            await command.ExecuteNonQueryAsync();
-        }
-        await _source.DisposeAsync();
+        await using (_source)
+            await HostTestDatabase.DropSchemasAsync(_source, _schemas);
     }
 }

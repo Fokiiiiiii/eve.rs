@@ -236,7 +236,7 @@ internal static class HostComposition
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game,
                 raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts,
-                receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos);
+                receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos, catalogs: settings.Catalogs);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -249,7 +249,7 @@ internal static class HostComposition
             // the public gateway's skill plans: the tables are the skills module's (migration 0009, applied with its store)
             var gateway = new Dictionary<string, PublicGateway.GatewayHandler>(StringComparer.Ordinal);
             var skinrStore = new Eve.Host.Persistence.PgShipSkinrStore(source, skinrSchema);
-            var sde = new Eve.Sde.SdeReader(source);
+            var sde = settings.Catalogs?.Reader(source) ?? new Eve.Sde.SdeReader(source);
             var clientBuild = await sde.BuildAsync()
                 ?? throw new InvalidOperationException("The public gateway needs the loaded client SDE build.");
             if (Env("EVE_SDE_DIR", "") is { Length: > 0 } simulationSdeDirectory)
@@ -410,7 +410,7 @@ internal static class HostComposition
                     "Induction Efficiency" or "Advanced Induction Efficiency" or "Peak Induction Acceleration")
                 .ToDictionary(type => type.Name, type => type.TypeId, StringComparer.Ordinal);
             var skinrSkills = new Eve.Skills.PgSkillStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema));
-            var skillCatalog = await Eve.Skills.SkillCatalog.LoadAsync(sde);
+            var skillCatalog = settings.Catalogs?.Loaded(clientBuild)?.Skills ?? await Eve.Skills.SkillCatalog.LoadAsync(sde);
             foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(new Eve.Skills.PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema)), skillCatalog, contractCharacters))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.CorporationSkillPlanGateway.Handlers(

@@ -85,9 +85,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         }
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 
     private static ServiceCall Call(ClientSession session, string method, long id, params PyValue[] args) =>
         new() { Session = session, Method = method, Args = args, CallId = new PyInt(id) };
@@ -144,7 +142,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All
+        var station = (await HostTestDatabase.StationsAsync(source)).All
             .First(candidate => candidate.FactionId is > 0 && candidate.Security >= 0.8);
         var trader = await CreateTraderAsync(source, station, Guid.NewGuid().ToString("N")[..12]);
         var session = DockedSession(trader, 805, station, new Sink());
@@ -173,7 +171,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var sessions = host.CharacterSessions ?? throw new InvalidOperationException("character sessions are not registered");
         var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
         var itemTypes = new ItemTypeCatalog(new SdeReader(source));
@@ -261,7 +259,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Market Repeat Buyer");
         var sink = new Sink();
         var session = DockedSession(actor, 809, station, sink, 809);
@@ -304,7 +302,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Market Multi Buyer");
         var sink = new Sink();
         var session = DockedSession(actor, 808, station, sink, 808);
@@ -382,7 +380,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var seller = await CreateTraderAsync(source, station, "Market Escrow Seller");
         var sink = new Sink();
         var session = DockedSession(seller, 809, station, sink, 809);
@@ -468,7 +466,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
         var inventoryBroker = host.Registry.Lookup("invbroker") ?? throw new InvalidOperationException("invbroker is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var (seller, corporationId) = await CreateCorporationBuyerAsync(source, station, "Market Corp Inventory Seller");
         var observer = await CreateTraderAsync(source, station, "Market Corp Inventory Observer");
         var wrongDivisionObserver = await CreateTraderAsync(source, station, "Market Corp Wrong Division Observer");
@@ -689,7 +687,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var sessions = host.CharacterSessions ?? throw new InvalidOperationException("character sessions are not registered");
         var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
         var sellerId = await CreateTraderAsync(source, station, "Market Delivery Rollback Seller");
@@ -756,7 +754,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         Assert.True(trade.HasMethod("InitiateTrade"));
         Assert.True(trade.HasMethod("MachoBindObject"));
 
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Market Trade RPC Pilot");
         var targetId = await CreateTraderAsync(source, station, "Market Trade RPC Peer");
         var actorSink = new Sink();
@@ -844,7 +842,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade fitted charge abort pilot");
         var target = await CreateTraderAsync(source, station, "Trade fitted charge abort peer");
         var (shipId, moduleId, chargeId) = await AddFittedRailgunAsync(source, station, actor, 28);
@@ -892,7 +890,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade fitted charge restart pilot");
         var target = await CreateTraderAsync(source, station, "Trade fitted charge restart peer");
         var (shipId, moduleId, chargeId) = await AddFittedRailgunAsync(source, station, actor, 30);
@@ -931,7 +929,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade fitted module pilot");
         var target = await CreateTraderAsync(source, station, "Trade fitted module peer");
         var (shipId, moduleId, chargeId) = await AddFittedRailgunAsync(source, station, actor, 29);
@@ -991,7 +989,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, prefix + "A");
         var target = await CreateTraderAsync(source, station, prefix + "B");
         var actorSink = new Sink();
@@ -1073,7 +1071,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, prefix + "A");
         var target = await CreateTraderAsync(source, station, prefix + "B");
         var actorSession = DockedSession(actor, 833, station, new Sink());
@@ -1125,7 +1123,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade peer dock pilot");
         var target = await CreateTraderAsync(source, station, "Trade peer dock peer");
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
@@ -1167,7 +1165,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var (actor, corporationId) = await CreateCorporationBuyerAsync(source, station, "Trade office item CEO");
         var target = await CreateTraderAsync(source, station, "Trade office item peer");
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
@@ -1262,7 +1260,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade contained-item pilot");
         var target = await CreateTraderAsync(source, station, "Trade contained-item peer");
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
@@ -1305,7 +1303,7 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
             """))
             await structure.ExecuteNonQueryAsync();
         host = await HostComposition.BuildAsync(Settings());
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Trade structure type pilot");
         var target = await CreateTraderAsync(source, station, "Trade structure type peer");
         var sessions = host.CharacterSessions ?? throw new InvalidOperationException("character sessions are not registered");

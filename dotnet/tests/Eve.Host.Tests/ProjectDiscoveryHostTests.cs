@@ -1050,7 +1050,5 @@ public sealed class ProjectDiscoveryHostTests : IAsyncLifetime
         return directory?.FullName ?? throw new DirectoryNotFoundException("Project Discovery test fixture directory was not found.");
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 }

@@ -152,9 +152,7 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         }
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 
     private static ServiceCall Call(ClientSession session, string method, long id, params PyValue[] args) =>
         new() { Session = session, Method = method, Args = args, CallId = new PyInt(id) };
@@ -468,7 +466,7 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         await PgCharacterStore.MigrateAsync(source, Schema("EVE_CHARACTERS_SCHEMA"));
         await Eve.Corporations.CorporationStore.MigrateAsync(source, Schema("EVE_CORPORATIONS_SCHEMA"));
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         await using var connection = await source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         var characterId = await new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")).InsertAsync(connection, transaction,

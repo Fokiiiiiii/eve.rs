@@ -88,9 +88,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 
     /// <summary>A pilot's session at the structure, in the corporation the test names.</summary>
     private static ClientSession PilotAtStructure(long characterId, long corporationId, Sink? sink = null)
@@ -178,7 +176,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
         await PgCharacterStore.MigrateAsync(source, Schema("EVE_CHARACTERS_SCHEMA"));
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         await using var connection = await source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         var characterId = await new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA")).InsertAsync(connection, transaction,

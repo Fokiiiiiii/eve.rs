@@ -93,9 +93,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         public void Send(PyValue packet) => Packets.Add(packet);
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 
     private static ServiceCall Call(ClientSession session, string method, long id, params PyValue[] args) =>
         new() { Session = session, Method = method, Args = args, CallId = new PyInt(id) };
@@ -148,7 +146,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
         foreach (var method in MarketMethods) Assert.True(market.HasMethod(method), method);
 
-        var stations = await StationCatalog.LoadAsync(new SdeReader(source));
+        var stations = await HostTestDatabase.StationsAsync(source);
         var station = stations.All.First();
         var actor = await CreateTraderAsync(source, station, "Host Trader");
         await new MarketStore(source, Schema("EVE_MARKET_SCHEMA")).SeedNpcAsync(
@@ -232,7 +230,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
         var host = await HostComposition.BuildAsync(Settings());
         var market = host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Tick Trader");
         var session = new ClientSession(new Sink()) { SessionId = 302 };
         session.Set("charid", new PyInt(actor));
@@ -292,7 +290,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         Assert.Contains(MarketExpiryWorker.OrderKind, scheduler.Kinds);
         Assert.Contains(MarketExpiryWorker.SweepKind, scheduler.Kinds);
         Assert.NotNull(await scheduler.FindAsync(MarketExpiryWorker.SweepKind, "sweep"));
-        var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+        var station = (await HostTestDatabase.StationsAsync(source)).All.First();
         var actor = await CreateTraderAsync(source, station, "Expiry Host Trader");
         var session = new ClientSession(new Sink()) { SessionId = 303 };
         session.Set("charid", new PyInt(actor));
@@ -322,7 +320,7 @@ public sealed class MarketHostTests : IAsyncLifetime
         _shutdownHost=()=>host.ShutdownAsync();
         var market=host.Registry.Lookup("marketProxy") ?? throw new InvalidOperationException("marketProxy is not registered");
         var sde=new SdeReader(source);
-        var station=(await StationCatalog.LoadAsync(sde)).All.First();
+        var station=(await HostTestDatabase.StationsAsync(source)).All.First();
         var fortizar=checked((int)(await sde.ReadAsync("types")).Single(row =>
             row.Doc.TryGetProperty("name",out var name) && SdeReader.English(name)=="Fortizar").Key);
         const long structureId=9_000_000_001_001;

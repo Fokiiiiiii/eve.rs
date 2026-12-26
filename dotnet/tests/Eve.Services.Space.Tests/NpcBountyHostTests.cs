@@ -180,7 +180,7 @@ public class NpcBountyHostTests
         Assert.Null(await rig.Space.RelocateAsync(session, pochven.Id, null, null, CancellationToken.None));
 
         rig.Sim.Say(new SimDestroyed(1UL << 62 | 7, 980_100_000_001, 0, [0, 0, 0], [1, 0, 0], 1359, c.ShipId, null, 54577, 1000298));
-        await Task.Delay(1500);
+        await rig.Space.QuiesceAsync();
 
         Assert.Empty(await rig.Bounties.PendingAsync());
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnBountyAddedToPayout");
@@ -193,7 +193,7 @@ public class NpcBountyHostTests
         var (rig, c, session) = await InSpaceAsync();
         await using var _ = rig;
         rig.Sim.Say(new SimDestroyed(1UL << 62 | 8, 980_100_000_002, 0, [0, 0, 0], [1, 0, 0], 34, c.ShipId, null, 52182, 1000298));
-        await Task.Delay(1500);
+        await rig.Space.QuiesceAsync();
         Assert.Empty(await rig.Bounties.PendingAsync());
     }
 
@@ -237,7 +237,7 @@ public class NpcBountyHostTests
         rig.Sim.Say(Destroyed(second, first.Ship.ShipId));
         // a ship that was never spawned for /npc
         rig.Sim.Say(new SimDestroyed(1UL << 62, 4_200_000_000_000_001, 0, [0, 0, 0], [1, 0, 0], 47, c.ShipId));
-        await Task.Delay(300);
+        await rig.Space.QuiesceAsync();
 
         Assert.Empty(await rig.Bounties.PendingAsync());
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnBountyAddedToPayout");
@@ -253,7 +253,7 @@ public class NpcBountyHostTests
         rig.Sim.Say(Destroyed(spawn, c.ShipId));
         rig.Sim.Say(Destroyed(spawn, c.ShipId));
         await Rig.UntilAsync(() => rig.Bounties.PendingAsync().Result.Count == 1);
-        await Task.Delay(300);
+        await rig.Space.QuiesceAsync();
 
         Assert.Equal(15_000m, Assert.Single(await rig.Bounties.PendingAsync()).Amount);
         Assert.Single(Events.Of(session), e => e.Name == "OnBountyAddedToPayout");
@@ -269,7 +269,7 @@ public class NpcBountyHostTests
         Assert.Equal(0, NpcAuthority.Load().Profile("parity_pith_defender")!.Bounty);
 
         rig.Sim.Say(Destroyed(spawn, c.ShipId));
-        await Task.Delay(300);
+        await rig.Space.QuiesceAsync();
 
         Assert.Empty(await rig.Bounties.PendingAsync());
     }

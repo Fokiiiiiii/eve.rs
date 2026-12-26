@@ -858,7 +858,5 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
         args.Items[2] is PyObject { Args: PyTuple address } &&
         address.Items[1] is PyStr method && method.Value == name;
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 }

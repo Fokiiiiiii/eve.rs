@@ -511,7 +511,5 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
         return (T)Convert.ChangeType(value, typeof(T));
     }
 
-    private static HostSettings Settings() => new(
-        "", "disabled", new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
-        new AccountOptions { AutoCreate = true }, StrictRpc: true);
+    private static HostSettings Settings() => HostTestDatabase.Settings();
 }

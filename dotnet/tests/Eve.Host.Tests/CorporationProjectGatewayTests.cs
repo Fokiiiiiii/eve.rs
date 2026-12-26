@@ -35,6 +35,8 @@ public sealed class CorporationProjectGatewayTests
         participant.Character = 8;
         var browser = hub.Subscribe(3);
         browser.Character = 9;
+        var unrelated = hub.Subscribe(4);
+        unrelated.Character = 10;
         var terms = new FreelanceTerms([], [], 10, null, null, 0, 0, []);
         var draft = new ProjectDraft("NPC contract", "", 10, 1, [], 200000m, 10000, null, Freelance: terms);
         var project = new CorporationProject(Guid.NewGuid(), 4, 7, 1000, draft, 5, ProjectState.Active, null, 1000);
@@ -44,15 +46,23 @@ public sealed class CorporationProjectGatewayTests
         Assert.Empty(Read(browser));
         Assert.Empty(Read(participant));
 
+        var otherProject = project with { Id = Guid.NewGuid() };
+        var mine = new FreelanceParticipant(9, Participation.None, 0, 0);
+        hub.WatchFreelance(10, [new(otherProject, mine, 0, 0, 0)]);
+        hub.WatchFreelance(9, [new(project, mine, 0, 0, 0)]);
+        Assert.Equal([9L], hub.FreelanceReaders(project.Id));
+        var viewers = hub.FreelanceReaders(project.Id).Append(8L).ToArray();
+
         CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Committed,
-            Committed: 1, Participants: 1), [7], [8]);
-        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, 5, Personal: 5, Contributors: 1), [7], [8]);
+            Committed: 1, Participants: 1), [7], viewers);
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, 5, Personal: 5, Contributors: 1), [7], viewers);
         CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Redeemed: 5), [], []);
-        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Kicked), [7], []);
-        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Closed }, 7), [7], []);
-        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Expired }, 0), [7], []);
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Kicked), [7], viewers);
+        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Closed }, 7), [7], viewers);
+        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Expired }, 0), [7], viewers);
         CorporationProjectGateway.PublishFreelance(hub,
-            new(project with { State = ProjectState.Completed, Progress = 10 }, 8, 5, Personal: 10, Contributors: 1), [7], [8]);
+            new(project with { State = ProjectState.Completed, Progress = 10 }, 8, 5, Personal: 10, Contributors: 1), [7], viewers);
+        Assert.Empty(Read(unrelated));
 
         foreach (var observer in new[] { manager, browser })
             Assert.Equal(["ParticipantAdded", "Progressed", "ParticipantRemoved", "Closed", "Expired", "Progressed", "Completed"], Read(observer));
@@ -64,6 +74,9 @@ public sealed class CorporationProjectGatewayTests
         Assert.Equal(["Closed"], Read(manager));
         Assert.Equal(["Closed"], Read(participant));
         Assert.Empty(Read(browser));
+
+        hub.Unsubscribe(browser);
+        Assert.Empty(hub.FreelanceReaders(project.Id));
 
         string[] Read(NoticeSubscriber subscriber)
         {

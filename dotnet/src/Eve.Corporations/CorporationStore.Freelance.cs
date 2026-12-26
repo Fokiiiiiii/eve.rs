@@ -297,24 +297,51 @@ public sealed partial class CorporationStore
         or 64 or 90 or (>= 133 and <= 136) or 143 or 148 or 149 or 154 or 155 or 173 or 174 or 176 or 177 or 181 or 182
         or 183 or 185 or 188;
 
-    public async Task<long[]> RestrictedFreelanceViewersAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid id,
-        long acl, long[] viewers, CancellationToken ct)
+    public async Task<(long[] Managers, long[] Viewers)> FreelanceNoticeAudienceAsync(NpgsqlConnection c, NpgsqlTransaction tx,
+        CorporationProject project, long[] online, long[] readers, CancellationToken ct)
     {
-        if (viewers.Length == 0) return [];
-        var result = new HashSet<long>();
+        if (online.Length == 0) return ([], []);
+        var viewers = new HashSet<long>();
         await using (var command = Command(c, tx, $"""
             SELECT character_id FROM {_schema}.project_participants WHERE project_id=$1 AND character_id=ANY($2)
-            """, id, viewers))
+            """, project.Id, online))
         await using (var reader = await command.ExecuteReaderAsync(ct))
-            while (await reader.ReadAsync(ct)) result.Add(reader.GetInt64(0));
+            while (await reader.ReadAsync(ct)) viewers.Add(reader.GetInt64(0));
 
-        if (ProjectAccessAsync is { } access)
+        var members = new List<Member>();
+        var managers = new List<long>();
+        if (await GetAsync(c, tx, project.CorporationId, false, ct) is { IsNpc: false, Deleted: false } owner)
         {
-            var others = viewers.Where(viewer => !result.Contains(viewer)).ToArray();
-            if (others.Length > 0)
-                foreach (var viewer in await _characters.GetManyAsync(others, ct))
-                    if (await access(c, tx, viewer, acl, false, ct)) result.Add(viewer.Id);
+            await using (var command = Command(c, tx, $"""
+                SELECT {MemberColumns} FROM {_schema}.members WHERE corporation_id=$1 AND character_id=ANY($2)
+                """, owner.Id, online))
+            await using (var reader = await command.ExecuteReaderAsync(ct))
+                while (await reader.ReadAsync(ct)) members.Add(ReadMember(reader));
+
+            if (members.Count > 0)
+            {
+                var titles = await TitlesAsync(c, tx, owner.Id, ct);
+                foreach (var member in members)
+                    if (CorporationRoles.CanManageProjects(CorporationRoles.Session(owner, member, null, titles).AtAll))
+                        managers.Add(member.CharacterId);
+            }
         }
-        return [.. result];
+
+        if (project.Draft.Freelance!.AccessList is not { } acl)
+        {
+            viewers.UnionWith(readers);
+        }
+        else
+        {
+            viewers.UnionWith(members.Select(member => member.CharacterId).Intersect(readers));
+            if (ProjectAccessAsync is { } access)
+            {
+                var others = readers.Except(viewers).ToArray();
+                if (others.Length > 0)
+                    foreach (var viewer in await _characters.GetManyAsync(others, ct))
+                        if (await access(c, tx, viewer, acl, false, ct)) viewers.Add(viewer.Id);
+            }
+        }
+        return ([.. managers], [.. viewers]);
     }
 }

@@ -334,6 +334,9 @@ public static class SimCommands
     public const byte ApproachBookmark = 36;
     public const byte MobileMicroJump = 37;
 
+    /// <summary>Checks an NPC in a public scene for active warp tackle. The command's session field correlates the host request.</summary>
+    public const byte CheckNpcWarpTackle = 38;
+
     /// <summary>Walks the ship through an acceleration gate of a dungeon room to a point of the other room (protocol 75): args are the gate, then x, y, z.</summary>
     public const byte AccelerationGateTransit = 34;
     public const byte ControlStructure = 33;

@@ -84,6 +84,8 @@ public class AccelerationGateContainersTests
     {
         await using var rig = await Rig.CreateAsync();
         var dungeon = ((DungeonFound)DungeonCatalog.LoadEmbedded().GetDungeon(283)).Dungeon;
+        const long dungeonObjectId = 4242;
+        dungeon = dungeon with { Gates = [.. dungeon.Gates.Select(gate => gate with { FromObjectID = dungeonObjectId })] };
         var layout = DungeonRoomLayout.Build(dungeon, Origin, Radii);
         var pocket = new DungeonPocket(Instance, System, Origin, layout);
         var gateId = SpaceContainers.AccelerationGateDeployableId(Instance, layout.Gates[0].GateIndex);
@@ -91,6 +93,8 @@ public class AccelerationGateContainersTests
 
         rig.Sim.IsConnected = false;
         await rig.Containers.ReconcileDeadspacePocketsAsync([pocket]);
+        var legacy = (await rig.Deployed.GetAsync(gateId))!;
+        await rig.Deployed.SaveAsync(legacy with { ShipId = 0 });
         rig.Sim.IsConnected = true;
         await Task.WhenAll(
             rig.Containers.ReconcileDeadspacePocketsAsync([pocket]),
@@ -101,6 +105,8 @@ public class AccelerationGateContainersTests
         Assert.Equal(366, gate.GroupId);
         Assert.Equal(layout.Gates[0].Position, gate.Position.ToArray());
         Assert.Equal(SpaceContainers.AccelerationGateKind, (await rig.Deployed.GetAsync(gateId))!.Kind);
+        var gateField = new SimSetSlimField(gateId, "dunObjectID", new SimSlimInt(dungeonObjectId));
+        Assert.Contains(gateField, rig.Sim.Heard);
         Assert.Contains(rig.Sim.Heard, m => m is SimPlaceDeadspacePocket body && body.DeployableId == roomPocket && body.Position.SequenceEqual(layout.Rooms[1].Anchor));
 
         rig.Sim.Heard.Clear();
@@ -110,6 +116,7 @@ public class AccelerationGateContainersTests
         // the simulation drops a body for a system without a scene, so a ship that comes into the system has the bodies given again
         await rig.Containers.RestoreDeployedAsync(System);
         Assert.Single(rig.Sim.Heard.OfType<SimPlaceAccelerationGate>(), body => body.DeployableId == gateId);
+        Assert.Single(rig.Sim.Heard.OfType<SimSetSlimField>(), field => field == gateField);
         Assert.Single(rig.Sim.Heard.OfType<SimPlaceDeadspacePocket>(), body => body.DeployableId == roomPocket);
 
         rig.Sim.LoseLink();

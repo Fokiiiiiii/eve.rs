@@ -539,7 +539,9 @@ public sealed class HomefrontDirector
                         if (state.ElapsedMs < operation.DurationMs && state.ElapsedMs >= state.NextArrivalMs)
                             await AddTrafficAsync(state, operation, cancellationToken);
                     }
-                    var leaving = HomefrontRules.Depart(state, shipId => !_space.DeathPending(shipId) && _spawner.IsNpcTracked(state.SolarSystemId, shipId));
+                    var leaving = await HomefrontRules.DepartAsync(state,
+                        shipId => !_space.DeathPending(shipId) && _spawner.IsNpcTracked(state.SolarSystemId, shipId),
+                        shipId => _space.HaulerCanWarpAsync(state.SolarSystemId, shipId, cancellationToken));
                     if (leaving.Count > 0)
                     {
                         if (operation.Family == HomefrontRules.TrafficStop)

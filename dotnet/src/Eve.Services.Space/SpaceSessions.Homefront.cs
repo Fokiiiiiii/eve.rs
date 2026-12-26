@@ -244,6 +244,12 @@ public sealed partial class SpaceSessions
         _npcShips.TryGetValue(id, out var npc) && npc.SolarSystemId == system && npc.TrafficRole is { } role
             ? (npc.TypeId, role, npc.ScannedCharge) : null;
 
+    internal async Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token)
+    {
+        var reply = await _sim.CommandAsync(SimClient.NextRequestId(), SimCommands.CheckNpcWarpTackle, [solarSystemId, shipId], token);
+        return reply.Accepted;
+    }
+
     internal async Task<double> SupportPerSecondAsync(long shipId, long arrayId, CancellationToken token)
     {
         if (!_npcShips.TryGetValue(shipId, out var npc) || _statics.Type(npc.TypeId) is not { } type

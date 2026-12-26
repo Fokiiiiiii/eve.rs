@@ -30,6 +30,7 @@ public interface IHomefrontSpace
     Task SyncFieldAsync(long instanceId, HomefrontState state, double[] center, IReadOnlyList<HomefrontPilot> pilots, CancellationToken token);
     Task RestoreResourcesAsync(int system, IReadOnlyCollection<long>? resourceIds = null);
     bool DeathPending(long itemId);
+    Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token);
     Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token);
     Task<long> ReserveIdAsync(CancellationToken token);
     Task PlaceObjectivesAsync(HomefrontState state, HomefrontOperation operation, double[] center, CancellationToken token);
@@ -99,6 +100,9 @@ public sealed class HomefrontSpace(SpaceSessions space, SpaceContainers containe
         containers.RestoreAsync(system, resourceIds);
 
     public bool DeathPending(long itemId) => space.ObjectiveDeathPending(itemId);
+
+    public Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token) =>
+        space.HaulerCanWarpAsync(solarSystemId, shipId, token);
 
     public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token) => space.RemoveAsync(ids, token);
 

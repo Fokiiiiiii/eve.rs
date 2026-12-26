@@ -52,23 +52,32 @@ public sealed partial class SpaceContainers
 
     /// <summary>Places an acceleration gate of a dungeon room. Direct calls always send the body.</summary>
     public Task PlaceAccelerationGateAsync(int solarSystemId, long deployableId, long typeId, double radius, double[] position, CancellationToken cancellationToken = default) =>
-        PlaceGateAsync(solarSystemId, deployableId, typeId, radius, position, false, cancellationToken);
+        PlaceGateAsync(solarSystemId, deployableId, typeId, radius, position, null, false, cancellationToken);
 
-    private async Task PlaceGateAsync(int solarSystemId, long deployableId, long typeId, double radius, double[] position, bool periodic, CancellationToken cancellationToken)
+    private async Task PlaceGateAsync(int solarSystemId, long deployableId, long typeId, double radius, double[] position, long? dungeonObjectId,
+        bool periodic, CancellationToken cancellationToken)
     {
         if (_deployed is null)
         {
             return;
         }
-        var type = checked((int)typeId);
-        if (await _deployed.GetAsync(deployableId, cancellationToken) is null)
+        var previous = await _deployed.GetAsync(deployableId, cancellationToken);
+        // A dungeon gate has no launching ship. Its record uses that slot for the authored object ID.
+        var objectId = dungeonObjectId ?? previous?.ShipId ?? 0;
+        var record = new DeployedRecord(deployableId, AccelerationGateKind, solarSystemId, AccelerationGateName, checked((int)typeId),
+            AccelerationGateGroupId, position, radius, 0, 0, 0, objectId, NeverExpires);
+        if (previous is null || previous.ShipId != objectId)
         {
-            await _deployed.SaveAsync(new DeployedRecord(
-                deployableId, AccelerationGateKind, solarSystemId, AccelerationGateName, type, AccelerationGateGroupId, position, radius, 0, 0, 0, 0, NeverExpires), cancellationToken);
+            await _deployed.SaveAsync(record, cancellationToken);
+            _placed.TryRemove(deployableId, out _);
         }
-        await GiveBodyAsync(deployableId, periodic, () => _sim.PlaceAccelerationGateAsync(
-            new SimPlaceAccelerationGate(deployableId, solarSystemId, AccelerationGateName, type, AccelerationGateGroupId, position, radius), cancellationToken));
+        await GiveBodyAsync(deployableId, periodic, () => GiveAccelerationGateAsync(record, cancellationToken));
     }
+
+    private async Task<bool> GiveAccelerationGateAsync(DeployedRecord gate, CancellationToken cancellationToken) =>
+        await _sim.PlaceAccelerationGateAsync(new SimPlaceAccelerationGate(gate.DeployableId, gate.SolarSystemId, gate.Name, gate.TypeId,
+            gate.GroupId, gate.Position, gate.Radius), cancellationToken)
+        && (gate.ShipId == 0 || await _sim.TrySetSlimFieldAsync(gate.DeployableId, "dunObjectID", new SimSlimInt(gate.ShipId), cancellationToken));
 
     /// <summary>
     /// and gates when its layout is known, and each pocket or gate whose dungeon is not active any more is taken out of the scene and forgotten.
@@ -128,7 +137,7 @@ public sealed partial class SpaceContainers
         {
             var id = AccelerationGateDeployableId(pocket.InstanceId, gate.GateIndex);
             running.Add(id);
-            await PlaceGateAsync(pocket.SolarSystemId, id, gate.TypeId, gate.Radius, gate.Position, periodic, cancellationToken);
+            await PlaceGateAsync(pocket.SolarSystemId, id, gate.TypeId, gate.Radius, gate.Position, gate.DungeonObjectId, periodic, cancellationToken);
         }
     }
 

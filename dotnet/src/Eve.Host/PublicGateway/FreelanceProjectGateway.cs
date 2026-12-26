@@ -136,6 +136,7 @@ internal sealed partial class CorporationProjectGateway
                 var manager = method == "GetForManager";
                 var row = (await store.FreelanceAsync(actor, manager ? FreelanceList.ManagerDetails : FreelanceList.Details, ct, [id()]))
                     .SingleOrDefault() ?? throw new ProjectError(404, "project not found");
+                notices.WatchFreelance(actor, [row]);
                 return Write(w =>
                 {
                     w.Message(1, FreelanceProjectWire.Attributes(row));
@@ -155,6 +156,7 @@ internal sealed partial class CorporationProjectGateway
             case "GetAllBroadcasted":
                 var systems = Messages(data, 1).Select(s => VarintOf(s, 1)).Distinct().ToArray();
                 var broadcasts = await store.FreelanceAsync(actor, FreelanceList.Broadcast, ct, systems: systems);
+                notices.WatchFreelance(actor, broadcasts);
                 var bySystem = broadcasts.SelectMany(r => r.Project.Draft.Freelance!.Systems.Select(s => (System: s, r.Project.Id)))
                     .ToLookup(pair => pair.System, pair => pair.Id);
                 return Write(w =>
@@ -169,6 +171,7 @@ internal sealed partial class CorporationProjectGateway
             case "GetStats":
                 var ids = Messages(data, 1).Select(IdentifierOf).Distinct().ToArray();
                 var stats = await store.FreelanceAsync(actor, FreelanceList.Details, ct, ids);
+                notices.WatchFreelance(actor, stats);
                 return Write(w =>
                 {
                     foreach (var r in stats)
@@ -198,6 +201,7 @@ internal sealed partial class CorporationProjectGateway
             return Page(rows.Where(r => r.Project.FinishedMs >= start && r.Project.FinishedMs < end)
                 .Select(r => EncodeIdentifier(r.Project.Id)), Message(data, 3));
         }
+        notices.WatchFreelance(actor, rows);
         return Page(rows.Select(r => EncodeIdentifier(r.Project.Id)), list == FreelanceList.Unredeemed ? Message(data, 1) : null);
     }
 
@@ -228,7 +232,7 @@ internal sealed partial class CorporationProjectGateway
         }
     }
 
-    internal static void PublishFreelance(NoticeHub hub, ProjectChange change, IReadOnlyList<long> members, IReadOnlyList<long> viewers)
+    internal static void PublishFreelance(NoticeHub hub, ProjectChange change, IReadOnlyList<long> managers, IReadOnlyList<long> viewers)
     {
         var project = change.Project;
         void Send(string name, IEnumerable<long> targets, Action<ProtoWriter>? extra = null)
@@ -240,9 +244,7 @@ internal sealed partial class CorporationProjectGateway
             });
             foreach (var target in targets.Distinct()) hub.Publish(Api + name + "Notice", bytes, target);
         }
-        var audience = project.Draft.Freelance!.AccessList is null
-            ? hub.ConnectedCharacters()
-            : members.Concat(viewers).Append(change.Actor).Where(id => id > 0);
+        var audience = managers.Concat(viewers).Append(change.Actor).Where(id => id > 0);
         if (change.Redeemed > 0)
             Send("ParticipantRewardRedeemed", [change.Actor], w => w.Message(2, EncodeTypeId(change.Actor)));
         else if (change.Participation != 0)
@@ -266,7 +268,7 @@ internal sealed partial class CorporationProjectGateway
                 project.State == ProjectState.Completed, audience);
         }
         else if (project.State == ProjectState.Active)
-            Send("Created", project.Draft.Freelance!.AccessList is null ? members : [project.CreatorId], w =>
+            Send("Created", managers, w =>
             {
                 w.Message(2, FreelanceProjectWire.Attributes(new(project, new(0, Participation.None, 0, 0), 0, 0, 0)));
                 w.Message(3, Admin(project));

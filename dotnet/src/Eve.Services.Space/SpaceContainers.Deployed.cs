@@ -111,7 +111,7 @@ public sealed partial class SpaceContainers
                 {
                     // Always given: the reconciling job may have sent it before the system had a scene, and the simulation drops it then. A gate it has is not
                     // placed twice, and the job keeps the record while the dungeon runs.
-                    await _sim.PlaceAccelerationGateAsync(new SimPlaceAccelerationGate(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius));
+                    await GiveAccelerationGateAsync(record, CancellationToken.None);
                     continue;
                 }
                 if (record.Kind == DeadspacePocketKind)

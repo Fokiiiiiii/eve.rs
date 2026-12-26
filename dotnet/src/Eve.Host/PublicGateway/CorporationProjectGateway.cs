@@ -135,21 +135,20 @@ internal sealed partial class CorporationProjectGateway(CorporationStore store, 
     private async Task NotifyAsync(EventContext context, CancellationToken ct)
     {
         var change = context.Event.Payload<ProjectChange>()!;
-        var members = change.Redeemed > 0 ? [] : await store.ActiveMemberCharacterIdsAsync(
-            context.Connection, context.Transaction, change.Project.CorporationId, ct);
         if (change.Project.Draft.Freelance is not null)
         {
-            var viewers = change.Redeemed == 0 && change.Project.Draft.Freelance.AccessList is { } acl
-                ? await store.RestrictedFreelanceViewersAsync(context.Connection, context.Transaction, change.Project.Id,
-                    acl, notices.ConnectedCharacters().Except(members).ToArray(), ct)
-                : [];
+            var (managers, viewers) = change.Redeemed > 0 ? (Array.Empty<long>(), Array.Empty<long>())
+                : await store.FreelanceNoticeAudienceAsync(context.Connection, context.Transaction, change.Project,
+                    notices.ConnectedCharacters(), notices.FreelanceReaders(change.Project.Id), ct);
             context.AfterCommit(_ =>
             {
-                PublishFreelance(notices, change, members, viewers);
+                PublishFreelance(notices, change, managers, viewers);
                 return Task.CompletedTask;
             });
             return;
         }
+        var members = change.Redeemed > 0 ? [] : await store.ActiveMemberCharacterIdsAsync(
+            context.Connection, context.Transaction, change.Project.CorporationId, ct);
         context.AfterCommit(_ =>
         {
             Publish(notices, change, members, context.Event.OccurredMs);

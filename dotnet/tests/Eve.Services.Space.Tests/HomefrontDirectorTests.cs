@@ -236,7 +236,7 @@ public sealed class HomefrontDirectorTests
     }
 
     [Fact]
-    public void Traffic_counts_distinct_civilians_and_only_live_smugglers_can_escape()
+    public async Task Traffic_counts_distinct_civilians_and_only_live_smugglers_can_escape()
     {
         var op = HomefrontCatalog.Load().Of(10705)!;
         var state = new HomefrontState();
@@ -260,8 +260,8 @@ public sealed class HomefrontDirectorTests
         HomefrontRules.Destroyed(state, op, 1, [(Miner, 1_000)]);
         Assert.Equal([Miner], HomefrontRules.Recipients(state, op, [Miner]));
         state.ElapsedMs = 90_000;
-        Assert.Equal(5, HomefrontRules.Depart(state, _ => true).Count);
-        Assert.Empty(HomefrontRules.Depart(state, _ => true));
+        Assert.Equal(5, (await HomefrontRules.DepartAsync(state, _ => true, _ => Task.FromResult(true))).Count);
+        Assert.Empty(await HomefrontRules.DepartAsync(state, _ => true, _ => Task.FromResult(true)));
         state.Outcome = HomefrontRules.OutcomeOf(state, op);
         Assert.Equal(HomefrontRules.EscapeLoss, state.Outcome);
         Assert.Equal(new PyStr("FailureSmugglers"), HomefrontValues.Of(state, op, 1).Entries.Single(p => p.Key == new PyStr("dungeon_state")).Value);
@@ -448,10 +448,21 @@ public sealed class HomefrontDirectorTests
         Assert.Equal((HomefrontRules.FreightTypeId, 1L), Assert.Single((await rig.Director.CargoOfAsync(AmarrSystem, first, default)).Select(item => (item.TypeId, item.Quantity))));
         Assert.Empty(await rig.Director.CargoOfAsync(AmarrSystem, state.Ships.First(ship => ship.Role != HomefrontRules.Hauler).ShipId, default));
 
-        // a hauler nobody destroys leaves after 90 seconds, and the next one comes 75 seconds later
+        var departure = Assert.Single(state.Ships, ship => ship.Role == HomefrontRules.Hauler).LeavesMs;
+        Assert.Equal(HomefrontRules.HaulerStayMs, departure);
+        rig.Space.TackledHaulers.Add(first);
         for (var step = 0; step < 17; step++)
             await rig.TickAsync();
         Assert.Contains(first, rig.Spawner.Alive);
+        Assert.Empty(rig.Space.HaulerWarpChecks);
+        await rig.TickAsync();
+        await rig.TickAsync();
+        Assert.Equal(new[] { first, first }, rig.Space.HaulerWarpChecks);
+        Assert.Contains(first, rig.Spawner.Alive);
+        var held = (await rig.OperationAsync(AmarrSystem)).State;
+        Assert.Equal(departure, Assert.Single(held.Ships, ship => ship.Role == HomefrontRules.Hauler).LeavesMs);
+
+        rig.Space.TackledHaulers.Remove(first);
         await rig.TickAsync();
         Assert.DoesNotContain(first, rig.Spawner.Alive);
         Assert.Equal(10, rig.Spawner.Alive.Count);
@@ -1260,6 +1271,15 @@ public sealed class HomefrontDirectorTests
         }
 
         public bool DeathPending(long itemId) => false;
+
+        public HashSet<long> TackledHaulers { get; } = [];
+        public List<long> HaulerWarpChecks { get; } = [];
+
+        public Task<bool> HaulerCanWarpAsync(int solarSystemId, long shipId, CancellationToken token)
+        {
+            HaulerWarpChecks.Add(shipId);
+            return Task.FromResult(!TackledHaulers.Contains(shipId));
+        }
 
         public Task RemoveShipsAsync(IReadOnlyList<long> ids, CancellationToken token)
         {

@@ -18,6 +18,9 @@ public sealed record GatePlacement(int GateIndex, string Key, long TypeId, strin
     /// <summary>The room whose completion unlocks the gate; it can differ from the room used to anchor its position.</summary>
     public string? ClearanceRoomKey { get; init; }
 
+    /// <summary>The authored gate object ID used by the client's ship restrictions window.</summary>
+    public long? DungeonObjectId { get; init; }
+
     /// <summary>The type list of the ships the gate takes, and of the types a ship must not have fitted.</summary>
     public (int? Ships, int? Fitted) TypeLists { get; init; }
 }
@@ -125,6 +128,7 @@ public static class DungeonRoomLayout
             gates[i] = new GatePlacement(gateIndex, gate.Key, gate.TypeID!.Value, gate.DestinationRoomKey!, rooms[source].Key, gate.AllowedRaces, gateRadii[gate.TypeID!.Value], position)
             {
                 ClearanceRoomKey = rooms[clearanceSource].Key,
+                DungeonObjectId = gate.FromObjectID,
                 TypeLists = gate.TypeLists,
             };
         }

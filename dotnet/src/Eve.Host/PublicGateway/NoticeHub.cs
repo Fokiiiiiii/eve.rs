@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Eve.Corporations;
 
 namespace Eve.Host.PublicGateway;
 
@@ -43,6 +44,7 @@ internal sealed class NoticeHub
     private readonly object _gate = new();
     private readonly Dictionary<NoticeSubscriber, long?> _subscribers = [];
     private readonly Dictionary<long, NoticeSubscriber[]> _byCharacter = [];
+    private readonly Dictionary<long, HashSet<Guid>> _freelanceReads = [];
     private readonly Dictionary<(string Key, int Index), DeliveryState> _deliveries = [];
     private readonly Dictionary<byte[], Receipt> _receipts = [];
 
@@ -96,7 +98,10 @@ internal sealed class NoticeHub
     {
         var targets = _byCharacter[id];
         if (targets.Length == 1)
+        {
             _byCharacter.Remove(id);
+            _freelanceReads.Remove(id);
+        }
         else
             _byCharacter[id] = [.. targets.Where(target => target != subscriber)];
     }
@@ -124,6 +129,29 @@ internal sealed class NoticeHub
     {
         lock (_gate)
             return [.. _byCharacter.Keys];
+    }
+
+    public void WatchFreelance(long character, IEnumerable<FreelanceView> projects)
+    {
+        lock (_gate)
+        {
+            if (!_byCharacter.ContainsKey(character))
+                return;
+            foreach (var row in projects)
+            {
+                if (row.Project.State != ProjectState.Active)
+                    continue;
+                if (!_freelanceReads.TryGetValue(character, out var ids))
+                    _freelanceReads.Add(character, ids = []);
+                ids.Add(row.Project.Id);
+            }
+        }
+    }
+
+    public long[] FreelanceReaders(Guid project)
+    {
+        lock (_gate)
+            return [.. _freelanceReads.Where(pair => pair.Value.Contains(project)).Select(pair => pair.Key)];
     }
 
     /// <summary>Sends a notice of a type to the streams of a character, or else of an account.</summary>

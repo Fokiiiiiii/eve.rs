@@ -248,12 +248,24 @@ public sealed partial class CorporationStore
             return item;
         }, ct, IsolationLevel.ReadCommitted);
 
-    public async Task<long[]> CommittedPilotsAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid id, CancellationToken ct)
+    public async Task<long[]> RestrictedFreelanceViewersAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid id,
+        long acl, long[] viewers, CancellationToken ct)
     {
-        await using var command = Command(c, tx, $"SELECT character_id FROM {_schema}.project_participants WHERE project_id=$1 AND state=1", id);
-        var result = new List<long>();
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) result.Add(reader.GetInt64(0));
+        if (viewers.Length == 0) return [];
+        var result = new HashSet<long>();
+        await using (var command = Command(c, tx, $"""
+            SELECT character_id FROM {_schema}.project_participants WHERE project_id=$1 AND character_id=ANY($2)
+            """, id, viewers))
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct)) result.Add(reader.GetInt64(0));
+
+        if (ProjectAccessAsync is { } access)
+        {
+            var others = viewers.Where(viewer => !result.Contains(viewer)).ToArray();
+            if (others.Length > 0)
+                foreach (var viewer in await _characters.GetManyAsync(others, ct))
+                    if (await access(c, tx, viewer, acl, false, ct)) result.Add(viewer.Id);
+        }
         return [.. result];
     }
 }

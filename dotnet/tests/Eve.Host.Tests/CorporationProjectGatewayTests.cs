@@ -8,6 +8,58 @@ namespace Eve.Host.Tests;
 public sealed class CorporationProjectGatewayTests
 {
     [Fact]
+    public void Public_freelance_notices_update_cached_lists_and_personal_notices_stay_private()
+    {
+        var hub = new NoticeHub();
+        var manager = hub.Subscribe(1);
+        manager.Character = 7;
+        var participant = hub.Subscribe(2);
+        participant.Character = 8;
+        var browser = hub.Subscribe(3);
+        browser.Character = 9;
+        var terms = new FreelanceTerms([], [], 10, null, null, 0, 0, []);
+        var draft = new ProjectDraft("NPC contract", "", 10, 1, [], 200000m, 10000, null, Freelance: terms);
+        var project = new CorporationProject(Guid.NewGuid(), 4, 7, 1000, draft, 5, ProjectState.Active, null, 1000);
+
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Committed,
+            Committed: 1, Participants: 1), [7], [8]);
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, 5, Personal: 5, Contributors: 1), [7], [8]);
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Redeemed: 5), [], []);
+        CorporationProjectGateway.PublishFreelance(hub, new(project, 8, Participation: (int)Participation.Kicked), [7], []);
+        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Closed }, 7), [7], []);
+        CorporationProjectGateway.PublishFreelance(hub, new(project with { State = ProjectState.Expired }, 0), [7], []);
+        CorporationProjectGateway.PublishFreelance(hub,
+            new(project with { State = ProjectState.Completed, Progress = 10 }, 8, 5, Personal: 10, Contributors: 1), [7], [8]);
+
+        foreach (var observer in new[] { manager, browser })
+            Assert.Equal(["ParticipantAdded", "Progressed", "ParticipantRemoved", "Closed", "Expired", "Progressed", "Completed"], Read(observer));
+        Assert.Equal(["ParticipantAdded", "ParticipantContributed", "Progressed", "ParticipantRewardRedeemed", "ParticipantRemoved",
+            "ParticipantKicked", "Closed", "Expired", "ParticipantContributed", "Progressed", "Completed"], Read(participant));
+
+        var restricted = project with { Draft = draft with { Freelance = terms with { AccessList = 42 } } };
+        CorporationProjectGateway.PublishFreelance(hub, new(restricted with { State = ProjectState.Closed }, 7), [7], [8]);
+        Assert.Equal(["Closed"], Read(manager));
+        Assert.Equal(["Closed"], Read(participant));
+        Assert.Empty(Read(browser));
+
+        string[] Read(NoticeSubscriber subscriber)
+        {
+            var names = new List<string>();
+            while (subscriber.Frames.Reader.TryRead(out var frame))
+            {
+                var notice = Field(frame.AsMemory(5), 5);
+                Assert.Equal(project.Id, IdentifierOf(Field(Field(notice, 2), 1)));
+                var type = StringOf(notice, 1);
+                var prefix = GatewayEnvelope.TypeUrlPrefix + FreelanceProjectWire.Api;
+                Assert.StartsWith(prefix, type);
+                Assert.EndsWith("Notice", type);
+                names.Add(type[prefix.Length..^"Notice".Length]);
+            }
+            return [.. names];
+        }
+    }
+
+    [Fact]
     public void Project_filters_currency_paging_and_private_progress_follow_the_client_contract()
     {
         var config = Write(w => w.Message(25, Write(m =>
@@ -224,7 +276,7 @@ public sealed class CorporationProjectGatewayTests
         Assert.Equal(10.25m, listing.UnitIsk);
         Assert.Equal(3, new ProjectContribution(25, 3, Group: 462).Count(listing));
         Assert.Equal(0, new ProjectContribution(25, 3, Group: 461).Count(listing));
-        var contract = project with { Draft = listing };
+        var contract = project with { Draft = listing with { Freelance = listing.Freelance! with { AccessList = 42 } } };
         var details = FreelanceProjectWire.Attributes(new(contract, new(7, Participation.Committed, 12, 5), 1, 2, 2));
         Assert.Equal(freelance, Field(details, 20).ToArray());
         Assert.Equal(30, VarintOf(details, 12));

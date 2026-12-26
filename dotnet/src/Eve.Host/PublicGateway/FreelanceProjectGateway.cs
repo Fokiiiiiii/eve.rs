@@ -193,7 +193,7 @@ internal sealed partial class CorporationProjectGateway
         return Page(rows.Select(r => EncodeIdentifier(r.Project.Id)), list == FreelanceList.Unredeemed ? Message(data, 1) : null);
     }
 
-    internal static void PublishFreelance(NoticeHub hub, ProjectChange change, IReadOnlyList<long> members, IReadOnlyList<long> pilots)
+    internal static void PublishFreelance(NoticeHub hub, ProjectChange change, IReadOnlyList<long> members, IReadOnlyList<long> viewers)
     {
         var project = change.Project;
         void Send(string name, IEnumerable<long> targets, Action<ProtoWriter>? extra = null)
@@ -205,7 +205,9 @@ internal sealed partial class CorporationProjectGateway
             });
             foreach (var target in targets.Distinct()) hub.Publish(Api + name + "Notice", bytes, target);
         }
-        var audience = members.Concat(pilots).Append(change.Actor).Where(id => id > 0);
+        var audience = project.Draft.Freelance!.AccessList is null
+            ? hub.ConnectedCharacters()
+            : members.Concat(viewers).Append(change.Actor).Where(id => id > 0);
         if (change.Redeemed > 0)
             Send("ParticipantRewardRedeemed", [change.Actor], w => w.Message(2, EncodeTypeId(change.Actor)));
         else if (change.Participation != 0)

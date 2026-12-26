@@ -708,9 +708,10 @@ public sealed partial class SpaceSessions
     private async Task FinishDockingAsync(Pilot pilot, long stationId, SimCondition? condition,
         (int SolarSystemId, int ConstellationId, int RegionId)? destination = null)
     {
+        var session = pilot.Session;
+        using var locationChange = session.BeginLocationChange();
         try
         {
-            var session = pilot.Session;
             var previousStationId = session.GetInt("stationid") ?? 0;
             var previousStructureId = session.GetInt("structureid") ?? 0;
             // an Upwell structure takes the ship the same way a station does (its id is the place the ship and the character are in)
@@ -745,7 +746,9 @@ public sealed partial class SpaceSessions
                         return false;
                     session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
                     pilot.End();
-                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session), CancellationToken.None);
+                    // Corporation, skill and agent monikers are independent of the departing location.
+                    await CompleteBoundObjectReleasesAsync(DetachBoundObjects(session, oid =>
+                        Registry?.Lookup(oid, session)?.Name is not ("corpRegistry" or "skillHandler" or "agentMgr")), CancellationToken.None);
                     var moved = result.Moved!;
                     var type = _statics.Type(moved.Ship.TypeId);
                     session.SendNotification(
@@ -774,6 +777,7 @@ public sealed partial class SpaceSessions
                 },
                 cancellationToken: CancellationToken.None,
                 sessionId: (ulong)session.SessionId);
+            locationChange.Dispose();
             if (transition.Moved is null)
             {
                 _log?.Invoke($"docking of character {pilot.CharacterId} at {stationId} failed: {transition.Refusal}");

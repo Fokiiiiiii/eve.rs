@@ -1480,8 +1480,10 @@ public sealed class PublicGatewayTests
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         var manager = await rig.CreateCharacterAsync();
         var member = await rig.CreateCharacterAsync();
+        var remainingMember = await rig.CreateCharacterAsync();
         await rig.AddCorporationMemberAsync(manager);
         await rig.AddCorporationMemberAsync(member);
+        await rig.AddCorporationMemberAsync(remainingMember);
         var npc = await rig.FirstNpcCorporationIdAsync();
         await using (var grant = rig.Source.CreateCommand(
             $"UPDATE {rig.CorporationsSchema}.members SET roles = $2 WHERE character_id = $1"))
@@ -1526,12 +1528,28 @@ public sealed class PublicGatewayTests
         Assert.NotEmpty((await Send("GetShared", member, plan)).Payload);
         Assert.Equal(200u, (await Send("SetCategory", manager, Concat(plan, IdentifierField(2, Guid.Empty)))).StatusCode);
         Assert.False(subscription.Frames.Reader.TryRead(out _));
+        var managerNotices = rig.Gateway.Notices.Subscribe(1);
+        managerNotices.Character = manager;
+        var remainingNotices = rig.Gateway.Notices.Subscribe(1);
+        remainingNotices.Character = remainingMember;
+
+        Assert.Equal(404u, (await Send("SetActive", member, plan, Plan)).StatusCode);
+        Assert.Equal(200u, (await Send("SetActive", remainingMember, plan, Plan)).StatusCode);
+        Assert.Equal(id, IdOf((await Send("GetActive", remainingMember, [], Plan)).Payload));
         Assert.Equal(200u, (await Send("Delete", manager, plan)).StatusCode);
+        Assert.True(remainingNotices.Frames.Reader.TryRead(out var deletedFrame));
+        var deletedNotice = SkillPlanWire.Message(deletedFrame!.AsMemory(5), 5)!.Value;
+        Assert.Equal(GatewayEnvelope.TypeUrlPrefix + prefix + "DeletedNotice", SkillPlanWire.StringOf(deletedNotice, 1));
+        Assert.Equal(id, IdOf(SkillPlanWire.Message(deletedNotice, 2)!.Value.ToArray()));
+        Assert.False(managerNotices.Frames.Reader.TryRead(out _));
+        Assert.False(subscription.Frames.Reader.TryRead(out _));
+        Assert.Equal(Guid.Empty, IdOf((await Send("GetActive", remainingMember, [], Plan)).Payload));
+        Assert.Equal(404u, (await Send("Get", remainingMember, plan)).StatusCode);
         Assert.Empty((await Send("GetShared", member, plan)).Payload);
 
-        Task<GatewayAnswer> Send(string method, long actor, byte[] payload)
+        Task<GatewayAnswer> Send(string method, long actor, byte[] payload, string requestPrefix = prefix)
         {
-            var type = prefix + method + "Request";
+            var type = requestPrefix + method + "Request";
             return rig.Gateway.Handlers[type](new GatewayRequest([], type, payload, actor), CancellationToken.None);
         }
     }

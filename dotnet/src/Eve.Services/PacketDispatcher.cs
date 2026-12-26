@@ -90,6 +90,7 @@ public sealed class PacketDispatcher
         switch (packet.Type)
         {
             case MachoMessage.CallReq:
+                await session.WaitForLocationChangeAsync(ct);
                 return await HandleCallRequestAsync(packet, session, ct);
             case MachoMessage.CallRsp:
                 // The client's answer to a call the server made (SendClientCall); any other answer has no waiter.

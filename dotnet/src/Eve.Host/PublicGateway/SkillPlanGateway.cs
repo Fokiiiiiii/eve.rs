@@ -1,3 +1,4 @@
+using Eve.Characters;
 using Eve.Skills;
 
 namespace Eve.Host.PublicGateway;
@@ -13,7 +14,8 @@ internal static class SkillPlanGateway
     private const string PlanPrefix = "eve_public.character.skill.plan.";
     private const string MilestonePrefix = "eve_public.character.skill.plan.milestone.";
 
-    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(PgSkillPlanStore store, SkillCatalog catalog)
+    public static IReadOnlyDictionary<string, GatewayHandler> Handlers(PgSkillPlanStore store, SkillCatalog catalog,
+        PgCharacterStore characters)
     {
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal);
 
@@ -84,7 +86,10 @@ internal static class SkillPlanGateway
         });
         Add(handlers, PlanPrefix, "SetActiveRequest", "SetActiveResponse", async (request, ct) =>
         {
-            await store.SetActiveAsync(request.CharacterId!.Value, IdentifierField(request.Payload), ct);
+            var characterId = request.CharacterId!.Value;
+            var id = IdentifierField(request.Payload);
+            var corporation = id == Guid.Empty ? null : (await characters.GetAsync(characterId, ct))?.CorporationId;
+            await store.SetActiveAsync(characterId, id, ct, corporation);
             return [];
         });
 

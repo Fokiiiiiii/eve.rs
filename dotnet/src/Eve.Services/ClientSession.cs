@@ -23,8 +23,46 @@ public sealed class ClientSession
     private readonly object _gate = new();
     private readonly Dictionary<long, Action<PyValue?>> _clientCalls = new();
     private readonly AsyncLocal<NotificationBatch?> _notificationBatch = new();
+    private TaskCompletionSource? _locationChange;
+    private int _locationChanges;
 
     public ClientSession(IPacketSink? sink = null) => Sink = sink;
+
+    /// <summary>Holds new RPCs until this server-side location change has been applied and announced.</summary>
+    public IDisposable BeginLocationChange()
+    {
+        lock (_gate)
+        {
+            _locationChanges++;
+            _locationChange ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        return new LocationChange(this);
+    }
+
+    internal async Task WaitForLocationChangeAsync(CancellationToken cancellationToken)
+    {
+        while (Volatile.Read(ref _locationChange) is { } pending)
+            await pending.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private void EndLocationChange()
+    {
+        lock (_gate)
+        {
+            if (--_locationChanges != 0)
+                return;
+            var pending = _locationChange!;
+            _locationChange = null;
+            pending.SetResult();
+        }
+    }
+
+    private sealed class LocationChange(ClientSession session) : IDisposable
+    {
+        private ClientSession? _session = session;
+
+        public void Dispose() => Interlocked.Exchange(ref _session, null)?.EndLocationChange();
+    }
 
     public IPacketSink? Sink { get; set; }
 

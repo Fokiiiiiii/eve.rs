@@ -27,6 +27,50 @@ public class SessionChangeTests
     }
 
     [Fact]
+    public async Task Calls_arriving_during_a_location_change_see_the_new_location_after_the_notification()
+    {
+        var (session, sink) = NewSession();
+        var registry = new ServiceRegistry();
+        registry.Register(new LocationService());
+        var dispatcher = new PacketDispatcher(registry);
+        var packet = DispatchGoldenTests.CallRequestPacket("locationTest", "ReadLocation");
+
+        session.Set("locationid", new PyInt(30000001));
+        var ordinary = dispatcher.DispatchAsync(packet, session);
+        Assert.True(ordinary.IsCompletedSuccessfully);
+        Assert.Equal(new PyInt(30000001), Result(Assert.Single(sink.Sent)));
+        sink.Sent.Clear();
+
+        Task<bool> held;
+        using (session.BeginLocationChange())
+        {
+            held = dispatcher.DispatchAsync(packet, session);
+            Assert.False(held.IsCompleted);
+            Assert.Empty(sink.Sent);
+            session.Change(("locationid", new PyInt(60000001)));
+        }
+
+        Assert.True(await held.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, sink.Sent.Count);
+        Assert.Single(Changes(sink.Sent[0]));
+        Assert.Equal(new PyInt(60000001), Result(sink.Sent[1]));
+
+        static PyValue Result(PyValue packet)
+        {
+            var payload = (PyTuple)State(packet)[4];
+            return payload.Items[0] is PySubStream { Decoded: { } inner } ? inner : payload.Items[0];
+        }
+    }
+
+    private sealed class LocationService : IService
+    {
+        public string Name => "locationTest";
+        public bool HasMethod(string method) => method == "ReadLocation";
+        public ValueTask<PyValue> CallAsync(ServiceCall call) =>
+            ValueTask.FromResult(call.Session.Get("locationid") ?? PyNone.Instance);
+    }
+
+    [Fact]
     public void The_notification_has_the_shape_the_reference_sends()
     {
         var packet = SessionChangeNotification.Build(

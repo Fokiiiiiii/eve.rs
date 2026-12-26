@@ -75,6 +75,13 @@ public sealed class CorporationProjectTests
             Assert.Equal(balance + 13.5m, await rig.Transactions.AccountBalanceAsync(new(pilot)));
             Assert.Equal(824986.5m, await rig.Transactions.AccountBalanceAsync(new(owner.Id)));
             Assert.Empty(await reopened.FreelanceAsync(pilot, FreelanceList.Unredeemed, default));
+            Assert.Empty(await reopened.FreelanceAsync(founder, FreelanceList.Managed, default));
+            Assert.Empty(await reopened.FreelanceAsync(other, FreelanceList.Corporation, default, corporation: owner.Id));
+            Assert.Empty(await reopened.FreelanceAsync(other, FreelanceList.Broadcast, default, systems: [system]));
+            Assert.Empty(await reopened.FreelanceAsync(pilot, FreelanceList.Committed, default));
+            var closed = Assert.Single(await reopened.FreelanceAsync(founder, FreelanceList.Inactive, default));
+            Assert.Equal((id, ProjectState.Closed, 6L), (closed.Project.Id, closed.Project.State, closed.Project.Progress));
+            Assert.Equal(ProjectState.Closed, Assert.Single(await reopened.FreelanceAsync(other, FreelanceList.Details, default, [id])).Project.State);
             var goal = await reopened.CreateProjectAsync(founder, Guid.NewGuid(),
                 draft with { MemberLimit = null, Freelance = terms with { Capacity = 2, Offices = [] } }, scheduler, default);
             await Task.WhenAll(new[] { pilot, other }.Select(actor =>

@@ -139,10 +139,13 @@ internal sealed partial class CorporationProjectGateway(CorporationStore store, 
             context.Connection, context.Transaction, change.Project.CorporationId, ct);
         if (change.Project.Draft.Freelance is not null)
         {
-            var pilots = change.Redeemed > 0 ? [] : await store.CommittedPilotsAsync(context.Connection, context.Transaction, change.Project.Id, ct);
+            var viewers = change.Redeemed == 0 && change.Project.Draft.Freelance.AccessList is { } acl
+                ? await store.RestrictedFreelanceViewersAsync(context.Connection, context.Transaction, change.Project.Id,
+                    acl, notices.ConnectedCharacters().Except(members).ToArray(), ct)
+                : [];
             context.AfterCommit(_ =>
             {
-                PublishFreelance(notices, change, members, pilots);
+                PublishFreelance(notices, change, members, viewers);
                 return Task.CompletedTask;
             });
             return;

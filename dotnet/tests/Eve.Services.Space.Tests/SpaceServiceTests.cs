@@ -4448,6 +4448,13 @@ public class SpaceServiceTests
         var system = session.GetInt("solarsystemid2")!.Value;
         await InSpaceAsync(rig, session);
         var oid = await rig.BindBeyonceAsync(session);
+        var characterBindings = new[] { "corpRegistry", "skillHandler", "agentMgr" }.Select(name =>
+        {
+            var service = new DockingBinding(name);
+            var characterOid = $"N={session.NodeId}:{BoundObjectIds.Next()}";
+            rig.Registry.RegisterBoundObjectForSession(characterOid, service, session);
+            return (Oid: characterOid, Service: service);
+        }).ToArray();
         Events.Of(session, clear: false);
         var sink = (Sink)session.Sink!;
         sink.Sent.Clear();
@@ -4465,6 +4472,9 @@ public class SpaceServiceTests
 
         var events = Events.Of(session);
         Assert.Equal((oid, "+clientID"), (JsSemantics.StringValue(events[1].Args[0]), events[1].IdType));
+        Assert.Null(rig.Registry.Lookup(oid, session));
+        foreach (var binding in characterBindings)
+            Assert.Same(binding.Service, rig.Registry.Lookup(binding.Oid, session));
         var items = events[2];
         Assert.Equal(("OnItemsChanged", "charid"), (items.Name, items.IdType));
         var row = (PyPackedRow)((PyList)items.Args[0]).Items.Single();
@@ -4477,6 +4487,13 @@ public class SpaceServiceTests
 
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+    }
+
+    private sealed class DockingBinding(string name) : IService
+    {
+        public string Name => name;
+        public bool HasMethod(string method) => false;
+        public ValueTask<PyValue> CallAsync(ServiceCall call) => throw new InvalidOperationException();
     }
 
     [PgFact]

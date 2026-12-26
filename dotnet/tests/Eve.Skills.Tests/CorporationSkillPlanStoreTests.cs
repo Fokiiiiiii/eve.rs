@@ -5,6 +5,35 @@ namespace Eve.Skills.Tests;
 public sealed class CorporationSkillPlanStoreTests
 {
     [PgFact]
+    public async Task Deleting_a_corporation_plan_clears_it_for_every_member_tracking_it()
+    {
+        await using var schema = await PgSchema.CreateAsync();
+        const long corporationId = 98_000_001;
+        const long first = 90000001;
+        const long second = 90000002;
+        const long outsider = 90000003;
+        var personal = new PgSkillPlanStore(schema.Source, schema.Name);
+        var corporation = new PgSkillPlanStore(schema.Source, schema.Name, corporationPlans: true);
+        var tracked = await corporation.CreateAsync(corporationId, "Doctrine", "", [new(3300, 1)]);
+        var other = await personal.CreateAsync(outsider, "Personal", "", [new(3300, 1)]);
+        await personal.SetActiveAsync(outsider, other);
+        await Assert.ThrowsAsync<SkillPlanException>(() => personal.SetActiveAsync(outsider, tracked, corporationId: corporationId + 1));
+        await personal.SetActiveAsync(first, tracked, corporationId: corporationId);
+        await personal.SetActiveAsync(second, tracked, corporationId: corporationId);
+        Assert.Equal(tracked, await personal.ActiveAsync(first));
+        Assert.Equal(tracked, await personal.ActiveAsync(second));
+
+        await corporation.DeleteAsync(corporationId, tracked);
+        var reopened = new PgSkillPlanStore(schema.Source, schema.Name);
+        Assert.Equal(Guid.Empty, await reopened.ActiveAsync(first));
+        Assert.Equal(Guid.Empty, await reopened.ActiveAsync(second));
+        Assert.Equal(other, await reopened.ActiveAsync(outsider));
+        Assert.Null(await corporation.GetAsync(corporationId, tracked));
+        Assert.Null(await corporation.GetSharedAsync(tracked));
+        await Assert.ThrowsAsync<SkillPlanException>(() => reopened.SetActiveAsync(first, tracked, corporationId: corporationId));
+    }
+
+    [PgFact]
     public async Task Corporation_plans_share_storage_but_keep_ownership_and_milestones_separate()
     {
         await using var schema = await PgSchema.CreateAsync();

@@ -157,18 +157,26 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
         return await command.ExecuteScalarAsync(cancellationToken) is Guid id ? id : Guid.Empty;
     }
 
-    /// <summary>Makes a plan the character owns the active one; Guid.Empty clears it.</summary>
-    public async Task SetActiveAsync(long characterId, Guid planId, CancellationToken cancellationToken = default)
+    /// <summary>Tracks a personal plan or a plan from the character's corporation. Guid.Empty clears it.</summary>
+    public async Task SetActiveAsync(long characterId, Guid planId, CancellationToken cancellationToken = default, long? corporationId = null)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockOwnerAsync(connection, transaction, characterId, cancellationToken);
         if (_ownerColumn != "character_id")
-            throw new InvalidOperationException("Only personal skill plans can be tracked.");
+            throw new InvalidOperationException("Only the character skill plan store can set the active plan.");
         Guid? active = null;
         if (planId != Guid.Empty)
         {
-            if (!await OwnsPlanAsync(connection, transaction, characterId, planId, cancellationToken))
+            await using var plan = new NpgsqlCommand($"""
+                SELECT plan_id FROM {_schema}.skill_plans
+                WHERE plan_id = $1 AND (character_id = $2 OR corporation_id = $3)
+                FOR KEY SHARE
+                """, connection, transaction);
+            plan.Parameters.Add(new NpgsqlParameter { Value = planId });
+            plan.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            plan.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)corporationId ?? DBNull.Value });
+            if (await plan.ExecuteScalarAsync(cancellationToken) is null)
                 throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan not found");
             active = planId;
         }

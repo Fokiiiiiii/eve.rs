@@ -692,11 +692,133 @@ fn incursion_control_changes_player_damage_and_resistance_without_scaling_npcs()
     }
 }
 
-#[test]
-fn entity_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves() {
-    use crate::npc::electronic::load;
+fn check_entity_projection(effect: i64, attributes: &[(i64, f64)], hud: &str, check: impl Fn(&Scene)) {
+    use crate::npc::electronic::{Bindings, load};
     use serde_json::json;
-    let defs = [(575, json!({"durationAttributeID": 513, "rangeAttributeID": 514}))].into();
+
+    let mut scene = scene_with_a_player();
+    scene.pilots.get_mut(&PLAYER).unwrap().ship.spec.sensor_strength[0] = 5.0;
+    let row = json!({"_key": rat_spec().type_id, "dogmaEffects": [{"effectID": effect}]});
+    let defs = Bindings {
+        effects: [(effect, json!({"durationAttributeID": 1, "rangeAttributeID": 2}))].into(),
+        ..Bindings::default()
+    };
+    let emitters = load(&row, &defs, |id| match id {
+        1 => Some(60_000.0),
+        2 => Some(15_000.0),
+        _ => attributes.iter().find(|(key, _)| *key == id).map(|(_, value)| *value),
+    });
+    assert_eq!(emitters.len(), 1);
+    Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters);
+    let place = place_near(&mut scene, 8_000.0);
+    let (rat, _) =
+        scene.spawn_npc_with_behavior(rat_spec(), rat_identity(15_000.0), place, BELT_RAT, LATER).unwrap();
+    assert!(notified(&scene.poll(LATER), "OnEwarStart").is_empty());
+    let started = run(&mut scene, LATER, 20);
+    let timers = notified(&started, "OnJamStart");
+    assert_eq!(timers.len(), 1);
+    let timer = timers[0];
+    assert_eq!(timer.len(), 6);
+    assert_eq!(timer[0], crate::wire::id(RAT_SHIP));
+    assert_eq!(timer[2], crate::wire::id(spec().ship_id));
+    assert_eq!(timer[3], crate::wire::text(hud));
+    assert_eq!(timer[5], crate::wire::int(60_100));
+    assert_eq!(notified(&started, "OnEwarStart"), [&timer[..4]]);
+    check(&scene);
+
+    // Leave projection range mid-cycle, while still inside the rat's locking range.
+    let position = scene.pilots[&PLAYER].ship.position;
+    scene.pilots.get_mut(&rat).unwrap().ship.position =
+        Vec3::new(position.x + 30_000.0, position.y, position.z);
+    let ended = run(&mut scene, LATER + 21 * SECOND, 1);
+    assert!(scene.locked_by(rat).contains(&spec().ship_id));
+    for name in ["OnJamEnd", "OnEwarEnd"] {
+        assert_eq!(notified(&ended, name), [&timer[..4]]);
+    }
+    let player = &scene.pilots[&PLAYER];
+    assert!(player.incoming.is_empty());
+    assert_eq!(player.ship.spec.signature_radius, spec().signature_radius);
+    assert_eq!(player.ship.spec.max_target_range, spec().max_target_range);
+    assert_eq!(player.ship.spec.scan_resolution, spec().scan_resolution);
+    assert_eq!(player.ship.spec.max_velocity, spec().max_velocity);
+}
+
+#[test]
+fn entity_projection_warp_scrambler_blocks_mwd() {
+    check_entity_projection(6745, &[(2509, 2.0)], "warpScramblerMWD", |scene| {
+        let incoming = &scene.pilots[&PLAYER].incoming;
+        assert_eq!(incoming.scramble_points(), 2.0);
+        assert!(incoming.mwd_blocked());
+    });
+}
+
+#[test]
+fn entity_projection_warp_disruptor_allows_mwd() {
+    check_entity_projection(563, &[(105, 1.0), (504, 1.0)], "warpScrambler", |scene| {
+        let incoming = &scene.pilots[&PLAYER].incoming;
+        assert_eq!(incoming.scramble_points(), 1.0);
+        assert!(!incoming.mwd_blocked());
+    });
+}
+
+#[test]
+fn entity_projection_web_reduces_speed() {
+    check_entity_projection(6743, &[(20, -50.0)], "webify", |scene| {
+        assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity, spec().max_velocity * 0.5);
+    });
+}
+
+#[test]
+fn entity_projection_neutralizer_removes_charge() {
+    check_entity_projection(6756, &[(97, 100.0)], "ewEnergyNeut", |scene| {
+        let cap = scene.pilots[&PLAYER].modules.capacitor.as_ref().unwrap();
+        assert!(cap.charge_at(LATER + 20 * SECOND) < spec().capacitor_capacity);
+    });
+}
+
+#[test]
+fn entity_projection_painter_increases_signature() {
+    check_entity_projection(6754, &[(554, 50.0)], "ewTargetPaint", |scene| {
+        assert_eq!(scene.pilots[&PLAYER].ship.spec.signature_radius, spec().signature_radius * 1.5);
+    });
+}
+
+#[test]
+fn entity_projection_damp_reduces_lock_range_and_resolution() {
+    check_entity_projection(1878, &[(237, 0.5), (565, 0.75), (932, 1.0)], "ewRemoteSensorDamp", |scene| {
+        let ship = &scene.pilots[&PLAYER].ship.spec;
+        assert_eq!(ship.max_target_range, spec().max_target_range * 0.5);
+        assert_eq!(ship.scan_resolution, spec().scan_resolution * 0.75);
+    });
+}
+
+#[test]
+fn entity_projection_tracking_disruptor_weakens_turrets() {
+    check_entity_projection(
+        6747,
+        &[(351, -50.0), (349, -25.0), (767, -50.0)],
+        "ewTrackingDisrupt",
+        |scene| {
+            assert_eq!(scene.pilots[&PLAYER].incoming.weapon_factors(), (0.5, 0.75, 0.5));
+        },
+    );
+}
+
+#[test]
+fn entity_projection_ecm_jams_the_target() {
+    check_entity_projection(6757, &[(238, 10.0)], "electronic", |scene| {
+        assert_eq!(scene.pilots[&PLAYER].incoming.jammers(), [RAT_SHIP]);
+    });
+}
+
+#[test]
+fn entity_projection_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves() {
+    use crate::npc::electronic::{Bindings, load};
+    use serde_json::json;
+    let defs = Bindings {
+        effects: [(575, json!({"durationAttributeID": 513, "rangeAttributeID": 514}))].into(),
+        ..Bindings::default()
+    };
     let row = json!({"_key": rat_spec().type_id});
     for (range, chance, lands, exit) in [
         (100.0, 1.0, false, "remove"),
@@ -704,6 +826,7 @@ fn entity_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves() {
         (15_000.0, 1.0, true, "remove"),
         (15_000.0, 1.0, true, "death"),
         (15_000.0, 1.0, true, "target"),
+        (15_000.0, 1.0, true, "unlock"),
     ] {
         let mut scene = scene_with_a_player();
         let emitters = load(&row, &defs, |id| match id {
@@ -730,11 +853,12 @@ fn entity_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves() {
             assert!(!scene.pilots[&rat].modules.active_or_pending_effects().any(|e| e.effect_id == 575));
             continue;
         }
-        let ended = if exit == "death" {
-            scene.destroy(rat, Some(PLAYER), at)
-        } else {
-            scene.remove_npc(rat, at).unwrap()
+        let ended = match exit {
+            "death" => scene.destroy(rat, Some(PLAYER), at),
+            "unlock" => scene.target_order(rat, Order::Remove(vec![spec().ship_id]), at),
+            _ => scene.remove_npc(rat, at).unwrap(),
         };
+        assert_eq!(notified(&ended, "OnJamEnd").len(), usize::from(lands));
         assert_eq!(notified(&ended, "OnEwarEnd").len(), usize::from(lands));
         assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity, speed);
     }

@@ -2923,6 +2923,72 @@ fn place_player_outside_station(sim: &mut Sim) {
 }
 
 #[test]
+fn entity_projection_spawn_wire_preserves_the_type_across_scene_recreation() {
+    use crate::brains::rat_tests::{LATER, RAT_SHIP, rat_identity, rat_spec};
+    use crate::npc::electronic::{Bindings, load};
+    use serde_json::json;
+
+    let mut request = spawn(9, SYSTEM, RAT_SHIP, [8_000.0, 0.0, 0.0]);
+    let Message::Spawn(npc) = &mut request else { unreachable!() };
+    npc.anchor_ship_id = spec().ship_id;
+    npc.ship = rat_spec();
+    npc.ship.type_id = 12345;
+    npc.identity = rat_identity(15_000.0);
+    npc.behavior = crate::brains::BELT_RAT.into();
+    let row = json!({"_key": npc.ship.type_id, "dogmaEffects": [{"effectID": 563}]});
+    let defs = Bindings {
+        effects: [(563, json!({"durationAttributeID": 505, "rangeAttributeID": 103}))].into(),
+        defaults: [(505, 60_000.0)].into(),
+    };
+    let emitters = load(&row, &defs, |id| match id {
+        103 => Some(15_000.0),
+        105 | 504 => Some(1.0),
+        _ => None,
+    });
+    let mut profiles = crate::world::SimulationProfiles::default();
+    profiles.electronic.insert(npc.ship.type_id, emitters);
+    let profiles = Arc::new(profiles);
+    let frame = request.encode();
+    let system = crate::brains::rat_tests::system();
+    let universe = Arc::new(Universe::with_systems([(*system).clone()]));
+    for _ in 0..2 {
+        let mut sim = Sim::new(Arc::clone(&universe));
+        sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+        sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+        let key = SceneKey::solar_system(SYSTEM);
+        sim.scenes.get_mut(&key).unwrap().profiles = Arc::clone(&profiles);
+        let decoded = Message::decode(&frame[4..]).unwrap();
+        assert_eq!(decoded, request);
+        let reply = sim.handle(decoded, LATER).unwrap();
+        assert!(matches!(reply[0], Message::SpawnReply { outcome: Ok(_), .. }));
+        let events: Vec<_> = (0..=80).flat_map(|tick| sim.poll(LATER + tick * SECOND / 4)).collect();
+        let scene = &sim.scenes[&key];
+        let rat = scene.session_of(RAT_SHIP).unwrap();
+        assert!(scene.locked_by(rat).contains(&spec().ship_id), "{:?}", scene.apart(rat, SESSION));
+        assert_eq!(scene.pilots[&SESSION].incoming.scramble_points(), 1.0);
+        let remove =
+            Message::RemoveSpawnedShip { request_id: 10, solar_system_id: SYSTEM, ship_id: RAT_SHIP };
+        let ended = sim.handle(remove, LATER + 21 * SECOND).unwrap();
+        assert!(sim.scenes[&key].pilots[&SESSION].incoming.is_empty());
+        for (messages, expected) in [
+            (events, ["OnJamStart", "OnEwarStart", "OnRefreshBuffBar"]),
+            (ended, ["OnJamEnd", "OnEwarEnd", "OnRefreshBuffBar"]),
+        ] {
+            let mut names = Vec::new();
+            for message in &messages {
+                if let Message::Notify { session_id: SESSION, name, .. } = message
+                    && expected.contains(&name.as_str())
+                {
+                    assert_eq!(Message::decode(&message.payload()).unwrap(), *message);
+                    names.push(name.as_str());
+                }
+            }
+            assert_eq!(names, expected);
+        }
+    }
+}
+
+#[test]
 fn an_npc_the_host_asks_for_comes_into_the_scene_of_the_system_and_is_answered_with_its_session() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();

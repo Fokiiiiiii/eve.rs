@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::modules::{Action, Applies, Effect, Reach, Remote};
 use crate::scene::{Out, Scene};
-use crate::sde::{Sde, SdeError, i};
+use crate::sde::{Sde, SdeError, f, i};
 
 #[derive(Debug)]
 pub(crate) struct Emitter {
@@ -14,13 +14,31 @@ pub(crate) struct Emitter {
     reach: Reach,
 }
 
-pub(crate) fn bindings(sde: &Sde) -> Result<HashMap<i64, Value>, SdeError> {
-    let mut result = HashMap::new();
+#[derive(Default)]
+pub(crate) struct Bindings {
+    pub(crate) effects: HashMap<i64, Value>,
+    pub(crate) defaults: HashMap<i64, f64>,
+}
+
+pub(crate) fn bindings(sde: &Sde) -> Result<Bindings, SdeError> {
+    let mut result = Bindings::default();
     // Small world fixtures may omit the effect definitions entirely.
     if sde.dir().join("dogmaEffects.jsonl").is_file() {
         sde.scan("dogmaEffects", None, |id, row| {
-            if matches!(id, 563 | 575 | 1878 | 1879 | 5928 | 6691 | 6695 | 6743..=6747 | 6754..=6757 | 6846) {
-                result.insert(id, row.clone());
+            if matches!(
+                id,
+                563 | 575 | 1878 | 1879 | 2481 | 3710 | 3713 | 3714 | 5928 | 6691 | 6695 | 6743..=6747
+                    | 6754..=6757 | 6846
+            ) {
+                result.effects.insert(id, row.clone());
+            }
+        })?;
+    }
+    // Legacy entities often omit warpScrambleDuration and use the Dogma attribute default.
+    if sde.dir().join("dogmaAttributes.jsonl").is_file() {
+        sde.scan("dogmaAttributes", None, |id, row| {
+            if let Some(value) = f(row, "defaultValue").filter(|v| *v != 0.0) {
+                result.defaults.insert(id, value);
             }
         })?;
     }
@@ -29,7 +47,7 @@ pub(crate) fn bindings(sde: &Sde) -> Result<HashMap<i64, Value>, SdeError> {
 
 pub(crate) fn load(
     row: &Value,
-    definitions: &HashMap<i64, Value>,
+    definitions: &Bindings,
     attribute: impl Fn(i64) -> Option<f64>,
 ) -> Vec<Emitter> {
     let has = |id| {
@@ -41,13 +59,27 @@ pub(crate) fn load(
     let mut emitters = Vec::new();
     let mut add = |legacy, behavior, probability: Option<f64>, jam: &str, what| {
         let modern = has(behavior);
-        let id = if modern { behavior } else { legacy };
+        let id = if modern {
+            behavior
+        } else {
+            match legacy {
+                563 if has(3713) => 3713,
+                563 if has(2481) => 2481,
+                575 if has(3714) => 3714,
+                6695 if has(3710) => 3710,
+                _ => legacy,
+            }
+        };
         let chance = probability.unwrap_or(if modern { 1.0 } else { 0.0 }).min(1.0);
         if chance <= 0.0 || id == 0 {
             return;
         }
-        let Some(binding) = definitions.get(&id) else { return };
-        let bound = |name| i(binding, name).map_or(0.0, a);
+        let Some(binding) = definitions.effects.get(&id) else { return };
+        let bound = |name| {
+            i(binding, name)
+                .and_then(|key| attribute(key).or_else(|| definitions.defaults.get(&key).copied()))
+                .unwrap_or_default()
+        };
         let duration_ms = bound("durationAttributeID");
         let mut optimal = bound("rangeAttributeID");
         if id == 6691 && a(937) > 0.0 {
@@ -56,7 +88,13 @@ pub(crate) fn load(
         if duration_ms <= 0.0 || optimal <= 0.0 {
             return;
         }
-        let reach = Reach { optimal, falloff: bound("falloffAttributeID").max(0.0) };
+        let falloff = match id {
+            6691 => a(2452),
+            6695 => a(953),
+            6846 => a(2517),
+            _ => bound("falloffAttributeID"),
+        };
+        let reach = Reach { optimal, falloff: falloff.max(0.0) };
         let effect = Effect {
             module_id: i64::MIN + id,
             module_type: i(row, "_key").unwrap_or_default() as i32,
@@ -182,22 +220,26 @@ impl Scene {
             for emitter in emitters {
                 let pilot = &self.pilots[&source];
                 let id = emitter.effect.effect_id;
-                if pilot.npc_ewar_due.get(&id).is_some_and(|due| now < *due)
-                    || pilot
-                        .modules
-                        .active_or_pending_effects()
-                        .any(|e| e.module_id == emitter.effect.module_id)
-                {
-                    continue;
-                }
-                let Some(&target) = targets.iter().find(|&&ship| {
+                let in_reach = |ship| {
                     self.session_of(ship)
                         .and_then(|other| self.apart(source, other))
                         .and_then(|distance| emitter.reach.share(distance))
                         .is_some()
-                }) else {
-                    continue;
                 };
+                let active = pilot
+                    .modules
+                    .active_or_pending_effects()
+                    .find(|e| e.module_id == emitter.effect.module_id);
+                if let Some(effect) = active {
+                    if !targets.contains(&effect.target_id) || !in_reach(effect.target_id) {
+                        out.extend(self.stop_module(source, effect.module_id, now));
+                    }
+                    continue;
+                }
+                if pilot.npc_ewar_due.get(&id).is_some_and(|due| now < *due) {
+                    continue;
+                }
+                let Some(&target) = targets.iter().find(|&&ship| in_reach(ship)) else { continue };
                 let due = now.saturating_add((emitter.effect.duration_ms * 10_000.0) as i64);
                 if let Some(pilot) = self.pilots.get_mut(&source) {
                     pilot.npc_ewar_due.insert(id, due);
@@ -228,7 +270,10 @@ mod tests {
             assert!(emitter.chance > 0.0 && emitter.chance <= 1.0);
             *counts.entry(emitter.effect.effect_id).or_insert(0) += 1;
         }
-        for id in [575, 563, 5928, 1878, 1879, 6846, 6695, 6691, 6744, 6745, 6746] {
+        for id in [
+            575, 563, 5928, 1878, 1879, 6846, 6695, 6691, 6743, 6744, 6745, 6746, 6747, 6754, 6755, 6756,
+            6757,
+        ] {
             assert!(counts.contains_key(&id), "no NPC resolved effect {id}");
         }
     }

@@ -17,7 +17,12 @@ public sealed record HomefrontAttackerWaves(int Add, IReadOnlyList<long> AtMs);
 public sealed record HomefrontOperation(
     long DungeonId, long DungeonNameId, string Family, bool Universal, int EmpireFactionId, string RoomKey, long DurationMs, int MaxPilots, double Contribution, double PocketRadius,
     IReadOnlyList<HomefrontRole> Roles, HomefrontAttackerWaves? AttackerWaves, IReadOnlyList<HomefrontObject> Objectives, IReadOnlyList<HomefrontObject> HackTargets,
-    IReadOnlyList<HomefrontObject> Rocks, int RewardTable, int ExordiumRewardTable);
+    IReadOnlyList<HomefrontObject> Rocks, int RewardTable, int ExordiumRewardTable)
+{
+    public HomefrontObject Target => Objectives.Single(item => !HackTargets.Any(node => node.TypeId == item.TypeId));
+
+    public int DreadTypeId { get; init; }
+}
 
 /// <summary>A group reward table of the client: the corporation that pays, and what each pilot gets when 1, 2, 3 ... of them are paid.</summary>
 public sealed record HomefrontRewardTable(int Id, long CorporationId, IReadOnlyList<long> Isk)

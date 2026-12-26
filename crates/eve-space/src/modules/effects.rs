@@ -383,9 +383,15 @@ impl Scene {
             }
             Remote::Jam { strength } => self.jam(session, effect, strength, share, at),
             Remote::Repair { layer, amount } => {
-                self.mend_remote(effect.target_id, *layer, amount * share, at)
+                self.mend_remote(session, effect.target_id, *layer, amount * share, at)
             }
             Remote::MutadaptiveRepair { .. } => Vec::new(),
+            Remote::Transfer { amount }
+                if self.pilots[&target].objective == Some(crate::scene::Objective::Charging) =>
+            {
+                // The operation owns this reservoir and consumes it on leaving siege.
+                vec![self.objective_change(target, self.combat_owner(session), amount * share, at)]
+            }
             Remote::Transfer { amount } => self.give_capacitor(target, amount * share, at),
             Remote::Neutralize { amount, signature_resolution } => {
                 let strength = amount
@@ -433,13 +439,20 @@ impl Scene {
     /// A strike's cycle starts: the ship stops and is held for its windows, every ship in the neutralising radius loses its capacitor, and the pulses are
     /// counted from zero (the first is due at the warning).
     /// Remote repair from another ship's module: half of it lands on a ship the disruptive lance has disrupted (`DISRUPTED_REMOTE_REPAIR`, protocol 28).
-    pub(crate) fn mend_remote(&mut self, target_id: i64, layer: Layer, amount: f64, now: i64) -> Vec<Out> {
+    pub(crate) fn mend_remote(
+        &mut self,
+        source: SessionId,
+        target_id: i64,
+        layer: Layer,
+        amount: f64,
+        now: i64,
+    ) -> Vec<Out> {
         let disrupted = self
             .session_of(target_id)
             .and_then(|session| self.pilots.get(&session))
             .is_some_and(|pilot| pilot.disrupted_until > now);
         let factor = if disrupted { DISRUPTED_REMOTE_REPAIR } else { 1.0 };
-        self.mend(target_id, layer, amount * factor, now)
+        self.mend_by(source, target_id, layer, amount * factor, now)
     }
 
     pub(super) fn strike_start(

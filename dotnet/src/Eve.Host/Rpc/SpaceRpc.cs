@@ -58,16 +58,26 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null)
             spaceSessions.HackingService = hackingMgr;
         // the containers of the sites are the site content's (the space's SiteContainerHacks, set by the space composition)
-        hackingSite.Find = (characterId, containerId, cancellationToken) => spaceSessions?.HackableContainers is { } hacks
+        hackingSite.Find = (characterId, containerId, cancellationToken) =>
+            homefront is { } operations && spaceSessions?.HomefrontSystemOf(containerId) is { } system
+            ? operations.FindNodeAsync(system, containerId, cancellationToken)
+            : spaceSessions?.HackableContainers is { } hacks
             ? hacks.FindAsync(containerId, cancellationToken)
             : ValueTask.FromResult<HackableTarget?>(null);
-        hackingSite.Reserve = (session, target, reservationId, cancellationToken) => spaceSessions?.HackableContainers is { } hacks
-            ? hacks.TryReserveAsync(target, reservationId, session.CharacterId ?? 0, session.SessionId, cancellationToken)
-            : ValueTask.FromResult(false);
+        hackingSite.Reserve = async (session, target, reservationId, cancellationToken) =>
+        {
+            // HackingAttempts owns mutual exclusion. Revalidate the node generation before opening the board.
+            if (target.HomefrontInstanceId > 0)
+                return homefront is { } operations && await operations.FindNodeAsync((int)target.SolarSystemId, target.ItemId, cancellationToken) == target;
+            return spaceSessions?.HackableContainers is { } hacks
+                && await hacks.TryReserveAsync(target, reservationId, session.CharacterId ?? 0, session.SessionId, cancellationToken);
+        };
         hackingSite.Released = (reservationId, cancellationToken) => spaceSessions?.HackableContainers is { } hacks
             ? hacks.ReleaseReservationAsync(reservationId, cancellationToken)
             : ValueTask.CompletedTask;
-        hackingSite.Settle = (session, target, reservationId, won, cancellationToken) => spaceSessions?.HackableContainers is { } hacks
+        hackingSite.Settle = (session, target, reservationId, won, cancellationToken) => target.HomefrontInstanceId > 0 && homefront is { } operations
+            ? operations.SettleNodeAsync(target, session.CharacterId ?? 0, won, cancellationToken)
+            : spaceSessions?.HackableContainers is { } hacks
             ? hacks.EndedAsync(target, reservationId, won, session.CharacterId ?? 0, cancellationToken)
             : ValueTask.FromResult<IReadOnlyList<HackingLootItem>>([]);
         var randomJump = spaceSessions is null ? null : new NeedlejackActivation(

@@ -125,6 +125,9 @@ public sealed partial class SpaceSessions
 
         var now = _nowUnixMs();
         var solarSystemId = trackedNpcVictim ? trackedNpc!.SolarSystemId : pilot.SolarSystemId;
+        if (trackedNpc?.Objective == "homefront signal" && characterId is > 0)
+            Announce(Homefront.HomefrontChange.Topic,
+                new Homefront.HomefrontChange(solarSystemId, targetShipId, characterId.Value, amount, 0, null), $"ship:{targetShipId}");
         var ledger = _killmailDamage.GetOrAdd(targetShipId, _ => new DamageLedger
         {
             LastUpdatedMs = now,

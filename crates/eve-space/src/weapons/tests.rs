@@ -2136,7 +2136,7 @@ fn armor_gained_from_remote_repair(disrupted: bool) -> f64 {
         scene.pilots.get_mut(&npc).unwrap().disrupted_until = now + 60 * SECOND;
     }
     let before = scene.pilots[&npc].ship.health.layers_at(now).armor;
-    scene.mend_remote(ship, crate::health::Layer::Armor, 50.0, now);
+    scene.mend_remote(0, ship, crate::health::Layer::Armor, 50.0, now);
     scene.pilots[&npc].ship.health.layers_at(now).armor - before
 }
 

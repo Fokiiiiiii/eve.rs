@@ -12,7 +12,7 @@ public sealed partial class SpaceSessions
     /// authority's profile and armament (<see cref="SpawnGroupAsync"/>). A refusal by the simulation stops the batch; the answer lists what was made.
     /// </summary>
     public async Task<DungeonSpawnResult> SpawnDungeonWaveAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken,
-        Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null)
+        Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null, long objectiveId = 0)
     {
         if (Npcs is not { } selector)
         {
@@ -41,7 +41,10 @@ public sealed partial class SpaceSessions
         var sceneUnavailable = false;
         try
         {
-            await SpawnGroupAsync(plan.Profiles, new SpawnAnchor(solarSystemId, 0, origin), cancellationToken,
+            await SpawnGroupAsync(plan.Profiles, new SpawnAnchor(solarSystemId, objectiveId, origin), cancellationToken,
+                // The fixed-target behavior follows its anchor ship and never switches to a pilot.
+                behavior: objectiveId == 0 ? NpcBehavior : "concord response",
+                aggressionRangeOverride: objectiveId == 0 ? 0 : 250_000,
                 shipIds: ships, sceneUnavailable: () => sceneUnavailable = true, reservedShipIds: reservedIds);
             return new DungeonSpawnResult(ships, sceneUnavailable ? "NO_SCENE" : null, sceneUnavailable);
         }

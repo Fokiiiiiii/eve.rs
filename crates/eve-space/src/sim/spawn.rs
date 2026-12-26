@@ -1341,7 +1341,39 @@ impl Sim {
             speed_fraction: 0.0,
             course: Course::Stop,
         };
-        let spawned = if behavior.is_empty() {
+        // A repeat placement changes the objective phase without dropping locks or
+        // replacing live combat health with an older Host snapshot.
+        use crate::scene::Objective;
+        let objective = match behavior.as_str() {
+            "homefront aid" => Some(Objective::Aid),
+            "homefront signal" => Some(Objective::Signal),
+            "homefront shielded" => Some(Objective::Shielded),
+            "homefront charging" => Some(Objective::Charging),
+            "homefront base" => Some(Objective::Base),
+            "homefront inert" => Some(Objective::Inert),
+            _ => None,
+        };
+        let spawned = if let Some(role) = objective {
+            if let Some(session) = scene.session_of(ship_id) {
+                let pilot = scene.pilots.get_mut(&session).expect("resident objective");
+                if pilot.objective.is_none() || pilot.ship.spec.type_id != type_id {
+                    return vec![reply(Err("OBJECTIVE_ID_IN_USE".to_string()))];
+                }
+                pilot.objective = Some(role);
+                let mut told = Vec::new();
+                if role == Objective::Base {
+                    pilot.ship.health = crate::health::Health::new(ship.vitals, 0.0, ship.condition, now);
+                    if let Some(subject) = scene.subject(ship_id, now) {
+                        told = scene.announce_damage_state(&subject, now);
+                    }
+                }
+                Ok((session, told))
+            } else {
+                let (session, told) = scene.spawn_npc(ship, identity, place, now);
+                scene.pilots.get_mut(&session).expect("new objective").objective = Some(role);
+                Ok((session, told))
+            }
+        } else if behavior.is_empty() {
             Ok(scene.spawn_npc(ship, identity, place, now))
         } else if behavior == crate::brains::CONCORD_RESPONSE {
             if anchor_ship_id <= 0 {

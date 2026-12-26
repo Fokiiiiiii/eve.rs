@@ -8,6 +8,7 @@ public sealed class HomefrontWork
 {
     public double Damage { get; set; }
     public double Repair { get; set; }
+    public double TargetDamage { get; set; }
 
     /// <summary>When the pilot had done enough, in the operation's time.</summary>
     public long? QualifiedAtMs { get; set; }
@@ -26,6 +27,12 @@ public sealed class HomefrontShip
 
 /// <summary>What was paid at the completion.</summary>
 public sealed record HomefrontPayout(long Each, IReadOnlyList<long> Pilots);
+
+public sealed class HomefrontNode
+{
+    public long ItemId { get; set; }
+    public long UntilMs { get; set; }
+}
 
 /// <summary>The state of one operation, kept as the data of its content instance.</summary>
 public sealed class HomefrontState
@@ -48,6 +55,16 @@ public sealed class HomefrontState
     public List<HomefrontShip> Ships { get; set; } = [];
     public int AttackerWaves { get; set; }
     public Dictionary<long, HomefrontWork> Work { get; set; } = [];
+
+    public long TargetId { get; set; }
+    public bool TargetDestroyed { get; set; }
+    public Eve.Space.SimCondition Health { get; set; } = Eve.Space.SimCondition.Full;
+    public long HealthAt { get; set; }
+    public List<HomefrontNode> Nodes { get; set; } = [];
+    public long DreadId { get; set; }
+    public double Charge { get; set; }
+    public long? SiegeUntilMs { get; set; }
+    public int Shots { get; set; }
 
     public int Rock { get; set; }
     public long RockId { get; set; }

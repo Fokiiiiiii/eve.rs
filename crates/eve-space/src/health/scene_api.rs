@@ -84,7 +84,10 @@ impl Scene {
         else {
             return (Vec::new(), None);
         };
-        if self.scoop_pending(session) {
+        if self.pilots[&session].objective.is_some_and(|role| {
+            !matches!(role, crate::scene::Objective::Aid | crate::scene::Objective::Signal)
+        }) || self.scoop_pending(session)
+        {
             return (Vec::new(), None);
         }
         let resistance_bonus = self.link_effects_active(session, now);
@@ -101,6 +104,9 @@ impl Scene {
         let mut out: Vec<Out> = Self::health_told(session, owner, ship_id, now, &applied.attribute_changes())
             .into_iter()
             .collect();
+        if applied.changed && pilot.objective.is_some() {
+            out.push(self.objective_change(session, 0, 0.0, now));
+        }
         if applied.changed
             && let Some(brains) = self.brains.as_mut()
         {
@@ -136,7 +142,10 @@ impl Scene {
         }) {
             return (Vec::new(), None);
         }
-        if self.scoop_pending(session) {
+        if self.pilots[&session].objective.is_some_and(|role| {
+            !matches!(role, crate::scene::Objective::Aid | crate::scene::Objective::Signal)
+        }) || self.scoop_pending(session)
+        {
             return (Vec::new(), None);
         }
         let resistance_bonus = resisted && self.link_effects_active(session, now);
@@ -157,6 +166,9 @@ impl Scene {
         let mut out: Vec<Out> = Self::health_told(session, owner, ship_id, now, &applied.attribute_changes())
             .into_iter()
             .collect();
+        if applied.changed && pilot.objective.is_some() {
+            out.push(self.objective_change(session, 0, 0.0, now));
+        }
         if applied.changed
             && let Some(brains) = self.brains.as_mut()
         {
@@ -178,19 +190,62 @@ impl Scene {
     /// changed and everyone who can see the ship, has it locked or flies it is told its damage state when it changed. Nothing is told when nothing was
     /// mended (the layer is whole, or the ship is not here).
     pub(crate) fn mend(&mut self, ship_id: i64, layer: Layer, amount: f64, now: i64) -> Vec<Out> {
+        self.mend_by(0, ship_id, layer, amount, now)
+    }
+
+    pub(crate) fn mend_by(
+        &mut self,
+        source: SessionId,
+        ship_id: i64,
+        layer: Layer,
+        amount: f64,
+        now: i64,
+    ) -> Vec<Out> {
         let Some(session) = self.session_of(ship_id) else { return Vec::new() };
         let pilot = self.pilots.get_mut(&session).expect("the pilot is in the scene");
+        if let Some(role) = pilot.objective
+            && (role != crate::scene::Objective::Aid || layer == Layer::Structure)
+        {
+            return Vec::new();
+        }
         let owner = pilot.ship.spec.character_id;
         let Some(applied) = pilot.ship.health.repair(now, layer, amount) else { return Vec::new() };
         let mut out: Vec<Out> = Self::health_told(session, owner, ship_id, now, &applied.attribute_changes())
             .into_iter()
             .collect();
+        if applied.changed && pilot.objective.is_some() {
+            let restored =
+                (applied.after.shield - applied.before.shield) + (applied.after.armor - applied.before.armor);
+            out.push(self.objective_change(session, self.combat_owner(source), restored, now));
+        }
         if applied.changed
             && let Some(subject) = self.subject(ship_id, now)
         {
             out.extend(self.announce_damage_state(&subject, now));
         }
         out
+    }
+
+    /// Sent to the Host only, even when the objective has no player observers.
+    pub(crate) fn objective_change(&self, target: SessionId, owner: i64, amount: f64, now: i64) -> Out {
+        use crate::wire::{id, int};
+        let ship = &self.pilots[&target].ship;
+        let health = ship.health.condition_at(now);
+        Out::ServiceNotify {
+            session: target,
+            service: "homefront",
+            method: "ObjectiveChanged",
+            args: vec![
+                int(i64::from(self.solar_system_id())),
+                id(ship.spec.ship_id),
+                id(owner),
+                real(amount),
+                id(now),
+                real(health.damage),
+                real(health.armor_damage),
+                real(health.shield_charge),
+            ],
+        }
     }
 
     /// The host asks for the ship to be mended (`Heal`, command 18): full shield, armor, hull and capacitor. The pilot is told the attributes that

@@ -217,7 +217,9 @@ public sealed partial class SpaceSessions
         long BeltId = 0,
         long Group = 0,
         long SiteId = 0,
-        AbyssalNpcRuntime? Abyssal = null);
+        AbyssalNpcRuntime? Abyssal = null,
+        string? Objective = null,
+        int Shots = 0);
 
     private readonly ConcurrentDictionary<long, NpcShip> _npcShips = new();
 
@@ -322,6 +324,13 @@ public sealed partial class SpaceSessions
     private async Task FinishNpcDeathAsync(NpcShip npc, SimDestroyed destroyed, Pilot? killer)
     {
         var attackers = TakeKillmailAttackers(destroyed.ShipId, destroyed.KillerShipId, out var damageTaken, out _);
+        if (npc.Objective is not null && Events is { } events)
+        {
+            var report = new ShipKillmailEvent(null, destroyed.CorporationId, 0, 0, destroyed.ShipId, npc.TypeId, npc.SolarSystemId,
+                NpcDeathTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
+            await CaptureNpcDeathAsync(events, ShipKillmailEvent.Topic, $"ship:{destroyed.ShipId}", _ => Task.FromResult(report));
+            return;
+        }
         if (npc.Abyssal is { } abyssal)
         {
             if (AbyssalNpcDestroyedAsync is { } record)

@@ -1389,6 +1389,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     TrackHackingReach(notify, pilot);
                     RecordNpcCombatTimer(notify, pilot);
                     break;
+                case SimServiceNotify { Service: "homefront", Method: "ObjectiveChanged" } change when change.SessionId >= SimNpcSessionBase:
+                    RecordObjectiveChange(change);
+                    break;
                 case SimServiceNotify serviceNotify when _pilots.TryGetValue(serviceNotify.SessionId, out var servicePilot):
                     TrackFailedLock(serviceNotify);
                     Forward(servicePilot.Session, serviceNotify);

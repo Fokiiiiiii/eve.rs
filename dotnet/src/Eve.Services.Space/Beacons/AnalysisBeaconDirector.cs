@@ -452,11 +452,12 @@ public sealed class AnalysisBeaconDirector
                 var rewards = rule.Rewards;
                 await _statics.EnsureTypesAsync(rewards.Select(reward => reward.TypeId).ToArray(), cancellationToken);
                 changes = new List<ItemChanged>();
+                // The client opens a beacon as a component cargo bay, which shows only items with the cargo flag.
                 foreach (var reward in rewards)
                 {
                     var itemId = await _items.CreateAsync(connection, transaction,
-                        new NewItem(reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.ContainerFlag, reward.Quantity), cancellationToken);
-                    changes.Add(new ItemChanged(new Item(itemId, reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.ContainerFlag, reward.Quantity, false, null), 0, 0, reward.Quantity));
+                        new NewItem(reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.CargoFlag, reward.Quantity), cancellationToken);
+                    changes.Add(new ItemChanged(new Item(itemId, reward.TypeId, row.LinkedCharacterId, row.DeployableId, CharacterShips.CargoFlag, reward.Quantity, false, null), 0, 0, reward.Quantity));
                 }
                 await _store.MarkRewardedAsync(connection, transaction, row.DeployableId, cancellationToken);
                 await _items.SetCustomInfoAsync(connection, transaction, row.DeployableId,
@@ -555,7 +556,7 @@ public sealed class AnalysisBeaconDirector
         var wreckId = await _items.CreateAsync(connection, transaction,
             new NewItem(beacon.TypeId, beacon.OwnerId, deployed.SolarSystemId, CharacterShips.InSpaceFlag, 1, true, CustomInfo: "analysis_beacon_wreck"), cancellationToken);
         foreach (var item in contents)
-            await _items.MoveAsync(connection, transaction, item.Id, wreckId, CharacterShips.ContainerFlag, cancellationToken);
+            await _items.MoveAsync(connection, transaction, item.Id, wreckId, CharacterShips.CargoFlag, cancellationToken);
         await _items.DeleteAsync(connection, transaction, deployableId, cancellationToken);
         var radius = deployed.Radius;
         await _spaceItems.SaveAsync(connection, transaction, new SpaceItem(wreckId, deployed.SolarSystemId, deployed.Position, [0, 0, 0], radius, 186,

@@ -54,7 +54,7 @@ public partial class HostServerTests
         var ships = new Eve.Ships.CharacterShips(rig.Source, statics, new Eve.Characters.PgCharacterStore(rig.Source),
             rig.Items, new Eve.Skills.PgSkillStore(rig.Source), new Eve.Fitting.PgModuleStateStore(rig.Source));
         var inventory = new InvBrokerService(rig.Items, new Eve.Inventory.ItemTypeCatalog(rig.Sde), rig.Stations,
-            ships, statics, () => rig.Now) { AssetSafety = rig.Store };
+            ships, statics, () => rig.Now) { AssetSafety = rig.Store, AssetSafetySelectionPriceAsync = rig.Store.AssetSafetySelectionPriceAsync };
         Start(
             configure: registry =>
             {

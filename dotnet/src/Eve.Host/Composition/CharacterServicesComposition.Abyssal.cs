@@ -320,6 +320,7 @@ internal sealed partial class CharacterServicesComposition
 {
     var notification = context.Event.Payload<AbyssalLocationEnteredEvent>()
         ?? throw new InvalidDataException("The Abyssal location-entered event payload is missing.");
+    await ReserveAbyssalRoomAsync(notification.InstanceId, notification.ContentId, notification.LocationId, cancellationToken).ConfigureAwait(false);
     var instance = await foundations.Content.GetForUpdateAsync(context.Connection, context.Transaction,
         notification.InstanceId, cancellationToken).ConfigureAwait(false) ?? throw new InvalidDataException("The room-entry run is missing.");
     var data = instance.Data<AbyssalRunData>() ?? throw new InvalidDataException("The room-entry plan is missing.");
@@ -821,6 +822,7 @@ internal sealed partial class CharacterServicesComposition
     {
         var transition = context.Event.Payload<AbyssalRoomTransitionRequestedEvent>()
             ?? throw new InvalidDataException("The Abyssal room-transition event payload is missing.");
+        await ReserveAbyssalRoomAsync(transition.InstanceId, transition.ContentId, transition.ToLocationId, cancellationToken).ConfigureAwait(false);
         var space = spaceSessions
             ?? throw new InvalidOperationException("Abyssal room transitions require initialized SpaceSessions.");
         var leader = transition.Recipients.FirstOrDefault(recipient =>
@@ -931,6 +933,7 @@ internal sealed partial class CharacterServicesComposition
         ClientSession session, ShipSnapshot snapshot, AbyssalReconnectBinding reconnect, CancellationToken cancellationToken)
     {
         var characterId = snapshot.Character.Id;
+        await ReserveAbyssalRoomAsync(reconnect.Scene.InstanceId, reconnect.ContentId, reconnect.Scene.RoomIndex, cancellationToken).ConfigureAwait(false);
         await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var instance = await foundations.Content.GetForUpdateAsync(

@@ -35,6 +35,25 @@ internal sealed partial class CharacterServicesComposition
             throw AbyssalErrorAdapter.SecurityRestricted();
     }
 
+    /// <summary>
+    /// Commits a room's item ids before anything of it is put in the simulation. The caller's transaction may still roll back (a ship that is still warping cannot be
+    /// moved in), and a retry that allocated new ids would put the room there a second time. Call it before the caller locks the run.
+    /// </summary>
+    private async Task ReserveAbyssalRoomAsync(long instanceId, string contentId, int locationId, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (await foundations.Content.GetForUpdateAsync(connection, transaction, instanceId, cancellationToken).ConfigureAwait(false)
+                is not { Kind: AbyssalContentRuntime.Kind, State: "active" } current ||
+            current.Data<AbyssalRunData>() is not { ExitMode: AbyssalExitMode.None } data ||
+            data.ContentId != contentId || data.CurrentRoomIndex != locationId ||
+            data.Rooms.SingleOrDefault(room => room.LocationId == locationId) is not { SpawnPrepared: false })
+            return;
+        await abyssalRoomSpawnReservation.PrepareAsync(connection, transaction,
+            new AbyssalRunState(current.Id, current.State, current.ExpiresMs, data), locationId, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task PrepareAndMaterializeAbyssalRoomAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,

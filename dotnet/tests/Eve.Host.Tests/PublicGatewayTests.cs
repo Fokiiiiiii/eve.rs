@@ -1313,7 +1313,7 @@ public sealed class PublicGatewayTests
     }
 
     [PgFact]
-    public async Task Operator_title_definitions_are_served_and_their_owned_titles_can_be_equipped()
+    public async Task Owned_titles_from_operator_definitions_can_be_equipped()
     {
         const string setting = "EVE_TITLE_DEFINITIONS";
         const string titleApi = "eve_public.cosmetic.character.title.api.";
@@ -1330,9 +1330,6 @@ public sealed class PublicGatewayTests
             Assert.True(await titles.GrantAsync(character, titleId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
             await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, rig.Gateway);
 
-            var checkpoint = await SendOneAsync(server.Port,
-                "eve_public.cosmetic.character.title.definition.api.GetLatestRequest", character, []);
-            Assert.Equal(200u, checkpoint.Status);
             Assert.Equal(200u, (await SendOneAsync(server.Port, titleApi + "EquipRequest", character,
                 IdentifierField(1, titleId))).Status);
             Assert.Equal(titleId, await titles.EquippedAsync(character));

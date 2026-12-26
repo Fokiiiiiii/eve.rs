@@ -811,6 +811,25 @@ public sealed partial class AbyssalHostFlowTests
     }
 
     [PgFact]
+    public async Task An_entry_refused_while_the_ship_warps_is_retried_with_the_same_room()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun(persistEntry: false, prepareRoom: false);
+        rig.Simulator.MoveRefusals = 1;
+        rig.Simulator.RebindRefusal = "ABYSSAL_RESIDENT_SHIP_NOT_FOUND";
+
+        await Assert.ThrowsAnyAsync<Exception>(() => rig.Connect(run));
+        await rig.Connect(run, sessionOffset: 300);
+
+        Assert.Equal(2, rig.Simulator.ParticipantMoves.Count);
+        var room = (await rig.State(run.InstanceId)).Rooms[0];
+        Assert.Equal(room.Entities.Where(entity => entity.Role == AbyssalEntityRole.Npc).Select(entity => entity.EntityId).Order(),
+            rig.Simulator.Spawns.Select(spawn => spawn.Ship.ShipId).Distinct().Order());
+        Assert.Equal(room.Entities.Where(entity => entity.Role == AbyssalEntityRole.Container).Select(entity => entity.EntityId).Order(),
+            rig.Simulator.Caches.Select(cache => cache.Entity.ShipId).Distinct().Order());
+    }
+
+    [PgFact]
     public async Task Restart_after_the_final_gate_completes_the_pending_return_without_a_resident()
     {
         await using var rig = await Rig.Create();
@@ -1429,7 +1448,7 @@ public sealed partial class AbyssalHostFlowTests
         }
 
         public async Task<AbyssalRunState> CreateRun(bool enter = true, AbyssalPosition? shipDirection = null, int? shipTypeId = null,
-            bool persistEntry = true, AbyssalGameMode mode = AbyssalGameMode.SoloCruiser, long? fleetId = null)
+            bool persistEntry = true, bool prepareRoom = true, AbyssalGameMode mode = AbyssalGameMode.SoloCruiser, long? fleetId = null)
         {
             var initialDirection = shipDirection ?? new AbyssalPosition(0, 0, 1);
             const int origin = 30000142;
@@ -1466,7 +1485,7 @@ public sealed partial class AbyssalHostFlowTests
                     new AbyssalParticipantAdmission(character, ship, type,
                         mode == AbyssalGameMode.ThreeFrigates ? "frigate" : "cruiser", fleetId,
                         new AbyssalParticipantOrigin(origin, origin, new AbyssalPosition(10, 20, 30), initialDirection, shipRadius))));
-                await Reservation.PrepareAsync(c, tx, entered.State, 1);
+                if (prepareRoom) await Reservation.PrepareAsync(c, tx, entered.State, 1);
                 if (persistEntry)
                 {
                     var hiddenRow = (await Sde.ReadAsync("mapSolarSystems", [hidden])).Single().Doc;
@@ -1638,6 +1657,7 @@ public sealed partial class AbyssalHostFlowTests
         public IReadOnlyList<double> ShipDirection { get; set; } = [0, 0, 1];
         public SimAbyssalFollowApproach? Following { get; set; }
         public int Moves { get; private set; }
+        public int MoveRefusals { get; set; }
         public List<SimMoveAbyssalParticipant> ParticipantMoves { get; } = [];
         public int PublicPoseQueries { get; private set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
@@ -1695,6 +1715,13 @@ public sealed partial class AbyssalHostFlowTests
                 Moves++;
                 var move = (SimMoveAbyssalParticipant)args![0]!;
                 ParticipantMoves.Add(move);
+                if (MoveRefusals > 0)
+                {
+                    MoveRefusals--;
+                    if (method.Name == "MoveAbyssalParticipantInOrderAsync")
+                        ((Action<SimMoveAbyssalParticipantReply>)args[1]!)(new SimMoveAbyssalParticipantReply(move.RequestId, "ABYSSAL_PARTICIPANT_IN_TRANSITION"));
+                    return Task.FromResult<string?>("ABYSSAL_PARTICIPANT_IN_TRANSITION");
+                }
                 if (method.Name == "MoveAbyssalParticipantInOrderAsync")
                     ((Action<SimMoveAbyssalParticipantReply>)args[1]!)(new SimMoveAbyssalParticipantReply(move.RequestId, null));
                 Order.Add("SimArrival");

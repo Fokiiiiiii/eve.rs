@@ -18,6 +18,8 @@ public sealed class SharedFolderNotifier(BookmarkStore store, Func<Affiliation, 
     private readonly object _gate = new();
     private readonly Dictionary<long, (long CorporationId, long AllianceId)> _seen = new();
 
+    internal Task ForgetGroupAsync(long groupId, CancellationToken token) => store.ForgetGroupAsync(groupId, token);
+
     /// <summary>Plans notices using the committed folder edit and the current memberships of its connected viewers.</summary>
     internal async Task<Action?> PlanFolderUpdateAsync(FolderUpdate update, CancellationToken token = default)
     {

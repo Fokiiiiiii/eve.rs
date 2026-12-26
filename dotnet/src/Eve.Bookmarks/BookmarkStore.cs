@@ -550,6 +550,14 @@ public sealed partial class BookmarkStore
         return pairs;
     }
 
+    /// <summary>Takes a deleted access list out of the shared folders. The administration list stays, because every shared folder has one.</summary>
+    public async Task ForgetGroupAsync(long groupId, CancellationToken token = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await Execute(connection, null!, $"UPDATE {_schema}.folders SET manage_group_id=NULLIF(manage_group_id,$1), use_group_id=NULLIF(use_group_id,$1), " +
+            "view_group_id=NULLIF(view_group_id,$1) WHERE $1 IN (manage_group_id, use_group_id, view_group_id)", token, groupId);
+    }
+
     /// <summary>The other characters with an active connection to this folder; callers use these ids to select notification recipients.</summary>
     public async Task<IReadOnlyList<long>> ActiveViewersAsync(long folderId, long excludeCharacterId, CancellationToken token = default)
     {

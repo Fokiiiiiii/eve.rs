@@ -606,11 +606,14 @@ public static SkillAugmentationReader CreateAugmentationReader(
                 continue;
             }
 
-            var slot = dogmaStatic.Type(booster.BoosterTypeId)?.Attributes.GetValueOrDefault(BoosterSlotAttributeId);
+            var attributes = dogmaStatic.Type(booster.BoosterTypeId)?.Attributes;
+            var slot = attributes?.GetValueOrDefault(BoosterSlotAttributeId);
             result.Add(new KeyValuePair<PyValue, PyValue>(
                 new PyInt(booster.BoosterTypeId),
                 Py.KeyVal(
+                    ("boosterID", InventoryWire.Id(item.Id)),
                     ("boosterTypeID", new PyInt(booster.BoosterTypeId)),
+                    ("boosterDuration", Py.Number(attributes?.GetValueOrDefault(BoosterDurationAttributeId) ?? 0)),
                     ("boosterSlot", slot is { } value ? Py.Number(value) : PyNone.Instance),
                     ("expiryTime", new PyLong(booster.ExpiryTimeFileTime)),
                     ("sideEffectIDs", new PyList([.. booster.SideEffectIds.Select(effect => (PyValue)new PyInt(effect))])))));

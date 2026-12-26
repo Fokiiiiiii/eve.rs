@@ -283,6 +283,11 @@ public sealed class SharedFolderTests
         Assert.Equal("Shared", folder.Folder.Name);
         Assert.Equal(ViewList, folder.Folder.Groups!.ViewGroupId);
         Assert.True(folder.IsActive);
+
+        await rig.Store.ForgetGroupAsync(ViewList);
+        await rig.Store.ForgetGroupAsync(AdminList);
+        var groups = (await rig.Store.FolderInfoAsync(Alice, folder.Folder.FolderId, AliceLists())).Folder.Groups!;
+        Assert.Equal((AdminList, (long?)ManageList, (long?)UseList, (long?)null), (groups.AdminGroupId, groups.ManageGroupId, groups.UseGroupId, groups.ViewGroupId));
     }
 
     [PgFact]

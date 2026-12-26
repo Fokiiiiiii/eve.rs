@@ -465,8 +465,13 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                 resolved = row["value"];
             }
         }
-        return resolved is JsonValue value && value.TryGetValue<decimal>(out var rent) ? (Math.Max(0, rent), resolvedGroupId) : (0, null);
+        return RentOf(resolved) is { } rent ? (rent, resolvedGroupId) : (0, null);
     }
+
+    /// <summary>A number that was just saved is still an int or a double in the JSON tree, so it is read through its text.</summary>
+    private static decimal? RentOf(JsonNode? value) =>
+        value is JsonValue && decimal.TryParse(value.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var rent)
+            ? Math.Max(0, rent) : null;
 
     /// <summary>Reads the current rate for the group on the lease. A missing rate leaves the billed amount in place.</summary>
     public async ValueTask<decimal?> RenewalRentAsync(long structureId, long corporationId, long? rentGroupId, CancellationToken cancellationToken)
@@ -493,8 +498,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             return null;
         foreach (var node in groups)
         {
-            if (node is JsonObject row && Integer(row["groupID"], -1) == groupId && row["value"] is JsonValue value && value.TryGetValue<decimal>(out var rent))
-                return Math.Max(0, rent);
+            if (node is JsonObject row && Integer(row["groupID"], -1) == groupId && RentOf(row["value"]) is { } rent)
+                return rent;
         }
         return null;
     }

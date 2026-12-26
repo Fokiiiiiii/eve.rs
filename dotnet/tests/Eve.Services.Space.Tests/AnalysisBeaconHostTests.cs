@@ -457,6 +457,7 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.NotEqual(session.SessionId, otherPilot.SessionId);
         Assert.NotNull(await rig.Containers.OpenAsync(otherPilot, wreck.WreckId, CancellationToken.None));
         var dataStack = Assert.Single(await rig.Items.InContainerAsync(wreck.WreckId), item => item.TypeId == RewardAnalysisData);
+        Assert.Equal(CharacterShips.CargoFlag, dataStack.Flag); // the client's component cargo bay shows only this flag
         Assert.Equal((int)otherShip, otherPilot.GetInt("shipid"));
         Assert.True(rig.Space.IsInSpace(otherPilot));
         var cargoShip = await rig.Ships.LoadAsync(otherPilot.CharacterId!.Value, CancellationToken.None);

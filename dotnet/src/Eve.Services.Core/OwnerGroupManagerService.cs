@@ -78,6 +78,8 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
         if (AccessListDeleted is { } accessListDeleted)
             await accessListDeleted(call.Session, groupId, call.Cancellation);
         await AccessChanged(call, groupId);
+        if (folders is not null)
+            await folders.ForgetGroupAsync(groupId, call.Cancellation);
         return PyNone.Instance;
     }
 

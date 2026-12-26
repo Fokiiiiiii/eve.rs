@@ -176,6 +176,12 @@ public sealed partial class SpaceSessions
         if (IsControlTowerOnlineEffect(effectName) && ControlTowerModuleOperation is { } towerOperation
             && await towerOperation(session, moduleId, true, cancellationToken).ConfigureAwait(false) is { } towerResult)
             return towerResult;
+        // the client's "Unanchor Structure" (menusvc.UnanchorStructure) is this effect, not a posMgr call
+        if (effectName is "1023" or "anchorLiftForStructures" && ControlTowerUnanchor is { } unanchorTower)
+        {
+            await unanchorTower(session, moduleId, cancellationToken).ConfigureAwait(false);
+            return ModuleResult.Done;
+        }
         var id = (ulong)session.SessionId;
         if (!_pilots.TryGetValue(id, out var pilot) || session.CharacterId is not { } characterId)
         {
@@ -350,6 +356,13 @@ public sealed partial class SpaceSessions
         {
             targetTypeId = npc.TypeId;
         }
+        // a drone takes assistance like the ship of its owner, and helping it is helping the owner (the aggression rules below)
+        var assistedDrone = assistance && targetTypeId is null ? _drones?.DamageOwnerOf(package.TargetId) : null;
+        if (assistedDrone is { } flownDrone)
+        {
+            await _statics.EnsureTypesAsync([flownDrone.TypeId], cancellationToken).ConfigureAwait(false);
+            targetTypeId = flownDrone.TypeId;
+        }
 
         var objective = _npcShips.GetValueOrDefault(package.TargetId)?.Objective;
         if (objective is not null && assistance && (objective, package.Action) is not
@@ -399,7 +412,8 @@ public sealed partial class SpaceSessions
                 return ModuleResult.Refusal("REFUSED", made.ModuleType, made.ModuleName);
             }
 
-            if (targetPilot is { CharacterId: > 0 } recipient
+            var assisted = targetPilot ?? (assistedDrone is { } helped ? _pilots.Values.FirstOrDefault(other => other.CharacterId == helped.CharacterId) : null);
+            if (assisted is { CharacterId: > 0 } recipient
                 && recipient.CharacterId != characterId
                 && securityClass is { } assistanceWhere)
             {

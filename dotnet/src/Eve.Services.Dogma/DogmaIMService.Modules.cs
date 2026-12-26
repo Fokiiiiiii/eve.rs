@@ -18,6 +18,10 @@ public sealed partial class DogmaIMService
         return result.Ok ? result : throw ModuleRefusals.Of(result, starting);
     }
 
+    /// <summary>The effect a call names: a module's by its name, a starbase structure's by its number (the client's <c>const.effectOnlineForStructures</c>).</summary>
+    private static string EffectOf(ServiceCall call) =>
+        JsSemantics.StringValue(call.Arg(1)) ?? IdOf(call.Arg(1))?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+
     /// <summary>
     /// <c>Activate(itemID, effectName, target, repeat)</c>: starts an effect of a fitted module; the answer is 1, and the client is told the effect went on
     /// (<c>OnGodmaShipEffect</c>) and what it changed.
@@ -26,7 +30,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> Activate(ServiceCall call)
     {
         var itemId = IdOf(call.Arg(0)) ?? 0;
-        var effect = JsSemantics.StringValue(call.Arg(1)) ?? "";
+        var effect = EffectOf(call);
         var target = IdOf(call.Arg(2)) ?? 0;
         var repeat = (int)Math.Clamp(IdOf(call.Arg(3)) ?? 1, 1, int.MaxValue);
         if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character &&
@@ -47,7 +51,7 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> Deactivate(ServiceCall call)
     {
         var module = IdOf(call.Arg(0)) ?? 0;
-        var effect = JsSemantics.StringValue(call.Arg(1)) ?? "";
+        var effect = EffectOf(call);
         if (await BatteryFireOrderAsync(call, module, effect, false, 0))
         {
             return new PyInt(1);

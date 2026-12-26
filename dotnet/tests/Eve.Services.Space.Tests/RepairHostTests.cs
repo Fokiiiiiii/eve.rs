@@ -165,6 +165,27 @@ public class ProjectedHostTests
     }
 
     [PgFact]
+    public async Task A_drone_is_repaired_like_a_ship_and_helping_it_is_helping_its_owner()
+    {
+        var (rig, session, character, module) = await ReadyAsync(RemoteArmorRepairer);
+        await using var _ = rig;
+        var owner = await DroneHostTests.FlyingWithADroneAsync(rig, characterName: "Drone Owner", sessionId: 2);
+        await DroneHostTests.LaunchAsync(owner);
+        List<Eve.Crimewatch.AggressionRequest> recorded = [];
+        rig.Space.RecordRemoteAssistance = (request, _) =>
+        {
+            recorded.Add(request);
+            return Task.CompletedTask;
+        };
+
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, module, "shipModuleRemoteArmorRepairer", owner.Drone, 1000, CancellationToken.None));
+
+        Assert.Equal(owner.Drone, Assert.IsType<SimActivate>(rig.Sim.Heard.Last()).Effect.TargetId);
+        var request = Assert.Single(recorded);
+        Assert.Equal((character.CharacterId, owner.Character), (request.Attacker, request.Target));
+    }
+
+    [PgFact]
     public async Task An_npc_death_names_the_pilot_whom_a_repairer_on_the_grid_was_helping()
     {
         var (rig, session, character, module) = await ReadyAsync(RemoteArmorRepairer);

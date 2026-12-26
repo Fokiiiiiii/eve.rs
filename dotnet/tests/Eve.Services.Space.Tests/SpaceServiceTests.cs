@@ -3108,7 +3108,8 @@ public class SpaceServiceTests
             var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("item"), new PyInt(99999999)));
             Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
             var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-            Assert.Equal("You cannot warp there right now.", JsSemantics.StringValue(values.Entries.Single().Value));
+            Assert.Equal(reason == "WARP_DISTANCE_TOO_CLOSE" ? "You cannot warp there: it is too close. Fly there instead." : "You cannot warp there right now.",
+                JsSemantics.StringValue(values.Entries.Single().Value));
         }
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnInvulnCancelled"); // a warp that was refused costs the pilot nothing
 

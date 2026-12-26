@@ -1328,8 +1328,8 @@ public class ControlTowerHostTests
             new PyTuple([new PyLong(systemId), new PyInt(5)]), PyNone.Instance));
         var dogmaOid = BoundOid(boundResult.Items[0]);
 
-        Assert.Equal(new PyInt(1), await host.BoundCallAsync(dogmaOid, "Activate",
-            new PyLong(module), new PyStr("onlineForStructures"), PyNone.Instance, new PyInt(1)));
+        // the client's button sends the effect's number and nothing after it (menusvc.ToggleObjectOnline)
+        Assert.Equal(new PyInt(1), await host.BoundCallAsync(dogmaOid, "Activate", new PyLong(module), new PyInt(901)));
 
         Assert.Equal("onlining", await rig.Deployed.TowerStateAsync(module));
         var onliningJob = await rig.Scheduler.FindAsync("space.starbase_module.online", $"module:{module}");
@@ -1346,8 +1346,7 @@ public class ControlTowerHostTests
         Assert.Null(await rig.Scheduler.FindAsync(SpaceContainers.StarbaseModuleOnlineJob, $"module:{module}"));
         AssertControlTowerSlimState(rig, module, 4, null);
 
-        Assert.Equal(new PyInt(1), await host.BoundCallAsync(dogmaOid, "Deactivate",
-            new PyLong(module), new PyStr("onlineForStructures")));
+        Assert.Equal(new PyInt(1), await host.BoundCallAsync(dogmaOid, "Deactivate", new PyLong(module), new PyInt(901)));
         Assert.Equal("offline", await rig.Deployed.TowerStateAsync(module));
         AssertControlTowerSlimState(rig, module, 1, null);
 
@@ -1687,7 +1686,9 @@ public class ControlTowerHostTests
         Assert.Equal("offline", await rig.Deployed.TowerStateAsync(tower));
         session.Set("corpid", new PyInt(launching));
         rig.Sim.Heard.Clear();
-        await rig.Containers.UnanchorControlTowerAsync(session, tower);
+        // the client's menu asks with the dogma effect 1023 (menusvc.UnanchorStructure)
+        rig.Space.ControlTowerUnanchor = rig.Containers.UnanchorControlTowerAsync;
+        Assert.Equal(ModuleResult.Done, await rig.Space.ActivateAsync(session, tower, "1023", 0, 1, CancellationToken.None));
         Assert.Equal("unanchoring", await rig.Deployed.TowerStateAsync(tower));
 
         // the unanchoring runs for the SDE's hour (attribute 676): the tower is still in space until then

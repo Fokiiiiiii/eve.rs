@@ -275,19 +275,20 @@ impl Health {
         self.vitals.armor_hp.max(0.0) * self.condition.armor_damage.max(0.0)
     }
 
-    /// A hit with an additional resistance bonus: each layer takes the same fraction less damage than its current resonances allow.
+    /// Incursions affect shield and armor resonances only. A link bonus also covers structure.
     pub(crate) fn apply_with_resistance_bonus(
         &mut self,
         now: i64,
         raw: Damage,
         bonus: f64,
+        penalty: f64,
     ) -> Option<Applied> {
         let original = self.vitals.resonances;
         let scale = 1.0 - bonus.clamp(0.0, 1.0);
         let boosted = |resonance: Damage| resonance.map(|remaining| (remaining * scale).clamp(0.0, 1.0));
         self.vitals.resonances = Resonances {
-            shield: boosted(original.shield),
-            armor: boosted(original.armor),
+            shield: boosted(original.shield).map(|r| r * (1.0 + penalty)),
+            armor: boosted(original.armor).map(|r| r * (1.0 + penalty)),
             structure: boosted(original.structure),
         };
         let applied = self.apply(now, raw);

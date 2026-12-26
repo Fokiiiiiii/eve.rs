@@ -89,6 +89,15 @@ impl Health {
         now: i64,
         external_resistance_multiplier: f64,
     ) -> RemainingEffectiveHp {
+        self.effective_hp_with_penalty(now, external_resistance_multiplier, 0.0)
+    }
+
+    pub(super) fn effective_hp_with_penalty(
+        &self,
+        now: i64,
+        external_resistance_multiplier: f64,
+        penalty: f64,
+    ) -> RemainingEffectiveHp {
         if !external_resistance_multiplier.is_finite() || external_resistance_multiplier < 0.0 {
             return RemainingEffectiveHp::Unknown(EffectiveHpUnknown::InvalidResistanceMultiplier);
         }
@@ -106,8 +115,10 @@ impl Health {
 
         let mut effective_resonances = vitals.resonances;
         effective_resonances.armor = self.armor_resonance();
-        effective_resonances.shield = effective_resonances.shield.map(|r| r * external_resistance_multiplier);
-        effective_resonances.armor = effective_resonances.armor.map(|r| r * external_resistance_multiplier);
+        effective_resonances.shield =
+            effective_resonances.shield.map(|r| r * external_resistance_multiplier * (1.0 + penalty));
+        effective_resonances.armor =
+            effective_resonances.armor.map(|r| r * external_resistance_multiplier * (1.0 + penalty));
         effective_resonances.structure =
             effective_resonances.structure.map(|r| r * external_resistance_multiplier);
 

@@ -2515,6 +2515,20 @@ private static void WriteStructureDamageCorrelation(
                     w.Text(m.Error ?? "");
                 }
                 break;
+            case SimGhostExplosion m:
+                if (m.SolarSystemId <= 0 || m.Position.Count != 3 || !m.Position.All(double.IsFinite))
+                    throw new SimLinkException(SimLinkError.BadValue, "ghost explosion");
+                w.U8(Kind.GhostExplosion);
+                w.I32(m.SolarSystemId);
+                WriteVector(w, m.Position);
+                break;
+            case SimIncursionPenalty m:
+                if (m.SolarSystemId <= 0 || !(m.Penalty is >= 0 and <= 0.5))
+                    throw new SimLinkException(SimLinkError.BadValue, "incursion penalty");
+                w.U8(Kind.IncursionPenalty);
+                w.I32(m.SolarSystemId);
+                w.F64(m.Penalty);
+                break;
             case SimDestroy m:
                 w.U8(Kind.Destroy);
                 w.I64(m.ShipId);

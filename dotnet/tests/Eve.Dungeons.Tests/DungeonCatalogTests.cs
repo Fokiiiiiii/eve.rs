@@ -266,7 +266,7 @@ public sealed class DungeonCatalogTests
                 Each(dungeon.GetProperty("gates"), gate => AssertFields(gate, "gate", "key", "typeID", "fromObjectID", "toObjectID", "destinationRoomKey", "allowedRaces"));
                 Each(dungeon.GetProperty("waves"), wave =>
                 {
-                    AssertFields(wave, "wave", "key", "waveIndex", "trigger", "roomKey", "spawnQuery", "amount", "deadspace", "countdownSeconds", "lootProfile", "lootTags", "spawns");
+                    AssertFields(wave, "wave", "key", "waveIndex", "trigger", "roomKey", "spawnQuery", "amount", "deadspace", "countdownSeconds", "lootProfile", "lootTags", "spawns", "prerequisite", "rangeMeters");
                     Each(wave.GetProperty("spawns"), spawn => AssertFields(spawn, "spawn", "typeID", "entityKind"));
                 });
                 Each(dungeon.GetProperty("props"), prop =>

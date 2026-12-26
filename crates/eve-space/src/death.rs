@@ -72,6 +72,8 @@ impl Scene {
         if pilot.bound && !is_npc_session(session) && pilot.ship.spec.group_id != CAPSULE_GROUP {
             told_of_it.insert(0, session);
         }
+        let mut out =
+            if pilot.npc_ewar_due.is_empty() { Vec::new() } else { self.stop_all_modules(session, now) };
         let Some(pilot) = self.pilots.remove(&session) else { return Vec::new() };
         self.tournament.destroyed(
             crate::scene::tournament::TournamentPilot {
@@ -113,7 +115,7 @@ impl Scene {
         }
         let simulation_owned = self.sim_damageable_entities.remove(&ship_id);
         self.unpiloted.remove(&ship_id);
-        let mut out = self.drop_targeting(ship_id, &pilot.targeting, Some("Exploding"), now);
+        out.extend(self.drop_targeting(ship_id, &pilot.targeting, Some("Exploding"), now));
         self.destroyed.push(ship_id);
         let stamp = self.next_stamp(now);
         for watcher in told_of_it {

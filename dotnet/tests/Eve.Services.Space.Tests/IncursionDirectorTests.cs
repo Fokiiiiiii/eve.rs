@@ -24,6 +24,17 @@ namespace Eve.Services.Space.Tests;
 /// </summary>
 public sealed partial class IncursionDirectorTests
 {
+    [Fact]
+    public void Combat_penalties_scale_with_role_and_decay_without_affecting_staging()
+    {
+        const long hour = 3_600_000;
+        Assert.Equal(0.25, IncursionRules.CombatPenalty(IncursionRules.HeadquartersSceneType, 0.5, 0));
+        Assert.Equal(0.25, IncursionRules.CombatPenalty(IncursionRules.AssaultSceneType, 0, hour));
+        Assert.Equal(0, IncursionRules.CombatPenalty(IncursionRules.StagingSceneType, 0, hour));
+        Assert.Equal(0.1 * IncursionRules.DecayPerHour, IncursionRules.CombatPenalty(IncursionRules.VanguardSceneType, 1, hour), 9);
+        Assert.Equal(0, IncursionRules.CombatPenalty(IncursionRules.VanguardSceneType, 1, -hour));
+    }
+
     private const long Start = 1_700_000_000_000;
     private static readonly TimeSpan Mobilized = TimeSpan.FromHours(48);
     private static readonly TimeSpan Established = TimeSpan.FromDays(1);
@@ -47,7 +58,10 @@ public sealed partial class IncursionDirectorTests
         Assert.Equal(1m, await rig.Director.BountyMultiplierAsync(unaffected, Start, null, CancellationToken.None));
         Assert.All(reports, report =>
         {
-            var effect = Assert.Single(report["effects"]!.AsArray())!.AsObject();
+            var effects = report["effects"]!.AsArray();
+            var effect = Assert.Single(effects, row => row!["name"]!.GetValue<string>() == "effectIcon_tax")!.AsObject();
+            Assert.Equal(2, effects.Count(row => row!["isScalable"]!.GetValue<bool>()));
+            Assert.Equal(IncursionRules.DecayPerHour, report["decayRate"]!.GetValue<double>());
             Assert.Equal("effectIcon_tax", effect["name"]!.GetValue<string>());
             Assert.Equal("res:/UI/Texture/classes/InfluenceBar/effectTax.png", effect["texturePath"]!.GetValue<string>());
             Assert.Equal("UI/Incursion/HUD/SystemEffectTaxHint", effect["hint"]!.GetValue<string>());

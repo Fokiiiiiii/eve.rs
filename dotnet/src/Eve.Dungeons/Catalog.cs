@@ -116,7 +116,11 @@ public sealed record DungeonWave(
     [property: JsonPropertyName("countdownSeconds")] int? CountdownSeconds,
     [property: JsonPropertyName("lootProfile")] string? LootProfile,
     [property: JsonPropertyName("lootTags")] IReadOnlyList<string> LootTags,
-    [property: JsonPropertyName("spawns")] IReadOnlyList<DungeonSpawn> Spawns);
+    [property: JsonPropertyName("spawns")] IReadOnlyList<DungeonSpawn> Spawns)
+{
+    [JsonPropertyName("prerequisite")] public int? Prerequisite { get; init; }
+    [JsonPropertyName("rangeMeters")] public double? RangeMeters { get; init; }
+}
 
 public sealed record DungeonSpawn(
     [property: JsonPropertyName("typeID")] long? TypeID,

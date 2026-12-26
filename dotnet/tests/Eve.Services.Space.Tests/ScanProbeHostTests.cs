@@ -644,6 +644,27 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Another_pilot_can_find_a_public_abyssal_trace_on_both_scanners()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _, launchers) = await LaunchersOfAsync(rig, 18_639, 30_028, 2);
+        const long trace = 98_901;
+        rig.Sim.DirectionalAnswer = [Thing(trace, 7, 48964, 3000, 0, -4000)];
+        Assert.Equal([trace], await ConeAsync(rig, session, Math.PI * 2, 1e9, 1, 0, 0));
+
+        await rig.Space.LaunchAsync(session, launchers[0], 2, CancellationToken.None);
+        var probes = Placed(rig).Select(p => (p.ProbeId, p.Position.ToArray(), 1)).ToArray();
+        rig.Sim.ScanTargetsAnswer = [new SimScanTarget(trace, 4, 48964, [3000, 0, -4000])];
+        Events.Of(session);
+        await rig.ProbeScans.RequestScansAsync(session, ScanRequest(probes), CancellationToken.None);
+        rig.Now += 7_500;
+        await rig.Scheduler.RunDueAsync();
+        var (results, _) = ResultsTold(Events.Of(session));
+        var row = Assert.Single(results, result => Events.Number(Field(result, "itemID")) == trace);
+        Assert.Equal(14, Events.Number(Field(row, "scanGroupID")));
+    }
+
+    [PgFact]
     public async Task Two_combat_probes_give_a_circle_and_clear_the_ship_out_of_reach()
     {
         await using var rig = await Rig.CreateAsync();

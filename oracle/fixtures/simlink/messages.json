@@ -4,15 +4,33 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 121,
-   "hex": "03000000017900"
+   "version": 123,
+   "hex": "03000000017b00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 121,
+   "version": 123,
    "pollHz": 4,
-   "hex": "0700000002790004000000"
+   "hex": "07000000027b0004000000"
+  },
+  {
+   "name": "partial incursion control",
+   "kind": "IncursionPenalty",
+   "systemId": 30000001,
+   "penalty": 0.125,
+   "hex": "0d000000c781c3c901000000000000c03f"
+  },
+  {
+   "name": "research cache explosion",
+   "kind": "GhostExplosion",
+   "systemId": 30000001,
+   "position": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "hex": "1d000000c881c3c901000000000000f03f00000000000000400000000000000840"
   },
   {
    "name": "read visible ships in a private scene",

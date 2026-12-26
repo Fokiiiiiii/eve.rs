@@ -45,6 +45,22 @@ public static class IncursionRules
 
     public const long TemplateClassId = 2;
 
+    // Fraction of player control lost per hour, in the units used by CalculateDecayedInfluenceWithTime.
+    public const double DecayPerHour = 0.01;
+
+    public static double CombatPenalty(int scene, double playerControl, long elapsedMs)
+    {
+        double maximum = scene switch
+        {
+            HeadquartersSceneType => 0.50,
+            AssaultSceneType => 0.25,
+            VanguardSceneType => 0.10,
+            _ => 0,
+        };
+        var remaining = Math.Clamp(playerControl - DecayPerHour * Math.Max(0, elapsedMs) / TimeSpan.FromHours(1).TotalMilliseconds, 0, 1);
+        return maximum * (1 - (remaining < 0.0001 ? 0 : remaining));
+    }
+
     public const double FullInfluence = 1.0;
 
     public static readonly IReadOnlyList<long> StagingDungeonIds = [5188, 5190, 5191, 5193];

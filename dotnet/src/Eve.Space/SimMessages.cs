@@ -1517,5 +1517,9 @@ public sealed record SimCredit(long CharacterId, long CorporationId, long Allian
     public static SimCredit Nobody { get; } = new(0, 0, 0, 0);
 }
 
+public sealed record SimGhostExplosion(int SolarSystemId, IReadOnlyList<double> Position) : SimMessage;
+
+public sealed record SimIncursionPenalty(int SolarSystemId, double Penalty) : SimMessage;
+
 /// <summary>Destroy this ship: the explosion, the wreck (for <see cref="Credit"/> to loot), and (for a player's ship) a <see cref="SimDestroyed"/> for the host.</summary>
 public sealed record SimDestroy(long ShipId, SimCredit Credit) : SimMessage;

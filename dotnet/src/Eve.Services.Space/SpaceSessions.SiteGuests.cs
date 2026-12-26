@@ -15,6 +15,18 @@ public sealed partial class SpaceSessions
 
     internal bool TracksSiteRelay(long shipId) => _npcShips.ContainsKey(shipId) || _pendingNpcKills.ContainsKey(shipId);
 
+    internal async Task<bool> NearGhostSiteAsync(Sites.SiteRecord site, CancellationToken token)
+    {
+        foreach (var pilot in _pilots.Values.Where(p => p.SolarSystemId == site.SolarSystemId))
+        {
+            if (await PositionOfAsync(pilot.Session, pilot.ShipId, token) is { } at && at.SolarSystemId == site.SolarSystemId
+                && Math.Pow(at.X - site.Position[0], 2) + Math.Pow(at.Y - site.Position[1], 2)
+                    + Math.Pow(at.Z - site.Position[2], 2) <= 100_000d * 100_000d)
+                return true;
+        }
+        return false;
+    }
+
     private IEnumerable<Pilot> PilotsOf(IReadOnlySet<int> groups) => _pilots.Values.Where(pilot => _statics.Type(pilot.TypeId) is { } type && groups.Contains(type.GroupId));
 
     /// <summary>Whether a pilot of a system flies a ship of one of the groups within a distance of a place.</summary>

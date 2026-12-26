@@ -259,7 +259,7 @@ public sealed class IncursionDirector
                     ["state"] = (long)IncursionRules.StateOf(phase),
                     ["influence"] = PlayerInfluence(reader.GetDouble(4)),
                     ["lastUpdated"] = (updatedMs + 11_644_473_600_000L) * 10_000L,
-                    ["decayRate"] = 0d,
+                    ["decayRate"] = IncursionRules.DecayPerHour,
                     ["graceTime"] = 0d,
                     ["hasFinalEncounter"] = false,
                     ["effects"] = new JsonArray(new JsonObject
@@ -268,7 +268,7 @@ public sealed class IncursionDirector
                         ["texturePath"] = "res:/UI/Texture/classes/InfluenceBar/effectTax.png",
                         ["hint"] = "UI/Incursion/HUD/SystemEffectTaxHint",
                         ["isScalable"] = false,
-                    }),
+                    }, ScalableEffect("tank", "ResistanceDecrease", "Tanking"), ScalableEffect("damage", "DamageDecrease", "Damage")),
                     // the key of the incursion's own pool of loyalty points (the client asks rewardMgr for it), not one of the reward tables
                     ["rewardGroupID"] = reader.GetInt64(0),
                     ["incursedSystems"] = new JsonArray(systems.Select(system => (JsonNode)JsonValue.Create((long)system)!).ToArray()),
@@ -293,6 +293,34 @@ public sealed class IncursionDirector
             }
         }
         return rows;
+    }
+
+    private static JsonObject ScalableEffect(string name, string texture, string hint) => new()
+    {
+        ["name"] = $"effectIcon_{name}",
+        ["texturePath"] = $"res:/UI/Texture/classes/InfluenceBar/effect{texture}.png",
+        ["hint"] = $"UI/Incursion/HUD/SystemEffect{hint}Hint",
+        ["isScalable"] = true,
+    };
+
+    public async Task ApplyPenaltiesAsync(IEnumerable<int> systems, Action<int, double> publish, CancellationToken token)
+    {
+        var pending = systems.ToHashSet();
+        if (pending.Count == 0) return;
+        var reports = await ReadActiveAsync(token);
+        foreach (var report in reports)
+        {
+            long updated = report["lastUpdated"]!.GetValue<long>() / 10_000L - 11_644_473_600_000L;
+            foreach (var row in report["systems"]!.AsArray())
+            {
+                int system = (int)row!["locationID"]!.GetValue<long>();
+                if (pending.Remove(system))
+                    publish(system, IncursionRules.CombatPenalty((int)row["sceneType"]!.GetValue<long>(),
+                        report["influence"]!.GetValue<double>(), _scheduler.Now - updated));
+            }
+        }
+        foreach (var system in pending)
+            publish(system, 0);
     }
 
     private static JsonObject SystemRow(int system, int sceneType) => new()

@@ -3,12 +3,16 @@ using System.Text.Json.Serialization;
 
 namespace Eve.Dungeons;
 
-/// <summary>The triggers the wave runtime of A-W1 runs: a wave starts when the content starts, when the wave before it is cleared, or after a delay.</summary>
+/// <summary>Conditions that release an NPC group in a dungeon.</summary>
 public enum WaveTrigger
 {
     OnLoad,
     WaveCleared,
     Timer,
+    RoomEntered,
+    RoomTimer,
+    Attacked,
+    Proximity,
 }
 
 /// <summary>One wave the eve.rs rule file gives a trigger to.</summary>
@@ -86,18 +90,22 @@ public sealed class WaveRules
         "on_load" => WaveTrigger.OnLoad,
         "wave_cleared" => WaveTrigger.WaveCleared,
         "timer" => WaveTrigger.Timer,
+        "room_entered" or "on_room_active" or "on_room_entered" => WaveTrigger.RoomEntered,
+        "room_timer" => WaveTrigger.RoomTimer,
+        "attacked" => WaveTrigger.Attacked,
+        "proximity" => WaveTrigger.Proximity,
         _ => null,
     };
 
     private static void TriggerOf(string trigger, int? delaySeconds, long dungeonID, int waveIndex)
     {
         WaveTrigger kind = ParseTrigger(trigger)
-            ?? throw new InvalidDataException($"wave rules: dungeon {dungeonID} wave {waveIndex} names trigger '{trigger}', which is not one of on_load, wave_cleared, timer");
-        if (kind == WaveTrigger.Timer && delaySeconds is not > 0)
+            ?? throw new InvalidDataException($"wave rules: dungeon {dungeonID} wave {waveIndex} names trigger '{trigger}', which is not one of on_load, wave_cleared, timer, room_entered, on_room_active, on_room_entered, room_timer, attacked, proximity");
+        if (kind is WaveTrigger.Timer or WaveTrigger.RoomTimer && delaySeconds is not > 0)
         {
             throw new InvalidDataException($"wave rules: dungeon {dungeonID} wave {waveIndex} is a timer without a positive delaySeconds");
         }
-        if (kind != WaveTrigger.Timer && delaySeconds is not null)
+        if (kind is not (WaveTrigger.Timer or WaveTrigger.RoomTimer) && delaySeconds is not null)
         {
             throw new InvalidDataException($"wave rules: dungeon {dungeonID} wave {waveIndex} gives delaySeconds for a {trigger} trigger");
         }
@@ -105,9 +113,13 @@ public sealed class WaveRules
 }
 
 /// <summary>A wave as the runtime plays it: its index (1 is the first), its trigger and delay, the NPCs it asks for, and where the trigger came from.</summary>
-public sealed record PlannedWave(int WaveIndex, WaveTrigger Trigger, int DelaySeconds, string SpawnQuery, int Amount, string TriggerSource);
+public sealed record PlannedWave(int WaveIndex, WaveTrigger Trigger, int DelaySeconds, string SpawnQuery, int Amount, string TriggerSource, int? Prerequisite = null, double? RangeMeters = null);
 
-public sealed record WavePlan(long DungeonID, IReadOnlyList<PlannedWave> Waves);
+public sealed record WavePlan(long DungeonID, IReadOnlyList<PlannedWave> Waves)
+{
+    public bool Parallel { get; } = Waves.Any(w => w.Prerequisite.HasValue || w.Trigger is WaveTrigger.RoomEntered or WaveTrigger.RoomTimer
+        or WaveTrigger.Proximity || w is { WaveIndex: > 1, Trigger: WaveTrigger.OnLoad });
+}
 
 /// <summary>The answer of <see cref="WavePlanner.Plan"/>: the plan, or why the dungeon cannot be run by the wave runtime (never a guess).</summary>
 public sealed record WavePlanAnswer(WavePlan? Plan, string? Refusal)
@@ -174,7 +186,7 @@ public static class WavePlanner
                     return Refuse(dungeon.DungeonID, $"wave {index} needs the trigger '{wave.Trigger}', which the wave runtime does not implement yet");
                 }
                 trigger = known;
-                if (trigger == WaveTrigger.Timer)
+                if (trigger is WaveTrigger.Timer or WaveTrigger.RoomTimer)
                 {
                     if (wave.CountdownSeconds is not > 0)
                     {
@@ -188,7 +200,11 @@ public static class WavePlanner
             {
                 return Refuse(dungeon.DungeonID, "the first wave waits for a wave before it, and there is none");
             }
-            planned.Add(new PlannedWave(index, trigger, delay, wave.SpawnQuery!, wave.Amount!.Value, source));
+            if (wave.Prerequisite is { } parent && (parent < 1 || parent >= index)
+                || trigger == WaveTrigger.Attacked && wave.Prerequisite is null
+                || trigger == WaveTrigger.Proximity && wave.RangeMeters is not > 0)
+                return Refuse(dungeon.DungeonID, $"wave {index} has an invalid trigger dependency or distance");
+            planned.Add(new PlannedWave(index, trigger, delay, wave.SpawnQuery!, wave.Amount!.Value, source, wave.Prerequisite, wave.RangeMeters));
         }
         return new WavePlanAnswer(new WavePlan(dungeon.DungeonID, planned), null);
     }

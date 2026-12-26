@@ -61,6 +61,15 @@ impl Scene {
                 });
             }
         }
+        targets.extend(self.abyssal_traces.values().map(|trace| DirectionalTarget {
+            id: trace.item_id,
+            kind: KIND_CELESTIAL,
+            type_id: trace.type_id,
+            position: trace.position,
+            radius: trace.radius,
+            cloaked: false,
+            warping: false,
+        }));
         for wreck in self.wrecks.values() {
             let p = wreck.position;
             targets.push(DirectionalTarget {

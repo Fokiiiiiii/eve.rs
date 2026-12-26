@@ -158,6 +158,53 @@ public sealed class DungeonWaveTests
         Assert.Contains(rig.Spawner.Origins, origin => !origin.SequenceEqual(Origin));
     }
 
+    [Fact]
+    public void Mission_plans_retain_sentries_and_independent_room_conditions()
+    {
+        var catalog = DungeonCatalog.LoadEmbedded();
+        WavePlan Plan(long id) => WavePlanner.Plan(Assert.IsType<DungeonFound>(catalog.GetDungeon(id)).Dungeon, Rules.Value).Plan!;
+        var sentries = Assert.Single(Plan(5654).Waves);
+        Assert.Equal(380, sentries.Amount);
+        Assert.Contains("autoturret*356", sentries.SpawnQuery);
+        Assert.Equal(15_800d, Assert.Single(Plan(2090).Waves).RangeMeters);
+        Assert.Equal([45, 90, 135, 180, 225], Plan(3677).Waves.Skip(1).Select(w => w.DelaySeconds));
+        var attack = Plan(2082);
+        Assert.True(attack.Parallel);
+        Assert.Equal([1, 1, 2], attack.Waves.Skip(1).Select(w => w.Prerequisite!.Value));
+    }
+
+    [PgFact]
+    public async Task Attacking_one_group_brings_both_responses_and_only_the_named_clear_brings_the_last_group()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        Assert.True((await rig.Director.StartAsync(Pilot, SystemId, Origin, 2082, missionKey: "1:1")).Started);
+        await rig.RunDueAndDeliverAsync();
+        var initial = Assert.Single(rig.Spawner.Batches);
+        foreach (var id in initial.Ships) await rig.Spawner.Attacks[id]();
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(3, rig.Spawner.Batches.Count);
+        await rig.KillAsync(rig.Spawner.Batches.Single(b => b.Amount == 3).Ships);
+        Assert.Equal(4, rig.Spawner.Batches.Count);
+        Assert.Empty(rig.Completions);
+    }
+
+    [PgFact]
+    public async Task A_room_timer_starts_on_arrival_and_does_not_wait_for_kills()
+    {
+        await using var rig = await WaveRig.CreateAsync(catalog: DungeonCatalog.LoadEmbedded());
+        rig.Spawner.InRoom = false;
+        Assert.True((await rig.Director.StartAsync(Pilot, SystemId, Origin, 968, missionKey: "1:1")).Started);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Spawner.Batches);
+        rig.Spawner.InRoom = true;
+        rig.Advance(TimeSpan.FromMinutes(5));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(9, Assert.Single(rig.Spawner.Batches).Amount);
+        rig.Advance(TimeSpan.FromSeconds(155));
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal([9, 4], rig.Spawner.Batches.Select(b => b.Amount));
+    }
+
     [PgFact]
     public async Task Every_mission_dungeon_of_the_packs_can_start()
     {
@@ -585,8 +632,13 @@ public sealed class DungeonWaveTests
     private sealed record Completion(string Topic, string PayloadJson);
 
     /// <summary>The NPC spawner the test plays: it records each batch the director asks for and makes ids of its own.</summary>
-    private sealed class FakeSpawner : IDungeonNpcSpawner
+    private sealed class FakeSpawner : IDungeonNpcSpawner, IDungeonRoomActivity
     {
+        public bool InRoom { get; set; } = true;
+        public Dictionary<long, Func<Task>> Attacks { get; } = [];
+        public Task<bool> IsNearAsync(long owner, int systemId, double[] point, double meters, CancellationToken token) => Task.FromResult(InRoom);
+        public void WatchAttack(long shipId, Func<Task> attacked) => Attacks[shipId] = attacked;
+
         private readonly object _gate = new();
         private long _next = 4_300_000_000_000_000;
 

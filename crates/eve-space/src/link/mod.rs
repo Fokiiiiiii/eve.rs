@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 121;
+pub const PROTOCOL_VERSION: u16 = 123;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -1557,6 +1557,14 @@ pub enum Message {
         access_difficulty_bonus: f64,
         roll: f64,
     },
+    GhostExplosion {
+        solar_system_id: i32,
+        position: [f64; 3],
+    },
+    IncursionPenalty {
+        solar_system_id: i32,
+        penalty: f64,
+    },
     /// The host asks for the ship to be destroyed: its pilot's session is told of it (`Destroyed`) and the ship's wreck is made, for `credit` to loot.
     Destroy {
         ship_id: i64,
@@ -2071,6 +2079,8 @@ impl Message {
             Self::FighterLanded { .. } => kind::FIGHTER_LANDED,
             Self::FighterReleased { .. } => kind::FIGHTER_RELEASED,
             Self::DroneWorkCycle { .. } => kind::DRONE_WORK_CYCLE,
+            Self::GhostExplosion { .. } => kind::GHOST_EXPLOSION,
+            Self::IncursionPenalty { .. } => kind::INCURSION_PENALTY,
             Self::Destroy { .. } => kind::DESTROY,
             Self::Respawn { .. } => kind::RESPAWN,
             Self::PlaceWreck(_) => kind::PLACE_WRECK,

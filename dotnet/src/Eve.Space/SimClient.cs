@@ -1450,6 +1450,10 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     public void RemoteDecloakPing(int solarSystemId, long observatoryId) => Send(new SimRemoteDecloakPing(solarSystemId, observatoryId));
 
+    public void ExplodeGhostCache(int systemId, double[] position) => Send(new SimGhostExplosion(systemId, position));
+
+    public void SetIncursionPenalty(int systemId, double penalty) => Send(new SimIncursionPenalty(systemId, penalty));
+
     public void Destroy(long shipId, SimCredit credit) => Send(new SimDestroy(shipId, credit));
 
     public void Leave(ulong sessionId, LeaveWhy why) => Send(new SimLeave(sessionId, why));

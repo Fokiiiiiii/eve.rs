@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 121
+PROTOCOL_VERSION = 123
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -38,7 +38,7 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
          "SetForceFieldAccess": 184, "ShipForceFieldPassword": 185, "ShipForceFieldHarmonic": 186,
          "BatteryFire": 190, "BatteryFired": 191,
           "SentryPolicy": 192, "SentryBattery": 193, "SentryPilot": 194,
-         "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198}
+         "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198, "IncursionPenalty": 199, "GhostExplosion": 200}
 
 def slim_value(v):  # a tagged dynamic slim-item field
     tag = v["tag"]
@@ -948,6 +948,10 @@ def build(m):
                      + struct.pack("<I", len(m["targets"]))
                      + b"".join(i64(t["shipId"]) + i64(t["characterId"]) + struct.pack("<i", t["typeId"])
                                  for t in m["targets"]))
+    if k == "GhostExplosion":
+        return frame(k, struct.pack("<i3d", m["systemId"], *m["position"]))
+    if k == "IncursionPenalty":
+        return frame(k, struct.pack("<id", m["systemId"], m["penalty"]))
     if k == "Destroy":
         return frame(k, i64(m["shipId"]) + i64(m["characterId"]) + i64(m["corporationId"]) + i64(m["allianceId"]) + i64(m["warFactionId"]))
     raise ValueError(k)
@@ -972,6 +976,8 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
 valid = [
     {"name": "hello", "kind": "Hello", "version": PROTOCOL_VERSION},
     {"name": "hello ack", "kind": "HelloAck", "version": PROTOCOL_VERSION, "pollHz": 4},
+    {"name": "partial incursion control", "kind": "IncursionPenalty", "systemId": 30000001, "penalty": 0.125},
+    {"name": "research cache explosion", "kind": "GhostExplosion", "systemId": 30000001, "position": [1.0, 2.0, 3.0]},
     {"name": "read visible ships in a private scene", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",
      "scene": {"locationId": 30000142, "instanceId": "171", "roomIndex": 2}, "shipId": "400000001"},
     {"name": "read ships on the same grid", "kind": "GetVisibleShips", "requestId": "52", "sessionId": "1001",

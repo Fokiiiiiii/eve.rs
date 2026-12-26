@@ -111,6 +111,8 @@ public static partial class SimCodec
         public const byte ModuleOverheat = 42;
         public const byte ModuleOffline = 43;
         public const byte RackOverheat = 44;
+        public const byte GhostExplosion = 200;
+        public const byte IncursionPenalty = 199;
         public const byte Destroy = 24;
         public const byte Respawn = 25;
         public const byte PlaceWreck = 26;

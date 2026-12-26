@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 121;
+    public const ushort ProtocolVersion = 123;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1311,6 +1311,24 @@ public static partial class SimCodec
             case Kind.ModuleActivityRefresh:
                 message = new SimModuleActivityRefresh(r.U64(), r.I64());
                 break;
+            case Kind.GhostExplosion:
+                {
+                    var system = r.I32();
+                    var position = ReadVector(ref r);
+                    if (system <= 0 || !position.All(double.IsFinite))
+                        throw new SimLinkException(SimLinkError.BadValue, "ghost explosion");
+                    message = new SimGhostExplosion(system, position);
+                    break;
+                }
+            case Kind.IncursionPenalty:
+                {
+                    var system = r.I32();
+                    var penalty = r.F64();
+                    if (system <= 0 || !(penalty is >= 0 and <= 0.5))
+                        throw new SimLinkException(SimLinkError.BadValue, "incursion penalty");
+                    message = new SimIncursionPenalty(system, penalty);
+                    break;
+                }
             case Kind.Destroy:
                 message = new SimDestroy(r.I64(), ReadCredit(ref r));
                 break;

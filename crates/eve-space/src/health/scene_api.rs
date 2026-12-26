@@ -16,7 +16,8 @@ impl Scene {
         } else {
             1.0
         };
-        pilot.ship.health.remaining_effective_hp_at(now, multiplier)
+        let penalty = if crate::npc::is_npc_session(session) { 0.0 } else { self.incursion_penalty };
+        pilot.ship.health.effective_hp_with_penalty(now, multiplier, penalty)
     }
 
     /// The pilot is told which of its ship's attributes changed (one notification for all of them), or nothing when none did.
@@ -47,6 +48,31 @@ impl Scene {
             charge: pilot.modules.capacitor.as_ref().map_or(1.0, |c| c.ratio_at(now)),
             ..pilot.ship.health.condition_at(now)
         }
+    }
+
+    /// Ghost caches hit piloted ships within ten kilometres of the cache centre.
+    pub(crate) fn ghost_explosion(&mut self, [x, y, z]: [f64; 3], now: i64) -> Vec<Out> {
+        let mut out = Vec::new();
+        for session in self.player_sessions() {
+            let Some(pilot) = self.pilots.get(&session) else { continue };
+            let ship = &pilot.ship;
+            if self.unpiloted.contains_key(&ship.spec.ship_id)
+                || pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
+                || (ship.position.x - x).powi(2)
+                    + (ship.position.y - y).powi(2)
+                    + (ship.position.z - z).powi(2)
+                    > 10_000.0_f64.powi(2)
+            {
+                continue;
+            }
+            let explosive = 6_000.0 + (self.rng.random() * 6_001.0).floor();
+            let (changes, applied) = self.damage(ship.spec.ship_id, [0.0, 0.0, 0.0, explosive], now);
+            out.extend(changes);
+            if applied.is_some_and(|hit| hit.destroyed) {
+                out.extend(self.destroy(session, None, now));
+            }
+        }
+        out
     }
 
     /// A hit of `raw` damage lands on the ship `ship_id` at `now`: its layers take it, the pilot is told the attributes that changed and everyone who
@@ -160,14 +186,17 @@ impl Scene {
         {
             return (Vec::new(), None);
         }
+        let penalty =
+            if resisted && !crate::npc::is_npc_session(session) { self.incursion_penalty } else { 0.0 };
         let resistance_bonus = resisted && self.link_effects_active(session, now);
         let pilot = self.pilots.get_mut(&session).expect("the pilot is in the scene");
         let owner = pilot.ship.spec.character_id;
-        let applied = if resistance_bonus {
+        let applied = if resistance_bonus || penalty > 0.0 {
             pilot.ship.health.apply_with_resistance_bonus(
                 now,
                 raw,
-                crate::deployable::CRAB_LINK_RESISTANCE_BONUS,
+                if resistance_bonus { crate::deployable::CRAB_LINK_RESISTANCE_BONUS } else { 0.0 },
+                penalty,
             )
         } else if resisted {
             pilot.ship.health.apply(now, raw)

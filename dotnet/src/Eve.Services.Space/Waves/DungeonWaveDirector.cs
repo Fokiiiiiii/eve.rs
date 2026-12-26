@@ -28,8 +28,15 @@ public interface IDungeonNpcSpawner
 
     /// <summary>Whether the ship is still tracked in the simulation or its kill is being recorded.</summary>
     bool IsNpcTracked(int solarSystemId, long shipId);
+
     /// <summary>Takes NPCs out of space. No kill is announced for them.</summary>
     void Remove(IReadOnlyList<long> shipIds);
+}
+
+public interface IDungeonRoomActivity
+{
+    Task<bool> IsNearAsync(long owner, int systemId, double[] point, double meters, CancellationToken token);
+    void WatchAttack(long shipId, Func<Task> attacked);
 }
 
 public sealed record DungeonSpawnResult(IReadOnlyList<long> ShipIds, string? Error, bool SceneUnavailable = false);
@@ -45,7 +52,8 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
 }
 
 /// <param name="Origin">Where the wave comes when it is not the dungeon's origin (the anchor of its room).</param>
-public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount, double[]? Origin = null);
+public sealed record DungeonWaveData(int WaveIndex, string SpawnQuery, int Amount, double[]? Origin = null,
+    int? AfterClear = null, int? OnAttack = null);
 
 /// <summary>The answer of <see cref="DungeonWaveDirector.StartAsync"/>: started (or the instance the pilot already has), or refused with the reason.</summary>
 public sealed record DungeonStart(bool Started, long? InstanceId, string? Refusal);
@@ -111,7 +119,10 @@ public sealed class DungeonWaveDirector
         CREATE INDEX dungeon_wave_npcs_instance ON dungeon_wave_npcs (instance_id);
         """;
 
-    private sealed record WaveDue(long InstanceId, int WaveIndex);
+    private sealed record WaveDue(long InstanceId, int WaveIndex, double? Range = null, long DelayMs = 0)
+    {
+        public JobSpec At(long when) => new(SpawnJob, when) { Key = $"{InstanceId}:{WaveIndex}", Payload = this, OnDuplicate = OnDuplicate.Keep };
+    }
 
     private readonly NpgsqlDataSource _source;
     private readonly ContentRuntime _content;
@@ -361,15 +372,28 @@ public sealed class DungeonWaveDirector
         : new Dictionary<string, double[]>();
 
     private static DungeonInstanceData InstanceOf(long dungeonID, int solarSystemId, double[] origin, WavePlan plan) =>
-        new(dungeonID, solarSystemId, origin, plan.Waves.Select(w => new DungeonWaveData(w.WaveIndex, w.SpawnQuery, w.Amount)).ToList());
+        new(dungeonID, solarSystemId, origin, plan.Waves.Select(w => new DungeonWaveData(w.WaveIndex, w.SpawnQuery, w.Amount,
+            AfterClear: w.Trigger == WaveTrigger.WaveCleared && plan.Parallel ? w.Prerequisite ?? w.WaveIndex - 1 : null,
+            OnAttack: w.Trigger == WaveTrigger.Attacked ? w.Prerequisite : null)).ToList());
 
-    /// <summary>The content of a dungeon: one sequential objective per wave, counting its NPCs; a wave's delay is its objective's parameter.</summary>
+    /// <summary>Independent groups count their own casualties even when later groups are already fighting.</summary>
     private static ContentDefinition Definition(WavePlan plan)
     {
         var objectives = plan.Waves
-            .Select(wave => new ObjectiveDef(ObjectiveOf(wave.WaveIndex), WaveObjectiveName, new { waveIndex = wave.WaveIndex, delayMs = (long)wave.DelaySeconds * 1000 }, Target: wave.Amount))
+            .Select(wave => new ObjectiveDef(ObjectiveOf(wave.WaveIndex), WaveObjectiveName, new
+            {
+                waveIndex = wave.WaveIndex,
+                delayMs = (long)wave.DelaySeconds * 1000,
+                deferred = plan.Parallel && wave.Trigger is WaveTrigger.Attacked or WaveTrigger.WaveCleared,
+                range = wave.Trigger is WaveTrigger.RoomEntered or WaveTrigger.RoomTimer
+                    ? DungeonRoomLayout.RoomBaseDistanceMeters / 4 : wave.RangeMeters,
+            }, Target: wave.Amount))
             .ToList();
-        return new ContentDefinition(Kind, DefinitionOf(plan.DungeonID), objectives) { DurationMs = (long)Lifetime.TotalMilliseconds };
+        return new ContentDefinition(Kind, DefinitionOf(plan.DungeonID), objectives)
+        {
+            DurationMs = (long)Lifetime.TotalMilliseconds,
+            Order = plan.Parallel ? ObjectiveOrder.Parallel : ObjectiveOrder.Sequential,
+        };
     }
 
     private static DungeonStart Refused(string reason) => new(false, null, reason);
@@ -396,17 +420,20 @@ public sealed class DungeonWaveDirector
         {
             int waveIndex = context.Objective.Params.GetProperty("waveIndex").GetInt32();
             long delayMs = context.Objective.Params.TryGetProperty("delayMs", out var delay) ? delay.GetInt64() : 0;
-            var due = new WaveDue(context.Objective.InstanceId, waveIndex);
+            if (context.Objective.Params.TryGetProperty("deferred", out var deferred) && deferred.GetBoolean())
+                return;
+            double? range = context.Objective.Params.TryGetProperty("range", out var radius) && radius.ValueKind == JsonValueKind.Number
+                ? radius.GetDouble() : null;
+            var due = new WaveDue(context.Objective.InstanceId, waveIndex, range, delayMs);
             await context.Scheduler.ScheduleAsync(context.Connection, context.Transaction,
-                new JobSpec(SpawnJob, context.Scheduler.Now + delayMs) { Key = $"{due.InstanceId}:{waveIndex}", Payload = due, OnDuplicate = OnDuplicate.Keep },
-                cancellationToken);
+                due.At(context.Scheduler.Now + (range is null ? delayMs : 0)), cancellationToken);
         }
     }
 
     private async Task SpawnWaveAsync(JobContext context, CancellationToken cancellationToken)
     {
         WaveDue due = context.Payload<WaveDue>()!;
-        ContentInstance? instance = await _content.GetAsync(due.InstanceId, cancellationToken);
+        var instance = (await _content.ReadInstancesAsync(context.Connection, context.Transaction, [due.InstanceId], cancellationToken)).SingleOrDefault();
         if (instance is not { State: "active" } || instance.Data<DungeonInstanceData>() is not { } data)
         {
             return;   // the dungeon ended before its wave came: nothing to spawn
@@ -433,6 +460,19 @@ public sealed class DungeonWaveDirector
             context.RunAgainAt(context.NowMs + WaveRetryMs);
             return;
         }
+        if (due.Range is { } range && instance.Owner != NoPilotOwner)
+        {
+            if (_spawner is not IDungeonRoomActivity activity || !await activity.IsNearAsync(instance.Owner, data.SolarSystemId, wave.Origin ?? data.Origin, range, cancellationToken))
+            {
+                context.RunAgainAt(context.NowMs + 1000);
+                return;
+            }
+            if (due.DelayMs > 0)
+            {
+                context.RunAgainAt(context.NowMs + due.DelayMs, due with { Range = null, DelayMs = 0 });
+                return;
+            }
+        }
         DungeonSpawnResult result = await _spawner.SpawnAsync(data.SolarSystemId, wave.Origin ?? data.Origin, selection, wave.Amount, cancellationToken);
         if (result.SceneUnavailable)
         {
@@ -450,11 +490,24 @@ public sealed class DungeonWaveDirector
             await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("INSERT INTO {schema}.dungeon_wave_npcs (ship_id, instance_id, wave_index) VALUES ($1, $2, $3)"),
                 cancellationToken, ship, instance.Id, due.WaveIndex);
         }
+        WatchAttacks(instance.Id, data, wave.WaveIndex, result.ShipIds);
         if (result.Error is not null || result.ShipIds.Count < wave.Amount)
         {
             string reason = $"{result.ShipIds.Count} of {wave.Amount} NPCs were made" + (result.Error is null ? "" : $": {result.Error}");
             await _content.FailAsync(context.Connection, context.Transaction, instance.Id, $"wave {due.WaveIndex}: {reason}", cancellationToken);
         }
+    }
+
+    private void WatchAttacks(long instanceId, DungeonInstanceData data, int group, IReadOnlyList<long> ships)
+    {
+        var reinforcements = data.Waves.Where(w => w.OnAttack == group).ToArray();
+        if (reinforcements.Length == 0 || _spawner is not IDungeonRoomActivity activity) return;
+        foreach (var ship in ships)
+            activity.WatchAttack(ship, async () =>
+            {
+                foreach (var wave in reinforcements)
+                    await _scheduler.ScheduleAsync(new WaveDue(instanceId, wave.WaveIndex).At(_scheduler.Now));
+            });
     }
 
     /// <summary>An NPC was destroyed: when it belongs to a wave, that wave's objective counts it (once: its row goes with the count).</summary>
@@ -477,6 +530,15 @@ public sealed class DungeonWaveDirector
             (instanceId, waveIndex) = (reader.GetInt64(0), reader.GetInt32(1));
         }
         await _content.ProgressAsync(context.Connection, context.Transaction, instanceId, ObjectiveOf(waveIndex), 1, cancellationToken);
+        if (await Sql.ScalarAsync(context.Connection, context.Transaction,
+                Q("SELECT 1 FROM {schema}.dungeon_wave_npcs WHERE instance_id = $1 AND wave_index = $2 LIMIT 1"),
+                cancellationToken, instanceId, waveIndex) is not null)
+            return;
+        var instance = (await _content.ReadInstancesAsync(context.Connection, context.Transaction, [instanceId], cancellationToken)).SingleOrDefault();
+        if (instance is not { State: "active" } || instance.Data<DungeonInstanceData>() is not { } data) return;
+        foreach (var wave in data.Waves.Where(w => w.AfterClear == waveIndex || w.OnAttack == waveIndex))
+            await _scheduler.ScheduleAsync(context.Connection, context.Transaction,
+                new WaveDue(instanceId, wave.WaveIndex).At(_scheduler.Now), cancellationToken);
     }
 
     private async Task RestoreWaveNpcsAsync(long instanceId, DungeonInstanceData data, CancellationToken cancellationToken)
@@ -513,6 +575,7 @@ public sealed class DungeonWaveDirector
                 var oldIds = group.Select(npc => npc.ShipId).ToArray();
                 var result = await _spawner.SpawnAsync(data.SolarSystemId, wave.Origin ?? data.Origin, selection, oldIds.Length, cancellationToken,
                     (newIds, token) => RegisterRestoredNpcsAsync(instanceId, data.SolarSystemId, oldIds, newIds, token));
+                WatchAttacks(instanceId, data, group.Key, result.ShipIds);
                 if (result.SceneUnavailable)
                     break;
                 if (result.Error is not null)

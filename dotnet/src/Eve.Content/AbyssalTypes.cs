@@ -70,6 +70,7 @@ public enum AbyssalRuleCode
     EntityNotInRoom,
     ReturnNotRequested,
     AdmissionConflict,
+    InvalidTraceOwner,
 }
 
 public sealed class AbyssalRuleException(AbyssalRuleCode code, string message) : InvalidOperationException(message)

@@ -2,6 +2,8 @@
 //! above any the host gives a player), so a ship's motion, warp, locks, modules and health work the same for both and a player sees an NPC as it sees
 //! any other ship. What differs is what the client is told about one: its ball has no session and is not interactive, its slim item has no name, and
 //! nothing is ever sent to an NPC (`Out`s for an NPC's session are dropped where the scene meets the host, `Sim`).
+pub(crate) mod electronic;
+
 use eve_destiny::Vec3;
 
 use crate::brains::{Brains, GiveError};
@@ -304,6 +306,7 @@ impl Scene {
         let mut out = brains.run(self, now);
         let repairs_started = std::time::Instant::now();
         out.extend(self.sync_npc_self_repairs(now, &brains));
+        out.extend(self.tick_npc_ewar(now));
         let repairs_elapsed = repairs_started.elapsed();
         if repairs_elapsed.as_secs() >= 1 {
             eprintln!(

@@ -61,13 +61,13 @@ public sealed class WavePlannerTests
     }
 
     [Fact]
-    public void A_wave_that_needs_a_room_trigger_the_runtime_does_not_have_refuses_the_dungeon_with_the_trigger_named()
+    public void Room_activation_releases_the_group_and_keeps_following_clear_dependencies()
     {
         var answer = WavePlanner.Plan(Official(283), Rules);
-
-        Assert.False(answer.Planned);
-        Assert.Contains("'on_room_active'", answer.Refusal);
-        Assert.Contains("does not implement", answer.Refusal);
+        Assert.True(answer.Planned, answer.Refusal);
+        Assert.True(answer.Plan!.Parallel);
+        Assert.Equal([WaveTrigger.RoomEntered, WaveTrigger.WaveCleared, WaveTrigger.WaveCleared],
+            answer.Plan.Waves.Select(wave => wave.Trigger));
     }
 
     [Fact]

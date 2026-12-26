@@ -69,6 +69,60 @@ public sealed class CosmicSiteDirector
     private readonly Func<int, int?>? _wormholeClassOf;
     private readonly SovUpgradeSites _upgradeSites;
 
+    public const string GhostJob = "site.ghost";
+    private sealed record GhostDue(long Site, bool Armed = false, bool Response = false);
+    public SiteContainerHacks? GhostHacks { get; set; }
+    public SpaceSessions? GhostSpace { get; set; }
+
+    public static int HiddenSeconds(long site) => 30 + (int)(SiteSeed.Hash($"ghost:{site}") % 151);
+
+    private Task ScheduleGhostAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId, CancellationToken token) =>
+        _scheduler.ScheduleAsync(connection, transaction, new JobSpec(GhostJob, _scheduler.Now)
+        {
+            Key = $"ghost:{siteId}", Payload = new GhostDue(siteId), OnDuplicate = OnDuplicate.Keep,
+        }, token);
+
+    private async Task GhostAsync(JobContext job, CancellationToken token)
+    {
+        var due = job.Payload<GhostDue>()!;
+        if (GhostSpace is not { } space || GhostHacks is not { } hacks
+            || (await _content.ReadInstancesAsync(job.Connection, job.Transaction, [due.Site], token)).SingleOrDefault() is not { State: "active" } instance
+            || SiteRecord.Of(instance) is not { } site || _templates.ById(site.TemplateId) is not { Pool: "ghost" } template)
+            return;
+        if (!due.Armed)
+        {
+            if (!await space.NearGhostSiteAsync(site, token))
+            {
+                job.RunAgainAt(job.NowMs + (space.HasPilotsIn(site.SolarSystemId) ? 1000 : 15_000));
+                return;
+            }
+            job.RunAgainAt(job.NowMs + HiddenSeconds(site.InstanceId) * 1000L, due with { Armed = true });
+            return;
+        }
+        if (!due.Response)
+        {
+            if (space.HasPilotsIn(site.SolarSystemId) && !space.HasSiteNpcs(site.InstanceId))
+            {
+                foreach (var wave in template.Response)
+                {
+                    if (wave.ProfileCounts is { Count: > 0 } profiles)
+                        await space.SpawnSiteProfilesWaveAsync(site.SolarSystemId, site.InstanceId, site.Position,
+                            [.. profiles.SelectMany(p => Enumerable.Repeat(p.ProfileId, p.Count))], token);
+                    else
+                        await space.SpawnSiteWaveAsync(site.SolarSystemId, site.InstanceId, site.Position, wave.Query, wave.Amount, token);
+                }
+            }
+            job.RunAgainAt(job.NowMs + 30_000, due with { Response = true });
+            return;
+        }
+        var caches = await hacks.DetonateAsync(job.Connection, job.Transaction, site.InstanceId, token);
+        job.AfterCommit(_ =>
+        {
+            hacks.PublishExplosions(caches);
+            return Task.CompletedTask;
+        });
+    }
+
     /// <summary>The store the containers of a site are placed in (their fill is in the site's transaction). Null: a site has no containers placed.</summary>
     public SiteContainerStore? Containers { get; set; }
 
@@ -138,6 +192,7 @@ public sealed class CosmicSiteDirector
         {
             content.Define(definition);
         }
+        _scheduler.Register(GhostJob, GhostAsync);
         _scheduler.Register(SpawnJob, async (job, _) =>
             await FillAsync(job.Connection, job.Transaction, job.Payload<SpawnDue>()!.SolarSystemId));
         events.Subscribe(RoomsSubscriber, ["content.dungeon.completed", "content.dungeon.failed"], async (context, token) =>
@@ -222,8 +277,10 @@ public sealed class CosmicSiteDirector
                 // Sites already active when the first pilot arrives can predate their corrected container template.
                 foreach (var site in await ActiveAsync(solarSystemId))
                 {
-                    if (_templates.ById(site.TemplateId) is { } template &&
-                        template.Containers.Any(container => container.Types.Count > 0) &&
+                    if (_templates.ById(site.TemplateId) is not { } template) continue;
+                    if (template.Pool == "ghost" && await store.HasSecureResearchCacheAsync(connection, transaction, site.InstanceId))
+                        await ScheduleGhostAsync(connection, transaction, site.InstanceId, CancellationToken.None);
+                    if (template.Containers.Any(container => container.Types.Count > 0) &&
                         await _content.GetForUpdateAsync(connection, transaction, site.InstanceId) is { State: "active", ExpiresMs: { } expires } &&
                         expires > _scheduler.Now && !await store.HasSiteRowsAsync(connection, transaction, site.InstanceId))
                     {
@@ -428,6 +485,8 @@ public sealed class CosmicSiteDirector
         }
         var started = await _content.StartAsync(connection, transaction, template.DefinitionId, solarSystemId, Data(template, solarSystemId, index, code, position, anchor), uniqueKey,
             cancellationToken: cancellationToken);
+        if (started.Created && template.Pool == "ghost")
+            await ScheduleGhostAsync(connection, transaction, started.Id, cancellationToken);
         if (started.Created && template.Gated && Rooms is { } rooms)
         {
             await rooms.StartAsync(connection, transaction, template.DungeonId, solarSystemId, position, started.Id, Lifetime, cancellationToken);

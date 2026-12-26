@@ -111,6 +111,42 @@ public sealed class SiteContainerTests
         await hacks.EndedAsync(target, reservationId, won, Character, CancellationToken.None);
     }
 
+    [Fact]
+    public void Ghost_timers_are_stable_per_site_and_response_profiles_are_present()
+    {
+        var times = Enumerable.Range(1, 100).Select(i => Sites.CosmicSiteDirector.HiddenSeconds(i)).ToArray();
+        Assert.All(times, time => Assert.InRange(time, 30, 180));
+        Assert.True(times.Distinct().Count() > 1);
+        Assert.Equal(times, Enumerable.Range(1, 100).Select(i => Sites.CosmicSiteDirector.HiddenSeconds(i)));
+        var ghosts = Sites.SiteTemplates.Load().All.Where(site => site.Pool == "ghost").ToArray();
+        Assert.NotEmpty(ghosts);
+        Assert.All(ghosts, site => Assert.NotEmpty(site.Response));
+    }
+
+    [PgFact]
+    public async Task First_failed_ghost_hack_detonates_only_secure_research_caches_of_this_site_once()
+    {
+        await using var rig = await SiteContainerRig.CreateAsync();
+        var cache = Secure(rig.Now + 86_400_000) with { Role = "research_cache" };
+        await rig.InsertAsync(cache, cache with { ContainerId = Container + 1 },
+            cache with { ContainerId = Container + 2, Role = "bonus_research_cache" },
+            cache with { ContainerId = Container + 3, SiteId = Site + 1 });
+        var hacks = rig.Hacks();
+        var ghost = Sites.SiteTemplates.Load().All.First(site => site.Pool == "ghost");
+        hacks.CanOf = record => new Sites.SiteCan(ghost, "", record.Role, false, null);
+        var blasts = new List<double[]>();
+        hacks.Explode = (_, point) => blasts.Add(point);
+        var target = (await hacks.FindAsync(Container, CancellationToken.None))!;
+        var reservation = Guid.NewGuid();
+        Assert.True(await hacks.TryReserveAsync(target, reservation, Character, 1, CancellationToken.None));
+        for (int i = 0; i < 2; i++)
+            await hacks.EndedAsync(target, reservation, false, Character, CancellationToken.None);
+        Assert.Equal(2, blasts.Count);
+        Assert.Equal([Container, Container + 1], rig.Removed.Order());
+        Assert.NotNull(await hacks.FindAsync(Container + 2, CancellationToken.None));
+        Assert.NotNull(await hacks.FindAsync(Container + 3, CancellationToken.None));
+    }
+
     [PgFact]
     public async Task A_container_is_hackable_until_two_failures_then_it_is_destroyed_and_leaves_the_scene()
     {

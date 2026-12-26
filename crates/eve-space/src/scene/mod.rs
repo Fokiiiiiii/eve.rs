@@ -813,6 +813,7 @@ pub(crate) struct Pilot {
     pub(crate) crimewatch_flag_is_criminal: bool,
     /// What other ships' modules do to this ship's numbers while they run (webs, painters, dampeners, scramblers).
     pub(crate) incoming: crate::ewar::Incoming,
+    pub(crate) npc_ewar_due: HashMap<i32, i64>,
     /// Cloak state used by target selection and public visibility.
     pub(crate) cloak: crate::visibility::CloakState,
     /// Until when the module cloak is stabilized: a Mobile Observatory's ping cannot decloak the ship until then (`decloak::CLOAK_STABILIZATION_MS`).
@@ -858,6 +859,7 @@ impl Pilot {
             crimewatch_flag_expires_at: None,
             crimewatch_flag_is_criminal: false,
             incoming: crate::ewar::Incoming::default(),
+            npc_ewar_due: HashMap::new(),
             cloak: crate::visibility::CloakState::Uncloaked,
             cloak_stabilized_until: 0,
             targeting_blocked_until: 0,
@@ -1032,6 +1034,7 @@ pub struct Scene {
     pub(crate) wreck_catalog: Option<Arc<crate::wreck_types::WreckCatalog>>,
     /// SDE capital-size by type ID for live transport-field participants.
     pub(crate) field_capital_size_by_type: Option<Arc<HashMap<i32, bool>>>,
+    pub(crate) incursion_penalty: f64,
     pub(crate) profiles: Arc<crate::world::SimulationProfiles>,
     /// The sessions whose ship was destroyed and have no other yet (the host gives them a capsule with `respawn`): what they had bound and seen.
     pub(crate) widowed: BTreeMap<SessionId, Widow>,
@@ -1164,6 +1167,7 @@ impl Scene {
             pochven: Default::default(),
             wreck_catalog: None,
             field_capital_size_by_type: None,
+            incursion_penalty: 0.0,
             profiles: Default::default(),
         }
     }

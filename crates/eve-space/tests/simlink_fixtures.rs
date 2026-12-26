@@ -2368,6 +2368,14 @@ fn message_of(case: &Value) -> Message {
                 })
                 .collect(),
         },
+        "GhostExplosion" => Message::GhostExplosion {
+            solar_system_id: case["systemId"].as_i64().unwrap() as i32,
+            position: vector_of(case, "position"),
+        },
+        "IncursionPenalty" => Message::IncursionPenalty {
+            solar_system_id: case["systemId"].as_i64().unwrap() as i32,
+            penalty: case["penalty"].as_f64().unwrap(),
+        },
         "Destroy" => Message::Destroy {
             ship_id: wide(case, "shipId"),
             credit: Credit {

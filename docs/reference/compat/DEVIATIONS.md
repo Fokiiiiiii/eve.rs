@@ -220,6 +220,15 @@ EVE University Insurance says active coverage is lost on a CONCORD highsec destr
 
 Alliance label changes send `OnOrganizationContactsUpdated` as EveJS does (`allianceRegistryRuntime.js:888-935`); V24.01 `eve/client/script/ui/shared/neocom/addressBook/addressbookService.py:156-191` consumes three-field tuples and applies mask-only updates. Relationship notifications retain the `relationship` key and double value as V24.01 requires; `all_cso_relationships.py:63-66` has a client bug that assigns `columnName[0]` (`'r'`) to the row, so the server does not copy that bug. EveJS also requires the active executor, Accountant and selected wallet division's Account Take role for alliance bill payments (`allianceRegistryRuntime.js:1178-1200`); eve.rs enforces those roles. V24.01 `all_cso.py:192-196` checks Accountant before showing the call but does not check executor membership, so a non-executor accountant's call is refused server-side.
 
+## Public Abyssal traces (2026-12-26)
+
+The existing deployment and cleanup own the public trace while participants are away. Public directional scans include its celestial ball.
+Combat probes report inventory group 1991 in scan group 14, following `probescanning/const.py` and EveJS `probeScanRuntime.js`.
+An exact result uses the ordinary transient warp destination. Following a removed trace stops movement.
+The client's `abyss/client/abyssal_service.py` still uses `AbyssalEntranceGateActivation`. Solo entry checks the deploying pilot before admitting anyone, including during the publication-to-entry interval.
+A different pilot gets `abyss.error.Error.INVALID_OWNER` (4), matching EveJS `abyssalTraceValidation.js`. Cooperative entry retains the fleet and hull checks.
+The Rust two-pilot scenario covers discovery and removal. A live cooperative run and the database-backed scanner path remain unverified.
+
 ## Abyssal room environment notification order (2026-10-30)
 
 During a room transfer, eve.rs sends `OnExitingDungeon` before `OnEnteringDungeonRoom` to each active recipient. V24.01 `eve/client/script/parklife/environmentSvc.py:240-243,253-255` installs room templates on entry and clears them on exit, so the reverse order leaves no destination room template. `dungeonTracking.py:103-116` updates/clears dungeon tracking by dungeon ID; the change is specifically required by the environment service. EveJS 261028.1 currently sends destination transfer payload before its tracking stage sends `OnExitingDungeon` (`server/src/abyssal/runtime/abyssalRoomTransferPublication.js:49-168,460-534,638-680`), so this is an intentional, client-evidenced wire-order deviation. `AbyssalHostFlowTests.Room_gate_retry_after_actual_transfer_and_reconnect_keeps_one_transition_and_rejects_foreign_markers` checks the packet order through the registered Host.
@@ -2774,7 +2783,12 @@ The facts (which dungeon, where, which NPCs, containers, clouds, rooms and gates
   is left out: no gate leads to it.
 - **Ungated booster sites.** Their waves come first and their containers count after them, so a container hacked before the last wave is dead does not count for the site's end; the site then ends by its lifetime.
 - **Wormholes.** The pirate data and relic sites of known space are not placed in J-space.
-- **Ghost sites.** The hidden timer, the explosion of the containers and the response fleet are not built; the response is in the data (`SiteTemplate.Response`). Status: open.
+- **Ghost sites (2026-12-26).** New sites arm on the first observed pilot within 100 km. The scheduler retains a deterministic 30 to 180 second hidden delay.
+  The response uses the template's profiles. We send it at the start of the final 30 seconds so it can engage before cleanup, instead of at expiry.
+  A first failed ordinary research hack or expiry destroys secure research caches in that site. Bonus caches and loot already won are excluded.
+  Each cache deals 6,000 to 12,000 explosive damage to piloted ships within 10 km. See EveJS 261223.2 ghost site hazard metadata and
+  `dungeonUniverseSiteService.js` (timer phases and explosion claims). The visible countdown, active-window interruption and replay of a lost
+  post-commit blast across a link failure remain open. System entry also schedules older sites with secure research caches and preserves any pending deadline.
 - **Ships a gate lets through.** The gate refuses a ship by the list of its own dungeon room. A gate's slim item carries no `dunObjectID`, so the client's window shows the limits of the whole dungeon. Not checked in the client.
 
 ## Mission static data: the official build, the EveJS source removed, the gaps (Mi1, 2026-10-11)
@@ -2929,9 +2943,15 @@ client's use of mission data: eve-logic `evemissions/client/data.py`, `eve/clien
   the career agents and the two epic arcs of the content packs. Rooms, gates, gate positions and object types are the client's; the ships of a room and the room a gate leads
   to are facts of the packs (EveJS 261223.2). Before, 2,481 dungeons asked for ships of no faction (`npc_deadspace_hostiles`) in one room.
 - **Each wave comes in its room** (`DungeonWaveDirector.InRooms`), and the gate out of a room opens when the waves of the room are done. A room no gate leads to is left out.
-- **Every trigger is "the waves before it are done".** The packs also start waves when a ship is attacked, a room is entered, a pilot comes near, an ore is mined or a time is over:
-  the wave runtime has no such trigger.
-- **At most 12 sentry guns a wave.** One dungeon of the client (5654) has 356, and a wave is done only when all of it is destroyed.
+- **Pocket triggers (2026-12-26).** The mission importer resolves the referenced group after filtering and room ordering.
+  Parallel objectives permit more than one group to fight at once. Room arrival uses the owner's simulation pose within 250 km of the room anchor.
+  Timers start on observed arrival. Attacks use the existing first-hit signal, with destruction as a fallback. Clear dependencies count all members of the named group.
+  The checked-in catalog uses room boundaries, the positive delays of retained timed groups, and the attack and clear dependencies of the matching group layouts.
+  Proximity ambushes use the authored 15.8 km range around the room anchor because the inn has no placed object in this catalog.
+  Structure attacks without a retained target, individual member kills, ore and cargo conditions are unresolved. Some groups still use sequential fallback.
+  Sources include the security and epic mission encounter metadata (EveJS 261223.2) and the client's movementFunctions.py gate activation.
+- **Sentries.** The importer no longer truncates the group. Dungeon 5654 has 356 autoturrets plus 24 ships.
+  The other previously truncated compositions require a new extraction with client object types. The installed-client dungeon loader was not run.
 - **Structures to destroy** are part of a wave when the NPC table has a profile for their type; 17 of them have none and are left out.
 - **Not replaced:** the dungeons with a recorded layout (`layout-profiles.json`), and seven career and epic dungeons whose packs name no ship the NPC table knows.
 
@@ -2943,7 +2963,13 @@ client's use of mission data: eve-logic `evemissions/client/data.py`, `eve/clien
 
 ## NPC entity EWAR (2026-10-21)
 
-`SpaceSessions.Npc.SpawnGroupAsync` attaches the SDE hull weapon, aggression range, and local shield/armor repair effects to `SimNpcIdentity`. It does not resolve the SDE entity EWAR attributes or schedule EWAR cycles. EveJS 261018.1 `server/src/space/npc/npcEntityEwarCatalog.js`, `npcSdeCapabilityResolver.js`, and `npcBehaviorLoop.js` resolve entity EWAR families and activation. The Rust simulation already models player-applied ECM and other lasting effects, but NPCs currently have no EWAR loadout or activation path. This remains open until each supported family has SDE-derived values and target, range, cycle, expiry, and notification regressions.
+The Rust world reads NPC effects from SDE 3396210 `typeDogma` and `dogmaEffects`. A locked target in range is eligible for one roll per effect cycle.
+A failed activation waits a cycle, whereas EveJS 261223.2 `npcBehaviorLoop.js` retries on a think. The normal projected module path applies the effect,
+including ECM's separate sensor roll, and sends the affected pilot the HUD events consumed by `parklife/tactical.py`.
+The first eligible lock is used. A missing duration, optimal range or effect strength leaves the family inactive.
+The pinned SDE check resolves every requested family. The focused combat test exercises a web, range, chance, source death and target departure.
+Legacy dampening uses the 237 and 565 multipliers. Behavior disruption and scrambling use strength 2510 and 2509 respectively.
+Other families and native client rendering require further combat acceptance.
 
 ## Structure services fuel (ST-7, increment a, 2026-10-11)
 
@@ -3079,12 +3105,12 @@ Engine: `dotnet/src/Eve.Hacking` (pure rules, no Host). Sources: EVE University 
 - **Inventory element keys.** EveJS puts `index` in each inventory element; the client builds `UtilityElementData(index=i, **element)`, so the key would collide. eve.rs sends `id`, `subtype`, `info` only. Status: client-verified shape (eve-logic `hackingUtilityElementData.py`, `hackingUISvc.py`).
 - **Distance indicator.** Empty node shows steps through present board cells to the nearest core, utility element or data cache, capped at 5 (EveJS `hackingBoardEngine.js` `clue`). Test: `Distance_indicators_follow_the_generated_board_around_holes`. Status: functional-reference parity; graphical client behavior is unverified.
 - **Start of an attempt.** EveJS starts the attempt when the analyzer activation is accepted (`moduleOperation.js` 3228). The ST-10 plan said "on cycle completion"; eve.rs follows EveJS (the working reference). Status: decided, wired.
-- **Loot and completion of a container (ST-10 d).** A win puts the loot in the container's cargo, owned by the winner: the relic profile (generic relic loot) or the data profile (generic data loot), rolled from the site's loot tables at the container's id. The container is `looted` until its last item leaves it (EveJS `maybeCompleteMaterializedDataRelicSite`: the loot is the container's contents); then it is `cleared`, announced with its site, and its ball leaves the scene. The state stays `cleared`, not `destroyed`: `destroyed` is only the two-failure end. The site completes after its last container clears (cosmic site director). Taking an item is seen through the move announcement in the move's transaction. A win with nothing to roll clears at once. Status: decided; EveJS read, MITM not exercised.
+- **Loot and completion of a container (ST-10 d).** A win puts the loot in the container's cargo, owned by the winner: the relic profile (generic relic loot) or the data profile (generic data loot), rolled from the site's loot tables at the container's id. The container is `looted` until its last item leaves it (EveJS `maybeCompleteMaterializedDataRelicSite`: the loot is the container's contents); then it is `cleared`, announced with its site, and its ball leaves the scene. Loot depletion uses `cleared`. Failed hacks and ghost explosions can set `destroyed`. The site completes after its last container clears (cosmic site director). Taking an item is seen through the move announcement in the move's transaction. A win with nothing to roll clears at once. Status: decided; EveJS read, MITM not exercised.
 - **Analyzer window reach (ST-10 c).** EveJS closes a hack on a scene tick. eve.rs rechecks after forwarded `DoDestinyUpdate` and `OnTarget` notifications, at most once per second, then settles the loss, sends the terminal turn and releases the database reservation. Accepted warp still closes it immediately. The source movement/target notification is forwarded before the hacking loss notification. Tests: `Moving_out_of_analyzerrange_ends_an_idle_attempt_and_releases_its_database_reservation`. Status: wired; graphical-client tick timing is unverified.
 - **Attempt start (ST-10 c).** Opened after the simulation accepts the analyzer's start (EveJS moduleOperation.js 3228). Status: decided.
 - **Analyzer kind (ST-10 c).** Data and relic compatibility from the required skills (21718 / 13278). EveJS has an "integrated" kind for an analyzer that needs both; eve.rs accepts a container for either skill. Status: decided.
 - **Analyzer base and skill bonus (ST-10 e).** The base virus coherence and strength are the analyzer's own SDE attributes (1909, 1910) read through dogma: Alpha Data Analyzer I 50/20 (type 22329, required skill Hacking 21718), Relic Analyzer I 40/20 (type 22177, required skill Archaeology 13278). The wiki's 40/20 is the relic analyzer's base, not every T1 analyzer's. Each skill adds 10 coherence a level to the analyzer it trains (wiki Hacking; our reading is that the bonus is for the matching analyzer, and the SDE dogma applies it that way). Strength is not skill-modified. Tests: `AnalyzerSkillTests` (4, PG, a pilot without and with the skill). Status: decided.
-- **Criminal flags and aggression (ST-10 f).** A hack, a win, a loss and the destruction of a Data or Relic container set no criminal flag, no aggression and no CONCORD response. Sources: the wiki Hacking page says nothing about criminal flags or aggression; EveJS's hacking service (`services/exploration/hackingMgrService.js`) makes no crimewatch call; eve.rs's hacking path and Crimewatch have no hacking reference. Destruction after two failures is the wiki's rule (implemented). Not implemented: the Covert Research Facility's single-failure explosion that damages ships in range (wiki); that is a different site type, outside this slice. Status: decided (no flag, and no source for one); open for the owner.
+- **Criminal flags and aggression (ST-10 f).** A hack, a win, a loss and the destruction of a Data or Relic container set no criminal flag, no aggression and no CONCORD response. Sources: the wiki Hacking page says nothing about criminal flags or aggression; EveJS's hacking service (`services/exploration/hackingMgrService.js`) makes no crimewatch call; eve.rs's hacking path and Crimewatch have no hacking reference. Ordinary containers use two failures. Covert Research Facilities use the ghost site rules above.
 
 ## Corporation station monikers
 
@@ -3191,12 +3217,17 @@ Sources: CCP launch article "The Nation Strikes Back" (https://www.eveonline.com
 - **Distance for the layout.** Stargate jumps from the staging system over the SDE `mapStargates` graph (`StargateGraph`, a breadth-first search cached per source, capped at 64 sources). A system the gates do not reach from staging is not laid out: the band tries again after the no-constellation retry. Status: decided.
 - **Influence (B-S2).** `1 - completed / total` over the non-mothership sites (EVE.js `siteProgress`: every seeded site contributes the same share until weights exist). A failed site never completes, so the influence stays above zero (EVE.js has the same property). Status: decided.
 - **Mothership (B-F1).** It starts when the influence is 0 and the headquarters is complete, after the band's protection (wiki: three days highsec, one lowsec, none nullsec; EVE.js `mothershipProtectedDays`). Template 5158, or 5201 in lowsec (EVE.js `FINAL_TEMPLATE_BY_BAND`). Its completion ends the incursion as `mothership_defeated`; withdrawal without it ends the incursion as `withdrawn`. Status: decided.
-- **Influence penalties not built.** The wiki's resistance and damage penalties (10%, 25%, 50% at full influence) need the dogma modifier path on ships; they are not applied. Status: OPEN.
+- **Influence penalties (2026-12-26).** Per EveJS 261223.2 `incursionSystemEffects.js` and `incursionSystemEffectContract.js`, enemy control
+  scales shield and armor resonance upwards and outgoing pilot and controlled drone damage downwards. The maxima are 10% in vanguards,
+  25% in assaults and 50% in headquarters. Staging has no combat penalty. The Host updates the public scene at entry, on changes and every minute.
+  No source supplies a decay rate. The emulator uses `IncursionRules.DecayPerHour` (one percentage point of player control per hour, zero grace)
+  with the client's `CalculateDecayedInfluenceWithTime` units. Completed site counts remain the durable baseline and determine mothership access.
+  A completion resets the projection clock. Client fitting displays and live update timing are unverified.
 - **Site payouts (B-R1, 2026-12-26; replaces "loyalty points at the final boss stay zero").** Every kind of site, the mothership included, pays by the client's `groupRewards` table as EVE.js has read it out (`incursion-rewards.json`, `tools/dev/extract-incursion-rewards.py`): an amount per pilot by band and by the number of paid pilots. The fleet with the most damage in the site is paid (the lowest fleet id of equals), and of it the pilots who are on the grid at the last kill, uncloaked and not in a capsule, and who did damage or remotely aided a fleet member. The damage threshold (1) and the tie rule are eve.rs's choices. ISK is paid when the site is done; loyalty points are kept until the mothership falls and are lost with a withdrawal. The corporation tax rates are those of the moment the site was done. Tests: `IncursionRewardRulesTests`, `IncursionDirectorTests`. Status: decided; not checked with the graphical client.
-- Not built: standings effects, influence decay (no published rate), spawn counts tied to influence (no source names the relation).
+- Not built: standings effects, spawn counts tied to influence (no source names the relation).
 - **Site container types (ST-10 d1).** The template names a container type (e.g. "High Security Containment Facility", "Research and Development Laboratories") that the SDE does not carry under that name in groups 306/314/1207; those are placed as the lowest type id of the kind's group (306 for data, 1207 for relic), and the name is logged. Status: decided, MITM to verify the model.
 - **Site container ids and spacing (ST-10 d1).** Container id = 7e15 + (site instance id mod 1e9) * 100 + index; containers lie 150 m apart along x from the site, radius 50 m. Status: decided.
-- **Failures and destruction (ST-10 d1).** Two failed attempts destroy a container (wiki). A win leaves a nonempty container looted until its last cargo item moves; a win with no loot clears immediately. Cleared and destroyed rows are not hackable. The cleared ball is removed after committed inventory movement. Status: implemented; parent SiteContainerRestartTests passed (1/0/0, 3s); native client not confirmed.
+- **Failures and destruction (ST-10 d1).** Two failed attempts destroy an ordinary container (wiki). The ghost site exception is described above. A win leaves a nonempty container looted until its last cargo item moves; a win with no loot clears immediately. Cleared and destroyed rows are not hackable. The cleared ball is removed after committed inventory movement. Status: implemented; parent SiteContainerRestartTests passed (1/0/0, 3s); native client not confirmed.
 - **What a site's containers hold (EveJS 261223.2, 2026-12-25).** `SiteCanLoot`: the containers of the pirate data and relic sites (by the pirates, the size of the container and the security: half as
   often in high, three quarters in low), of the Sleeper sites of J-space (by the class), of the ghost sites (by their tier) and of the booster sites. CCP publishes no such table; the pools and chances
   are the reference's, which took them from the statistics of players. The draw is ours, seeded by the container's id. A booster site gives what is of the booster in its name (the reference draws from

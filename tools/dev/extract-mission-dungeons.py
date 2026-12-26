@@ -3,8 +3,7 @@
     python extract-mission-dungeons.py <client folder> <static data folder> <content packs folder>
 
 The rooms, the gates and the types in them are the client's (`client_dungeons.py`); which ships come in which room and where a gate leads are facts of the
-content packs. What the packs do not have (the props, the loot profiles, the resources) stays as the earlier files of the catalogue give it. A wave comes when the
-waves before it are done: the packs' other triggers (a room entered, a ship attacked, a time) have no form in the wave runtime.
+content packs. What the packs do not have (the props, the loot profiles, the resources) stays as the earlier files of the catalogue give it. Preserve dependencies by key until room ordering and profile filtering are complete.
 """
 
 import json
@@ -16,7 +15,6 @@ from dungeon_rooms import CATALOG, Npcs, dungeon_of, hulls, objects_of, pack, ro
 
 OUT = os.path.join(CATALOG, "dungeons-missions.json")
 PACKS = [f"security-missions-level-{level}" for level in range(1, 6)] + ["career-agents", "blood-stained-stars", "fractured-legacy", "mining-missions"]
-GUNS = 12  # the sentry guns of one wave: a dungeon of the client has 356, and a wave is done when all of it is destroyed
 KEPT = ("completionMode", "resources", "props", "containers", "hazards", "miningLocks", "lootProfiles", "siteFamily", "siteKind")
 
 
@@ -74,15 +72,12 @@ def main():
 
             waves = []
             for index, encounter in enumerate(encounters):
-                counts, guns = {}, 0
+                counts = {}
                 for place, entry in enumerate(encounter.get("spawnEntries") or []):
-                    guns += bool(entry.get("sentryGun"))
-                    if entry.get("sentryGun") and guns > GUNS:
-                        continue
                     if found := profile_of(entry, objects, encounter["spawnQuery"], key + index + place // 3):
                         counts[found] = counts.get(found, 0) + 1
                 if counts:
-                    waves.append((room_key(encounter.get("roomKey")), {"amount": sum(counts.values()),
+                    waves.append((room_key(encounter.get("roomKey")), {"amount": sum(counts.values()), "encounter": encounter,
                         "profileCounts": [{"profileId": profile, "count": count} for profile, count in counts.items()]}))
             gates = []
             for gate in (template.get("siteSceneProfile") or {}).get("gateProfiles") or []:
@@ -90,6 +85,21 @@ def main():
                 if gate.get("destinationRoomKey") and int(number) in objects:
                     gates.append({"id": number, "policy": {"destinationRoomKey": room_key(gate["destinationRoomKey"])}})
             entry, layout = dungeon_of(dungeon, {"siteSceneProfile": {"gateProfiles": gates}}, waves)
+            by_room = {room: iter([wave["encounter"] for named, wave in waves if named == room])
+                       for room in {named for named, _ in waves}}
+            ordered = [next(by_room[row["roomKey"]]) for row in entry["waves"]]
+            indexes = {encounter["key"]: i for i, encounter in enumerate(ordered, 1) if encounter.get("key")}
+            for wave, encounter in zip(entry["waves"], ordered, strict=True):
+                trigger = encounter.get("trigger")
+                parent = indexes.get(encounter.get("attackWaveKey") or encounter.get("prerequisiteKey"))
+                if trigger in ("on_room_active", "on_room_entered", "on_load"):
+                    wave["trigger"] = "on_load" if wave["roomKey"] == entry["entryRoomKey"] else "room_entered"
+                elif trigger == "timer" and (encounter.get("delaySeconds") or 0) > 0:
+                    wave.update(trigger="room_timer", countdownSeconds=encounter["delaySeconds"])
+                elif trigger in ("attacked", "wave_cleared") and parent and parent < wave["waveIndex"]:
+                    wave.update(trigger=trigger, prerequisite=parent)
+                elif trigger == "proximity" and encounter.get("proximityRangeMeters"):
+                    wave.update(trigger="proximity", rangeMeters=encounter["proximityRangeMeters"])
             if not entry["waves"]:
                 dropped.append(key)
                 continue

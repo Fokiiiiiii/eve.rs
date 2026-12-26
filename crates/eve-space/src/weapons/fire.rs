@@ -2,6 +2,13 @@ use super::*;
 use crate::missile_entity::AUTO_TARGET_ID;
 
 impl Scene {
+    fn incursion_damage(&self, reporter: SessionId, damage: Damage) -> Damage {
+        if reporter == 0 || is_npc_session(reporter) {
+            return damage;
+        }
+        damage.map(|d| d * (1.0 - self.incursion_penalty))
+    }
+
     pub(crate) fn weapon_bank(&self, session: SessionId, module_id: i64) -> i64 {
         let Some(pilot) = self.pilots.get(&session) else { return 0 };
         let modules = &pilot.ship.spec.modules;
@@ -364,6 +371,7 @@ impl Scene {
             return Vec::new();
         };
         let owner = self.combat_owner(session);
+        let damage = self.incursion_damage(self.controller_of_drone(session).unwrap_or(session), damage);
         let mut out = Vec::new();
         let shot = Shot { hit: true, wrecking: false, quality: 1.0, chance_to_hit: 1.0, roll: 0.0, damage };
         let (told, hit) = self.damage(target_id, damage, at);
@@ -564,7 +572,12 @@ impl Scene {
         let npc = shooter.reporter == 0 || is_npc_session(shooter.reporter);
         let (mut out, applied) = if shot.hit {
             let aggressor = if npc { 0 } else { self.combat_owner(shooter.reporter) };
-            self.damage_structure_from(target_id, shot.damage, at, aggressor)
+            self.damage_structure_from(
+                target_id,
+                self.incursion_damage(shooter.reporter, shot.damage),
+                at,
+                aggressor,
+            )
         } else {
             (Vec::new(), self.struck_structure(target_id).then_some(0.0))
         };
@@ -632,7 +645,8 @@ impl Scene {
         let mut applied = 0.0;
         let mut destroyed = false;
         if shot.hit {
-            let (told, hit) = self.damage(target_id, shot.damage, at);
+            let (told, hit) =
+                self.damage(target_id, self.incursion_damage(shooter.reporter, shot.damage), at);
             self.tournament_metrics.record(
                 crate::scene::tournament_metrics::Source::Ship(shooter.aggressor_ship),
                 target_id,

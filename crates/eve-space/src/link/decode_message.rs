@@ -2923,6 +2923,22 @@ impl Message {
                 }
                 Message::ShipForceFieldHarmonic { session_id, ship_id, harmonic }
             }
+            kind::GHOST_EXPLOSION => {
+                let solar_system_id = r.i32()?;
+                let position = read_vector(&mut r)?;
+                if solar_system_id <= 0 || position.iter().any(|v| !v.is_finite()) {
+                    return Err(DecodeError::BadValue("ghost explosion"));
+                }
+                Message::GhostExplosion { solar_system_id, position }
+            }
+            kind::INCURSION_PENALTY => {
+                let solar_system_id = r.i32()?;
+                let penalty = r.f64()?;
+                if solar_system_id <= 0 || !(0.0..=0.5).contains(&penalty) {
+                    return Err(DecodeError::BadValue("incursion penalty"));
+                }
+                Message::IncursionPenalty { solar_system_id, penalty }
+            }
             kind::DESTROY => Message::Destroy { ship_id: r.i64()?, credit: read_credit(&mut r)? },
             kind::PLACE_FORCE_FIELD => {
                 let field_id = r.i64()?;

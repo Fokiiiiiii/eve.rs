@@ -628,6 +628,89 @@ fn a_rat_locks_and_shoots_a_player_who_came_near_and_the_player_is_told_what_the
 }
 
 #[test]
+fn ghost_cache_explodes_at_ten_km_and_spares_npcs() {
+    let mut scene = scene_with_a_player();
+    let place = place_near(&mut scene, 8_000.0);
+    let (rat, _) = scene.spawn_npc(rat_spec(), rat_identity(15_000.0), place, LATER);
+    let p = scene.pilots[&PLAYER].ship.position;
+    let before = scene.pilots[&rat].ship.health.layers_at(LATER);
+    assert!(scene.ghost_explosion([p.x + 10_001.0, p.y, p.z], LATER).is_empty());
+    let told = scene.ghost_explosion([p.x + 10_000.0, p.y, p.z], LATER);
+    assert!(told.iter().any(|event| matches!(event, Out::Destroyed { session: PLAYER, .. })));
+    assert_eq!(before, scene.pilots[&rat].ship.health.layers_at(LATER));
+}
+
+#[test]
+fn incursion_control_changes_player_damage_and_resistance_without_scaling_npcs() {
+    fn exchange(penalty: f64) -> (f64, f64) {
+        let mut scene = scene_with_a_player();
+        let place = place_near(&mut scene, 8_000.0);
+        let (rat, _) = scene.spawn_npc(rat_spec(), rat_identity(15_000.0), place, LATER);
+        scene.incursion_penalty = penalty;
+        let shields = |s: &Scene, who| s.pilots[&who].ship.health.layers_at(LATER).shield;
+        let before = (shields(&scene, PLAYER), shields(&scene, rat));
+        scene.damage_ship(rat, 1, (PLAYER, spec().ship_id), [0.0, 0.0, 0.0, 44.0], LATER);
+        scene.damage_ship(PLAYER, 1, (rat, RAT_SHIP), [0.0, 0.0, 0.0, 44.0], LATER);
+        (before.0 - shields(&scene, PLAYER), before.1 - shields(&scene, rat))
+    }
+    let normal = exchange(0.0);
+    assert!(normal.0 > 0.0 && normal.1 > 0.0);
+    for penalty in [0.1, 0.25, 0.5] {
+        let hit = exchange(penalty);
+        assert!((hit.0 - normal.0 * (1.0 + penalty)).abs() < 1e-6);
+        assert!((hit.1 - normal.1 * (1.0 - penalty)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn entity_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves() {
+    use crate::npc::electronic::load;
+    use serde_json::json;
+    let defs = [(575, json!({"durationAttributeID": 513, "rangeAttributeID": 514}))].into();
+    let row = json!({"_key": rat_spec().type_id});
+    for (range, chance, lands, exit) in [
+        (100.0, 1.0, false, "remove"),
+        (15_000.0, 0.0, false, "remove"),
+        (15_000.0, 1.0, true, "remove"),
+        (15_000.0, 1.0, true, "death"),
+        (15_000.0, 1.0, true, "target"),
+    ] {
+        let mut scene = scene_with_a_player();
+        let emitters = load(&row, &defs, |id| match id {
+            512 => Some(chance),
+            513 => Some(60_000.0),
+            514 => Some(range),
+            20 => Some(-60.0),
+            _ => None,
+        });
+        Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters);
+        let place = place_near(&mut scene, 8_000.0);
+        let (rat, _) = scene
+            .spawn_npc_with_behavior(rat_spec(), rat_identity(15_000.0), place, BELT_RAT, LATER)
+            .unwrap();
+        let speed = scene.pilots[&PLAYER].ship.spec.max_velocity;
+        assert!(notified(&scene.poll(LATER), "OnEwarStart").is_empty());
+        let told = run(&mut scene, LATER, 20);
+        assert_eq!(notified(&told, "OnEwarStart").len(), usize::from(lands));
+        assert_eq!(notified(&told, "OnJamStart").len(), usize::from(lands));
+        assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity < speed, lands);
+        let at = LATER + 21 * SECOND;
+        if exit == "target" {
+            scene.leave_without_scene_cleanup(PLAYER, crate::scene::Departure::Docked, at).unwrap();
+            assert!(!scene.pilots[&rat].modules.active_or_pending_effects().any(|e| e.effect_id == 575));
+            continue;
+        }
+        let ended = if exit == "death" {
+            scene.destroy(rat, Some(PLAYER), at)
+        } else {
+            scene.remove_npc(rat, at).unwrap()
+        };
+        assert_eq!(notified(&ended, "OnEwarEnd").len(), usize::from(lands));
+        assert_eq!(scene.pilots[&PLAYER].ship.spec.max_velocity, speed);
+    }
+}
+
+#[test]
 fn a_belt_rat_repairs_shield_at_cycle_start_and_armor_at_cycle_end_then_stops_with_combat() {
     let mut scene = scene_with_a_player();
     let place = place_near(&mut scene, 8_000.0);

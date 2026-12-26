@@ -1548,6 +1548,8 @@ private static bool HasValidBlueprintRuns(AbyssalLootPlan loot)
         }
         ValidatePosition(admission.Origin.ShipPosition);
         ValidatePosition(admission.Origin.ShipDirection);
+        if (data.GameModeId == AbyssalGameMode.SoloCruiser && admission.CharacterId != data.CreatorCharacterId)
+            throw Rule(AbyssalRuleCode.InvalidTraceOwner, "only the deploying pilot can enter a solo trace");
         var expectedClass = data.GameModeId switch
         {
             AbyssalGameMode.SoloCruiser => "cruiser",

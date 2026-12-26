@@ -33,7 +33,7 @@ public sealed class SpaceDirectionalScans
 
     private const int GroupWreck = 186;
     private const int GroupCombatRecon = 906;
-    private static readonly HashSet<int> CelestialGroups = [7, 8, 9, 10, 15];
+    private static readonly HashSet<int> CelestialGroups = [7, 8, 9, 10, 15, SpaceProbeScans.AbyssalTraceGroupId];
 
     /// <summary>The kinds of directional target (<see cref="SimDirectionalTarget"/>, the simulation's numbering).</summary>
     private const byte KindShip = 1;

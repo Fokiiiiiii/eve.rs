@@ -174,6 +174,36 @@ public sealed class SiteContainerStore
         return await ReadAllAsync(command, cancellationToken);
     }
 
+    internal async Task<bool> HasSecureResearchCacheAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId)
+    {
+        await using var command = new NpgsqlCommand($"""
+            SELECT EXISTS (SELECT 1 FROM {_schema}.site_containers
+                WHERE site_id = $1 AND state = 'secure' AND role = 'research_cache')
+            """, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = siteId });
+        return await command.ExecuteScalarAsync() is true;
+    }
+
+    internal async Task<IReadOnlyList<SiteContainerRecord>> DestroyResearchCachesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId, long failedId, CancellationToken token)
+    {
+        // Lock sibling caches in one order even when two pilots finish different hacks together.
+        await using var command = new NpgsqlCommand($"""
+            WITH caches AS (
+                SELECT container_id FROM {_schema}.site_containers
+                WHERE site_id = $1 AND state = 'secure' AND role = 'research_cache'
+                ORDER BY container_id FOR UPDATE
+            )
+            UPDATE {_schema}.site_containers SET state = 'destroyed',
+                failures = failures + CASE WHEN container_id = $2 THEN 1 ELSE 0 END
+            WHERE container_id IN (SELECT container_id FROM caches) AND state = 'secure'
+            RETURNING {Columns}
+            """, connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = siteId });
+        command.Parameters.Add(new NpgsqlParameter { Value = failedId });
+        return await ReadAllAsync(command, token);
+    }
+
     /// <summary>Counts a lost attempt on a hackable container: the new count, or null when the container is not hackable.</summary>
     public async Task<int?> RecordFailureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long containerId, CancellationToken cancellationToken = default)
     {

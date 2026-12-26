@@ -203,6 +203,7 @@ pub struct World {
 
 #[derive(Debug, Default)]
 pub(crate) struct SimulationProfiles {
+    pub(crate) electronic: HashMap<i32, Vec<crate::npc::electronic::Emitter>>,
     pub(crate) ice_drone: HashMap<i32, bool>,
     pub(crate) turrets: HashMap<i32, (f64, f64)>,
     pub(crate) fof_ranges: HashMap<i32, f64>,
@@ -251,11 +252,13 @@ impl World {
             .collect();
         // Filter on the integer token's digits only; the JSON check below verifies the field and value.
         let mut profiles = SimulationProfiles::default();
+        let effects = crate::npc::electronic::bindings(&sde)?;
         let capital_attribute_needle = ATTRIBUTE_IS_CAPITAL_SIZE.to_string();
         sde.scan_matching(
             "typeDogma",
             |line| {
-                line.contains(&capital_attribute_needle)
+                line.contains("dogmaEffects")
+                    || line.contains(&capital_attribute_needle)
                     || line.contains("620")
                     || line.contains("2700")
                     || line.contains("43702")
@@ -269,6 +272,14 @@ impl World {
                             .find(|a| i(a, "attributeID") == Some(id))
                             .and_then(|a| f(a, "value"))
                     };
+                    if types.get(&key).and_then(|t| category_of_group.get(&i64::from(t.group_id)))
+                        == Some(&11)
+                    {
+                        let emitters = crate::npc::electronic::load(record, &effects, attribute);
+                        if !emitters.is_empty() {
+                            profiles.electronic.insert(key as i32, emitters);
+                        }
+                    }
                     if let Some(range) = attribute(2700).filter(|range| *range > 0.0) {
                         profiles.fof_ranges.insert(key as i32, range);
                     }

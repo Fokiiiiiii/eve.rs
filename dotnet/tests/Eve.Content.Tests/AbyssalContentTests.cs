@@ -1052,6 +1052,30 @@ public sealed class AbyssalContentTests
     }
 
     [PgFact]
+    public async Task A_visible_solo_trace_cannot_be_claimed_by_a_different_cruiser_pilot()
+    {
+        await using var rig = await Rig.Create();
+        var abyssal = new AbyssalContentRuntime(rig.Content, rig.Bus, rig.Scheduler);
+        await rig.Ready();
+        var request = StartRequest(8012, Plan("dark") with { MaximumParticipants = 1 }) with
+        {
+            GameModeId = AbyssalGameMode.SoloCruiser,
+        };
+        var run = await rig.Commit((c, tx) => abyssal.StartAsync(c, tx, request));
+        AbyssalEnterRequest Cruiser(long character, long ship)
+        {
+            var entry = EnterRequest(run.State!.InstanceId, character, ship, request.SourceSolarSystemId);
+            return entry with { Participant = entry.Participant with { ShipClass = "cruiser" } };
+        }
+
+        var denied = await Assert.ThrowsAsync<AbyssalRuleException>(() =>
+            rig.Commit((c, tx) => abyssal.EnterAsync(c, tx, Cruiser(Member, MemberShip))));
+        Assert.Equal(AbyssalRuleCode.InvalidTraceOwner, denied.Code);
+        var admitted = await rig.Commit((c, tx) => abyssal.EnterAsync(c, tx, Cruiser(Creator, CreatorShip)));
+        Assert.Equal(Creator, Assert.Single(admitted.State!.Data.Participants).CharacterId);
+    }
+
+    [PgFact]
     public async Task Solo_deployments_reserve_the_creator_without_reserving_the_fleet()
     {
         await using var rig = await Rig.Create();

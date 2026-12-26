@@ -143,6 +143,9 @@ impl Scene {
             self.settle_pilot(session, now);
             out = self.with_backlog(out);
         }
+        if self.pilots.get(&session).is_some_and(|pilot| !pilot.npc_ewar_due.is_empty()) {
+            out.extend(self.stop_all_modules(session, now));
+        }
         let mut pilot = self.pilots.remove(&session)?;
         self.tournament.departed(
             super::tournament::TournamentPilot {

@@ -138,10 +138,18 @@ mod tests {
                 .iter()
                 .any(|t| t.id == trace.item_id && t.position == trace.position)
         );
+        let on_scan = |scene: &mut Scene| {
+            scene.command(B, Command::DirectionalScan, now).iter().any(|event| {
+                matches!(event, Out::DirectionalTargets { targets, .. } if targets.iter().any(|t|
+                    t.id == trace.item_id && t.position == trace.position && t.type_id == trace.type_id))
+            })
+        };
+        assert!(on_scan(&mut scene));
         let follow = Command::FollowBall { target_id: trace.item_id, range: 0.0 };
         assert!(matches!(scene.command(A, follow, now).last(), Some(Out::Accepted { .. })));
         scene.remove_abyssal_trace(trace.item_id, now);
         assert_eq!(scene.pilots[&A].ship.course, crate::ship::Course::Stop);
+        assert!(!on_scan(&mut scene));
         assert!(!targets_for(&mut scene, A, now).iter().any(|t| t.id == trace.item_id));
     }
 

@@ -580,6 +580,9 @@ internal sealed partial class CharacterServicesComposition
                 ? new SiteCan(site, containerRows.FirstOrDefault(row => row.TypeId == record.TypeId).Name ?? "", record.Role, record.Relic,
                     cosmicSites?.BandOf(record.SolarSystemId), cosmicSites?.WormholeClassOf(record.SolarSystemId) ?? 0)
                 : null;
+            siteContainerHacks.Explode = sim.ExplodeGhostCache;
+            cosmicSites.GhostSpace = spaceSessions;
+            cosmicSites.GhostHacks = siteContainerHacks;
             spaceSessions.HackableContainers = siteContainerHacks;
             foundations.Events.Subscribe("site.container.emptied", [Eve.Inventory.PgItemStore.ItemMovedTopic], siteContainerHacks.OnItemLeftAsync);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ControlTowerFuelJob, async (context, token) =>
@@ -737,7 +740,16 @@ internal sealed partial class CharacterServicesComposition
             var incursionNotices = new IncursionNotices(characterSessions, incursions.ReadActiveAsync,
                 message => Console.Error.WriteLine($"eve-host: {message}"));
             characterEntryHooks.Add(incursionNotices);
-            incursions.NotifyChangedAsync = incursionNotices.OnChangedAsync;
+            incursions.NotifyChangedAsync = async (systems, ended, token) =>
+            {
+                await incursions.ApplyPenaltiesAsync(systems, sim.SetIncursionPenalty, token);
+                await incursionNotices.OnChangedAsync(systems, ended, token);
+            };
+            spaceSessions.RefreshIncursionAsync = (system, token) => incursions.ApplyPenaltiesAsync([system], sim.SetIncursionPenalty, token);
+            const string refreshPenalties = "incursion.combat";
+            foundations.Scheduler.Register(refreshPenalties, (_, token) =>
+                incursions.ApplyPenaltiesAsync(spaceSessions.OccupiedSystems(), sim.SetIncursionPenalty, token));
+            await foundations.Scheduler.EnsureRecurringAsync(refreshPenalties, "decay", TimeSpan.FromMinutes(1));
             spaceContainers.SiteBeaconsChangedAsync = (systems, token) => incursionNotices.OnChangedAsync(systems, null, token);
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
             spaceSessions.NpcDeathSettlingAsync = incursions.OnNpcDeathAsync;

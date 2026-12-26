@@ -2213,6 +2213,14 @@ impl Message {
                 out.extend_from_slice(&(*structure_id as u64).to_le_bytes());
                 out.push(u8::from(*repairing));
             }
+            Self::GhostExplosion { solar_system_id, position } => {
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                put_vector(&mut out, position);
+            }
+            Self::IncursionPenalty { solar_system_id, penalty } => {
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&penalty.to_le_bytes());
+            }
             Self::Destroy { ship_id, credit } => {
                 out.extend_from_slice(&ship_id.to_le_bytes());
                 put_credit(&mut out, credit);

@@ -721,8 +721,20 @@ public sealed partial class SpaceSessions
     /// <summary>Host calls this after a criminal with an active timer enters high-security space.</summary>
     public Func<long, long, double, CancellationToken, Task>? PilotEnteredSystem { get; set; }
 
+    public Func<int, CancellationToken, Task>? RefreshIncursionAsync { get; set; }
+
+    public IEnumerable<int> OccupiedSystems() => _pilots.Values.Select(p => p.SolarSystemId).Distinct();
+
     private async Task NotifyPilotEnteredSystemAsync(long characterId, ulong sessionId, long solarSystemId)
     {
+        if (RefreshIncursionAsync is { } refresh)
+        {
+            try { await refresh((int)solarSystemId, CancellationToken.None); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _log?.Invoke($"incursion effects for system {solarSystemId} will retry on the next refresh: {error.Message}");
+            }
+        }
         if (solarSystemId > 0 && solarSystemId <= int.MaxValue &&
             _systems.Get((int)solarSystemId) is { } system && PilotEnteredSystem is { } entered)
         {

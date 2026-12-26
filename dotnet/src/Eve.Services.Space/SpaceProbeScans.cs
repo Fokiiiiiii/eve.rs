@@ -38,6 +38,8 @@ public sealed class SpaceProbeScans
     private const int GroupDrones = 6;
     private const int GroupNpcs = 10;
     private const int GroupDeployables = 12;
+    private const int GroupAbyssalTraces = 14;
+    internal const int AbyssalTraceGroupId = 1991;
 
     /// <summary>The kinds of scan target the simulation answers with (<c>crate::scene::scan_targets</c>).</summary>
     private const byte KindShip = 1;
@@ -455,6 +457,7 @@ public sealed class SpaceProbeScans
                 KindFighter => GroupFighters,
                 KindShip when _space.SessionOfShip(target.Id) is null => GroupNpcs,
                 KindShip => GroupShips,
+                _ when type.GroupId == AbyssalTraceGroupId => GroupAbyssalTraces,
                 _ => GroupDeployables,
             };
             var sensor = SensorStrengthAttributes.Max(attribute => type.Attributes.GetValueOrDefault(attribute));

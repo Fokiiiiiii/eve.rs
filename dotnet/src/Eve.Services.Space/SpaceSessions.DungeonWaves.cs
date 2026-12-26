@@ -63,6 +63,16 @@ public sealed partial class SpaceSessions
     public IReadOnlyList<ClientSession> SessionsInSystem(int solarSystemId) =>
         _pilots.Values.Where(pilot => pilot.SolarSystemId == solarSystemId).Select(pilot => pilot.Session).ToArray();
 
+    internal void WatchDungeonAttack(long shipId, Func<Task> attacked) => _firstAttacks[shipId] = attacked;
+
+    internal async Task<bool> IsNearRoomAsync(long owner, int systemId, double[] point, double meters, CancellationToken token)
+    {
+        var pilot = _pilots.Values.FirstOrDefault(p => p.CharacterId == owner && p.SolarSystemId == systemId);
+        return pilot is not null && await PositionOfAsync(pilot.Session, pilot.ShipId, token) is { } at
+            && at.SolarSystemId == systemId
+            && Math.Pow(at.X - point[0], 2) + Math.Pow(at.Y - point[1], 2) + Math.Pow(at.Z - point[2], 2) <= meters * meters;
+    }
+
     public bool IsDungeonNpcTracked(int solarSystemId, long shipId) =>
         (_npcShips.TryGetValue(shipId, out var npc) && npc.SolarSystemId == solarSystemId) || _pendingNpcKills.ContainsKey(shipId);
 
@@ -73,6 +83,7 @@ public sealed partial class SpaceSessions
     {
         foreach (var shipId in shipIds)
         {
+            _firstAttacks.TryRemove(shipId, out _);
             _npcShips.TryRemove(shipId, out _);
             try
             {
@@ -87,8 +98,13 @@ public sealed partial class SpaceSessions
 }
 
 /// <summary>The space as the dungeon waves see it (<see cref="IDungeonNpcSpawner"/>).</summary>
-public sealed class SpaceDungeonNpcs(SpaceSessions space) : IDungeonNpcSpawner
+public sealed class SpaceDungeonNpcs(SpaceSessions space) : IDungeonNpcSpawner, IDungeonRoomActivity
 {
+    public Task<bool> IsNearAsync(long owner, int systemId, double[] point, double meters, CancellationToken token) =>
+        space.IsNearRoomAsync(owner, systemId, point, meters, token);
+
+    public void WatchAttack(long shipId, Func<Task> attacked) => space.WatchDungeonAttack(shipId, attacked);
+
     public Task<DungeonSpawnResult> SpawnAsync(int solarSystemId, double[] origin, NpcSelection selection, int amount, CancellationToken cancellationToken,
         Func<IReadOnlyList<long>, CancellationToken, Task<bool>>? register = null) =>
         space.SpawnDungeonWaveAsync(solarSystemId, origin, selection, amount, cancellationToken, register);

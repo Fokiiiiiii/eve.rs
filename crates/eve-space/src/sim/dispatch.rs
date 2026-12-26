@@ -555,7 +555,9 @@ impl Sim {
                 Message::MovePublicParticipant { source, destination, .. } => {
                     Some(vec![*source, *destination])
                 }
-                Message::RemoveSpawnedShip { solar_system_id, .. } => {
+                Message::GhostExplosion { solar_system_id, .. }
+                | Message::IncursionPenalty { solar_system_id, .. }
+                | Message::RemoveSpawnedShip { solar_system_id, .. } => {
                     Some(vec![SceneKey::solar_system(*solar_system_id)])
                 }
                 _ => None,
@@ -866,6 +868,8 @@ impl Sim {
             | Message::CrimewatchFlagActive { .. }
             | Message::EmpireSentryOffense { .. }
             | Message::Spawn(..)
+            | Message::GhostExplosion { .. }
+            | Message::IncursionPenalty { .. }
             | Message::Destroy { .. }
             | Message::Respawn { .. }
             | Message::ControlStructure { .. } => self.handle_session(message, now),
@@ -1307,6 +1311,16 @@ impl Sim {
                 now,
             ),
             Message::Spawn(spawn) => return Ok(self.spawn(*spawn, now)),
+            Message::GhostExplosion { solar_system_id, position } => self
+                .scenes
+                .get_mut(&SceneKey::solar_system(solar_system_id))
+                .map_or_else(Vec::new, |scene| scene.ghost_explosion(position, now)),
+            Message::IncursionPenalty { solar_system_id, penalty } => {
+                if let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id)) {
+                    scene.incursion_penalty = penalty;
+                }
+                Vec::new()
+            }
             Message::Destroy { ship_id, credit } => {
                 let target = self
                     .scenes

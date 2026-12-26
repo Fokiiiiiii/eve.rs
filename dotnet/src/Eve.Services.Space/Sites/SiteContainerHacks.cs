@@ -7,7 +7,7 @@ namespace Eve.Services.Space;
 
 /// <summary>
 /// A win unlocks a site container (<c>looted</c>); the last item taken clears it and publishes the site's objective fact.
-/// Two failed attempts destroy the container and advance the same objective without granting loot.
+/// Ordinary containers survive one failure. A ghost research cache detonates on the first failure.
 /// </summary>
 public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerStore store, PgItemStore items, EventBus events, Func<long> nowMs, Action<long> removeFromScene)
 {
@@ -17,6 +17,26 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
     public Func<Task<SiteCanLoot>>? Loot { get; set; }
 
     public Func<SiteContainerRecord, SiteCan?>? CanOf { get; set; }
+
+    public Action<int, double[]>? Explode { get; set; }
+
+    internal async Task<IReadOnlyList<SiteContainerRecord>> DetonateAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId, CancellationToken token, long failedId = 0)
+    {
+        var caches = await store.DestroyResearchCachesAsync(connection, transaction, siteId, failedId, token);
+        foreach (var cache in caches)
+            await PublishClearedAsync(connection, transaction, cache, token);
+        return caches;
+    }
+
+    internal void PublishExplosions(IReadOnlyList<SiteContainerRecord> caches)
+    {
+        foreach (var cache in caches)
+        {
+            Explode?.Invoke(cache.SolarSystemId, cache.Position);
+            removeFromScene(cache.ContainerId);
+        }
+    }
 
     /// <summary>The seed is the container's id, so an attempt that is settled again finds the same loot.</summary>
     private async Task<List<HackingLootItem>> LootOfAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, SiteContainerRecord record, CancellationToken cancellationToken)
@@ -75,7 +95,14 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         }
         if (attempt.State != "active")
             throw new InvalidOperationException($"hacking reservation {reservationId} is {attempt.State}");
-        if (await store.GetAsync(connection, transaction, target.ItemId, forUpdate: true, cancellationToken) is not { State: "secure" } record)
+        var record = await store.GetAsync(connection, transaction, target.ItemId, forUpdate: won, cancellationToken);
+        if (record is { State: "destroyed", Role: "research_cache" })
+        {
+            await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "lost", [], nowMs(), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return [];
+        }
+        if (record is not { State: "secure" })
             throw new InvalidOperationException($"container {target.ItemId} is no longer secure");
 
         if (won)
@@ -103,10 +130,17 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
                 removeFromScene(record.ContainerId);
             return loot;
         }
-        var failures = await store.RecordFailureAsync(connection, transaction, record.ContainerId, cancellationToken);
-        if (failures is null)
-            throw new InvalidOperationException($"container {record.ContainerId} could not record the hacking failure");
-        var destroyed = failures is >= DestroyAfterFailures;
+        var ghost = record.Role == "research_cache" && CanOf?.Invoke(record)?.Site.Pool == "ghost";
+        IReadOnlyList<SiteContainerRecord> caches = [];
+        bool destroyed = false;
+        if (ghost)
+            caches = await DetonateAsync(connection, transaction, record.SiteId, cancellationToken, record.ContainerId);
+        else
+        {
+            var failures = await store.RecordFailureAsync(connection, transaction, record.ContainerId, cancellationToken)
+                ?? throw new InvalidOperationException($"container {record.ContainerId} could not record the hacking failure");
+            destroyed = failures >= DestroyAfterFailures;
+        }
         if (destroyed)
         {
             if (!await store.SetStateIfSecureAsync(connection, transaction, record.ContainerId, "destroyed", cancellationToken))
@@ -116,6 +150,7 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         if (!await store.CompleteHackAttemptAsync(connection, transaction, reservationId, "lost", [], nowMs(), cancellationToken))
             throw new InvalidOperationException($"hacking reservation {reservationId} was already settled");
         await transaction.CommitAsync(cancellationToken);
+        PublishExplosions(caches);
         if (destroyed)
         {
             removeFromScene(record.ContainerId);

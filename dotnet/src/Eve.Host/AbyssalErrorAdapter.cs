@@ -21,6 +21,7 @@ public static class AbyssalErrorAdapter
         var code = error.Code switch
         {
             AbyssalRuleCode.InvalidGameMode => 3,              // abyss.error.Error.INVALID_KEY_TYPE
+            AbyssalRuleCode.InvalidTraceOwner => 4,            // INVALID_OWNER
             AbyssalRuleCode.TraceExpired => 30,                // ENTRANCE_MISSING
             AbyssalRuleCode.RunExpired => 32,                  // POCKET_COLLAPSING
             AbyssalRuleCode.RunNotActive => 30,                // ENTRANCE_MISSING

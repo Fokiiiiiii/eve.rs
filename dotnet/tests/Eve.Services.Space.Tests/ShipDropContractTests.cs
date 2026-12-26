@@ -27,11 +27,11 @@ public sealed class ShipDropContractTests
     }
 
     [Fact]
-    public async Task Drop_keeps_prior_launches_and_returns_custom_notify_for_a_partial_refusal()
+    public async Task Drop_keeps_prior_launches_and_returns_the_refusal_itself_for_a_partial_refusal()
     {
         var containers = new LaunchRecorder((itemId, attempt) =>
             itemId == 81 && attempt == 2
-                ? throw MachoErrors.ThrowUserError("DROP_DENIED")
+                ? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("DROP_DENIED")))
                 : itemId * 100 + attempt);
         var service = new ShipService(null!, () => 0, containers);
         var result = await DropAsync(

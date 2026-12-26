@@ -1403,7 +1403,9 @@ public class SkillHandlerTests
             new PyDict([new KeyValuePair<PyValue, PyValue>(
                 new PyInt(2838),
                 Py.KeyVal(
+                    ("boosterID", InventoryWire.Id(activeItem.Id)),
                     ("boosterTypeID", new PyInt(2838)),
+                    ("boosterDuration", Py.Number(60_000d)),
                     ("boosterSlot", new PyInt(1)),
                     ("expiryTime", new PyLong(state.ExpiryFileTime)),
                     ("sideEffectIDs", new PyList([new PyInt(7002)]))))]),
@@ -1489,7 +1491,9 @@ public class SkillHandlerTests
             new PyDict([new KeyValuePair<PyValue, PyValue>(
                 new PyInt(2838),
                 Py.KeyVal(
+                    ("boosterID", InventoryWire.Id(activeItemId)),
                     ("boosterTypeID", new PyInt(2838)),
+                    ("boosterDuration", Py.Number(60_000d)),
                     ("boosterSlot", new PyInt(1)),
                     ("expiryTime", new PyLong(state.ExpiryFileTime)),
                     ("sideEffectIDs", new PyList([new PyInt(7002)]))))]),

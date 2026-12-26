@@ -116,11 +116,13 @@ public sealed partial class CorporationStore
               AND (p.due_ms IS NULL OR p.due_ms>$3)
             ORDER BY p.id FOR UPDATE OF p FOR SHARE OF m
             """, corporation, actor, now);
+        var projects = await ProjectsAsync(command, ct);
+        now = _now();
         var remaining = quantity;
-        foreach (var project in (await ProjectsAsync(command, ct)).OrderBy(p => p.CreatedMs))
+        foreach (var project in projects.OrderBy(p => p.CreatedMs))
         {
             if (remaining == 0) break;
-            if (amountFor(project.Draft) > 0)
+            if (!(project.Draft.DueMs <= now) && amountFor(project.Draft) > 0)
                 remaining -= await CreditAsync(c, tx, project, actor, remaining, now, null, ct);
         }
         return quantity - remaining;

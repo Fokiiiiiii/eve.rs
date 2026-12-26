@@ -110,7 +110,7 @@ public sealed class PersistenceMailSendHostAdapter(
             var mailState = readCacheTable("mail");
             var messages = mailState["messages"] as JsonObject ?? new JsonObject();
             var mailboxes = mailState["mailboxes"] as JsonObject ?? new JsonObject();
-            var messageId = joinedList is null ? ReserveMailId(mailState) : NextMailId(mailState);
+            var messageId = NextMailId(mailState);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
             var messageKey = Key(messageId);
             var directRecipients = request.CharacterRecipientIds.Distinct().ToArray();
@@ -180,25 +180,22 @@ public sealed class PersistenceMailSendHostAdapter(
                 statuses[(request.SenderCharacterId, sourceId)] = updated;
             }
 
-            if (joinedList is not null)
+            var fields = new Dictionary<string, JsonNode>
             {
-                var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
-                var member = request.SenderCharacterId;
-                save("mail", new Dictionary<string, JsonNode>
-                {
-                    ["/_meta/nextMessageID"] = JsonValue.Create(checked(messageId + 1)),
-                    [$"/mailingLists/{Key(mailSenderId)}"] = joinedList,
-                    [$"/messages/{messageKey}"] = message,
-                    [$"/mailboxes/{Key(member)}/statuses/{messageKey}"] = statuses[(member, messageId)],
-                });
+                ["/_meta/nextMessageID"] = JsonValue.Create(checked(messageId + 1)),
+                [$"/messages/{messageKey}"] = message,
+            };
+            if (joinedList is not null)
+                fields[$"/mailingLists/{Key(mailSenderId)}"] = joinedList;
+            foreach (var ((characterId, statusMessageId), status) in statuses)
+                fields[$"/mailboxes/{Key(characterId)}/statuses/{Key(statusMessageId)}"] = status;
+            var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
+            save("mail", fields);
+
+            if (joinedList is not null)
                 await flushTableAsync("mail", cancellationToken);
-            }
             else
             {
-                RequireWrite("mail", $"/messages/{messageKey}", message);
-                foreach (var ((characterId, statusMessageId), status) in statuses)
-                    RequireWrite("mail", $"/mailboxes/{Key(characterId)}/statuses/{Key(statusMessageId)}", status);
-
                 await FlushUntilVisibleAsync("mail", persisted =>
                 {
                     var persistedMessages = persisted["messages"] as JsonObject;
@@ -255,9 +252,9 @@ public sealed class PersistenceMailSendHostAdapter(
             var mail = readCacheTable("mail");
             if (mail["messages"] is JsonObject messages && messages.Any(entry => entry.Value is JsonObject sent && Text(sent["operationKey"]) == operationKey))
                 return false;
-            var messageId = ReserveMailId(mail);
+            var messageId = NextMailId(mail);
             var sentFiletime = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
-            RequireWrite("mail", $"/messages/{Key(messageId)}", new JsonObject
+            var message = new JsonObject
             {
                 ["messageID"] = messageId,
                 ["senderID"] = senderId,
@@ -277,8 +274,15 @@ public sealed class PersistenceMailSendHostAdapter(
                 ["replied"] = false,
                 ["forwarded"] = false,
                 ["operationKey"] = operationKey,
+            };
+            var save = writeObjectFields ?? throw new InvalidOperationException("Atomic mail storage is required.");
+            save("mail", new Dictionary<string, JsonNode>
+            {
+                ["/_meta/nextMessageID"] = JsonValue.Create(checked(messageId + 1)),
+                [$"/messages/{Key(messageId)}"] = message,
+                [$"/mailboxes/{Key(recipientId)}/statuses/{Key(messageId)}"] =
+                    new JsonObject { ["statusMask"] = 0, ["labelMask"] = InboxLabel },
             });
-            RequireWrite("mail", $"/mailboxes/{Key(recipientId)}/statuses/{Key(messageId)}", new JsonObject { ["statusMask"] = 0, ["labelMask"] = InboxLabel });
             await flushTableAsync("mail", cancellationToken);
 
             // sendNotification carries OnNotificationReceived; the client makes that one itself out of OnMailSent

@@ -127,7 +127,7 @@ public sealed class ContractCourierDeadlineTests
                 CancellationToken.None));
             Assert.Equal(95_000m, await wallets.AccountBalanceAsync(new WalletAccount(acceptorId), CancellationToken.None));
 
-            clockMs += (long)TimeSpan.FromDays(1).TotalMilliseconds + 1;
+            clockMs += (long)TimeSpan.FromDays(1).TotalMilliseconds;
             Assert.False(await expiryJobs.SettleExpiredAsync(contractId, clockMs, CancellationToken.None));
             Assert.Equal(100_000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             Assert.NotNull(await items.GetAsync(wrapId, CancellationToken.None));
@@ -146,7 +146,25 @@ public sealed class ContractCourierDeadlineTests
                     writer.BreakPlasticWrapAsync(wrapId, acceptorId, 3002, default).AsTask());
                 await writer.BreakPlasticWrapAsync(wrapId, acceptorId, 3001, default);
             }
-            Assert.True(await writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, CancellationToken.None));
+            await using (var locker = await source.OpenConnectionAsync())
+            await using (var rowLock = await locker.BeginTransactionAsync())
+            {
+                await using var hold = new NpgsqlCommand(
+                    $"SELECT 1 FROM {contractsSchema}.contract_records WHERE contract_id=$1 FOR UPDATE", locker, rowLock);
+                hold.Parameters.AddWithValue(contractId);
+                await hold.ExecuteScalarAsync();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var pending = writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, deadline.Token);
+                await using var waiting = source.CreateCommand(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+                waiting.Parameters.AddWithValue(locker.ProcessID);
+                while (await waiting.ExecuteScalarAsync(deadline.Token) is not true)
+                    await Task.Delay(20, deadline.Token);
+                clockMs++;
+                await rowLock.RollbackAsync();
+
+                Assert.True(await pending);
+            }
             Assert.True(await writer.CompleteContractAsync(contractId, 7, issuerId, 200, 0, 3001, false, CancellationToken.None));
 
             await using (var contract = source.CreateCommand(

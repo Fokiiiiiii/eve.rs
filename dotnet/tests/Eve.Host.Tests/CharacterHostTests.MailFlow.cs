@@ -38,6 +38,41 @@ public sealed partial class CharacterHostTests
         Assert.Equal(1, writes);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Mail_body_and_inbox_are_enqueued_together_before_any_notice(bool serverMail)
+    {
+        var writes = 0;
+        var adapter = new PersistenceMailSendHostAdapter(_ => new JsonObject(),
+            (_, _, _) => throw new InvalidOperationException("Unexpected separate write"),
+            (_, _) => throw new InvalidOperationException("Cannot flush a failed write"),
+            (_, _) => throw new NotSupportedException(),
+            (_, _, _) => Task.FromResult<PersistenceMailSendRecipients?>(
+                new([43], "Sender", 2, new Dictionary<long, int> { [43] = 1 })),
+            () => 1_800_000_000_000, (_, _) => throw new InvalidOperationException("Unexpected notification"),
+            _ => throw new InvalidOperationException("Unexpected notification ID allocation"),
+            sendMailSentNotification: (_, _, _) => throw new InvalidOperationException("Unexpected mail notice"),
+            writeObjectFields: (table, fields) =>
+            {
+                writes++;
+                Assert.Equal("mail", table);
+                Assert.Equal(2L, fields["/_meta/nextMessageID"].GetValue<long>());
+                Assert.Equal("Body", fields["/messages/1"]["body"]!.GetValue<string>());
+                Assert.Equal(1, fields["/mailboxes/43/statuses/1"]["labelMask"]!.GetValue<int>());
+                Assert.Equal(!serverMail, fields.ContainsKey("/mailboxes/42/statuses/1"));
+                throw new IOException("Simulated storage failure");
+            },
+            sendServerMail: (_, _) => throw new InvalidOperationException("Unexpected server mail notice"));
+
+        Task send = serverMail
+            ? adapter.SendServerMailAsync(42, 43, "Subject", "Body", "test-operation", default)
+            : adapter.SendAsync(new MailSendRequest(42, [43], null, null, "Subject", "Body", null, null),
+                new ClientSession { CharacterId = 42 }, default);
+        await Assert.ThrowsAsync<IOException>(() => send);
+        Assert.Equal(1, writes);
+    }
+
     [PgFact]
     public async Task Body_lookup_checks_the_receiving_mailbox_and_persists_its_read_bit()
     {

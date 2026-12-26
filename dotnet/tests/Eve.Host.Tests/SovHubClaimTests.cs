@@ -155,10 +155,18 @@ public sealed class SovHubClaimTests
     [Fact]
     public async Task A_hub_destroyed_by_a_command_node_stage_leaves_the_system_and_a_repeat_changes_nothing()
     {
-        var (writer, saved) = WriterOver(Table(owner: Alliance));
+        var table = Table(owner: Alliance);
+        table["systems"]![Key]!["workforceConfiguration"] = new JsonObject
+        {
+            ["mode"] = "export",
+            ["destinationSystemID"] = SystemId + 1,
+            ["amount"] = 1_000,
+        };
+        var (writer, saved) = WriterOver(table);
 
         Assert.True(await writer.DestroyLostHubAsync(SystemId, HubId, Alliance, FileTime));
         var system = saved()["systems"]![Key]!;
+        Assert.False(system.AsObject().ContainsKey("workforceConfiguration"));
         Assert.Null(system["allianceID"]);
         Assert.Null(system["infrastructureHubID"]);
         Assert.Null(system["corporationID"]);

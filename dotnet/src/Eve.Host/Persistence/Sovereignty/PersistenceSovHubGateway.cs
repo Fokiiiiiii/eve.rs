@@ -19,6 +19,7 @@ internal sealed class PersistenceSovHubGateway(
     SemaphoreSlim writeGate,
     PgItemStore items,
     IReadOnlyDictionary<int, SovHubUpgradeDefinition> definitions,
+    Eve.Universe.StargateGraph gates,
     Func<long> now,
     Func<long, CancellationToken, ValueTask<(long Corporation, long Alliance)>> affiliationOf,
     Func<long, long, long?, CancellationToken, ValueTask<bool>> hasFuelAccess,
@@ -43,6 +44,7 @@ internal sealed class PersistenceSovHubGateway(
         system.Remove(UpgradesUpdated);
         system.Remove(Fuel);
         system.Remove(FuelUpdated);
+        system.Remove("workforceConfiguration");
     }
 
     public static async Task<IReadOnlyDictionary<int, SovHubUpgradeDefinition>> LoadDefinitionsAsync(SdeReader sde)
@@ -162,9 +164,11 @@ internal sealed class PersistenceSovHubGateway(
             ? [.. ReadView(hub, solarSystemId, system).Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline).Select(upgrade => upgrade.Definition.TypeId)]
             : [];
 
-    internal SovWorkforce? ReadWorkforce(long hubId, Eve.Universe.StargateGraph gates)
+    internal SovWorkforce? ReadWorkforce(long hubId) =>
+        FindSystem(hubId) is { } hub ? ReadWorkforce(hub) : null;
+
+    private SovWorkforce ReadWorkforce((long Id, JsonObject Row) hub)
     {
-        if (FindSystem(hubId) is not { } hub) return null;
         var alliance = Integer(hub.Row["allianceID"]);
         var systems = cache.Read(Table, "/systems").Data as JsonObject;
         var hooks = cache.Read(Table, "/skyhooks").Data as JsonObject;
@@ -354,6 +358,15 @@ internal sealed class PersistenceSovHubGateway(
             cache.Read(Table, "/skyhooks").Data as JsonObject, systemId, denWorkforceOf?.Invoke(systemId));
         var power = localPower;
         var workforce = localWorkforce;
+        if (Integer(system["allianceID"]) > 0 && system["workforceConfiguration"] is JsonObject)
+        {
+            var transfer = ReadWorkforce((systemId, system));
+            if (transfer.Mode == "export")
+                workforce -= Math.Min(workforce, transfer.Reserved);
+            else if (transfer.Mode == "import")
+                foreach (var imported in transfer.Sources.Values)
+                    workforce += imported;
+        }
         var allocatedPower = 0ul;
         var allocatedWorkforce = 0ul;
         var availableFuel = new Dictionary<int, uint>(fuel);

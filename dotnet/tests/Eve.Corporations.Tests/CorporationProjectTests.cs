@@ -208,7 +208,29 @@ public sealed class CorporationProjectTests
             await Assert.ThrowsAsync<ProjectError>(() => store.ProjectAsync(member, removed.Id, default));
             Assert.Equal(91m, await rig.Transactions.AccountBalanceAsync(new(corporation.Id)));
             var timed = await store.CreateProjectAsync(founder, Guid.NewGuid(), draft with { DueMs = rig.Now + 900000 }, scheduler, default);
-            rig.Now += 900001;
+            await using (var locker = await rig.Source.OpenConnectionAsync())
+            await using (var projectLock = await locker.BeginTransactionAsync())
+            await using (var deliveryConnection = await rig.Source.OpenConnectionAsync())
+            await using (var delivery = await deliveryConnection.BeginTransactionAsync())
+            {
+                await using var hold = new Npgsql.NpgsqlCommand(
+                    $"SELECT 1 FROM {rig.CorporationSchema}.projects WHERE id=$1 FOR UPDATE", locker, projectLock);
+                hold.Parameters.AddWithValue(timed.Id);
+                await hold.ExecuteScalarAsync();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var pending = store.DeliverProjectItemsAsync(deliveryConnection, delivery, member, corporation.Id,
+                    1, _ => 1, deadline.Token);
+                await using var waiting = rig.Source.CreateCommand(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+                waiting.Parameters.AddWithValue(locker.ProcessID);
+                while (await waiting.ExecuteScalarAsync(deadline.Token) is not true)
+                    await Task.Delay(20, deadline.Token);
+                rig.Now = timed.Draft.DueMs!.Value;
+                await projectLock.RollbackAsync();
+
+                Assert.Equal(0, await pending);
+                await delivery.CommitAsync();
+            }
             await using var restarted = new DurableScheduler(rig.Source, () => rig.Now, schema: schema);
             rig.ReopenStore().RegisterProjectExpiry(restarted);
             await restarted.RunDueAsync();

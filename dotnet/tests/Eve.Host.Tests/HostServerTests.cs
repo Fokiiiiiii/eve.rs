@@ -5140,7 +5140,12 @@ private sealed class InSpaceInventory : Eve.Services.Ships.ISpaceContainers
                 liveNotifications.Add((characterId, arguments));
             },
             _ => Task.FromResult(nextNotificationId++),
-            (characterId, arguments, _) => mailSentNotifications.Add((characterId, arguments)));
+            (characterId, arguments, _) => mailSentNotifications.Add((characterId, arguments)),
+            writeObjectFields: (table, fields) =>
+            {
+                foreach (var (path, value) in fields)
+                    SetPath(cache[table], path, value);
+            });
         var session = new Eve.Services.ClientSession { CharacterId = senderId };
         var request = new Eve.Services.Core.MailSendRequest(
             senderId, [recipientId], null, Array.Empty<long>(),

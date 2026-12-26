@@ -343,7 +343,6 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             return replay;
         }
         var station=await ResolveVenueAsync(actor.Id,request.StationId,true,token);
-        var time = now();
         var context = await Context(c,tx,actor.Id,station,token);
         var current = new MarketLocation(actor.StationId,actor.SolarSystemId,actor.ConstellationId,actor.RegionId);
         var location = station.Location;
@@ -369,6 +368,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
 
         await using (var bookLock = Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))",$"market:{Schema}:book:{station.RegionId}:{request.TypeId}"))
             await bookLock.ExecuteNonQueryAsync(token);
+        var time = now();
         var (held,plans) = await MatchAsync(c,tx,actor.Id,request.TypeId,request.Buying,request.Price,request.Quantity,request.Range,station,time,token);
         var byId = held.ToDictionary(o => o.Row.Id);
         var makerRemaining = held.ToDictionary(o => o.Row.Id,o => o.Row.VolumeRemaining);

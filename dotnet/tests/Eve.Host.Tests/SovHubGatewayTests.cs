@@ -58,6 +58,8 @@ public sealed class SovHubGatewayTests
         var sovSchema = $"sov_hub_{suffix}";
         var inventorySchema = $"sov_items_{suffix}";
         const long character = 90_000_001, corporation = 98_000_001, hub = 10_200_002, system = 30_000_142;
+        const long alliance = 98_000_002, peerHub = 10_200_005;
+        const int peerSystem = (int)system + 1;
         const int firstType = 81_615, secondType = 81_619, fuelType = 81_143;
         const long skyhook = 10_200_003, denId = 10_200_004, now = 1_800_000_000_000;
 
@@ -116,7 +118,8 @@ public sealed class SovHubGatewayTests
             var changes = new List<Eve.Ships.ItemChanged>();
             var dens = new OrbitalStore<MercenaryDen>(source, sovSchema, "mercenary_dens");
             PersistenceSovHubGateway Hubs(GameStoreCache snapshot) => new(
-                source, store, owner, snapshot, gate, items, definitions, () => 1_800_000_000_000,
+                source, store, owner, snapshot, gate, items, definitions,
+                new Eve.Universe.StargateGraph([((int)system, peerSystem)]), () => now,
                 (id, _) => ValueTask.FromResult((id == character ? corporation : 0L, 0L)),
                 (_, _, _, _) => ValueTask.FromResult(false),
                 (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
@@ -192,6 +195,49 @@ public sealed class SovHubGatewayTests
             Assert.True(await dens.RemoveAsync(denId));
             await AssertWorkforce(8_860);
             Assert.Equal([secondType], Hubs(reopened).OnlineUpgrades((int)system));
+
+            // Both resource views and the installed upgrade use the same workforce budget.
+            Assert.True(reopened.Write("sovereignty", $"/systems/{system}/allianceID", JsonValue.Create(alliance)).Success);
+            Assert.True(reopened.Write("sovereignty", $"/systems/{system}/workforceConfiguration", new JsonObject
+            {
+                ["mode"] = "export",
+                ["destinationSystemID"] = peerSystem,
+                ["amount"] = 1_000,
+            }).Success);
+            Assert.True(reopened.Write("sovereignty", $"/systems/{peerSystem}", new JsonObject
+            {
+                ["infrastructureHubID"] = peerHub,
+                ["corporationID"] = corporation,
+                ["allianceID"] = alliance,
+                ["workforceConfiguration"] = new JsonObject
+                {
+                    ["mode"] = "import",
+                    ["sourceSystemIDs"] = new JsonArray(JsonValue.Create(system)),
+                },
+            }).Success);
+            await reopened.FlushTableAndWaitAsync("sovereignty");
+
+            async Task CheckResources(IReadOnlyDictionary<string, GatewayHandler> gateways, long hubId, ulong total, ulong local)
+            {
+                var response = await Send(gateways, "api.GetResources", character, Identifier(1, hubId));
+                Assert.Equal(200u, response.StatusCode);
+                var workforce = Field(response.Payload, 2).Bytes;
+                var fields = ProtoReader.Fields(workforce);
+                Assert.Equal(total, fields.SingleOrDefault(field => field.Number == 1).Scalar);
+                Assert.Equal(local, fields.SingleOrDefault(field => field.Number == 3).Scalar);
+            }
+            await CheckResources(reads, hub, 7_860, 8_860);
+            await CheckResources(reads, peerHub, 1_000, 0);
+            Assert.Empty(Hubs(reopened).OnlineUpgrades((int)system));
+
+            await using var restarted = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await restarted.LoadAsync("sovereignty");
+            var restartedReads = Gateway(restarted).Handlers();
+            await CheckResources(restartedReads, hub, 7_860, 8_860);
+            await CheckResources(restartedReads, peerHub, 1_000, 0);
+            Assert.True(restarted.Write("sovereignty", $"/systems/{system}/infrastructureHubID", JsonValue.Create(0L)).Success);
+            await restarted.FlushTableAndWaitAsync("sovereignty");
+            await CheckResources(restartedReads, peerHub, 0, 0);
         }
         finally
         {

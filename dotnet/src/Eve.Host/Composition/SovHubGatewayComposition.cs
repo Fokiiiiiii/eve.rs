@@ -9,7 +9,8 @@ internal sealed partial class CharacterServicesComposition
     private async Task<SovHubGateway> CreateSovHubGatewayAsync()
     {
         var definitions = await PersistenceSovHubGateway.LoadDefinitionsAsync(sde);
-        var persistence = new PersistenceSovHubGateway(source, mailStore, mailStoreOwner, mailCache, sovereigntyWriteGate, items, definitions, now,
+        var network = stargateGraph ?? await Eve.Universe.StargateGraph.LoadAsync(sde);
+        var persistence = new PersistenceSovHubGateway(source, mailStore, mailStoreOwner, mailCache, sovereigntyWriteGate, items, definitions, network, now,
             async (character, token) =>
             {
                 var affiliation = await AffiliationOfAsync(character, token);
@@ -48,11 +49,10 @@ internal sealed partial class CharacterServicesComposition
                     .Where(row => row.Value <= Eve.Services.Space.Sites.SovUpgradeSites.DetectorMaxJumps && cosmicSites.BandOf(row.Key) == "nullsec").Select(row => row.Key).Order()],
                 system => solarSystems.Get(system) is { } place ? pirateRegions?.PirateOfRegion(place.RegionId) : null);
         }
-        var network = stargateGraph ?? await Eve.Universe.StargateGraph.LoadAsync(sde);
         return new SovHubGateway(definitions, persistence.ExecuteAsync,
             (account, character) => characterSessions.Of(character) is { } session && session.UserId == account &&
                 Eve.Services.GameMasterRoles.Has(session, Eve.Services.GameMasterRoles.Programmer),
-            hub => persistence.ReadWorkforce(hub, network));
+            persistence.ReadWorkforce);
     }
 
     private async ValueTask<bool> HasHubFuelAccessAsync(long character, long corporation, long? group, CancellationToken token)

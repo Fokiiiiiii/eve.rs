@@ -1780,6 +1780,127 @@ public sealed class ContractReadModelTests
         }
     }
 
+    [Theory]
+    [InlineData(1, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(3, false, false)]
+    public async Task Contract_actions_waiting_for_the_row_lock_cannot_cross_expiry(int contractType, bool reject, bool deleteWithBid)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
+        var suffix = Guid.NewGuid().ToString("N");
+        var contractsSchema = $"contract_clock_{suffix}";
+        var inventorySchema = $"contract_clock_items_{suffix}";
+        var walletSchema = $"contract_clock_wallet_{suffix}";
+        const long initialMs = 1_800_000_000_000;
+        const long contractId = 1;
+        const long issuer = 100;
+        const long actor = 300;
+        var expiryMs = initialMs + 1000;
+        var clockMs = initialMs;
+
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(connectionString));
+        await PersistenceContractReadModel.MigrateAsync(source, contractsSchema);
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        try
+        {
+            var items = new PgItemStore(source, inventorySchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            long wrapId = 0;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, issuer);
+                await wallets.EnsureAsync(connection, transaction, actor);
+                await using var balance = new NpgsqlCommand(
+                    $"UPDATE {walletSchema}.balances SET isk=100000 WHERE account_key=1000", connection, transaction);
+                await balance.ExecuteNonQueryAsync();
+                if (contractType == 3)
+                    wrapId = await items.CreateAsync(connection, transaction,
+                        new NewItem(3468, 1, 9_300_000_000L + contractId, ItemFlags.Hangar, Singleton: true), default);
+                await using var seed = new NpgsqlCommand($"""
+                    INSERT INTO {contractsSchema}.contract_records
+                        (contract_id, issuer_id, issuer_corporation_id, assignee_id, contract_type, status,
+                         availability, start_station_id, end_station_id, date_expired_filetime, created_at_filetime,
+                         price_isk, collateral_isk, plastic_wrap_item_id, num_days)
+                    VALUES ($1,$2,200,$3,$4,0,$5,600,601,$6,$7,$8,$9,$10,1)
+                    """, connection, transaction);
+                seed.Parameters.AddWithValue(contractId);
+                seed.Parameters.AddWithValue(issuer);
+                seed.Parameters.AddWithValue(reject ? actor : 0L);
+                seed.Parameters.AddWithValue((short)contractType);
+                seed.Parameters.AddWithValue((short)(reject ? 1 : 0));
+                seed.Parameters.AddWithValue(Eve.Services.Py.FileTimeFromUnixMs(expiryMs));
+                seed.Parameters.AddWithValue(Eve.Services.Py.FileTimeFromUnixMs(initialMs));
+                seed.Parameters.AddWithValue(contractType == 3 ? 0m : 10000m);
+                seed.Parameters.AddWithValue(contractType == 3 ? 5000m : 0m);
+                seed.Parameters.AddWithValue(wrapId);
+                await seed.ExecuteNonQueryAsync();
+                if (deleteWithBid)
+                {
+                    await using var bid = new NpgsqlCommand($"""
+                        INSERT INTO {contractsSchema}.contract_bids (contract_id, bidder_id, amount, created_at_filetime)
+                        VALUES ($1,$2,10000,$3)
+                        """, connection, transaction);
+                    bid.Parameters.AddWithValue(contractId);
+                    bid.Parameters.AddWithValue(actor);
+                    bid.Parameters.AddWithValue(Eve.Services.Py.FileTimeFromUnixMs(initialMs));
+                    await bid.ExecuteNonQueryAsync();
+                }
+                await transaction.CommitAsync();
+            }
+
+            var writer = new PersistenceContractWriteModel(source, items, wallets,
+                () => Interlocked.Read(ref clockMs), contractsSchema);
+            await using var locker = await source.OpenConnectionAsync();
+            await using var rowLock = await locker.BeginTransactionAsync();
+            await using var hold = new NpgsqlCommand(
+                $"SELECT 1 FROM {contractsSchema}.contract_records WHERE contract_id=$1 FOR UPDATE", locker, rowLock);
+            hold.Parameters.AddWithValue(contractId);
+            await hold.ExecuteScalarAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            Task attempt = (contractType, reject, deleteWithBid) switch
+            {
+                (2, _, true) => writer.DeleteContractAsync(contractId, issuer, 200, false, deadline.Token).AsTask(),
+                (2, _, false) => writer.PlaceBidAsync(contractId, actor, 301, 0, false, 1000, 10000, deadline.Token).AsTask(),
+                (_, true, _) => writer.CompleteContractAsync(contractId, 6, actor, 301, 0, 600, false, deadline.Token).AsTask(),
+                _ => writer.AcceptContractAsync(contractId, actor, 301, 0, false, 1000, 600, deadline.Token).AsTask(),
+            };
+            await using var waiting = source.CreateCommand(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+            waiting.Parameters.AddWithValue(locker.ProcessID);
+            while (await waiting.ExecuteScalarAsync(deadline.Token) is not true)
+                await Task.Delay(20, deadline.Token);
+            Interlocked.Exchange(ref clockMs, contractType == 2 ? expiryMs : expiryMs + 1);
+            await rowLock.RollbackAsync();
+
+            var error = await Assert.ThrowsAsync<ContractUserErrorException>(() => attempt);
+            Assert.Equal(deleteWithBid ? "ConContractNotOutstanding" : "ConContractNotAvailable", error.Message);
+            await using var unchanged = source.CreateCommand($"""
+                SELECT status=0 AND acceptor_id=0 AND collateral_escrow=0 AND
+                    (SELECT count(*) FROM {contractsSchema}.contract_bids WHERE contract_id=$1 AND NOT is_refunded)=$2
+                FROM {contractsSchema}.contract_records WHERE contract_id=$1
+                """);
+            unchanged.Parameters.AddWithValue(contractId);
+            unchanged.Parameters.AddWithValue(deleteWithBid ? 1 : 0);
+            Assert.True(await unchanged.ExecuteScalarAsync() is true);
+            Assert.Equal(100000m, await wallets.AccountBalanceAsync(new WalletAccount(actor), default));
+            if (wrapId != 0)
+                Assert.Equal(1L, (await items.GetAsync(wrapId, default))!.OwnerId);
+        }
+        finally
+        {
+            foreach (var schema in new[] { contractsSchema, inventorySchema, walletSchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
     private static async Task SeedAsync(NpgsqlDataSource source, string schema, long now)
     {
         await using var connection = await source.OpenConnectionAsync();

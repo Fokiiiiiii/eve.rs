@@ -267,8 +267,6 @@ public sealed partial class PersistenceContractWriteModel(
         var acceptorId = acceptForCorporation ? corporationId : characterId;
         var acceptorFlag = acceptForCorporation ? ItemFlags.CorpDeliveries : ItemFlags.Hangar;
         var walletKey = acceptForCorporation ? acceptorWalletKey : 1000;
-        var nowMs = nowUnixMs();
-        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         short type, status, availability;
@@ -295,6 +293,8 @@ public sealed partial class PersistenceContractWriteModel(
             existingAcceptorId = reader.GetInt64(14); existingAcceptedAt = reader.GetInt64(15); numDays = reader.GetInt32(16);
             deposit = reader.GetDecimal(17);
         }
+        var nowMs = nowUnixMs();
+        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (type != 1) throw new ContractUserErrorException("ConIllegalType");
         if (status == 4 && existingAcceptorId == acceptorId)
         {
@@ -461,8 +461,6 @@ public sealed partial class PersistenceContractWriteModel(
             throw new ArgumentOutOfRangeException(nameof(contractId));
         var acceptorId = acceptForCorporation ? corporationId : characterId;
         var acceptorFlag = acceptForCorporation ? 62 : 4;
-        var nowMs = nowUnixMs();
-        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         short type, status, availability;
@@ -488,6 +486,8 @@ public sealed partial class PersistenceContractWriteModel(
             existingAcceptorId = reader.GetInt64(12); existingAcceptedAt = reader.GetInt64(13); wrapItemId = reader.GetInt64(14);
             existingAcceptorIsCorporation = reader.GetBoolean(15); existingAcceptorWalletKey = reader.GetInt32(16); numDays = reader.GetInt32(17);
         }
+        var nowMs = nowUnixMs();
+        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (type != 3) throw new ContractUserErrorException("ConIllegalType");
         if (status == 1 && existingAcceptorId == acceptorId && existingAcceptorIsCorporation == acceptForCorporation &&
             existingAcceptorWalletKey == (acceptForCorporation ? acceptorWalletKey : 1000))
@@ -568,8 +568,6 @@ public sealed partial class PersistenceContractWriteModel(
         if (contractId <= 0 || characterId <= 0 || (corporationId <= 0 && expectedWrapId is null) ||
             allianceId < 0 || targetStatus is not (4 or 6 or 7))
             throw new ContractUserErrorException("ConContractNotAvailable");
-        var nowMs = nowUnixMs();
-        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (targetStatus == 6)
@@ -592,11 +590,12 @@ public sealed partial class PersistenceContractWriteModel(
                 expired = reader.GetInt64(4);
                 expiredIsCorporationIssued = reader.GetBoolean(5);
             }
+            var rejectedAt = Eve.Services.Py.FileTimeFromUnixMs(nowUnixMs());
             var assignedToActor = assigneeId == characterId ||
                 hasCorpContractManager && assigneeId == corporationId ||
                 hasCorpContractManager && allianceId > 0 && assigneeId == allianceId &&
                     expiredIssuerCorporationId == corporationId;
-            if (expiredStatus != 0 || expired < nowFileTime || !assignedToActor)
+            if (expiredStatus != 0 || expired < rejectedAt || !assignedToActor)
                 throw new ContractUserErrorException("ConContractNotAvailable");
             await using (var command = new NpgsqlCommand($"""
                 UPDATE {_schema}.contract_records SET status = 6, date_completed_filetime = $2
@@ -604,7 +603,7 @@ public sealed partial class PersistenceContractWriteModel(
                 """, connection, transaction))
             {
                 command.Parameters.AddWithValue(contractId);
-                command.Parameters.AddWithValue(nowFileTime);
+                command.Parameters.AddWithValue(rejectedAt);
                 if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
                     throw new ContractUserErrorException("ConContractNotAvailable");
             }
@@ -642,6 +641,8 @@ public sealed partial class PersistenceContractWriteModel(
             collateralEscrow = reader.GetDecimal(12); deposit = reader.GetDecimal(13); issuerWalletKey = reader.GetInt32(14);
             issuerFlag = reader.GetInt32(15); acceptorWalletKey = reader.GetInt32(16); numDays = reader.GetInt32(17);
         }
+        var nowMs = nowUnixMs();
+        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (type != 3) throw new ContractUserErrorException("ConIllegalType");
         if (status == targetStatus)
         {
@@ -814,8 +815,6 @@ public sealed partial class PersistenceContractWriteModel(
     {
         if (contractId <= 0 || characterId <= 0 || corporationId < 0)
             throw new ArgumentOutOfRangeException(nameof(contractId));
-        var nowMs = nowUnixMs();
-        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         short status, contractType;
@@ -860,6 +859,8 @@ public sealed partial class PersistenceContractWriteModel(
             while (await reader.ReadAsync(cancellationToken))
                 bids.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetDecimal(2), reader.GetBoolean(3), reader.GetInt32(4)));
         }
+        var nowMs = nowUnixMs();
+        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (bids.Count > 0 && expired <= nowFileTime)
             throw new ContractUserErrorException("ConContractNotOutstanding");
         foreach (var bid in bids)
@@ -931,8 +932,6 @@ public sealed partial class PersistenceContractWriteModel(
             bidderWalletKey is < 1000 or > 1006 || amount <= 0 || decimal.Round(amount, 2) != amount || decimal.Truncate(amount) != amount)
             throw new ArgumentOutOfRangeException(nameof(amount));
         var bidderId = bidForCorporation ? corporationId : characterId;
-        var nowMs = nowUnixMs();
-        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         short type, status, availability;
@@ -953,6 +952,8 @@ public sealed partial class PersistenceContractWriteModel(
             assigneeId = reader.GetInt64(6); expired = reader.GetInt64(7);
             startingPrice = reader.GetDecimal(8); buyoutPrice = reader.GetDecimal(9); currentAcceptor = reader.GetInt64(10);
         }
+        var nowMs = nowUnixMs();
+        var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(nowMs);
         if (type != 2) throw new ContractUserErrorException("ConIllegalType");
         if (status == 4 && currentAcceptor == bidderId) return true;
         if (status != 0 || expired <= nowFileTime) throw new ContractUserErrorException("ConContractNotAvailable");

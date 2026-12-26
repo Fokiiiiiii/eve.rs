@@ -59,6 +59,44 @@ public class MarketConcurrencyTests
         Assert.Empty(await r.Reconciliation.RunAsync());
     }
 
+    [PgFact]
+    public async Task A_buy_waiting_for_the_book_lock_skips_expired_asks_and_records_the_new_day()
+    {
+        await using var r = await TradeRig.Create();
+        var seller = await r.Actor();
+        var buyer = await r.Actor();
+        var expiringStock = await r.Stock(seller, 1);
+        var currentStock = await r.Stock(seller, 1);
+        const long dayMs = 86_400_000;
+        r.Now = r.Now / dayMs * dayMs;
+        var nextDay = r.Now + dayMs;
+        var expiredAsk = await r.Trading.PlaceAsync(r.Sell(seller, expiringStock, 40, 1, 1), "expiry-boundary-ask");
+        await r.Trading.PlaceAsync(r.Sell(seller, currentStock, 50, 1, 3), "current-ask");
+        r.Now = nextDay - 1;
+
+        await using var locker = await r.Source.OpenConnectionAsync();
+        await using var bookLock = await locker.BeginTransactionAsync();
+        await using var hold = new Npgsql.NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", locker, bookLock);
+        hold.Parameters.AddWithValue($"market:{r.MarketSchema}:book:{r.Station.RegionId}:34");
+        await hold.ExecuteNonQueryAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var pending = r.Trading.PlaceAsync(r.Buy(buyer, 50, 1), "expiry-boundary-buy", deadline.Token);
+        await using var waiting = r.Source.CreateCommand(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+        waiting.Parameters.AddWithValue(locker.ProcessID);
+        while (await waiting.ExecuteScalarAsync(deadline.Token) is not true)
+            await Task.Delay(20, deadline.Token);
+        r.Now = nextDay;
+        await bookLock.RollbackAsync();
+
+        Assert.Equal(1, (await pending).FilledQuantity);
+        Assert.Equal(0, (await r.Trading.ExpiryStateAsync(expiredAsk.OrderId!.Value))!.Value.State);
+        var history = Assert.Single(await r.Book.HistoryAsync(r.Station.RegionId, 34, nextDay / dayMs - 1));
+        Assert.Equal(new MarketHistory(nextDay / dayMs, 50m, 50m, 50m, 1, 1), history);
+        Assert.Empty(await r.Reconciliation.RunAsync());
+    }
+
     /// <summary>The receipt, or the market error's code: a refused call is a result here, not a failure of the test.</summary>
     private static async Task<object> Attempt(Func<Task<MarketReceipt>> call)
     {

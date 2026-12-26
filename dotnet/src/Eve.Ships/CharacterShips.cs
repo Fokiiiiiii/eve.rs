@@ -28,6 +28,8 @@ public sealed partial class CharacterShips(
     /// <summary>The inventory flags a ship's contents can be in besides its slots: the cargo hold.</summary>
     public const int CargoFlag = 5;
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, Item, long?, CancellationToken, Task<Item?>>? LockFittingDepotAsync { get; set; }
+
     public Func<NpgsqlConnection, NpgsqlTransaction, long, long, long, Item, long, CancellationToken, Task>? DeliverProjectItemsAsync { get; init; }
 
     private const int IsOnline = 2;
@@ -204,7 +206,8 @@ public sealed partial class CharacterShips(
         Func<ShipSnapshot, Item, CancellationToken, ValueTask<ShipSnapshot?>>? structureFitting = null,
         int? replacementTypeId = null,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? lockStructure = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null,
+        bool depotRefit = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -244,7 +247,19 @@ public sealed partial class CharacterShips(
                 ? sourceLocationId
                 : activeShip.Id;
         var snapshot = activeSnapshot;
-        if (structureFitting is not null)
+        Item? depot = null;
+        if (depotRefit)
+        {
+            if (activeShip.Flag != InSpaceFlag || activeShip.OwnerId != characterId || item.OwnerId != characterId ||
+                (sourceLocationId != activeShip.Id && destinationLocationId != activeShip.Id) ||
+                sourceLocationId != item.LocationId || LockFittingDepotAsync is not { } authorize ||
+                await authorize(connection, transaction, activeShip, selectedShipId == activeShip.Id ? null : selectedShipId, cancellationToken) is not { } storage ||
+                sourceLocationId != activeShip.Id && (sourceLocationId != storage.Id || item.Flag != ContainerFlag) ||
+                destinationLocationId != activeShip.Id && destinationLocationId != storage.Id)
+                return new NothingHappened();
+            depot = storage;
+        }
+        else if (structureFitting is not null)
         {
             await LockAsync(connection, transaction, station, cancellationToken);
             // Docking can store an Upwell location in station_id. The structure authority validates the live hull and session.
@@ -286,7 +301,7 @@ public sealed partial class CharacterShips(
         var outcome = await MoveWithSnapshotAsync(connection, transaction, snapshot, item, characterId,
             sourceLocationId, destinationLocationId, flag, quantity, station, dockedAt, cancellationToken,
             sourceOwnerId, destinationOwnerId, structureHull, officeSource, fittingStructure, unfittingStructure,
-            replacementTypeId: replacementTypeId, removeServiceFitting: removeServiceFitting);
+            replacementTypeId: replacementTypeId, removeServiceFitting: removeServiceFitting, depot: depot);
         if (outcome is ShipChanged)
             await transaction.CommitAsync(cancellationToken);
         return outcome;
@@ -322,7 +337,7 @@ public sealed partial class CharacterShips(
         Item? structureHull = null, (long StationId, int Flag)? officeSource = null,
         bool fittingStructure = false, bool unfittingStructure = false, bool reuseSnapshot = false,
         int? replacementTypeId = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null)
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null, Item? depot = null)
     {
         var ship = snapshot.Ship;
         if (item.Id == ship.Id)
@@ -331,10 +346,10 @@ public sealed partial class CharacterShips(
         }
         var inShip = fittingStructure ? unfittingStructure : item.LocationId == ship.Id;
         var inHangar = !inShip && item.LocationId == station || officeSource is not null;
-        var inContainer = !inShip && !inHangar && dockedAt == station
+        var inContainer = item.LocationId == depot?.Id || !inShip && !inHangar && dockedAt == station
             && await IsOwnedDockedInventoryAsync(item.LocationId, sourceOwnerId ?? characterId, station, cancellationToken);
         var toShip = fittingStructure ? !unfittingStructure : destinationLocationId == ship.Id;
-        var toHangar = !toShip && destinationLocationId == station;
+        var toHangar = !toShip && (destinationLocationId == station || destinationLocationId == depot?.Id);
         if ((!inShip && !inHangar && !inContainer) || (!toShip && !toHangar) || (sourceLocationId != item.LocationId && !(inShip && sourceLocationId == station)))
         {
             return new NothingHappened();
@@ -360,6 +375,10 @@ public sealed partial class CharacterShips(
         var world = snapshot.World;
         var type = statics.Type(item.TypeId);
         var wasInSlot = inShip && Slots.IsSlotFlag(item.Flag);
+        if (depot is not null && (Slots.FamilyOfFlag(item.Flag) == SlotFamily.Rig ||
+            flag is { } target && Slots.FamilyOfFlag(target) == SlotFamily.Rig ||
+            toShip && flag is null or 0 && type is not null && Slots.FamilyOfType(type) == SlotFamily.Rig))
+            return new ShipRefused(ShipRefusal.CannotFit, FitFailure.Of(FitError.TypeNotFittable), item.TypeId, ship.TypeId);
         var state = wasInSlot ? world.Item(item.Id)?.State ?? ItemState.Offline : ItemState.Offline;
         if (fittingStructure && (type is not { Published: true } || type.CategoryId != statics.CategoryId("Structure Module")))
             return new ShipRefused(ShipRefusal.CannotFit, FitFailure.Of(FitError.TypeNotFittable), item.TypeId, ship.TypeId);
@@ -373,10 +392,17 @@ public sealed partial class CharacterShips(
 
         Item[] replaced = [];
         List<DogmaEvent>? replacementEvents = null;
+        if (depot is not null && wasInSlot && type?.CategoryId != ChargeCategory &&
+            (!toShip || flag is { } holdFlag && IsShipHoldFlag(holdFlag)))
+        {
+            replaced = snapshot.Charges.Where(row => row.Flag == item.Flag).ToArray();
+            foreach (var charge in replaced)
+                world.Remove(charge.Id);
+        }
         if (replacementTypeId is { } expectedType)
         {
-            if (item.TypeId != expectedType || item.OwnerId != characterId || !toShip || dockedAt != station
-                || ship.Flag != ItemFlags.Hangar || flag is not { } replacementSlot
+            if (item.TypeId != expectedType || item.OwnerId != characterId || !toShip ||
+                (depot is null && (dockedAt != station || ship.Flag != ItemFlags.Hangar)) || flag is not { } replacementSlot
                 || !CanReplaceSavedFittingSlot(ship.TypeId, replacementSlot)
                 || snapshot.Fitted.Any(row => row.Flag == replacementSlot && row.TypeId == expectedType))
                 return new NothingHappened();
@@ -396,7 +422,13 @@ public sealed partial class CharacterShips(
         int destinationFlag;
         if (toHangar)
         {
-            if (structureHull is not null && flag is { } bay && IsDockedStructureStorageFlag(bay)
+            if (depot is not null)
+            {
+                if (await RefuseWhatDoesNotFitContainerAsync(depot, item, splits ? quantity!.Value : item.Quantity, cancellationToken) is { } crowded)
+                    return crowded;
+                destinationFlag = ContainerFlag;
+            }
+            else if (structureHull is not null && flag is { } bay && IsDockedStructureStorageFlag(bay)
                 && destinationOwnerId == structureHull.OwnerId)
             {
                 if (!CanStoreInStructureBay(bay, structureHull.TypeId, type))
@@ -512,7 +544,7 @@ public sealed partial class CharacterShips(
         }
         if ((wasInSlot || replaced.Length != 0) && cargoCapacityAttribute is { } cargoAttributeAfter)
         {
-            var addedCargoVolume = landsInSlot && destinationFlag == CargoFlag
+            var addedCargoVolume = depot is not null && wasInSlot && destinationFlag == CargoFlag
                 ? await VolumeOfAsync([item], cancellationToken)
                 : 0d;
             if (await RefuseCargoCapacityLossAsync(
@@ -535,9 +567,20 @@ public sealed partial class CharacterShips(
             await items.MakeSingletonAsync(connection, transaction, ship.Id, cancellationToken);
         }
 
+        if (depot is not null && replaced.Length > 0)
+        {
+            if (cargoCapacityAttribute is not { } capacityId) return new NothingHappened();
+            var cargo = (await items.InContainerAsync(ship.Id, cancellationToken))
+                .Where(row => row.Flag == CargoFlag && (row.Id != item.Id || splits))
+                .Select(row => row.Id == item.Id ? row with { Quantity = row.Quantity - 1 } : row).ToArray();
+            var unloaded = destinationFlag == CargoFlag ? replaced.Append(item).ToArray() : replaced;
+            if (await RefuseWhatDoesNotFitTogetherAsync(ship.TypeId, world.Get(ship.Id, capacityId),
+                cargo, unloaded, CargoFlag, cancellationToken) is { } refusal)
+                return refusal;
+        }
         List<ItemMoved>? replacementMoves = null;
         foreach (var occupant in replaced)
-            (replacementMoves ??= []).Add(await MoveFittingToHangarAsync(connection, transaction, ship, occupant, cancellationToken));
+            (replacementMoves ??= []).Add(await MoveFittingToHangarAsync(connection, transaction, ship, occupant, cancellationToken, toCargo: depot is not null));
 
         if (destinationFlag == ItemFlags.Deliveries)
         {

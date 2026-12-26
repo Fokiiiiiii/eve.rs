@@ -86,13 +86,25 @@ impl Scene {
 
     /// A structure of this system a weapon can hit: in space, with the vitals the host gave it.
     pub(crate) fn struck_structure(&self, target: i64) -> bool {
-        self.structure_health.contains_key(&target) && self.structure_index(target).is_some()
+        self.structure_health.contains_key(&target)
+            && (self.structure_index(target).is_some() || self.deployables.contains_key(&target))
     }
 
     /// The kinematics a shot is rolled against: a ship's, or a structure body's (it does not move, and its size is its signature).
     pub(crate) fn target_kinematics(&self, target: i64) -> Option<Kinematics> {
         if let Some(session) = self.session_of(target) {
             return self.kinematics_of(session);
+        }
+        if let Some(pos) = self.deployables.get(&target)
+            && self.structure_health.contains_key(&target)
+        {
+            let p = pos.position;
+            return Some(Kinematics {
+                position: [p.x, p.y, p.z],
+                velocity: [0.0; 3],
+                radius: pos.spec.radius,
+                signature_radius: pos.spec.radius,
+            });
         }
         let body = self.structure_body(target)?;
         let p = body.position;
@@ -187,9 +199,9 @@ impl Scene {
             .keys()
             .copied()
             .filter(|id| {
-                let Some(body) = self.structure_body(*id) else { return false };
-                let (dx, dy, dz) =
-                    (centre[0] - body.position.x, centre[1] - body.position.y, centre[2] - body.position.z);
+                let Some(body) = self.target_kinematics(*id) else { return false };
+                let [x, y, z] = body.position;
+                let (dx, dy, dz) = (centre[0] - x, centre[1] - y, centre[2] - z);
                 ((dx * dx + dy * dy + dz * dz).sqrt() - body.radius).max(0.0) <= reach
             })
             .collect();
@@ -302,7 +314,7 @@ impl Scene {
     /// has no pilot record of its own). The rest is as `damage_ship`.
     pub(crate) fn damage_ship_from_structure(
         &mut self,
-        controller: SessionId,
+        controller: Option<SessionId>,
         structure_id: i64,
         module_type: i32,
         target: (SessionId, i64),
@@ -313,7 +325,10 @@ impl Scene {
         if self.is_tethered_session(target_session, at) {
             return Vec::new();
         }
-        let owner = self.combat_owner(controller);
+        let owner = controller.map_or_else(
+            || self.deployables.get(&structure_id).map_or(0, |unit| unit.owner_id),
+            |session| self.combat_owner(session),
+        );
         let mut out = Vec::new();
         let shot = Shot { hit: true, wrecking: false, quality: 1.0, chance_to_hit: 1.0, roll: 0.0, damage };
         let (told, hit) = self.damage(target_id, damage, at);
@@ -337,8 +352,8 @@ impl Scene {
         let message = |for_the_attacker| {
             damage_message(for_the_attacker, structure_id, target_id, module_type, applied, &shot, owner)
         };
-        for (who, mine) in [(controller, true), (target_session, false)] {
-            if !is_npc_session(who) {
+        for (who, mine) in [(controller, true), (Some(target_session), false)] {
+            if let Some(who) = who && !is_npc_session(who) {
                 out.push(Out::Notify {
                     session: who,
                     name: "OnDamageMessage",
@@ -348,7 +363,7 @@ impl Scene {
             }
         }
         if destroyed {
-            out.extend(self.destroy(target_session, Some(controller), at));
+            out.extend(self.destroy(target_session, controller, at));
         }
         out
     }

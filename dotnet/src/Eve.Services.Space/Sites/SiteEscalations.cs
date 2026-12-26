@@ -80,11 +80,14 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
         var data = JsonNode.Parse(instance.DataJson) as JsonObject ?? [];
         data[EscalatedField] = active is { Index: 0 };
         await content.UpdateDataAsync(connection, transaction, site.InstanceId, data, cancellationToken);
-        // the mark is stored only when the ships came
-        if ((await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.CapitalProfile, count, false, cancellationToken)).Count > 0)
+        var spawned = await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.CapitalProfile, count, false, cancellationToken);
+        if (spawned.Count != count)
         {
-            await transaction.CommitAsync(cancellationToken);
+            if (spawned.Count > 0)
+                await space.RemoveAsync(spawned, CancellationToken.None);
+            return;
         }
+        await transaction.CommitAsync(cancellationToken);
     }
 
     /// <summary>The last wave of a site is done: its relay appears, when a pilot is there to see it.</summary>

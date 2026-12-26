@@ -272,11 +272,15 @@ fn moon_chunk_fields(body: &Body, entries: &mut Entries) {
 }
 
 pub fn ship_entries(ship: &Ship) -> Entries {
-    match &ship.npc {
+    let mut entries = match &ship.npc {
         Some(NpcIdentity { drone: Some(link), .. }) => drone_entries(&ship.spec, link),
         Some(npc) if !npc.hull => npc_ship_entries(&ship.spec, npc, ship.direction),
         _ => pilot_ship_entries(ship),
+    };
+    if let Some(shield) = ship.turbo_shield {
+        entries.push(("component_turboshield", int(shield.mode())));
     }
+    entries
 }
 
 /// The entries of the slim item of a drone, in the order the reference gives them (`oracle/fixtures/scenarios/drone_flight.json`): its type's name, the graphic and what it is doing.

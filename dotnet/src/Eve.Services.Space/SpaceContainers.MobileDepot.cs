@@ -32,6 +32,29 @@ public sealed partial class SpaceContainers
         return false;
     }
 
+    private async Task<Item?> LockFittingDepotAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        Item ship, long? requestedId, CancellationToken ct)
+    {
+        if (_deployed is null || _space.SessionOfShip(ship.Id) is not { } session ||
+            session.CharacterId != ship.OwnerId || _space.SolarSystemOf(session) is not { } system || system != ship.LocationId)
+            return null;
+        foreach (var candidate in await _deployed.InSystemAsync(connection, transaction, system, ct))
+        {
+            if (candidate.Kind != MobileDepotKind || requestedId is { } id && id != candidate.DeployableId ||
+                !AvailableStorage(candidate, system, ship.OwnerId, _nowUnixMs()))
+                continue;
+            if (await _items.LockAndGetAsync(connection, transaction, candidate.DeployableId, ct) is not { } item ||
+                item.OwnerId != ship.OwnerId || item.LocationId != system || item.Flag != CharacterShips.InSpaceFlag ||
+                await _deployed.LockAndGetAsync(connection, transaction, item.Id, ct) is not { Kind: MobileDepotKind } current ||
+                current.ReinforcedUntilMs > _nowUnixMs() || !AvailableStorage(current, system, ship.OwnerId, _nowUnixMs()))
+                continue;
+            var reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Measure, [item.Id], ct);
+            if (reply.Accepted && reply.Distance is >= 0 and <= 3000)
+                return item;
+        }
+        return null;
+    }
+
     private async Task<long> DropUtilityAsync(ClientSession session, Item item, DeployedRecord record, CancellationToken ct)
     {
         var system = record.SolarSystemId;
@@ -95,7 +118,8 @@ public sealed partial class SpaceContainers
             };
             if (await _sim.QueueOneWayAsync(new SimPlaceStructure(record.DeployableId, record.SolarSystemId, record.Name,
                 record.TypeId, record.GroupId, record.Position, record.Radius, record.OwnerId, record.CorporationId,
-                record.AllianceId, health, DepotStatus(record, now)), ct))
+                record.AllianceId, health, DepotStatus(record, now),
+                Condition: new SimCondition(1 - record.HullFraction, 1 - record.ArmorFraction, record.ShieldFraction, 1)), ct))
                 await SetUtilityActivationAsync(record, now, ct);
             return;
         }
@@ -124,6 +148,21 @@ public sealed partial class SpaceContainers
     private static SimStructureStatus DepotStatus(DeployedRecord record, long now) =>
         new(record.ReinforcedUntilMs == 0 ? 210 : record.ReinforcedUntilMs > now ? 211 : 212, 0, null, null, null);
 
+    private readonly System.Threading.SemaphoreSlim _damageWrites = new(1, 1);
+
+    private async Task PersistDamageAsync(SimStructureDamaged damage)
+    {
+        await _damageWrites.WaitAsync();
+        try
+        {
+            if (damage.Attack?.State is 220 or 222)
+                await StarbaseDamageAsync(damage, CancellationToken.None);
+            else
+                await DepotDamageAsync(damage, CancellationToken.None);
+        }
+        finally { _damageWrites.Release(); }
+    }
+
     internal async Task DepotDamageAsync(SimStructureDamaged damage, CancellationToken ct)
     {
         if (_deployed is null || _source is null || _scheduler is null ||
@@ -137,9 +176,13 @@ public sealed partial class SpaceContainers
             await _deployed.LockAndGetAsync(connection, transaction, id, ct) is not { Kind: MobileDepotKind } record ||
             item.LocationId != record.SolarSystemId || record.ExpiresAtMs <= now)
             return;
+        if (record.ReinforcedUntilMs > now)
+            return;
+        if (damage.Attack is { } hit)
+            record = record with { ShieldFraction = hit.Shield, ArmorFraction = hit.Armor, HullFraction = hit.Hull };
         if (damage.Depleted == 1 && record.ReinforcedUntilMs == 0)
         {
-            record = record with { ReinforcedUntilMs = now + (long)TimeSpan.FromHours(48).TotalMilliseconds };
+            record = record with { ShieldFraction = 0.25, ReinforcedUntilMs = now + (long)TimeSpan.FromHours(48).TotalMilliseconds };
             await _deployed.SaveAsync(connection, transaction, record, ct);
             await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(AnchorJob, record.ReinforcedUntilMs)
             {
@@ -157,6 +200,11 @@ public sealed partial class SpaceContainers
             await _deployed.RemoveAsync(connection, transaction, id, ct);
             await transaction.CommitAsync(ct);
             await _sim.RemoveDeployedAsync(id, ct);
+        }
+        else if (damage.Attack is not null)
+        {
+            await _deployed.SaveAsync(connection, transaction, record, ct);
+            await transaction.CommitAsync(ct);
         }
     }
 

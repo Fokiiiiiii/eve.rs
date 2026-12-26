@@ -18,7 +18,8 @@ public class MobileWarpDisruptorHostTests
     private const long TwoDaysMs = 2L * 24 * 60 * 60 * 1000;
 
     /// <summary>A pilot with a small disruptor in its hold, in space in a null-security system; it has the skills the disruptor needs unless told not to.</summary>
-    private static async Task<(ClientSession Session, long Disruptor)> PilotWithDisruptorAsync(Rig rig, bool skilled = true, int typeId = SmallMk1)
+    private static async Task<(ClientSession Session, long Disruptor)> PilotWithDisruptorAsync(
+        Rig rig, bool skilled = true, int typeId = SmallMk1, int anchoringLevel = Anchoring2Level)
     {
         var character = await rig.NewCharacterAsync();
         if (skilled)
@@ -26,7 +27,7 @@ public class MobileWarpDisruptorHostTests
             await using var connection = await rig.Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
-                [new Eve.Skills.CharacterSkill(Anchoring2, Anchoring2Level, 0), new Eve.Skills.CharacterSkill(Skill2, Skill2Level, 0)]);
+                [new Eve.Skills.CharacterSkill(Anchoring2, anchoringLevel, 0), new Eve.Skills.CharacterSkill(Skill2, Skill2Level, 0)]);
             await transaction.CommitAsync();
         }
         var granted = (await rig.Ships.GrantAsync(character.CharacterId, typeId, 1, singleton: true))!.Single().After;
@@ -60,20 +61,21 @@ public class MobileWarpDisruptorHostTests
     [PgFact]
     public async Task Mobile_jump_and_scan_units_restore_with_their_own_ranges_and_deadlines()
     {
-        foreach (var (name, kind, range, hours) in new[]
+        foreach (var (name, kind, range, hours, anchoringLevel) in new[]
         {
-            ("Mobile Micro Jump Unit", "mobile_jump_unit", 5000, 48),
-            ("Mobile Scan Inhibitor", "mobile_scan_inhibitor", 30000, 1),
+            ("Mobile Micro Jump Unit", "mobile_jump_unit", 5000, 48, 1),
+            ("Mobile Scan Inhibitor", "mobile_scan_inhibitor", 30000, 1, 3),
         })
         {
             await using var rig = await Rig.CreateAsync();
             var type = (await rig.Statics.TypesInGroupsAsync([name])).Single(t => t.Name == name);
-            var (session, id) = await PilotWithDisruptorAsync(rig, typeId: type.TypeId);
+            var (session, id) = await PilotWithDisruptorAsync(rig, typeId: type.TypeId, anchoringLevel: anchoringLevel);
             Assert.Equal(id, await rig.Containers.LaunchFromShipAsync(session, id, CancellationToken.None));
             var record = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(id));
             Assert.Equal(kind, record.Kind);
             Assert.Equal(rig.Now + 60_000, record.ActivateAtMs);
             Assert.Equal(rig.Now + hours * 3_600_000L, record.ExpiresAtMs);
+            Assert.Equal(type.Attributes.GetValueOrDefault(162), record.Radius);
             Assert.False(Assert.Single(rig.Sim.Heard.OfType<SimPlaceDisruptor>()).Active);
             rig.Sim.Heard.Clear();
             rig.Now = record.ActivateAtMs;
@@ -81,6 +83,7 @@ public class MobileWarpDisruptorHostTests
             var restored = Assert.Single(rig.Sim.Heard.OfType<SimPlaceDisruptor>());
             Assert.True(restored.Active);
             Assert.Equal(range, restored.Range);
+            Assert.Equal(record.Radius, restored.Radius);
             rig.Now = record.ExpiresAtMs;
             await rig.Containers.SweepAsync();
             Assert.Null(await rig.Items.GetAsync(id));
@@ -126,6 +129,99 @@ public class MobileWarpDisruptorHostTests
     }
 
     [PgFact]
+    public async Task Depot_refits_recheck_the_bound_inventory_at_the_range_boundary_and_during_reinforcement()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var type = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
+        var (session, id) = await PilotWithDisruptorAsync(rig, typeId: type.TypeId);
+        session.Set("solarsystemid2", new PyInt(rig.Space.SolarSystemOf(session)!.Value));
+        await rig.Containers.LaunchFromShipAsync(session, id, CancellationToken.None);
+        var ship = session.GetInt("shipid")!.Value;
+        var bound = await rig.BindInventoryShipInSpaceAsync(session);
+        var module = (await rig.Items.InContainerAsync(ship)).First(row => row.TypeId == 3638);
+        var cargo = Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
+        var slot = Py.Dict(("flag", new PyInt(module.Flag)));
+        Task<PyValue> Unfit() => rig.InventoryCallAsync(session, "Add", bound,
+            [new PyLong(module.Id), new PyLong(ship)], cargo).AsTask();
+        await Assert.ThrowsAsync<MachoWrappedException>(Unfit);
+        rig.Now += 60_000;
+        await rig.Scheduler.RunDueAsync();
+        var depot = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(id)]));
+        rig.Sim.MeasureAnswer = 3001;
+        await Assert.ThrowsAsync<MachoWrappedException>(Unfit);
+        Assert.Equal(module.Flag, (await rig.Items.GetAsync(module.Id))!.Flag);
+        rig.Sim.MeasureAnswer = 3000;
+        await Unfit();
+        Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(module.Id))!.Flag);
+        await rig.InventoryCallAsync(session, "Add", bound, [new PyLong(module.Id), new PyLong(ship)], slot);
+        Assert.Equal(module.Flag, (await rig.Items.GetAsync(module.Id))!.Flag);
+        await rig.InventoryCallAsync(session, "Add", depot, [new PyLong(module.Id), new PyLong(ship)]);
+        Assert.Equal(id, (await rig.Items.GetAsync(module.Id))!.LocationId);
+        var hull = (await rig.Items.GetAsync(ship))!;
+        Task<PyValue> Saved() => rig.InventoryCallAsync(session, "FitFitting", bound,
+            [new PyLong(ship), new PyInt(hull.TypeId),
+                new PyDict([new(new PyInt(module.TypeId), new PyList([new PyLong(module.Id)]))]), PyNone.Instance,
+                Py.KeyVal(("modulesByFlag", new PyDict([new(new PyInt(module.Flag), new PyInt(module.TypeId))]))),
+                new PyDict([]), PyBool.False]).AsTask();
+        Assert.Empty(Assert.IsType<PyList>(await Saved()).Items);
+        Assert.Equal(module.Flag, (await rig.Items.GetAsync(module.Id))!.Flag);
+        await rig.InventoryCallAsync(session, "Add", depot, [new PyLong(module.Id), new PyLong(ship)]);
+        long drone;
+        long rigId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            drone = await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(2454, hull.OwnerId, id, 0, 1, true));
+            rigId = await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(31790, hull.OwnerId, id, 0, 1, true));
+            await transaction.CommitAsync();
+        }
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", bound,
+            [new PyLong(rigId), new PyLong(id)], Py.Dict(("flag", new PyInt(92)))).AsTask());
+        Assert.Equal(id, (await rig.Items.GetAsync(rigId))!.LocationId);
+        await rig.InventoryCallAsync(session, "Add", bound, [new PyLong(drone), new PyLong(id)],
+            Py.Dict(("flag", new PyInt(CharacterShips.DroneBayFlag))));
+        Assert.Equal(CharacterShips.DroneBayFlag, (await rig.Items.GetAsync(drone))!.Flag);
+        var batch = new PyValue[] { new PyList([new PyLong(module.Id)]), new PyLong(id) };
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(session, "MultiAdd", bound, batch, slot));
+        Assert.Equal(module.Flag, (await rig.Items.GetAsync(module.Id))!.Flag);
+        await rig.Containers.DepotDamageAsync(new SimStructureDamaged(id, 1, false), CancellationToken.None);
+        await Assert.ThrowsAsync<MachoWrappedException>(Unfit);
+        await Assert.ThrowsAsync<MachoWrappedException>(Saved);
+        Assert.Equal(module.Flag, (await rig.Items.GetAsync(module.Id))!.Flag);
+    }
+
+    [PgFact]
+    public async Task A_depot_reload_checks_the_source_again_before_consuming_rounds()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, character, gun) = await AmmoHostTests.ArmedInSpaceAsync(rig, loaded: true);
+        var ship = (await rig.Items.GetAsync(character.ShipId))!;
+        var type = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
+        long depot;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            depot = await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(type.TypeId,
+                ship.OwnerId, ship.LocationId, CharacterShips.InSpaceFlag, 1, true));
+            await rig.Deployed.SaveAsync(connection, transaction, new DeployedRecord(depot, "mobile_depot",
+                (int)ship.LocationId, type.Name, type.TypeId, type.GroupId, [0, 0, 0], 10, ship.OwnerId, 0, 0, ship.Id, rig.Now + 300_000));
+            await transaction.CommitAsync();
+        }
+        var idle = new GunRounds(false, 0, 0);
+        Assert.IsType<AmmoChanged>(await rig.Ships.UnloadAmmoInSpaceBatchAsync(ship.OwnerId, ship.Id, [gun],
+            depot, 0, null, new Dictionary<long, GunRounds> { [gun] = idle }));
+        var stack = Assert.Single(await rig.Items.InContainerAsync(depot));
+        var plan = Assert.Single(await rig.Ships.PlanReloadsAsync(ship.OwnerId, ship.Id, [gun], [stack.Id],
+            depot, sourceOwnerId: ship.OwnerId));
+        rig.Sim.MeasureAnswer = 3001;
+        Assert.IsType<NothingHappened>(await rig.Ships.CompleteReloadAsync(ship.OwnerId, plan, idle));
+        Assert.Equal(stack, await rig.Items.GetAsync(stack.Id));
+        rig.Sim.MeasureAnswer = 3000;
+        Assert.IsType<Reloaded>(await rig.Ships.CompleteReloadAsync(ship.OwnerId, plan, idle));
+        Assert.Empty(await rig.Items.InContainerAsync(depot));
+    }
+
+    [PgFact]
     public async Task Mobile_depot_anchors_restores_as_a_depot_and_expires_with_its_inventory()
     {
         await using var rig = await Rig.CreateAsync();
@@ -141,6 +237,11 @@ public class MobileWarpDisruptorHostTests
         rig.Now = record.ActivateAtMs;
         await rig.Scheduler.RunDueAsync();
         Assert.Contains(rig.Sim.Heard, m => m is SimSetSlimField { FieldName: "component_activate", Value: SimSlimTuple { Items: [SimSlimBool { Value: true }, _] } });
+        await rig.Containers.DepotDamageAsync(new SimStructureDamaged(id, 0, false,
+            new SimStructureAttack(42, 210, 0.63, 1, 1)), CancellationToken.None);
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync(record.SolarSystemId);
+        Assert.Equal(0.63, Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>()).Condition!.ShieldCharge);
         await rig.Containers.DepotDamageAsync(new SimStructureDamaged(id, 1, false), CancellationToken.None);
         var until = rig.Now + 48L * 3_600_000;
         Assert.Equal(until, (await rig.Deployed.GetAsync(id))!.ReinforcedUntilMs);

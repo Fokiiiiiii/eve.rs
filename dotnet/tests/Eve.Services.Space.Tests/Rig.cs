@@ -190,11 +190,7 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         {
             var due = context.Payload<SpaceContainers.StarbaseModuleOnlineDue>()!;
             if (await Containers.CompleteStarbaseModuleOnlineAsync(context.Connection, context.Transaction, due, token) is { } online)
-                context.AfterCommit(_ =>
-                {
-                    Containers.PublishStarbaseModuleOnlineState(due.DeployableId, online);
-                    return Task.CompletedTask;
-                });
+                context.AfterCommit(ct => Containers.PublishStarbaseModuleOnlineStateAsync(due.DeployableId, online, ct));
         });
         Scheduler.Register(SpaceContainers.ControlTowerUnanchorJob, async (context, token) => await Containers.CompleteControlTowerUnanchorAsync(context.Payload<SpaceContainers.ControlTowerUnanchorDue>()!.DeployableId, token));
         Space.Probes = new Eve.Services.Space.SpaceProbes(Ships, statics, Probes, Space, Sim, () => Now);

@@ -170,6 +170,7 @@ public sealed class SiteNpcTests
         await escalations.WatchCapitalsAsync();
         await escalations.WatchCapitalsAsync();
         Assert.Equal(4, Of(37472).Length);
+        Assert.All(Of(37472), spawn => Assert.Equal("wormhole avenger", spawn.Behavior));
 
         // the ships of the escalation do not count for the first wave
         rig.Sim.Say(Destroyed(Of(37472)[0], character.ShipId));
@@ -205,7 +206,7 @@ public sealed class SiteNpcTests
         Assert.Empty(Of(drifter == 37473 ? 86498 : 37473));
         await escalations.RestoreRelaysAsync();
         Assert.Equal(restoreRelay ? 2 : 1, Of(41589).Length);
-        Assert.Single(Of(drifter));
+        Assert.Equal("wormhole drifter", Assert.Single(Of(drifter)).Behavior);
     }
 
     [Fact]

@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 124,
-   "hex": "03000000017c00"
+   "version": 125,
+   "hex": "03000000017d00"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 124,
+   "version": 125,
    "pollHz": 4,
-   "hex": "07000000027c0004000000"
+   "hex": "07000000027d0004000000"
   },
   {
    "name": "partial incursion control",

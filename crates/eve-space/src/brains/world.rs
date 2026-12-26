@@ -111,9 +111,28 @@ impl<'a> SceneWorld<'a> {
         }
     }
 
+    fn tell_turbo_shield(&mut self, shared: &mut Shared, session: SessionId) {
+        use crate::ship::TurboShield;
+        let pilot = &self.scene.pilots[&session];
+        let ship_id = pilot.ship.spec.ship_id;
+        let phase = match pilot.ship.turbo_shield {
+            Some(TurboShield::Invulnerable(until)) if self.now >= until => TurboShield::Resistive,
+            Some(TurboShield::Discharging) if !pilot.modules.running_effects()
+                .any(|(effect, _)| effect.module_id == -ship_id) => TurboShield::Depleted,
+            _ => return,
+        };
+        self.out.extend(self.scene.set_turbo_shield(session, phase, self.now));
+        shared.tell_subscribers(Subject::Item(ship_id), message::TURBO_SHIELD_STATE_CHANGED,
+            &[Value::Int(phase.mode())]);
+        if phase == TurboShield::Depleted {
+            shared.tell_subscribers(Subject::Item(ship_id), message::ENTITY_SUPER_WEAPON_STOPPED, &[]);
+        }
+    }
+
     /// `TARGET_ADDED` and `TARGET_LOST` about every NPC whose locks changed.
     fn tell_locks(&mut self, shared: &mut Shared) {
         for session in self.scene.npc_sessions() {
+            self.tell_turbo_shield(shared, session);
             let ship_id = self.scene.pilots[&session].ship.spec.ship_id;
             let now_locked = self.scene.locked_by(session);
             let before = self.state.locks_seen.entry(ship_id).or_default().clone();

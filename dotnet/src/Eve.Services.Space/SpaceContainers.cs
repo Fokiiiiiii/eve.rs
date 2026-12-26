@@ -89,6 +89,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         (_sim, _ships, _items, _spaceItems, _cycles, _events, _statics, _space, _nowUnixMs, _log) = (sim, ships, items, spaceItems, cycles, events, statics, space, nowUnixMs, log);
         (_deployed, _scheduler, _source) = (deployed, scheduler, source);
+        _ships.LockFittingDepotAsync = LockFittingDepotAsync;
         _startedAtMs = _nowUnixMs();
         _shipConfigurations = source is null ? null : new PgShipConfigurationStore(source, spaceItems.Schema);
         _deployedExpiry = new() { [MobileDepotKind] = ExpireUtilityAsync, [TractorKind] = ExpireUtilityAsync, [JumpUnitKind] = ExpireUtilityAsync, [ScanInhibitorKind] = ExpireUtilityAsync, [CynoFieldKind] = ExpireCynoFieldAsync, [DisruptorKind] = ExpireDisruptorAsync, [InhibitorKind] = ExpireDisruptorAsync, [BeaconKind] = ExpireBeaconAsync, [ObservatoryKind] = ExpireDisruptorAsync };
@@ -111,6 +112,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     public void Dispose()
     {
         _sim.Received -= OnReceived;
+        if (_ships.LockFittingDepotAsync == LockFittingDepotAsync) _ships.LockFittingDepotAsync = null;
         _sim.Lost -= Forgotten;
         _space.SystemEntered -= SystemEntered;
         _space.WreckPlaced -= WreckPlaced;
@@ -166,6 +168,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 throw MachoErrors.ThrowUserError("FakeItemNotFound");
             if (await MeasureContainerAsync(session, [containerId], cancellationToken) > OpenRange)
                 throw MachoErrors.ThrowUserError("TargetTooFar");
+            return (item, false);
+        }
+        if (type.GroupId == ControlTowerGroup && _deployed is not null &&
+            await _deployed.GetAsync(containerId, cancellationToken) is { Kind: ControlTowerKind } tower)
+        {
+            await RequireControlTowerAccessAsync(session, tower, false, cancellationToken);
             return (item, false);
         }
         if (type is { CategoryId: StarbaseCategoryId, GroupId: ShipMaintenanceArrayGroup })
@@ -258,6 +266,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return IsInRewardWreckRoom(session, scope);
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
+        if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
+            return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
@@ -439,6 +449,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
+        if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
+            return await MoveStrontiumAsync(session, container, itemId, shipId, toShip, destinationFlag, quantity, cancellationToken);
         var maintenanceArray = IsPosShipMaintenanceArray(container);
         var customs = container.TypeId == Customs.OfficeTypeId;
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? theft = null;
@@ -549,6 +561,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
+        if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
+        {
+            foreach (var id in itemIds)
+                await MoveStrontiumAsync(session, container, id, shipId, true, flag, quantity, cancellationToken);
+            return true;
+        }
         if (IsPosShipMaintenanceArray(container))
             return null; // Stored hulls use the single-item move or launch and board operations.
         var customs = container.TypeId == Customs.OfficeTypeId;
@@ -940,9 +958,11 @@ private void OnReceived(SimMessage message)
             _ = SeedAsteroidBeltAsync(arrived);
             _ = SeedGasCloudAsync(arrived);
         }
-        else if (message is SimStructureDamaged { Depleted: 1 or 3 } damage)
+        else if (message is SimStructureDamaged { Attack.State: 210 or 212 or 220 or 222 } damage)
         {
-            _space.Background(() => DepotDamageAsync(damage, CancellationToken.None));
+            // Queue in simulation order before dispatching the asynchronous database writes.
+            var pending = PersistDamageAsync(damage);
+            _space.Background(() => pending);
         }
         else if (message is SimDeployed lit)
         {

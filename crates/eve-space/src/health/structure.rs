@@ -59,6 +59,10 @@ impl StructureHealth {
         }
     }
 
+    pub(crate) fn restore(&mut self, condition: Condition, now: i64) {
+        self.health = Health::new(*self.health.vitals(), self.health.tau_ms * 5.0, condition, now);
+    }
+
     pub(crate) fn set_layer(&mut self, state: i32, now: i64) {
         let mut condition = Condition::FULL;
         match state {
@@ -76,7 +80,12 @@ impl StructureHealth {
             if condition.shield_charge == 0.0 { 0.0 } else { self.health.tau_ms * 0.005 };
     }
 
-    pub(crate) fn reinforce_depot(&mut self, now: i64) {
+    pub(crate) fn resume_recharge(&mut self, now: i64) {
+        self.health.at = now;
+        self.health.recharge_s = self.health.tau_ms * 0.005;
+    }
+
+    pub(crate) fn reinforce_at_quarter_shield(&mut self, now: i64) {
         self.health.condition = Condition { shield_charge: 0.25, ..Condition::FULL };
         self.health.at = now;
         self.health.recharge_s = 0.0;

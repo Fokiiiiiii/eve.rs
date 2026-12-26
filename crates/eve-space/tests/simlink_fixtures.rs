@@ -1876,6 +1876,7 @@ fn message_of(case: &Value) -> Message {
             modules: structure_modules(case),
             closest_moon_id: wide(case, "closestMoonId"),
             jump_bridge_destination: case["jumpBridgeDestination"].as_i64().unwrap_or(0) as i32,
+            condition: None,
         })),
         "StructureDamaged" => Message::StructureDamaged {
             structure_id: wide(case, "structureId"),
@@ -2478,6 +2479,7 @@ fn message_of(case: &Value) -> Message {
             owner_alliance_id: case["ownerAllianceId"].as_i64().unwrap(),
         },
         "SentryBattery" => Message::SentryBattery {
+            shot: None,
             battery_id: wide(case, "batteryId"),
             solar_system_id: number("solarSystemId") as i32,
             tower_id: wide(case, "towerId"),
@@ -2491,6 +2493,7 @@ fn message_of(case: &Value) -> Message {
             security_status: case["securityStatus"].as_f64(),
             standing: case["standing"].as_f64().unwrap(),
             at_war: case["atWar"].as_bool().unwrap(),
+            retaliate_until: 0,
         },
         "BatteryFire" => Message::BatteryFire {
             request_id: number("requestId"),

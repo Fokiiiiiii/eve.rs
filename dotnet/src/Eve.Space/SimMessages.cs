@@ -1317,10 +1317,10 @@ public sealed record SimShipForceFieldPassword(ulong SessionId, long TowerId, in
 public sealed record SimSentryPolicy(long TowerId, int SolarSystemId, bool Online, double? Standing, double? SecurityStatus, bool War, bool HighSecurity,
     long OwnerCorporationId, long OwnerAllianceId) : SimMessage;
 /// <summary>The host binds a battery to a tower's sentry policy; a tower id of 0 unbinds it (protocol 106). No answer.</summary>
-public sealed record SimSentryBattery(long BatteryId, int SolarSystemId, long TowerId) : SimMessage;
+public sealed record SimSentryBattery(long BatteryId, int SolarSystemId, long TowerId, double CycleMs = 0, double Damage = 0) : SimMessage;
 /// <summary>What the host knows of a pilot's ship toward a tower's policy (protocol 106); a ship id of 0 forgets every pilot of the tower. No answer.</summary>
 public sealed record SimSentryPilot(long TowerId, int SolarSystemId, long ShipId, long CorporationId, long AllianceId, double? SecurityStatus,
-    double Standing, bool AtWar) : SimMessage;
+    double Standing, bool AtWar, long RetaliateUntil = 0) : SimMessage;
 
 /// <summary>The simulation's harmonic for a pilot's ship changed: the tower of the admitted field it is inside, or -1 (simulation to host, protocol 105).</summary>
 public sealed record SimShipForceFieldHarmonic(ulong SessionId, long ShipId, long Harmonic) : SimMessage;
@@ -1369,7 +1369,7 @@ public sealed record SimStructureModule(long ItemId, int TypeId, int FlagId);
 public sealed record SimPlaceStructure(
     long StructureId, int SolarSystemId, string Name, int TypeId, int GroupId, IReadOnlyList<double> Position, double Radius, long OwnerId, int CorporationId,
     int AllianceId, SimStructureHealth Health, SimStructureStatus Status, long PlanetId = 0,
-    IReadOnlyList<SimStructureModule>? Modules = null, long ClosestMoonId = 0, int JumpBridgeDestination = 0) : SimMessage;
+    IReadOnlyList<SimStructureModule>? Modules = null, long ClosestMoonId = 0, int JumpBridgeDestination = 0, SimCondition? Condition = null) : SimMessage;
 
 /// <summary>Updates the client-visible fitted modules and target moon on an Upwell structure already in the scene.</summary>
 public sealed record SimSetStructureMoonMiningState(int SolarSystemId, long StructureId, long ClosestMoonId, IReadOnlyList<SimStructureModule> Modules) : SimMessage;

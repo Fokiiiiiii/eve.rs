@@ -620,11 +620,7 @@ internal sealed partial class CharacterServicesComposition
             {
                 var due = context.Payload<Eve.Services.Space.SpaceContainers.StarbaseModuleOnlineDue>()!;
                 if (await spaceContainers.CompleteStarbaseModuleOnlineAsync(context.Connection, context.Transaction, due, token) is { } online)
-                    context.AfterCommit(_ =>
-                    {
-                        spaceContainers.PublishStarbaseModuleOnlineState(due.DeployableId, online);
-                        return Task.CompletedTask;
-                    });
+                    context.AfterCommit(ct => spaceContainers.PublishStarbaseModuleOnlineStateAsync(due.DeployableId, online, ct));
             });
             foundations.Scheduler.Register(Eve.Services.Space.SpaceContainers.ControlTowerUnanchorJob, async (context, token) =>
                 await spaceContainers.CompleteControlTowerUnanchorAsync(context.Payload<Eve.Services.Space.SpaceContainers.ControlTowerUnanchorDue>()!.DeployableId,

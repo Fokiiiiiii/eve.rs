@@ -32,6 +32,11 @@ public sealed class SpaceFightersRemainderTests
 
     private static SpaceFighters Host(FakeSim sim, Rig rig) => new(sim, rig.Ships, rig.Statics, _ => SolarSystem);
 
+    private sealed class FighterClock(Rig rig) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(rig.Now);
+    }
+
     /// <summary>A squadron item of the pilot, out in the solar system (as a launch leaves it).</summary>
     private static Task<long> SquadronInSpaceAsync(Rig rig, long owner, int type, long quantity)
         => CreateSquadronAsync(rig, owner, type, quantity, SolarSystem, CharacterShips.InSpaceFlag);
@@ -208,7 +213,8 @@ public sealed class SpaceFightersRemainderTests
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
         var spare = await CreateSquadronAsync(rig, pilot.CharacterId, Templar, 2, pilot.ShipId, CharacterShips.FighterBayFlag);
         var sim = new FakeSim();
-        using var fighters = new SpaceFighters(sim, rig.Ships, rig.Statics, _ => SolarSystem, sessionOfCharacter: rig.CharacterSessions.Of);
+        using var fighters = new SpaceFighters(sim, rig.Ships, rig.Statics, _ => SolarSystem,
+            sessionOfCharacter: rig.CharacterSessions.Of, timeProvider: new FighterClock(rig));
         await fighters.RebuildAsync(session, pilot.CharacterId);
         sim.Say(new SimFighterSize((ulong)session.SessionId, fighter, 2));
         sim.Say(new SimFighterSize((ulong)session.SessionId, fighter, 1));
@@ -233,6 +239,7 @@ public sealed class SpaceFightersRemainderTests
         var blocked = Assert.Single(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(launch)).Entries);
         Assert.Equal(160, Events.Number(blocked.Key));
         Assert.Equal("That squadron is still refuelling.", UserMessage(blocked.Value));
+        rig.Now += (Events.Number(reloaded.Args[3]) - Events.Number(reloaded.Args[2])) / TimeSpan.TicksPerMillisecond;
         await Rig.UntilAsync(() => Events.Of(current, clear: false).Any(e => IsTubeStatus(e, "READY", 160)));
         Assert.DoesNotContain(Events.Of(session), e => IsTubeStatus(e, "READY", 160));
     }

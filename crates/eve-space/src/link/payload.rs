@@ -1119,10 +1119,14 @@ impl Message {
                 out.extend_from_slice(&owner_corporation_id.to_le_bytes());
                 out.extend_from_slice(&owner_alliance_id.to_le_bytes());
             }
-            Self::SentryBattery { battery_id, solar_system_id, tower_id } => {
+            Self::SentryBattery { battery_id, solar_system_id, tower_id, shot } => {
                 out.extend_from_slice(&battery_id.to_le_bytes());
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&tower_id.to_le_bytes());
+                if let Some((cycle, damage)) = shot {
+                    out.extend_from_slice(&cycle.to_le_bytes());
+                    out.extend_from_slice(&damage.to_le_bytes());
+                }
             }
             Self::SentryPilot {
                 tower_id,
@@ -1133,6 +1137,7 @@ impl Message {
                 security_status,
                 standing,
                 at_war,
+                retaliate_until,
             } => {
                 out.extend_from_slice(&tower_id.to_le_bytes());
                 assert!(
@@ -1147,6 +1152,7 @@ impl Message {
                 out.extend_from_slice(&security_status.unwrap_or(0.0).to_le_bytes());
                 out.extend_from_slice(&standing.to_le_bytes());
                 out.push(u8::from(*at_war));
+                if *retaliate_until > 0 { out.extend_from_slice(&retaliate_until.to_le_bytes()); }
             }
             Self::ShipForceFieldPassword { session_id, tower_id, solar_system_id, matched } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1792,6 +1798,9 @@ impl Message {
                 put_structure_modules(&mut out, &structure.modules);
                 out.extend_from_slice(&structure.closest_moon_id.to_le_bytes());
                 out.extend_from_slice(&structure.jump_bridge_destination.to_le_bytes());
+            if let Some(condition) = &structure.condition {
+                put_condition(&mut out, condition);
+            }
             }
             Self::PlaceWormhole(wormhole) => {
                 out.extend_from_slice(&wormhole.wormhole_id.to_le_bytes());

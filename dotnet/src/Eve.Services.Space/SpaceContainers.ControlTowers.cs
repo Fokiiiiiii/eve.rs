@@ -279,6 +279,7 @@ public sealed partial class SpaceContainers
         _sim.RemoveDeployed(towerId);
         _sim.PlaceControlTower(new SimPlaceControlTower(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId,
             record.GroupId, anchorPosition, record.Radius, false, record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId));
+        await PlaceStarbaseHealthAsync(record with { Position = anchorPosition }, cancellationToken);
         SetControlTowerSlimState(towerId, StructureAnchored, startedAtMs);
     }
 
@@ -386,6 +387,7 @@ public sealed partial class SpaceContainers
         _sim.RemoveDeployed(moduleId);
         _sim.PlaceControlTower(new SimPlaceControlTower(module.DeployableId, module.SolarSystemId, module.Name, module.TypeId,
             module.GroupId, position, module.Radius, false, module.OwnerId, module.CorporationId, module.AllianceId, module.ShipId));
+        await PlaceStarbaseHealthAsync(module with { Position = position }, cancellationToken);
         SetControlTowerSlimState(moduleId, StructureAnchored, startedAtMs);
     }
 
@@ -436,6 +438,8 @@ public sealed partial class SpaceContainers
 
         await RequireTowerAccessUnderLockAsync(session, tower, towerSight, requireConfigurationRole: false, operation: "online",
             connection, transaction, cancellationToken);
+        if (module.HullFraction < 1)
+            throw Refuse("Repair the incapacitated module before bringing it online.");
         var state = await _deployed.TowerStateAsync(connection, transaction, moduleId, cancellationToken);
         if (state is TowerOnlining or TowerOnline)
         {
@@ -538,8 +542,12 @@ public sealed partial class SpaceContainers
     }
 
     /// <summary>Updates the space slim item after the module state transaction commits.</summary>
-    public void PublishStarbaseModuleOnlineState(long moduleId, bool online) =>
+    public async Task PublishStarbaseModuleOnlineStateAsync(long moduleId, bool online, CancellationToken ct)
+    {
         SetControlTowerSlimState(moduleId, online ? StructureOnline : StructureAnchored, null);
+        if (online && _deployed is not null && await _deployed.GetAsync(moduleId, ct) is { ControlTowerId: > 0 } unit)
+            await ReconcileSentryAsync(unit.ControlTowerId, ct);
+    }
 
     /// <summary>The SDE type of a POS control tower's force field (the Force Field, group 411).</summary>
     private const int ForceFieldTypeId = 16_103;
@@ -571,7 +579,7 @@ public sealed partial class SpaceContainers
                 if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken).ConfigureAwait(false) is not { Kind: ControlTowerKind } tower)
                     return;
                 var state = await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken).ConfigureAwait(false);
-                if (state == TowerOnline && tower.ActivateAtMs != NeverAnchored && tower.ActivateAtMs <= _nowUnixMs())
+                if (state == TowerOnline && tower.ShieldFraction > 0 && tower.ActivateAtMs != NeverAnchored && tower.ActivateAtMs <= _nowUnixMs())
                 {
                     placement = await EnsureForceFieldInTransactionAsync(connection, transaction, tower, cancellationToken).ConfigureAwait(false);
                 }
@@ -650,18 +658,21 @@ public sealed partial class SpaceContainers
     /// <summary>Publishes persisted tower and module state after their database transaction commits.</summary>
     public async Task SynchronizeControlTowerSlimStateAsync(long towerId, CancellationToken cancellationToken = default)
     {
-        if (_deployed is null || await _deployed.GetAsync(towerId, cancellationToken).ConfigureAwait(false) is not { Kind: ControlTowerKind })
+        if (_deployed is null || await _deployed.GetAsync(towerId, cancellationToken).ConfigureAwait(false) is not { Kind: ControlTowerKind } tower)
             return;
 
         var towerState = await _deployed.TowerStateAsync(towerId, cancellationToken).ConfigureAwait(false);
         var towerStartedAt = await _deployed.TowerStateStartedAtMsAsync(towerId, cancellationToken).ConfigureAwait(false);
-        await QueueControlTowerSlimStateAsync(towerId, towerState switch
-        {
-            TowerOnline => StructureOnline,
-            TowerOnlining => StructureOnlining,
-            TowerUnanchored or TowerUnanchoring => StructureUnanchored,
-            _ => StructureAnchored,
-        }, towerStartedAt, cancellationToken).ConfigureAwait(false);
+        if (tower.ReinforcedUntilMs > _nowUnixMs())
+            await TellReinforcementAsync(tower, cancellationToken);
+        else
+            await QueueControlTowerSlimStateAsync(towerId, towerState switch
+            {
+                TowerOnline => StructureOnline,
+                TowerOnlining => StructureOnlining,
+                TowerUnanchored or TowerUnanchoring => StructureUnanchored,
+                _ => StructureAnchored,
+            }, towerStartedAt, cancellationToken).ConfigureAwait(false);
 
         foreach (var module in await _deployed.ByControlTowerAsync(towerId, cancellationToken).ConfigureAwait(false))
         {
@@ -811,6 +822,8 @@ public sealed partial class SpaceContainers
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not { Kind: ControlTowerKind } record)
             throw Refuse("That control tower is not in space.");
+        if (record.ReinforcedUntilMs > _nowUnixMs())
+            throw Refuse("A reinforced control tower cannot be taken offline.");
         await RequireTowerAccessUnderLockAsync(session, record, sight, requireConfigurationRole: false, operation: "offline",
             connection, transaction, cancellationToken);
         var state = await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken);
@@ -1019,6 +1032,13 @@ public sealed partial class SpaceContainers
 
     internal async Task RestoreControlTowerSlimStateAsync(DeployedRecord record, CancellationToken cancellationToken)
     {
+        if (record.ReinforcedUntilMs > _nowUnixMs())
+        {
+            await TellReinforcementAsync(record, cancellationToken);
+            return;
+        }
+        if (record.Kind == StarbaseModuleKind)
+            await _sim.QueueOneWayAsync(new SimSetSlimField(record.DeployableId, "incapacitated", new SimSlimBool(record.HullFraction < 1)), cancellationToken);
         var state = await _deployed!.TowerStateAsync(record.DeployableId, cancellationToken) ?? TowerOffline;
         var startedAt = await _deployed.TowerStateStartedAtMsAsync(record.DeployableId, cancellationToken);
         switch (state)
@@ -1122,6 +1142,8 @@ public sealed partial class SpaceContainers
         if (record.ActivateAtMs == NeverAnchored || record.ActivateAtMs > _nowUnixMs())
             throw Refuse("The control tower is not anchored yet.");
         var state = await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken);
+        if (record.ReinforcedUntilMs > _nowUnixMs())
+            throw Refuse("A reinforced control tower cannot be unanchored.");
         await RequireTowerAccessUnderLockAsync(session, record, sight, requireConfigurationRole: false, operation: "unanchor",
             connection, transaction, cancellationToken);
         if (state == TowerUnanchoring)

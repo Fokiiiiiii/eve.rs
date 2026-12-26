@@ -1455,6 +1455,13 @@ public sealed partial class InvBrokerService(
         {
             if (await items.GetAsync(context.ItemId, call.Cancellation) is not { } container)
                 return None;
+            if (flag == 122 && space?.IsInSpace(call.Session) == true && statics.Type(container.TypeId) is { GroupId: 365 } tower)
+            {
+                if (!await space.MayViewFromAsync(call.Session, container, call.Cancellation)) return None;
+                var contents = await items.InContainerAsync(container.Id, call.Cancellation);
+                return KeyVal(tower.Attributes.GetValueOrDefault(1233),
+                    await ships.VolumeOfAsync(contents.Where(item => item.Flag == 122), call.Cancellation));
+            }
             if (space is not null && space.IsInSpace(call.Session) &&
                 statics.Type(container.TypeId) is { CategoryId: 23, GroupId: CharacterShips.PosShipMaintenanceArrayGroup })
             {
@@ -1750,6 +1757,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 return await space.MoveAsync(call.Session, itemId, source, context.ItemId, quantity,
                     CharacterShips.FleetHangarFlag, call.Cancellation) is { } deposited ? InventoryWire.Id(deposited) : None;
             }
+            if (await TryDepotMoveAsync(call, context, source, [itemId], flag, quantity, bulk: false) is { } refitted)
+                return refitted;
             if (context.Kind == Kind.Ship && flag == CharacterShips.DroneBayFlag)
             {
                 return droneBays is not null
@@ -1961,6 +1970,16 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         var corporationDestination = context.Kind is Kind.Hangar or Kind.CorporationOffice
             && ItemFlags.IsCorporationHangar((int)flag);
         var personalHangarDestination = context.Kind is (Kind.Hangar or Kind.Structure) && flag == ItemFlags.Hangar;
+        if (context.Kind == Kind.Container && flag == 122 && space?.IsInSpace(call.Session) == true &&
+            context.SpaceContainerAtBind is { } tower && statics.Type(tower.TypeId)?.GroupId == 365)
+        {
+            foreach (var id in ids)
+                if (await space.MoveAsync(call.Session, id, source, context.ItemId, quantity, 122, call.Cancellation) is null)
+                    return None;
+            return PyBool.True;
+        }
+        if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
+            return refitted;
         if (flag != 0 && !CharacterShips.IsShipHoldFlag((int)flag) && !corporationDestination && !personalHangarDestination && !bayDestination)
             return None;
 

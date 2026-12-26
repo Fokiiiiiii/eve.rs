@@ -342,6 +342,7 @@ impl Scene {
                 && self
                     .session_of(effect.target_id)
                     .and_then(|target| self.apart(session, target))
+                    .or_else(|| self.starbase_range(session, effect.target_id))
                     .is_some_and(|apart| reach.share(apart).is_some())
         } else if let Some(Action::Tractor { range, .. }) = effect.action.as_ref() {
             // a tractor's target is a wreck or a can it holds the lock on, within reach

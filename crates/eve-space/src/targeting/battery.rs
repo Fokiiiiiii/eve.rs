@@ -26,6 +26,8 @@ pub(crate) struct Battery {
     pub(super) targeting: Targeting,
     /// The target the battery fires at (protocol 104); always one of its locked targets.
     pub(super) firing: Option<i64>,
+    pub(crate) shot: Option<(f64, f64)>,
+    next_shot: i64,
     /// The tower whose sentry policy drives the battery while no pilot holds it (protocol 106); `None` when it is not a sentry.
     pub(super) sentry_tower: Option<i64>,
 }
@@ -86,6 +88,8 @@ impl Battery {
             holder: None,
             targeting: Targeting::default(),
             firing: None,
+            shot: None,
+            next_shot: 0,
             sentry_tower: None,
         }
     }
@@ -498,6 +502,21 @@ impl Scene {
         }
         self.prune_sentry_pilots();
         self.sentry_pass(now);
+        let mut shots = Vec::new();
+        for battery in self.batteries.values_mut() {
+            if battery.online && battery.holder.is_none() && battery.sentry_tower.is_some()
+                && let (Some(target), Some((cycle_ms, damage))) = (battery.firing, battery.shot)
+                && now >= battery.next_shot && self.deployables.contains_key(&battery.id)
+            {
+                battery.next_shot = now.saturating_add((cycle_ms * 10_000.0).round() as i64);
+                shots.push((battery.id, target, damage));
+            }
+        }
+        for (id, target, damage) in shots {
+            let Some(session) = self.session_of(target) else { continue };
+            let weapon = self.deployables[&id].spec.charge_type_id;
+            out.extend(self.damage_ship_from_structure(None, id, weapon, (session, target), [damage * 0.25; 4], now));
+        }
         out
     }
 }

@@ -307,7 +307,7 @@ public class FitFittingTests
             Args = [new PyLong(ship), new PyInt(Ibis), Map(), new PyLong(Rig.Station), Py.KeyVal(("modulesByFlag", Map())), Map(), PyBool.True],
         }).AsTask());
         var payload = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal(("CustomNotify", "You must be within 3000 meters of an active Mobile Depot you own, or within 5000 meters of an accessible maintenance-bay ship or array, to refit in space."),
+        Assert.Equal(("CustomNotify", "You must be within 3000 meters of an active Mobile Depot you own to refit in space."),
             (error.Error.UserErrorMessage, ((PyStr)((PyDict)payload[1]).Entries[0].Value).Value));
     }
 

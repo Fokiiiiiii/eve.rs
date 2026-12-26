@@ -55,6 +55,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private readonly Func<long, ClientSession?>? _sessionOfCharacter;
     private readonly Action<ClientSession>? _requireMoveSettled;
     private readonly Action<string>? _log;
+    private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<long, Launched> _launched = new();
     private readonly ConcurrentDictionary<long, Launched> _recalling = new();
     /// <summary>The squadrons let go in space: their items stay there until they are scooped back or destroyed (the simulation keeps them).</summary>
@@ -73,7 +74,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private readonly CancellationToken _timerToken;
 
     public SpaceFighters(ISimulation? sim, CharacterShips ships, DogmaStatic statics, Func<ClientSession, int?> solarSystemOf, Action<string>? log = null,
-        Func<int, double?>? securityOf = null, Action<ClientSession>? requireMoveSettled = null, Func<long, ClientSession?>? sessionOfCharacter = null)
+        Func<int, double?>? securityOf = null, Action<ClientSession>? requireMoveSettled = null,
+        Func<long, ClientSession?>? sessionOfCharacter = null, TimeProvider? timeProvider = null)
     {
         _sim = sim;
         _timerToken = _timers.Token;
@@ -81,6 +83,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         _statics = statics;
         _solarSystemOf = solarSystemOf;
         _log = log;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _securityOf = securityOf;
         _sessionOfCharacter = sessionOfCharacter;
         _requireMoveSettled = requireMoveSettled;
@@ -138,7 +141,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 {
                     if (_refuels.TryGetValue(item.Id, out var window) && window.ShipId == shipId && window.TubeFlag == item.Flag
                         && window.Start > 0 && ShipOf(call.Session) == shipId
-                        && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < window.End)
+                        && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < window.End)
                         NotifyRefuel(call.Session, item.Flag, window);
                 }
             });
@@ -316,7 +319,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         var bomb = bombTypeId > 0 ? _statics.Type(bombTypeId) : null;
         var state = _slots.GetOrAdd((fighterId, slot), _ => new AbilitySlot());
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         if (state.Begin(now, entry.Charges) is { } refused)
         {
             return Describe(refused);
@@ -749,7 +752,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         lock (_refuelGate)
         {
-            if (_refuels.TryGetValue(inTube.Id, out var refuel) && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < refuel.End)
+            if (_refuels.TryGetValue(inTube.Id, out var refuel) && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < refuel.End)
                 return "That squadron is still refuelling.";
         }
         if (_solarSystemOf(session) is not { } system)
@@ -873,7 +876,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     private Dictionary<string, FighterSlotState> StoredSlots(Launched squadron)
     {
         var slots = new Dictionary<string, FighterSlotState>();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
         {
             if (!_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var state)) continue;
@@ -920,7 +923,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         var charges = new List<KeyValuePair<PyValue, PyValue>>();
         var cooldowns = new List<KeyValuePair<PyValue, PyValue>>();
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         foreach (var entry in FighterAbilityCatalogue.Default.SlotsOf(squadron.TypeId))
         {
             if (_slots.TryGetValue((squadron.FighterId, entry.SlotId), out var slot))
@@ -1093,7 +1096,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     {
         lock (_refuelGate)
         {
-            if (_refuels.TryGetValue(squadron.Id, out var window) && window.Start > 0 && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() < window.End)
+            if (_refuels.TryGetValue(squadron.Id, out var window) && window.Start > 0 && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < window.End)
             {
                 window.ShipId = shipId;
                 window.TubeFlag = tubeFlag;
@@ -1148,7 +1151,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         {
             if (duration > 0)
             {
-                window.Start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                window.Start = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                 window.End = window.Start + duration;
             }
             var pilot = squadron.Pilot;
@@ -1205,8 +1208,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     private async Task WaitForDeadlineAsync(long deadline)
     {
         long remaining;
-        while ((remaining = deadline - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) > 0)
-            await Task.Delay(TimeSpan.FromMilliseconds(remaining), _timerToken);
+        while ((remaining = deadline - _timeProvider.GetUtcNow().ToUnixTimeMilliseconds()) > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(remaining), _timeProvider, _timerToken);
         _timerToken.ThrowIfCancellationRequested();
     }
 

@@ -1242,14 +1242,7 @@ impl Scene {
             return Vec::new();
         }
         let Some(deployable) = self.deployables.remove(&deployable_id) else { return Vec::new() };
-        let stamp = self.next_stamp(at);
-        let actions = vec![payload::remove_ships(stamp, [deployable.id])];
-        deployable
-            .watchers
-            .iter()
-            .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
-            .map(|watcher| Self::update(*watcher, actions.clone()))
-            .collect()
+        self.depart(&deployable, false, at)
     }
 
     /// The host puts an online POS control tower's force field in its system (protocol 104): a ball of `radius` metres around `position`, whose harmonic is
@@ -1397,6 +1390,9 @@ impl Scene {
     /// A deployable is taken out of the scene: a bomb's explosion is played, and the pilots who were told of it are told it is gone.
     fn depart(&mut self, deployable: &Deployable, explode: bool, now: i64) -> Vec<Out> {
         if matches!(deployable.role, Role::ControlTower { .. }) {
+            self.structure_health.remove(&deployable.id);
+            self.batteries.remove(&deployable.id);
+            self.pending_sentry_bindings.remove(&deployable.id);
             self.forget_tower(deployable.id);
         }
         let stamp = self.next_stamp(now);
@@ -1577,7 +1573,7 @@ impl Scene {
                     }
                     out.extend(match structure {
                         Some(structure_id) => self.damage_ship_from_structure(
-                            deployable.launcher,
+                            Some(deployable.launcher),
                             structure_id,
                             deployable.module_type,
                             target,
@@ -1863,6 +1859,11 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         let Some(deployable) = self.deployables.get_mut(&deployable_id) else { return Vec::new() };
+        if recipient.is_none() && name == "posState" && matches!(deployable.slim_fields.get(&name), Some(SlimValue::Int(3)))
+            && value != SlimValue::Int(3) && let Some(health) = self.structure_health.get_mut(&deployable_id)
+        {
+            health.resume_recharge(at);
+        }
         let changed = if let Some(session) = recipient {
             if !deployable.watchers.contains(&session) {
                 return Vec::new();

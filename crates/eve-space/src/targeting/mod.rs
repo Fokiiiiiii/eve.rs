@@ -244,7 +244,10 @@ impl Scene {
             });
         }
         if let Some(container) = self.deployables.get(&target).filter(|deployed| {
-            deployed.role == crate::deployable::Role::SiteContainer && deployed.ends_at > now
+            (deployed.role == crate::deployable::Role::SiteContainer
+                || (matches!(deployed.role, crate::deployable::Role::ControlTower { .. })
+                    && self.structure_health.contains_key(&target)))
+                && deployed.ends_at > now
         }) {
             return Some(Subject {
                 id: target,
@@ -254,8 +257,8 @@ impl Scene {
                 type_id: container.spec.charge_type_id,
                 group_id: container.spec.group_id,
                 signature_radius: container.spec.radius,
-                state: DamageState::whole(0.0),
-                has_damage_state: false,
+                state: self.structure_health.get(&target).map_or(DamageState::whole(0.0), |h| h.state_at(now)),
+                has_damage_state: self.structure_health.contains_key(&target),
                 warping: false,
                 protected: false,
                 static_body: false,

@@ -241,6 +241,27 @@ impl Default for NpcIdentity {
     }
 }
 
+/// The one-shot shield component on a wormhole Drifter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurboShield {
+    Active,
+    Invulnerable(i64),
+    Resistive,
+    Discharging,
+    Depleted,
+}
+
+impl TurboShield {
+    pub fn mode(self) -> i64 {
+        match self {
+            Self::Active => 0,
+            Self::Invulnerable(_) => 1,
+            Self::Resistive | Self::Discharging => 2,
+            Self::Depleted => 3,
+        }
+    }
+}
+
 /// A ship in a scene: its spec and its motion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ship {
@@ -249,6 +270,7 @@ pub struct Ship {
     pub logos: Option<Vec<i64>>,
     /// Set for an NPC's ship.
     pub npc: Option<NpcIdentity>,
+    pub turbo_shield: Option<TurboShield>,
     pub position: Vec3,
     pub velocity: Vec3,
     /// A unit vector.
@@ -271,18 +293,7 @@ impl Ship {
         now: i64,
     ) -> Self {
         let health = Health::new(spec.vitals, spec.shield_recharge_ms, spec.condition, now);
-        Self {
-            spec,
-            kills: 0,
-            logos: None,
-            npc: None,
-            position,
-            velocity,
-            direction,
-            speed_fraction,
-            course,
-            health,
-        }
+        Self { spec, kills: 0, logos: None, npc: None, turbo_shield: None, position, velocity, direction, speed_fraction, course, health }
     }
 
     /// The same ship as an NPC's.

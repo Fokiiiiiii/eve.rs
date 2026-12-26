@@ -46,6 +46,27 @@ pub fn create_belt_rat_behavior_tree() -> BehaviorTree {
     )
 }
 
+pub(super) fn wormhole_drifter() -> BehaviorTree {
+    let target = group_primary_target();
+    selector()
+        .named("Wormhole Drifter")
+        .add(create_register_entity_role(ROLE_DPS))
+        .add(sequence()
+            .add(Node::class("WaitForTurboShieldState")
+                .with("turboShieldState", eve_behaviors::consts::TURBO_SHIELD_STATE_RESISTIVE))
+            .add(Node::class("IsBlackboardValueNotNone").with("valueAddress", &target))
+            .add(Node::class("AcquireTargetLock").with("selectedTargetAddress", &target))
+            .add(Node::class("ActivateSuperWeaponOnTarget").with("selectedTargetAddress", &target)))
+        .add(create_target_switching_behavior(TargetSwitching::default()))
+        .add(create_combat_behavior(Combat {
+            orbit_velocity: Value::Int(1500),
+            proximity_sensor_tags: Value::Tuple(vec![Value::Str(RAT_TAG.to_string())]),
+            ..Combat::default()
+        }))
+        .add(Node::class("WaitAction"))
+        .into_tree()
+}
+
 pub(super) fn create_concord_response_behavior_tree(offender: i64) -> BehaviorTree {
     let target = group_primary_target();
     selector()

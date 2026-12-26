@@ -16,7 +16,7 @@ fn policy() -> Message {
 }
 
 fn battery() -> Message {
-    Message::SentryBattery { battery_id: 1_050_000_001, solar_system_id: 30_000_001, tower_id: 1_060_000_001 }
+    Message::SentryBattery { battery_id: 1_050_000_001, solar_system_id: 30_000_001, tower_id: 1_060_000_001, shot: Some((3000.0, 120.0)) }
 }
 
 fn pilot() -> Message {
@@ -29,6 +29,7 @@ fn pilot() -> Message {
         security_status: Some(-4.9),
         standing: 0.0,
         at_war: false,
+        retaliate_until: 0,
     }
 }
 

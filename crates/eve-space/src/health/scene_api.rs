@@ -122,6 +122,9 @@ impl Scene {
         {
             return (Vec::new(), None);
         }
+        if self.pilots[&session].ship.turbo_shield.is_some() {
+            return self.damage_unresisted(ship_id, [amount, 0.0, 0.0, 0.0], now);
+        }
         let resistance_bonus = self.link_effects_active(session, now);
         let pilot = self.pilots.get_mut(&session).expect("the pilot is in the scene");
         let owner = pilot.ship.spec.character_id;
@@ -153,6 +156,14 @@ impl Scene {
             out.extend(self.tell_squadron_size(session, now));
         }
         (out, Some(applied))
+    }
+
+    pub(crate) fn set_turbo_shield(&mut self, session: SessionId, phase: crate::ship::TurboShield, now: i64) -> Vec<Out> {
+        let stamp = self.next_stamp(now);
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        pilot.ship.turbo_shield = Some(phase);
+        let change = crate::payload::ship_slim_item_change(stamp, &pilot.ship);
+        self.tell_all(session, vec![change])
     }
 
     fn damage_through(
@@ -191,6 +202,12 @@ impl Scene {
         let resistance_bonus = resisted && self.link_effects_active(session, now);
         let pilot = self.pilots.get_mut(&session).expect("the pilot is in the scene");
         let owner = pilot.ship.spec.character_id;
+        use crate::ship::TurboShield;
+        if matches!(pilot.ship.turbo_shield, Some(TurboShield::Invulnerable(_))) {
+            return (Vec::new(), None);
+        }
+        let overcharged = (pilot.ship.turbo_shield == Some(TurboShield::Active))
+            .then(|| pilot.ship.health.clone());
         let applied = if resistance_bonus || penalty > 0.0 {
             pilot.ship.health.apply_with_resistance_bonus(
                 now,
@@ -203,7 +220,17 @@ impl Scene {
         } else {
             pilot.ship.health.apply_unresisted(now, raw)
         };
-        let Some(applied) = applied else { return (Vec::new(), None) };
+        let Some(mut applied) = applied else { return (Vec::new(), None) };
+        let overload = overcharged.is_some() && applied.before.shield > 0.0 && applied.after.shield <= 0.0;
+        if let Some(mut original) = overcharged.filter(|_| overload) {
+            original.repair(now, crate::health::Layer::Shield, pilot.ship.spec.vitals.shield_capacity);
+            pilot.ship.health = original;
+            applied.after = pilot.ship.health.layers_at(now);
+            applied.taken.armor = 0.0;
+            applied.taken.structure = 0.0;
+            applied.armor_damage.1 = applied.armor_damage.0;
+            applied.destroyed = false;
+        }
         let mut out: Vec<Out> = Self::health_told(session, owner, ship_id, now, &applied.attribute_changes())
             .into_iter()
             .collect();
@@ -219,6 +246,9 @@ impl Scene {
             && let Some(subject) = self.subject(ship_id, now)
         {
             out.extend(self.announce_damage_state(&subject, now));
+        }
+        if overload {
+            out.extend(self.set_turbo_shield(session, TurboShield::Invulnerable(now + 3 * TICKS_PER_SECOND), now));
         }
         // a squadron that lost members is told its size (one with none left is destroyed, and told so)
         if !applied.destroyed {

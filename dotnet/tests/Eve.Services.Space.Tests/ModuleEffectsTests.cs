@@ -51,6 +51,22 @@ public class ModuleEffectsTests
         Assert.Contains(new Eve.Space.SimChange(module, 3, 45), effect.OffChanges);
     }
 
+    [Fact]
+    public void Breacher_control_reports_the_client_collection_and_expires_after_the_accepted_cycle()
+    {
+        const string name = "moduleBonusBreacherPodDamageControl";
+        var (snapshot, statics, module, ship) = Fixture(12916, name, EffectDef.Activation,
+            new Dictionary<int, double> { [73] = 12000, [9] = 45, [6257] = -75 });
+        var effect = ModulePackages.Of(snapshot, statics, module, name, 0, 1).Effect!;
+        var buffs = new ShipBuffs();
+        SpaceSessions.ApplyBreacherControl(buffs, ship, effect, 1000);
+        var state = Assert.Single(buffs.StateOf(ship, 4000));
+        Assert.Equal(2600, state.CollectionId);
+        Assert.Equal(-75, state.Value);
+        Assert.Equal(13000, state.ExpiresAtMs);
+        Assert.Empty(buffs.StateOf(ship, 13001));
+    }
+
     [Theory]
     [InlineData("microJumpPortalDrive", 25, 0)]
     [InlineData("microJumpPortalDriveCapital", 50, 4)]

@@ -3988,6 +3988,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
         modules: Vec::new(),
         closest_moon_id: 0,
         jump_bridge_destination: 0,
+        condition: None,
         vitals: crate::health::Vitals {
             shield_capacity: 1_000.0,
             armor_hp: 500.0,

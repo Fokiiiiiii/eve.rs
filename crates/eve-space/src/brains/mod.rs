@@ -30,6 +30,7 @@ use crate::ship::Ship;
 use crate::warp::PythonRandom;
 
 pub(crate) use rats::CONCORD_RESPONSE;
+pub(crate) const WORMHOLE_DRIFTER: &str = "wormhole drifter";
 pub use rats::{BELT_RAT, EMPIRE_SENTRY, MILITIA_GUARD, POCHVEN_NPC, POCHVEN_NPC_TAG, RAT_TAG};
 pub use world::SceneWorld;
 
@@ -123,6 +124,7 @@ pub(crate) struct Sensor {
     pub in_range: BTreeSet<i64>,
     /// The war faction the item fights for (0: none). It does not see the ships of its own side, nor the NPCs of no side; a pilot of no side it does.
     pub militia: i32,
+    pub prefer_capitals: bool,
 }
 
 /// The brains of a scene and what they share.
@@ -243,7 +245,8 @@ impl Brains {
         };
         let tree = match behavior {
             Concord(offender) => rats::create_concord_response_behavior_tree(offender),
-            Scripted(BELT_RAT) => rats::create_belt_rat_behavior_tree(),
+            Scripted(BELT_RAT | "wormhole avenger") => rats::create_belt_rat_behavior_tree(),
+            Scripted(WORMHOLE_DRIFTER) => rats::wormhole_drifter(),
             Scripted(MILITIA_GUARD) => rats::create_militia_guard_behavior_tree(),
             Scripted(EMPIRE_SENTRY) => rats::create_empire_sentry_behavior_tree(),
             Scripted(name) => {
@@ -285,6 +288,7 @@ impl Brains {
                     // the tag the behavior's tree listens for (`rats.rs`): a Pochven NPC's tree listens for its own
                     tags: vec![if pochven.is_some() { POCHVEN_NPC_TAG } else { RAT_TAG }.to_string()],
                     in_range: BTreeSet::new(),
+                    prefer_capitals: matches!(behavior, Scripted(WORMHOLE_DRIFTER | "wormhole avenger")),
                     militia: match behavior {
                         Scripted(MILITIA_GUARD) => ship.spec.war_faction_id,
                         _ => 0,

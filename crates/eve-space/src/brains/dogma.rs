@@ -181,6 +181,11 @@ impl Dogma for SceneWorld<'_> {
 
     /// An NPC's weapons are effects of its ship, so it is the ship's type that has them.
     fn type_has_effect(&self, type_id: i64, effect_id: i64) -> bool {
+        if effect_id == eve_behaviors::consts::EFFECT_ENTITY_SUPER_WEAPON {
+            return self.scene.pilots.values().any(|p| {
+                i64::from(p.ship.spec.type_id) == type_id && p.ship.turbo_shield.is_some()
+            });
+        }
         self.npc_weapons_of_type(type_id).any(|weapon| i64::from(weapon.effect_id) == effect_id)
             || self.scene.pilots.values().any(|pilot| {
                 i64::from(pilot.ship.spec.type_id) == type_id
@@ -321,6 +326,45 @@ impl Dogma for SceneWorld<'_> {
         repeat: i64,
         _context: &Value,
     ) -> WorldResult<()> {
+        if effect_id == Some(eve_behaviors::consts::EFFECT_ENTITY_SUPER_WEAPON) {
+            let session = self.session_of(module_id).ok_or_else(|| WorldError::Key(module_id.to_string()))?;
+            let ship = &self.scene.pilots[&session].ship;
+            if ship.turbo_shield != Some(crate::ship::TurboShield::Resistive) {
+                return Err(WorldError::User("NoSuchEffect".to_string()));
+            }
+            let damage = if ship.spec.type_id == 37_473 { 750_000.0 } else { 150_000.0 };
+            let effect = Effect {
+                module_id: -module_id,
+                module_type: ship.spec.type_id,
+                effect_id: eve_behaviors::consts::EFFECT_ENTITY_SUPER_WEAPON as i32,
+                fx: "effects.SuperWeaponAmarr".to_string(),
+                duration_ms: 6000.0,
+                capacitor_need: 0.0,
+                fallback_capacitor_need: 0.0,
+                repeat: 1,
+                target_id: target_id.unwrap_or(0),
+                action: Some(crate::modules::Action::Doomsday {
+                    delay_ms: 5000.0, damage: [damage / 4.0; 4], immobile_ms: 5000.0, no_jump_ms: 0.0,
+                }),
+                rules: Default::default(),
+                burns_fuel: false,
+                turret: None,
+                on: None,
+                off: None,
+                on_changes: Vec::new(),
+                off_changes: Vec::new(),
+            };
+            let told = self.scene.activate(session, effect, self.now);
+            let refused = told.iter().find_map(|out| match out {
+                Out::Refused { reason, .. } | Out::TargetRefused { reason, .. } => Some(*reason),
+                _ => None,
+            });
+            if refused.is_none() && let Some(pilot) = self.scene.pilots.get_mut(&session) {
+                pilot.ship.turbo_shield = Some(crate::ship::TurboShield::Discharging);
+            }
+            self.keep(told);
+            return refused.map_or(Ok(()), |reason| Err(WorldError::User(reason.to_string())));
+        }
         if let Some(effect_id) = effect_id
             && let Some((session, module_type, repair)) = self.self_repair_of_hull(module_id, effect_id)
         {

@@ -59,6 +59,7 @@ public sealed partial class SpaceContainers
         public string? PasswordSalt { get; init; }
         public string? PasswordHash { get; init; }
         public SentrySettings Sentry { get; init; } = new();
+        public Dictionary<long, long> RetaliateUntilMs { get; init; } = [];
         public TowerNotifications Notifications { get; init; } = new();
         public ProductionCycleState Production { get; init; } = new();
         public Dictionary<string, int> DeployFlags { get; init; } = new(StringComparer.Ordinal)

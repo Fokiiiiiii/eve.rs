@@ -1458,7 +1458,10 @@ public class InvBrokerTests
     {
         await using var rig = await Rig.CreateAsync();
         var space = new FakeSpace();
-        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations, Rig.Unused(rig.Source, rig.Items, new DogmaStatic([], [], [])), new DogmaStatic([], [], []), () => 1, space);
+        var statics = new DogmaStatic([], [], []);
+        var ships = Rig.Unused(rig.Source, rig.Items, statics);
+        ships.LockFittingDepotAsync = (_, _, _, _, _) => throw new InvalidOperationException("Loot All must not check depot fitting access.");
+        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations, ships, statics, () => 1, space);
         var ship = 9_988_400_000_001;
         var session = Rig.Session(station: null);
         session.Set("shipid", new PyLong(ship));

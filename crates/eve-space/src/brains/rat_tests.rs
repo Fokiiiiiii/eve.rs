@@ -336,6 +336,32 @@ fn a_player_who_has_just_undocked_is_not_attacked_while_the_protection_lasts_and
 }
 
 #[test]
+fn wormhole_drifter_overloads_once_warns_and_then_hits_its_locked_target() {
+    let mut scene = scene_with_a_player();
+    let place = place_near(&mut scene, 8_000.0);
+    let mut spec = rat_spec();
+    spec.type_id = 37_473;
+    spec.vitals.shield_capacity = 1000.0;
+    let mut identity = rat_identity(30_000.0);
+    identity.combat.weapons[0].turret.raw_damage = [0.01; 4];
+    let (rat, _) = scene.spawn_npc_with_behavior(spec, identity, place, "wormhole drifter", LATER).unwrap();
+    run(&mut scene, LATER, 20);
+    let at = LATER + 21 * SECOND;
+    let (_, hit) = scene.damage(RAT_SHIP, [1e6; 4], at);
+    assert!(!hit.unwrap().destroyed);
+    assert!(scene.damage(RAT_SHIP, [1e6; 4], at + SECOND).1.is_none());
+    let warning = run(&mut scene, at, 6);
+    assert!(scene.brains().unwrap().faults(rat).is_empty());
+    assert!(actions_named(&warning, "OnSpecialFX").iter().any(|args| {
+        format!("{args:?}").contains("SuperWeapon")
+    }), "phase {:?}", scene.pilots[&rat].ship.turbo_shield);
+    assert!(scene.contains(PLAYER));
+    let shot = run(&mut scene, at + 7 * SECOND, 10);
+    assert!(shot.iter().any(|out| matches!(out, Out::Destroyed { killer_ship: Some(RAT_SHIP), .. })));
+    assert!(scene.damage(RAT_SHIP, [1e6; 4], at + 18 * SECOND).1.unwrap().destroyed);
+}
+
+#[test]
 fn lowsec_security_status_loss_makes_station_sentries_lock_and_fire() {
     let mut lowsec = (*system()).clone();
     lowsec.security = 0.4;

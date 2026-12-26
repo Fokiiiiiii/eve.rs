@@ -133,6 +133,7 @@ public sealed partial class SpaceContainers
                         record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius, record.ActivateAtMs <= now,
                         record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId)))
                         return;
+                    await PlaceStarbaseHealthAsync(record, CancellationToken.None);
                     await RestoreControlTowerSlimStateAsync(record, CancellationToken.None);
                     if (record.Kind == StarbaseModuleKind)
                         await RestoreBatteryHolderlessAsync(record.DeployableId, CancellationToken.None);

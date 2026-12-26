@@ -539,9 +539,12 @@ impl Scene {
             if effect.target_id <= 0 {
                 return vec![Out::Refused { session, command: CODE, reason: "NO_TARGET" }];
             }
-            let Some(target) = self.session_of(effect.target_id) else {
+            let target = self.session_of(effect.target_id);
+            let repair_range = matches!(what, Remote::Repair { .. })
+                .then(|| self.starbase_range(session, effect.target_id)).flatten();
+            if target.is_none() && repair_range.is_none() {
                 return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_FOUND" }];
-            };
+            }
             let self_capacitor_boost = matches!(what, Remote::Transfer { .. })
                 && self.pilots.get(&session).is_some_and(|pilot| effect.target_id == pilot.ship.spec.ship_id);
             let self_sensor_boost = effect.self_sensor_boost(pilot.ship.spec.ship_id);
@@ -551,13 +554,13 @@ impl Scene {
             {
                 return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_LOCKED" }];
             }
-            let apart = self.apart(session, target).unwrap_or(f64::INFINITY);
+            let apart = target.and_then(|id| self.apart(session, id)).or(repair_range).unwrap_or(f64::INFINITY);
             if reach.share(apart).is_none() {
                 return vec![Out::TargetRefused {
                     session,
                     command: CODE,
                     reason: "TARGET_OUT_OF_RANGE",
-                    target_type: self.pilots[&target].ship.spec.type_id,
+                    target_type: target.map_or_else(|| self.deployables[&effect.target_id].spec.charge_type_id, |id| self.pilots[&id].ship.spec.type_id),
                     desired_range: reach.farthest(),
                     actual_distance: apart,
                 }];

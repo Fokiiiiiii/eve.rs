@@ -1666,6 +1666,41 @@ fn a_link_that_completes_near_the_last_tick_holds_without_overflow() {
     );
 }
 
+#[test]
+fn a_starbase_uses_one_ball_and_freezes_its_layers_until_the_host_ends_reinforcement() {
+    let (mut scene, now) = crowd();
+    let mut unit = crate::scene::tests::structure_placement(&scene, now);
+    unit.group_id = 365;
+    unit.type_id = 12_235;
+    unit.status.state = 220;
+    let id = unit.structure_id;
+    scene.place_control_tower(crate::link::DisruptorPlacement {
+        deployable_id: id, solar_system_id: unit.solar_system_id, name: unit.name.clone(),
+        type_id: unit.type_id, group_id: unit.group_id, position: unit.position, radius: unit.radius,
+        range: 0.0, active: true, owner_id: unit.owner_id, corporation_id: 0, alliance_id: 0, ship_id: 0,
+    }, now);
+    scene.place_structure(unit.clone(), now);
+    assert!(scene.structure_body(id).is_none());
+    assert!(scene.struck_structure(id));
+    let (hit, amount) = scene.damage_structure_from(id, [800.0, 0.0, 0.0, 0.0], now, 7);
+    assert_eq!(amount, Some(800.0));
+    assert!(hit.iter().any(|event| matches!(event, Out::StructureDamaged {
+        attack: Some(crate::link::StructureAttack { state: 220, aggressor_id: 7, .. }), ..
+    })));
+    scene.set_slim_field(id, "posState".into(), SlimValue::Int(3), now);
+    unit.status.state = 221;
+    scene.place_structure(unit, now);
+    assert_eq!(scene.structure_health[&id].state_at(now).shield, 0.25);
+    assert!(scene.damage_structure(id, [1e6; 4], now + SECOND).is_empty());
+    assert!(scene.starbase_range(A, id).is_none());
+    scene.set_slim_field(id, "posState".into(), SlimValue::Int(4), now + SECOND);
+    assert!(scene.starbase_range(A, id).is_some());
+    let hit = scene.damage_structure(id, [1e6; 4], now + SECOND);
+    assert!(hit.iter().any(|event| matches!(event, Out::StructureDamaged {
+        depleted: Some(crate::health::Layer::Structure), ..
+    })));
+}
+
 /// A tower that goes out of space takes its sentry policy, its field's access and what the host knows of its pilots with it.
 #[test]
 fn a_tower_that_goes_out_of_space_takes_its_policy_access_and_pilots_with_it() {
@@ -1716,6 +1751,7 @@ fn a_tower_that_goes_out_of_space_takes_its_policy_access_and_pilots_with_it() {
             security_status: Some(0.0),
             standing: 0.0,
             at_war: false,
+            retaliate_until: 0,
         }),
     );
     scene.deployables.get_mut(&tower_id).unwrap().ends_at = t;

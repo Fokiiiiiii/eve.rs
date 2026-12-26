@@ -11,7 +11,7 @@ namespace Eve.Services.Inventory;
 
 /// <summary>
 /// (<see cref="CharacterShips.MoveAsync"/>), so the rules, the notifications and the persistence are the same. A piece that cannot go is the reply.
-/// Not ported (DEVIATIONS "Track S1: fitting a docked ship"): the space-loot and structure access checks, other in-space fitting providers, and replacement of occupied slots in space.
+/// In space, the active ship uses its own cargo and the pilot's available fitting depot.
 /// </summary>
 public sealed partial class InvBrokerService
 {
@@ -282,6 +282,70 @@ public sealed partial class InvBrokerService
         return None;
     }
 
+    private async Task<PyValue?> TryDepotMoveAsync(ServiceCall call, Context context, long source, IReadOnlyList<long> ids,
+        int? flag, long? quantity, bool bulk)
+    {
+        if (ships?.LockFittingDepotAsync is null || space is null || !space.IsInSpace(call.Session) ||
+            call.Session.CharacterId is not { } pilot || call.Session.GetInt("shipid") is not { } ship ||
+            context.Kind is not (Kind.Ship or Kind.Container) ||
+            (context.ItemId != ship && source != ship) || source == space.SolarSystemOf(call.Session))
+            return null;
+
+        var ct = call.Cancellation;
+        var fromShip = source == ship;
+        var toShip = context.ItemId == ship;
+        var autoFit = toShip && flag is null or 0 && (fromShip || call.Kwarg("flag") is not null);
+        var refit = toShip && (flag == CharacterShips.DroneBayFlag || flag is { } slot && Slots.IsSlotFlag(slot));
+        if (!fromShip)
+        {
+            // Ordinary loot goes through the space container provider.
+            if ((!refit && !autoFit) || await items.GetAsync(source, ct) is not { } container)
+                return null;
+            await statics.EnsureTypesAsync([container.TypeId], ct);
+            if (statics.Type(container.TypeId)?.GroupId != 1246) // SDE group: Mobile Depot
+                return null;
+        }
+        if (!refit)
+        {
+            foreach (var item in await items.GetManyAsync(ids, ct))
+            {
+                if (item.LocationId != source || item.OwnerId != pilot) continue;
+                if (fromShip && (Slots.IsSlotFlag(item.Flag) || item.Flag == CharacterShips.DroneBayFlag))
+                    refit = true;
+                if (autoFit)
+                {
+                    await statics.EnsureTypesAsync([item.TypeId], ct);
+                    if (statics.Type(item.TypeId) is { } type && Slots.FamilyOfType(type) is not null)
+                        refit = true;
+                }
+            }
+        }
+        if (!refit) return null;
+        if (context.Kind == Kind.Ship && !toShip)
+            throw MachoErrors.ThrowUserError("CannotLoadFittingInSpace");
+
+        var outcomes = new List<ShipChanged>();
+        try
+        {
+            foreach (var id in ids)
+            {
+                var outcome = await ships.MoveAsync(pilot, id, source, context.ItemId, flag, quantity, ct, depotRefit: true);
+                if (outcome is ShipRefused refused) throw ShipErrors.Of(refused, statics);
+                if (outcome is not ShipChanged changed) throw MachoErrors.ThrowUserError("CannotLoadFittingInSpace");
+                outcomes.Add(changed);
+            }
+        }
+        finally
+        {
+            if (outcomes.Count > 0)
+            {
+                ShipNotifications.SendBatch(call.Session, pilot, outcomes, DogmaRow, Py.FileTimeFromUnixMs(nowUnixMs()));
+                await space.RefreshShipNameAsync(call.Session, ship, CancellationToken.None);
+            }
+        }
+        return bulk ? PyBool.True : InventoryWire.Id(outcomes[0].ItemId);
+    }
+
     [Method("FitFitting")]
     public async ValueTask<PyValue> FitFitting(ServiceCall call)
     {
@@ -328,7 +392,7 @@ public sealed partial class InvBrokerService
         var station = docked ?? context.ItemId;
         if (docked is null && (space is null || call.Session.GetInt("shipid") != context.ItemId ||
             !await space.HasDepotFittingAsync(call.Session, call.Cancellation)))
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be within 3000 meters of an active Mobile Depot you own, or within 5000 meters of an accessible maintenance-bay ship or array, to refit in space.")));
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be within 3000 meters of an active Mobile Depot you own to refit in space.")));
         if (docked is not null && !await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
         {
             return new PyList([]);
@@ -384,7 +448,7 @@ public sealed partial class InvBrokerService
         async Task<(long Quantity, long ItemId)> PlaceAsync(long itemId, long typeId, long flag, long want,
             Func<ItemType, bool>? allowed, bool replaceOccupiedSlot = false)
         {
-            if (await items.GetAsync(itemId, ct) is not { } item || item.TypeId != typeId || item.LocationId != source || item.OwnerId != character)
+            if (await items.GetAsync(itemId, ct) is not { } item || item.TypeId != typeId || (docked is not null && item.LocationId != source) || item.OwnerId != character)
             {
                 return (0, 0);
             }
@@ -395,8 +459,9 @@ public sealed partial class InvBrokerService
                 return (0, 0);
             }
             var quantity = item.Singleton ? 1 : Math.Min(want, item.Quantity);
-            var outcome = await ships.MoveAsync(character, itemId, source, context.ItemId, (int)flag, item.Singleton ? null : quantity, ct,
-                replacementTypeId: docked is not null && replaceOccupiedSlot ? item.TypeId : null);
+            var outcome = await ships.MoveAsync(character, itemId, docked is null ? item.LocationId : source, context.ItemId,
+                (int)flag, item.Singleton ? null : quantity, ct, replacementTypeId: replaceOccupiedSlot ? item.TypeId : null,
+                depotRefit: docked is null);
             if (outcome is not ShipChanged changed)
             {
                 return (0, 0);
@@ -447,7 +512,7 @@ public sealed partial class InvBrokerService
                             placedItemId = placement.ItemId;
                             var remainder = await items.GetAsync(itemId, ct);
                             if (remainder is null || remainder.TypeId != typeId || remainder.OwnerId != character
-                                || remainder.LocationId != source || remainder.Singleton || remainder.Quantity <= 0)
+                                || (docked is not null && remainder.LocationId != source) || remainder.Singleton || remainder.Quantity <= 0)
                                 list.Remove(itemId);
                         }
                         else

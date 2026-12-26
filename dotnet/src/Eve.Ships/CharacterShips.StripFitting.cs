@@ -64,11 +64,13 @@ public sealed partial class CharacterShips
     }
 
     private async Task<ItemMoved> MoveFittingToHangarAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, Item ship, Item item, CancellationToken token)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Item ship, Item item, CancellationToken token, bool toCargo = false)
     {
-        await items.MoveAsync(connection, transaction, item.Id, ship.LocationId, ItemFlags.Hangar, token);
+        var destination = toCargo ? ship.Id : ship.LocationId;
+        var flag = toCargo ? CargoFlag : ItemFlags.Hangar;
+        await items.MoveAsync(connection, transaction, item.Id, destination, flag, token);
         await modules.SetAsync(connection, transaction, item.Id, ItemState.Offline, token);
         await modules.RemoveFromWeaponBanksAsync(connection, transaction, ship.Id, item.Id, token);
-        return new ItemMoved(item with { LocationId = ship.LocationId, Flag = ItemFlags.Hangar }, ship.Id, item.Flag, item.OwnerId);
+        return new ItemMoved(item with { LocationId = destination, Flag = flag }, ship.Id, item.Flag, item.OwnerId);
     }
 }

@@ -176,7 +176,11 @@ impl Scene {
         let Some(pilot) = self.pilots.get(&session) else {
             return Err(GiveError::Unknown(name.to_string()));
         };
-        let ship = pilot.ship.clone();
+        let mut ship = pilot.ship.clone();
+        if name == crate::brains::WORMHOLE_DRIFTER {
+            ship.turbo_shield = Some(crate::ship::TurboShield::Active);
+            self.pilots.get_mut(&session).unwrap().ship.turbo_shield = ship.turbo_shield;
+        }
         let system_id = i64::from(self.system().id);
         let group = group.unwrap_or_else(|| self.new_entity_group());
 

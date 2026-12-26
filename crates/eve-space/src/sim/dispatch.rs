@@ -2364,9 +2364,12 @@ impl Sim {
                 }
                 Vec::new()
             }
-            Message::SentryBattery { battery_id, solar_system_id, tower_id } => {
+            Message::SentryBattery { battery_id, solar_system_id, tower_id, shot } => {
                 if let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id)) {
                     scene.bind_sentry_battery(battery_id, tower_id);
+                    if let Some(battery) = scene.batteries.get_mut(&battery_id) {
+                        battery.shot = shot;
+                    }
                 }
                 Vec::new()
             }
@@ -2379,6 +2382,7 @@ impl Sim {
                 security_status,
                 standing,
                 at_war,
+                retaliate_until,
             } => {
                 let scene_key = SceneKey::solar_system(solar_system_id);
                 if !self.scenes.contains_key(&scene_key)
@@ -2398,6 +2402,7 @@ impl Sim {
                                 security_status,
                                 standing,
                                 at_war,
+                                retaliate_until,
                             }),
                         );
                     }

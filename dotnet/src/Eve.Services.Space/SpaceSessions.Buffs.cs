@@ -75,7 +75,7 @@ public sealed partial class SpaceSessions
         }
         try
         {
-            await BuffStore.SaveAsync(shipId, [.. Buffs.InputsOf(shipId, nowMs).Select(input => new ShipBuffRecord(input.CollectionId, input.Value, input.ExpiresAtMs))]);
+            await BuffStore.SaveAsync(shipId, [.. Buffs.InputsOf(shipId, nowMs).Where(input => input.CollectionId != BreacherDisplay.Id).Select(input => new ShipBuffRecord(input.CollectionId, input.Value, input.ExpiresAtMs))]);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
@@ -98,6 +98,15 @@ public sealed partial class SpaceSessions
         {
             _log?.Invoke($"the expired buffs were not taken out of the record: {error.Message}");
         }
+    }
+
+    // Rust already applies attribute 6257 for this cycle. DBuff 2600 only drives the HUD.
+    private static readonly BuffCollection BreacherDisplay = new(2600, "BPDC Damage Received Percentage", true, []);
+
+    internal static void ApplyBreacherControl(ShipBuffs buffs, long shipId, SimEffect effect, long now)
+    {
+        var strength = effect.OnChanges.Single(change => change.ItemId == effect.ModuleId && change.AttributeId == 6257);
+        buffs.Apply(shipId, BreacherDisplay, strength.Value, now, effect.DurationMs);
     }
 
     /// <summary>A ship that enters a grid is told the buffs it carries (the simulation tells its pilot the state, OnDbuffUpdated). Nothing is sent without a buff.</summary>

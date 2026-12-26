@@ -2568,6 +2568,82 @@ public class ControlTowerHostTests
     private const int ForceFieldType = 16_103, ForceFieldGroup = 411;
 
     /// <summary>An online control tower at a moon of <see cref="LowSecSystem"/>, with the pilot that manages it (the fuel test's path).</summary>
+    [PgFact]
+    public async Task A_battery_hit_into_hull_stays_offline_until_repaired_and_explicitly_restarted()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, towerId) = await OnlineTowerAsync(rig);
+        var tower = (await rig.Deployed.GetAsync(towerId))!;
+        var type = rig.Statics.Type(await PlayerControlledBatteryTypeAsync(rig))!;
+        long id;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            id = await rig.Items.CreateAsync(connection, transaction, new NewItem(type.TypeId, tower.OwnerId,
+                tower.SolarSystemId, CharacterShips.InSpaceFlag, 1, true));
+            await rig.Deployed.SaveAsync(connection, transaction, tower with
+            {
+                DeployableId = id, Kind = SpaceContainers.StarbaseModuleKind, TypeId = type.TypeId,
+                GroupId = type.GroupId, Name = type.Name, ControlTowerId = towerId,
+            });
+            await rig.Deployed.SetTowerStateAsync(connection, transaction, id, "online");
+            await transaction.CommitAsync();
+        }
+        await rig.Containers.StarbaseDamageAsync(new SimStructureDamaged(id, 0, false,
+            new SimStructureAttack(0, 220, 0, 0, 0.8)), CancellationToken.None);
+        Assert.Equal("offline", await rig.Deployed.TowerStateAsync(id));
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync(tower.SolarSystemId);
+        Assert.Contains(rig.Sim.Heard, row => row is SimSetSlimField { FieldName: "incapacitated", Value: SimSlimBool { Value: true } });
+        await rig.Containers.StarbaseDamageAsync(new SimStructureDamaged(id, 0, false,
+            new SimStructureAttack(0, 222, 0, 0, 1)), CancellationToken.None);
+        Assert.Equal(1, (await rig.Deployed.GetAsync(id))!.HullFraction);
+        Assert.Equal("offline", await rig.Deployed.TowerStateAsync(id));
+        Assert.Contains(rig.Sim.Heard, row => row is SimSetSlimField { FieldName: "incapacitated", Value: SimSlimBool { Value: false } });
+    }
+
+    [PgFact]
+    public async Task Tower_spends_only_its_strontium_bay_once_and_restores_the_reinforced_shield()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, id) = await OnlineTowerAsync(rig);
+        var tower = (await rig.Deployed.GetAsync(id))!;
+        await FuelAsync(rig, id, 16275, 50, tower.OwnerId);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(16275, tower.OwnerId, id, 122, 800));
+            await transaction.CommitAsync();
+        }
+        var hit = new SimStructureDamaged(id, 0, false, new SimStructureAttack(0, 220, 0.2, 1, 1));
+        await rig.Containers.StarbaseDamageAsync(hit, CancellationToken.None);
+        await rig.Containers.StarbaseDamageAsync(hit, CancellationToken.None);
+        var saved = (await rig.Deployed.GetAsync(id))!;
+        Assert.Equal(rig.Now + 2 * HourMs, saved.ReinforcedUntilMs);
+        Assert.Equal(0.25, saved.ShieldFraction);
+        Assert.Equal(50, await BayAsync(rig, id, 16275));
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync(tower.SolarSystemId);
+        Assert.Contains(rig.Sim.Heard, m => m is SimPlaceStructure { Status.State: 221, Condition.ShieldCharge: 0.25 });
+        rig.Now = saved.ReinforcedUntilMs;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Containers.StarbaseDamageAsync(hit, CancellationToken.None);
+        Assert.Equal(0.2, (await rig.Deployed.GetAsync(id))!.ShieldFraction);
+        await rig.Containers.StarbaseDamageAsync(new SimStructureDamaged(id, 1, false,
+            new SimStructureAttack(0, 220, 0, 0.6, 1)), CancellationToken.None);
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+        var lethal = new SimStructureDamaged(id, 3, false, new SimStructureAttack(0, 220, 0, 0, 0));
+        await rig.Containers.StarbaseDamageAsync(lethal, CancellationToken.None);
+        await rig.Containers.StarbaseDamageAsync(lethal, CancellationToken.None);
+        Assert.Null(await rig.Deployed.GetAsync(id));
+        Assert.Null(await rig.Items.GetAsync(id));
+        var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), row => row.LauncherId == id);
+        Assert.Equal(186, wreck.GroupId);
+        Assert.Equal(33538, wreck.Kind.TypeId);
+        Assert.Equal(wreck.Kind.TypeId, (await rig.Items.GetAsync(wreck.WreckId))!.TypeId);
+        Assert.NotNull(await rig.SpaceItems.GetAsync(wreck.WreckId));
+    }
+
     private static async Task<(ClientSession Session, long Tower)> OnlineTowerAsync(Rig rig)
     {
         var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);

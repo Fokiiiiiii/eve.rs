@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 124;
+    public const ushort ProtocolVersion = 125;
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1547,7 +1547,7 @@ public static partial class SimCodec
                 {
                     var battery = r.I64();
                     var solarSystem = r.I32();
-                    message = new SimSentryBattery(battery, solarSystem, r.I64());
+                    message = new SimSentryBattery(battery, solarSystem, r.I64(), r.Remaining == 0 ? 0 : r.F64(), r.Remaining == 0 ? 0 : r.F64());
                     break;
                 }
             case Kind.SentryPilot:
@@ -1561,7 +1561,7 @@ public static partial class SimCodec
                     var standing = r.F64();
                     if (!double.IsFinite(standing)) throw new SimLinkException(SimLinkError.BadValue, "bad sentry pilot standing");
                     var atWar = ReadFlag(ref r, "sentry pilot war");
-                    message = new SimSentryPilot(tower, solarSystem, ship, corporation, alliance, securityStatus, standing, atWar);
+                    message = new SimSentryPilot(tower, solarSystem, ship, corporation, alliance, securityStatus, standing, atWar, r.Remaining == 0 ? 0 : r.I64());
                     break;
                 }
             case Kind.BatteryTargets:
@@ -1743,7 +1743,7 @@ public static partial class SimCodec
                         throw new SimLinkException(SimLinkError.BadValue, "bad structure");
                     }
                     message = new SimPlaceStructure(structure, system, name, type, group, position, radius, owner, corporation, alliance, health, status, planet,
-                        modules, closestMoonId, jumpBridgeDestination);
+                        modules, closestMoonId, jumpBridgeDestination, r.Remaining == 0 ? null : ReadCondition(ref r));
                     break;
                 }
             case Kind.SetStructureMoonMiningState:
@@ -1862,7 +1862,7 @@ public static partial class SimCodec
                     if (r.Remaining > 0)
                     {
                         attack = new SimStructureAttack(r.I64(), r.I32(), r.F64(), r.F64(), r.F64());
-                        if (attack.AggressorId <= 0 || !(attack.Shield is >= 0 and <= 1
+                        if (attack.AggressorId < 0 || (attack.AggressorId == 0 && attack.State is not (210 or 212 or 220 or 222)) || !(attack.Shield is >= 0 and <= 1
                             && attack.Armor is >= 0 and <= 1 && attack.Hull is >= 0 and <= 1))
                             throw new SimLinkException(SimLinkError.BadValue, "structure attack");
                     }

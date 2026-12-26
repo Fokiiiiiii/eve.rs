@@ -593,6 +593,12 @@ public sealed partial class SpaceSessions
             {
                 await _ships.BurnOutModuleAsync(characterId, moduleId, cancellationToken).ConfigureAwait(false);
             }
+            if (string.Equals(effectName, Effects.TypeAttributeResistanceEffect.BreacherControl, StringComparison.OrdinalIgnoreCase))
+            {
+                var now = _nowUnixMs();
+                ApplyBreacherControl(Buffs, pilot.ShipId, package, now);
+                TellEnteredBuffs(id, pilot.ShipId, now);
+            }
             if (attack && _npcShips.GetValueOrDefault(package.TargetId)?.TrafficRole is not null)
                 Announce(Homefront.HomefrontChange.Topic, new Homefront.HomefrontChange(pilot.SolarSystemId, package.TargetId, characterId, 0, 0, null), $"ship:{package.TargetId}");
             AnnounceModeChange(pilot, snapshot, moduleId, started: true);

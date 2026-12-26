@@ -5,8 +5,7 @@
 //!
 //! The policy is the stored sentry settings (moonmining.py:1128-1137). The rules follow `evaluateSentryTargetPolicy` in EveJS
 //! starbaseDefenseController.js: the owner corporation and its alliance are never named; war is checked first and applies in high security;
-//! the standing and security-status thresholds apply only outside high security. Not in this slice: the status-drop receipt (no Host source
-//! yet) and NPC ships (they have no pilot facts, so they are not chosen). A pilot with no facts is not a target. An offline tower or battery
+//! the standing and security-status thresholds apply only outside high security. The host timestamps retaliation. An offline tower or battery
 //! lets go of the sentry's locks. A battery with a holder is never touched here.
 use super::battery::apply_fire;
 use super::*;
@@ -37,16 +36,17 @@ pub(crate) struct SentryPilot {
     pub(crate) security_status: Option<f64>,
     pub(crate) standing: f64,
     pub(crate) at_war: bool,
+    pub(crate) retaliate_until: i64,
 }
 
 /// Whether `policy` names `pilot`: the rule of `evaluateSentryTargetPolicy`, without the position and visibility checks the scene makes.
-fn names(policy: &SentryPolicy, pilot: &SentryPilot) -> bool {
+pub(super) fn names(policy: &SentryPolicy, pilot: &SentryPilot, now: i64) -> bool {
     let own = pilot.corporation_id == policy.owner_corporation_id
         || (policy.owner_alliance_id != 0 && pilot.alliance_id == policy.owner_alliance_id);
     if own {
         return false;
     }
-    if policy.war && pilot.at_war {
+    if (policy.war && pilot.at_war) || pilot.retaliate_until > now {
         return true;
     }
     if policy.high_security {
@@ -102,7 +102,7 @@ impl Scene {
         let mut named: Vec<(f64, i64)> = self
             .sentry_pilots
             .range((policy.tower_id, i64::MIN)..=(policy.tower_id, i64::MAX))
-            .filter(|(_, pilot)| names(policy, pilot))
+            .filter(|(_, pilot)| names(policy, pilot, now))
             .filter_map(|(_, pilot)| {
                 let subject = self.subject(pilot.ship_id, now)?;
                 self.battery_check(battery, &subject).ok()?;

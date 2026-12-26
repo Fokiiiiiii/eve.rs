@@ -310,9 +310,10 @@ public sealed partial class SpaceContainers
         var activateAt = tower || starbaseModule ? NeverAnchored : now + anchoringDelayMs;
         var lifetime = inhibitor ? InhibitorLifetime : observatory ? ObservatoryLifetime : beacon ? BeaconLifetime(item.TypeId) : LifetimeOf(item.TypeId);
         var expiresAt = tower || starbaseModule ? NeverExpires : now + (long)lifetime.TotalMilliseconds;
-        await _deployed.SaveAsync(new DeployedRecord(
+        var placed = new DeployedRecord(
             deployable.Id, inhibitor ? InhibitorKind : beacon ? BeaconKind : observatory ? ObservatoryKind : tower ? ControlTowerKind : starbaseModule ? StarbaseModuleKind : DisruptorKind, system, type.Name, item.TypeId, type.GroupId, position, radius, deployable.OwnerId, corporation,
-            alliance, shipId, expiresAt, activateAt, range), cancellationToken);
+            alliance, shipId, expiresAt, activateAt, range);
+        await _deployed.SaveAsync(placed, cancellationToken);
         if (tower || starbaseModule)
             await _deployed.SetTowerStateAsync(deployable.Id, TowerUnanchored, cancellationToken);
         if (inhibitor)
@@ -330,16 +331,11 @@ public sealed partial class SpaceContainers
             _sim.PlaceObservatory(new SimPlaceObservatory(
                 deployable.Id, system, type.Name, item.TypeId, type.GroupId, position, radius, anchoringDelayMs <= 0, character, corporation, alliance, shipId));
         }
-        else if (tower)
+        else if (tower || starbaseModule)
         {
             _sim.PlaceControlTower(new SimPlaceControlTower(
                 deployable.Id, system, type.Name, item.TypeId, type.GroupId, position, radius, false, deployable.OwnerId, corporation, alliance, shipId));
-            SetControlTowerSlimState(deployable.Id, StructureUnanchored, null);
-        }
-        else if (starbaseModule)
-        {
-            _sim.PlaceControlTower(new SimPlaceControlTower(
-                deployable.Id, system, type.Name, item.TypeId, type.GroupId, position, radius, false, deployable.OwnerId, corporation, alliance, shipId));
+            await PlaceStarbaseHealthAsync(placed, cancellationToken);
             SetControlTowerSlimState(deployable.Id, StructureUnanchored, null);
         }
         else
@@ -517,6 +513,11 @@ public sealed partial class SpaceContainers
         }
         if (record.Kind is ControlTowerKind or StarbaseModuleKind)
         {
+            if (record.Kind == ControlTowerKind && record.ReinforcedUntilMs > 0 && record.ReinforcedUntilMs <= _nowUnixMs())
+            {
+                await SynchronizeControlTowerSlimStateAsync(deployableId, cancellationToken);
+                return;
+            }
             var towerState = await _deployed.TowerStateAsync(deployableId, cancellationToken);
             if (towerState != TowerAnchoring || record.ActivateAtMs == NeverAnchored || record.ActivateAtMs > _nowUnixMs())
                 return;

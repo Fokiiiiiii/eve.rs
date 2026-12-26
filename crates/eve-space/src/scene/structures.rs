@@ -187,6 +187,27 @@ impl Scene {
     /// Puts a structure in space where the host placed it (protocol 59): a body of the system, told to those who see it. Given once; one already
     /// in space only refreshes its jump bridge destination.
     pub(crate) fn place_structure(&mut self, placement: StructurePlacement, now: i64) -> Vec<Out> {
+        // A POS already owns its deployable ball and slim fields. Attach only the combat layers.
+        if self.deployables.get(&placement.structure_id).is_some_and(|unit| {
+            matches!(unit.role, crate::deployable::Role::ControlTower { .. })
+        }) {
+            let health = self.structure_health.entry(placement.structure_id).or_insert_with(|| {
+                let mut health = StructureHealth::new(
+                    placement.vitals, placement.shield_recharge_ms, placement.limits, now,
+                );
+                if let Some(condition) = placement.condition {
+                    health.restore(condition, now);
+                }
+                health
+            });
+            if placement.status.state == 221 {
+                health.reinforce_at_quarter_shield(now);
+                if let Some(subject) = self.subject(placement.structure_id, now) {
+                    return self.announce_damage_state(&subject, now);
+                }
+            }
+            return Vec::new();
+        }
         if let Some(index) = self.structure_index(placement.structure_id) {
             let destination = placement.jump_bridge_destination;
             if !matches!(&self.system.bodies[index].detail,
@@ -213,8 +234,11 @@ impl Scene {
         {
             health.set_layer(placement.status.state, now);
         }
+        if let Some(condition) = placement.condition {
+            health.restore(condition, now);
+        }
         if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
-            health.reinforce_depot(now);
+            health.reinforce_at_quarter_shield(now);
         }
         if placement.type_id == SKYHOOK_SILO_TYPE {
             health.set_silo_shield(1.0, now);
@@ -302,9 +326,17 @@ impl Scene {
         let body = &self.system.bodies[index];
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
+            && body.group_id == MOBILE_DEPOT_GROUP
+            && previous.state == ARMOR_REINFORCE && status.state == ARMOR_VULNERABLE
+            && let Some(health) = self.structure_health.get_mut(&structure_id)
+        {
+            health.resume_recharge(at);
+        }
+        if let Detail::Structure { status: previous, .. } = &body.detail
+            && body.group_id != MOBILE_DEPOT_GROUP
             && (if body.type_id == SKYHOOK_SILO_TYPE {
                 status.state == SHIELD_VULNERABLE
-            } else if reinforced_once(body.group_id) || body.group_id == MOBILE_DEPOT_GROUP {
+            } else if reinforced_once(body.group_id) {
                 previous.state != status.state
                     && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
             } else {
@@ -417,6 +449,37 @@ impl Scene {
         self.damage_structure_from(structure_id, raw, now, 0).0
     }
 
+    pub(crate) fn starbase_range(&self, session: SessionId, target: i64) -> Option<f64> {
+        let unit = self.deployables.get(&target)?;
+        let pilot = self.pilots.get(&session)?;
+        if !self.structure_health.contains_key(&target)
+            || matches!(unit.slim_fields.get("posState"), Some(crate::link::SlimValue::Int(3)))
+        {
+            return None;
+        }
+        Some((crate::deployable::distance(unit.position, pilot.ship.position)
+            - unit.spec.radius - pilot.ship.spec.radius).max(0.0))
+    }
+
+    pub(crate) fn starbase_update(&mut self, id: i64, source: i64, now: i64, repaired: bool) -> Vec<Out> {
+        let Some(subject) = self.subject(id, now) else { return Vec::new() };
+        let state = self.structure_health[&id].state_at(now);
+        let mut out = self.announce_damage_state(&subject, now);
+        out.push(Out::StructureDamaged {
+            structure_id: id,
+            depleted: if state.structure <= 0.0 { Some(Layer::Structure) } else { None },
+            over_threshold: false,
+            attack: Some(StructureAttack {
+                aggressor_id: source,
+                state: if repaired { 222 } else { 220 },
+                shield: state.shield,
+                armor: state.armor,
+                hull: state.structure,
+            }),
+        });
+        out
+    }
+
     pub(crate) fn damage_structure_from(
         &mut self,
         structure_id: i64,
@@ -424,6 +487,17 @@ impl Scene {
         now: i64,
         aggressor_id: i64,
     ) -> (Vec<Out>, Option<f64>) {
+        if let Some(unit) = self.deployables.get(&structure_id)
+            && matches!(unit.role, crate::deployable::Role::ControlTower { .. })
+        {
+            if matches!(unit.slim_fields.get("posState"), Some(crate::link::SlimValue::Int(3))) {
+                return (Vec::new(), None);
+            }
+            let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
+            let Some(hit) = health.apply(now, raw) else { return (Vec::new(), None) };
+            let taken = hit.taken.shield + hit.taken.armor + hit.taken.structure;
+            return (self.starbase_update(structure_id, aggressor_id, now, false), Some(taken));
+        }
         let Some(index) = self.structure_index(structure_id) else {
             return (Vec::new(), None);
         };
@@ -478,7 +552,7 @@ impl Scene {
             && health.state_at(now).shield <= 0.25
         {
             // The depot's vulnerable shield layer ends at 25%. Discard overkill before a second hit can land.
-            health.reinforce_depot(now);
+            health.reinforce_at_quarter_shield(now);
             hit.taken.shield = (before - 0.25) * health.health_snapshot().vitals().shield_capacity;
             hit.taken.armor = 0.0;
             hit.taken.structure = 0.0;
@@ -506,6 +580,25 @@ impl Scene {
             }
         }
         let applied = Some(hit.taken.shield + hit.taken.armor + hit.taken.structure);
+        if let Some(state) = depot_state {
+            let after = health.state_at(now);
+            let attack = StructureAttack {
+                aggressor_id,
+                state,
+                shield: after.shield,
+                armor: after.armor,
+                hull: after.structure,
+            };
+            return (
+                vec![Out::StructureDamaged {
+                    structure_id,
+                    depleted: hit.emptied.last().copied(),
+                    over_threshold: hit.over_threshold,
+                    attack: Some(attack),
+                }],
+                applied,
+            );
+        }
         if hit.emptied.is_empty() {
             let attack = attack_state.zip(before).and_then(|(state, before)| {
                 let after = health.state_at(now);

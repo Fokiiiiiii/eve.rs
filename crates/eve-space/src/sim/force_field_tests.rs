@@ -278,6 +278,7 @@ fn a_sentry_pilot_with_no_ship_id_changes_nothing() {
             security_status: Some(0.0),
             standing: 0.0,
             at_war: false,
+            retaliate_until: 0,
         }),
     );
     let told = sim
@@ -291,6 +292,7 @@ fn a_sentry_pilot_with_no_ship_id_changes_nothing() {
                 security_status: None,
                 standing: 0.0,
                 at_war: false,
+                retaliate_until: 0,
             },
             NOON,
         )

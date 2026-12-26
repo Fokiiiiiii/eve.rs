@@ -239,7 +239,7 @@ public sealed partial class CharacterShips
         {
             return null;
         }
-        if (containerDestination && snapshot.Ship.Flag != ItemFlags.Hangar)
+        if (containerDestination && where != AmmoWhere.Space && snapshot.Ship.Flag != ItemFlags.Hangar)
         {
             return null;
         }
@@ -531,14 +531,16 @@ public sealed partial class CharacterShips
     /// </summary>
     public Task<ShipOutcome> UnloadAmmoInSpaceAsync(
         long characterId, long shipId, long moduleId, long destinationLocationId, int? destinationFlag, long? quantity, GunRounds gun, CancellationToken cancellationToken = default) =>
-        WithFreshRowsAsync(() => UnloadAmmoOnceAsync(characterId, shipId, [moduleId], destinationLocationId, destinationFlag, quantity, AmmoWhere.Space, gun, cancellationToken));
+        UnloadAmmoInSpaceBatchAsync(characterId, shipId, [moduleId], destinationLocationId, destinationFlag, quantity,
+            new Dictionary<long, GunRounds> { [moduleId] = gun }, cancellationToken);
 
     /// <summary>Unloads a grouped request after the simulation reports each running gun's actual rounds.</summary>
     public Task<ShipOutcome> UnloadAmmoInSpaceBatchAsync(
         long characterId, long shipId, IReadOnlyList<long> moduleIds, long destinationLocationId, int? destinationFlag, long? quantity,
         IReadOnlyDictionary<long, GunRounds> moduleRounds, CancellationToken cancellationToken = default) =>
         WithFreshRowsAsync(() => UnloadAmmoOnceAsync(characterId, shipId, moduleIds, destinationLocationId, destinationFlag, quantity,
-            AmmoWhere.Space, null, cancellationToken, moduleRounds: moduleRounds));
+            AmmoWhere.Space, null, cancellationToken, destinationOwnerId: characterId,
+            containerDestination: destinationLocationId != shipId, moduleRounds: moduleRounds));
 
     private async Task<ShipOutcome> UnloadAmmoOnceAsync(
         long characterId, long shipId, IReadOnlyList<long> moduleIds, long destinationLocationId, int? destinationFlag, long? quantity, AmmoWhere where, GunRounds? gun,
@@ -561,8 +563,10 @@ public sealed partial class CharacterShips
                 || await items.LockAndGetAsync(connection, transaction, destinationLocationId, cancellationToken) is not { } destination
                 || destination.OwnerId != ownerId || !destination.Singleton || destination.Quantity != 1
                 || !await IsCargoContainerItemAsync(destination, cancellationToken)
-                || !await IsOwnedContainerAtStationAsync(connection, transaction, destination, ownerId,
-                    work.Snapshot.Ship.LocationId, cancellationToken))
+                || !(where == AmmoWhere.Space
+                    ? await IsFittingDepotAsync(connection, transaction, destination, work.Snapshot, cancellationToken)
+                    : await IsOwnedContainerAtStationAsync(connection, transaction, destination, ownerId,
+                        work.Snapshot.Ship.LocationId, cancellationToken)))
             {
                 return new NothingHappened();
             }
@@ -687,7 +691,7 @@ public sealed partial class CharacterShips
     private async Task<bool> IsCargoContainerItemAsync(Item item, CancellationToken cancellationToken)
     {
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
-        return statics.Type(item.TypeId) is { } type && IsCargoContainerType(type);
+        return statics.Type(item.TypeId) is { } type && (IsCargoContainerType(type) || type.GroupId == 1246 && item.Flag == InSpaceFlag);
     }
 
     private async Task<bool> IsOwnedContainerAtStationAsync(
@@ -709,6 +713,11 @@ public sealed partial class CharacterShips
         return false;
     }
 
+    private async Task<bool> IsFittingDepotAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item container, ShipSnapshot snapshot, CancellationToken ct) =>
+        container.OwnerId == snapshot.Ship.OwnerId && statics.Type(container.TypeId)?.GroupId == 1246 &&
+        LockFittingDepotAsync is { } authorize && await authorize(connection, transaction, snapshot.Ship, container.Id, ct) is not null;
+
     private async Task<bool> IsAmmoContainerBesideShipAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, Item container, long ownerId, ShipSnapshot snapshot,
         CancellationToken cancellationToken)
@@ -716,6 +725,8 @@ public sealed partial class CharacterShips
         if (snapshot.Ship.Flag == ItemFlags.Hangar)
             return await IsOwnedContainerAtStationAsync(connection, transaction, container, ownerId,
                 snapshot.Ship.LocationId, cancellationToken);
+        if (container.LocationId == snapshot.Ship.LocationId)
+            return await IsFittingDepotAsync(connection, transaction, container, snapshot, cancellationToken);
 
         var current = container;
         var seen = new HashSet<long>();

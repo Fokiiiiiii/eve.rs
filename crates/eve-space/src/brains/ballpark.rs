@@ -176,6 +176,16 @@ impl SceneWorld<'_> {
         if sensor.militia != 0 {
             seen.retain(|&ship| self.is_against(sensor.militia, ship));
         }
+        if sensor.prefer_capitals && let Some(sizes) = &self.scene.field_capital_size_by_type {
+            let capital = |ship: &i64| {
+                self.session_of(*ship).and_then(|id| self.scene.pilots.get(&id)).is_some_and(|pilot| {
+                    pilot.ship.npc.is_none() && sizes.get(&pilot.ship.spec.type_id) == Some(&true)
+                })
+            };
+            if seen.iter().any(capital) {
+                seen.retain(capital);
+            }
+        }
         seen
     }
 
@@ -247,6 +257,11 @@ impl SceneWorld<'_> {
 }
 
 impl Ballpark for SceneWorld<'_> {
+    fn turbo_shield_is_state(&self, item_id: i64, state: i64) -> Option<bool> {
+        let shield = self.scene.pilots.get(&self.session_of(item_id)?)?.ship.turbo_shield?;
+        Some(shield.mode() == state && shield != crate::ship::TurboShield::Discharging)
+    }
+
     fn update_slim_item_field(&mut self, item_id: i64, name: &str, value: TaskValue) {
         self.set_slim_field(item_id, name, &value);
     }
@@ -528,7 +543,7 @@ impl Ballpark for SceneWorld<'_> {
     ) -> Option<ProximitySensor> {
         self.state.sensors.insert(
             item_id,
-            Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new(), militia: 0 },
+            Sensor { type_id, detection_range, tags: Vec::new(), in_range: BTreeSet::new(), militia: 0, prefer_capitals: false },
         );
         self.invalidate_proximity();
         self.sensor_of(item_id)

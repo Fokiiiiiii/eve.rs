@@ -1838,6 +1838,7 @@ impl Message {
                     modules,
                     closest_moon_id,
                     jump_bridge_destination,
+                    condition: if r.data.is_empty() { None } else { Some(read_condition(&mut r)?) },
                 }))
             }
             kind::STRUCTURE_DAMAGED => {
@@ -1860,7 +1861,7 @@ impl Message {
                         armor: r.f64()?,
                         hull: r.f64()?,
                     };
-                    if attack.aggressor_id <= 0
+                    if attack.aggressor_id < 0 || (attack.aggressor_id == 0 && !matches!(attack.state, 210 | 212 | 220 | 222))
                         || [attack.shield, attack.armor, attack.hull]
                             .iter()
                             .any(|fraction| !(0.0..=1.0).contains(fraction))
@@ -3038,7 +3039,16 @@ impl Message {
                 let battery_id = r.i64()?;
                 let solar_system_id = r.i32()?;
                 let tower_id = r.i64()?;
-                Message::SentryBattery { battery_id, solar_system_id, tower_id }
+                let shot = if r.data.is_empty() {
+                    None
+                } else {
+                    let (cycle, damage) = (r.f64()?, r.f64()?);
+                    if !cycle.is_finite() || cycle <= 0.0 || !damage.is_finite() || damage < 0.0 {
+                        return Err(DecodeError::BadValue("battery shot"));
+                    }
+                    Some((cycle, damage))
+                };
+                Message::SentryBattery { battery_id, solar_system_id, tower_id, shot }
             }
             kind::SENTRY_PILOT => {
                 let tower_id = r.i64()?;
@@ -3061,6 +3071,7 @@ impl Message {
                     security_status,
                     standing,
                     at_war,
+                    retaliate_until: if r.data.is_empty() { 0 } else { r.i64()? },
                 }
             }
             kind::SHIP_FORCE_FIELD_PASSWORD => {

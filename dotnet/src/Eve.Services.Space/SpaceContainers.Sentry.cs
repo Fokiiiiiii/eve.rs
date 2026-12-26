@@ -82,7 +82,22 @@ public sealed partial class SpaceContainers
                         _log?.Invoke($"sentry battery {module.DeployableId} of tower {towerId} was not placed: {placed.Reason}");
                         continue;
                     }
-                    if (!await _sim.QueueOneWayAsync(new SimSentryBattery(module.DeployableId, system, batteryOnline ? towerId : 0), cancellationToken).ConfigureAwait(false))
+                    var type = _statics.Type(module.TypeId)!;
+                    var cycle = type.Attributes.GetValueOrDefault(51, 5000);
+                    var multiplier = type.Attributes.GetValueOrDefault(64, 1);
+                    var damage = 0d;
+                    if (batteryOnline)
+                    {
+                        var contents = await _items.InContainerAsync(module.DeployableId, cancellationToken);
+                        await _statics.EnsureTypesAsync(contents.Select(item => item.TypeId), cancellationToken);
+                        var ammo = contents.Select(item => _statics.Type(item.TypeId)).FirstOrDefault(row => row?.CategoryId == 8);
+                        if (ammo is not null)
+                            damage = multiplier * new[] { 114, 116, 117, 118 }.Sum(attribute => ammo.Attributes.GetValueOrDefault(attribute));
+                        else if (type.Attributes.ContainsKey(64))
+                            damage = 100 * multiplier;
+                    }
+                    if (!await _sim.QueueOneWayAsync(new SimSentryBattery(module.DeployableId, system, batteryOnline ? towerId : 0,
+                        damage > 0 ? cycle : 0, damage), cancellationToken).ConfigureAwait(false))
                         return;
                 }
                 finally
@@ -103,8 +118,10 @@ public sealed partial class SpaceContainers
                         continue;
                     var facts = await SentryPilotFactsOf(new SentryFactsRequest(characterId, tower.OwnerId, tower.AllianceId, sentry.UseAllianceStandings),
                         cancellationToken).ConfigureAwait(false);
+                    var deadline = configuration.RetaliateUntilMs.GetValueOrDefault(characterId);
+                    var retaliate = sentry.StatusDrop && deadline > _nowUnixMs() ? Py.FileTimeFromUnixMs(deadline) : 0;
                     if (facts is not null && !await _sim.QueueOneWayAsync(new SimSentryPilot(towerId, system, shipId, facts.CorporationId,
-                        facts.AllianceId, facts.SecurityStatus, facts.Standing, facts.AtWar), cancellationToken).ConfigureAwait(false))
+                        facts.AllianceId, facts.SecurityStatus, facts.Standing, facts.AtWar, retaliate), cancellationToken).ConfigureAwait(false))
                         return;
                 }
             }

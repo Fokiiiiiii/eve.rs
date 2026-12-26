@@ -1642,11 +1642,13 @@ private static void WriteStructureDamageCorrelation(
                 break;
             case SimSentryBattery m:
                 w.U8(Kind.SentryBattery); w.I64(m.BatteryId); w.I32(m.SolarSystemId); w.I64(m.TowerId);
+                if (m.CycleMs > 0) { w.F64(m.CycleMs); w.F64(m.Damage); }
                 break;
             case SimSentryPilot m:
                 if (!double.IsFinite(m.Standing)) throw new ArgumentException("The sentry standing must be finite.", nameof(m));
                 w.U8(Kind.SentryPilot); w.I64(m.TowerId); w.I32(m.SolarSystemId); w.I64(m.ShipId); w.I64(m.CorporationId); w.I64(m.AllianceId);
                 WriteOptionalNumber(w, m.SecurityStatus); w.F64(m.Standing); w.U8((byte)(m.AtWar ? 1 : 0));
+                if (m.RetaliateUntil > 0) w.I64(m.RetaliateUntil);
                 break;
             case SimShipForceFieldPassword m:
                 w.U8(Kind.ShipForceFieldPassword); w.U64(m.SessionId); w.I64(m.TowerId); w.I32(m.SolarSystemId);
@@ -1786,6 +1788,7 @@ private static void WriteStructureDamageCorrelation(
                 WriteStructureModules(w, m.Modules ?? Array.Empty<SimStructureModule>());
                 w.I64(m.ClosestMoonId);
                 w.I32(m.JumpBridgeDestination);
+                if (m.Condition is { } restored) WriteCondition(w, restored);
                 break;
             case SimSetStructureMoonMiningState m:
                 if (m.SolarSystemId <= 0 || m.StructureId <= 0 || m.ClosestMoonId < 0)

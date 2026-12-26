@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 124;
+pub const PROTOCOL_VERSION: u16 = 125;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 
 /// A battlefield's capture point the host puts in space (protocol 77): a ball the pilots of its system see. Its factions (the attacker and the
@@ -362,6 +362,7 @@ pub struct StructurePlacement {
     /// The refinery moon its Standup Moon Drill aims at; zero means no profile is set.
     pub closest_moon_id: i64,
     pub jump_bridge_destination: i32,
+    pub condition: Option<crate::health::Condition>,
 }
 
 /// A player hit that begins an attack on the structure's active layer.
@@ -1240,6 +1241,7 @@ pub enum Message {
         battery_id: i64,
         solar_system_id: i32,
         tower_id: i64,
+        shot: Option<(f64, f64)>,
     },
     /// What the host knows of a pilot's ship toward a tower's policy (protocol 106); `ship_id` 0 forgets every pilot of the tower. No answer.
     SentryPilot {
@@ -1251,6 +1253,7 @@ pub enum Message {
         security_status: Option<f64>,
         standing: f64,
         at_war: bool,
+        retaliate_until: i64,
     },
     GetAbyssalParticipantPose {
         request_id: u64,

@@ -243,6 +243,38 @@ public sealed partial class CharacterShips
         if (wasActiveShip && (!replaceActiveShip || ship.TypeId == CapsuleTypeId || character.SolarSystemId != solarSystemId))
             return null;
 
+        var lost = await DestroySpaceItemAsync(connection, transaction, ship, wreckTypeId, seed, cancellationToken);
+        Item? capsule = null;
+        if (wasActiveShip)
+        {
+            var capsuleId = await items.CreateAsync(connection, transaction,
+                new NewItem(CapsuleTypeId, ownerCharacterId, ship.LocationId, InSpaceFlag, 1, true), cancellationToken);
+            capsule = new Item(capsuleId, CapsuleTypeId, ownerCharacterId, ship.LocationId, InSpaceFlag, 1, true, null);
+            await characters.SetShipAsync(connection, transaction, ownerCharacterId, capsuleId, cancellationToken);
+            await WriteTransitionAsync(connection, transaction,
+                new ShipTransitionEvent("ship-destroyed", ownerCharacterId, ship.Id, capsuleId,
+                    ship.LocationId, InSpaceFlag, ship.LocationId, InSpaceFlag), cancellationToken);
+        }
+        var result = lost with
+        {
+            Capsule = capsule,
+            Character = wasActiveShip && capsule is not null ? character with { ShipId = capsule.Id } : character,
+        };
+        if (inTransaction is not null)
+            await inTransaction(connection, transaction, result, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await modules.SetShipConditionAsync(ship.Id, ShipCondition.Full, cancellationToken);
+        await modules.SetModuleConditionsAsync(
+            result.Changes.Where(change => change.Destroyed).ToDictionary(change => change.Item.Id, _ => ModuleCondition.Untouched),
+            cancellationToken);
+        return result;
+    }
+
+    /// <summary>Resolve the locked inventory tree and wreck in the caller's destruction transaction.</summary>
+    public async Task<AbandonedShipDeath> DestroySpaceItemAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item ship, int? wreckTypeId, string seed, CancellationToken cancellationToken)
+    {
+        var ownerCharacterId = ship.OwnerId;
         Item? wreck = null;
         if (wreckTypeId is { } type)
         {
@@ -287,30 +319,7 @@ public sealed partial class CharacterShips
         }
 
         await items.DeleteAsync(connection, transaction, ship.Id, cancellationToken);
-        Item? capsule = null;
-        if (wasActiveShip)
-        {
-            var capsuleId = await items.CreateAsync(connection, transaction,
-                new NewItem(CapsuleTypeId, ownerCharacterId, ship.LocationId, InSpaceFlag, 1, true), cancellationToken);
-            capsule = new Item(capsuleId, CapsuleTypeId, ownerCharacterId, ship.LocationId, InSpaceFlag, 1, true, null);
-            await characters.SetShipAsync(connection, transaction, ownerCharacterId, capsuleId, cancellationToken);
-            await WriteTransitionAsync(connection, transaction,
-                new ShipTransitionEvent("ship-destroyed", ownerCharacterId, ship.Id, capsuleId,
-                    ship.LocationId, InSpaceFlag, ship.LocationId, InSpaceFlag), cancellationToken);
-        }
-        var result = new AbandonedShipDeath(ship, wreck, changes, capsule)
-        {
-            Character = wasActiveShip && capsule is not null ? character with { ShipId = capsule.Id } : character,
-            KillmailItems = outcome.Items.Select(ShipDeathItemOf).ToArray(),
-        };
-        if (inTransaction is not null)
-            await inTransaction(connection, transaction, result, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        await modules.SetShipConditionAsync(ship.Id, ShipCondition.Full, cancellationToken);
-        await modules.SetModuleConditionsAsync(
-            changes.Where(change => change.Destroyed).ToDictionary(change => change.Item.Id, _ => ModuleCondition.Untouched),
-            cancellationToken);
-        return result;
+        return new AbandonedShipDeath(ship, wreck, changes) { KillmailItems = outcome.Items.Select(ShipDeathItemOf).ToArray() };
     }
 
     /// <summary>

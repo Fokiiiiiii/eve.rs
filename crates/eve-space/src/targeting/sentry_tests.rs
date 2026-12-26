@@ -8,6 +8,55 @@ const TOWER: i64 = 1_060_000_001;
 const OWNER_CORPORATION: i64 = 98_000_001;
 const RIVAL_CORPORATION: i64 = 98_000_002;
 
+#[test]
+fn retaliation_expires_and_never_overrides_the_owner_exclusion() {
+    let rules = policy(None, None);
+    let mut attacker = pilot(ship_id(B), 0.0);
+    attacker.retaliate_until = 500;
+    assert!(super::sentry::names(&rules, &attacker, 499));
+    assert!(!super::sentry::names(&rules, &attacker, 500));
+    attacker.corporation_id = OWNER_CORPORATION;
+    assert!(!super::sentry::names(&rules, &attacker, 499));
+}
+
+#[test]
+fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
+    let (mut scene, now) = sentry_scene(2);
+    let p = beside_a(&scene, 1_000.0);
+    scene.place_control_tower(crate::link::DisruptorPlacement {
+        deployable_id: BATTERY,
+        solar_system_id: scene.solar_system_id(),
+        name: "Battery".to_string(),
+        type_id: 16_338,
+        group_id: 449,
+        position: [p.x, p.y, p.z],
+        radius: 100.0,
+        range: 0.0,
+        active: true,
+        owner_id: OWNER_CORPORATION,
+        corporation_id: OWNER_CORPORATION as i32,
+        alliance_id: 0,
+        ship_id: 0,
+    }, now);
+    scene.batteries.get_mut(&BATTERY).unwrap().shot = Some((5000.0, 40.0));
+    scene.set_sentry_policy(policy(None, None));
+    let mut attacker = pilot(ship_id(B), 0.0);
+    attacker.retaliate_until = now + 210 * SECOND;
+    scene.set_sentry_pilot(TOWER, Some(attacker));
+    let first = settle_twice(&mut scene, now);
+    let at = now + 200 * SECOND;
+    let left = scene.pilots[&B].ship.health.state_at(at).shield;
+    assert!(left < 1.0);
+    assert_eq!(scene.pilots[&A].ship.health.state_at(at).shield, 1.0);
+    assert!(first.iter().any(|out| matches!(out, Out::Notify { session: B, name: "OnDamageMessage", .. })));
+    scene.settle_batteries(at + SECOND);
+    assert!(scene.pilots[&B].ship.health.state_at(at + SECOND).shield >= left);
+    scene.settle_batteries(at + 5 * SECOND);
+    assert!(scene.pilots[&B].ship.health.state_at(at + 5 * SECOND).shield < left);
+    scene.settle_batteries(at + 10 * SECOND);
+    assert!(scene.batteries[&BATTERY].firing.is_none());
+}
+
 fn policy(standing: Option<f64>, security_status: Option<f64>) -> SentryPolicy {
     SentryPolicy {
         tower_id: TOWER,
@@ -29,6 +78,7 @@ fn pilot(ship: i64, standing: f64) -> SentryPilot {
         security_status: Some(0.0),
         standing,
         at_war: false,
+        retaliate_until: 0,
     }
 }
 

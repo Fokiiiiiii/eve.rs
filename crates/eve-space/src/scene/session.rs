@@ -75,6 +75,7 @@ impl Scene {
             let mut spec = state.spec;
             spec.radius = radius;
             let ship = crate::ship::Ship {
+                turbo_shield: None,
                 spec,
                 kills: 0,
                 logos: None,

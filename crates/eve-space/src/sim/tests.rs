@@ -1154,7 +1154,16 @@ fn a_mobile_depot_reinforces_at_quarter_shield_then_loses_protection() {
     depot.position = [p.x + ship.spec.radius + 50.0 + 2_500.0, p.y, p.z];
     depot.status = crate::world::StructureStatus { state: 210, ..Default::default() };
     let id = depot.structure_id;
+    scene.place_structure(depot.clone(), NOON);
+    let partial = scene.damage_structure(id, [100.0, 0.0, 0.0, 0.0], NOON);
+    let [Out::StructureDamaged { attack: Some(snapshot), depleted: None, .. }] = &partial[..] else {
+        panic!("a non-depleting hit must reach the host");
+    };
+    assert_eq!(snapshot.shield, 0.9);
+    depot.condition = Some(scene.structure_health[&id].condition_at(NOON));
+    scene.remove_structure(id, NOON);
     scene.place_structure(depot, NOON);
+    assert_eq!(scene.structure_health[&id].state_at(NOON).shield, 0.9);
     assert!((scene.distance_to_site_container(SESSION, id, NOON).unwrap() - 2_500.0).abs() < 0.001);
     let body = scene.structure_body(id).unwrap();
     assert_eq!(body.category_id, 22);

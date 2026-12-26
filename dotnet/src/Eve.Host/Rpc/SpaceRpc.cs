@@ -59,7 +59,9 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.HackingService = hackingMgr;
         // the containers of the sites are the site content's (the space's SiteContainerHacks, set by the space composition)
         hackingSite.Find = (characterId, containerId, cancellationToken) =>
-            homefront is { } operations && spaceSessions?.HomefrontSystemOf(containerId) is { } system
+            characterSessions.Of(characterId) is { } pilot && spaceSessions?.SolarSystemOf(pilot) is >= 34_000_000 and <= 34_999_999
+            ? FindVoidRelicAsync(pilot, containerId, cancellationToken)
+            : homefront is { } operations && spaceSessions?.HomefrontSystemOf(containerId) is { } system
             ? operations.FindNodeAsync(system, containerId, cancellationToken)
             : spaceSessions?.HackableContainers is { } hacks
             ? hacks.FindAsync(containerId, cancellationToken)
@@ -67,6 +69,8 @@ internal sealed partial class CharacterServicesComposition
         hackingSite.Reserve = async (session, target, reservationId, cancellationToken) =>
         {
             // HackingAttempts owns mutual exclusion. Revalidate the node generation before opening the board.
+            if (target.VoidInstanceId > 0)
+                return await FindVoidRelicAsync(session, target.ItemId, cancellationToken) == target;
             if (target.HomefrontInstanceId > 0)
                 return homefront is { } operations && await operations.FindNodeAsync((int)target.SolarSystemId, target.ItemId, cancellationToken) == target;
             return spaceSessions?.HackableContainers is { } hacks
@@ -75,7 +79,9 @@ internal sealed partial class CharacterServicesComposition
         hackingSite.Released = (reservationId, cancellationToken) => spaceSessions?.HackableContainers is { } hacks
             ? hacks.ReleaseReservationAsync(reservationId, cancellationToken)
             : ValueTask.CompletedTask;
-        hackingSite.Settle = (session, target, reservationId, won, cancellationToken) => target.HomefrontInstanceId > 0 && homefront is { } operations
+        hackingSite.Settle = (session, target, reservationId, won, cancellationToken) => target.VoidInstanceId > 0
+            ? SettleVoidRelicAsync(session, target, won, cancellationToken)
+            : target.HomefrontInstanceId > 0 && homefront is { } operations
             ? operations.SettleNodeAsync(target, session.CharacterId ?? 0, won, cancellationToken)
             : spaceSessions?.HackableContainers is { } hacks
             ? hacks.EndedAsync(target, reservationId, won, session.CharacterId ?? 0, cancellationToken)

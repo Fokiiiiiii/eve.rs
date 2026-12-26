@@ -129,6 +129,12 @@ internal sealed partial class CharacterServicesComposition
                 new SimAbyssalBoundaryDamagePoint(75_000, 778.55),
             ],
             15_000);
+        if (run.Data.Plan.VoidSpace is not null)
+        {
+            var gate = request.Entities.Single(e => e.Role == AbyssalEntityRole.Gate).Position;
+            boundary = new SimAbyssalBoundaryProfile([gate.X, gate.Y, gate.Z], 55_000, 1_000,
+                [new SimAbyssalBoundaryDamagePoint(0, 0)], AbyssalContentRuntime.VoidDurationMs);
+        }
         var sceneSpec = new SimAbyssalSceneSpec(
             scene,
             new SimAbyssalEnvironmentProfile([], []),
@@ -146,7 +152,7 @@ internal sealed partial class CharacterServicesComposition
         {
             var position = new[] { entity.Position.X, entity.Position.Y, entity.Position.Z };
 
-            var direction = entity.Role == AbyssalEntityRole.Cloud
+            var direction = entity.Role == AbyssalEntityRole.Cloud || entity.Position == center
                 ? new[] { 0d, 1d, 0d }
                 : AbyssalRoomSpawnPlanner.DirectionToward(entity.Position, center);
             switch (entity.Role)
@@ -168,7 +174,7 @@ internal sealed partial class CharacterServicesComposition
                         break;
                     var reply = await space.SpawnAbyssalNpcAsync(
                         request.ContentId, scene, entity.EntityId, entity.TypeId, position, direction,
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken, run.Data.Plan.VoidSpace is null ? null : plan.EnvironmentObjects.Single(o => o.Key == entity.PlanKey).AggressionRange).ConfigureAwait(false);
                     if (reply.Error is not null)
                         throw new InvalidOperationException($"Abyssal NPC {entity.EntityId} could not be spawned: {reply.Error}");
                     break;
@@ -233,7 +239,7 @@ internal sealed partial class CharacterServicesComposition
         return new AbyssalRunState(instance.Id, instance.State, instance.ExpiresMs, data);
     }
 
-    private async Task<bool> IsCommittedAbyssalEndGateAsync(Eve.Services.ClientSession session, long markerId, CancellationToken ct)
+    private async Task<bool> IsCommittedAbyssalEndGateAsync(Eve.Services.ClientSession session, long markerId, CancellationToken ct, bool isVoid)
     {
         var characterId = session.CharacterId;
         var shipId = spaceSessions?.ShipIdOf(session);
@@ -248,7 +254,7 @@ internal sealed partial class CharacterServicesComposition
         {
             var data = JsonSerializer.Deserialize<AbyssalRunData>(reader.GetString(0), TracePoseJson)
                 ?? throw new InvalidDataException("The committed origin-gate data is missing.");
-            if (data.ExitMode == AbyssalExitMode.FinalGate && data.ExitGateMarkerId == markerId &&
+            if ((data.Plan.VoidSpace is not null) == isVoid && data.ExitMode == AbyssalExitMode.FinalGate && data.ExitGateMarkerId == markerId &&
                 data.Participants.Any(value => value.CharacterId == characterId && value.ShipId == shipId &&
                     value.Status is AbyssalParticipantStatus.Returning or AbyssalParticipantStatus.Returned))
                 return true;
@@ -382,7 +388,7 @@ internal sealed partial class CharacterServicesComposition
 
         var room = data.Plan.Rooms.Single(value => value.LocationId == participant.CurrentRoomIndex);
         await NotifyAbyssalExitAsync(new AbyssalLocationExitedEvent(request.InstanceId, request.ContentId,
-            request.RecipientCharacterId, participant.CurrentRoomIndex, room.EnvironmentProfileId)).ConfigureAwait(false);
+            request.RecipientCharacterId, participant.CurrentRoomIndex, room.EnvironmentProfileId), data).ConfigureAwait(false);
 
         var space = spaceSessions ?? throw new InvalidOperationException("Abyssal return requires SpaceSessions.");
         var sourceScene = new SimSceneKey(data.SpaceLocationId, instance.Id, participant.CurrentRoomIndex);

@@ -235,7 +235,7 @@ internal sealed partial class CharacterServicesComposition
             throw new InvalidDataException("The saved room weather objects do not agree on one run weather type.");
         var selectedTypeId = savedWeather.Length > 0 ? savedWeather[0].TypeId
             : abyssalCatalog.ResolveWeather(data.Tier, data.WeatherType, data.ContentId).TypeId;
-        var selected = abyssalCatalog.GetWeatherStages(data.Tier, data.WeatherType)
+        var selected = (data.Plan.VoidSpace is null ? abyssalCatalog.GetWeatherStages(data.Tier, data.WeatherType) : abyssalCatalog.WeatherStages)
             .SingleOrDefault(value => value.TypeId == selectedTypeId)
             ?? throw new InvalidDataException("The saved weather type is not an allowed SDE weather stage for this run.");
         var effects = selected.Effects.Select(effect =>
@@ -362,6 +362,16 @@ internal sealed partial class CharacterServicesComposition
         return;
     }
 
+    if (data.Plan.VoidSpace is not null && savedParticipant.LifecycleReplayOrdinal == 0)
+    {
+        var traceItem = await items.LockAndGetAsync(context.Connection, context.Transaction, data.TraceItemId, cancellationToken)
+            ?? throw new InvalidDataException("The Void Space trace item is missing.");
+        ValidatePersistedTraceItem(traceItem, data);
+        var saved = JsonSerializer.Deserialize<AbyssalTracePoseSnapshot>(traceItem.CustomInfo ?? "", TracePoseJson);
+        if (saved?.Trace is null || saved.Consumption is null ||
+            !(await PublishAbyssalDeploymentAsync(new(saved.Trace, saved.Consumption), null, cancellationToken)).Succeeded)
+            throw new InvalidOperationException("Void Space trace publication is pending.");
+    }
     await PrepareAndMaterializeAbyssalRoomAsync(
         context.Connection, context.Transaction, binding.Run, notification.LocationId, cancellationToken).ConfigureAwait(false);
     var destination = new SimSceneKey(notification.SpaceLocationId, notification.InstanceId, notification.LocationId);
@@ -391,6 +401,14 @@ internal sealed partial class CharacterServicesComposition
     if (!pose.Found)
         throw new InvalidOperationException($"Abyssal location {notification.LocationId} for ship {shipId} is not materialized: {pose.Error}");
 
+    if (data.Plan.VoidSpace is { } encounter)
+    {
+        if (!abyssalNotifications.SendEnteringDungeonRoom(notification.RecipientCharacterId, encounter.DungeonId,
+                encounter.RoomId, pose.Position, data.ContentId) ||
+            !abyssalNotifications.SendVoidEntry(notification.RecipientCharacterId, data, relog: savedParticipant.LifecycleReplayOrdinal > 0))
+            throw new InvalidOperationException("Void Space entry delivery failed.");
+        return;
+    }
     var environment = abyssalCatalog.GetEnvironmentRoom(notification.EnvironmentProfileId);
     var dungeon = AbyssalDungeonProjection.RoomIds(notification.LocationId, environment);
     if ((dungeon is { } ids && !abyssalNotifications.SendEnteringDungeonRoom(
@@ -490,8 +508,7 @@ internal sealed partial class CharacterServicesComposition
             candidate => candidate.LocationId == binding.Participant.CurrentRoomIndex)
             ?? throw new InvalidDataException(
                 $"Abyssal run {binding.Run.InstanceId} has no plan for room {binding.Participant.CurrentRoomIndex}.");
-        var environment = abyssalCatalog.GetEnvironmentRoom(room.EnvironmentProfileId);
-        var dungeon = AbyssalDungeonProjection.RoomIds(room.LocationId, environment);
+
         var position = await space.PositionOfAsync(session, shipId.Value, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Abyssal ship {shipId.Value} has no simulation position after ClientIsReady.");
 
@@ -514,6 +531,15 @@ internal sealed partial class CharacterServicesComposition
             await reconnectTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        if (data.Plan.VoidSpace is { } encounter)
+        {
+            if (participantWasDisconnected) foundations.Events.Wake();
+            return abyssalNotifications.SendEnteringDungeonRoom(characterId, encounter.DungeonId, encounter.RoomId,
+                    [position.X, position.Y, position.Z], data.ContentId) &&
+                abyssalNotifications.SendVoidEntry(characterId, data, relog: true);
+        }
+        var environment = abyssalCatalog.GetEnvironmentRoom(room.EnvironmentProfileId);
+        var dungeon = AbyssalDungeonProjection.RoomIds(room.LocationId, environment);
         const string readyDeadlineSessionKey = "abyssalClientReadyDeadline";
         var readyDeadlineIdentity = data.ContentId + ":" + deadline.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var sameReadyDeadlineWasSent = session.Get(readyDeadlineSessionKey) is PyStr previousDeadline &&
@@ -682,6 +708,8 @@ internal sealed partial class CharacterServicesComposition
         CancellationToken cancellationToken)
     {
         var binding = await FindAbyssalRpcParticipantAsync(call.Session, cancellationToken).ConfigureAwait(false);
+        if (binding?.Run.Data.Plan.VoidSpace is not null)
+            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
         if (binding is null)
             throw AbyssalErrorAdapter.FromRule(
                 new AbyssalRuleException(AbyssalRuleCode.ParticipantNotFound, "the character is not in an active Abyssal run"),
@@ -717,12 +745,15 @@ internal sealed partial class CharacterServicesComposition
         Eve.Services.ServiceCall call,
         CancellationToken cancellationToken)
     {
-        if (await IsCommittedAbyssalEndGateAsync(call.Session, PositiveAbyssalRpcId(call.Arg(0)), cancellationToken).ConfigureAwait(false))
+        var isVoid = call.Method == "VoidSpaceEndGateActivation";
+        if (await IsCommittedAbyssalEndGateAsync(call.Session, PositiveAbyssalRpcId(call.Arg(0)), cancellationToken, isVoid).ConfigureAwait(false))
         {
             foundations.Events.Wake();
             return PyNone.Instance;
         }
         var binding = await FindAbyssalRpcParticipantAsync(call.Session, cancellationToken).ConfigureAwait(false);
+        if ((binding?.Run.Data.Plan.VoidSpace is not null) != isVoid || isVoid && spaceSessions?.IsWarping(call.Session) != false)
+            throw MachoErrors.ThrowUserError("DeniedTargetAttemptFailed");
         if (binding is null)
             throw AbyssalErrorAdapter.FromRule(
                 new AbyssalRuleException(AbyssalRuleCode.ParticipantNotFound, "the character is not in an active Abyssal run"),

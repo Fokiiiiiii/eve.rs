@@ -698,7 +698,9 @@ pub struct AbyssalSceneObject {
 
 pub(crate) fn valid_abyssal_scene_object(object: &AbyssalSceneObject) -> bool {
     let valid_vector = |vector: &[f64; 3]| vector.iter().all(|value| value.is_finite());
+    let void_space = (34_000_000..35_000_000).contains(&object.scene.location_id);
     let expected_graphic = match object.type_id {
+        80_944 if void_space && object.graphic_id > 0 => object.graphic_id,
         47_685 => 22_130,
         47_686 => 22_131,
         _ => return false,
@@ -709,7 +711,9 @@ pub(crate) fn valid_abyssal_scene_object(object: &AbyssalSceneObject) -> bool {
         && object.group_id == 366
         && object.category_id == 2
         && object.owner_id > 0
-        && object.radius == 5_000.0
+        && (object.type_id == 80_944) == void_space
+        && object.radius.is_finite()
+        && if void_space { object.radius > 0.0 } else { object.radius == 5_000.0 }
         && object.graphic_id == expected_graphic
         && !object.name.trim().is_empty()
         && object.name.len() <= u16::MAX as usize

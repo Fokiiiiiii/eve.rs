@@ -15,6 +15,7 @@ public enum AbyssalContentType
     FrigateFleet = 2,
     CruiserPvp = 3,
     TwoPlayerDestroyers = 4,
+    VoidSpace = 5,
 }
 
 public enum AbyssalOperationStatus
@@ -108,6 +109,8 @@ public sealed record AbyssalStartRequest(
     long TraceExpiresAtMs,
     AbyssalRunPlan Plan);
 
+public sealed record VoidSpaceRoomPlan(int DungeonId, int RoomId, string? CommandKey, IReadOnlyList<int> ShipTypes);
+
 public sealed record AbyssalRunPlan(
     int Tier,
     string WeatherType,
@@ -117,6 +120,7 @@ public sealed record AbyssalRunPlan(
 {
     /// <summary>Catalog-backed hidden scene location; room LocationId values remain ordinals 1 through 3.</summary>
     public int SpaceLocationId { get; init; }
+    public VoidSpaceRoomPlan? VoidSpace { get; init; }
 }
 
 public sealed record AbyssalRoomPlan(
@@ -157,6 +161,9 @@ public sealed record AbyssalEnvironmentObjectPlan(
     string Role,
     string SourceAuthority)
 {
+    public double? AggressionRange { get; init; }
+    public int? RelicDifficulty { get; init; }
+
     /// <summary>Whether this object runs its environmental mechanics; false preserves source-declared decoration.</summary>
     public bool MechanicsEnabled { get; init; } = true;
 
@@ -384,4 +391,5 @@ public sealed record AbyssalParticipantReturnRequestedEvent(
 public sealed record AbyssalParticipantContentFinishedEvent(
     long InstanceId,
     string ContentId,
-    long RecipientCharacterId);
+    long RecipientCharacterId,
+    bool VoidSpace = false);

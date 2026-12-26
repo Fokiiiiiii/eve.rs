@@ -65,6 +65,7 @@ internal sealed partial class CharacterServicesComposition
             destroyControlledRig: (session, structureId, itemId, token) =>
                 RequireStructureControl().DestroyRigAsync(session, structureId, itemId, ships, structureControlReadModel, token)));
         const long nonTrashableTypeList = 298;
+        marketInventoryBroker.IsVoidSpaceKey = voidSpace.HasKey;
         marketInventoryBroker.CanTrashTypeAsync = async (typeId, token) =>
         {
             var type = await itemTypes.GetAsync(typeId, token);

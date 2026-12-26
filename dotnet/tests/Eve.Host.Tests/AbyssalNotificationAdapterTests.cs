@@ -207,6 +207,40 @@ public sealed class AbyssalNotificationAdapterTests
                 Assert.IsType<PyLong>(Assert.Single(notice.Args.Items))));
     }
 
+    [Fact]
+    public void VoidSpace_entry_relog_and_finish_share_content_identity_and_absolute_deadline()
+    {
+        var sessions = new CharacterSessions();
+        var sink = new Sink();
+        sessions.Enter(Character, Session(Character, sink));
+        var adapter = new AbyssalNotificationAdapter(sessions);
+        var id = Guid.NewGuid().ToString("D");
+        const long deadline = 1_800_500;
+        var plan = new AbyssalRunPlan(1, "test", 73, 1, []) { VoidSpace = new(50, 51, null, [603]) };
+        var data = new AbyssalRunData(1, id, 70, Character, 72, null, AbyssalGameMode.SoloCruiser,
+            AbyssalContentType.VoidSpace, 81, 1, "test", 20, 20, 34_000_001, new(1, 2, 3),
+            deadline, plan, 500, deadline, 1, [], [], [], AbyssalExitMode.None, null);
+        Assert.True(adapter.SendVoidEntry(Character, data, false));
+        Assert.True(adapter.SendVoidEntry(Character, data, false));
+        Assert.True(adapter.SendVoidEntry(Character, data, true));
+        Assert.True(adapter.SendContentFinished(new(77, id, Character, VoidSpace: true)));
+        var notices = Notices(sink);
+        Assert.Equal(new[] { "OnVoidSpaceEntered", "OnAddExpiryDurationForVoidSpaceContent",
+            "OnVoidSpaceRelog", "OnVoidSpaceContentFinished" }, notices.Select(n => n.Name));
+        var end = new PyLong(Py.FileTimeFromUnixMs(deadline));
+        Assert.Equal(end, Assert.Single(notices[1].Args.Items));
+        foreach (var index in new[] { 0, 2 })
+        {
+            var payload = Assert.IsType<PyDict>(Assert.Single(notices[index].Args.Items));
+            var fields = payload.Entries.ToDictionary(e => JsSemantics.StringValue(e.Key)!, e => e.Value);
+            Assert.Equal(id, JsSemantics.StringValue(fields["content_id"]));
+            Assert.Equal(new PyInt(73), fields["nebula_graphic_id"]);
+            if (index == 2) Assert.Equal(end, fields["end_time"]);
+        }
+        Assert.Equal(id, JsSemantics.StringValue(notices[3].Args.Items[0]));
+        Assert.Equal(new PyInt(16), notices[3].Args.Items[1]);
+    }
+
     private static ClientSession Session(long characterId, Sink sink)
     {
         var session = new ClientSession(sink);

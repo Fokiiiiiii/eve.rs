@@ -191,7 +191,8 @@ public sealed partial class SpaceSessions
         ArgumentNullException.ThrowIfNull(position);
         ArgumentNullException.ThrowIfNull(direction);
         if (!scene.IsValid || scene.InstanceId <= 0 || itemId <= 0 || ownerId <= 0 ||
-            typeId is not (47_685 or 47_686) ||
+            typeId is not (47_685 or 47_686 or 80_944) ||
+            (typeId == 80_944) != (scene.LocationId is >= 34_000_000 and <= 34_999_999) ||
             !IsVector(position) || !IsVector(direction) || direction.All(value => value == 0))
         {
             throw new ArgumentException("An Abyssal scene object needs a stable identity, a transfer/origin conduit type, and a finite room-local pose.");
@@ -203,8 +204,9 @@ public sealed partial class SpaceSessions
         var type = _statics.Type(typeId)
             ?? throw new InvalidDataException($"Abyssal conduit type {typeId} is absent from the pinned SDE.");
         if (type.GroupId != 366 || type.CategoryId != 2 ||
-            type.GraphicId != (typeId == 47_685 ? 22_130 : 22_131) ||
-            !type.Attributes.TryGetValue(162, out var radius) || radius != 5_000.0 ||
+            type.GraphicId <= 0 || typeId != 80_944 && type.GraphicId != (typeId == 47_685 ? 22_130 : 22_131) ||
+            !type.Attributes.TryGetValue(162, out var radius) || !double.IsFinite(radius) || radius <= 0 ||
+            typeId != 80_944 && radius != 5_000.0 ||
             string.IsNullOrWhiteSpace(type.Name))
         {
             throw new InvalidDataException($"Abyssal conduit type {typeId} does not match the pinned SDE scene-object data.");
@@ -550,7 +552,8 @@ public sealed partial class SpaceSessions
         int typeId,
         IReadOnlyList<double> position,
         IReadOnlyList<double> direction,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        double? guardRange = null)
     {
         if (!Guid.TryParse(contentId, out _))
             throw new ArgumentException("An Abyssal content id must be a UUID.", nameof(contentId));
@@ -568,7 +571,7 @@ public sealed partial class SpaceSessions
 
         var hull = SimShips.OfType(shipId, type);
         var weapon = NpcArmament.HullWeapon(type, shipId, _statics);
-        var aggressionRange = NpcArmament.AggressionRange(type, _statics);
+        var aggressionRange = guardRange is > 0 ? guardRange.Value : NpcArmament.AggressionRange(type, _statics);
         var ship = hull with
         {
             MaxTargetRange = Math.Max(hull.MaxTargetRange, aggressionRange),

@@ -49,6 +49,12 @@ public sealed class AbyssalDeploymentEligibility(JsonElement proximityTypes, Ite
 
     public async Task ValidateNearbyAsync(long ownShipId, SimAbyssalDeploymentSnapshot snapshot, CancellationToken ct = default)
     {
+        if (await NearbyBlockerAsync(ownShipId, snapshot, ct).ConfigureAwait(false) is { } typeId)
+            throw AbyssalErrorAdapter.ClientError(8, new PyInt(typeId));
+    }
+
+    internal async Task<int?> NearbyBlockerAsync(long ownShipId, SimAbyssalDeploymentSnapshot snapshot, CancellationToken ct)
+    {
         var candidates = snapshot.NearbyObjects.Where(value => value.ItemId != ownShipId).ToArray();
         if (candidates.Any(value => value.TypeId <= 0 || !double.IsFinite(value.CenterDistanceMeters) || value.CenterDistanceMeters < 0))
             throw new InvalidDataException("The deployment snapshot contains an invalid proximity object.");
@@ -60,12 +66,13 @@ public sealed class AbyssalDeploymentEligibility(JsonElement proximityTypes, Ite
             if (!types.TryGetValue(candidate.TypeId, out var type))
                 throw new InvalidDataException($"Deployment proximity type {candidate.TypeId} is missing from SDE.");
             if (candidate.CenterDistanceMeters <= MinimumCenterDistanceMeters && EncodedItemsRpcService.IsInTypeList(proximityTypes, type))
-                throw AbyssalErrorAdapter.ClientError(8, new PyInt(candidate.TypeId));
+                return candidate.TypeId;
         }
+        return null;
     }
 
     public async Task ValidatePersistedTracesAsync(PgItemStore items, NpgsqlConnection connection, NpgsqlTransaction transaction,
-        AbyssalRunAdmissionRequest request, CancellationToken ct = default)
+        AbyssalRunAdmissionRequest request, CancellationToken ct = default, bool voidSpace = false)
     {
         var type = await itemTypes.GetAsync(AbyssalTraceFactory.TraceTypeId, ct).ConfigureAwait(false)
             ?? throw new InvalidDataException("The SDE trace type is missing.");
@@ -82,7 +89,8 @@ public sealed class AbyssalDeploymentEligibility(JsonElement proximityTypes, Ite
             var dy = request.SourceShipPosition.Y - pose.Position[1];
             var dz = request.SourceShipPosition.Z - pose.Position[2];
             if (dx * dx + dy * dy + dz * dz <= MinimumCenterDistanceMeters * MinimumCenterDistanceMeters)
-                throw AbyssalErrorAdapter.ClientError(8, new PyInt(type.TypeId));
+                throw voidSpace ? VoidSpaceCatalog.Error(7, new PyInt(type.TypeId), new PyLong(request.CharacterId))
+                    : AbyssalErrorAdapter.ClientError(8, new PyInt(type.TypeId));
         }
     }
 

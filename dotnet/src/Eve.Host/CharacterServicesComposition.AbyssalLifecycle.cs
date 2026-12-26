@@ -77,7 +77,7 @@ internal sealed partial class CharacterServicesComposition
         if (participant.CurrentRoomIndex > request.LocationId + 1 ||
             (participant.Status is AbyssalParticipantStatus.Returning or AbyssalParticipantStatus.Returned) &&
             participant.CurrentRoomIndex != request.LocationId) return;
-        await NotifyAbyssalExitAsync(request).ConfigureAwait(false);
+        await NotifyAbyssalExitAsync(request, data).ConfigureAwait(false);
     }
 
     private async Task<bool> MayDeliverAbyssalLifecycleAsync(EventContext context, long instanceId, long characterId, CancellationToken ct)
@@ -88,9 +88,14 @@ internal sealed partial class CharacterServicesComposition
         return binding is null || binding.Run.InstanceId == instanceId;
     }
 
-    private Task NotifyAbyssalExitAsync(AbyssalLocationExitedEvent request)
+    private Task NotifyAbyssalExitAsync(AbyssalLocationExitedEvent request, AbyssalRunData data)
     {
         if (characterSessions.Of(request.RecipientCharacterId) is null) return Task.CompletedTask;
+        if (data.Plan.VoidSpace is { } encounter)
+        {
+            abyssalNotifications.SendExitingDungeon(request.RecipientCharacterId, encounter.DungeonId, data.ContentId, request.LocationId);
+            return Task.CompletedTask;
+        }
         var environment = abyssalCatalog.GetEnvironmentRoom(request.EnvironmentProfileId);
         var dungeon = AbyssalDungeonProjection.RoomIds(request.LocationId, environment);
         if ((dungeon is { } ids &&

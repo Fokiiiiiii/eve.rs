@@ -103,7 +103,7 @@ internal sealed partial class CharacterServicesComposition
                     return (await ReadMissionTrackerContextAsync(characterId, agentId, call.Session, ct)).InActiveDungeon;
                 }),
             new AbyssalMgrService(HandleAbyssalRpcAsync),
-            new VoidSpaceMgrService(),
+            new VoidSpaceMgrService(rpcHandler: HandleVoidSpaceAsync),
             new AirNpeService(
                 () => newCharacterExperienceMode,
                 ReadAirNpeCharacterStateAsync,

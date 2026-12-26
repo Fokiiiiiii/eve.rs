@@ -2,6 +2,7 @@ namespace Eve.Services.Space;
 
 public sealed record HackableTarget(long ItemId, long SolarSystemId, int Difficulty, bool Relic, int TypeId = 0)
 {
+    public long VoidInstanceId { get; init; }
     public long HomefrontInstanceId { get; init; }
     public long PreviousHackUntilMs { get; init; }
 }

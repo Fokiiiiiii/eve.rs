@@ -41,6 +41,8 @@ public sealed class AbyssalDungeonReadModel(
             plan => plan.LocationId == binding.Participant.CurrentRoomIndex)
             ?? throw new InvalidDataException(
                 $"Abyssal run {binding.Run.InstanceId} has no plan for room ordinal {binding.Participant.CurrentRoomIndex}.");
+        if (binding.Run.Data.Plan.VoidSpace is { } encounter)
+            return new PyList([new PyInt(encounter.DungeonId), new PyInt(encounter.RoomId), new PyLong(binding.Run.InstanceId), new PyDict([])]);
         var environment = catalog.GetEnvironmentRoom(room.EnvironmentProfileId);
         return AbyssalDungeonProjection.CurrentInfo(binding.Run.InstanceId, room, environment);
     }

@@ -75,7 +75,7 @@ internal sealed partial class CharacterServicesComposition
                 connection, transaction, traceItemId, cancellationToken).ConfigureAwait(false)
                 ?? throw AbyssalErrorAdapter.ClientError(7);
             ValidatePersistedTraceItem(traceItem, run.Data);
-            if (run.ContentState != "active" ||
+            if (run.Data.Plan.VoidSpace is not null || run.ContentState != "active" ||
                 run.Data.SourceSolarSystemId != character.SolarSystemId ||
                 run.Data.TraceExpiresAtMs <= foundations.Scheduler.Now)
             {

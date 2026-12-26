@@ -30,7 +30,9 @@ public sealed partial class SpaceSessions
         if (!_pilots.TryGetValue(sessionId, out var pilot) || pilot.CharacterId != session.CharacterId
             || pilot.SolarSystemId != target.SolarSystemId
             || target.SolarSystemId is < int.MinValue or > int.MaxValue
-            || pilot.SimulationScene != SimSceneKey.SolarSystem((int)target.SolarSystemId))
+            || pilot.SimulationScene != (target.VoidInstanceId > 0
+                ? new SimSceneKey((int)target.SolarSystemId, target.VoidInstanceId, 1)
+                : SimSceneKey.SolarSystem((int)target.SolarSystemId)))
         {
             return "TARGET_NOT_FOUND";
         }

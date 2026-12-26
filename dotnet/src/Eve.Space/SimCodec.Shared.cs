@@ -308,10 +308,12 @@ public const byte UpdateEffect = 61;
 
     private static bool IsAbyssalSceneObject(SimAbyssalSceneObject sceneObject) =>
         sceneObject.Scene.IsValid && sceneObject.Scene.InstanceId > 0 &&
-        sceneObject.ItemId > 0 && sceneObject.TypeId is 47_685 or 47_686 &&
+        sceneObject.ItemId > 0 &&
         sceneObject.GroupId == 366 && sceneObject.CategoryId == 2 && sceneObject.OwnerId > 0 &&
-        sceneObject.Radius == 5_000.0 &&
-        sceneObject.GraphicId == (sceneObject.TypeId == 47_685 ? 22_130 : 22_131) &&
+        (sceneObject.Scene.LocationId is >= 34_000_000 and <= 34_999_999
+            ? sceneObject.TypeId == 80_944 && sceneObject.GraphicId > 0 && double.IsFinite(sceneObject.Radius) && sceneObject.Radius > 0
+            : sceneObject.TypeId is 47_685 or 47_686 && sceneObject.Radius == 5_000.0 &&
+              sceneObject.GraphicId == (sceneObject.TypeId == 47_685 ? 22_130 : 22_131)) &&
         !string.IsNullOrWhiteSpace(sceneObject.Name) &&
         IsVector(sceneObject.Position) && IsVector(sceneObject.Direction) &&
         sceneObject.Direction.Any(value => value != 0);

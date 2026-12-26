@@ -267,7 +267,7 @@ public sealed class AbyssalRunAdmissionTests
         }
     }
 
-    private sealed class AdmissionRig : IAsyncDisposable
+    internal sealed class AdmissionRig : IAsyncDisposable
     {
         private readonly string[] _schemas;
 

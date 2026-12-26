@@ -267,8 +267,15 @@ public sealed partial class InvBrokerService(
         return [.. all.Where(i => known.ContainsKey(i.TypeId)).Select(i => Row(i, known[i.TypeId]))];
     }
 
-    private static ItemRow Row(Item item, ItemType type) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), type.GroupId, type.CategoryId);
+    public Func<int, bool>? IsVoidSpaceKey { get; set; }
+
+    // OfferActivateVoidSpaceKey checks the inventory row's group, even for expired event keys.
+    private int InventoryGroup(int typeId, int groupId) =>
+        groupId == 4776 && IsVoidSpaceKey?.Invoke(typeId) == true ? 4743 : groupId;
+
+    private ItemRow Row(Item item, ItemType type) =>
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(),
+            InventoryGroup(item.TypeId, type.GroupId), type.CategoryId);
 
     /// <summary>What is in the character's hangar at its station.</summary>
     private static long CorporationIdOf(ClientSession session) =>
@@ -2215,7 +2222,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     private ItemRow DogmaRow(Item item) =>
-        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(), statics.Type(item.TypeId)?.GroupId ?? 0, statics.Type(item.TypeId)?.CategoryId ?? 0);
+        new(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.QuantityForClient(),
+            InventoryGroup(item.TypeId, statics.Type(item.TypeId)?.GroupId ?? 0), statics.Type(item.TypeId)?.CategoryId ?? 0);
 
     // ── binding by the inventory's own name ──────────────────────────────────
 

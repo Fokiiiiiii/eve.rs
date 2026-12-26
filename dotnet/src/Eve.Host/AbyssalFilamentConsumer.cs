@@ -55,16 +55,22 @@ public sealed class AbyssalFilamentConsumer(PgItemStore items, ItemTypeCatalog i
         CancellationToken cancellationToken = default)
     {
         var item = await ValidateAsync(connection, transaction, request, cancellationToken);
-        if (item.Quantity == request.RequiredQuantity)
+        await ConsumeValidatedAsync(connection, transaction, item, request.RequiredQuantity, cancellationToken);
+        return item;
+    }
+
+    internal async Task ConsumeValidatedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item item, int quantity, CancellationToken cancellationToken)
+    {
+        if (quantity <= 0 || quantity > item.Quantity) throw new ArgumentOutOfRangeException(nameof(quantity));
+        if (item.Quantity == quantity)
             await items.DeleteAsync(connection, transaction, item.Id, cancellationToken);
         else
             await items.SetQuantityAsync(
                 connection,
                 transaction,
                 item.Id,
-                item.Quantity - request.RequiredQuantity,
+                item.Quantity - quantity,
                 cancellationToken);
-
-        return item;
     }
 }

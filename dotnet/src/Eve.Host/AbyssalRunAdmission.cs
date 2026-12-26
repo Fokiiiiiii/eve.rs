@@ -60,6 +60,24 @@ public sealed class AbyssalRunAdmission(
     private const int TraceTypeId = AbyssalTraceFactory.TraceTypeId;
     private static readonly JsonSerializerOptions TraceMetadataJson = new(JsonSerializerDefaults.Web);
 
+    internal static async Task<AbyssalOperationResult> EnterVoidSpaceAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, AbyssalContentRuntime runtime,
+        AbyssalFilamentConsumer consumer, Item lockedKey, AbyssalStartRequest request,
+        IReadOnlyList<AbyssalParticipantAdmission> crew, CancellationToken ct)
+    {
+        if (request.Plan.VoidSpace is null || lockedKey.TypeId != request.FilamentTypeId ||
+            lockedKey.OwnerId != request.CreatorCharacterId || lockedKey.LocationId != request.CreatorShipId ||
+            lockedKey.Flag != ItemFlags.Cargo || lockedKey.Quantity < 1 ||
+            !crew.Any(p => p.CharacterId == request.CreatorCharacterId && p.ShipId == request.CreatorShipId))
+            throw new AbyssalRuleException(AbyssalRuleCode.InvalidRequest, "Invalid Void Space admission.");
+        var result = await runtime.StartAsync(connection, transaction, request, ct);
+        if (result.Status == AbyssalOperationStatus.AlreadyApplied) return result;
+        foreach (var member in crew)
+            result = await runtime.EnterAsync(connection, transaction, new(result.State.InstanceId, member), ct);
+        await consumer.ConsumeValidatedAsync(connection, transaction, lockedKey, 1, ct);
+        return result;
+    }
+
     public async Task<AbyssalRunAdmissionResult> DeployAsync(
         AbyssalRunAdmissionRequest request,
         CancellationToken cancellationToken = default)
@@ -243,7 +261,7 @@ public sealed class AbyssalRunAdmission(
     {
         var run = await runtime.FindAdmissionConflictAsync(c, tx, characterId, fleetId, filamentItemId, ct).ConfigureAwait(false);
         if (run is null) return null;
-        if (run.Data.CreatorCharacterId == characterId && run.Data.GameModeId == mode)
+        if (run.Data.Plan.VoidSpace is null && run.Data.CreatorCharacterId == characterId && run.Data.GameModeId == mode)
         {
             var item = await items.LockAndGetAsync(c, tx, run.Data.TraceItemId, ct).ConfigureAwait(false);
             var saved = item?.CustomInfo is { } json ? JsonSerializer.Deserialize<AbyssalTracePoseSnapshot>(json, TraceMetadataJson) : null;

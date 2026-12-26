@@ -46,6 +46,29 @@ public sealed class AbyssalNotificationAdapter(CharacterSessions sessions)
         return true;
     }
 
+    public bool SendVoidEntry(long characterId, AbyssalRunData data, bool relog)
+    {
+        if (sessions.Of(characterId) is not { } session || data.RunExpiresAtMs is not { } deadline) return false;
+        var key = $"void:{data.ContentId}:{relog}";
+        if (!TryReserveDelivery(session, key, false)) return true;
+        try
+        {
+            var end = Py.FileTimeLong(Py.FileTimeFromUnixMs(deadline));
+            var id = new PyStr(data.ContentId);
+            var nebula = new PyInt(data.Plan.NebulaGraphicId);
+            if (relog)
+                session.SendNotification("OnVoidSpaceRelog", "charid",
+                    Py.Dict(("content_id", id), ("nebula_graphic_id", nebula), ("end_time", end)));
+            else
+            {
+                session.SendNotification("OnVoidSpaceEntered", "charid", Py.Dict(("content_id", id), ("nebula_graphic_id", nebula)));
+                session.SendNotification("OnAddExpiryDurationForVoidSpaceContent", "charid", end);
+            }
+            return true;
+        }
+        catch { ReleaseDelivery(session, key); throw; }
+    }
+
     public bool SendLocationEntered(
         AbyssalLocationEnteredEvent notification,
         int difficultyTier,
@@ -220,10 +243,10 @@ public sealed class AbyssalNotificationAdapter(CharacterSessions sessions)
         try
         {
             session.SendNotification(
-                "OnAbyssalContentFinished",
+                notification.VoidSpace ? "OnVoidSpaceContentFinished" : "OnAbyssalContentFinished",
                 "charid",
                 new PyStr(notification.ContentId),
-                new PyInt(NormalPveTimerType));
+                new PyInt(notification.VoidSpace ? 16 : NormalPveTimerType));
         }
         catch
         {

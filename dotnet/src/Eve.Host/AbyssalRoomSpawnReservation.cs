@@ -41,7 +41,32 @@ public sealed class AbyssalRoomSpawnReservation(
         var room = data.Rooms[roomIndex];
         var roomPlan = data.Plan.Rooms[planIndex];
 
-        if (!room.SpawnPrepared)
+        if (!room.SpawnPrepared && data.Plan.VoidSpace is not null)
+        {
+            var origin = await ResolvePrivateSceneOriginAsync(data, cancellationToken).ConfigureAwait(false);
+            var reserved = new List<AbyssalSpaceEntity>();
+            foreach (var obj in roomPlan.EnvironmentObjects)
+            {
+                var role = obj.Role switch
+                {
+                    "gate" => AbyssalEntityRole.Gate,
+                    "npc" => AbyssalEntityRole.Npc,
+                    _ => AbyssalEntityRole.Cloud,
+                };
+                var owner = role == AbyssalEntityRole.Npc ? 0 :
+                    role == AbyssalEntityRole.Gate ? data.CreatorCharacterId : AbyssalTraceFactory.TraceOwnerId;
+                var id = await items.CreateAsync(connection, transaction,
+                    new NewItem(obj.TypeId, owner, data.SpaceLocationId, CharacterShips.InSpaceFlag, 1, Singleton: true),
+                    cancellationToken).ConfigureAwait(false);
+                var offset = obj.LocalPosition;
+                reserved.Add(new AbyssalSpaceEntity(id, obj.TypeId, role,
+                    new(origin.X + offset.X, origin.Y + offset.Y, origin.Z + offset.Z)) { PlanKey = obj.Key });
+            }
+            var prepared = await runtime.PrepareRoomSpawnAsync(connection, transaction,
+                new(run.InstanceId, locationId, reserved), cancellationToken).ConfigureAwait(false);
+            room = prepared.State.Data.Rooms.Single();
+        }
+        else if (!room.SpawnPrepared)
         {
             if (run.ContentState != "active" || locationId != data.CurrentRoomIndex || data.Participants.Count == 0)
                 throw new InvalidDataException($"Abyssal room {locationId} cannot be prepared before an active participant enters it.");

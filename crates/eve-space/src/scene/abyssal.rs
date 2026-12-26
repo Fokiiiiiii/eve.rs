@@ -624,6 +624,30 @@ impl Scene {
                     self.abyssal_boundary_exposure_ms.remove(&ship_id);
                     continue;
                 }
+                if (34_000_000..35_000_000).contains(&spec.scene.location_id) {
+                    // Void pockets wrap at the boundary. Keep the flight vector across the jump.
+                    let radius = spec.boundary.radius_meters;
+                    let scale = -(radius - 1_000.0) / (radius + outside);
+                    let target = Vec3::new(
+                        spec.boundary.center[0] + dx * scale,
+                        spec.boundary.center[1] + dy * scale,
+                        spec.boundary.center[2] + dz * scale,
+                    );
+                    if let Some(pilot) = self.pilots.get_mut(&session) {
+                        pilot.ship.position = target;
+                    }
+                    let stamp = self.next_stamp(tick);
+                    told.extend(self.tell_all(
+                        session,
+                        vec![payload::action(
+                            stamp,
+                            "SetBallPosition",
+                            with_id(&id(ship_id), vector(target.x, target.y, target.z)),
+                        )],
+                    ));
+                    told.extend(self.retune(session, tick));
+                    continue;
+                }
                 let exposed_ms = {
                     let elapsed = self.abyssal_boundary_exposure_ms.entry(ship_id).or_default();
                     *elapsed = elapsed.saturating_add(spec.boundary.tick_interval_ms);

@@ -10,6 +10,8 @@ public sealed class AbyssalContentRuntime
 {
     public const string Kind = "abyssal";
     public const string DefinitionId = "abyssal-run-v1";
+    private const string VoidDefinition = "void-space-v1";
+    public const long VoidDurationMs = 30 * 60 * 1000;
     public const long RunDurationMs = 20 * 60 * 1000;
 
     public const string LocationEnteredTopic = "abyssal.location.entered";
@@ -40,6 +42,10 @@ public sealed class AbyssalContentRuntime
         _scheduler = scheduler;
         _content.RegisterAction("abyssal.queue-death-settlements", async (context, _, token) =>
             await QueueTerminalDeathSettlementRequestsAsync(context, token));
+        _content.Define(new ContentDefinition(Kind, VoidDefinition, [RunObjectives[0], RunObjectives[^1]])
+        {
+            OnFail = [new ActionRef("abyssal.queue-death-settlements")],
+        });
         _content.Define(new ContentDefinition(Kind, DefinitionId, RunObjectives)
         {
             OnFail = [new ActionRef("abyssal.queue-death-settlements")],
@@ -83,7 +89,8 @@ public sealed class AbyssalContentRuntime
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.GameModeId == AbyssalGameMode.SoloCruiser)
+        if (request.Plan is null) throw Rule(AbyssalRuleCode.InvalidRequest, "the run plan is missing");
+        if (request.Plan.VoidSpace is null && request.GameModeId == AbyssalGameMode.SoloCruiser)
             request = request with { FleetId = null };
         await AcquireAdmissionLockAsync(connection, transaction, request.CreatorCharacterId, request.FleetId, cancellationToken);
 
@@ -105,7 +112,7 @@ public sealed class AbyssalContentRuntime
                 "the creator or cooperative fleet already has an active Abyssal deployment");
         }
 
-        var contentType = ContentTypeForGameMode(request.GameModeId);
+        var contentType = request.Plan.VoidSpace is null ? ContentTypeForGameMode(request.GameModeId) : AbyssalContentType.VoidSpace;
         var contentId = Guid.NewGuid().ToString("D");
         var rooms = request.Plan.Rooms
             .Select(room => new AbyssalRoomState(
@@ -151,7 +158,7 @@ public sealed class AbyssalContentRuntime
         var created = await _content.StartAsync(
             connection,
             transaction,
-            DefinitionId,
+            request.Plan.VoidSpace is null ? DefinitionId : VoidDefinition,
             request.CreatorCharacterId,
             data,
             uniqueKey,
@@ -326,7 +333,7 @@ public sealed class AbyssalContentRuntime
             null,
             0);
 
-        var deadline = data.RunExpiresAtMs ?? checked(now + RunDurationMs);
+        var deadline = data.RunExpiresAtMs ?? checked(now + (data.Plan.VoidSpace is null ? RunDurationMs : VoidDurationMs));
         var updated = data with
         {
             RunStartedAtMs = data.RunStartedAtMs ?? now,
@@ -438,12 +445,12 @@ public sealed class AbyssalContentRuntime
         }
 
         ValidateSpawnReservation(data, roomIndex, request.Entities);
-        var npcIds = request.Entities.Where(entity => entity.Role == AbyssalEntityRole.Npc).Select(entity => entity.EntityId).ToArray();
+
         var updatedRoom = room with
         {
             SpawnPrepared = true,
             Entities = request.Entities.ToArray(),
-            Cleared = npcIds.Length == 0,
+            Cleared = RoomCleared(data.Plan.VoidSpace?.CommandKey, request.Entities, []),
         };
         var updated = ReplaceRoom(data, roomIndex, updatedRoom);
         instance = await SaveAsync(connection, transaction, instance.Id, updated, instance.ExpiresMs, cancellationToken);
@@ -476,6 +483,14 @@ public sealed class AbyssalContentRuntime
         return Result(AbyssalOperationStatus.Applied, instance);
     }
 
+    public static bool RoomCleared(string? commandKey, IReadOnlyList<AbyssalSpaceEntity> entities, IReadOnlyList<long> destroyed)
+    {
+        var npcs = entities.Where(entity => entity.Role == AbyssalEntityRole.Npc);
+        return commandKey is null
+            ? npcs.All(entity => destroyed.Contains(entity.EntityId))
+            : npcs.Any(entity => entity.PlanKey == commandKey && destroyed.Contains(entity.EntityId));
+    }
+
     public async Task<AbyssalOperationResult> NpcDestroyedAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -503,8 +518,7 @@ public sealed class AbyssalContentRuntime
         EnsureActive(instance, data);
 
         var destroyed = room.DestroyedNpcIds.Append(request.EntityId).ToArray();
-        var npcIds = room.Entities.Where(item => item.Role == AbyssalEntityRole.Npc).Select(item => item.EntityId).ToArray();
-        var clear = npcIds.All(destroyed.Contains);
+        var clear = RoomCleared(data.Plan.VoidSpace?.CommandKey, room.Entities, destroyed);
         var updatedRoom = room with { DestroyedNpcIds = destroyed, Cleared = clear };
         var updated = ReplaceRoom(data, roomIndex, updatedRoom);
         instance = await SaveAsync(connection, transaction, instance.Id, updated, instance.ExpiresMs, cancellationToken);
@@ -532,7 +546,7 @@ public sealed class AbyssalContentRuntime
         }
 
         EnsureActive(instance, data);
-        if (request.GateMarkerId <= 0 || request.LocationId is < 1 or > 2 || request.LocationId != data.CurrentRoomIndex)
+        if (data.Plan.VoidSpace is not null || request.GateMarkerId <= 0 || request.LocationId is < 1 or > 2 || request.LocationId != data.CurrentRoomIndex)
         {
             throw Rule(AbyssalRuleCode.InvalidGate, "the encounter gate does not match the current room");
         }
@@ -604,9 +618,10 @@ public sealed class AbyssalContentRuntime
         }
 
         EnsureActive(instance, data);
-        if (request.GateMarkerId <= 0 || request.LocationId != 3 || request.LocationId != data.CurrentRoomIndex)
+        if (request.GateMarkerId <= 0 || request.LocationId != data.Rooms.Count || request.LocationId != data.CurrentRoomIndex ||
+            data.Plan.VoidSpace is not null && !data.Rooms[0].Entities.Any(e => e.Role == AbyssalEntityRole.Gate && e.EntityId == request.GateMarkerId))
         {
-            throw Rule(AbyssalRuleCode.InvalidGate, "the origin gate does not match room three");
+            throw Rule(AbyssalRuleCode.InvalidGate, "the origin gate does not match the final room");
         }
         if (data.ExitMode != AbyssalExitMode.None)
         {
@@ -615,7 +630,7 @@ public sealed class AbyssalContentRuntime
         var roomIndex = RoomIndex(data, request.LocationId);
         if (!data.Rooms[roomIndex].Cleared)
         {
-            throw Rule(AbyssalRuleCode.GateLocked, "the origin gate remains locked until every NPC in room three is destroyed");
+            throw Rule(AbyssalRuleCode.GateLocked, "the origin gate objective is incomplete");
         }
 
         var activatorIndex = IndexOfParticipant(data, request.ActivatingCharacterId);
@@ -736,7 +751,7 @@ public sealed class AbyssalContentRuntime
         var updated = ReplaceParticipant(data, participantIndex, returned);
         instance = await SaveAsync(connection, transaction, instance.Id, updated, instance.ExpiresMs, cancellationToken);
         await PublishAsync(connection, transaction, ParticipantContentFinishedTopic,
-            new AbyssalParticipantContentFinishedEvent(instance.Id, data.ContentId, participant.CharacterId),
+            new AbyssalParticipantContentFinishedEvent(instance.Id, data.ContentId, participant.CharacterId, data.Plan.VoidSpace is not null),
             Prefix(instance.Id) + "finished:" + participant.CharacterId.ToString(CultureInfo.InvariantCulture),
             cancellationToken);
 
@@ -909,7 +924,7 @@ public sealed class AbyssalContentRuntime
             participant.CurrentRoomIndex, data.Plan.Rooms[RoomIndex(data, participant.CurrentRoomIndex)].EnvironmentProfileId,
             operation, cancellationToken);
         await PublishAsync(connection, transaction, ParticipantContentFinishedTopic,
-            new AbyssalParticipantContentFinishedEvent(instance.Id, data.ContentId, participant.CharacterId),
+            new AbyssalParticipantContentFinishedEvent(instance.Id, data.ContentId, participant.CharacterId, data.Plan.VoidSpace is not null),
             Prefix(instance.Id) + "finished:" + participant.CharacterId.ToString(CultureInfo.InvariantCulture),
             cancellationToken);
         return Result(AbyssalOperationStatus.Applied, instance);
@@ -1096,6 +1111,8 @@ public sealed class AbyssalContentRuntime
         await PublishLocationEnteredAsync(connection, transaction, instanceId, data.ContentId, data.Tier,
             data.SpaceLocationId, participant, participant.CurrentRoomIndex, room.NebulaGraphicId,
             roomPlan.EnvironmentProfileId, operation, cancellationToken);
+        // Void entry delivers its deadline after the session handoff, on the same subscriber.
+        if (data.Plan.VoidSpace is not null) return;
         await PublishAsync(connection, transaction, DeadlineAddedTopic,
             new AbyssalDeadlineAddedEvent(instanceId, data.ContentId, participant.CharacterId, data.RunExpiresAtMs!.Value),
             Prefix(instanceId) + operation + ":deadline",
@@ -1395,7 +1412,7 @@ private async Task QueueTerminalDeathSettlementRequestsAsync(
         if (data.TraceItemId != request.TraceItemId ||
             data.CreatorCharacterId != request.CreatorCharacterId ||
             data.CreatorShipId != request.CreatorShipId ||
-            (data.GameModeId != AbyssalGameMode.SoloCruiser && data.FleetId != request.FleetId) ||
+            ((data.GameModeId != AbyssalGameMode.SoloCruiser || data.Plan.VoidSpace is not null) && data.FleetId != request.FleetId) ||
             data.GameModeId != request.GameModeId ||
             data.FilamentTypeId != request.FilamentTypeId ||
             data.SourceSolarSystemId != request.SourceSolarSystemId ||
@@ -1419,8 +1436,9 @@ private async Task<AbyssalRunState?> FindAdmissionConflictUnderLockAsync(
         foreach (var instance in active.OrderBy(item => item.Id))
         {
             var data = DataOf(instance);
-            if (data.CreatorCharacterId == creatorCharacterId ||
-                fleetId is { } requestedFleet && data.GameModeId != AbyssalGameMode.SoloCruiser &&
+            if (data.CreatorCharacterId == creatorCharacterId || data.Participants.Any(p => p.CharacterId == creatorCharacterId &&
+                p.Status is AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected or AbyssalParticipantStatus.Returning) ||
+                fleetId is { } requestedFleet && (data.GameModeId != AbyssalGameMode.SoloCruiser || data.Plan.VoidSpace is not null) &&
                 data.FleetId == requestedFleet)
             {
                 return ToState(instance);
@@ -1447,15 +1465,22 @@ private static bool HasValidBlueprintRuns(AbyssalLootPlan loot)
                 "the trace identity, origin, filament, or expiry is invalid");
         }
         ValidatePosition(request.SourcePosition);
-        if (request.Plan is null || request.Plan.Rooms is null || request.Plan.Rooms.Count != 3 ||
+        if (request.Plan is null || request.Plan.Rooms is null || request.Plan.Rooms.Count != (request.Plan.VoidSpace is null ? 3 : 1) ||
             request.Plan.Tier is < 0 or > 6 || string.IsNullOrWhiteSpace(request.Plan.WeatherType) ||
             request.Plan.NebulaGraphicId <= 0 ||
             request.Plan.SpaceLocationId <= 0)
         {
-            throw Rule(AbyssalRuleCode.InvalidRequest, "the validated run plan must contain tier, weather, and three rooms");
+            throw Rule(AbyssalRuleCode.InvalidRequest, "the validated run plan must contain tier, weather, and the required rooms");
         }
 
-        var expectedMaximum = request.GameModeId switch
+        if (request.Plan.VoidSpace is { } encounter &&
+            (encounter.DungeonId <= 0 || encounter.RoomId <= 0 || encounter.ShipTypes.Count == 0 ||
+             request.Plan.MaximumParticipants <= 0 || request.Plan.SpaceLocationId is < 34_000_000 or > 34_999_999 ||
+             request.Plan.Rooms[0].EnvironmentObjects.Count(o => o.Role == "gate") != 1 ||
+             encounter.CommandKey is not null && !request.Plan.Rooms[0].EnvironmentObjects.Any(o => o.Key == encounter.CommandKey && o.Role == "npc")))
+            throw Rule(AbyssalRuleCode.InvalidRequest, "invalid Void Space room, command or roster");
+
+        var expectedMaximum = request.Plan.VoidSpace is not null ? request.Plan.MaximumParticipants : request.GameModeId switch
         {
             AbyssalGameMode.SoloCruiser => 1,
             AbyssalGameMode.ThreeFrigates => 3,
@@ -1466,15 +1491,15 @@ private static bool HasValidBlueprintRuns(AbyssalLootPlan loot)
         {
             throw Rule(AbyssalRuleCode.InvalidRequest, "the plan participant limit does not match game_mode_id");
         }
-        if (request.GameModeId != AbyssalGameMode.SoloCruiser && request.FleetId is null)
+        if (expectedMaximum > 1 && request.FleetId is null)
         {
             throw Rule(AbyssalRuleCode.FleetMismatch, "a cooperative game mode requires its deploying fleet");
         }
 
         var locations = request.Plan.Rooms.Select(room => room.LocationId).ToArray();
-        if (!locations.SequenceEqual(new[] { 1, 2, 3 }))
+        if (!locations.SequenceEqual(Enumerable.Range(1, request.Plan.Rooms.Count)))
         {
-            throw Rule(AbyssalRuleCode.InvalidRequest, "room location identifiers must be the client ordinals 1, 2, and 3");
+            throw Rule(AbyssalRuleCode.InvalidRequest, "room location identifiers must be consecutive client ordinals");
         }
         if (request.Plan.Rooms[0].NebulaGraphicId != request.Plan.NebulaGraphicId ||
             request.Plan.Rooms.Any(room => room.NebulaGraphicId is null or <= 0 ||
@@ -1548,6 +1573,15 @@ private static bool HasValidBlueprintRuns(AbyssalLootPlan loot)
         }
         ValidatePosition(admission.Origin.ShipPosition);
         ValidatePosition(admission.Origin.ShipDirection);
+        if (data.Plan.VoidSpace is { } encounter)
+        {
+            if (!encounter.ShipTypes.Contains(admission.ShipTypeId))
+                throw Rule(AbyssalRuleCode.InvalidShipClass, "the hull was not validated for this encounter");
+            if (admission.FleetId != data.FleetId || admission.Origin.SolarSystemId != data.SourceSolarSystemId ||
+                data.FleetId is null && admission.CharacterId != data.CreatorCharacterId)
+                throw Rule(AbyssalRuleCode.FleetMismatch, "the pilot is outside the deploying fleet or system");
+            return;
+        }
         if (data.GameModeId == AbyssalGameMode.SoloCruiser && admission.CharacterId != data.CreatorCharacterId)
             throw Rule(AbyssalRuleCode.InvalidTraceOwner, "only the deploying pilot can enter a solo trace");
         var expectedClass = data.GameModeId switch

@@ -243,30 +243,34 @@ try {
 
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
-    Write-Step "starting eve-sim on $env:EVE_SIM_LISTEN"
-    $sim = Start-Child 'eve-sim' (Join-Path $releaseDir ('eve-sim' + $exeSuffix)) ''
-    Wait-Until 'eve-sim' $sim { Test-TcpListening $env:EVE_SIM_LISTEN } 300
+    do {
+        Write-Step "starting eve-sim on $env:EVE_SIM_LISTEN"
+        $sim = Start-Child 'eve-sim' (Join-Path $releaseDir ('eve-sim' + $exeSuffix)) ''
+        Wait-Until 'eve-sim' $sim { Test-TcpListening $env:EVE_SIM_LISTEN } 300
 
-    $hostErr = Join-Path $logDir 'eve-host.err.log'
-    Write-Step "starting eve-host on $env:EVE_HOST"
-    $hostProcess = Start-Child 'eve-host' $dotnet ('"' + $hostDll + '"')
-    # the first start loads the catalogs and runs the migrations: give it up to ten minutes
-    Wait-Until 'eve-host' $hostProcess { (Test-Path -LiteralPath $hostErr) -and (Select-String -LiteralPath $hostErr -SimpleMatch 'eve-host: listening on' -Quiet) } 600
+        $hostErr = Join-Path $logDir 'eve-host.err.log'
+        Write-Step "starting eve-host on $env:EVE_HOST"
+        $hostProcess = Start-Child 'eve-host' $dotnet ('"' + $hostDll + '"')
+        # the first start loads the catalogs and runs the migrations: give it up to ten minutes
+        Wait-Until 'eve-host' $hostProcess { (Test-Path -LiteralPath $hostErr) -and (Select-String -LiteralPath $hostErr -SimpleMatch 'eve-host: listening on' -Quiet) } 600
 
-    Write-Step "starting eve-net on $env:EVE_NET_LISTEN"
-    $net = Start-Child 'eve-net' (Join-Path $releaseDir ('eve-net' + $exeSuffix)) ''
-    Wait-Until 'eve-net' $net { Test-TcpListening $env:EVE_NET_LISTEN } 60
+        Write-Step "starting eve-net on $env:EVE_NET_LISTEN"
+        $net = Start-Child 'eve-net' (Join-Path $releaseDir ('eve-net' + $exeSuffix)) ''
+        Wait-Until 'eve-net' $net { Test-TcpListening $env:EVE_NET_LISTEN } 60
 
-    $pidLines = foreach ($child in $children) { '{0},{1},{2}' -f $child.Name, $child.Process.Id, $child.Process.StartTime.Ticks }
-    Set-Content -LiteralPath $pidFile -Value $pidLines
-    Write-Step "eve.rs is up: point the client at $($env:EVE_NET_LISTEN). Press Ctrl-C to stop."
+        $pidLines = foreach ($child in $children) { '{0},{1},{2}' -f $child.Name, $child.Process.Id, $child.Process.StartTime.Ticks }
+        Set-Content -LiteralPath $pidFile -Value $pidLines
+        Write-Step "eve.rs is up: point the client at $($env:EVE_NET_LISTEN). Press Ctrl-C to stop."
 
-    while ($true) {
-        foreach ($child in $children) {
-            if ($child.Process.HasExited) { throw "$($child.Name) stopped (exit code $($child.Process.ExitCode)); see $logDir" }
+        while (-not $hostProcess.WaitForExit(1000)) {
+            if ($sim.HasExited) { throw "eve-sim stopped; see $logDir" }
+            if ($net.HasExited -and -not $hostProcess.WaitForExit(60000)) { throw "eve-net stopped; see $logDir" }
         }
-        Start-Sleep -Seconds 1
-    }
+        if ($hostProcess.ExitCode -eq 0) { break }
+        if ($hostProcess.ExitCode -ne 75) { throw "eve-host stopped (exit code $($hostProcess.ExitCode)); see $logDir" }
+        Stop-Children
+        $children.Clear()
+    } while ($true)
 }
 catch {
     Write-Host "error: $($_.Exception.Message)" -ForegroundColor Red

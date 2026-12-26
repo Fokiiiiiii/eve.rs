@@ -46,7 +46,8 @@ public static class CoreServices
         CalendarCspaBilling? calendarCspaBilling = null,
         ReadDynamicBountyCallback? readDynamicBounty = null,
         PosMgrOperationCallback? posMgrOperation = null,
-        Func<long, long, int, CancellationToken, ValueTask<bool>>? canTakeCorporateWalletDivision = null)
+        Func<long, long, int, CancellationToken, ValueTask<bool>>? canTakeCorporateWalletDivision = null,
+        PetitionerRpcCallback? petitioner = null)
     {
         gameRpcCallbacks ??= new GameRpcCallbacks();
         var licenses = new OmegaLicenses(accounts, nowUnixMs);
@@ -68,7 +69,7 @@ public static class CoreServices
             new PosMgrService(readControlTowerRows, unanchorControlTower, anchorControlTower, posMgrOperation),
             new KiringMgrService(),
             new InventoryAssetHoldingMgrService(),
-            new PetitionerService(),
+            petitioner is null ? new PetitionerService() : new PetitionerService(petitioner),
             new AbyssalContentManagerService(gameRpcCallbacks.AbyssalSpawnReportAsync),
             new DungeonExplorationMgrService(readEscalatingPathDetails, nowUnixMs),
             new KeeperService(keeperRpcCallbacks),

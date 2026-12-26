@@ -1,0 +1,223 @@
+using System.Diagnostics;
+using System.Globalization;
+using Eve.Data;
+using Eve.Host.Persistence;
+using Eve.Identity;
+using Eve.Marshal;
+using Eve.Services;
+using Eve.Services.Slash;
+using Npgsql;
+using static Eve.Services.GameMasterRoles;
+
+namespace Eve.Host;
+
+internal sealed class OperatorCommands(NpgsqlDataSource source, PgAccountDirectory accounts, string supportSchema,
+    ConnectedSessions sessions, ServerLifecycle lifecycle, Petitions petitions)
+{
+    private readonly StaffAuditStore _audit = new(source, accounts.Schema);
+    private readonly string _identity = Sql.QuoteSchema(accounts.Schema);
+    private readonly string _support = Sql.QuoteSchema(supportSchema);
+    private readonly long _started = Stopwatch.GetTimestamp();
+    internal ServerLifecycle Lifecycle => lifecycle;
+
+    private static readonly Dictionary<string, long> Roles = new(StringComparer.Ordinal)
+    {
+        ["accounts"] = Admin | AccountManagement, ["account"] = Admin | AccountManagement,
+        ["grant"] = Admin, ["revoke"] = Admin, // a role administrator could make itself an administrator
+        ["ban"] = Admin | Banning, ["unban"] = Admin | Banning, ["bans"] = Admin | Banning,
+        ["audit"] = Admin,
+        ["stop"] = Admin, ["restart"] = Admin, ["cancelstop"] = Admin, ["maintenance"] = Admin,
+        ["announce"] = Admin | Gmh, ["pilots"] = Staff, ["status"] = Staff,
+        ["reports"] = Admin | Gmh, ["report"] = Admin | Gmh,
+        ["petitions"] = Petitionee, ["petition"] = Petitionee, ["answer"] = Petitionee, ["closepetition"] = Petitionee,
+    };
+
+    internal void Register(SlashService slash)
+    {
+        foreach (var (name, mask) in Roles)
+            slash.AddOperatorCommand(name, mask, async (call, args) =>
+            {
+                try { return await ExecuteAsync(name, args, null, call, call.Cancellation); }
+                catch (ArgumentException error) { return error.Message; }
+                catch (FormatException) { return "Invalid role or value."; }
+            });
+    }
+
+    internal async Task<string> ExecuteAsync(string name, string args, byte[]? hash, ServiceCall? call, CancellationToken ct)
+    {
+        if (call is not null)
+        {
+            if (!Roles.TryGetValue(name, out var mask)) throw new ArgumentException("Unknown command.");
+            Require(call.Session, mask);
+        }
+        if (!Roles.ContainsKey(name) && name is not ("createaccount" or "passwd"))
+            throw new ArgumentException("Unknown command.");
+        var words = args.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var actor = call is null ? 0 : call.Session.UserId ?? throw new InvalidOperationException("Missing account.");
+        var character = call?.Session.CharacterId;
+        switch (name)
+        {
+            case "accounts" or "account" or "bans":
+                return await RowsAsync($"""
+                    SELECT id, user_name, role, created_at, last_login_at,
+                        banned AND (ban_until IS NULL OR ban_until > now()) AS active_ban, ban_reason, ban_until
+                    FROM {_identity}.accounts
+                    WHERE ($1::integer IS NULL OR id = $1)
+                      AND (NOT $2 OR (banned AND (ban_until IS NULL OR ban_until > now())))
+                    ORDER BY id
+                    """, ct, name == "account" ? Id(args) : null, name == "bans");
+            case "audit":
+                return await AuditAsync(words, ct);
+            case "reports":
+                if (args is not ("" or "open" or "done")) throw new ArgumentException("reports [open|done]");
+                return await RowsAsync($"SELECT * FROM {_support}.ingame_reports WHERE $1 = '' OR state = $1 ORDER BY report_id DESC", ct, args);
+            case "status":
+                return await StatusAsync(ct);
+            case "pilots":
+                return string.Join('\n', sessions.Snapshot().Select(s =>
+                    $"account={s.UserId} character={s.CharacterId} system={SystemId(s)} docked={s.DockedLocationId} corporation={s.GetInt("corpid")}"));
+            case "petitions" or "petition":
+                return await petitions.ReadAsync(name == "petition" ? Id(args) : null, ct);
+        }
+
+        return await _audit.RecordAsync<string>(actor, character, call is null ? $"cli.{name}" : "/" + name, args,
+            ChangeAsync, result => result, ct);
+
+        async ValueTask<string> ChangeAsync()
+        {
+            switch (name)
+            {
+                case "createaccount" or "passwd" when call is null && hash is not null:
+                    var changed = name == "createaccount" ? await accounts.CreateAccountAsync(args, hash, ct)
+                        : await accounts.ChangePasswordAsync(args, hash, ct);
+                    return $"Account {changed} updated.";
+                case "grant" or "revoke" when words.Length == 2:
+                    var id = Id(words[0]);
+                    if (words[1].Contains(',')) throw new ArgumentException("Use ROLE+ROLE.");
+                    var mask = ParseGrants("account=" + words[1]).Single().Mask;
+                    await accounts.ChangeRolesAsync(id, mask, name == "grant", ct);
+                    Disconnect(id, "Account roles changed. Please reconnect.");
+                    return $"Roles updated for account {id}.";
+                case "ban" when words.Length >= 2:
+                    var target = Id(words[0]);
+                    var timed = words[1] == "until";
+                    if (timed && words.Length < 4) throw new ArgumentException("ban ID [until UTC] REASON");
+                    DateTimeOffset? until = timed ? Future(words[2]) : null;
+                    var reason = string.Join(' ', words.Skip(timed ? 3 : 1));
+                    await accounts.SetBanAsync(target, reason, until, ct);
+                    Disconnect(target, $"{LoginRefused.Banned}:{reason}");
+                    return $"Banned account {target}.";
+                case "unban":
+                    await accounts.SetBanAsync(Id(args), null, null, ct);
+                    return "Ban lifted.";
+                case "announce":
+                    return Announce(words);
+                case "maintenance" when args is "on" or "off":
+                    return lifecycle.Maintenance(args == "on");
+                case "stop" or "restart" when words.Length >= 2:
+                    return await lifecycle.ScheduleAsync(new PlannedStop(Future(words[0]).ToUnixTimeMilliseconds(),
+                        name == "restart", string.Join(' ', words.Skip(1))), ct);
+                case "cancelstop" when words.Length == 0:
+                    return await lifecycle.ScheduleAsync(null, ct);
+                case "report" when words.Length == 2 && words[1] is "open" or "done":
+                    await using (var connection = await source.OpenConnectionAsync(ct))
+                    {
+                        if (await Sql.ExecuteAsync(connection, null,
+                            $"UPDATE {_support}.ingame_reports SET state = $2 WHERE report_id = $1", ct, LongId(words[0]), words[1]) == 0)
+                            throw new ArgumentException("No such report.");
+                    }
+                    return $"Report {words[0]} is {words[1]}.";
+                case "answer" when words.Length >= 2:
+                    return await petitions.AnswerAsync(Id(words[0]), character, string.Join(' ', words.Skip(1)), false, ct);
+                case "closepetition":
+                    return await petitions.CloseAsync(Id(args), ct);
+                default:
+                    throw new ArgumentException("Unknown command or invalid arguments.");
+            }
+        }
+    }
+
+    private void Disconnect(int id, string reason)
+    {
+        foreach (var session in sessions.Snapshot().Where(s => s.UserId == id))
+            session.RequestDisconnect(reason);
+    }
+
+    private static long? SystemId(ClientSession session) => session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid");
+
+    private string Announce(string[] words)
+    {
+        var all = words.Length >= 2 && words[0] == "all";
+        if (!all && (words.Length < 3 || words[0] is not ("system" or "corp")))
+            throw new ArgumentException("announce all|system ID|corp ID MESSAGE");
+        var id = all ? 0 : LongId(words[1]);
+        var message = new PyStr(string.Join(' ', words.Skip(all ? 1 : 2)));
+        var count = 0;
+        foreach (var session in sessions.Snapshot())
+        {
+            if (!all && (words[0] == "system" ? SystemId(session) : session.GetInt("corpid")) != id) continue;
+            session.SendNotification("OnServerMessage", "clientID", message);
+            count++;
+        }
+        return $"Sent to {count} sessions.";
+    }
+
+    private Task<string> AuditAsync(string[] filters, CancellationToken ct)
+    {
+        var clauses = new List<string>();
+        var values = new List<object>();
+        foreach (var filter in filters)
+        {
+            var pair = filter.Split('=', 2);
+            if (pair.Length != 2) throw new ArgumentException("Expected filter=value.");
+            var parameter = "$" + (values.Count + 1);
+            clauses.Add(pair[0] switch
+            {
+                "actor" => $"account_id = {parameter}::bigint",
+                "character" => $"character_id = {parameter}::bigint",
+                "command" => $"command = {parameter}",
+                "target" => $"strpos(target, {parameter}) > 0",
+                "since" => $"occurred_at >= {parameter}::timestamptz",
+                "before" => $"id < {parameter}::bigint",
+                _ => throw new ArgumentException("Unknown audit filter."),
+            });
+            values.Add(pair[1]);
+        }
+        var where = clauses.Count == 0 ? "" : " WHERE " + string.Join(" AND ", clauses);
+        return RowsAsync($"SELECT * FROM {_identity}.staff_action_audit{where} ORDER BY id DESC LIMIT 100", ct, values.ToArray());
+    }
+
+    private async Task<string> StatusAsync(CancellationToken ct)
+    {
+        var events = Sql.QuoteSchema(HostConfiguration.Env("EVE_EVENTS_SCHEMA", Eve.Events.EventBus.DefaultSchema));
+        var scheduler = Sql.QuoteSchema(HostConfiguration.Env("EVE_SCHEDULER_SCHEMA", Eve.Scheduler.DurableScheduler.DefaultSchema));
+        var backlog = await RowsAsync($"""
+            SELECT (SELECT count(*) FROM {events}.outbox o WHERE EXISTS (
+                SELECT 1 FROM {events}.subscribers s WHERE s.cursor_id < o.id AND
+                  (s.exact_topics IS NULL OR o.topic = ANY(s.exact_topics) OR
+                    EXISTS (SELECT 1 FROM unnest(s.topic_prefixes) p WHERE starts_with(o.topic, p))))) AS pending_events,
+                count(*) FILTER (WHERE state = 'pending' AND run_at_ms <= extract(epoch FROM now()) * 1000) AS due_jobs,
+                count(*) FILTER (WHERE state = 'running') AS running_jobs,
+                count(*) FILTER (WHERE state = 'failed') AS failed_jobs
+            FROM {scheduler}.jobs
+            """, ct);
+        return $"uptime={Stopwatch.GetElapsedTime(_started):c} sessions={sessions.Snapshot().Count} {lifecycle.Status} {backlog}";
+    }
+
+    private async Task<string> RowsAsync(string query, CancellationToken ct, params object?[] values)
+    {
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var command = Sql.Command(connection, null, $"SELECT row_to_json(r)::text FROM ({query}) r", values);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var rows = new List<string>();
+        while (await reader.ReadAsync(ct)) rows.Add(reader.GetString(0));
+        return rows.Count == 0 ? "No rows." : string.Join('\n', rows);
+    }
+
+    private static int Id(string text) => int.TryParse(text, out var id) && id > 0 ? id : throw new ArgumentException("Expected a positive ID.");
+    private static long LongId(string text) => long.TryParse(text, out var id) && id > 0 ? id : throw new ArgumentException("Expected a positive ID.");
+    private static DateTimeOffset Future(string text) =>
+        DateTimeOffset.TryParseExact(text, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var when) && when > DateTimeOffset.UtcNow
+            ? when : throw new ArgumentException("Expected a future UTC time: yyyy-MM-ddTHH:mm:ssZ.");
+}

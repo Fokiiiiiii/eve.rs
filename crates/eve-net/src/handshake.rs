@@ -188,7 +188,7 @@ pub fn signed_func(deliver_windows: bool) -> Bytes {
     Bytes::from(out)
 }
 
-/// Pickled `GPSTransportClosed(reason, reason, {})` sent to a refused client.
+/// The host appends a ban explanation to the code. Keep it separate in GPSTransportClosed.
 pub fn transport_closed(reason: &str) -> Value {
     fn unicode(out: &mut Vec<u8>, text: &str) {
         out.push(b'X');
@@ -197,9 +197,19 @@ pub fn transport_closed(reason: &str) -> Value {
     }
     let mut pickle = vec![0x80, 0x02];
     pickle.extend_from_slice(b"cexceptions\nGPSTransportClosed\n");
-    unicode(&mut pickle, reason);
-    unicode(&mut pickle, reason);
-    pickle.extend_from_slice(b"}\x87R.");
+    if let Some(detail) = reason.strip_prefix("ACCOUNTBANNED:") {
+        unicode(&mut pickle, reason);
+        unicode(&mut pickle, "ACCOUNTBANNED");
+        pickle.push(b'}');
+        unicode(&mut pickle, "reason");
+        unicode(&mut pickle, detail);
+        pickle.push(b's');
+    } else {
+        unicode(&mut pickle, reason);
+        unicode(&mut pickle, reason);
+        pickle.push(b'}');
+    }
+    pickle.extend_from_slice(b"\x87R.");
     Value::CPickled(Bytes::from(pickle))
 }
 

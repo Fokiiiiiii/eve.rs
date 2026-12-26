@@ -44,9 +44,10 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
     Eve.Host.ProjectDiscovery.ScientificReplayComposition? scientificReplay = null, HttpClient? discoveryHttp = null,
     OnlineStatusNotifications? onlineStatusNotifications = null, ConnectedSessions? connectedSessions = null,
     WalletAnnouncer? raffleWalletAnnouncer = null, Eve.Market.IndustryCostIndexCache? industryCostIndexCache = null,
-    Eve.Host.Modding.ModHost? mods = null, WalletAnnouncer? modWalletAnnouncer = null)
+    Eve.Host.Modding.ModHost? mods = null, WalletAnnouncer? modWalletAnnouncer = null, OperatorCommands? operators = null)
 {
     internal HostServer Server { get; } = server;
+    internal OperatorCommands? Operators { get; } = operators;
 
     /// <summary>The sessions that have a character in the game (null when no characters are served: no EVE_PG_URL).</summary>
     internal CharacterSessions? CharacterSessions { get; } = characterSessions;

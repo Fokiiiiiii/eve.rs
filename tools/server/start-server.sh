@@ -172,20 +172,34 @@ trap shutdown EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-start_child eve-sim "$RELEASE/eve-sim"
-wait_until eve-sim "${CHILD_PIDS[-1]}" 300 listening "$EVE_SIM_LISTEN"
+while true; do
+  start_child eve-sim "$RELEASE/eve-sim"
+  wait_until eve-sim "${CHILD_PIDS[-1]}" 300 listening "$EVE_SIM_LISTEN"
 
-start_child eve-host dotnet "$HOST_DLL"
-# the first start loads the catalogs and runs the migrations: give it up to ten minutes
-wait_until eve-host "${CHILD_PIDS[-1]}" 600 grep -q 'eve-host: listening on' "$LOG/eve-host.err.log"
+  start_child eve-host dotnet "$HOST_DLL"
+  # the first start loads the catalogs and runs the migrations: give it up to ten minutes
+  wait_until eve-host "${CHILD_PIDS[-1]}" 600 grep -q 'eve-host: listening on' "$LOG/eve-host.err.log"
 
-start_child eve-net "$RELEASE/eve-net"
-wait_until eve-net "${CHILD_PIDS[-1]}" 60 listening "$EVE_NET_LISTEN"
+  start_child eve-net "$RELEASE/eve-net"
+  wait_until eve-net "${CHILD_PIDS[-1]}" 60 listening "$EVE_NET_LISTEN"
 
-echo "==> eve.rs is up: point the client at $EVE_NET_LISTEN. Press Ctrl-C to stop."
-# Returns when any child exits (or on a signal, which runs the trap and then shutdown).
-if wait -n; then :; fi
-for i in "${!CHILD_NAMES[@]}"; do
-  if ! alive "${CHILD_PIDS[$i]}"; then echo "error: ${CHILD_NAMES[$i]} stopped; see $LOG" >&2; fi
+  echo "==> eve.rs is up: point the client at $EVE_NET_LISTEN. Press Ctrl-C to stop."
+  # The front loses its link as soon as the host begins draining.
+  host_pid="${CHILD_PIDS[1]}"
+  while alive "$host_pid"; do
+    if ! alive "${CHILD_PIDS[0]}"; then echo 'error: eve-sim stopped' >&2; exit 1; fi
+    if ! alive "${CHILD_PIDS[2]}"; then
+      for ((i = 0; i < 60; i++)); do alive "$host_pid" || break; sleep 1; done
+      if alive "$host_pid"; then echo 'error: eve-net stopped' >&2; exit 1; fi
+      break
+    fi
+    sleep 1
+  done
+  status=0
+  wait "$host_pid" || status=$?
+  if [ "$status" != 75 ]; then exit "$status"; fi
+  shutdown
+  CHILD_NAMES=()
+  CHILD_PIDS=()
+  trap shutdown EXIT
 done
-exit 1

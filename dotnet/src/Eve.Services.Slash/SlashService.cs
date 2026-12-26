@@ -11,7 +11,7 @@ namespace Eve.Services.Slash;
 [Service("slash")]
 public sealed partial class SlashService(ShipHealthCommands health, DeathTestCommands? death = null, SuicideCommands? suicide = null, NpcCommands? npcs = null, ItemCommands? items = null, SkillCommands? skills = null, IskCommands? isk = null, LoyaltyCommands? loyalty = null, StandingCommands? standings = null, TeleportCommands? teleport = null, AgentCommands? agent = null, FwCommands? fw = null, PiCommands? pi = null, IndustryCommands? industry = null, SpawnCommands? spawn = null, SkillBulkCommands? skillBulk = null, DogmaUpdateCommands? dogmaUpdate = null, KillRightCommands? killRight = null, AsteroidCommands? asteroids = null, SkyhookCommands? skyhook = null, EntityCommands? entity = null, EssCommands? ess = null, StructureGmCommands? structureGm = null, Func<ClientSession, bool>? hasLegacyAccess = null, StaffActionAudit? audit = null)
 {
-    private sealed record Command(long Roles, Func<ServiceCall, string, ValueTask<PyValue>> Run, bool Audit);
+    private sealed record Command(long Roles, Func<ServiceCall, string, ValueTask<PyValue>> Run, bool Audit, bool Strict = false);
 
     private readonly Dictionary<string, Command> _commands =
         Commands(health, death, suicide, npcs, items, skills, isk, loyalty, standings, teleport, agent, fw, pi, industry, spawn, skillBulk, dogmaUpdate, killRight, asteroids, skyhook, entity, ess, structureGm, hasLegacyAccess);
@@ -124,6 +124,9 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
     /// </summary>
     public bool TryAdd(string name, Func<ServiceCall, string, Task<string>> command) => _commands.TryAdd("/" + name, new(Staff, async (call, args) => new PyStr(await command(call, args)), true));
 
+    public void AddOperatorCommand(string name, long roles, Func<ServiceCall, string, Task<string>> run) =>
+        _commands.Add("/" + name, new(roles, async (call, args) => new PyStr(await run(call, args)), false, Strict: true));
+
     public bool Has(string name) => _commands.ContainsKey("/" + name);
 
     /// <summary>The item commands, or null when this host has none.</summary>
@@ -147,9 +150,9 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         var text = (JsSemantics.StringValue(call.Arg(0)) ?? "").Trim();
         if (text == "/")
         {
-            if (!legacy && !GameMasterRoles.Has(call.Session, Staff | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers))
+            if (!legacy && !GameMasterRoles.Has(call.Session, Staff | Petitionee | Banning | AccountManagement | RoleAdmin | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers))
                 return new PyStr(NotGameMaster);
-            var names = _commands.Where(entry => legacy || GameMasterRoles.Has(call.Session, entry.Value.Roles))
+            var names = _commands.Where(entry => (legacy && !entry.Value.Strict) || GameMasterRoles.Has(call.Session, entry.Value.Roles))
                 .OrderBy(entry => entry.Key, StringComparer.Ordinal).Select(entry => $"'{entry.Key[1..]}'");
             throw MachoErrors.ThrowUserError("", ("reason", new PyStr($"Commands: [{string.Join(", ", names)}]")));
         }
@@ -160,7 +163,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
             return legacy || GameMasterRoles.Has(call.Session, Staff | WorldMod | Legioneer | Programmer | Tournament | Spawn | HealSelf | HealOthers)
                 ? new PyStr($"Unknown command: {text}. Use /help.")
                 : new PyStr(NotGameMaster);
-        if ((!legacy || command.Roles == Staff) && !GameMasterRoles.Has(call.Session, command.Roles))
+        if ((!legacy || command.Strict || command.Roles == Staff) && !GameMasterRoles.Has(call.Session, command.Roles))
             return new PyStr(NotGameMaster);
         if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
         {

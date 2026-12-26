@@ -14,16 +14,21 @@ internal sealed class StaffAuditStore(NpgsqlDataSource source, string schema)
     internal async ValueTask<PyValue> RunAsync(ServiceCall call, string command, string target, Func<ValueTask<PyValue>> action)
     {
         var account = call.Session.UserId ?? throw new InvalidOperationException("Staff audit requires an authenticated account.");
-        var character = call.Session.CharacterId;
+        return await RecordAsync(account, call.Session.CharacterId, command, target, action, Describe, call.Cancellation);
+    }
+
+    internal async ValueTask<T> RecordAsync<T>(long account, long? character, string command, string target,
+        Func<ValueTask<T>> action, Func<T, string> describe, CancellationToken ct)
+    {
         await using var begin = source.CreateCommand(
             $"INSERT INTO {_table} (account_id, character_id, command, target, result) VALUES ($1, $2, $3, $4, 'started') RETURNING id");
         begin.Parameters.Add(new NpgsqlParameter { Value = account });
         begin.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)character ?? DBNull.Value });
         begin.Parameters.Add(new NpgsqlParameter { Value = command });
         begin.Parameters.Add(new NpgsqlParameter { Value = target });
-        var id = (long)(await begin.ExecuteScalarAsync(call.Cancellation))!;
+        var id = (long)(await begin.ExecuteScalarAsync(ct))!;
 
-        PyValue answer;
+        T answer;
         try
         {
             answer = await action();
@@ -34,7 +39,7 @@ internal sealed class StaffAuditStore(NpgsqlDataSource source, string schema)
             throw;
         }
 
-        await FinishAsync(id, $"returned: {Describe(answer)}");
+        await FinishAsync(id, $"returned: {describe(answer)}");
         return answer;
     }
 

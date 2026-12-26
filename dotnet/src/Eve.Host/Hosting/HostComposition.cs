@@ -97,6 +97,8 @@ internal static class HostComposition
         var registry = new ServiceRegistry();
         var online = new OnlineCharacters();
         var connected = new ConnectedSessions();
+        OperatorCommands? operators = null;
+        Petitions? petitions = null;
         var logoffNow = clockOverride ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Eve.Host.Xmpp.XmppListener? xmppListener = null;
         System.Security.Cryptography.X509Certificates.X509Certificate2? xmppCertificate = null;
@@ -183,7 +185,9 @@ internal static class HostComposition
             {
                 foreach (var (user, mask) in Eve.Services.GameMasterRoles.ParseGrants(gmGrants))
                 {
-                    var accountId = await directory.GrantRolesAndGetIdAsync(user, mask);
+                    var accountId = await new Eve.Host.Persistence.StaffAuditStore(source, schema).RecordAsync<int?>(
+                        0, null, "startup.grant", $"{user} {mask}", async () => await directory.GrantRolesAndGetIdAsync(user, mask),
+                        value => value?.ToString() ?? "account not found", CancellationToken.None);
                     if (accountId is { } id)
                         configuredGmAccounts.Add(id);
                     Console.Error.WriteLine(HostConfiguration.GmAccountGrantLog(accountId is not null));
@@ -462,6 +466,11 @@ internal static class HostComposition
             // Retry detached bound-object cleanup under the scheduler's server-owned lifetime.
             foundations.Scheduler.Register("services.bound-release.retry", async (_, ct) => await registry.RetryPendingBoundReleasesAsync(ct));
             await foundations.Scheduler.EnsureRecurringAsync("services.bound-release.retry", "pending", TimeSpan.FromSeconds(5));
+            var lifecycle = new ServerLifecycle(foundations.Scheduler, connected);
+            await lifecycle.InitializeAsync();
+            petitions = new Petitions(source, supportSchema, connected, new Eve.Host.Persistence.StaffAuditStore(source, schema));
+            operators = new OperatorCommands(source, directory, supportSchema, connected, lifecycle, petitions);
+            operators.Register(characterServices.OfType<SlashService>().Single());
             if (Env("EVE_MODS_DIR", "") is { Length: > 0 } modsDirectory)
             {
                 var sessions = characterSessions ?? throw new InvalidOperationException("Mods need the character services.");
@@ -641,6 +650,7 @@ internal static class HostComposition
             readControlTowerRows: deployedRecords is { } deployed
                 ? new ControlTowerReadModel(deployed).ReadAsync
                 : static (_, _) => ValueTask.FromResult<IReadOnlyList<ControlTowerRow>>([]),
+            petitioner: petitions is null ? null : petitions.InvokeAsync,
             submitInGameReport: inGameReportStore is { } reportStore ? reportStore.SubmitAsync : null,
             keeperRpcCallbacks: keeperRpcCallbacks,
             superWeaponRpcCallbacks: superWeaponCallbacks,
@@ -794,9 +804,12 @@ internal static class HostComposition
                 MaxQueuedOutboundPacketsPerConnection = int.Parse(HostConfiguration.Env("EVE_MAX_QUEUED_OUTBOUND_PACKETS_PER_CONNECTION", "8192"), System.Globalization.CultureInfo.InvariantCulture),
                 MaxQueuedOutboundBytesPerConnection = long.Parse(HostConfiguration.Env("EVE_MAX_QUEUED_OUTBOUND_BYTES_PER_CONNECTION", "67108864"), System.Globalization.CultureInfo.InvariantCulture),
                 SsoTokenVerifier = SsoTokenVerifier.FromEnvironment(),
+                LoginRefusal = operators is null ? null : operators.Lifecycle.Refusal,
+                CheckSessionAsync = identityAccounts is null ? null : identityAccounts.CheckSessionAsync,
                 Log = message => Console.Error.WriteLine($"eve-host: {message}"),
                 SessionOpened = session =>
                 {
+                    if (operators is not null) session.AttributesChanged += operators.Lifecycle.OnSessionChanged;
                     var previous = connected.AddExclusive(session);
                     previous?.RequestDisconnect("Another client logged in to this account.");
                     session.Closed += () =>
@@ -849,7 +862,7 @@ internal static class HostComposition
 
         if (mods is not null)
             await mods.StartedAsync();
-        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer, industryCostIndexCache, mods, modWalletAnnouncer);
+        return new HostRuntime(server, registry, legacy, foundations, space, crimewatch, simulation, characterSessions, publicGateway, dataSource, xmppListener, xmppCertificate, scientificReplay, discoveryHttp, onlineStatusNotifications, connected, raffleWalletAnnouncer, industryCostIndexCache, mods, modWalletAnnouncer, operators);
         }
         catch
         {

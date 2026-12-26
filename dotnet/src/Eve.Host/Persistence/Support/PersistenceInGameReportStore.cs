@@ -33,6 +33,33 @@ public sealed class PersistenceInGameReportStore(NpgsqlDataSource source, string
                 received_at timestamptz NOT NULL DEFAULT clock_timestamp()
             );
             CREATE INDEX ingame_reports_received_at_idx ON ingame_reports (received_at DESC, report_id DESC);
+            """),
+         new Migration("0002_support_inbox", """
+            ALTER TABLE ingame_reports ADD COLUMN state text NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done'));
+            CREATE TABLE petitions (
+                id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                owner_id bigint NOT NULL,
+                subject text NOT NULL,
+                body text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                touched_at timestamptz NOT NULL DEFAULT now(),
+                assignee bigint,
+                closed boolean NOT NULL DEFAULT false,
+                deleted boolean NOT NULL DEFAULT false,
+                waiting boolean NOT NULL DEFAULT false
+            );
+            CREATE INDEX petitions_owner ON petitions (owner_id, id);
+            CREATE TABLE petition_messages (
+                id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                petition_id integer NOT NULL REFERENCES petitions,
+                sender_id bigint,
+                body text NOT NULL,
+                staff boolean NOT NULL,
+                comment boolean NOT NULL,
+                unread boolean NOT NULL,
+                sent_at timestamptz NOT NULL DEFAULT now()
+            );
+            CREATE INDEX petition_messages_thread ON petition_messages (petition_id, id);
             """)], cancellationToken);
 
     /// <summary>Stores the report once before the service acknowledges the client's submission.</summary>

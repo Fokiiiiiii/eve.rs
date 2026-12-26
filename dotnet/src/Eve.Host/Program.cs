@@ -2,6 +2,10 @@ using System.Runtime.InteropServices;
 using Eve.Host;
 using Eve.Host.PublicGateway;
 
+var pipeName = HostConfiguration.Env("EVE_OPS_PIPE", "");
+if (args is ["--ops", .. var command])
+    return await OperatorConsole.RunAsync(pipeName, command);
+
 using var sentry = HostLogging.StartSentry();
 var settings = HostConfiguration.Read();
 var runtime = await HostComposition.BuildAsync(settings);
@@ -30,10 +34,24 @@ try
         cancel.Cancel();
     };
     Console.Error.WriteLine($"eve-host: listening on {settings.Endpoint}; {runtime.Registry.Count} services");
-    await runtime.Server.ServeAsync(listener, cancel.Token);
+    if (runtime.Operators is not { } operators)
+    {
+        await runtime.Server.ServeAsync(listener, cancel.Token);
+        return 0;
+    }
+    var serving = runtime.Server.ServeAsync(listener, cancel.Token);
+    var console = pipeName.Length == 0 ? Task.Delay(Timeout.Infinite, cancel.Token)
+        : OperatorConsole.ListenAsync(pipeName, operators, cancel.Token);
+    var exit = operators.Lifecycle.Exit;
+    var finished = await Task.WhenAny(serving, console, exit);
+    if (finished == exit) await operators.Lifecycle.DrainAsync();
+    await cancel.CancelAsync();
+    await serving;
+    try { await console; }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+    return finished == exit ? await exit : 0;
 }
 finally
 {
     await runtime.ShutdownAsync();
 }
-return 0;

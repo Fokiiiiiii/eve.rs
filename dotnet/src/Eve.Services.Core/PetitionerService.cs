@@ -5,11 +5,11 @@ using Eve.Services;
 
 namespace Eve.Services.Core;
 
-/// <summary>Allows the host to route petitioner calls to a future ticket backend.</summary>
+/// <summary>Allows the host to route petitioner calls to its support inbox.</summary>
 public delegate ValueTask<PyValue?> PetitionerRpcCallback(ServiceCall call);
 
 /// <summary>
-/// Client-safe empty and default wire values; a callback may handle any route when wired.
+/// The Host supplies the support inbox. The defaults cover the database-free host and optional client features.
 /// </summary>
 [Service("petitioner")]
 public sealed partial class PetitionerService

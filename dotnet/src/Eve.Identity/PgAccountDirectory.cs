@@ -29,7 +29,7 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
         _source = source;
         _options = options;
         Schema = schema;
-        const string Columns = "id, password_hash, role, banned, country_code";
+        const string Columns = "id, password_hash, role, banned, country_code, ban_reason, ban_until";
         _find = $"SELECT {Columns} FROM {schema}.accounts WHERE user_name = $1";
         _create = $"INSERT INTO {schema}.accounts (user_name, password_hash, role, country_code, subscription_end_at) VALUES ($1, $2, $3, $4, $5) " +
                   $"ON CONFLICT (user_name) DO NOTHING RETURNING {Columns}";
@@ -59,13 +59,17 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
 
-    private sealed record Row(int Id, byte[] Hash, long Role, bool Banned, string CountryCode);
+    private sealed record Row(int Id, byte[] Hash, long Role, string? Refusal, string CountryCode);
+
+    private static string? ReadBan(NpgsqlDataReader reader, int flag) =>
+        AccountBan.Refusal(reader.GetBoolean(flag), reader.IsDBNull(flag + 2) ? null : reader.GetString(flag + 2),
+            reader.IsDBNull(flag + 3) ? null : reader.GetDateTime(flag + 3), DateTimeOffset.UtcNow);
 
     private static async Task<Row?> ReadRowAsync(NpgsqlCommand command, CancellationToken ct)
     {
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
-            ? new Row(reader.GetInt32(0), (byte[])reader[1], reader.GetInt64(2), reader.GetBoolean(3), reader.GetString(4))
+            ? new Row(reader.GetInt32(0), (byte[])reader[1], reader.GetInt64(2), ReadBan(reader, 3), reader.GetString(4))
             : null;
     }
 
@@ -426,7 +430,8 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
             }
         }
 
-        var result = InMemoryAccountDirectory.Decide(row.Banned, row.Hash, (uint)row.Id, unchecked((ulong)row.Role), attempt, _options, row.CountryCode);
+        if (row.Refusal is { } refusal) return new LoginRefused(refusal);
+        var result = InMemoryAccountDirectory.Decide(false, row.Hash, (uint)row.Id, unchecked((ulong)row.Role), attempt, _options, row.CountryCode);
         if (result is LoggedIn)
         {
             await using var touch = new NpgsqlCommand(_touch, connection) { Parameters = { new() { Value = row.Id } } };
@@ -478,10 +483,10 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         int? accountId = null;
         long role = 0;
-        bool banned = false;
+        string? refusal = null;
         string? countryCode = null;
         await using (var find = new NpgsqlCommand(
-            $"SELECT a.id, a.role, a.banned, a.country_code " +
+            $"SELECT a.id, a.role, a.banned, a.country_code, a.ban_reason, a.ban_until " +
             $"FROM {Schema}.external_identity_links l JOIN {Schema}.accounts a ON a.id = l.account_id " +
             "WHERE l.issuer = $1 AND l.subject = $2 FOR UPDATE OF a",
             connection, transaction))
@@ -493,7 +498,7 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
             {
                 accountId = reader.GetInt32(0);
                 role = reader.GetInt64(1);
-                banned = reader.GetBoolean(2);
+                refusal = ReadBan(reader, 2);
                 countryCode = reader.GetString(3);
             }
         }
@@ -504,10 +509,10 @@ public sealed partial class PgAccountDirectory : IAccountDirectory, IAccountLook
             return new LoginRefused(LoginRefused.BadCredentials);
         }
 
-        if (banned)
+        if (refusal is not null)
         {
             await transaction.CommitAsync(cancellationToken);
-            return new LoginRefused(LoginRefused.Banned);
+            return new LoginRefused(refusal);
         }
 
         await using (var touch = new NpgsqlCommand($"UPDATE {Schema}.accounts SET last_login_at = now() WHERE id = $1", connection, transaction))

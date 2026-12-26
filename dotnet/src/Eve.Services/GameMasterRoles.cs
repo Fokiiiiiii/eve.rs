@@ -8,6 +8,9 @@ namespace Eve.Services;
 /// </summary>
 public static class GameMasterRoles
 {
+    public const long Banning = 1L << 1;       // ROLE_BANNING
+    public const long AccountManagement = 1L << 29; // ROLE_ACCOUNTMANAGEMENT
+    public const long RoleAdmin = 1L << 58;    // ROLE_ROLEADMIN
     public const long PinkChat = 1L << 6;      // ROLE_PINKCHAT
     public const long Petitionee = 1L << 8;   // ROLE_PETITIONEE
     public const long Tournament = 1L << 36;  // ROLE_TOURNAMENT
@@ -36,6 +39,8 @@ public static class GameMasterRoles
 
     private static readonly Dictionary<string, long> RoleNames = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["BANNING"] = Banning, ["ACCOUNTMANAGEMENT"] = AccountManagement, ["ROLEADMIN"] = RoleAdmin,
+        ["PINKCHAT"] = PinkChat, ["CHTINVISIBLE"] = ChtInvisible, ["CENTURION"] = Centurion, ["GMS"] = Gms,
         ["CHTADMINISTRATOR"] = ChatAdministrator, ["GML"] = Gml, ["GMH"] = Gmh, ["QA"] = Qa, ["PROGRAMMER"] = Programmer, ["CONTENT"] = Content, ["ADMIN"] = Admin,
         ["WORLDMOD"] = WorldMod, ["TOURNAMENT"] = Tournament, ["LEGIONEER"] = Legioneer, ["PETITIONEE"] = Petitionee,
         ["SPAWN"] = Spawn, ["HEALSELF"] = HealSelf, ["HEALOTHERS"] = HealOthers,

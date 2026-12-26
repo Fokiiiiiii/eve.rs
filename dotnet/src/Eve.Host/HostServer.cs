@@ -34,6 +34,8 @@ public sealed record HostOptions
 
     /// <summary>Verifies the inbound CCP SSO token when an SSO credential is presented.</summary>
     public ISsoTokenVerifier? SsoTokenVerifier { get; init; }
+    internal Func<long, string?>? LoginRefusal { get; init; }
+    internal Func<int, long, CancellationToken, Task<string?>>? CheckSessionAsync { get; init; }
 
     /// <summary>Called with a problem worth logging.</summary>
     public Action<string>? Log { get; init; }
@@ -464,6 +466,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
                 _loginAttemptLimiter.RecordFailure(accountName, request.Address);
             outcome = result switch
             {
+                LoggedIn login when _options.LoginRefusal?.Invoke(unchecked((long)login.Role)) is { } reason => new Rejected(reason),
                 LoggedIn login => new Accepted(login.AccountId, login.Role, login.CountryCode),
                 LoginRefused refused => new Rejected(refused.Reason),
                 _ => new Rejected(LoginRefused.Unavailable),
@@ -511,6 +514,17 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             {
                 ct.ThrowIfCancellationRequested();
                 _options.SessionOpened?.Invoke(session);
+                // Close the gap between authentication and session registration for bans and role changes.
+                var roles = unchecked((long)open.Role);
+                var refusal = _options.LoginRefusal?.Invoke(roles);
+                if (refusal is null && _options.CheckSessionAsync is { } check)
+                    refusal = await check(checked((int)open.UserId), roles, ct);
+                if (refusal is not null)
+                {
+                    sink.Disconnect(refusal);
+                    session.Close();
+                    return;
+                }
                 if (_options.SessionOpenedAsync is { } opened)
                     await opened(session, ct);
                 session.Send(SessionInitialState.Build(open.SessionId, open.ClientId, open.UserId, open.Role, open.Address, open.Language, open.CountryCode));

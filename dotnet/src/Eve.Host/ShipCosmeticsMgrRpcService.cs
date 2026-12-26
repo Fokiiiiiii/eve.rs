@@ -305,7 +305,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         foreach (var entry in consumedItems)
         {
             if (_inventoryItemConsumed is not null)
-                await _inventoryItemConsumed(characterId, entry.Item, entry.RemainingQuantity, call.Cancellation);
+                await _inventoryItemConsumed(characterId, entry.Item, entry.RemainingQuantity, CancellationToken.None);
             _skinLicenseActivated?.Invoke(characterId, entry.License.SkinId);
         }
         return PyNone.Instance;

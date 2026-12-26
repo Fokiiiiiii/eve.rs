@@ -83,16 +83,11 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.Core.CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings)),
             new Eve.Host.ShipCosmeticsMgrRpcService(mailCache, mailCache, items, source, skinCosmeticsCatalog, now,
                 (characterId, shipId, skinId) =>
-                {
-                    PublicGateway.ShipSkinrSequencingGateway.PublishFirstPartyShipSkinState(notices, characterId, shipId, skinId);
-                    if (characterSessions.Of(characterId) is not { } session) return;
-                    session.SendNotification("OnShipCosmeticsChanged", "clientID", InventoryWire.Id(shipId), new PyDict([]));
-                    session.SendNotification("OnCurrentShipSkinChange", "clientID", InventoryWire.Id(shipId), new PyInt(skinId ?? 0));
-                },
+                    PublicGateway.ShipSkinrSequencingGateway.PublishFirstPartyShipSkinState(notices, characterId, shipId, skinId),
                 (characterId, skinId) =>
                 {
                     if (characterSessions.Of(characterId) is { } session)
-                        session.SendNotification("OnSkinLicenseActivated", "clientID",
+                        session.SendNotification("OnSkinLicenseActivated", "charid",
                             new PyInt(skinId), new PyInt(characterId));
                 },
                 inventoryItemConsumed: async (characterId, before, remainingQuantity, ct) =>

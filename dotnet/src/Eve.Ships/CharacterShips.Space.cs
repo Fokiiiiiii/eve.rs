@@ -291,9 +291,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             character with { SolarSystemId = solarSystemId, ConstellationId = constellationId, RegionId = regionId });
     }
 
-    /// <summary>Prepares a capsule for leaving the docked ship; the client's following Board call switches to it.</summary>
     /// <summary>Ejects from a docked ship into the character's capsule, keeping the ship in its hangar.</summary>
-    public async Task<Item?> LeaveShipAsync(long characterId, long stationId, long shipId, CancellationToken cancellationToken = default)
+    public async Task<(Item? Capsule, bool Created)> LeaveShipAsync(long characterId, long stationId, long shipId, CancellationToken cancellationToken = default)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -302,27 +301,28 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         if (await characters.GetAsync(characterId, cancellationToken) is not { ShipId: { } activeShipId } character
             || activeShipId != shipId || HangarLocationOf(character) != stationId)
         {
-            return null;
+            return default;
         }
         var ship = await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken);
         if (ship is null || ship.OwnerId != characterId || ship.LocationId != stationId || ship.Flag != ItemFlags.Hangar)
         {
-            return null;
+            return default;
         }
         if (ship.TypeId == CapsuleTypeId)
         {
             await transaction.CommitAsync(cancellationToken);
-            return ship;
+            return (ship, false);
         }
 
         var inventory = await items.InLocationAsync(stationId, characterId, cancellationToken) ?? [];
         var capsule = inventory.FirstOrDefault(item => item.TypeId == CapsuleTypeId && item.Singleton && item.Flag == ItemFlags.Hangar);
+        var created = capsule is null;
         if (capsule is not null)
         {
             capsule = await items.LockAndGetAsync(connection, transaction, capsule.Id, cancellationToken);
             if (capsule is null || capsule.OwnerId != characterId || capsule.LocationId != stationId || capsule.Flag != ItemFlags.Hangar || !capsule.Singleton)
             {
-                return null;
+                return default;
             }
         }
         else
@@ -336,7 +336,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
                 stationId, ItemFlags.Hangar), cancellationToken);
         await characters.SetShipAsync(connection, transaction, characterId, capsule.Id, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return capsule;
+        return (capsule, created);
     }
 
     /// <summary>

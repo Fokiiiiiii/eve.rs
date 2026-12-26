@@ -178,7 +178,7 @@ public class SpaceTests
         Assert.Null(boarded.MissingSkills);
         Assert.Equal(nextShipId, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
 
-        var capsule = Assert.IsType<Item>(await rig.Ships.LeaveShipAsync(c.CharacterId, structureId, nextShipId));
+        var capsule = Assert.IsType<Item>((await rig.Ships.LeaveShipAsync(c.CharacterId, structureId, nextShipId)).Capsule);
         Assert.Equal((CharacterShips.CapsuleTypeId, structureId, ItemFlags.Hangar), (capsule.TypeId, capsule.LocationId, capsule.Flag));
         Assert.Equal(capsule.Id, (await rig.Characters.GetAsync(c.CharacterId))!.ShipId);
     }

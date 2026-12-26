@@ -433,7 +433,7 @@ public sealed partial class ShipService(
         return await containers.BoardStoredShipAsync(call.Session, sourceId, shipId, call.Cancellation);
     }
 
-    /// <summary><c>LeaveShip(shipID)</c>: makes a capsule available for the client's following Board call.</summary>
+    /// <summary><c>LeaveShip(shipID)</c>: selects the docked capsule and returns its ID.</summary>
     [Method("LeaveShip")]
     public async ValueTask<PyValue> LeaveShip(ServiceCall call)
     {

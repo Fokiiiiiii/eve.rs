@@ -519,6 +519,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         if (!double.IsFinite(approved) || approved < (double)fee)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The clone jump fee has changed. Start the jump again to review the current fee.")));
         var originLocationKind = IsStationDock(call.Session) ? "station" : "structure";
+        using var locationChange = call.Session.BeginLocationChange();
         if (target.LocationKind == "ship")
         {
             if (!confirmed)

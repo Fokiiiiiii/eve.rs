@@ -93,6 +93,7 @@ public sealed partial class SpaceSessions
         Pilot? pilot = null;
         var naturalBeltsPrepared = false;
 
+        using var locationChange = session.BeginLocationChange();
         var transition = await _transitions.ExecuteAsync(
             token => _ships.UndockAsync(characterId, token, snapshot.Ship.Id),
             result => result.Moved is not null,
@@ -284,6 +285,7 @@ public sealed partial class SpaceSessions
 
         var simulationFailed = false;
         PyValue? activationState = null;
+        using var locationChange = session.BeginLocationChange();
         var transition = await _transitions.ExecuteAsync(
             token => _ships.EjectAsync(pilot.CharacterId, pilot.ShipId, token),
             result => result is not null,
@@ -398,14 +400,26 @@ public sealed partial class SpaceSessions
         {
             if (locationId is not { } dockLocationId)
                 throw MachoErrors.ThrowUserError("ShipNotInHangar");
+            using var locationChange = session.BeginLocationChange();
+            // The structure client requests fitting state for the capsule already selected by LeaveShip.
+            if (shipId == currentShipId)
+            {
+                if (await _ships.LoadAsync(characterId, cancellationToken) is { } active
+                    && active.Ship.Id == shipId && active.Ship.OwnerId == characterId
+                    && active.Ship.LocationId == dockLocationId && active.Ship.Flag == ItemFlags.Hangar
+                    && active.Ship.Singleton && _statics.Type(active.Ship.TypeId)?.CategoryId == 6)
+                    return new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(active, FileTimeNow());
+                throw MachoErrors.ThrowUserError("ShipNotInHangar");
+            }
+
             PyValue? dockedState = null;
             var boarding = await _transitions.ExecuteAsync(
                 token => _ships.BoardDockedAsync(characterId, dockLocationId, currentShipId, shipId, token),
                 result => result.Changed,
                 applySimulation: null,
-                applySession: async (_, token) =>
+                applySession: async (_, _) =>
                 {
-                    if (await _ships.LoadAsync(characterId, token) is not { } fitting || fitting.Ship.Id != shipId)
+                    if (await _ships.LoadAsync(characterId, CancellationToken.None) is not { } fitting || fitting.Ship.Id != shipId)
                     {
                         session.Close();
                         return false;
@@ -454,6 +468,7 @@ public sealed partial class SpaceSessions
         var simulationFailed = false;
         var nextShipTypeId = 0;
         PyValue? activationState = null;
+        using var boardingChange = session.BeginLocationChange();
         var transition = await _transitions.ExecuteAsync(
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, token),
@@ -545,7 +560,7 @@ public sealed partial class SpaceSessions
         return activationState;
     }
 
-    /// <summary>Prepares a capsule; the client's following Board call performs the active ship switch.</summary>
+    /// <summary>Selects the docked capsule and primes its inventory before announcing the active ship.</summary>
     public async ValueTask<PyValue> LeaveShipAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
     {
         var locationId = session.GetInt("stationid") ?? session.GetInt("structureid");
@@ -555,19 +570,25 @@ public sealed partial class SpaceSessions
         if (_dying.ContainsKey(shipId) || _deaths.ContainsKey(shipId))
             throw Notify("The ship is being destroyed.");
 
-        var sessionId = (ulong)session.SessionId;
-        var capsule = await _transitions.ExecuteAsync(
+        using var locationChange = session.BeginLocationChange();
+        await _statics.EnsureTypesAsync([CharacterShips.CapsuleTypeId], cancellationToken);
+        var (capsule, _) = await _transitions.ExecuteAsync(
             token => _ships.LeaveShipAsync(characterId, dockLocationId, shipId, token),
-            result => result is not null,
+            result => result.Capsule is not null,
             applySimulation: null,
             applySession: (result, _) =>
             {
-                session.Change(("shipid", new PyLong(result!.Id)));
+                var next = result.Capsule!;
+                if (result.Created)
+                    ShipNotifications.SendItemChange(session, new ItemChanged(next, 0, 0, 0),
+                        item => ShipRow(item, _statics.Type(item.TypeId)));
+                if (next.Id != shipId)
+                    session.Change(("shipid", new PyLong(next.Id)));
                 return Task.FromResult(true);
             },
             notify: null,
             cancellationToken,
-            sessionId);
+            (ulong)session.SessionId);
         return capsule is null ? None : InventoryWire.Id(capsule.Id);
     }
 

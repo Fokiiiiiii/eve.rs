@@ -103,7 +103,7 @@ public sealed partial class AbyssalHostFlowTests
             }
             Assert.True(await rig.Ships.BoardAsync(characterId, homeStation, initialRookie, firstBoard));
             Assert.True(await rig.Ships.BoardAsync(characterId, homeStation, firstBoard, secondBoard));
-            var leftShip = await rig.Ships.LeaveShipAsync(characterId, homeStation, secondBoard);
+            var (leftShip, _) = await rig.Ships.LeaveShipAsync(characterId, homeStation, secondBoard);
             Assert.NotNull(leftShip);
             var actual = (await rig.Characters.GetAsync(characterId))!;
             Assert.Equal(leftShip.Id, actual.ShipId);

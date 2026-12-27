@@ -123,6 +123,7 @@ public sealed partial class AbyssalHostFlowTests
             Assert.True(rig.Space.IsInAbyssalRun(privateSession));
             var privateSink = new TournamentWireSink(); privateSession.Sink = privateSink;
             privateSession.Set("solarsystemid", new PyInt(system));
+            privateSession.Set("accountRole", new PyLong(GameMasterRoles.Tournament));
             Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(
                 TournamentWireRequest(call++, "tourneyMgr", new PyInt(1), "MachoBindObject", new PyInt(system)))), privateSession));
             var privateBinding = Assert.IsType<PyTuple>(TournamentWireResult(privateSink.Packets[^1]));

@@ -720,6 +720,7 @@ public sealed partial class SpaceSessions
             var client = pilot.Session;
             await CompleteBoundObjectReleasesAsync(DetachBoundObjects(client), CancellationToken.None);
             if (shipDeath is not null) NotifyDeathClient(pilot, shipDeath);
+            NotifyPodReplacementShip(client, capsuleDeath.Ship);
             var systemId = new PyInt(station!.SolarSystemId);
             client.Change(
                 ("stationid", new PyInt(station.Id)),
@@ -855,6 +856,7 @@ public sealed partial class SpaceSessions
             var client = pilot.Session;
             await CompleteBoundObjectReleasesAsync(DetachBoundObjects(client), CancellationToken.None);
             if (shipDeath is not null) NotifyDeathClient(pilot, shipDeath);
+            NotifyPodReplacementShip(client, activeShip);
             var system = new PyInt(station.SolarSystemId);
             client.Change(
                 ("stationid", new PyInt(station.Id)),

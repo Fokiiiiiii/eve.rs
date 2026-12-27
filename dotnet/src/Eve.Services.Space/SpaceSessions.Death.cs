@@ -512,6 +512,10 @@ public sealed partial class SpaceSessions
         return false;
     }
 
+    private void NotifyPodReplacementShip(ClientSession session, Item ship) =>
+        ShipNotifications.SendItemChange(session, new ItemChanged(ship, 0, ship.Flag, ship.Quantity),
+            item => RowOf(item, _statics.Type(item.TypeId)));
+
     private void NotifyWreckItem(Pilot pilot, ShipDeath lost, SimDestroyed destroyed)
     {
         var session = pilot.Session;
@@ -884,6 +888,7 @@ public sealed partial class SpaceSessions
             {
                 var death = result!;
                 await ReleasePodBindingsAsync(session, notify: false);
+                NotifyPodReplacementShip(session, death.Ship);
                 CharacterSessionRelocation.Docked(session, home.StationId, home.SolarSystemId, home.ConstellationId, home.RegionId, death.Ship.Id,
                     isStructure: home.IsStructure);
                 return true;

@@ -193,10 +193,11 @@ internal sealed partial class CharacterServicesComposition
                 item => Eve.Services.Dogma.DogmaInfo.RowOf(item, dogma.Type(item.TypeId)));
         foreach (var lost in death.Held.Concat(death.Implants).Append(death.Capsule))
             TellChange(new ItemChanged(lost with { LocationId = CharacterShips.JunkLocation }, lost.LocationId, lost.Flag, lost.Quantity));
+        TellChange(new ItemChanged(death.Ship, 0, death.Ship.Flag, 0));
         CharacterSessionRelocation.Docked(session, home.Id, home.SolarSystemId, home.ConstellationId, home.RegionId,
             death.Ship.Id, isStructure: homeIsStructure);
         jumpCloneSpace.DockedLocationChanged?.Invoke(session, oldStation, oldStructure);
-        foreach (var item in death.Modules.Prepend(death.Ship))
+        foreach (var item in death.Modules)
             TellChange(new ItemChanged(item, 0, item.Flag, 0));
         if (death.Implants.Count > 0)
         {

@@ -457,6 +457,8 @@ public sealed class AbyssalSpaceSessionsTests
         rig.Sim.RemoveAbyssalParticipantAnswer = removal =>
             new SimRemoveAbyssalParticipantReply(removal.RequestId, true, null);
 
+        Sequence.Of(session);
+
         var result = await rig.Space.ResumeAbyssalParticipantSettlementAsync(
             prepared.Request, prepared.Character, prepared.ActiveShip, prepared.ShipDeath);
 
@@ -467,12 +469,20 @@ public sealed class AbyssalSpaceSessionsTests
         Assert.Equal(prepared.ActiveShip.Id, session.GetInt("shipid"));
         Assert.Equal(prepared.CloneStation.Id, session.GetInt("stationid2"));
         Assert.Equal(prepared.CloneStation.Id, session.GetInt("locationid"));
+        var sequence = Sequence.Of(session, clear: false).ToList();
+        var itemChange = sequence.IndexOf("OnItemChange");
+        Assert.True(itemChange >= 0 && itemChange < sequence.IndexOf("$sessionchange"));
+        var notice = Assert.Single(Events.Of(session), notice => notice.Name == "OnItemChange");
+        var row = Assert.IsType<Eve.Marshal.PyPackedRow>(notice.Args[0]);
+        Assert.Equal((prepared.ActiveShip.Id, (long)prepared.CloneStation.Id),
+            (Events.Number(row.Values[0]), Events.Number(row.Values[3])));
 
         var replay = await rig.Space.ResumeAbyssalParticipantSettlementAsync(
             prepared.Request, prepared.Character, prepared.ActiveShip, prepared.ShipDeath);
         Assert.True(replay.Succeeded, replay.Error);
         Assert.True(replay.AlreadyAbsent);
         Assert.False(replay.SessionUpdated);
+        Assert.DoesNotContain("OnItemChange", Sequence.Of(session));
         var removals = rig.Sim.Heard.OfType<SimRemoveAbyssalParticipant>().ToArray();
         Assert.Equal(2, removals.Length);
         Assert.All(removals, removal =>

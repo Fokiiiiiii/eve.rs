@@ -497,7 +497,7 @@ public class PlayerDeathTests
             await Task.Delay(10);
         Assert.True(rig.Sim.Heard.OfType<SimPlaceWreck>().Any(), $"the pod corpse was not placed: {string.Join(Environment.NewLine, rig.Log.Skip(logStart))}");
 
-        Assert.Equal(["OnPlayerPodDeath", "OnPodKilled", "$sessionchange", "OnItemChange", "OnItemChange", "OnCfgDataChanged"],
+        Assert.Equal(["OnPlayerPodDeath", "OnPodKilled", "OnItemChange", "$sessionchange", "OnItemChange", "OnItemChange", "OnCfgDataChanged"],
             Sequence.Of(session, clear: false));
         var woke = (await rig.Characters.GetAsync(c.CharacterId))!;
         var ship = (await rig.Items.GetAsync(woke.ShipId!.Value))!;
@@ -514,7 +514,13 @@ public class PlayerDeathTests
         var notices = Events.Of(session);
         Assert.Empty(notices[0].Args);
         Assert.Equal(capsule, Events.Number(Assert.Single(notices[1].Args)));
-        var events = notices.Skip(2).ToArray();
+        var shipRow = Assert.IsType<PyPackedRow>(notices[2].Args[0]);
+        Assert.Equal((ship.Id, (long)ship.TypeId, (long)c.CharacterId, (long)Rig.Station, (long)ItemFlags.Hangar),
+            (Events.Number(shipRow.Values[0]), Events.Number(shipRow.Values[1]), Events.Number(shipRow.Values[2]),
+                Events.Number(shipRow.Values[3]), Events.Number(shipRow.Values[4])));
+        Assert.Equal([(3L, 0L)], Assert.IsType<PyDict>(notices[2].Args[1]).Entries
+            .Select(entry => (Events.Number(entry.Key), Events.Number(entry.Value))));
+        var events = notices.Skip(3).ToArray();
         var corpseRow = (PyPackedRow)events[0].Args[0];
         Assert.Equal((25L, (long)c.CharacterId, (long)system, 0L, 14L, 2L), (Events.Number(corpseRow.Values[1]), Events.Number(corpseRow.Values[2]), Events.Number(corpseRow.Values[3]), Events.Number(corpseRow.Values[4]), Events.Number(corpseRow.Values[6]), Events.Number(corpseRow.Values[7])));
         Assert.Equal([(3L, 0L)], ((PyDict)events[0].Args[1]).Entries.Select(e => (Events.Number(e.Key), Events.Number(e.Value))));

@@ -7,15 +7,16 @@ using Eve.Services;
 namespace Eve.Services.Core;
 
 /// <summary>
-
-/// the character is told, and <c>ClaimRewards</c> pays the reward once. The timer lives in this process; the progress is kept in PostgreSQL and
-/// written when the character leaves (a restart without a leave loses the time since the last write, as the reference does).
+/// Online time is checkpointed while the account is connected and frozen on departure.
+/// A new host resumes the last saved total without counting time spent offline.
 /// </summary>
 [Service("milestoneMgr")]
 public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, LocalTimers timers, Func<long> nowMs) : ICharacterEntryHook
 {
     public const int MilestoneId = 1;
     public const int RewardIsk = 500_000;
+
+    private const long CheckpointMs = 60_000;
 
     private readonly SemaphoreSlim[] _gates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private readonly ConcurrentDictionary<long, Interval> _intervals = new();
@@ -110,7 +111,7 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
         started = nowMs();
         var running = new Interval(session, total, started);
         _intervals[accountId] = running;
-        Schedule(accountId, running, TimeSpan.FromMilliseconds(remaining));
+        Schedule(accountId, running, TimeSpan.FromMilliseconds(Math.Min(remaining, CheckpointMs)));
         session.SendNotification("OnMilestoneTimerStarted", "clientID", new PyLong(Py.FileTimeFromUnixMs(started + remaining)));
     }
 
@@ -126,11 +127,6 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
         var now = nowMs();
         var total = interval.TotalAt(now);
         var achieved = total >= LoginMilestoneStore.DurationMs;
-        if (interval.Session is not null && !achieved)
-        {
-            Schedule(accountId, interval, TimeSpan.FromMilliseconds(LoginMilestoneStore.DurationMs - total));
-            return;
-        }
         if (interval.Session is not null && interval.OnlineMs != total)
             _intervals[accountId] = interval = new Interval(interval.Session, total, now);
         try
@@ -141,6 +137,12 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
         {
             Schedule(accountId, interval, TimeSpan.FromSeconds(5));
             throw;
+        }
+        if (interval.Session is not null && !achieved)
+        {
+            var remaining = LoginMilestoneStore.DurationMs - interval.TotalAt(nowMs());
+            Schedule(accountId, interval, TimeSpan.FromMilliseconds(Math.Min(remaining, CheckpointMs)));
+            return;
         }
         Clear(accountId);
         if (interval.Session is { } session) NotifyAchieved(session);

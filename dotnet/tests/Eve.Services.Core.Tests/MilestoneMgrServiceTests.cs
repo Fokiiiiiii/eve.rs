@@ -72,7 +72,8 @@ public sealed class MilestoneMgrServiceTests
     [InlineData(true)]
     public async Task Disconnect_freezes_online_time_even_if_the_save_acknowledgement_is_lost(bool fail)
     {
-        var store = new Store();
+        const long previous = LoginMilestoneStore.DurationMs - 60_000;
+        var store = new Store { Saved = new(previous, false, false) };
         long now = 0;
         var waits = new List<TimeSpan>();
         using var timers = new LocalTimers(delay: (delay, token) =>
@@ -90,10 +91,38 @@ public sealed class MilestoneMgrServiceTests
         var next = new ClientSession { UserId = Account, CharacterId = Pilot };
         await LogOn(service, next);
         await service.OnCharacterLeavingAsync(first, Pilot, default);
-        Assert.Equal(TimeSpan.FromMilliseconds(LoginMilestoneStore.DurationMs - 12345), waits[^1]);
+        Assert.Equal(TimeSpan.FromMilliseconds(LoginMilestoneStore.DurationMs - previous - 12345), waits[^1]);
         now += 1000;
         await service.OnCharacterLeavingAsync(next, Pilot, default);
-        Assert.Equal(new LoginMilestoneStore.Progress(13345, false, false), store.Saved);
+        Assert.Equal(new LoginMilestoneStore.Progress(previous + 13345, false, false), store.Saved);
+    }
+
+    [Fact]
+    public async Task Restart_resumes_the_last_online_checkpoint_without_counting_downtime()
+    {
+        var store = new Store();
+        long now = 0;
+        var waits = Channel.CreateUnbounded<TaskCompletionSource>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using (var timers = ControlledTimers(waits))
+        {
+            var service = new MilestoneMgrService(store, timers, () => now);
+            await LogOn(service, new ClientSession { UserId = Account, CharacterId = Pilot });
+            _ = await store.Writes.Reader.ReadAsync(timeout.Token);
+            now = 60_000;
+            (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
+            Assert.Equal(new LoginMilestoneStore.Progress(now, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
+            _ = await waits.Reader.ReadAsync(timeout.Token);
+        }
+
+        now += LoginMilestoneStore.DurationMs;
+        using var restartedTimers = new LocalTimers();
+        var restarted = new MilestoneMgrService(store, restartedTimers, () => now);
+        var next = new ClientSession { UserId = Account, CharacterId = Pilot };
+        await LogOn(restarted, next);
+        now += 500;
+        await restarted.OnSessionDisconnectedAsync(next);
+        Assert.Equal(new LoginMilestoneStore.Progress(60_500, false, false), store.Saved);
     }
 
     [Fact]

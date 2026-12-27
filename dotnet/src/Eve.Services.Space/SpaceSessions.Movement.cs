@@ -442,27 +442,34 @@ public sealed partial class SpaceSessions
         }
         // the toll is paid before the simulation hears the jump; a jump that does not happen gets it back
         var toll = await ChargeTollAsync(session, pilot, gateId, cancellationToken);
+        if (toll is { } payment)
+            Interlocked.CompareExchange(ref pilot.GateTollKey, payment.Key, null);
         CommandReply reply;
         try
         {
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Jump, [gateId, toGateId], cancellationToken);
         }
-        catch (SimUnavailableException error)
+        catch (Exception error)
         {
-            await RefundTollAsync(toll, cancellationToken);
+            if (toll is { } rejected)
+                Interlocked.CompareExchange(ref pilot.GateTollKey, null, rejected.Key);
+            if (error is not SimUnavailableException) throw;
+            await RefundTollAsync(toll, CancellationToken.None);
             _log?.Invoke($"jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
-            await RefundTollAsync(toll, cancellationToken);
+            if (toll is { } rejected)
+                Interlocked.CompareExchange(ref pilot.GateTollKey, null, rejected.Key);
+            await RefundTollAsync(toll, CancellationToken.None);
             _log?.Invoke($"jump of session {session.SessionId} through {gateId} refused: {reply.Reason}");
             throw JumpRefused(reply.Reason);
         }
 
         pilot.InspectContrabandOnJumpArrival = true;
         _warping.TryRemove((ulong)session.SessionId, out _);
-        await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
+        await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
@@ -482,7 +489,7 @@ public sealed partial class SpaceSessions
         {
             return null;
         }
-        var key = $"gate-toll:{pilot.CharacterId}:{gateId}:{_nowUnixMs()}";
+        var key = $"gate-toll:{pilot.CharacterId}:{gateId}:{_nowUnixMs()}:{Guid.NewGuid():N}";
         if (!await ChargeGateToll(pilot.CharacterId, amount, key, cancellationToken))
         {
             throw Notify("You cannot pay the toll of this stargate.");
@@ -560,10 +567,23 @@ public sealed partial class SpaceSessions
     {
         var session = pilot.Session;
         var inspectContraband = pilot.InspectContrabandOnJumpArrival;
+        var tollKey = Interlocked.Exchange(ref pilot.GateTollKey, null);
         pilot.InspectContrabandOnJumpArrival = false;
         try
         {
             await SettleWormholeArrivalAsync(pilot, jumped);
+            var arrivedAt = _nowUnixMs();
+            async Task<bool> SettleGateAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token)
+            {
+                if (jumped.FromGate != 0 && tollKey is { } key && SettleGateToll is { } settle &&
+                    !await settle(connection, transaction, key, token))
+                    return false;
+                if (TimedActions is { } scheduler)
+                    await Gates.EmanationLocks.RecordJumpAsync(scheduler, connection, transaction, pilot.CharacterId,
+                        jumped.FromSystem, jumped.ToSystem, inspectContraband ? jumped.ToGate : 0, arrivedAt, token);
+                return true;
+            }
+
             var transition = await _transitions.ExecuteAsync(
                 token =>
                 {
@@ -575,18 +595,12 @@ public sealed partial class SpaceSessions
                         jumped.ToSystem,
                         place?.ConstellationId ?? 0,
                         place?.RegionId ?? 0,
-                        token);
+                        token,
+                        jumped.FromGate == 0 ? pilot.DriveJump : null,
+                        SettleGateAsync);
                 },
                 result => result.Moved is not null,
-                async (_, token) =>
-                {
-                    await CancelRepairsAsync(pilot, token);
-                    // A gate has no jump-drive spool. Only field arrivals carry a zero departure gate.
-                    if (committedMove is null && jumped.FromGate == 0 && JumpDrive is { } drive)
-                    {
-                        await drive.ArrivedAsync(pilot.CharacterId, token);
-                    }
-                },
+                (_, token) => CancelRepairsAsync(pilot, token),
                 async (result, _) =>
                 {
                     var moved = result.Moved!;
@@ -618,13 +632,12 @@ public sealed partial class SpaceSessions
                             new PyLong(arrivalFileTime + JumpCloakTicks),
                             new PyLong(JumpCloakTicks));
                     Gates.EmanationLocks.Lock? activated = null;
+                    if (_emanationLocks.Left(pilot.CharacterId, jumped.FromSystem) is { } previous && previous.ExpiresMs > arrivedAt)
+                        EmanationLockChanged?.Invoke(pilot.CharacterId, previous, false);
                     if (inspectContraband)
                     {
-                        var now = _nowUnixMs();
-                        if (_emanationLocks.Left(pilot.CharacterId, jumped.FromSystem) is { } previous && previous.ExpiresMs > now)
-                            EmanationLockChanged?.Invoke(pilot.CharacterId, previous, false);
                         if (jumped.ToGate > 0)
-                            activated = _emanationLocks.Entered(pilot.CharacterId, jumped.ToSystem, jumped.ToGate, now);
+                            activated = _emanationLocks.Entered(pilot.CharacterId, jumped.ToSystem, jumped.ToGate, arrivedAt);
                         StargateTraversed?.Invoke(pilot.CharacterId, jumped.FromSystem, jumped.ToSystem);
                     }
                     var system = new PyInt(jumped.ToSystem);
@@ -736,7 +749,7 @@ public sealed partial class SpaceSessions
                     var shipCondition = condition is null
                         ? null
                         : new ShipCondition(condition.Damage, condition.Charge, condition.ShieldCharge, condition.ArmorDamage, false);
-                    var docked = destination is { } place && shipCondition is not null
+                    var docked = destination is { } place
                         ? await _ships.DockAtStationAsync(pilot.CharacterId, stationId, shipCondition, place, cancellationToken)
                         : await _ships.DockAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken);
                     if (docked.Moved is not null)

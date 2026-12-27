@@ -4,6 +4,7 @@ using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Scheduler;
 using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Skills;
@@ -22,6 +23,8 @@ public sealed class SpaceBridges(
     DogmaStatic statics,
     PgDeployedStore deployed,
     PgJumpFatigueStore fatigue,
+    PgJumpSpoolStore spools,
+    DurableScheduler scheduler,
     SolarSystemCatalog systems,
     PgSkillStore skills,
     NpgsqlDataSource source,
@@ -31,6 +34,29 @@ public sealed class SpaceBridges(
     Action<string>? log = null,
     Func<long, ClientSession?>? sessionOf = null)
 {
+    private const string ActivationRefund = "space.jump_bridge.activation_refund";
+    private sealed record Activation(long CharacterId, long ShipId, int FuelType, long Quantity);
+
+    public void RegisterActivationRecovery() =>
+        scheduler.Register(ActivationRefund, async (job, token) =>
+        {
+            var activation = job.Payload<Activation>() ?? throw new InvalidDataException("Missing bridge activation.");
+            if (await RefundActivationAsync(job.Connection, job.Transaction, activation, token) is { } change)
+                job.AfterCommit(_ =>
+                {
+                    SendFuelChanges(activation.CharacterId, [change]);
+                    return Task.CompletedTask;
+                });
+        });
+
+    private async Task<ItemChanged?> RefundActivationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Activation activation, CancellationToken token)
+    {
+        await CharacterShips.LockAsync(connection, transaction, activation.CharacterId, token);
+        return await ships.RefundFuelAsync(connection, transaction, activation.CharacterId, activation.ShipId,
+            activation.FuelType, activation.Quantity, token);
+    }
+
     /// <summary>An open bridge: its ship, its fleet, the systems, the field it goes to, the fuel rules of the bridging ship, and when it ends.</summary>
     public sealed record JumpBridgeRecord(
         long BridgerCharacterId, long BridgerShipId, long FleetId, int OriginSystemId, int DestinationSystemId, long BeaconId, long FieldId,
@@ -139,8 +165,8 @@ public sealed class SpaceBridges(
         if (lightYears > JumpDriveRules.Range(baseRange, calibration, await PerLevelAsync(JumpDriveRules.CalibrationSkill, JumpDriveRules.CalibrationPerLevelAttribute, cancellationToken)))
             throw Notify("That cynosural field is out of your jump drive's range.");
 
-        var activationFuel = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelQuantityAttribute, out var activation)
-            ? (long)Math.Ceiling(Math.Round(activation * (1 + portalLevel *
+        var activationFuel = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelQuantityAttribute, out var baseActivationFuel)
+            ? (long)Math.Ceiling(Math.Round(baseActivationFuel * (1 + portalLevel *
                 await PerLevelAsync(JumpDriveRules.JumpPortalGenerationSkill, JumpDriveRules.JumpPortalGenerationPerLevelAttribute, cancellationToken)), 6))
             : 0;
         var activationType = generator.Attributes.TryGetValue(JumpDriveRules.PortalFuelTypeAttribute, out var strontium) ? (int)strontium : 0;
@@ -149,8 +175,19 @@ public sealed class SpaceBridges(
 
         var capacitor = generator.Attributes.TryGetValue(JumpDriveRules.ModuleCapacitorAttribute, out var need) ? need : 0;
         var immobile = titan ? (long)lifetime : 0;
-        if (activationFuel > 0 && !await ships.DebitFuelAsync(character, shipId, activationType, activationFuel, cancellationToken))
-            throw Notify("The bridge ship does not have enough jump portal activation fuel.");
+        var activation = new Activation(character, shipId, activationType, activationFuel);
+        var key = $"bridge-open:{shipId}:{Guid.NewGuid():N}";
+        if (activationFuel > 0)
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await CharacterShips.LockAsync(connection, transaction, character, cancellationToken);
+            if (await ships.TakeFuelAsync(connection, transaction, character, shipId, activationType, activationFuel, cancellationToken) > 0)
+                throw Notify("The bridge ship does not have enough jump portal activation fuel.");
+            await scheduler.ScheduleAsync(connection, transaction, new JobSpec(ActivationRefund, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
+                { Key = key, Payload = activation }, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
         try
         {
             await space.OpenBridgeAsync(session, shipId, fieldId, destinationSystem, (long)lifetime, immobile, JumpDriveRules.BridgeRangeMeters, capacitor, cancellationToken);
@@ -161,7 +198,13 @@ public sealed class SpaceBridges(
             {
                 try
                 {
-                    await ships.RefundFuelAsync(character, shipId, activationType, activationFuel, CancellationToken.None);
+                    await using var connection = await source.OpenConnectionAsync();
+                    await using var transaction = await connection.BeginTransactionAsync();
+                    if (await scheduler.CancelAsync(connection, transaction, ActivationRefund, key))
+                    {
+                        await RefundActivationAsync(connection, transaction, activation, CancellationToken.None);
+                        await transaction.CommitAsync();
+                    }
                 }
                 catch (Exception refundError)
                 {
@@ -170,6 +213,8 @@ public sealed class SpaceBridges(
             }
             throw;
         }
+        if (activationFuel > 0 && !await scheduler.CancelAsync(ActivationRefund, key, CancellationToken.None))
+            throw Notify("The bridge activation expired before the simulation confirmed it.");
 
         var conservation = await PerLevelAsync(JumpDriveRules.FuelConservationSkill, JumpDriveRules.FuelBonusAttribute, cancellationToken);
         var conservationLevel = await LevelAsync(JumpDriveRules.FuelConservationSkill, character, cancellationToken);
@@ -276,12 +321,13 @@ public sealed class SpaceBridges(
             Math.Max(0, state.FatigueUntilMs - now), lightYears * passengerMultiplier * bridge.FatigueMultiplier);
         var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs, now);
 
+        var pending = new JumpSpool(character, shipId, bridge.FieldId, solarSystemId, now,
+            bridge.FuelTypeId, quantity, state, bridge.BridgerCharacterId, bridge.BridgerShipId);
         await bridge.FuelGate.WaitAsync(cancellationToken);
         try
         {
-            var fuelChanges = await ships.DebitBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId,
-                bridge.FuelTypeId, quantity, character, next, cancellationToken);
-            if (fuelChanges is null)
+            var fuelChanges = new List<ItemChanged>();
+            if (!await ships.DebitJumpAsync(fatigue, spools, pending, next, cancellationToken, fuelChanges))
                 throw Notify("The bridge ship does not have enough jump portal fuel.");
             SendFuelChanges(bridge.BridgerCharacterId, fuelChanges);
         }
@@ -293,7 +339,7 @@ public sealed class SpaceBridges(
         try
         {
             var passage = await space.BridgeJumpAsync(session, shipId, bridge.BridgerShipId, bridge.FieldId, solarSystemId, boundObjectId, cancellationToken,
-                () => accepted = true);
+                () => accepted = true, (spools, pending));
             // the passenger's client replaces its cached jump timers with the fatigue just written, as a clone jump tells its pilot
             SendJumpTimers(session, next, now);
             return passage;
@@ -305,9 +351,9 @@ public sealed class SpaceBridges(
                 await bridge.FuelGate.WaitAsync(CancellationToken.None);
                 try
                 {
-                    if (await ships.RestoreBridgeAsync(fatigue, bridge.BridgerCharacterId, bridge.BridgerShipId,
-                        bridge.FuelTypeId, quantity, character, state, CancellationToken.None) is { } restored)
-                        SendFuelChanges(bridge.BridgerCharacterId, [restored]);
+                    var restored = new List<ItemChanged>();
+                    if (await ships.CancelJumpAsync(fatigue, spools, pending, CancellationToken.None, restored) is not null)
+                        SendFuelChanges(bridge.BridgerCharacterId, restored);
                 }
                 finally
                 {
@@ -322,7 +368,7 @@ public sealed class SpaceBridges(
         }
     }
 
-    private void SendFuelChanges(long characterId, IReadOnlyList<ItemChanged> changes)
+    internal void SendFuelChanges(long characterId, IReadOnlyList<ItemChanged> changes)
     {
         if (sessionOf?.Invoke(characterId) is not { } session)
             return;
@@ -355,6 +401,21 @@ public sealed class SpaceBridges(
     /// <summary>A jump timer as the client reads it: the FILETIME it ends at, or none once it has run out.</summary>
     private static PyValue TimerFileTime(long untilMs, long nowMs) =>
         untilMs > nowMs ? new PyLong(Py.FileTimeFromUnixMs(untilMs)) : PyNone.Instance;
+
+    internal async Task CloseAfterSimulationLossAsync()
+    {
+        await _activationGate.WaitAsync();
+        try
+        {
+            foreach (var bridge in _bridges.Values.ToArray())
+                if (_bridges.TryRemove(new KeyValuePair<long, JumpBridgeRecord>(bridge.BridgerShipId, bridge)))
+                    await AnnounceAsync(bridge, false);
+        }
+        finally
+        {
+            _activationGate.Release();
+        }
+    }
 
     /// <summary>The bridges whose time is up are closed: their fleet is told (OnBridgeModeChange, not active). Run by the scheduler.</summary>
     public async Task SweepAsync()

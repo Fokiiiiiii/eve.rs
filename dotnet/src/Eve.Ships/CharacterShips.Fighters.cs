@@ -32,7 +32,8 @@ public sealed record FighterMove(FighterMoveRefusal? Refusal, ItemChanged? Chang
 }
 
 /// <summary>The launch origin, control state and ability slots stored on a squadron item.</summary>
-public sealed record FighterFlightState(long Ship, int Tube, Dictionary<string, FighterSlotState> Slots, bool Abandoned = false)
+public sealed record FighterFlightState(long Ship, int Tube, Dictionary<string, FighterSlotState> Slots, bool Abandoned = false,
+    long RefuelStartedMs = 0, long RefuelUntilMs = 0)
 {
     public static FighterFlightState? Read(string? text)
     {
@@ -199,7 +200,7 @@ public sealed partial class CharacterShips
 
     /// <summary>A squadron that is out in the solar system goes back into a launch tube of its ship: a recall that has landed, or a launch the simulation refused.</summary>
     public async Task<FighterMove> TakeFighterIntoTubeAsync(long characterId, long shipId, long fighterId, int tubeFlag, int solarSystemId, CancellationToken cancellationToken = default,
-        int? remainingMembers = null)
+        int? remainingMembers = null, long refuelStartedMs = 0, long refuelUntilMs = 0)
     {
         if (!FighterTubes.IsTube(tubeFlag))
         {
@@ -231,6 +232,13 @@ public sealed partial class CharacterShips
         var quantity = !fighter.Singleton && remainingMembers is > 0 ? Math.Min(fighter.Quantity, remainingMembers.Value) : fighter.Quantity;
         if (quantity != fighter.Quantity)
             await items.SetQuantityAsync(connection, transaction, fighter.Id, quantity, cancellationToken);
+        if (refuelUntilMs > refuelStartedMs)
+        {
+            var flight = FighterFlightState.Read(fighter.CustomInfo) ?? new FighterFlightState(shipId, tubeFlag, []);
+            var state = flight with { RefuelStartedMs = refuelStartedMs, RefuelUntilMs = refuelUntilMs };
+            fighter = fighter with { CustomInfo = state.Write() };
+            await items.SetCustomInfoAsync(connection, transaction, fighter.Id, fighter.CustomInfo, cancellationToken);
+        }
         await items.MoveAsync(connection, transaction, fighter.Id, shipId, tubeFlag, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(null, new ItemChanged(fighter with { LocationId = shipId, Flag = tubeFlag, Quantity = quantity }, solarSystemId, InSpaceFlag, fighter.Quantity));

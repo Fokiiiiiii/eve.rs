@@ -211,7 +211,12 @@ public sealed class CrateServicePersistenceTests
             var reward = Assert.Single(await items.InLocationAsync(destinationId, characterId), item => item.TypeId == 34);
             Assert.Equal(6, reward.Quantity);
             Assert.Equal(destinationFlag, reward.Flag);
-            await service.CallAsync(Call("ClaimSkillBundle", new PyInt(crateId), new PyInt(123)));
+            // The process that consumed the crate is gone before either claim arrives.
+            service = new CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes, skills,
+                await Eve.Skills.SkillCatalog.LoadAsync(sde), cache, savedFittings));
+            var claims = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+                service.CallAsync(Call("ClaimSkillBundle", new PyInt(crateId), new PyInt(123))).AsTask()));
+            Assert.Single(claims.OfType<PyDict>());
             Assert.Equal(10, await skills.FreeSkillPointsAsync(characterId));
 
             var claimed = await service.CallAsync(Call("ClaimFitting", new PyInt(crateId), new PyInt(sourceFittingId)));
@@ -250,8 +255,28 @@ public sealed class CrateServicePersistenceTests
             Assert.Equal(30, await skills.FreeSkillPointsAsync(characterId));
             Assert.Equal(3, (await restarted.ListAsync(FittingOwnerScope.Character, characterId)).Count);
             Assert.Equal(18, (await items.InLocationAsync(destinationId, characterId)).Where(item => item.TypeId == 34).Sum(item => item.Quantity));
+            // A lost OpenCrate response leaves no reward ids on the client. Entry must settle them once.
+            long interrupted;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                interrupted = await items.CreateAsync(connection, transaction,
+                    new NewItem(crateTypeId, characterId, destinationId, destinationFlag, CustomInfo: customInfo));
+                await transaction.CommitAsync();
+            }
+            var fresh = new CrateService(backend);
+            await fresh.CallAsync(Call("OpenCrate", new PyLong(interrupted)));
+            var login = new PersistenceCrateServiceBackend(source, items, itemTypes, skills,
+                await Eve.Skills.SkillCatalog.LoadAsync(sde), cache, savedFittings);
+            await login.OnCharacterEnteredAsync(session, characterId, default);
+            await login.OnCharacterEnteredAsync(session, characterId, default);
+            Assert.Equal(40, await skills.FreeSkillPointsAsync(characterId));
+            Assert.Equal(4, (await restarted.ListAsync(FittingOwnerScope.Character, characterId)).Count);
+            Assert.Equal(24, (await items.InLocationAsync(destinationId, characterId)).Where(item => item.TypeId == 34).Sum(item => item.Quantity));
+            Assert.Equal(PyNone.Instance, await fresh.CallAsync(Call("ClaimFitting", new PyLong(interrupted), new PyInt(sourceFittingId))));
+            Assert.Equal(PyNone.Instance, await fresh.CallAsync(Call("ClaimSkillBundle", new PyLong(interrupted), new PyInt(123))));
             Assert.NotNull(await savedFittings.SaveManyAsync(Eve.Fitting.FittingOwnerScope.Character, characterId,
-                Enumerable.Repeat(saved.Draft, 497).ToArray(), 500, saved.SavedAtFileTime));
+                Enumerable.Repeat(saved.Draft, 496).ToArray(), 500, saved.SavedAtFileTime));
             Assert.Null(await backend.ClaimFittingAsync(characterId, sourceFittingId, CancellationToken.None));
             Assert.Equal(500, (await restarted.ListAsync(Eve.Fitting.FittingOwnerScope.Character, characterId)).Count);
             Assert.Equal(catalog, cache.Read("savedFittings", "/").Data!.ToJsonString());

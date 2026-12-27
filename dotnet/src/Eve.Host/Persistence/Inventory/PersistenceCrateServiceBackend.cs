@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Eve.Fitting;
 using Eve.GameStore;
@@ -19,7 +20,7 @@ public sealed class PersistenceCrateServiceBackend(
     PgSkillStore? skills = null,
     SkillCatalog? skillCatalog = null,
     GameStoreCache? gameStoreCache = null,
-    Eve.Fitting.PgSavedFittingStore? savedFittings = null) : ICrateServiceBackend
+    Eve.Fitting.PgSavedFittingStore? savedFittings = null) : ICrateServiceBackend, IPersistentCrateClaims, ICharacterEntryHook
 {
     private const string FittingsTable = "savedFittings";
     private const int CharacterFittingLimit = 500;
@@ -106,6 +107,20 @@ public sealed class PersistenceCrateServiceBackend(
             granted.Add(new CrateRewardItem(stackItemId, entry.TypeId, entry.Quantity, type.GroupId, type.CategoryId));
         }
 
+        if (grantPerCrate is null)
+        {
+            // A single open consumes the crate now. The client claims each reward in a later RPC.
+            if (grantLocationId < 0)
+                foreach (var item in granted)
+                    await items.AddCrateRewardAsync(connection, transaction, crate, "item", item.ItemId, null, cancellationToken);
+            var special = CrateService.SpecialLoot(ToCrateItem(crate, crateType));
+            foreach (var bundle in special.Bundles)
+                await items.AddCrateRewardAsync(connection, transaction, crate, "skill", bundle.SkillBundleId,
+                    JsonSerializer.Serialize(bundle), cancellationToken);
+            foreach (var fitting in special.FittingIds)
+                await items.AddCrateRewardAsync(connection, transaction, crate, "fitting", fitting, null, cancellationToken);
+        }
+
         CrateInventoryChange crateChange;
         if (crate.Singleton || crate.Quantity == crateCount)
         {
@@ -137,10 +152,67 @@ public sealed class PersistenceCrateServiceBackend(
         var type = await itemTypes.GetAsync(item.TypeId, cancellationToken);
         if (type is null) return null;
 
+        // Older pending items have no receipt. Their original owner/location check still applies.
+        var reward = await items.TakeCrateRewardAsync(connection, transaction, characterId, 0, "item", itemId, 0, cancellationToken);
+        if (reward is not null && (reward.DestinationId != destinationId || reward.DestinationFlag != destinationFlagId))
+            return null;
         await items.MoveAsync(connection, transaction, itemId, destinationId, destinationFlagId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         var after = item with { LocationId = destinationId, Flag = destinationFlagId };
         return new CrateClaimResult(ToCrateItem(after, type), item.LocationId, item.Flag, item.Quantity);
+    }
+
+    public async Task<CrateSkillClaim?> ClaimPendingSkillAsync(
+        long characterId, long crateId, int bundleId, CancellationToken token, long claimId = 0)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var reward = await items.TakeCrateRewardAsync(connection, transaction, characterId, crateId, "skill", bundleId, claimId, token);
+        if (reward?.Bundle is not { } payload || JsonSerializer.Deserialize<CrateSkillBundle>(payload) is not { } bundle)
+            return null;
+        var result = await GrantBundleAsync(connection, transaction, characterId, bundle, 1, token);
+        if (result is not null) await transaction.CommitAsync(token);
+        return result;
+    }
+
+    public async Task<long?> ClaimPendingFittingAsync(
+        long characterId, long crateId, int fittingId, CancellationToken token, long claimId = 0)
+    {
+        if (savedFittings is null) return null;
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        if (await items.TakeCrateRewardAsync(connection, transaction, characterId, crateId, "fitting", fittingId, claimId, token) is null ||
+            await FittingDraftAsync(fittingId, token) is not { } draft)
+            return null;
+        var ids = await savedFittings.SaveManyAsync(connection, transaction, FittingOwnerScope.Character, characterId,
+            [draft], CharacterFittingLimit, Py.FileTimeFromUnixMs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), token);
+        if (ids is null) return null;
+        await transaction.CommitAsync(token);
+        return ids.Single();
+    }
+
+    public async ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
+    {
+        // The opening window and its reward ids disappear on disconnect.
+        foreach (var reward in await items.PendingCrateRewardsAsync(characterId, cancellationToken))
+        {
+            switch (reward.Kind)
+            {
+                case "item":
+                    if (await items.GetAsync(reward.RewardId, cancellationToken) is { LocationId: < 0 } item)
+                        await ClaimLootAsync(item.Id, characterId, item.LocationId, reward.DestinationId, reward.DestinationFlag, cancellationToken);
+                    break;
+                case "skill":
+                    if (await ClaimPendingSkillAsync(characterId, reward.CrateId, checked((int)reward.RewardId),
+                        cancellationToken, reward.Id) is { } claim)
+                        session.SendNotification("OnSkillBundleInjected", "clientID",
+                            new PyInt(claim.ChangedSkillCount), InventoryWire.Id(claim.FreeSkillPoints));
+                    break;
+                case "fitting":
+                    await ClaimPendingFittingAsync(characterId, reward.CrateId, checked((int)reward.RewardId), cancellationToken, reward.Id);
+                    break;
+            }
+        }
     }
 
     public async Task<CrateSkillClaim?> ClaimSkillBundleAsync(

@@ -48,19 +48,19 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>Returns fuel to a ship after a reserved activation is refused, restoring the type's normal fuel bay or cargo location.</summary>
-    public async Task RefundFuelAsync(long characterId, long shipId, int fuelTypeId, long quantity, CancellationToken cancellationToken = default)
+    internal async Task<ItemChanged?> RefundFuelAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long shipId, int fuelTypeId, long quantity, CancellationToken cancellationToken)
     {
-        if (quantity <= 0)
-            return;
+        if (quantity <= 0 || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship ||
+            ship.OwnerId != characterId)
+            return null;
         await statics.EnsureTypesAsync([fuelTypeId], cancellationToken);
         var group = statics.Type(fuelTypeId) is { } fuel ? statics.GroupName(fuel.GroupId) : "";
         var flag = FuelBayGroups.Contains(group, StringComparer.OrdinalIgnoreCase) ? FuelBayFlag : CargoFlag;
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (await items.GetAsync(shipId, cancellationToken) is { OwnerId: var owner } && owner == characterId)
-            await items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(fuelTypeId, characterId, shipId, flag, quantity, Singleton: false), cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        var id = await items.CreateAsync(connection, transaction,
+            new Eve.Inventory.NewItem(fuelTypeId, characterId, shipId, flag, quantity, Singleton: false), cancellationToken);
+        return new ItemChanged(new Eve.Inventory.Item(id, fuelTypeId, characterId, shipId, flag, quantity, false, null),
+            JunkLocation, flag, 0);
     }
 
     /// <summary>Commits the entire conduit arrival, its anchor's fuel, and every pilot's timers together.</summary>
@@ -105,70 +105,18 @@ public sealed partial class CharacterShips
         return (moved, null);
     }
 
-    /// <summary>
-    /// passenger's fatigue state is written in one transaction. Null when the bridging ship holds too little.
-    /// </summary>
-    public async Task<IReadOnlyList<ItemChanged>?> DebitBridgeAsync(
-        PgJumpFatigueStore fatigue, long bridgerCharacterId, long bridgerShipId, int fuelTypeId, long quantity,
-        long passengerCharacterId, JumpFatigueState passengerNext, CancellationToken cancellationToken = default)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        // both characters are locked in one order, so two passages cannot wait on each other
-        foreach (var character in new[] { bridgerCharacterId, passengerCharacterId }.Distinct().OrderBy(id => id))
-        {
-            await LockAsync(connection, transaction, character, cancellationToken);
-        }
-        var changes = new List<ItemChanged>();
-        if (await TakeFuelAsync(connection, transaction, bridgerCharacterId, bridgerShipId, fuelTypeId, quantity, cancellationToken, changes) > 0)
-        {
-            return null;
-        }
-        await fatigue.SaveAsync(connection, transaction, passengerCharacterId, passengerNext, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return changes;
-    }
-
-    /// <summary>Reverses a bridge passage refused by the simulation: its fuel and the passenger's prior fatigue are restored together.</summary>
-    public async Task<ItemChanged?> RestoreBridgeAsync(
-        PgJumpFatigueStore fatigue, long bridgerCharacterId, long bridgerShipId, int fuelTypeId, long quantity,
-        long passengerCharacterId, JumpFatigueState passengerPrior, CancellationToken cancellationToken = default)
-    {
-        await statics.EnsureTypesAsync([fuelTypeId], cancellationToken);
-        var group = statics.Type(fuelTypeId) is { } fuel ? statics.GroupName(fuel.GroupId) : "";
-        var flag = FuelBayGroups.Contains(group, StringComparer.OrdinalIgnoreCase) ? FuelBayFlag : CargoFlag;
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        foreach (var character in new[] { bridgerCharacterId, passengerCharacterId }.Distinct().OrderBy(id => id))
-            await LockAsync(connection, transaction, character, cancellationToken);
-        ItemChanged? change = null;
-        if (quantity > 0 && await items.GetAsync(bridgerShipId, cancellationToken) is { OwnerId: var owner } && owner == bridgerCharacterId)
-        {
-            var id = await items.CreateAsync(connection, transaction,
-                new Eve.Inventory.NewItem(fuelTypeId, bridgerCharacterId, bridgerShipId, flag, quantity, Singleton: false), cancellationToken);
-            var restored = new Eve.Inventory.Item(id, fuelTypeId, bridgerCharacterId, bridgerShipId, flag, quantity, false, null);
-            change = new ItemChanged(restored, JunkLocation, flag, 0);
-        }
-        await fatigue.SaveAsync(connection, transaction, passengerCharacterId, passengerPrior, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return change;
-    }
-
-    /// <summary>
-    /// A jump drive's fuel, the character's fatigue state and the spool, in one transaction: the fuel is taken with the shared fuel debit
-    /// (<see cref="TakeFuelAsync"/>), the new fatigue state is written and the spool is recorded, or none is. False, with nothing changed, when the ship holds
-    /// too little fuel.
-    /// </summary>
+    /// <summary>Reserve a drive or bridge jump, including its fuel and the passenger's prior timers.</summary>
     public async Task<bool> DebitJumpAsync(
-        PgJumpFatigueStore fatigue, PgJumpSpoolStore spools, JumpSpool spool, JumpFatigueState next, CancellationToken cancellationToken = default)
+        PgJumpFatigueStore fatigue, PgJumpSpoolStore spools, JumpSpool spool, JumpFatigueState next,
+        CancellationToken cancellationToken = default, List<ItemChanged>? changes = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAsync(connection, transaction, spool.CharacterId, cancellationToken);
-        if (await TakeFuelAsync(connection, transaction, spool.CharacterId, spool.ShipId, spool.FuelTypeId, spool.FuelQuantity, cancellationToken) > 0)
-        {
+        foreach (var id in new[] { spool.FuelOwnerId, spool.CharacterId }.Distinct().Order())
+            await LockAsync(connection, transaction, id, cancellationToken);
+        if (await TakeFuelAsync(connection, transaction, spool.FuelOwnerId, spool.FuelShipId, spool.FuelTypeId,
+            spool.FuelQuantity, cancellationToken, changes) > 0)
             return false;
-        }
         await fatigue.SaveAsync(connection, transaction, spool.CharacterId, next, cancellationToken);
         await spools.InsertAsync(connection, transaction, spool, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -180,21 +128,20 @@ public sealed partial class CharacterShips
     /// in one transaction. Returns the restored timers, or null when the character has no matching spool.
     /// The fuel is not refunded when the ship no longer exists.
     /// </summary>
-    public async Task<JumpFatigueState?> CancelJumpAsync(PgJumpFatigueStore fatigue, PgJumpSpoolStore spools, long characterId, long endsAtMs, CancellationToken cancellationToken = default)
+    public async Task<JumpFatigueState?> CancelJumpAsync(PgJumpFatigueStore fatigue, PgJumpSpoolStore spools,
+        JumpSpool spool, CancellationToken cancellationToken = default, List<ItemChanged>? changes = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (await spools.TakeAsync(connection, transaction, characterId, endsAtMs, cancellationToken) is not { } spool)
-        {
-            await transaction.CommitAsync(cancellationToken);
+        foreach (var id in new[] { spool.FuelOwnerId, spool.CharacterId }.Distinct().Order())
+            await LockAsync(connection, transaction, id, cancellationToken);
+        if (await spools.TakeAsync(connection, transaction, spool.CharacterId, spool.EndsAtMs, cancellationToken) != spool)
             return null;
-        }
-        if (await items.GetAsync(spool.ShipId, cancellationToken) is not null)
-        {
-            await items.CreateAsync(connection, transaction, new Eve.Inventory.NewItem(spool.FuelTypeId, characterId, spool.ShipId, FuelBayFlag, spool.FuelQuantity, Singleton: false), cancellationToken);
-        }
-        await fatigue.SaveAsync(connection, transaction, characterId, spool.Prior, cancellationToken);
+
+        if (await RefundFuelAsync(connection, transaction, spool.FuelOwnerId, spool.FuelShipId,
+            spool.FuelTypeId, spool.FuelQuantity, cancellationToken) is { } restored)
+            changes?.Add(restored);
+        await fatigue.SaveAsync(connection, transaction, spool.CharacterId, spool.Prior, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return spool.Prior;
     }

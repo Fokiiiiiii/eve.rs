@@ -339,6 +339,41 @@ public class CynoJumpHostTests
 
         Assert.Equal(Destination, session.GetInt("solarsystemid"));
         Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnJumpCloakUpdated");
+        await Drive(rig).CancelInterruptedAsync();
+        Assert.Equal(47_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.Equal(Destination, (await rig.Items.GetAsync(ship))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task A_failed_spool_removal_rolls_back_arrival_before_restart_refunds_the_jump()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        var drive = Drive(rig);
+        rig.Space.JumpDrive = drive;
+        await drive.JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
+
+        await using (var hide = rig.Source.CreateCommand($"ALTER TABLE {rig.SpaceSchema}.jump_spool RENAME TO unavailable_spool"))
+            await hide.ExecuteNonQueryAsync();
+        try
+        {
+            rig.Sim.Say(new SimJumped((ulong)session.SessionId, Origin, 0, Destination, 0));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(Origin, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+            Assert.Equal(Origin, (await rig.Items.GetAsync(ship))!.LocationId);
+        }
+        finally
+        {
+            await using var restore = rig.Source.CreateCommand($"ALTER TABLE {rig.SpaceSchema}.unavailable_spool RENAME TO jump_spool");
+            await restore.ExecuteNonQueryAsync();
+        }
+
+        await Drive(rig).CancelInterruptedAsync();
+        await Drive(rig).CancelInterruptedAsync();
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId));
     }
 
     [PgFact]
@@ -397,13 +432,16 @@ public class CynoJumpHostTests
 
     /// <summary>The bridges of a rig (the fleet and the simulation of the rig; no session is told of them).</summary>
     private static SpaceBridges Bridges(Rig rig, Func<long, ClientSession?>? sessionOf = null) => new(
-        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema), Systems(), rig.Skills, rig.Source, rig.Space,
+        rig.Ships, rig.Modules, rig.Statics, rig.Deployed, new PgJumpFatigueStore(rig.Source, rig.SpaceSchema),
+        new PgJumpSpoolStore(rig.Source, rig.SpaceSchema), rig.Scheduler, Systems(), rig.Skills, rig.Source, rig.Space,
         rig.FleetStore, () => rig.Now, null, sessionOf);
 
     [PgTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_titan_bridge_opens_to_the_fleets_field_and_a_fleetmate_passes_through_for_the_isotopes_and_the_fatigue(bool countdownStoreUnavailable)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_titan_bridge_charges_for_completed_passage_and_refunds_interrupted_passage(
+        bool countdownStoreUnavailable, bool interrupted)
     {
         using var localTimers = Rig.CooldownElapsedTimers();
         await using var rig = await Rig.CreateAsync(localTimers: localTimers);
@@ -466,6 +504,20 @@ public class CynoJumpHostTests
         {
             new PyLong(Py.FileTimeFromUnixMs(rig.Now + 2 * Minute)), new PyLong(Py.FileTimeFromUnixMs(rig.Now + 20 * Minute)), new PyLong(Py.FileTimeFromUnixMs(rig.Now)),
         }, timers.Args);
+
+        if (!interrupted)
+        {
+            rig.Sim.Say(new SimJumped((ulong)passengerSession.SessionId, Origin, 0, Destination, 0));
+            await rig.Space.QuiesceAsync();
+        }
+        await Drive(rig).CancelInterruptedAsync();
+        await Drive(rig).CancelInterruptedAsync();
+        Assert.Empty(await new PgJumpSpoolStore(rig.Source, rig.SpaceSchema).ListAsync());
+        Assert.Equal(interrupted ? Origin : Destination, (await rig.Items.GetAsync(passengerShip))!.LocationId);
+        Assert.Equal(interrupted ? 50_000 : 50_000 - expectedFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.Equal(0, await rig.Ships.FuelHeldAsync(passengerCharacter.CharacterId, passengerShip, Helium));
+        Assert.Equal(interrupted ? JumpFatigueState.None : state,
+            await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(passengerCharacter.CharacterId));
     }
 
     [PgFact]
@@ -488,6 +540,14 @@ public class CynoJumpHostTests
         Assert.False(competingDebit);
         Assert.Equal(50, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
         Assert.Single(bridges.Open);
+        rig.Space.Bridges = bridges;
+        rig.Sim.Lose();
+        await rig.Space.QuiesceAsync();
+        Assert.Empty(bridges.Open);
+        bridges.RegisterActivationRecovery();
+        rig.Now += 120_000;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(50, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
     }
 
     [PgFact]
@@ -599,6 +659,29 @@ public class CynoJumpHostTests
         await Drive(rig).JumpToFieldAsync(session, Field, character.CharacterId, Destination, oid, CancellationToken.None);
 
         Assert.Equal(46_400, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Oxygen));
+    }
+
+    [PgFact]
+    public async Task An_interrupted_bridge_open_refunds_activation_fuel_once_even_if_the_refusal_arrives_late()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 50_000, hull: Avatar,
+            fuelType: Helium, generator: PortalGenerator, strontium: 500);
+        await FleetOfAsync(rig, character.CharacterId);
+        await LightAsync(rig, Field, character.CharacterId, ship);
+        var bridges = Bridges(rig);
+        bridges.RegisterActivationRecovery();
+        rig.Sim.OpenBridgeHandler = async (_, token) =>
+        {
+            Assert.Equal(50, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275, token));
+            rig.Now += 120_000;
+            await rig.Scheduler.RunDueAsync();
+            Assert.Equal(500, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275, token));
+            return new CommandReply(false, 0, "WARP_DISRUPTED_BY_BUBBLE");
+        };
+        await Assert.ThrowsAnyAsync<MachoWrappedException>(() => bridges.OpenAsync(session, Field, Destination, CancellationToken.None));
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(500, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, 16_275));
     }
 
     [PgFact]

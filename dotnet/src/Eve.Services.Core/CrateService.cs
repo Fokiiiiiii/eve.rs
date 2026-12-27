@@ -43,6 +43,12 @@ public interface ICrateServiceBackend
         Task.FromResult<long?>(null);
 }
 
+public interface IPersistentCrateClaims
+{
+    Task<CrateSkillClaim?> ClaimPendingSkillAsync(long characterId, long crateId, int bundleId, CancellationToken token, long claimId = 0);
+    Task<long?> ClaimPendingFittingAsync(long characterId, long crateId, int fittingId, CancellationToken token, long claimId = 0);
+}
+
 public sealed class CrateService(ICrateServiceBackend? backend = null) : IService
 {
     private const int RewardCrateGroup = 1194;
@@ -116,14 +122,14 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         if (opened is null) Notify("The crate could not be consumed.");
         SendInventoryChange(call.Session, opened!.CrateChange);
 
-        RememberSpecialLoot(crate, characterId);
+        if (backend is not IPersistentCrateClaims) RememberSpecialLoot(crate, characterId);
         var response = new List<PyValue>();
         foreach (var item in opened.Items)
         {
             if (item.ItemId <= 0 || item.TypeId <= 0 || item.Quantity <= 0) continue;
             if (direct)
                 SendDeliveredItem(call.Session, crate, item);
-            else
+            else if (backend is not IPersistentCrateClaims)
                 _pendingLoot[item.ItemId] = new PendingLoot(
                     characterId, crate.ItemId, crate.TypeId, grantLocationId, crate.LocationId, crate.FlagId);
             response.Add(PyTuple.Of(InventoryWire.Id(item.ItemId), new PyInt(item.TypeId), InventoryWire.Id(item.Quantity)));
@@ -220,6 +226,8 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         var crateId = Positive(call.Arg(0));
         var bundleId = (int)Positive(call.Arg(1));
         if (backend is null || characterId == 0 || crateId == 0 || bundleId == 0) return PyNone.Instance;
+        if (backend is IPersistentCrateClaims persisted)
+            return SkillResult(call.Session, await persisted.ClaimPendingSkillAsync(characterId, crateId, bundleId, call.Cancellation));
         var key = (characterId, crateId);
         CrateSkillBundle bundle;
         lock (_pendingSkills)
@@ -238,13 +246,7 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
             var claim = await backend.ClaimSkillBundleAsync(characterId, bundle, call.Cancellation);
             if (claim is null) return PyNone.Instance;
             claimed = true;
-            call.Session.SendNotification(
-                "OnSkillBundleInjected", "clientID",
-                new PyInt(claim.ChangedSkillCount), InventoryWire.Id(bundle.FreeSkillPoints));
-            return new PyDict([
-                new(new PyStr("changedSkillCount"), new PyInt(claim.ChangedSkillCount)),
-                new(new PyStr("freeSkillPoints"), InventoryWire.Id(claim.FreeSkillPoints)),
-            ]);
+            return SkillResult(call.Session, claim);
         }
         finally
         {
@@ -257,12 +259,26 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         }
     }
 
+    private static PyValue SkillResult(ClientSession session, CrateSkillClaim? claim)
+    {
+        if (claim is null) return PyNone.Instance;
+        session.SendNotification("OnSkillBundleInjected", "clientID",
+            new PyInt(claim.ChangedSkillCount), InventoryWire.Id(claim.FreeSkillPoints));
+        return new PyDict([
+            new(new PyStr("changedSkillCount"), new PyInt(claim.ChangedSkillCount)),
+            new(new PyStr("freeSkillPoints"), InventoryWire.Id(claim.FreeSkillPoints)),
+        ]);
+    }
+
     private async ValueTask<PyValue> ClaimFittingAsync(ServiceCall call)
     {
         var characterId = CharacterId(call);
         var crateId = Positive(call.Arg(0));
         var fittingId = (int)Positive(call.Arg(1));
         if (backend is null || characterId == 0 || crateId == 0 || fittingId == 0) return PyNone.Instance;
+        if (backend is IPersistentCrateClaims persisted)
+            return await persisted.ClaimPendingFittingAsync(characterId, crateId, fittingId, call.Cancellation) is { } id
+                ? InventoryWire.Id(id) : PyNone.Instance;
         var key = (characterId, crateId);
         ConcurrentDictionary<int, int> fittings;
         lock (_pendingFittings)
@@ -325,7 +341,7 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         return valid;
     }
 
-    private static CrateSpecialLoot SpecialLoot(CrateItem crate) =>
+    public static CrateSpecialLoot SpecialLoot(CrateItem crate) =>
         new(ParseSkillBundles(crate.CustomInfo).DistinctBy(bundle => bundle.SkillBundleId).ToArray(), ParseFittingIds(crate.CustomInfo));
 
     private void RememberSpecialLoot(CrateItem crate, long characterId)

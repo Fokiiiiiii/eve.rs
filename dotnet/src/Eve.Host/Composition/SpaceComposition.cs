@@ -296,6 +296,7 @@ internal sealed partial class CharacterServicesComposition
                 spaceSessions.ReadShipLogos = logos.FittingsAsync;
             dogmaSync.RefreshSpaceShip = (session, token) => spaceSessions.RefreshShipAsync(session, token);
             spaceSessions.TimedActions = foundations.Scheduler;
+            spaceSessions.RegisterEmanationExpiry(foundations.Scheduler);
             foundations.Scheduler.Register(Eve.Services.Space.SpaceSessions.ShipSelfDestructJobKind, spaceSessions.CompleteShipSelfDestructAsync);
             // the stargate lists and tolls: the embedded client data, or the export named by EVE_CLIENT_SDE_DIR where it holds the file
             var clientDirectory = Env(Eve.Universe.ClientStaticData.DirectoryVariable, "");
@@ -336,35 +337,7 @@ internal sealed partial class CharacterServicesComposition
                 spaceSessions.BindWormholes(wormholes);
             }
 
-            spaceSessions.ChargeGateToll = async (character, amount, key, token) =>
-            {
-                await using var connection = await source.OpenConnectionAsync(token);
-                await using var transaction = await connection.BeginTransactionAsync(token);
-                (decimal Balance, bool Replayed) settlement;
-                try
-                {
-                    settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, character, -amount, 0,
-                        Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType, "Gate toll", now(), key, token);
-                }
-                catch (Eve.Wallet.InsufficientFundsException)
-                {
-                    return false;
-                }
-                await transaction.CommitAsync(token);
-                if (!settlement.Replayed)
-                    economyWallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
-                return true;
-            };
-            spaceSessions.RefundGateToll = async (character, amount, key, token) =>
-            {
-                await using var connection = await source.OpenConnectionAsync(token);
-                await using var transaction = await connection.BeginTransactionAsync(token);
-                var settlement = await economyWallets.AdjustWithReceiptAsync(connection, transaction, character, amount, 0,
-                    Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType, "Gate toll refund", now(), key, token);
-                await transaction.CommitAsync(token);
-                if (!settlement.Replayed)
-                    economyWallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
-            };
+            WireGateTolls(spaceSessions, source, economyWallets, foundations.Scheduler);
             spaceSessions.InspectUndockContrabandAsync = customs.InspectAsync;
             spaceSessions.ApplyContrabandPenaltyAsync = customs.ApplyAsync;
             npcWrecks.Warm();
@@ -895,6 +868,66 @@ internal sealed partial class CharacterServicesComposition
                 Key = $"player-bounty:{payoutId}",
                 Payload = new Eve.Services.Crimewatch.PlayerBountyPayoutDue(payoutId),
             }, cancellationToken);
+
+    private sealed record GateTollRefund(long CharacterId, decimal Amount);
+
+    internal static void WireGateTolls(SpaceSessions space, NpgsqlDataSource source, WalletTransactions wallets,
+        Eve.Scheduler.DurableScheduler scheduler)
+    {
+        const string kind = "space.gate_toll.refund";
+        const int reference = Eve.Services.Space.Gates.GateRules.AlignmentBasedGateTollRefType;
+        space.ChargeGateToll = async (character, amount, key, token) =>
+        {
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            (decimal Balance, bool Replayed) settlement;
+            try
+            {
+                settlement = await wallets.AdjustWithReceiptAsync(connection, transaction, character, -amount, 0,
+                    reference, "Gate toll", scheduler.Now, key, token);
+            }
+            catch (InsufficientFundsException)
+            {
+                return false;
+            }
+            if (!settlement.Replayed)
+                await scheduler.ScheduleAsync(connection, transaction, new Eve.Scheduler.JobSpec(kind, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
+                {
+                    Key = key + ":refund",
+                    Payload = new GateTollRefund(character, amount),
+                }, token);
+            await transaction.CommitAsync(token);
+            if (!settlement.Replayed)
+                wallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
+            return true;
+        };
+
+        space.SettleGateToll = (connection, transaction, key, token) =>
+            scheduler.CancelAsync(connection, transaction, kind, key + ":refund", token);
+        space.RefundGateToll = async (character, amount, key, token) =>
+        {
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (!await scheduler.CancelAsync(connection, transaction, kind, key, token)) return;
+            var settlement = await wallets.AdjustWithReceiptAsync(connection, transaction, character, amount, 0,
+                reference, "Gate toll refund", scheduler.Now, key, token);
+            await transaction.CommitAsync(token);
+            if (!settlement.Replayed)
+                wallets.AnnounceCommitted(new(character, 1000, settlement.Balance));
+        };
+        scheduler.Register(kind, async (job, token) =>
+        {
+            var refund = job.Payload<GateTollRefund>() ?? throw new InvalidDataException("Missing gate toll payment.");
+            var settlement = await wallets.AdjustWithReceiptAsync(job.Connection, job.Transaction, refund.CharacterId,
+                refund.Amount, 0, reference, "Gate toll refund", job.NowMs, job.Key!, token);
+            if (!settlement.Replayed)
+                job.AfterCommit(_ =>
+                {
+                    wallets.AnnounceCommitted(new(refund.CharacterId, 1000, settlement.Balance));
+                    return Task.CompletedTask;
+                });
+        });
+    }
 
     internal static void WireConcordResponseCallback(
         Eve.Services.Crimewatch.CrimewatchRuntime crimewatchRuntime,

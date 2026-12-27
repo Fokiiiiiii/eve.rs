@@ -90,8 +90,10 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public long GateRestrictionDungeon;
         public int PreparedNaturalBeltsSystem;
         public bool InspectContrabandOnJumpArrival;
+        public string? GateTollKey;
         public long PendingStructureJump;
         public bool CynoJumpPending;
+        public (PgJumpSpoolStore Store, JumpSpool Spool)? DriveJump;
         public ConduitArrival? ConduitArrival;
         public bool CynoArrival;
         public long TetherDelayUntilMs;
@@ -749,11 +751,16 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>Charges a gate toll to a character's wallet (set by the composition root): false when the wallet cannot pay.</summary>
     public Func<long, decimal, string, CancellationToken, Task<bool>>? ChargeGateToll { get; set; }
 
+    public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, string, CancellationToken, Task<bool>>? SettleGateToll { get; set; }
+
     /// <summary>Refunds a gate toll whose jump the simulation did not take (set by the composition root).</summary>
     public Func<long, decimal, string, CancellationToken, Task>? RefundGateToll { get; set; }
 
-    /// <summary>The emanation locks of the restricted systems (Zarzakh), in memory.</summary>
+    /// <summary>The active emanation locks, restored from their expiry jobs at character selection.</summary>
     private readonly Gates.EmanationLocks _emanationLocks = new();
+
+    public void RegisterEmanationExpiry(DurableScheduler scheduler) =>
+        _emanationLocks.Register(scheduler, (characterId, gateLock) => EmanationLockChanged?.Invoke(characterId, gateLock, false));
 
     /// <summary>Whether the session's system allows scanning (the client's disallowScanning flag is not set; no system is false for nothing).</summary>
     public bool ScanningAllowedFor(ClientSession session) =>
@@ -849,6 +856,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             return [];
 
         var character = snapshot.Character;
+        if (TimedActions is { } scheduler)
+            await _emanationLocks.RestoreAsync(scheduler, characterId, character.SolarSystemId, cancellationToken);
         var ship = snapshot.Ship;
         var type = _statics.Type(ship.TypeId);
         List<(string Name, PyValue Value)> attributes =
@@ -1665,6 +1674,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
                     Interlocked.Exchange(ref failedPilot.PendingStructureJump, 0);
+                    Interlocked.Exchange(ref failedPilot.GateTollKey, null);
+                    failedPilot.InspectContrabandOnJumpArrival = false;
                     _log?.Invoke($"the simulation refused arrival of session {failedJump.SessionId}: {failedJump.Reason}");
                     break;
                 case SimRefused { Command: SimCommands.ConduitJump, Reason: "DESTINATION_UNAVAILABLE" } failedConduit
@@ -1845,6 +1856,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     private void OnLost()
     {
         FlushProjectHits();
+        if (Bridges is { } bridges) Background(bridges.CloseAfterSimulationLossAsync);
         ForgetWormholeScenes();
         foreach (var observer in _structureObservers.Values.ToArray())
             Background(async () =>
@@ -1930,13 +1942,20 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             }
             Background(async () =>
             {
-                var character = pilot.Session.CharacterId is { } id ? id : pilot.CharacterId;
-                var station = pilot.Session.GetInt("stationid2") ?? _stations.All.FirstOrDefault(s => s.SolarSystemId == pilot.SolarSystemId)?.Id;
-                if (station is { } home)
+                var home = _stations.Get(pilot.Session.GetInt("stationid2") ?? pilot.UndockedFrom);
+                if (home?.SolarSystemId != pilot.SolarSystemId)
+                    home = _stations.All.FirstOrDefault(station => station.SolarSystemId == pilot.SolarSystemId) ?? home;
+                if (home is null && await _ships.LoadAsync(pilot.CharacterId, CancellationToken.None) is { } snapshot)
+                    home = _stations.Get(snapshot.Character.StationId);
+                if (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) || !ReferenceEquals(current, pilot))
+                    return;
+                if (home is null)
                 {
-                    _log?.Invoke($"the simulation was lost: docking character {character} at station {home}");
-                    await FinishDockingAsync(pilot, home, null);
+                    pilot.Session.Close();
+                    return;
                 }
+                _log?.Invoke($"the simulation was lost: docking character {pilot.CharacterId} at station {home.Id}");
+                await FinishDockingAsync(pilot, home.Id, null, (home.SolarSystemId, home.ConstellationId, home.RegionId));
             });
         }
     }

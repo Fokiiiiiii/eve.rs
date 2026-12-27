@@ -227,13 +227,15 @@ internal sealed partial class CharacterServicesComposition
         // the jump drive to a fleet's cynosural field reads the fleets, so it is made after them (the space simulation is set up before the fleets)
         if (spaceSessions is not null)
         {
+            var spools = new PgJumpSpoolStore(source, spaceSchema);
             var jumpDrive = new Eve.Services.Space.SpaceJumpDrive(
-                ships, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), new Eve.Ships.PgJumpSpoolStore(source, spaceSchema), solarSystems, skills,
+                ships, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), spools, solarSystems, skills,
                 source, spaceSessions, fleetStore, now, message => Console.Error.WriteLine($"eve-host: jump drive: {message}"), FleetSessionForCharacter);
             spaceSessions.JumpDrive = jumpDrive;
             var bridges = new Eve.Services.Space.SpaceBridges(
-                ships, modules, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), solarSystems, skills,
+                ships, modules, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), spools, foundations.Scheduler, solarSystems, skills,
                 source, spaceSessions, fleetStore, now, message => Console.Error.WriteLine($"eve-host: jump bridge: {message}"), FleetSessionForCharacter);
+            bridges.RegisterActivationRecovery();
             spaceSessions.Bridges = bridges;
             spaceSessions.Conduits = new Eve.Services.Space.SpaceConduits(
                 ships, modules, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), solarSystems, skills,

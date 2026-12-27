@@ -7,7 +7,12 @@ namespace Eve.Ships;
 /// jump replaced (<see cref="PgJumpSpoolStore"/>).
 /// </summary>
 public sealed record JumpSpool(
-    long CharacterId, long ShipId, long FieldId, int DestinationSystem, long EndsAtMs, int FuelTypeId, long FuelQuantity, JumpFatigueState Prior);
+    long CharacterId, long ShipId, long FieldId, int DestinationSystem, long EndsAtMs, int FuelTypeId, long FuelQuantity, JumpFatigueState Prior,
+    long BridgeOwnerId = 0, long BridgeShipId = 0)
+{
+    public long FuelOwnerId => BridgeOwnerId > 0 ? BridgeOwnerId : CharacterId;
+    public long FuelShipId => BridgeShipId > 0 ? BridgeShipId : ShipId;
+}
 
 /// <summary>The jump spools in PostgreSQL (the <c>jump_spool</c> table of the <c>space</c> schema, migration 0010).</summary>
 public sealed class PgJumpSpoolStore
@@ -31,8 +36,8 @@ public sealed class PgJumpSpoolStore
         await using var command = new NpgsqlCommand(
             $"""
             INSERT INTO {_schema}.jump_spool (character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
-                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms, bridge_owner_id, bridge_ship_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             """,
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = spool.CharacterId });
@@ -45,6 +50,8 @@ public sealed class PgJumpSpoolStore
         command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.FatigueUntilMs });
         command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.CooldownUntilMs });
         command.Parameters.Add(new NpgsqlParameter { Value = spool.Prior.UpdatedAtMs });
+        command.Parameters.Add(new NpgsqlParameter { Value = spool.BridgeOwnerId });
+        command.Parameters.Add(new NpgsqlParameter { Value = spool.BridgeShipId });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
@@ -58,7 +65,7 @@ public sealed class PgJumpSpoolStore
             $"""
             DELETE FROM {_schema}.jump_spool WHERE character_id = $1 AND ends_at_ms = $2
             RETURNING ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
-                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms, bridge_owner_id, bridge_ship_id
             """,
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
@@ -83,7 +90,7 @@ public sealed class PgJumpSpoolStore
         await using var command = new NpgsqlCommand(
             $"""
             SELECT character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
-                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms FROM {_schema}.jump_spool
+                prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms, bridge_owner_id, bridge_ship_id FROM {_schema}.jump_spool
             """,
             connection);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -103,5 +110,6 @@ public sealed class PgJumpSpoolStore
         reader.GetInt64(offset + 3),
         reader.GetInt32(offset + 4),
         reader.GetInt64(offset + 5),
-        new JumpFatigueState(reader.GetInt64(offset + 6), reader.GetInt64(offset + 7), reader.GetInt64(offset + 8)));
+        new JumpFatigueState(reader.GetInt64(offset + 6), reader.GetInt64(offset + 7), reader.GetInt64(offset + 8)),
+        reader.GetInt64(offset + 9), reader.GetInt64(offset + 10));
 }

@@ -128,7 +128,7 @@ public sealed partial class SpaceSessions
     /// </summary>
     public async Task<PyValue> BridgeJumpAsync(
         ClientSession session, long shipId, long bridgeShipId, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken,
-        Action? onAccepted = null)
+        Action? onAccepted = null, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -152,24 +152,28 @@ public sealed partial class SpaceSessions
         CommandReply reply;
         try
         {
+            pilot.DriveJump = driveJump;
             pilot.CynoJumpPending = true;
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.BridgeJump, [bridgeShipId, fieldId, destinationSystem], cancellationToken);
         }
         catch (SimUnavailableException error)
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             _log?.Invoke($"bridge jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         catch
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             throw;
         }
         if (reply.Accepted) onAccepted?.Invoke();
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             _log?.Invoke($"bridge jump of session {session.SessionId} through ship {bridgeShipId} refused: {reply.Reason}");
             throw BridgeRefusal(reply.Reason);
         }
@@ -365,7 +369,8 @@ public sealed partial class SpaceSessions
     public void RemoveCynoBeacon(int solarSystemId, long structureBeaconId) => _sim.RemoveCynoBeacon(solarSystemId, structureBeaconId);
 
     public async Task<PyValue> CynoJumpAsync(
-        ClientSession session, long shipId, long fieldId, int destinationSystem, long spoolMs, double capacitorShare, string? boundObjectId, CancellationToken cancellationToken)
+        ClientSession session, long shipId, long fieldId, int destinationSystem, long spoolMs, double capacitorShare, string? boundObjectId,
+        CancellationToken cancellationToken, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null, Action? onAccepted = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -389,23 +394,27 @@ public sealed partial class SpaceSessions
         CommandReply reply;
         try
         {
+            pilot.DriveJump = driveJump;
             pilot.CynoJumpPending = true;
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.CynoJump, [fieldId, destinationSystem, spoolMs, capacitorShare], cancellationToken);
         }
         catch (SimUnavailableException error)
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             _log?.Invoke($"cynosural jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         catch
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             throw;
         }
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
             pilot.CynoJumpPending = false;
+            pilot.DriveJump = null;
             _log?.Invoke($"cynosural jump of session {session.SessionId} to field {fieldId} refused: {reply.Reason}");
 
             if (reply.Reason == "NOT_ENOUGH_CAPACITOR")
@@ -414,7 +423,8 @@ public sealed partial class SpaceSessions
             }
             throw JumpRefused(reply.Reason);
         }
-        await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
+        onAccepted?.Invoke();
+        await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
         SendJumpQueueUpdate(session, pilot.CharacterId, destination, spoolMs);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }

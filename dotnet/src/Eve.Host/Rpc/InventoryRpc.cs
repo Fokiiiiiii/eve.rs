@@ -72,6 +72,8 @@ internal sealed partial class CharacterServicesComposition
             authorizedInputLocation: HostInventoryServiceFactory.IndustryMonitorLocationOf(
                 items, itemTypes, corporations, corporationOfficeStore));
         characterEntryHooks.Add(industryMonitor);
+        var crates = new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings);
+        characterEntryHooks.Add(crates);
         var structureInventory = new StructureCoreInventoryAuthority(source, structureStore, items, ships, dogma, structureTimers,
             foundations.Scheduler, foundations.Events, HostInventoryServiceFactory.HangarAccessOf(corporations),
             HostInventoryServiceFactory.CapsuleerDeliveriesAccessOf(corporations));
@@ -113,7 +115,7 @@ internal sealed partial class CharacterServicesComposition
         [
             new I2Service(items, itemTypes, now, marketInventoryBroker.CanReadSecureLocationAsync),
             inventoryBroker,
-            new Eve.Services.Core.CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings)),
+            new CrateService(crates),
             new Eve.Host.ShipCosmeticsMgrRpcService(mailCache, mailCache, items, source, skinCosmeticsCatalog, now,
                 PublishFirstPartyShipSkinAsync,
                 (characterId, skinId) =>

@@ -135,7 +135,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         CancellationToken cancellationToken = default) =>
         DockCoreAsync(characterId, stationId, condition, null, cancellationToken);
 
-    internal Task<SpaceTransition> DockAtStationAsync(long characterId, long stationId, ShipCondition condition,
+    internal Task<SpaceTransition> DockAtStationAsync(long characterId, long stationId, ShipCondition? condition,
         (int SolarSystemId, int ConstellationId, int RegionId) destination, CancellationToken cancellationToken) =>
         DockCoreAsync(characterId, stationId, condition, destination, cancellationToken);
 
@@ -256,7 +256,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     /// <summary>
     /// The character's active ship, in space, has gone through a stargate: it is in space in the other solar system, and so is the character.
     /// </summary>
-    public async Task<SpaceTransition> JumpAsync(long characterId, int solarSystemId, int constellationId, int regionId, CancellationToken cancellationToken = default)
+    public async Task<SpaceTransition> JumpAsync(long characterId, int solarSystemId, int constellationId, int regionId,
+        CancellationToken cancellationToken = default, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null,
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? settleGate = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -271,6 +273,15 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NOT_IN_SPACE");
         }
+        // Arrival and refund compete for the same reservation under the character lock.
+        if (driveJump is { } jump &&
+            (jump.Spool.ShipId != shipId || jump.Spool.DestinationSystem != solarSystemId ||
+             await jump.Store.TakeAsync(connection, transaction, characterId, jump.Spool.EndsAtMs, cancellationToken) != jump.Spool))
+            return SpaceTransition.Refused("JUMP_SPOOL_MISMATCH");
+
+        if (settleGate is not null && !await settleGate(connection, transaction, cancellationToken))
+            return SpaceTransition.Refused("GATE_TOLL_REFUNDED");
+
         var moved = await MoveJumpAsync(connection, transaction, character, ship, solarSystemId, constellationId, regionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return SpaceTransition.Done(moved);

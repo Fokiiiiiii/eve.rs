@@ -4038,6 +4038,12 @@ public class SpaceServiceTests
         Assert.Equal(NextGate, arrival.Lock.GateId);
         Assert.Equal(arrival.Lock, rig.Space.ActiveEmanationLock(session));
 
+        var restored = new Gates.EmanationLocks();
+        await restored.RestoreAsync(rig.Scheduler, character.CharacterId, restrictedSystem, CancellationToken.None);
+        Assert.Equal(arrival.Lock, restored.Active(character.CharacterId, restrictedSystem, rig.Now));
+        Assert.False(restored.MayLeave(character.CharacterId, restrictedSystem, Gate, arrival.Lock.ExpiresMs - 1));
+        Assert.True(restored.MayLeave(character.CharacterId, restrictedSystem, Gate, arrival.Lock.ExpiresMs));
+
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             rig.Space.JumpAsync(session, Gate, NextGate, character.ShipId, null, CancellationToken.None));
         Assert.Equal("CantJumpEmanationLockedToAnotherGate", error.Error.UserErrorMessage);
@@ -4087,6 +4093,46 @@ public class SpaceServiceTests
         Assert.Single(charges);
         Assert.Single(refunds);
         Assert.Equal((character.CharacterId, 10_000m, charges[0].Key + ":refund"), refunds[0]);
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Restart_refunds_a_gate_toll_once_only_when_arrival_did_not_commit(bool arrived)
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var lifetime = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        var from = (int)session.GetInt("solarsystemid2")!.Value;
+        var toll = new Eve.Universe.AlignmentToll(0.015, 1.1, -100_000, 10_000, 0.0, [500011, 500010]);
+        rig.Space.GateRules = new Gates.GateRules(
+            new Dictionary<long, int>(), new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<long, long>(),
+            new Dictionary<long, int> { [Gate] = 77918 }, new Dictionary<int, Eve.Universe.AlignmentToll> { [77918] = toll });
+        Eve.Host.CharacterServicesComposition.WireGateTolls(rig.Space, rig.Source, rig.WalletTransactions, rig.Scheduler);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.WalletTransactions.AdjustAsync(connection, transaction, character.CharacterId, 20_000m, 0, 10, "", rig.Now, "seed-toll");
+            await transaction.CommitAsync();
+        }
+        var before = (await rig.Wallets.GetAsync(character.CharacterId))!.Isk;
+        await JumpAsync(rig, session, oid, character.ShipId);
+        Assert.Equal(before - 10_000m, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
+        if (arrived)
+        {
+            rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(NextSystem, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+        }
+
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema);
+        Eve.Host.CharacterServicesComposition.WireGateTolls(rig.Space, rig.Source, rig.WalletTransactions, restarted);
+        rig.Now += 120_000;
+        await restarted.RunDueAsync();
+        await restarted.RunDueAsync();
+        Assert.Equal(arrived ? before - 10_000m : before, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
     }
 
     [PgFact]
@@ -4665,6 +4711,31 @@ public class SpaceServiceTests
         var (_, answer) = await UndockAsync(rig, session);
         Assert.Equal(PyNone.Instance, answer);
         Assert.True(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
+    public async Task Simulation_loss_in_a_stationless_system_restores_the_last_station_and_its_system()
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var lifetime = rig;
+        await InSpaceAsync(rig, session);
+        var from = (int)session.GetInt("solarsystemid2")!.Value;
+        var occupied = rig.Stations.All.Select(station => station.SolarSystemId).ToHashSet();
+        var destination = rig.Systems.Systems.First(system => !occupied.Contains(system.Id)).Id;
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, destination, NextGate));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(destination, session.GetInt("solarsystemid"));
+
+        rig.Sim.Lose();
+        await rig.Space.QuiesceAsync();
+
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.Equal(from, session.GetInt("solarsystemid2"));
+        Assert.Equal(from, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+        Assert.Equal(Rig.Station, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
+        Assert.False(rig.Space.IsInSpace(session));
+        Assert.Contains("OnDockingFinished", Sequence.Of(session));
     }
 
     [PgFact]

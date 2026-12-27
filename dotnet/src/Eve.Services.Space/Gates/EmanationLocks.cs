@@ -1,10 +1,13 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using Eve.Scheduler;
+using Npgsql;
 
 namespace Eve.Services.Space.Gates;
 
 /// <summary>
-/// another gate resets the timer and locks the player to that gate; leaving through any other gate is refused while the lock runs; exits by the
-/// Deathless Shipcaster, clone jump or pod are not refused; entry from outside is not affected). The lock is held in memory: a host restart drops it.
+/// A restricted system permits departure through the arrival gate until the lock expires.
+/// The scheduled expiry holds the original gate and deadline across host restarts.
 /// </summary>
 public sealed class EmanationLocks
 {
@@ -17,6 +20,50 @@ public sealed class EmanationLocks
     public sealed record Lock(int SolarSystemId, long GateId, long ExpiresMs);
 
     private readonly ConcurrentDictionary<long, Lock> _locks = new();
+
+    private const string ExpiryKind = "space.emanation.expire";
+    private sealed record Expiry(long CharacterId, Lock GateLock);
+    private static string Key(long characterId) => $"emanation:{characterId}";
+
+    public void Register(DurableScheduler scheduler, Action<long, Lock> expired) =>
+        scheduler.Register(ExpiryKind, (job, _) =>
+        {
+            var due = job.Payload<Expiry>() ?? throw new InvalidDataException("Missing emanation lock.");
+            job.AfterCommit(_ =>
+            {
+                if (_locks.TryRemove(new KeyValuePair<long, Lock>(due.CharacterId, due.GateLock)))
+                    expired(due.CharacterId, due.GateLock);
+                return Task.CompletedTask;
+            });
+            return Task.CompletedTask;
+        });
+
+    internal static async Task RecordJumpAsync(DurableScheduler scheduler, NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, int fromSystem, int toSystem, long gateId, long now, CancellationToken token)
+    {
+        if (gateId > 0 && RestrictedSystems.Contains(toSystem))
+        {
+            var gateLock = new Lock(toSystem, gateId, now + DurationMs);
+            await scheduler.ScheduleAsync(connection, transaction, new JobSpec(ExpiryKind, gateLock.ExpiresMs)
+            {
+                Key = Key(characterId),
+                Payload = new Expiry(characterId, gateLock),
+            }, token);
+        }
+        else if (RestrictedSystems.Contains(fromSystem))
+            await scheduler.CancelAsync(connection, transaction, ExpiryKind, Key(characterId), token);
+    }
+
+    public async Task RestoreAsync(DurableScheduler scheduler, long characterId, int system, CancellationToken token)
+    {
+        if (!RestrictedSystems.Contains(system)) return;
+        var job = await scheduler.FindAsync(ExpiryKind, Key(characterId), token);
+        if (job is not null && JsonSerializer.Deserialize<Expiry>(job.PayloadJson, JsonSerializerOptions.Web) is { } due &&
+            due.CharacterId == characterId && due.GateLock.SolarSystemId == system && due.GateLock.ExpiresMs > scheduler.Now)
+            _locks[characterId] = due.GateLock;
+        else
+            _locks.TryRemove(characterId, out _);
+    }
 
     /// <summary>Records an entry into a restricted system through <paramref name="gateId"/> (the arrival gate). Other systems have no lock.</summary>
     public Lock? Entered(long characterId, int solarSystemId, long gateId, long nowMs)

@@ -336,6 +336,38 @@ public sealed class SpaceFightersRemainderTests
     }
 
     [PgFact]
+    public async Task A_restarted_fighter_service_honors_the_original_refuel_deadline_before_the_first_tube_read()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
+        var sim = new FakeSim();
+        var clock = new FighterClock(rig);
+        using (var first = new SpaceFighters(sim, rig.Ships, rig.Statics, _ => SolarSystem, timeProvider: clock))
+        {
+            await first.RebuildAsync(session, pilot.CharacterId);
+            sim.Say(new SimFighterLanded((ulong)session.SessionId, fighter));
+            await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(e => IsTubeStatus(e, "REFUELLING")));
+        }
+        var original = Assert.Single(Events.Of(session), e => IsTubeStatus(e, "REFUELLING"));
+        var current = await rig.SessionAsync(pilot, id: 2);
+        using var restarted = new SpaceFighters(sim, rig.Ships, rig.Statics, _ => SolarSystem, timeProvider: clock);
+        var launch = Call("LaunchFightersFromTubes", current, new PyList([new PyInt(159)]));
+        rig.Now += 1_000;
+        var blocked = Assert.IsType<PyDict>(await restarted.LaunchFightersFromTubesAsync(launch));
+        Assert.Equal("That squadron is still refuelling.", UserMessage(Assert.Single(blocked.Entries).Value));
+        await restarted.GetFightersForShipAsync(Call("GetFightersForShip", current));
+        current.RunAfterResponse();
+        var replay = Assert.Single(Events.Of(current), e => IsTubeStatus(e, "REFUELLING"));
+        Assert.Equal(original.Args[2], replay.Args[2]);
+        Assert.Equal(original.Args[3], replay.Args[3]);
+        rig.Now += 4_000;
+        Assert.Empty(Assert.IsType<PyDict>(await restarted.LaunchFightersFromTubesAsync(launch)).Entries);
+    }
+
+    [PgFact]
     public async Task Landing_blocks_relaunch_until_the_notified_refuelling_deadline()
     {
         await using var rig = await Rig.CreateAsync();

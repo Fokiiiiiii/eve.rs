@@ -134,8 +134,13 @@ internal static class FighterAbilityEffects
                 }
                 var distance = Value(MicroJumpDriveDistance);
                 var cooldownMs = (long)Math.Round(cooldownSeconds.Value * 1000);
+                var jump = new SimAction.MicroJumpDrive(distance, cooldownMs);
+                if (!jump.IsValid)
+                {
+                    return (null, UnsupportedEffect);
+                }
                 return (new SimEffect(moduleId, type.TypeId, effect.Id, effect.Guid, CycleOr(MicroJumpDriveDuration), 0, 1, 0, null, null, [], [],
-                    null, new SimAction.MicroJumpDrive(distance, cooldownMs)), null);
+                    null, jump), null);
             }
 
             case "fighterAbilityMissiles":

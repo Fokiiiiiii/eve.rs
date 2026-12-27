@@ -785,19 +785,12 @@ public static partial class SimCodec
                 return new SimAction.MicroJumpDrive(r.F64(), r.I64());
             case 7:
                 {
-                    var family = r.U8();
-                    var mining = r.F64();
-                    var wasteMultiplier = r.F64();
-                    var wasteProbability = r.F64();
-                    var critProbability = r.F64();
-                    var critMultiplier = r.F64();
-                    if (family > SimMiningFamilies.Gas || !(mining > 0) || !double.IsFinite(mining)
-                        || new[] { wasteMultiplier, critMultiplier }.Any(n => !double.IsFinite(n) || n < 0)
-                        || new[] { wasteProbability, critProbability }.Any(p => !double.IsFinite(p) || p < 0 || p > 1))
+                    var action = new SimAction.Mining(r.U8(), r.F64(), r.F64(), r.F64(), r.F64(), r.F64());
+                    if (!action.IsValid)
                     {
                         throw new SimLinkException(SimLinkError.BadValue, "bad mining action");
                     }
-                    return new SimAction.Mining(family, mining, wasteMultiplier, wasteProbability, critProbability, critMultiplier);
+                    return action;
                 }
             case 8:
                 {
@@ -1027,14 +1020,12 @@ public static partial class SimCodec
     private static SimRemote ReadMutadaptiveRepair(ref Reader r)
     {
         var layer = r.U8();
-        var amount = r.F64();
-        var bonusPerCycle = r.F64();
-        var bonusMax = r.F64();
-        if (layer > 2 || !double.IsFinite(amount) || amount < 0 || !double.IsFinite(bonusPerCycle) || bonusPerCycle < 0 || !double.IsFinite(bonusMax) || bonusMax < 0)
+        var repair = new SimRemote.MutadaptiveRepair((SimLayer)layer, r.F64(), r.F64(), r.F64());
+        if (layer > 2 || !repair.IsValid)
         {
             throw new SimLinkException(SimLinkError.BadValue, "bad mutadaptive repair");
         }
-        return new SimRemote.MutadaptiveRepair((SimLayer)layer, amount, bonusPerCycle, bonusMax);
+        return repair;
     }
 
     private static SimTurret ReadTurret(ref Reader r)

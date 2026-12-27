@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eve_net::frame::FrameReader;
-use eve_space::link::{Message, PROTOCOL_VERSION};
+use eve_space::link::{DecodeError, Message, PROTOCOL_VERSION, kind};
 use eve_space::sim::{POLL_HZ, Sim, Universe};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::time::{Instant, Interval, MissedTickBehavior, timeout};
@@ -156,7 +156,22 @@ where
         tokio::select! {
             frame = reader.next() => {
                 let Some(payload) = frame? else { return Ok(()) };
-                let message = Message::decode(&payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                let decoded = Message::decode(&payload);
+                // The frame is complete. Activate starts with the session ID and expects a command 17 reply.
+                if let Err(DecodeError::BadValue(_)) = decoded
+                    && let [kind::ACTIVATE, body @ ..] = &payload[..]
+                    && let Some(session) = body.first_chunk()
+                {
+                    let refusal = Message::Refused {
+                        session_id: u64::from_le_bytes(*session),
+                        command: 17,
+                        reason: "UNSUPPORTED_MODULE".into(),
+                    };
+                    write_all(&mut writer, &[refusal], &mut send_buffer).await?;
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                let message = decoded.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 if let Message::Hello { version } = &message {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

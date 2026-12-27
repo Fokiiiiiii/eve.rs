@@ -1228,12 +1228,13 @@ public static partial class SimCodec
                     var critRoll = r.F64();
                     var recipients = ReadRecipients(ref r);
                     var chargeTypeId = r.I32();
-                    // probabilities are at most one, the rolls below one, the numbers finite and not negative; a mining cycle mines something
+                    // Waste is a percent. Critical chance and rolls are fractions.
                     if (cycleId == 0 || command is not (SimDroneCommands.MineRepeatedly or SimDroneCommands.Salvage or SimModuleWorkCommands.ConsumeFuel
                             or SimModuleWorkCommands.ScanCargo or SimModuleWorkCommands.ScanShip or SimModuleWorkCommands.Burst or SimModuleWorkCommands.Panic
                             or SimModuleWorkCommands.Entosis)
                         || new[] { mining, wasteMultiplier, critMultiplier, accessBonus }.Any(n => !double.IsFinite(n) || n < 0)
-                        || new[] { wasteProbability, critProbability }.Any(p => !double.IsFinite(p) || p < 0 || p > 1)
+                        || !double.IsFinite(wasteProbability) || wasteProbability is < 0 or > 100
+                        || !double.IsFinite(critProbability) || critProbability is < 0 or > 1
                         || new[] { wasteRoll, roundingRoll, critRoll }.Any(roll => !double.IsFinite(roll) || roll < 0 || roll >= 1)
                         || (command == SimDroneCommands.MineRepeatedly && mining <= 0)
                         // a fuel cycle, a scan and an entosis link carry no mining numbers: they ask for fuel, reveal a target or settle a capture only

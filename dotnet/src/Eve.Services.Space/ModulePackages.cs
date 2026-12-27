@@ -119,6 +119,11 @@ internal static class ModulePackages
             return new Result(null, "UNSUPPORTED_EFFECT", module.TypeId, name);
         }
         var built = handler.Build(context);
+        if (built.Action is SimAction.Mining { IsValid: false } or SimAction.MicroJumpDrive { IsValid: false }
+            or SimAction.Remote { What: SimRemote.MutadaptiveRepair { IsValid: false } })
+        {
+            return new Result(null, "UNSUPPORTED_MODULE", module.TypeId, name);
+        }
         return new Result(autoReload ? built : WithoutReload(built), null, module.TypeId, name,
             potential ? null : () => handler.Accepted(context));
     }

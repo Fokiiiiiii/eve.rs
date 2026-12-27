@@ -323,9 +323,8 @@ pub(super) fn read_action(reader: &mut Reader) -> Result<Action, DecodeError> {
             let numbers = [mining_amount_m3, waste_multiplier, crit_multiplier];
             if mining_amount_m3 <= 0.0
                 || numbers.iter().any(|n| !n.is_finite() || *n < 0.0)
-                || ![waste_probability, crit_probability]
-                    .iter()
-                    .all(|p| p.is_finite() && (0.0..=1.0).contains(p))
+                || !(0.0..=100.0).contains(&waste_probability)
+                || !(0.0..=1.0).contains(&crit_probability)
             {
                 return Err(DecodeError::BadValue("mining action"));
             }
@@ -463,4 +462,68 @@ fn read_remote_what(reader: &mut Reader) -> Result<Remote, DecodeError> {
         _ => return Err(DecodeError::BadValue("remote")),
     };
     Ok(what)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mining_work_cycle_preserves_waste_percent() {
+        for waste in [34.0, 101.0, f64::NAN] {
+            let cycle = Message::ModuleWorkCycle {
+                session_id: 1,
+                character_id: 2,
+                ship_id: 3,
+                solar_system_id: 4,
+                module_id: 5,
+                target_id: 6,
+                cycle_id: 7,
+                command: 7,
+                charge_type_id: 0,
+                mining_amount_m3: 60.0,
+                waste_multiplier: 1.0,
+                waste_probability: waste,
+                crit_probability: 0.01,
+                crit_multiplier: 2.0,
+                access_difficulty_bonus: 0.0,
+                waste_roll: 0.1,
+                rounding_roll: 0.2,
+                crit_roll: 0.3,
+                recipients: Vec::new(),
+            };
+            let decoded = Message::decode(&cycle.payload());
+            if waste == 34.0 {
+                assert_eq!(decoded, Ok(cycle));
+            } else {
+                assert_eq!(decoded, Err(DecodeError::BadValue("module work cycle")));
+            }
+        }
+    }
+
+    #[test]
+    fn mining_action_decodes_waste_percent_and_rejects_invalid_values() {
+        for (waste, crit, valid) in [
+            (34.0, 0.01, true),
+            (100.0, 1.0, true),
+            (101.0, 0.01, false),
+            (f64::NAN, 0.01, false),
+            (34.0, 1.01, false),
+        ] {
+            let mut payload = vec![7, 0];
+            for number in [60.0, 1.0, waste, crit, 2.0] {
+                payload.extend_from_slice(&number.to_le_bytes());
+            }
+            let action = read_action(&mut Reader { data: &payload });
+            if valid {
+                assert!(matches!(
+                    action,
+                    Ok(Action::Mining { waste_probability, crit_probability, .. })
+                        if waste_probability == waste && crit_probability == crit
+                ));
+            } else {
+                assert!(matches!(action, Err(DecodeError::BadValue("mining action"))));
+            }
+        }
+    }
 }

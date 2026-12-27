@@ -471,6 +471,50 @@ async fn a_station_dock_approach_is_accepted_on_arrival_without_a_second_command
 }
 
 #[tokio::test]
+async fn bad_mining_values_refuse_only_the_activation_and_keep_the_link_open() {
+    use eve_space::modules::{Action, Effect, MiningFamily};
+
+    let mut host = start();
+    host.hello().await;
+    let effect = Effect {
+        module_id: 1,
+        module_type: 482,
+        effect_id: 2,
+        fx: String::new(),
+        duration_ms: 1000.0,
+        capacitor_need: 0.0,
+        fallback_capacitor_need: 0.0,
+        repeat: 1,
+        target_id: 3,
+        turret: None,
+        action: Some(Action::Mining {
+            family: MiningFamily::Ore,
+            mining_amount_m3: 60.0,
+            waste_multiplier: 1.0,
+            waste_probability: 101.0,
+            crit_probability: 0.01,
+            crit_multiplier: 2.0,
+        }),
+        on: None,
+        off: None,
+        on_changes: vec![],
+        off_changes: vec![],
+        burns_fuel: false,
+        rules: Default::default(),
+    };
+    host.send(Message::Activate { session_id: SESSION, effect: Box::new(effect) }).await;
+    host.send(Message::Command { session_id: 99, command: 3, args: vec![] }).await;
+    assert_eq!(
+        host.recv().await,
+        Message::Refused { session_id: SESSION, command: 17, reason: "UNSUPPORTED_MODULE".into() }
+    );
+    assert_eq!(
+        host.recv().await,
+        Message::Refused { session_id: 99, command: 3, reason: "NO_SHIP_IN_SPACE".into() }
+    );
+}
+
+#[tokio::test]
 async fn a_refused_command_comes_back_as_a_refusal() {
     let mut host = start();
     host.hello().await;

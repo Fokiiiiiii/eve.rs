@@ -37,6 +37,71 @@ public class ModuleEffectsTests
         }
     }
 
+    [Theory]
+    [InlineData("miningLaser", 0, 34, 1, 0.01, 2, false)]
+    [InlineData("miningClouds", -1, 0, 0, 0, 0, false)]
+    [InlineData("miningLaser", double.PositiveInfinity, 34, 1, 0.01, 2, false)]
+    [InlineData("miningLaser", 60, 101, 1, 0.01, 2, false)]
+    [InlineData("miningLaser", 60, double.NaN, 1, 0.01, 2, false)]
+    [InlineData("miningLaser", 60, 34, -1, 0.01, 2, false)]
+    [InlineData("miningLaser", 60, 34, 1, 1.01, 2, false)]
+    [InlineData("miningLaser", 60, 34, 1, 0.01, double.PositiveInfinity, false)]
+    [InlineData("miningLaser", 60, 34, 1, 0.01, 2, true)]
+    public void Mining_activation_checks_the_profile_before_sending(
+        string name, double amount, double waste, double multiplier, double crit, double bonus, bool valid)
+    {
+        var effect = new EffectDef(1, name, EffectDef.Target, []);
+        var attributes = new[]
+        {
+            new AttributeDef(90001, "miningAmount", amount, true, true, 5),
+            new AttributeDef(90002, "miningWasteProbability", waste, true, false, 5),
+            new AttributeDef(90003, "miningWastedVolumeMultiplier", multiplier, true, false, 5),
+            new AttributeDef(90004, "miningCritChance", crit, true, true, 5),
+            new AttributeDef(90005, "miningCritBonusYield", bonus, true, true, 5),
+        };
+        var empty = new Dictionary<int, double>();
+        var statics = new DogmaStatic(attributes, [effect],
+            [new TypeDef(587, 1, 6, empty, []), new TypeDef(482, 2, 7, empty, [effect.Id])]);
+        var (snapshot, moduleId) = ModuleRuleTests.FittedModule(statics, 587, 482);
+        var result = ModulePackages.Of(snapshot, statics, moduleId, name, 72004, 1);
+
+        if (valid)
+        {
+            var frame = Eve.Space.SimCodec.Encode(new Eve.Space.SimActivate(7, Assert.IsType<Eve.Space.SimEffect>(result.Effect)));
+            var decoded = Assert.IsType<Eve.Space.SimActivate>(Eve.Space.SimCodec.Decode(frame.AsMemory(4)));
+            Assert.Equal(new Eve.Space.SimAction.Mining(Eve.Space.SimMiningFamilies.Ore, amount, multiplier, waste, crit, bonus), decoded.Effect.Action);
+            return;
+        }
+        Assert.Equal("UNSUPPORTED_MODULE", result.Reason);
+        Assert.Null(result.Effect);
+        Assert.Null(result.Accepted);
+    }
+
+    [PgFact]
+    public async Task Pinned_sde_miner_ii_and_strip_miner_encode_their_waste_as_percent()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var sde = new SdeReader(source);
+        Assert.Equal(SdeBuildPin.Standard, await sde.BuildAsync());
+        var statics = await DogmaStatic.LoadAsync(sde);
+        const int minerII = 482, stripMinerI = 17482, shipType = 17480;
+        await statics.EnsureTypesAsync([shipType, minerII, stripMinerI]);
+        foreach (var (typeId, wastePercent) in new[] { (minerII, 34d), (stripMinerI, 0d) })
+        {
+            var (snapshot, moduleId) = ModuleRuleTests.FittedModule(statics, shipType, typeId);
+            var package = ModulePackages.Of(snapshot, statics, moduleId, "miningLaser", 72004, 1);
+            Assert.Null(package.Reason);
+            var effect = Assert.IsType<Eve.Space.SimEffect>(package.Effect);
+            var frame = Eve.Space.SimCodec.Encode(new Eve.Space.SimActivate(7, effect));
+            var decoded = Assert.IsType<Eve.Space.SimActivate>(Eve.Space.SimCodec.Decode(frame.AsMemory(4)));
+            var action = Assert.IsType<Eve.Space.SimAction.Mining>(decoded.Effect.Action);
+            Assert.Equal(Eve.Space.SimMiningFamilies.Ore, action.Family);
+            Assert.True(action.MiningAmountM3 > 0);
+            Assert.Equal(wastePercent, action.WasteProbability);
+            Assert.InRange(action.CritProbability, 0, 1);
+        }
+    }
+
     [Fact]
     public void Breacher_control_burns_out_at_start_and_applies_its_percentage_for_one_cycle()
     {
@@ -65,6 +130,45 @@ public class ModuleEffectsTests
         Assert.Equal(-75, state.Value);
         Assert.Equal(13000, state.ExpiresAtMs);
         Assert.Empty(buffs.StateOf(ship, 13001));
+    }
+
+    [Theory]
+    [InlineData("microJumpDrive", 2066, 0)]
+    [InlineData("microJumpDrive", 669, 0)]
+    [InlineData("microJumpPortalDrive", 2067, 0)]
+    [InlineData("microJumpPortalDriveCapital", 5686, -1)]
+    public void A_jump_drive_with_unusable_numbers_is_refused_before_activation(string name, int attribute, double value)
+    {
+        var attributes = new Dictionary<int, double> { [2066] = 100000, [669] = 160000, [2067] = 5500 };
+        attributes[attribute] = value;
+        var (snapshot, statics, module, _) = Fixture(10, name, EffectDef.Activation, attributes);
+        var result = ModulePackages.Of(snapshot, statics, module, name, 0, 1);
+        Assert.Equal("UNSUPPORTED_MODULE", result.Reason);
+        Assert.Null(result.Effect);
+    }
+
+    [Fact]
+    public void A_fighter_jump_without_a_distance_is_refused_before_activation()
+    {
+        var effect = new EffectDef(10, "fighterAbilityMicroJumpDrive", EffectDef.Activation, []);
+        var type = new TypeDef(1, 2, 3, new Dictionary<int, double>(), [effect.Id]);
+        var statics = new DogmaStatic([], [effect], [type]);
+        var result = Effects.FighterAbilityEffects.Build(effect.Name, type, statics, 1, 0, 1, 60);
+        Assert.Equal("UNSUPPORTED_EFFECT", result.Refusal);
+        Assert.Null(result.Effect);
+    }
+
+    [Theory]
+    [InlineData(2796)]
+    [InlineData(2797)]
+    public void A_negative_mutadaptive_repair_bonus_is_refused_before_activation(int attribute)
+    {
+        const string name = "ShipModuleRemoteArmorMutadaptiveRepairer";
+        var (snapshot, statics, module, _) = Fixture(10, name, EffectDef.Target, new Dictionary<int, double> { [attribute] = -0.1 });
+        var result = ModulePackages.Of(snapshot, statics, module, name, 72004, 1);
+        Assert.Equal("UNSUPPORTED_MODULE", result.Reason);
+        Assert.Null(result.Effect);
+        Assert.Null(result.Accepted);
     }
 
     [Theory]

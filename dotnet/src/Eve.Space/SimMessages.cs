@@ -775,7 +775,12 @@ public abstract record SimAction
     }
 
     /// <summary>Spools once, then shifts the ship along its heading; cooldown begins when the spool succeeds or is interrupted.</summary>
-    public sealed record MicroJumpDrive(double DistanceMeters, long CooldownMs, SimJumpField? JumpField = null) : SimAction;
+    public sealed record MicroJumpDrive(double DistanceMeters, long CooldownMs, SimJumpField? JumpField = null) : SimAction
+    {
+        public bool IsValid => double.IsFinite(DistanceMeters) && DistanceMeters > 0 && CooldownMs > 0
+            && (JumpField is null || (double.IsFinite(JumpField.Radius) && JumpField.Radius > 0
+                && JumpField.Ships >= 0 && JumpField.Capitals >= 0 && JumpField.ScramMs >= 0));
+    }
 
     /// <summary>
     /// A reactive armor hardener: the armor's resonances start at <paramref name="Seed"/> (the module's own values, em, thermal, kinetic, explosive), and at the end
@@ -788,7 +793,15 @@ public abstract record SimAction
     /// A mining laser's cycle (tag 7). At the end of each cycle with its target there the simulation sends the host a <see cref="SimModuleWorkCycle"/> and parks the
     /// module until the answer: the host decides the yield. <paramref name="Family"/> is 0 ore, 1 ice or 2 gas (<see cref="SimMiningFamilies"/>).
     /// </summary>
-    public sealed record Mining(byte Family, double MiningAmountM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier) : SimAction;
+    public sealed record Mining(byte Family, double MiningAmountM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier) : SimAction
+    {
+        public bool IsValid => Family <= SimMiningFamilies.Gas
+            && double.IsFinite(MiningAmountM3) && MiningAmountM3 > 0
+            && double.IsFinite(WasteVolumeMultiplier) && WasteVolumeMultiplier >= 0
+            && WasteProbability is >= 0 and <= 100
+            && CritProbability is >= 0 and <= 1
+            && double.IsFinite(CritQuantityMultiplier) && CritQuantityMultiplier >= 0;
+    }
 
     /// <summary>A salvager's cycle (tag 8): as a mining cycle, with the wreck's access chance moved by <paramref name="AccessBonusPercent"/>.</summary>
     public sealed record Salvage(double AccessBonusPercent) : SimAction;
@@ -964,7 +977,12 @@ public abstract record SimRemote
     public sealed record Repair(SimLayer Layer, double Amount) : SimRemote;
 
     /// <summary>A mutadaptive repairer asks the host for its current per-cycle repair amount so target-specific spool state stays authoritative there.</summary>
-    public sealed record MutadaptiveRepair(SimLayer Layer, double Amount, double RepairMultiplierBonusPerCycle, double RepairMultiplierBonusMax) : SimRemote;
+    public sealed record MutadaptiveRepair(SimLayer Layer, double Amount, double RepairMultiplierBonusPerCycle, double RepairMultiplierBonusMax) : SimRemote
+    {
+        public bool IsValid => double.IsFinite(Amount) && Amount >= 0
+            && double.IsFinite(RepairMultiplierBonusPerCycle) && RepairMultiplierBonusPerCycle >= 0
+            && double.IsFinite(RepairMultiplierBonusMax) && RepairMultiplierBonusMax >= 0;
+    }
 
     /// <summary>The target's capacitor is given <paramref name="Amount"/> GJ (a remote capacitor transmitter).</summary>
     public sealed record Transfer(double Amount) : SimRemote;

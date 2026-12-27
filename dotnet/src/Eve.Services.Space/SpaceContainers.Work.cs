@@ -276,7 +276,8 @@ public sealed partial class SpaceContainers
         }
         if (cycle.Command == SimDroneCommands.MineRepeatedly
             && (!double.IsFinite(cycle.MiningAmountM3) || cycle.MiningAmountM3 <= 0
-                || !double.IsFinite(cycle.WasteVolumeMultiplier) || !double.IsFinite(cycle.WasteProbability)))
+                || !double.IsFinite(cycle.WasteVolumeMultiplier)
+                || !double.IsFinite(cycle.WasteProbability) || cycle.WasteProbability is < 0 or > 100))
         {
             return WorkOutcome.Refuse("INVALID_PROFILE");
         }

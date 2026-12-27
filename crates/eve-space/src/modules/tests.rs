@@ -3163,7 +3163,7 @@ fn mining(repeat: i32) -> Effect {
         family: MiningFamily::Ore,
         mining_amount_m3: 20.0,
         waste_multiplier: 1.0,
-        waste_probability: 0.1,
+        waste_probability: 34.0,
         crit_probability: 0.05,
         crit_multiplier: 2.0,
     });
@@ -3466,6 +3466,10 @@ fn a_mining_cycle_asks_the_host_at_its_end_and_parks_until_the_answer() {
     assert!(matches!(scene.activate(A, mining(3), t).first(), Some(Out::Accepted { command: 17, .. })));
 
     let (first, at) = poll_until(&mut scene, t, 2.5);
+    assert!(first.iter().any(|event| matches!(
+        event,
+        Out::ModuleWorkCycle { waste_probability: 34.0, crit_probability: 0.05, .. }
+    )));
     let asked = work_cycles(&first);
     assert_eq!(asked.len(), 1, "the cycle's end asks the host once: {first:?}");
     let (cycle, command, amount, rolls) = asked[0];

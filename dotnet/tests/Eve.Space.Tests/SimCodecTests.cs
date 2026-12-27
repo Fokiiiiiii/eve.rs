@@ -13,6 +13,30 @@ public class SimCodecTests
     private static readonly JsonObject Fixtures = (JsonObject)JsonNode.Parse(
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "simlink", "messages.json")))!;
 
+    [Theory]
+    [InlineData(34, true)]
+    [InlineData(100, true)]
+    [InlineData(101, false)]
+    [InlineData(double.NaN, false)]
+    public void Mining_work_cycle_decodes_waste_percent_for_settlement(double wastePercent, bool valid)
+    {
+        var cycle = new SimModuleWorkCycle(1, 2, 3, 4, 5, 6, 7, SimDroneCommands.MineRepeatedly,
+            60, 1, wastePercent, 0.01, 2, 0, 0.1, 0.2, 0.3);
+        var payload = SimCodec.Encode(cycle).AsMemory(4);
+
+        if (valid)
+        {
+            var decoded = Assert.IsType<SimModuleWorkCycle>(SimCodec.Decode(payload));
+            Assert.Equal(wastePercent, decoded.WasteProbability);
+            Assert.Equal(0.01, decoded.CritProbability);
+        }
+        else
+        {
+            var error = Assert.Throws<SimLinkException>(() => SimCodec.Decode(payload));
+            Assert.Equal("bad module work cycle", error.Message);
+        }
+    }
+
     public static IEnumerable<object[]> Valid() => ((JsonArray)Fixtures["valid"]!).Select(c => new object[] { (string)c!["name"]! });
 
     public static IEnumerable<object[]> Invalid() => ((JsonArray)Fixtures["invalid"]!).Select(c => new object[] { (string)c!["name"]! });

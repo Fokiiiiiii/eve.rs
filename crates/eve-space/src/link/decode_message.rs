@@ -2742,7 +2742,7 @@ impl Message {
                 let recipients = read_recipients(&mut r)?;
                 let charge_type_id = r.i32()?;
                 let numbers = [mining_amount_m3, waste_multiplier, crit_multiplier, access_difficulty_bonus];
-                // probabilities are at most one, the rolls below one, and every number finite and not negative; a mining cycle mines something
+                // Waste is a percent. Critical chance and rolls are fractions.
                 if cycle_id == 0
                     || !matches!(command, 7..=14)
                     || numbers
@@ -2755,7 +2755,7 @@ impl Message {
                             &crit_roll,
                         ])
                         .any(|n| !n.is_finite() || *n < 0.0)
-                    || waste_probability > 1.0
+                    || waste_probability > 100.0
                     || crit_probability > 1.0
                     || [waste_roll, rounding_roll, crit_roll].iter().any(|roll| *roll >= 1.0)
                     || (command == 7 && mining_amount_m3 <= 0.0)

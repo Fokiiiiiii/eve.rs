@@ -131,7 +131,15 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
                 var box = await store.ReadGroupEntityAsync("notifications", "boxes", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 var rows = box!["byID"]!.AsObject().Select(pair => pair.Value!.AsObject()).ToArray();
                 var types = rows.Select(row => row["typeID"]!.GetValue<int>()).Order().ToArray();
-                Assert.Equal(id == actor ? new[] { 121, 124, 125, 232, 238 } : new[] { 124, 125, 232, 238 }, types);
+                Assert.Equal(id == actor ? new[] { 121, 124, 125, 232, 238 } : new[] { 124, 125, 224, 232, 238 }, types);
+                if (id == opponent)
+                {
+                    var defenderNotice = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 224);
+                    Assert.Equal(Declarer, defenderNotice["data"]!["declaredByID"]!.GetValue<long>());
+                    Assert.Equal(Defender, defenderNotice["data"]!["againstID"]!.GetValue<long>());
+                    Assert.Equal(24, defenderNotice["data"]!["delayHours"]!.GetValue<int>());
+                    Assert.Equal(0, defenderNotice["data"]!["hostileState"]!.GetValue<int>());
+                }
                 var declaration = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 232);
                 Assert.Equal(24, declaration["data"]!["delayHours"]!.GetValue<int>());
                 var retract = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 125);

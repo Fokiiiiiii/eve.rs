@@ -160,17 +160,30 @@ public sealed partial class CharacterHostTests
         await rig.AddStructureAsync(structureId);
         await using (var seed = rig.Source.CreateCommand($"""
             INSERT INTO {rig.CorporationsSchema}.owner_names(owner_id,name_key,ticker_key)
-            VALUES ($1,'war-test-alliance','wta');
+            VALUES ($1,'war-test-alliance','wta')
+            """))
+        {
+            seed.Parameters.AddWithValue(alliance);
+            await seed.ExecuteNonQueryAsync();
+        }
+        await using (var seed = rig.Source.CreateCommand($"""
             INSERT INTO {rig.CorporationsSchema}.alliances
                 (id,name,short_name,description,url,executor_corporation_id,creator_corporation_id,creator_character_id,created_ms,founding_key)
-            VALUES ($1,'War Test Alliance','WTA','','',$2,$2,$3,1,'war-test-alliance');
-            INSERT INTO {rig.CorporationsSchema}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id)
-            VALUES ($1,$2,1,$2);
+            VALUES ($1,'War Test Alliance','WTA','','',$2,$2,$3,1,'war-test-alliance')
             """))
         {
             seed.Parameters.AddWithValue(alliance);
             seed.Parameters.AddWithValue(CharacterHostRigCorporation);
             seed.Parameters.AddWithValue(director);
+            await seed.ExecuteNonQueryAsync();
+        }
+        await using (var seed = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.CorporationsSchema}.alliance_members(alliance_id,corporation_id,started_ms,chosen_executor_id)
+            VALUES ($1,$2,1,$2)
+            """))
+        {
+            seed.Parameters.AddWithValue(alliance);
+            seed.Parameters.AddWithValue(CharacterHostRigCorporation);
             await seed.ExecuteNonQueryAsync();
         }
 
@@ -238,6 +251,7 @@ public sealed partial class CharacterHostTests
         var session = new ClientSession(new RecordingPacketSink()) { CharacterId = character, UserId = 1 };
         session.Set("charid", new PyInt(character));
         session.Set("corpid", new PyInt(CharacterHostRigCorporation));
+        session.Set("corprole", new PyLong(1));
         return session;
     }
 

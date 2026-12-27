@@ -73,15 +73,15 @@ public class Arc29StepsTests
         }
         public AgentMissionStore? Store { get; set; }
 
-        public async Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
+        public async Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
             IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
         {
             if (consume.Count != 0 || Store is null ||
-                await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return false;
+                await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return null;
             foreach (var reward in walletRewards ?? []) Credits.Add((characterId, reward.Amount, reward.OperationKey));
-            return true;
+            return loyaltyPoints;
         }
 
         public Task GrantObjectiveItemAsync(long characterId, int typeId, long quantity, long stationId, CancellationToken cancellationToken) =>
@@ -140,7 +140,7 @@ public class Arc29StepsTests
             () => now,
             (characterId, agent, atLocation, ct) => new ValueTask(runtime.OnConversationAsync(characterId, agent.AgentId,
                 agent.IsInSpace ? host.IsPilotInSystem(characterId, (int)agent.SolarSystemId!.Value) : atLocation, ct)),
-            OnMissionTurnIn: (characterId, agentId, ct) => new ValueTask<bool>(runtime.OnMissionTurnInAsync(characterId, agentId, ct))));
+            OnMissionTurnIn: (characterId, agentId, ct) => new ValueTask<long?>(runtime.OnMissionTurnInAsync(characterId, agentId, ct))));
 
         now = now.AddMinutes(1);
         await machine.DoActionAsync(Pilot, agents[Alitura], new PyInt(AgentDialogueToken.Request), true, default);

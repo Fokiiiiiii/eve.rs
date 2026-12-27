@@ -127,7 +127,7 @@ public sealed class AgentMissionExpiryHostTests
             () => DateTimeOffset.FromUnixTimeMilliseconds(now()),
             OnMissionTurnIn: async (characterId, agentId, ct) =>
                 await store.CompleteAsync(characterId, agentId, DateTimeOffset.FromUnixTimeMilliseconds(now()),
-                    $"expiry-dispatch-turnin:{characterId}:{agentId}", ct) is not null);
+                    $"expiry-dispatch-turnin:{characterId}:{agentId}", ct) is not null ? 0L : null);
         var service = new AgentMissionService(
             (_, _) => ValueTask.FromResult<JsonObject?>(null),
             (_, _, _) => ValueTask.FromResult<IReadOnlyDictionary<long, JsonObject>>(new Dictionary<long, JsonObject>()),

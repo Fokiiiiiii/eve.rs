@@ -86,6 +86,24 @@ public class MissionViewsTests
         Assert.Empty(AgentMissionStandingRules.PreviewGainsFor(mission with { HasStandingRewards = false }, agent, null, 1));
     }
 
+    [Theory]
+    [InlineData(1, 0, 0.080, 0.144, 0.006)]
+    [InlineData(2, 3, 0.129, 0.232, 0.009)]
+    [InlineData(3, 5, 0.200, 0.360, 0.014)]
+    public void Tagged_combat_missions_apply_social_to_the_level_gain_and_its_derived_faction(
+        int level, int social, double agentDelta, double corporationDelta, double factionDelta)
+    {
+        var mission = Kill() with { HasStandingRewards = true, Reward = null };
+        var agent = new AgentMissionAgentData(1, 2, 24, level, null, 1_000_036, false, false, null, false,
+            "encounter", "", null, null, null, null, null, null, null, FactionId: 500_001);
+        var gains = AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, level, social);
+
+        Assert.Equal(3, gains.Count);
+        Assert.Equal(2 + agentDelta, gains.Single(gain => gain.EntityId == agent.AgentId).ResultingStanding(2), 10);
+        Assert.Equal(2 + corporationDelta, gains.Single(gain => gain.EntityId == agent.CorporationId).ResultingStanding(2), 10);
+        Assert.Equal(2 + factionDelta, gains.Single(gain => gain.EntityId == agent.FactionId).ResultingStanding(2), 10);
+    }
+
     [Fact]
     public void Standing_preview_uses_completion_deltas_for_the_owners_the_client_accepts()
     {

@@ -75,7 +75,7 @@ public class AgentDialogueTests
             {
                 TurnIns++;
                 return await Store.CompleteAsync(characterId, agentId, Now,
-                    $"dialogue-turnin:{characterId}:{agentId}:{Now.ToUnixTimeMilliseconds()}", cancellationToken) is not null;
+                    $"dialogue-turnin:{characterId}:{agentId}:{Now.ToUnixTimeMilliseconds()}", cancellationToken) is not null ? 0L : null;
             });
 
         public async ValueTask DisposeAsync()
@@ -223,7 +223,7 @@ public class AgentDialogueTests
                 Assert.Equal(dropoff, station);
                 attempts++;
                 return hasCargo && await world.Store.CompleteAsync(record.CharacterId, record.AgentId, Start,
-                    "courier:delivery", token) is not null;
+                    "courier:delivery", token) is not null ? 0L : null;
             },
         });
         await world.Store.OfferAsync(Pilot, Agent, Courier, Start, "courier:offer");

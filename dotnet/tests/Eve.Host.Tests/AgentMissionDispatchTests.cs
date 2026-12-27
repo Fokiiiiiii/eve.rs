@@ -113,7 +113,7 @@ public sealed class AgentMissionDispatchTests
                 (_, _, _) => ValueTask.FromResult<AgentMissionContent?>(offerContent),
                 () => dialogueNow,
                 OnMissionTurnIn: async (characterId, agentId, ct) =>
-                    await store.CompleteAsync(characterId, agentId, Start, $"dispatch-turnin:{characterId}:{agentId}", ct) is not null,
+                    await store.CompleteAsync(characterId, agentId, Start, $"dispatch-turnin:{characterId}:{agentId}", ct) is not null ? 0L : null,
                 OnMissionDecline: async (characterId, declinedAgent, now, reference, ct) =>
                     await CharacterServicesComposition.DeclineInTransactionAsync(source, store, relations,
                         characterId, declinedAgent, now, reference, ct,

@@ -625,7 +625,7 @@ public sealed class XmppOrganizationRoomTests
     }
 
     [Fact]
-    public async Task Player_channel_rpc_creates_invites_and_transfers_ownership_across_store_reopen()
+    public async Task A_password_protected_player_channel_rejoins_with_owner_presence_after_leaving_and_granting_ownership()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required for the player channel persistence regression");
@@ -653,7 +653,7 @@ public sealed class XmppOrganizationRoomTests
             });
             var room = Assert.IsType<PyStr>(created).Value;
             Assert.StartsWith("player_", room, StringComparison.Ordinal);
-            Assert.True(await store.ConfigureAsync(room, "Pilot room", "", "", false, membersOnly: true, membersByDefault: true));
+            Assert.True(await store.ConfigureAsync(room, "Pilot room", "", "room-secret", true, membersOnly: false, membersByDefault: true));
             var invalidName = await service.CreatePlayerOwnedChannel(new ServiceCall
             {
                 Method = "CreatePlayerOwnedChannel",
@@ -662,10 +662,28 @@ public sealed class XmppOrganizationRoomTests
             });
             Assert.Same(PyNone.Instance, invalidName);
 
+            var creatorOutput = new List<string>();
             var staffOutput = new List<string>();
             var invitedOutput = new List<string>();
+            var creator = Connect(hub, 42, "creator-token", creatorOutput);
             var staff = Connect(hub, 43, "staff-token", staffOutput);
             var invited = Connect(hub, 77, "invited-token", invitedOutput);
+            var address = $"{room}@conference.chat.example";
+
+            creator.OnStanza(Join(42, "creator-initial"));
+            AssertOwnerPresence(creatorOutput, "creator-initial");
+            creator.OnStanza(Parse($"<presence to='{address}/42' type='unavailable'/>"));
+            creator.OnStanza(Join(42, "creator-rejoin"));
+            AssertOwnerPresence(creatorOutput, "creator-rejoin");
+
+            invited.OnStanza(Join(77, "guest-without-password"));
+            Assert.Contains(invitedOutput, stanza => stanza.Contains("id='guest-without-password'", StringComparison.Ordinal)
+                && stanza.Contains("code='401'", StringComparison.Ordinal));
+            staff.OnStanza(Join(43, "staff-needs-ownership"));
+            Assert.Contains(staffOutput, stanza => stanza.Contains("id='staff-needs-ownership'", StringComparison.Ordinal)
+                && stanza.Contains("code='407'", StringComparison.Ordinal));
+            Assert.False(store.Get(room)?.IsOwner(43));
+
             Assert.Same(PyBool.True, await service.GrantChannelOwnership(new ServiceCall
             {
                 Method = "GrantChannelOwnership",
@@ -693,8 +711,14 @@ public sealed class XmppOrganizationRoomTests
             Assert.Contains(invitedOutput, item => item.Contains("<invite", StringComparison.Ordinal)
                 && item.Contains("Welcome", StringComparison.Ordinal));
 
-            staff.OnStanza(Parse($"<presence to='{room}@conference.chat.example/Staff'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
-            invited.OnStanza(Parse($"<presence to='{room}@conference.chat.example/Invited'><x xmlns='http://jabber.org/protocol/muc'/></presence>"));
+            staff.OnStanza(Join(43, "staff-first-join"));
+            AssertOwnerPresence(staffOutput, "staff-first-join");
+            staff.OnStanza(Parse($"<presence to='{address}/43' type='unavailable'/>"));
+            staff.OnStanza(Join(43, "staff-rejoin"));
+            AssertOwnerPresence(staffOutput, "staff-rejoin");
+
+            Assert.True(await store.ConfigureAsync(room, "Pilot room", "", "room-secret", true, membersOnly: true, membersByDefault: true));
+            invited.OnStanza(Parse($"<presence to='{address}/77'><x xmlns='http://jabber.org/protocol/muc'><password>room-secret</password></x></presence>"));
             await staff.OnStanzaAsync(Parse($"<message type='groupchat' to='{room}@conference.chat.example'><body>Joined room</body></message>"), default);
             Assert.Contains(invitedOutput, item => item.Contains("<body>Joined room</body>", StringComparison.Ordinal));
 
@@ -703,6 +727,15 @@ public sealed class XmppOrganizationRoomTests
             Assert.True(reopened.CanJoin(room, 77));
             Assert.False(reopened.CanJoin(room, 99));
             Assert.Equal("Pilot room", reopened.Get(room)?.DisplayName);
+            Assert.True(reopened.Get(room)?.IsOwner(43));
+
+            XmppElement Join(long occupant, string id) =>
+                Parse($"<presence to='{address}/{occupant}' id='{id}'><x xmlns='http://jabber.org/protocol/muc'/></presence>");
+
+            static void AssertOwnerPresence(List<string> output, string id) =>
+                Assert.Contains(output, stanza => stanza.Contains($"id='{id}'", StringComparison.Ordinal)
+                    && stanza.Contains("status code='110'", StringComparison.Ordinal)
+                    && stanza.Contains("affiliation='owner' role='moderator'", StringComparison.Ordinal));
         }
         finally
         {

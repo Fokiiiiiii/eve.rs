@@ -180,9 +180,15 @@ public sealed partial class XmppChatHub
             if (RoomAccessRefusal(session, link.CharacterId, room) is { } refusal)
                 return new(refusal == LocalRoomUnavailable ? "forbidden" : "registration-required", refusal);
             var playerChannel = PlayerChannels?.Get(room);
-            if (playerChannel is { PasswordRequired: true }
+            if (playerChannel is { PasswordRequired: true } && !playerChannel.IsAdministrator(link.CharacterId)
                 && !string.Equals(playerChannel.Password, password, StringComparison.Ordinal))
-                return new("not-authorized", "room password missing or incorrect");
+            {
+                // V24.02 handles 407 by granting ownership and retrying. Its staff-only 401 handler instead creates a byte-string password.
+                var canGrant = session is not null && GameMasterRoles.Has(session, GameMasterRoles.ChatAdministrator | GameMasterRoles.Gml);
+                return canGrant
+                    ? new("registration-required", "room ownership required to join without a password")
+                    : new("not-authorized", "room password missing or incorrect");
+            }
             var key = (room, link.CharacterId);
             var isCorporationRoom = room == CorporationRoom(session);
             var isLocalRoom = LocalChatRooms.IsLocalRoom(room);

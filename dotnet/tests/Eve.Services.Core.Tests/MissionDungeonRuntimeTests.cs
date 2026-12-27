@@ -92,20 +92,20 @@ public class MissionDungeonRuntimeTests
             return Task.CompletedTask;
         }
 
-        public async Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
+        public async Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
             IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
         {
-            if (Store is null) return false;
-            if (consume.Any(need => Held.GetValueOrDefault(need.TypeId) < need.Quantity)) return false;
+            if (Store is null) return null;
+            if (consume.Any(need => Held.GetValueOrDefault(need.TypeId) < need.Quantity)) return null;
             try
             {
-                if (await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return false;
+                if (await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return null;
             }
             catch (AgentMissionRefusedException)
             {
-                return false;
+                return null;
             }
             foreach (var (typeId, quantity, _) in consume)
             {
@@ -115,7 +115,7 @@ public class MissionDungeonRuntimeTests
             foreach (var reward in walletRewards ?? [])
                 Credits.Add((characterId, reward.Amount, reward.CounterpartyId, reward.RefTypeId, reward.OperationKey));
             foreach (var gain in standings) Standings.Add((characterId, gain.EntityId, gain.Amount));
-            return true;
+            return loyaltyPoints;
         }
     }
 
@@ -504,7 +504,7 @@ public class MissionDungeonRuntimeTests
         await runtime.OnConversationAsync(Pilot, Agent, together: true);
         Assert.Empty(host.Consumed);
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
-        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.NotNull(await runtime.OnMissionTurnInAsync(Pilot, Agent));
 
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 1L), Assert.Single(host.Consumed));
@@ -655,7 +655,7 @@ public class MissionDungeonRuntimeTests
             await runtime.OnAcceptedAsync(Pilot, Agent);
             var record = Assert.IsType<AgentMissionRecord>(await store.ReadAsync(Pilot, Agent));
 
-            Assert.True(await runtime.TryDeliverCourierAsync(record, DestinationStation, CancellationToken.None));
+            Assert.NotNull(await runtime.TryDeliverCourierAsync(record, DestinationStation, CancellationToken.None));
             Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         }
 
@@ -756,11 +756,11 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
 
         host.Held[Datacore] = 2;
-        Assert.False(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.Null(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(host.Consumed);
         host.Held[Datacore] = 3;
-        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.NotNull(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 3L), Assert.Single(host.Consumed));
         Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
@@ -787,11 +787,11 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
 
         host.Held[Datacore] = 17999;
-        Assert.False(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.Null(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(host.Consumed);
         host.Held[Datacore] = 18000;
-        Assert.True(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.NotNull(await runtime.OnMissionTurnInAsync(Pilot, Agent));
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 18000L), Assert.Single(host.Consumed));
     }

@@ -1,5 +1,11 @@
 # Deviations from the reference server
 
+## V24.02 mission turn-in and password-protected player channels
+
+- The completion reply carries the pilot's committed LP award after corporation tax. The V24.02 client uses the reply in `agentDialogueWindow.py:274-279`. EveJS `server/src/services/agent/agentMissionRuntime.js:313-335,9252-9276` leaves this field at zero. ISK, timed bonuses and item rewards are presented separately by the mission objective data.
+- The pinned SDE flags the security mission variants as awarding standings. The existing level tags and configured gains are used to calculate the award. Where a tagged mission has no configured corporation gain, the existing level-one corporation-to-agent ratio supplies an estimate. Social amplifies positive raw gains, including the corporation gain used for the faction derivation. EveJS selects captured or estimated raw gains in `agentMissionRuntime.js:1530-1553` and applies Social in `server/src/services/character/standingRuntime.js:871-878`.
+- For password-protected rooms, existing room administrators can rejoin directly. A chat staff member who needs an ownership grant receives XMPP error 407 and can use the existing RPC before retrying. The V24.02 client uses a byte-string password on the staff-only 401 path (`xmppchatclient/xmppchatsvc.py:1069-1083,1133-1138`, `xmpp/xmpphandler.py:297-301`). The 407 response avoids that path while preserving the ordinary password prompt for guests. EveJS exempts room administrators and shares the same ownership grant flow (`server/src/_secondary/chat/chatRuntime.js:878-888`, `server/src/services/chat/xmppChatMgrService.js:402-429`).
+
 ## V24.01 skill removal, market security tax and map tags
 
 - EveJS `server/src/services/chat/commands/skills.js:1453-1482` clears the whole queue after removing one skill. V24.01 `skillQueueSvc.py:410-421,749-768` distinguishes prerequisite dependencies from the full queue and reads the server's replacement queue. Single-skill removal retains the trainable entries in order, preserves earned points if an active dependent is displaced, and continues training when a running queue still has entries.

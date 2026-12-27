@@ -90,11 +90,11 @@ public sealed record AgentDialogueSources(
     IAgentLocatorPort? Locator = null,
     Func<AgentMissionChange, CancellationToken, ValueTask>? OnAccepted = null,
     Func<long, long, CancellationToken, ValueTask>? OnQuit = null,
-    Func<long, long, CancellationToken, ValueTask<bool>>? OnMissionTurnIn = null,
+    Func<long, long, CancellationToken, ValueTask<long?>>? OnMissionTurnIn = null,
     Func<long, AgentMissionAgentData, DateTimeOffset, string, CancellationToken, ValueTask>? OnMissionDecline = null,
     Func<long, string, long?>? ReadMissionMessageId = null,
     Func<AgentMissionRecord, long?>? CourierTurnInStation = null,
-    Func<AgentMissionRecord, long, CancellationToken, ValueTask<bool>>? OnCourierTurnIn = null,
+    Func<AgentMissionRecord, long, CancellationToken, ValueTask<long?>>? OnCourierTurnIn = null,
     Func<long, bool>? IsFetchMission = null,
     Func<long, long, IReadOnlyList<MissionStatic>>? DialogueBranches = null,
     Func<long, AgentMissionAgentData, bool, bool>? AtConversationLocation = null,
@@ -223,13 +223,13 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                 break;
 
             case AgentDialogueButton.Complete when mission?.State == AgentMissionState.Accepted:
-                var completed = false;
+                long? loyaltyPointsPaid = null;
                 try
                 {
                     if (sources.CourierTurnInStation?.Invoke(mission) is { } destination)
                     {
                         if (stationId == destination && sources.OnCourierTurnIn is { } deliver)
-                            completed = await deliver(mission, stationId, cancellationToken);
+                            loyaltyPointsPaid = await deliver(mission, stationId, cancellationToken);
                     }
                     // a fetch is turned in where its items are, docked at the agent's base station; for an agent in space that is not
                     // where the agent is, so the agent's place is asked only of the other missions
@@ -237,14 +237,15 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
                         ? stationId > 0 && stationId == agent.BaseLocationId
                         : atAgentLocation && mission.ObjectiveCompleted))
                     {
-                        completed = await turnIn(characterId, agent.AgentId, cancellationToken);
+                        loyaltyPointsPaid = await turnIn(characterId, agent.AgentId, cancellationToken);
                     }
                 }
                 catch (AgentMissionRefusedException)
                 {
-                    completed = false;
+                    loyaltyPointsPaid = null;
                 }
-                return AgentDialogueStep.Of(await ShowConversation(LastInfo(completed: completed)));
+                return AgentDialogueStep.Of(await ShowConversation(LastInfo(
+                    completed: loyaltyPointsPaid.HasValue, loyaltyPoints: loyaltyPointsPaid.GetValueOrDefault())));
 
             // The reference asks before it declines or quits (sendAgentDeclineConfirmation, sendAgentQuitConfirmation): the
             // transition runs only on a yes, and a no shows the conversation as it was.
@@ -804,12 +805,12 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
 
     private static PyDict ActiveLastInfo() => LastInfo(quit: false, declined: false, completed: false);
 
-    private static PyDict LastInfo(bool? quit = null, bool? declined = null, bool? completed = null) => new(
+    private static PyDict LastInfo(bool? quit = null, bool? declined = null, bool? completed = null, long loyaltyPoints = 0) => new(
     [
         new KeyValuePair<PyValue, PyValue>(new PyStr("missionCompleted"), Flag(completed)),
         new KeyValuePair<PyValue, PyValue>(new PyStr("missionQuit"), Flag(quit)),
         new KeyValuePair<PyValue, PyValue>(new PyStr("missionCantReplay"), PyNone.Instance),
-        new KeyValuePair<PyValue, PyValue>(new PyStr("loyaltyPoints"), new PyInt(0)),
+        new KeyValuePair<PyValue, PyValue>(new PyStr("loyaltyPoints"), Py.Number(loyaltyPoints)),
         new KeyValuePair<PyValue, PyValue>(new PyStr("missionDeclined"), Flag(declined)),
     ]);
 }

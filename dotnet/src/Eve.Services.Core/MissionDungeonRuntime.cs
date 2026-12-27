@@ -122,7 +122,8 @@ public interface IMissionDungeonHost
 
     /// accepted (a replay): then nothing is written.
     /// </summary>
-    Task<bool> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
+    /// <returns>The pilot's committed LP award, or null when the mission could not be completed.</returns>
+    Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
         IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume,
         long loyaltyPoints, long issuerCorporationId, CancellationToken cancellationToken,
         long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null,
@@ -193,7 +194,8 @@ public sealed class MissionDungeonRuntime(
     Func<int, decimal?>? systemSecurityOf = null,
     ApproximateMissionRewardConfiguration? missionRewardConfiguration = null,
     Func<long, CancellationToken, Task<int>>? negotiationLevelOf = null,
-    IReadOnlyDictionary<long, long>? fixedLoyaltyPoints = null)
+    IReadOnlyDictionary<long, long>? fixedLoyaltyPoints = null,
+    Func<long, CancellationToken, Task<int>>? socialLevelOf = null)
 {
     /// <summary>The ISK type ID (EVE item type 29 "ISK" in the SDE reward records).</summary>
     public const long IskTypeId = 29;
@@ -284,16 +286,16 @@ public sealed class MissionDungeonRuntime(
             ? CourierDestinationOf(record)?.Id
             : null;
 
-    public async ValueTask<bool> TryDeliverCourierAsync(AgentMissionRecord record, long stationId, CancellationToken cancellationToken)
+    public async ValueTask<long?> TryDeliverCourierAsync(AgentMissionRecord record, long stationId, CancellationToken cancellationToken)
     {
         var missionId = record.Content.MissionId;
         if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt } ||
             CourierOf(missionId) is not { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } courier ||
             CourierDestinationOf(record)?.Id != stationId)
-            return false;
+            return null;
         var owner = record.CharacterId;
         if (await host.CourierDeliveryQuantityAsync(owner, MissionCourierRules.CargoTag(record), (int)typeId, stationId, cancellationToken) < courier.ObjectiveQuantity)
-            return false;
+            return null;
         var reference = $"delivery:{missionId}:{record.AgentId}:{acceptedAt.ToUnixTimeMilliseconds()}";
         return await CompleteWithRewardAsync(owner, record, reference, reference,
             cancellationToken, [((int)typeId, courier.ObjectiveQuantity, MissionCourierRules.CargoTag(record))], stationId);
@@ -321,7 +323,7 @@ public sealed class MissionDungeonRuntime(
         if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt }) return false;
         var sequence = acceptedAt.ToUnixTimeMilliseconds();
         return await CompleteWithRewardAsync(owner, record, $"gm:{record.Content.MissionId}:{sequence}",
-            $"gm:{owner}:{record.Content.MissionId}:{agentId}:{sequence}", cancellationToken);
+            $"gm:{owner}:{record.Content.MissionId}:{agentId}:{sequence}", cancellationToken) is not null;
     }
 
 
@@ -377,15 +379,15 @@ public sealed class MissionDungeonRuntime(
         }
     }
 
-    public async Task<bool> OnMissionTurnInAsync(long characterId, long agentId, CancellationToken cancellationToken = default)
+    public async Task<long?> OnMissionTurnInAsync(long characterId, long agentId, CancellationToken cancellationToken = default)
     {
         var record = await store.ReadAsync(characterId, agentId, cancellationToken);
         if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt })
-            return false;
+            return null;
         var sequence = acceptedAt.ToUnixTimeMilliseconds();
         var fetch = FetchOf(record.Content.MissionId);
         var station = fetch.HasValue ? agentPlaceOf(agentId)?.BaseStationId : null;
-        if (fetch.HasValue && station is not > 0 || !fetch.HasValue && !record.ObjectiveCompleted) return false;
+        if (fetch.HasValue && station is not > 0 || !fetch.HasValue && !record.ObjectiveCompleted) return null;
         return await CompleteWithRewardAsync(characterId, record,
             $"turnin:{record.Content.MissionId}:{sequence}",
             $"turnin:{record.Content.MissionId}:{agentId}:{sequence}",
@@ -431,7 +433,7 @@ public sealed class MissionDungeonRuntime(
         return null;
     }
 
-    private async Task<bool> CompleteWithRewardAsync(long owner, AgentMissionRecord record, string rewardKey, string reference, CancellationToken cancellationToken,
+    private async Task<long?> CompleteWithRewardAsync(long owner, AgentMissionRecord record, string rewardKey, string reference, CancellationToken cancellationToken,
         IReadOnlyList<(int TypeId, long Quantity, string? Tag)>? consume = null, long deliveryStationId = 0)
     {
         var mission = catalog.Mission(record.Content.MissionId)!;
@@ -463,8 +465,10 @@ public sealed class MissionDungeonRuntime(
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
+        var socialLevel = place is not null && mission.ExtraStandings.Count == 0 && (mission.HasStandingRewards || basic is not null)
+            && socialLevelOf is { } readSocial ? await readSocial(owner, cancellationToken) : 0;
         var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic,
-            level, AgentMissionStandingRules.OrdinaryFaction(place?.AgentTypeId ?? 0, record.Content.Important, place?.FactionId));
+            level, AgentMissionStandingRules.OrdinaryFaction(place?.AgentTypeId ?? 0, record.Content.Important, place?.FactionId), socialLevel);
         var issuerCorporationId = place?.CorporationId ?? 0;
         var lp = issuerCorporationId > 0 ? fixedLoyaltyPoints?.GetValueOrDefault(record.Content.MissionId) ?? 0 : 0;
         if (lp == 0 && place is not null && !record.Content.Important && issuerCorporationId > 0)

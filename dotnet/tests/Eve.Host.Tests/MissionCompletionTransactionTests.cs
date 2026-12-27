@@ -96,6 +96,41 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
+    public async Task Level_two_combat_standings_are_saved_for_all_three_owners_before_the_notification()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var mission = new MissionStatic(Kill.MissionId, "Encounter", true, null, null, null, null,
+            new MissionStaticKill(10, null, 0, null), null, null, null, 0, [], new Dictionary<string, string>(), 0);
+        const long faction = 500001;
+        var agent = new AgentMissionAgentData(Agent, 2, 24, 2, null, Corporation, false, false, null, false,
+            "encounter", "", null, null, null, null, null, null, null, FactionId: faction);
+        var gains = AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, 2, socialLevel: 3);
+        (long Owner, double Standing)[] expected = [(Agent, 0.161), (Corporation, 0.290), (faction, 0.012)];
+        var notifications = 0;
+
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+            fixture.Items, Pilot, Agent, Start.AddMinutes(1), "complete:combat-standing", gains, [], default,
+            afterStandingCommit: async modifications =>
+            {
+                notifications++;
+                var rows = Assert.IsType<PyList>(modifications);
+                Assert.Equal(expected.Length, rows.Items.Count);
+                foreach (var (value, entry) in rows.Items.Zip(expected))
+                {
+                    var row = Assert.IsType<PyList>(value);
+                    Assert.Equal(5, row.Items.Count);
+                    Assert.Equal(new PyInt(entry.Owner), row.Items[0]);
+                    Assert.Equal(new PyInt(Pilot), row.Items[1]);
+                    Assert.Equal(entry.Standing / 10, Assert.IsType<PyReal>(row.Items[2]).Value, 10);
+                }
+                foreach (var (owner, standing) in expected)
+                    Assert.Equal(standing, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, owner, Pilot, 0), 10);
+                Assert.Equal(AgentMissionState.Completed, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
+            }));
+        Assert.Equal(1, notifications);
+    }
+
+    [PgFact]
     public async Task Level_one_standing_rewards_commit_agent_corporation_and_derived_faction_history()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -105,7 +140,7 @@ public class MissionCompletionTransactionTests
         var agent = new AgentMissionAgentData(Agent, 2, 22, 1, null, Corporation, false, false, null, false,
             "courier", "", null, null, null, null, null, null, null, FactionId: faction);
         var gains = AgentMissionStandingRules.PreviewGainsFor(mission, agent, null, 1);
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
             fixture.Items, Pilot, Agent, Start.AddMinutes(1), "complete:level-one", gains, [], default));
         Assert.Equal(0.1, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
         Assert.Equal(0.18, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Corporation, Pilot, 0), 10);
@@ -187,7 +222,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x6", Gains, [], CancellationToken.None);
 
-        Assert.True(done);
+        Assert.NotNull(done);
         Assert.Equal(AgentMissionState.Completed, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal(0.28, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
         Assert.Equal(0.55, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Corporation, Pilot, 0), 10);
@@ -221,7 +256,7 @@ public class MissionCompletionTransactionTests
             (quit.PreviousLocationId, quit.PreviousFlag, quit.PreviousQuantity, quit.After.LocationId));
         notices.Clear();
         Assert.Equal(second, Assert.Single(await fixture.Items.OwnedByAsync(Pilot)).CustomInfo);
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
             fixture.Items, Pilot, Agent + 1, Start, "deliver", [], [(Datacore, 2, second)], CancellationToken.None,
             deliveryStationId: station, afterItemCommit: notices.Enqueue));
         Assert.Empty(await fixture.Items.OwnedByAsync(Pilot));
@@ -238,15 +273,15 @@ public class MissionCompletionTransactionTests
         await fixture.GrantAsync(Datacore, 3);
         var original = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
         var notices = new List<ItemChanged>();
-        Task<bool> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
+        Task<long?> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
             fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, Agent, Start, "claim", [],
             [(Datacore, 2, null)], CancellationToken.None, deliveryStationId: destination,
             itemReward: new MissionItemReward(34, 3, station), afterItemCommit: notices.Add);
 
-        Assert.False(await TurnIn(station + 1));
+        Assert.Null(await TurnIn(station + 1));
         Assert.Empty(notices);
-        Assert.True(await TurnIn(station));
-        Assert.False(await TurnIn(station));
+        Assert.NotNull(await TurnIn(station));
+        Assert.Null(await TurnIn(station));
         var remaining = await fixture.Items.OwnedByAsync(Pilot);
         var reward = Assert.Single(remaining, item => item.TypeId == 34);
         Assert.Equal(original with { Quantity = 1 }, Assert.Single(remaining, item => item.Id == original.Id));
@@ -270,7 +305,7 @@ public class MissionCompletionTransactionTests
             CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
                 Pilot, otherAgent, Start + TimeSpan.FromHours(1), "complete:standing-race-b", [new(Agent, 0.028, true)], [], CancellationToken.None));
 
-        Assert.All(completions, done => Assert.True(done));
+        Assert.All(completions, done => Assert.NotNull(done));
         Assert.Equal(5.276, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
     }
 
@@ -284,10 +319,10 @@ public class MissionCompletionTransactionTests
         await fixture.Relations.SetAsync(RelationKinds.Standing.Name, Agent, Pilot, 10, "seed");
         var notifications = 0;
 
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:standing-cap", [new(Agent, 0.028, true, "Mission at the cap")], [], CancellationToken.None,
             afterStandingCommit: _ => { notifications++; return Task.CompletedTask; }));
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, otherAgent, Start + TimeSpan.FromHours(1), "complete:standing-zero", [new(Agent, 0, true)], [], CancellationToken.None,
             afterStandingCommit: _ => { notifications++; return Task.CompletedTask; }));
 
@@ -304,7 +339,7 @@ public class MissionCompletionTransactionTests
         var eventTime = Start + TimeSpan.FromHours(1);
         const string message = "The completed mission";
 
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, eventTime, "complete:standing-history", [new(Agent, 0.028, true, message)], [], CancellationToken.None));
 
         var transaction = Assert.Single((await StandingTransactionsAsync(fixture)).Items);
@@ -333,10 +368,10 @@ public class MissionCompletionTransactionTests
             order.Add("standing");
         }
 
-        Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:standing-notify", [new(Agent, 0.028, true)], [], CancellationToken.None,
             afterStandingCommit: StandingNotification));
-        Assert.False(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+        Assert.Null(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:standing-notify-retry", [new(Agent, 0.028, true)], [], CancellationToken.None,
             afterStandingCommit: StandingNotification));
 
@@ -352,20 +387,35 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
-    public async Task Mission_loyalty_reward_and_corporation_tax_commit_with_completion()
+    public async Task Completion_dialogue_displays_the_committed_loyalty_award_after_corporation_tax()
     {
         await using var fixture = await Fixture.CreateAsync();
+        var completedAt = Start.AddMinutes(1);
+        await fixture.Store.MarkObjectiveCompletedAsync(Pilot, Agent, completedAt, "objective:lp");
+        var agent = new AgentMissionAgentData(Agent, 2, 24, 2, null, Corporation, false, false, null, false,
+            "encounter", "", null, null, null, null, null, null, null);
+        var dialogue = new AgentDialogueMachine(new AgentDialogueSources(
+            fixture.Store, (_, _, _, _, _) => ValueTask.FromResult(new AgentStandings(10, 10, 10)),
+            (_, _, _) => ValueTask.FromResult(0), _ => 0,
+            (_, _, _) => ValueTask.FromResult<AgentMissionContent?>(null), () => completedAt,
+            OnMissionTurnIn: async (characterId, agentId, token) =>
+                await CharacterServicesComposition.CompleteInTransactionAsync(
+                    fixture.Source, fixture.Store, fixture.Relations, fixture.Items, characterId, agentId, completedAt,
+                    "complete:lp", Gains, [], token, loyalty: fixture.Loyalty, loyaltyAmount: 100,
+                    issuerCorporationId: Corporation, taxCorporationId: 90000202, loyaltyTaxRate: 0.2m)));
 
-        var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
-            Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:lp", Gains, [], CancellationToken.None,
-            loyalty: fixture.Loyalty, loyaltyAmount: 100, issuerCorporationId: Corporation, taxCorporationId: 90000202, loyaltyTaxRate: 0.2m);
-
-        Assert.True(done);
+        var reply = await dialogue.DoActionAsync(Pilot, agent, new PyInt(AgentDialogueToken.CompleteReady), true, default);
+        Assert.Equal(PyBool.True, reply.LastActionInfo.Entries.Single(entry => entry.Key is PyStr { Value: "missionCompleted" }).Value);
+        var paid = reply.LastActionInfo.Entries.Single(entry => entry.Key is PyStr { Value: "loyaltyPoints" }).Value;
+        Assert.Equal(Py.Number(80L), paid);
         Assert.Equal([new LoyaltyPointBalance(Corporation, 80)], await fixture.Loyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, Pilot)));
         Assert.Equal([new LoyaltyPointBalance(Corporation, 20)], await fixture.Loyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Corporation, 90000202)));
         Assert.Equal(AgentMissionState.Completed, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
-        Assert.False(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
-            Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:lp", Gains, [], CancellationToken.None,
+
+        var replay = await dialogue.DoActionAsync(Pilot, agent, new PyInt(AgentDialogueToken.CompleteReady), true, default);
+        Assert.Equal(Py.Number(0L), replay.LastActionInfo.Entries.Single(entry => entry.Key is PyStr { Value: "loyaltyPoints" }).Value);
+        Assert.Null(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
+            Pilot, Agent, completedAt, "complete:lp", Gains, [], CancellationToken.None,
             loyalty: fixture.Loyalty, loyaltyAmount: 100, issuerCorporationId: Corporation, taxCorporationId: 90000202, loyaltyTaxRate: 0.2m));
         var reopenedLoyalty = new LoyaltyPointStore(fixture.Source, fixture.LoyaltySchema);
         Assert.Equal([new LoyaltyPointBalance(Corporation, 80)], await reopenedLoyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, Pilot)));
@@ -387,7 +437,7 @@ public class MissionCompletionTransactionTests
                 Pilot, otherAgent, Start + TimeSpan.FromHours(1), "complete:lp-race-b", [], [], CancellationToken.None,
                 loyalty: fixture.Loyalty, loyaltyAmount: 125, issuerCorporationId: Corporation));
 
-        Assert.All(completions, done => Assert.True(done));
+        Assert.All(completions, done => Assert.NotNull(done));
         Assert.Equal([new LoyaltyPointBalance(Corporation, 250)], await fixture.Loyalty.ReadAsync(new LoyaltyHolder(LoyaltyHolderKind.Character, Pilot)));
     }
 
@@ -433,7 +483,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x8", Gains, [(Datacore, 1L, (string?)null)], CancellationToken.None);
 
-        Assert.True(done);
+        Assert.NotNull(done);
         Assert.Equal(AgentMissionState.Completed, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(await fixture.Items.OwnedByAsync(Pilot));
     }
@@ -453,7 +503,7 @@ public class MissionCompletionTransactionTests
             CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
                 Pilot, OtherAgent, Start + TimeSpan.FromHours(1), "complete:x9-b", Gains, [(Datacore, 1L, (string?)null)], CancellationToken.None));
 
-        Assert.Equal(1, results.Count(done => done));
+        Assert.Equal(1, results.Count(done => done.HasValue));
         Assert.Empty(await fixture.Items.OwnedByAsync(Pilot));
     }
 
@@ -465,7 +515,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x15", Gains, [], CancellationToken.None, fixture.Counters, (500003L, 4L));
 
-        Assert.True(done);
+        Assert.NotNull(done);
         Assert.Equal((1L, 0L), await fixture.Counters.ReadAsync(Pilot, 500003L, 4L));
         Assert.Equal((0L, 0L), await fixture.Counters.ReadAsync(Pilot, 500003L, 3L));
     }
@@ -480,7 +530,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x12", Gains, [(Datacore, 1L, "courier:9401")], CancellationToken.None);
 
-        Assert.True(done);
+        Assert.NotNull(done);
         var left = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
         Assert.Null(left.CustomInfo);
     }
@@ -494,7 +544,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x12-own", Gains, [(Datacore, 1L, "courier:9401")], CancellationToken.None);
 
-        Assert.False(done);
+        Assert.Null(done);
         Assert.Equal(AgentMissionState.Accepted, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
     }
@@ -507,7 +557,7 @@ public class MissionCompletionTransactionTests
         var done = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations, fixture.Items,
             Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x8-short", Gains, [(Datacore, 1L, (string?)null)], CancellationToken.None);
 
-        Assert.False(done);
+        Assert.Null(done);
         Assert.Equal(AgentMissionState.Accepted, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal(0.0, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, Agent, Pilot, 0), 10);
     }

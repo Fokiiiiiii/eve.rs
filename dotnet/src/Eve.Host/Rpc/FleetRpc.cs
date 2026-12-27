@@ -64,6 +64,12 @@ internal sealed partial class CharacterServicesComposition
                 memberSkillsForMembers: FleetCommandSkillLevelsForMembersAsync,
                 broadcastRateLimiter: broadcastRateLimiter)
             {
+                ApproveInviteCostsAsync = async (call, connection, transaction, invited, many, token) =>
+                {
+                    var costs = await ApprovePlayerContactCostsAsync(call, invited, many, token);
+                    return await ChargePlayerContactCostsAsync(connection, transaction, call.Session.CharacterId!.Value,
+                        costs, PlayerContactOperationKey("fleet-invite", call), token);
+                },
                 ReplayTravelStateAsync = async (session, fleetId, members, token) =>
                 {
                     try

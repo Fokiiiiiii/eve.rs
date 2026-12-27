@@ -1978,22 +1978,97 @@ public class CorporationProtocolTests
     }
 
     [PgFact]
+    public async Task Medal_fees_quote_and_settle_once_for_eligible_recipients()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var founder = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12], 30_000_000m);
+        var member = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var corp = await rig.Store.CreateAsync(founder, new("Medal Fees", "MDF", "", "", 0), "medal-fees");
+        var other = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        foreach (var recipient in new[] { member, other })
+        {
+            var application = await rig.Store.ApplyAsync(recipient, corp.Id, "");
+            await rig.Store.RespondAsync(founder, application, 6, "", "");
+            await rig.Store.RespondAsync(recipient, application, 2, "", "");
+        }
+        var account = new Eve.Wallet.WalletAccount(corp.Id);
+        var service = (IService)new CorporationService(rig.Store, rig.Characters);
+
+        Task<PyValue> Invoke(string method, params PyValue[] args) =>
+            service.CallAsync(Call(new ClientSession { CharacterId = founder }, method, args)).AsTask();
+        Task<PyValue> Create(params PyValue[] confirmation) => Invoke("CreateMedal",
+            [new PyWString("Service"), new PyWString("Service award"), new PyList([]), .. confirmation]);
+        Task<PyValue> Award(long medal, long[] recipients, params PyValue[] confirmation) => Invoke("GiveMedalToCharacters",
+            [new PyInt(medal), new PyList(recipients.Select(id => (PyValue)new PyInt(id)).ToArray()),
+                new PyWString("Service"), .. confirmation]);
+        async Task<PyDict> Error(Task<PyValue> request, string message)
+        {
+            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => request);
+            Assert.Equal(message, error.Error.UserErrorMessage);
+            var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+            return Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        }
+
+        static void Amount(PyDict values, string key, double expected) =>
+            Assert.Equal(new PyReal(expected), values.Entries.Single(entry => entry.Key.Equals(new PyStr(key))).Value);
+
+        Amount(await Error(Create(), "ConfirmCreatingMedal"), "cost", 5_000_000);
+        var insufficient = await Error(Create(PyBool.True), "NotEnoughMoney");
+        Amount(insufficient, "amount", 5_000_000);
+        Amount(insufficient, "balance", 0);
+        Assert.Empty(await rig.Store.MedalsAsync(corp.Id));
+        Assert.Empty(await rig.Transactions.JournalAsync(corp.Id));
+        Assert.Equal(0m, await rig.Transactions.AccountBalanceAsync(account));
+
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder), account,
+            21_000_000m, 10, "Deposit", rig.Now, "medal-fee-deposit", "test");
+        var results = await Task.WhenAll(Create(PyBool.True), Create(PyBool.True));
+        var medal = Assert.IsType<PyInt>(results[0]).Value;
+        Assert.Equal(results[0], results[1]);
+        Assert.Single(await rig.Store.MedalsAsync(corp.Id));
+        var created = Assert.Single(await rig.Transactions.JournalAsync(corp.Id), entry => entry.RefTypeId == 87);
+        Assert.Equal((corp.Id, 1000, 2L, -5_000_000m, 16_000_000m, (long?)medal),
+            (created.OwnerId, created.AccountKey, created.CounterpartyId, created.Amount, created.Balance, created.ReferenceId));
+
+        Amount(await Error(Award(medal, [founder, member]), "ConfirmGivingMedal"), "cost", 10_000_000);
+        Assert.Empty(await rig.Store.MedalRecipientsAsync(corp.Id, medal));
+        Assert.Equal(16_000_000m, await rig.Transactions.AccountBalanceAsync(account));
+
+        await Award(medal, [founder], PyBool.True);
+        Amount(await Error(Award(medal, [founder, member, other]), "ConfirmGivingMedal"), "cost", 10_000_000);
+        await Task.WhenAll(Award(medal, [founder, member, other], PyBool.True), Award(medal, [member, other], PyBool.True));
+        Assert.Equal(3, (await rig.Store.MedalRecipientsAsync(corp.Id, medal)).Count);
+        var issued = (await rig.Transactions.JournalAsync(corp.Id)).Where(entry => entry.RefTypeId == 88).ToArray();
+        Assert.Equal([-10_000_000m, -5_000_000m], issued.Select(entry => entry.Amount).Order());
+        Assert.All(issued, entry => Assert.Equal((corp.Id, 1000, 2L, (long?)medal),
+            (entry.OwnerId, entry.AccountKey, entry.CounterpartyId, entry.ReferenceId)));
+        Assert.Equal(1_000_000m, await rig.Transactions.AccountBalanceAsync(account));
+
+        await rig.Store.SetMedalStatusesAsync(member, [(medal, 1)]);
+        Amount(await Error(Award(medal, [member], PyBool.True), "NotEnoughMoney"), "amount", 5_000_000);
+        Assert.Equal(3, (await rig.Store.MedalRecipientsAsync(corp.Id, medal)).Count);
+        Assert.Equal(1_000_000m, await rig.Transactions.AccountBalanceAsync(account));
+    }
+
+    [PgFact]
     public async Task Publishing_a_reissued_medal_only_exposes_the_new_award()
     {
         await using var rig = await Rig.CreateAsync();
-        var recipient = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var recipient = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12], 25_000_000m);
         var viewer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
         var corp = await rig.Store.CreateAsync(recipient, new("Awards", "AWD", "", "", 0), "awards");
-        var medal = await rig.Store.CreateMedalAsync(corp.Id, recipient, "Service", "", []);
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(recipient), new Eve.Wallet.WalletAccount(corp.Id),
+            15_000_000m, 10, "Deposit", rig.Now, "medal-reissue-fund", "test");
+        var (medal, _) = await rig.Store.CreateMedalAsync(corp.Id, recipient, "Service", "", [], confirmed: true);
         var service = new CorporationService(rig.Store, rig.Characters);
         var owner = new ClientSession { CharacterId = recipient };
         var observer = new ClientSession { CharacterId = viewer };
         async Task SetStatus(int status) => await service.SetMedalStatus(Call(owner, "SetMedalStatus",
             new PyDict([new(new PyLong(medal), new PyInt(status))])));
-        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Original");
+        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Original", confirmed: true);
         await SetStatus(1);
         rig.Now += 1000;
-        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Reissued");
+        await rig.Store.AwardMedalAsync(corp.Id, medal, [recipient], recipient, "Reissued", confirmed: true);
         await SetStatus(2);
         await SetStatus(3);
         var received = Assert.IsType<PyTuple>(await service.GetMedalsReceived(
@@ -2007,13 +2082,15 @@ public class CorporationProtocolTests
     public async Task Awarding_a_medal_refreshes_the_count_for_another_corporation_member()
     {
         await using var rig = await Rig.CreateAsync();
-        var issuer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
+        var issuer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12], 25_000_000m);
         var viewer = await rig.CharacterAsync(Guid.NewGuid().ToString("N")[..12]);
         var corp = await rig.Store.CreateAsync(issuer, new("Awards", "AWD", "", "", 0), "award-count");
         var application = await rig.Store.ApplyAsync(viewer, corp.Id, "");
         await rig.Store.RespondAsync(issuer, application, 6, "", "");
         await rig.Store.RespondAsync(viewer, application, 2, "", "");
-        var medal = await rig.Store.CreateMedalAsync(corp.Id, issuer, "Service", "", []);
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(issuer), new Eve.Wallet.WalletAccount(corp.Id),
+            10_000_000m, 10, "Deposit", rig.Now, "medal-count-fund", "test");
+        var (medal, _) = await rig.Store.CreateMedalAsync(corp.Id, issuer, "Service", "", [], confirmed: true);
         var sessions = new CharacterSessions();
         var sink = new PacketSink();
         var observer = new ClientSession(sink) { CharacterId = viewer };
@@ -2030,7 +2107,7 @@ public class CorporationProtocolTests
         }
         Assert.Equal(0, await ReadCount());
         await service.GiveMedalToCharacters(Call(manager, "GiveMedalToCharacters",
-            new PyLong(medal), new PyLong(issuer), new PyWString("Award")));
+            new PyLong(medal), new PyLong(issuer), new PyWString("Award"), PyBool.True));
         Assert.Empty(sink.Packets);
         manager.RunAfterResponse();
         Assert.Equal("OnCorporationMedalAdded", NotificationName(Assert.Single(sink.Packets)));

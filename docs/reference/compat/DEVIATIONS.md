@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## Corporation medal fees
+
+Creation and issuance each cost 5,000,000 ISK (per recipient for issuance). Both amounts are unconfirmed estimates based on historical player reports. The client takes the quoted cost from `medals.py:43-48,110-115`. Both fees use the corporation's master wallet. EveJS omits the creation fee and uses the selected corporation wallet division for issuance (`server/src/services/corporation/corpService.js:574-598,691-705`). Confirmed retries of an identical medal design by the same creator reuse its existing medal, and issuance only charges for new awards.
+
 ## V24.02 corporation tax notices
 
 The committed tax-change notification (19) goes to all current corporation members, including the member who changed the rate. EveJS passes the acting character as an exclusion for both ISK and loyalty point tax in `server/src/services/corporation/corpRegistryRuntime.js:3657-3669`. The V24.02 formatter at `eve/common/script/util/notificationUtil.py:1144-1147` uses the corporation, rates and currency for the message and applies no actor exclusion.

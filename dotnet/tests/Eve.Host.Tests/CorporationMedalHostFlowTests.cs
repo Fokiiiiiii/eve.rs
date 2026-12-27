@@ -45,13 +45,15 @@ public sealed partial class HostServerTests
                     $"Medal Host Pilot {Guid.NewGuid():N}", 0, 1, 1, 1, 11, 1376, 1000044, null,
                     60000001, 30000001, 20000001, 10000001, null, null));
                 await skills.GrantAsync(connection, transaction, founder, [new CharacterSkill(3363, 1, 0)]);
-                await wallets.OpenAsync(connection, transaction, founder, 5_000_000m, 10);
+                await wallets.OpenAsync(connection, transaction, founder, 25_000_000m, 10);
                 await transaction.CommitAsync();
             }
 
             var corporation = await store.CreateAsync(founder,
                 new NewCorporation("Medal Host Corporation", "MHC", "", "", 0.05m),
                 $"medal-host:{founder}");
+            await new WalletTransactions(source, walletSchema).TransferAndCommitAsync(new WalletAccount(founder),
+                new WalletAccount(corporation.Id), 15_000_000m, 10, "Deposit", now, "medal-host-fund", "test");
             var sessions = new CharacterSessions();
             var service = new CorporationService(store, characters, sessions);
             Start(configure: registry => registry.Register(service), sessionOpened: session =>
@@ -84,7 +86,7 @@ public sealed partial class HostServerTests
             Assert.Empty(MedalPackedRows(before.Items[1]));
 
             var medalId = MedalNumber(await Call("CreateMedal", new PyWString("Host medal"),
-                new PyWString("Awarded through Host"), graphics));
+                new PyWString("Awarded through Host"), graphics, PyBool.True));
             Assert.True(medalId > 0);
             var createdNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
             Assert.Equal(("OnCorporationMedalAdded", "corpid"), (createdNotice.Name, createdNotice.IdType));
@@ -107,7 +109,7 @@ public sealed partial class HostServerTests
                     JsSemantics.StringValue(row.Values[3]), MedalNumber(row.Values[4]))));
 
             Assert.Same(PyNone.Instance, await Call("GiveMedalToCharacters", new PyInt(medalId),
-                new PyList([new PyLong(founder)]), new PyWString("Host award")));
+                new PyList([new PyLong(founder)]), new PyWString("Host award"), PyBool.True));
             var issuedNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));
             Assert.Equal(("OnMedalIssued", "clientID"), (issuedNotice.Name, issuedNotice.IdType));
             var countNotice = ReadCorporationNotification(Assert.IsType<Send>(await front.ReceiveAsync()));

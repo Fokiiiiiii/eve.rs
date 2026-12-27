@@ -34,6 +34,8 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     private static PyValue None => PyNone.Instance;
     private const long ReconnectWindowMs = 120_000;
     public Func<ClientSession, long, IReadOnlyList<FleetMemberSnapshot>, CancellationToken, Task>? ReplayTravelStateAsync { get; init; }
+    public Func<ServiceCall, Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, IReadOnlyList<long>, bool,
+        CancellationToken, Task<Action?>>? ApproveInviteCostsAsync { get; init; }
     public Action<ClientSession, long>? FleetChatReady { get; set; }
 
     public void OnBoundObjectReleased(string oid, ClientSession? session)
@@ -195,9 +197,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (await store.FleetIdForCharacterAsync(inviteeId, call.Cancellation) is not null)
             throw MachoErrors.ThrowUserError("FleetError");
 
-        var invited = await store.InviteAsync(fleetId, inviterId, inviteeId, wingId, squadId, role,
-            call.Cancellation, placementRequested);
-        if (!invited) return PyBool.False;
+        var invited = await InvitePlayersAsync(call, fleetId, inviterId, [inviteeId], wingId, squadId, role,
+            placementRequested, many: false);
+        if (invited.Count == 0) return PyBool.False;
 
         SendInviteNotification(inviteeSession, fleetId, inviterId, autoAccept: false);
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
@@ -228,7 +230,7 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
         if (placementRequested && !FleetStore.CanPlaceInCommand(inviter, null, before!.IsFreeMove,
                 inviterId, 0, wingId, squadId, role))
             throw MachoErrors.ThrowUserError("FleetNotCommanderOrBoss");
-        List<PyValue> invited = [];
+        var onlineInvitees = new Dictionary<long, ClientSession>();
         foreach (var inviteeId in inviteeIds.Select(id => id!.Value).Distinct())
         {
             if (inviteeId == inviterId) continue;
@@ -237,16 +239,23 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
                 continue;
             if (await store.FleetIdForCharacterAsync(inviteeId, call.Cancellation) is not null)
                 throw MachoErrors.ThrowUserError("FleetError");
-            if (!await store.InviteAsync(fleetId, inviterId, inviteeId, wingId, squadId, role,
-                    call.Cancellation, placementRequested))
-                continue;
-            SendInviteNotification(inviteeSession, fleetId, inviterId, autoAccept: false);
-            invited.Add(new PyLong(inviteeId));
+            onlineInvitees.Add(inviteeId, inviteeSession);
         }
+        var invited = await InvitePlayersAsync(call, fleetId, inviterId, onlineInvitees.Keys.ToArray(), wingId,
+            squadId, role, placementRequested, many: true);
+        foreach (var inviteeId in invited)
+            SendInviteNotification(onlineInvitees[inviteeId], fleetId, inviterId, autoAccept: false);
         var after = await store.SnapshotAsync(fleetId, call.Cancellation);
         if (before is not null) PublishJoinRequestChanges(before, after);
-        return new PyList(invited);
+        return new PyList(invited.Select(id => (PyValue)new PyLong(id)).ToArray());
     }
+
+    private Task<IReadOnlyList<long>> InvitePlayersAsync(ServiceCall call, long fleetId, long inviterId,
+        IReadOnlyList<long> invitees, long wingId, long squadId, int role, bool placementRequested, bool many) =>
+        store.InvitePlayersAsync(fleetId, inviterId, invitees, wingId, squadId, role, placementRequested,
+            ApproveInviteCostsAsync is { } approve
+                ? (connection, transaction, invited, token) => approve(call, connection, transaction, invited, many, token)
+                : null, call.Cancellation);
 
     internal static void SendInviteNotification(ClientSession? invitee, long fleetId, long inviterId, bool autoAccept)
     {

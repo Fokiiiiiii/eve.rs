@@ -19,23 +19,57 @@ public sealed partial class CorporationStore
 
     public long ClockMs => _now();
 
-    public async Task<long> CreateMedalAsync(long corporationId, long creatorId, string title, string description,
-        IReadOnlyList<MedalGraphic> graphics, CancellationToken token = default)
+    private const decimal MedalCreationFee = 5_000_000m;
+    private const decimal MedalAwardFee = 5_000_000m;
+    private const int MedalFeeBankOwner = 2;
+
+    public sealed class MedalFeeError(string message, decimal cost, decimal? balance = null) : Exception(message)
+    {
+        public decimal Cost { get; } = cost;
+        public decimal? Balance { get; } = balance;
+    }
+
+    public async Task<(long Id, bool Created)> CreateMedalAsync(long corporationId, long creatorId, string title,
+        string description, IReadOnlyList<MedalGraphic> graphics, bool confirmed, CancellationToken token = default)
     {
         var data = JsonSerializer.Serialize(new
         {
             status = 3,
             graphics = graphics.Select(g => new { part = g.Part, graphic = g.Graphic, color = g.Color })
         });
-        return await WriteAsync(async (connection, tx) =>
+        WalletSettlement? settlement = null;
+        var result = await WriteAsync(async (connection, tx) =>
         {
+            settlement = null;
+            // Check for a replay after taking the corporation lock so a racing creation is visible.
+            await using (var owner = Command(connection, tx,
+                $"SELECT id FROM {_schema}.corporations WHERE id=$1 AND NOT deleted AND NOT is_npc FOR NO KEY UPDATE",
+                corporationId))
+                if (await owner.ExecuteScalarAsync(token) is null)
+                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
+
+            await using (var existing = Command(connection, tx, $"""
+                SELECT id FROM {_schema}.medals
+                WHERE corporation_id=$1 AND creator_id=$2 AND title=$3 AND description=$4 AND data=$5::jsonb
+                ORDER BY id LIMIT 1
+                """, corporationId, creatorId, title, description, data))
+                if (await existing.ExecuteScalarAsync(token) is long existingId)
+                    return (Id: existingId, Created: false);
+
+            if (!confirmed)
+                throw new MedalFeeError("ConfirmCreatingMedal", MedalCreationFee);
+
+            var now = _now();
             await using var command = Command(connection, tx,
                 $"INSERT INTO {_schema}.medals(corporation_id,creator_id,title,description,data,created_ms) VALUES($1,$2,$3,$4,$5::jsonb,$6) RETURNING id",
-                corporationId, creatorId, title, description, data, _now());
-            await using var reader = await command.ExecuteReaderAsync(token);
-            await reader.ReadAsync(token);
-            return reader.GetInt64(0);
-        }, token);
+                corporationId, creatorId, title, description, data, now);
+            var id = (long)(await command.ExecuteScalarAsync(token))!;
+            settlement = await ChargeMedalFeeAsync(connection, tx, corporationId, id, MedalCreationFee, 87,
+                "Medal creation fee", $"medal-create:{id}", now, token);
+            return (Id: id, Created: true);
+        }, token, IsolationLevel.ReadCommitted);
+        _wallets.AnnounceSettlements(settlement);
+        return result;
     }
 
     public async Task<bool> SetMedalStatusesAsync(long characterId, IReadOnlyList<(long MedalId, long Status)> statuses,
@@ -141,24 +175,85 @@ public sealed partial class CorporationStore
     public const string MedalAwardedTopic = "corporation.medal.awarded";
     public sealed record MedalAwarded(long CorporationId, long CharacterId, long MedalId, long IssuerId);
 
-    public async Task AwardMedalAsync(long corporationId, long medalId, IReadOnlyList<long> characterIds,
-        long issuerId, string reason, CancellationToken token = default)
+    public async Task<IReadOnlyList<long>> AwardMedalAsync(long corporationId, long medalId,
+        IReadOnlyList<long> characterIds, long issuerId, string reason, bool confirmed, CancellationToken token = default)
     {
-        if (characterIds.Count == 0) return;
-        await WriteAsync(async (connection, tx) =>
+        WalletSettlement? settlement = null;
+        var awarded = await WriteAsync(async (connection, tx) =>
         {
-            foreach (var characterId in characterIds)
+            settlement = null;
+            // Serialize eligibility checks and issuance for the same medal.
+            await using (var medal = Command(connection, tx, $"""
+                SELECT id FROM {_schema}.medals WHERE id=$1 AND corporation_id=$2
+                    AND COALESCE(data->>'isDeleted','false') <> 'true' FOR NO KEY UPDATE
+                """, medalId, corporationId))
+                if (await medal.ExecuteScalarAsync(token) is null)
+                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
+
+            var recipients = new List<long>();
+            await using (var select = Command(connection, tx, $"""
+                SELECT m.character_id, EXISTS (
+                    SELECT 1 FROM {_schema}.medal_awards a
+                    WHERE a.medal_id=$1 AND a.character_id=m.character_id AND a.status<>1
+                )
+                FROM {_schema}.members m WHERE m.corporation_id=$2 AND m.character_id=ANY($3::bigint[])
+                ORDER BY m.character_id FOR SHARE OF m
+                """, medalId, corporationId, characterIds.ToArray()))
+            await using (var reader = await select.ExecuteReaderAsync(token))
             {
-                await using var command = Command(connection, tx,
-                    $"INSERT INTO {_schema}.medal_awards(medal_id,character_id,issuer_id,reason,created_ms) " +
-                    $"SELECT m.id,$3,$4,$5,$6 FROM {_schema}.medals m WHERE m.id=$1 AND m.corporation_id=$2",
-                    medalId, corporationId, characterId, issuerId, reason, _now());
-                if (await command.ExecuteNonQueryAsync(token) == 1 && _events is not null)
-                    await _events.PublishAsync(connection, tx, MedalAwardedTopic,
-                        new MedalAwarded(corporationId, characterId, medalId, issuerId), $"medal:{medalId}", token);
+                var members = 0;
+                while (await reader.ReadAsync(token))
+                {
+                    members++;
+                    if (!reader.GetBoolean(1))
+                        recipients.Add(reader.GetInt64(0));
+                }
+                if (members != characterIds.Count)
+                    throw new CorporationError("CORPORATION_ACCESS_DENIED");
             }
-            return true;
-        }, token);
+
+            if (recipients.Count == 0)
+                return recipients;
+            var cost = MedalAwardFee * recipients.Count;
+            if (!confirmed)
+                throw new MedalFeeError("ConfirmGivingMedal", cost);
+
+            var now = _now();
+            await using var command = Command(connection, tx, $"""
+                INSERT INTO {_schema}.medal_awards(medal_id,character_id,issuer_id,reason,created_ms)
+                SELECT $1, character_id, $3, $4, $5 FROM unnest($2::bigint[]) AS r(character_id)
+                RETURNING award_id
+                """, medalId, recipients.ToArray(), issuerId, reason, now);
+            long firstAwardId = long.MaxValue;
+            await using (var reader = await command.ExecuteReaderAsync(token))
+                while (await reader.ReadAsync(token))
+                    firstAwardId = Math.Min(firstAwardId, reader.GetInt64(0));
+
+            settlement = await ChargeMedalFeeAsync(connection, tx, corporationId, medalId, cost, 88,
+                "Medal award fee", $"medal-award:{firstAwardId}", now, token);
+            if (_events is not null)
+                foreach (var recipient in recipients)
+                    await _events.PublishAsync(connection, tx, MedalAwardedTopic,
+                        new MedalAwarded(corporationId, recipient, medalId, issuerId), $"medal:{medalId}", token);
+            return recipients;
+        }, token, IsolationLevel.ReadCommitted);
+        _wallets.AnnounceSettlements(settlement);
+        return awarded;
+    }
+
+    private async Task<WalletSettlement> ChargeMedalFeeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        long corporationId, long medalId, decimal cost, int refType, string reason, string operationKey,
+        long now, CancellationToken token)
+    {
+        try
+        {
+            return await _wallets.AdjustAsync(connection, tx, new WalletAccount(corporationId, 1000),
+                -cost, MedalFeeBankOwner, refType, reason, now, operationKey, "corporation medal", token, referenceId: medalId);
+        }
+        catch (InsufficientFundsException error)
+        {
+            throw new MedalFeeError("NotEnoughMoney", cost, error.AvailableBalance ?? 0m);
+        }
     }
 
     private static Medal ReadMedal(NpgsqlDataReader reader)

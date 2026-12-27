@@ -976,6 +976,9 @@ public sealed partial class CharMgrService(
     [Method("AddContact")]
     public ValueTask<PyValue> AddContact(ServiceCall call) => AddOrEditContactAsync(call, ContactAddNotificationType);
 
+    public Func<ServiceCall, long, CancellationToken, Task<int>>? ApproveContactNotificationCostAsync { get; init; }
+    public Func<ServiceCall, long, int, long, string, int, CancellationToken, ValueTask>? WritePricedContactNotificationAsync { get; init; }
+
     private const int ContactAddNotificationType = 89;
     private const int ContactEditNotificationType = 90;
 
@@ -987,6 +990,12 @@ public sealed partial class CharMgrService(
         var inWatchlist = call.Args.Count > 2 && NormalizeBoolean(call.Arg(2));
         var sendNotification = call.Args.Count > 3 && NormalizeBoolean(call.Arg(3));
         var message = call.Args.Count > 4 ? OptionalText(call.Arg(4)) ?? "" : "";
+        var notify = sendNotification && senderId > 0 && contactId >= 90_000_000 && contactId != senderId &&
+            (writeContactNotification is not null || WritePricedContactNotificationAsync is not null) &&
+            await ReadCharacterByIdAsync(contactId, call.Cancellation) is not null &&
+            !(await ReadBlockedOwnersAsync(contactId, call.Cancellation)).Contains(senderId);
+        var cost = notify && ApproveContactNotificationCostAsync is { } approve
+            ? await approve(call, contactId, call.Cancellation) : 0;
         var watchlistAdded = false;
         var updated = await UpdatePersonalDataAsync(call, data =>
         {
@@ -1008,11 +1017,12 @@ public sealed partial class CharMgrService(
         if (updated is not null && watchlistAdded && contactId != senderId)
             watchlistEntryAdded?.Invoke(senderId, contactId);
 
-        if (updated is not null && sendNotification && contactId >= 90_000_000 && contactId != senderId &&
-            writeContactNotification is not null && await ReadCharacterByIdAsync(contactId, call.Cancellation) is not null &&
-            !(await ReadBlockedOwnersAsync(contactId, call.Cancellation)).Contains(senderId))
+        if (updated is not null && notify)
         {
-            await writeContactNotification(senderId, contactId, notificationType, relationshipId, message, call.Cancellation);
+            if (WritePricedContactNotificationAsync is { } write)
+                await write(call, contactId, notificationType, relationshipId, message, cost, call.Cancellation);
+            else if (writeContactNotification is not null)
+                await writeContactNotification(senderId, contactId, notificationType, relationshipId, message, call.Cancellation);
         }
         return None;
     }

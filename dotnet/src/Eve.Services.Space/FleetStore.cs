@@ -686,9 +686,38 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
     internal async Task<bool> InviteAsync(long fleetId, long inviterId, long characterId, long wingId, long squadId,
         int role, CancellationToken cancellationToken, bool placementRequested, bool fromFinder)
     {
-        if (characterId <= 0 || characterId == inviterId || !IsValidAssignment(role, wingId, squadId)) return false;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var invited = await StageInviteAsync(connection, transaction, fleetId, inviterId, characterId, wingId,
+            squadId, role, cancellationToken, placementRequested, fromFinder);
+        await transaction.CommitAsync(cancellationToken);
+        return invited;
+    }
+
+    internal async Task<IReadOnlyList<long>> InvitePlayersAsync(long fleetId, long inviterId,
+        IReadOnlyList<long> invitees, long wingId, long squadId, int role, bool placementRequested,
+        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<long>, CancellationToken, Task<Action?>>? approve,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var invited = new List<long>();
+        foreach (var invitee in invitees)
+            if (await StageInviteAsync(connection, transaction, fleetId, inviterId, invitee, wingId,
+                    squadId, role, cancellationToken, placementRequested, fromFinder: false))
+                invited.Add(invitee);
+        var announce = invited.Count > 0 && approve is not null
+            ? await approve((NpgsqlConnection)connection, (NpgsqlTransaction)transaction, invited, cancellationToken) : null;
+        await transaction.CommitAsync(cancellationToken);
+        announce?.Invoke();
+        return invited;
+    }
+
+    private async Task<bool> StageInviteAsync(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        long fleetId, long inviterId, long characterId, long wingId, long squadId, int role,
+        CancellationToken cancellationToken, bool placementRequested, bool fromFinder)
+    {
+        if (characterId <= 0 || characterId == inviterId || !IsValidAssignment(role, wingId, squadId)) return false;
         var memberLimit = await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken);
         var inviter = await MemberAsync(connection, transaction, fleetId, inviterId, cancellationToken, forUpdate: true);
         if (memberLimit is null || inviter is null ||
@@ -733,7 +762,6 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
         await using var removeRequest = Command(connection, transaction,
             $"DELETE FROM {_schema}.fleet_join_requests WHERE fleet_id = $1 AND character_id = $2", fleetId, characterId);
         await removeRequest.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return true;
     }
 

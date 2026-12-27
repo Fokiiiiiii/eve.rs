@@ -119,13 +119,6 @@ internal sealed partial class CharacterServicesComposition
                 canReadPrivateCorporationMemberInfo: async (characterId, corporationId, token) =>
                     await corporations.HasRoleAsync(characterId, corporationId, Eve.Corporations.CorporationRoles.Director, token)
                     || await corporations.HasRoleAsync(characterId, corporationId, Eve.Corporations.CorporationRoles.PersonnelManager, token),
-                writeContactNotification: async (senderId, recipientId, typeId, level, message, token) =>
-                {
-                    var mailbox = notificationMailbox ?? throw new InvalidOperationException("The notifications mailbox is wired before character RPCs.");
-                    await mailbox.WriteNotificationsAsync(senderId, typeId, 9, [recipientId],
-                        $"contact:{Guid.NewGuid():N}",
-                        new JsonObject { ["level"] = level, ["message"] = message }, token);
-                },
                 readMilitiaFactionId: async (character, token) =>
                 {
                     if (character.DirectFactionId is { } direct && direct > 0)
@@ -145,7 +138,23 @@ internal sealed partial class CharacterServicesComposition
                 },
                 readContactList: charMgrReadModel.ReadContactListAsync,
                 readOwnerNote: charMgrReadModel.ReadOwnerNoteAsync,
-                watchlistEntryAdded: (owner, observer) => onlineStatusNotifications?.WatchAdded(owner, observer)),
+                watchlistEntryAdded: (owner, observer) => onlineStatusNotifications?.WatchAdded(owner, observer))
+            {
+                ApproveContactNotificationCostAsync = async (call, recipient, token) =>
+                    (await ApprovePlayerContactCostsAsync(call, [recipient], many: false, token)).Sum(charge => charge.Cost),
+                WritePricedContactNotificationAsync = async (call, recipient, type, level, message, cost, token) =>
+                {
+                    var mailbox = notificationMailbox ?? throw new InvalidOperationException("The notifications mailbox is wired before character RPCs.");
+                    var sender = call.Session.CharacterId!.Value;
+                    var key = PlayerContactOperationKey("contact", call);
+                    await mailbox.WriteNotificationsAsync(sender, type, 9, [recipient], key,
+                        new JsonObject { ["level"] = level, ["message"] = message }, token,
+                        charge: cost > 0
+                            ? (connection, transaction, ct) => ChargePlayerContactCostsAsync(connection, transaction,
+                                sender, [(recipient, cost)], key, ct)
+                            : null);
+                },
+            },
             new Eve.Services.CharacterInfo.HomeStationService(
                 homeStations,
                 characters.TryChangeHomeStationAsync,

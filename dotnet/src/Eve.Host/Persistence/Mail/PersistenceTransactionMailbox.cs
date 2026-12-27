@@ -48,8 +48,9 @@ internal sealed class PersistenceTransactionMailbox
         CancellationToken cancellationToken = default,
         EventContext? context = null,
         long? createdFileTime = null,
-        bool emitLive = true) =>
-        WriteAsync(senderId, typeId, groupId, recipientCharacterIds, idempotencyKey, data, cancellationToken, context, createdFileTime, emitLive);
+        bool emitLive = true,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Action?>>? charge = null) =>
+        WriteAsync(senderId, typeId, groupId, recipientCharacterIds, idempotencyKey, data, cancellationToken, context, createdFileTime, emitLive, charge);
 
     public Task<int> WriteStandingNotificationAsync(long ownerId, long characterId, JsonArray data, EventContext context, CancellationToken token) =>
         WriteAsync(ownerId, 3001, 4, [characterId], $"npc-standing:{context.Event.Id}", data, token, context);
@@ -64,7 +65,8 @@ internal sealed class PersistenceTransactionMailbox
         CancellationToken cancellationToken = default,
         EventContext? context = null,
         long? createdFileTime = null,
-        bool emitLive = true)
+        bool emitLive = true,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<Action?>>? charge = null)
     {
 
         if (senderId < 0) throw new ArgumentOutOfRangeException(nameof(senderId));
@@ -133,6 +135,8 @@ internal sealed class PersistenceTransactionMailbox
                 pending.Add((recipientId, records, recipientIdempotencyKey));
             }
 
+            var announceCharge = pending.Count > 0 && charge is not null
+                ? await charge(connection, transaction, cancellationToken) : null;
             var ids = await _store.NextNotificationIdsAsync(connection, transaction, pending.Count, cancellationToken);
             foreach (var (entry, notificationId) in pending.Zip(ids))
             {
@@ -174,6 +178,7 @@ internal sealed class PersistenceTransactionMailbox
                         throw new InvalidOperationException("The committed notification could not update the mailbox cache.");
                 }
 
+                announceCharge?.Invoke();
                 if (emitLive)
                     foreach (var (recipientId, notificationId) in liveNotifications)
                         _sendNotification(recipientId, WireArguments(notificationId, typeId, senderId, created, data));

@@ -141,10 +141,18 @@ public sealed partial class CorporationService(
         var title = BoundedMedalText(call.Arg(0), 100, "MEDAL_TITLE_TOO_LONG");
         var description = BoundedMedalText(call.Arg(1), 1000, "MEDAL_DESCRIPTION_TOO_LONG");
         var graphics = ParseMedalGraphics(call.Arg(2));
-        var id = await store.CreateMedalAsync(corporationId,actor,
-            title,description,graphics,call.Cancellation);
-        CorporationNotificationAdapter.CorporationMedalAdded(characterSessions,call,corporationId,id);
-        return CorporationWire.Id(id);
+        try
+        {
+            var (id, created) = await store.CreateMedalAsync(corporationId, actor, title, description, graphics,
+                call.Arg(3) is PyBool { Value: true }, call.Cancellation);
+            if (created)
+                CorporationNotificationAdapter.CorporationMedalAdded(characterSessions, call, corporationId, id);
+            return CorporationWire.Id(id);
+        }
+        catch (CorporationStore.MedalFeeError error)
+        {
+            throw MedalFeeUserError(error);
+        }
     }
 
     [Method("SetMedalStatus")]
@@ -209,24 +217,32 @@ public sealed partial class CorporationService(
         if (recipients.Distinct().Count() != recipients.Length)
             throw new CorporationError("MEDAL_RECIPIENT_DUPLICATE");
         var medalId = MedalInteger(call.Arg(0));
-        var medal = await store.MedalAsync(medalId,call.Cancellation);
-        if (medalId <= 0 || medal?.CorporationId != corporationId ||
-            recipients.Length == 0 || recipients.Any(characterId => characterId <= 0))
+        if (medalId <= 0 || recipients.Length == 0 || recipients.Any(characterId => characterId <= 0))
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
 
-        foreach (var recipientId in recipients)
+        IReadOnlyList<long> awarded;
+        try
         {
-            if (await store.MemberAsync(recipientId,call.Cancellation) is not { } recipient ||
-                recipient.CorporationId != corporationId)
-                throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            awarded = await store.AwardMedalAsync(corporationId, medalId, recipients, actor, reason,
+                call.Arg(3) is PyBool { Value: true }, call.Cancellation);
         }
-
-        await store.AwardMedalAsync(corporationId,medalId,recipients,
-            actor,reason,call.Cancellation);
-        CorporationNotificationAdapter.MedalsReceived(characterSessions,call,medalId,recipients);
-        CorporationNotificationAdapter.CorporationMedalAdded(characterSessions,call,corporationId,medalId);
+        catch (CorporationStore.MedalFeeError error)
+        {
+            throw MedalFeeUserError(error);
+        }
+        if (awarded.Count > 0)
+        {
+            CorporationNotificationAdapter.MedalsReceived(characterSessions, call, medalId, awarded);
+            CorporationNotificationAdapter.CorporationMedalAdded(characterSessions, call, corporationId, medalId);
+        }
         return PyNone.Instance;
     }
+
+    private static MachoWrappedException MedalFeeUserError(CorporationStore.MedalFeeError error) =>
+        error.Balance is { } balance
+            ? MachoErrors.ThrowUserError(error.Message,
+                ("amount", new PyReal((double)error.Cost)), ("balance", new PyReal((double)balance)))
+            : MachoErrors.ThrowUserError(error.Message, ("cost", new PyReal((double)error.Cost)));
 
     private static PyValue MedalGraphicsRowset(IEnumerable<(long MedalId, CorporationStore.MedalGraphic Graphic)> graphics)
     {

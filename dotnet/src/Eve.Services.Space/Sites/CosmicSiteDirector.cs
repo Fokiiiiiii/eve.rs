@@ -36,6 +36,7 @@ public sealed record SiteRecord(long InstanceId, int SolarSystemId, string Kind,
 /// </summary>
 public sealed partial class CosmicSiteDirector
 {
+    private const long IceRespawnMs = 6 * 60 * 60 * 1000;
     public const string SpawnJob = "site.spawn";
     public const string RespawnSubscriber = "site.respawn";
     private const int SiteSlotsPerSystem = 1_000;
@@ -205,6 +206,15 @@ public sealed partial class CosmicSiteDirector
             objectives.Add(new ObjectiveDef(
                 $"wave{index + 1}", "counter", new { topic = "npc.killed", where = new { site = "$instance" }, scopeField = "solarSystemId" }, Target: template.Waves[index].Amount));
         }
+        if (template.Id == SiteTemplates.ShatteredIceId)
+        {
+            objectives.Add(new ObjectiveDef("ice", "counter", new
+            {
+                topic = Eve.Ships.OreMinedEvent.Topic,
+                scopeField = "solarSystemId",
+                where = new { launcherId = "$instance", asteroidRemaining = 0, yieldKind = "ice" },
+            }, Target: template.Rocks!.Count));
+        }
         if (template.Gated)
         {
             objectives.Add(new ObjectiveDef("rooms", "counter", new { topic = RoomsClearedTopic, where = new { site = "$instance" }, scopeField = "solarSystemId" }));
@@ -256,8 +266,17 @@ public sealed partial class CosmicSiteDirector
                 if (ended.TryGetProperty("definition", out var definition) && definition.GetString() is { } id && id.StartsWith(DefinitionPrefix, StringComparison.Ordinal)
                     && ended.TryGetProperty("owner", out var owner) && owner.TryGetInt32(out var system))
                 {
-                    await FillAsync(context.Connection, context.Transaction, system);
-                    // a gas or ore site that ends takes its clouds and rocks out of the world (SpaceContainers)
+                    if (id == DefinitionPrefix + SiteTemplates.ShatteredIceId && context.Event.Topic == "content.anomaly.completed")
+                    {
+                        await _scheduler.ScheduleAsync(context.Connection, context.Transaction,
+                            new JobSpec(SpawnJob, context.Event.OccurredMs + IceRespawnMs)
+                            {
+                                Key = $"ice:{system}", Payload = new SpawnDue(system), OnDuplicate = OnDuplicate.Replace,
+                            });
+                    }
+                    else
+                        await FillAsync(context.Connection, context.Transaction, system);
+                    // A resource site takes its clouds and rocks out of the world when it ends.
                     if (RemoveResources is { } remove && ended.TryGetProperty("instanceId", out var instance) && instance.TryGetInt64(out var siteId)
                         && _templates.ById(id[DefinitionPrefix.Length..]) is { HasResources: true })
                     {
@@ -499,10 +518,23 @@ public sealed partial class CosmicSiteDirector
             anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
             await StartSiteAsync(connection, transaction, template, solarSystemId, index, uniqueKey, seed, anchors, codes, cancellationToken);
         }
+        if (PlaceResources is null || !SiteTemplates.HasShatteredIce(solarSystemId) || _templates.ById(SiteTemplates.ShatteredIceId) is not { } ice ||
+            active.Any(site => site.TemplateId == ice.Id))
+            return;
+
+        // A field is an extra anomaly, independent of the seeded signature plan. Depletion survives restarts.
+        var key = $"system:{solarSystemId}:shattered-ice";
+        var previous = await _content.FindAsync(connection, transaction, ice.Kind, key, cancellationToken);
+        if (previous is { } id && await _content.GetInTransactionAsync(connection, transaction, id, cancellationToken)
+            is { State: "completed", FinishedMs: { } depleted } && depleted + IceRespawnMs > _scheduler.Now)
+            return;
+        anchors ??= await _anchors.OfAsync(solarSystemId, cancellationToken);
+        await StartSiteAsync(connection, transaction, ice, solarSystemId, WormholeSites.MaxSignatures,
+            key, $"{key}:{previous ?? 0}", anchors, codes, cancellationToken);
     }
 
     /// <summary>Places the resources of a gas or ore site when it starts: its system, the site's instance id, its template and its origin (SpaceContainers).</summary>
-    public Func<int, long, SiteTemplate, double[], Task>? PlaceResources { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, int, long, SiteTemplate, double[], Task>? PlaceResources { get; set; }
 
     /// <summary>Takes the resources of a site out of the world when the site ends: its system, the site's instance id (SpaceContainers, in the end's transaction).</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, int, long, Task>? RemoveResources { get; set; }
@@ -560,7 +592,7 @@ public sealed partial class CosmicSiteDirector
             _log?.Invoke($"site {code}: {template.Name} ({template.Kind}, {template.Family}) in system {solarSystemId}, beside {anchor.Id}");
             if (template.HasResources && PlaceResources is { } place)
             {
-                await place(solarSystemId, started.Id, template, position);
+                await place(connection, transaction, solarSystemId, started.Id, template, position);
             }
         }
         return started.Id;

@@ -6,6 +6,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services;
+using Eve.Services.Inventory;
 using Eve.Services.Planets;
 using Eve.Scheduler;
 using Eve.Ships;
@@ -72,6 +73,7 @@ public partial class HostServerTests
 
             var simulation = DispatchProxy.Create<ISimulation, PlanetLaunchPlacementProxy>();
             var placement = (PlanetLaunchPlacementProxy)(object)simulation;
+            placement.FailFirstPlacements();
             var dogma = await DogmaStatic.LoadAsync(new SdeReader(source));
             var nowMs = FixedNowMs;
             var scheduler = new DurableScheduler(source, () => nowMs, schema: schedulerSchema);
@@ -205,10 +207,173 @@ public partial class HostServerTests
         }
     }
 
+    [PgFact]
+    public async Task Upgraded_colony_routes_extraction_to_a_launchpad_for_launch_and_customs_over_registered_wire()
+    {
+        const long owner = 90_091, planetId = 40_486_618;
+        const int centerType = 2524, padType = 2544, ecuType = 2848, resource = 2268;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var prefix = "pir_" + Guid.NewGuid().ToString("N")[..10];
+        var planetSchema = prefix + "_planet";
+        var inventorySchema = prefix + "_inventory";
+        var skillSchema = prefix + "_skills";
+        var walletSchema = prefix + "_wallet";
+        var spaceSchema = prefix + "_space";
+        var schedulerSchema = prefix + "_jobs";
+        try
+        {
+            await PlanetStore.MigrateAsync(source, planetSchema);
+            await PgItemStore.MigrateAsync(source, inventorySchema);
+            await PgSkillStore.MigrateAsync(source, skillSchema);
+            await PgWalletStore.MigrateAsync(source, walletSchema);
+            await PgSpaceItemStore.MigrateAsync(source, spaceSchema);
+            await DurableScheduler.MigrateAsync(source, schedulerSchema);
+            var planets = new PlanetStore(source, planetSchema);
+            var items = new PgItemStore(source, inventorySchema);
+            var skills = new PgSkillStore(source, skillSchema);
+            var spaceItems = new PgSpaceItemStore(source, spaceSchema);
+            var catalog = await PlanetCatalogLoader.LoadAsync(source);
+            var body = Assert.IsType<PlanetBody>(await PlanetCatalogLoader.PlanetAsync(source, planetId));
+            var dogma = await DogmaStatic.LoadAsync(new SdeReader(source));
+            long shipId, centerId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                shipId = await PlanetTestShips.CreateAtAsync(connection, transaction, items, source, owner, planetId);
+                centerId = await items.CreateAsync(connection, transaction, new NewItem(centerType, owner, shipId, ItemFlags.Cargo, Singleton: true));
+                await skills.GrantAsync(connection, transaction, owner, [new CharacterSkill(2505, 1, 250)]);
+                await new PgWalletStore(source, walletSchema).OpenAsync(connection, transaction, owner, 10_000_000m, 0);
+                await transaction.CommitAsync();
+            }
+
+            var now = FixedNowMs;
+            await using var scheduler = new DurableScheduler(source, () => now, schema: schedulerSchema);
+            var simulation = DispatchProxy.Create<ISimulation, PlanetLaunchPlacementProxy>();
+            var sink = new BoundCallSink();
+            var open = Open();
+            var session = new ClientSession(sink) { SessionId = (long)open.SessionId, ClientId = (long)open.ClientId, CharacterId = owner };
+            session.Set("charid", new PyLong(owner));
+            session.Set("shipid", new PyLong(shipId));
+            session.Set("solarsystemid", new PyInt(body.SolarSystemId));
+            session.Set("solarsystemid2", new PyInt(body.SolarSystemId));
+            var service = new PlanetMgrService(source, planets, catalog, new DeterministicResourceField(), items,
+                new WalletTransactions(source, walletSchema), skills, () => now, (_, _) => Task.CompletedTask,
+                _ => Task.CompletedTask, inventorySchema, simulation, spaceItems, dogma);
+            service.RegisterJobs(scheduler);
+            var registry = new ServiceRegistry();
+            registry.Register(service);
+            var dispatcher = new PacketDispatcher(registry, () => now);
+            var callId = 0;
+            async Task<PyValue> Dispatch(PyValue request)
+            {
+                sink.Sent.Clear();
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+                return MarshalCodec.Decode(MarshalCodec.Encode(sink.Sent[^1]));
+            }
+
+            async Task<string> Bind(string name, PyValue location)
+            {
+                var reply = await Dispatch(Packets.Call(open, ++callId, name, "MachoBindObject", location, PyNone.Instance));
+                return Assert.Single(BoundObjects.Registrations(Result(reply))).Oid;
+            }
+
+            var planet = await Bind("planetMgr", new PyLong(planetId));
+            Task<PyValue> Call(string oid, string method, params PyValue[] args) =>
+                Dispatch(Packets.BoundCall(open, ++callId, oid, method, new PyTuple(args), PyNone.Instance));
+            Task<PyValue> Submit(params PyValue[] commands) => Call(planet, "UserUpdateNetwork", new PyList(commands));
+            static PyTuple Command(int id, params PyValue[] args) => PyTuple.Of(new PyInt(id), new PyTuple(args));
+            async Task<ColonyDocument> Saved() => Assert.IsType<ColonyDocument>(await planets.ReadAsync(owner, planetId));
+
+            var center = new PyLong(centerId);
+            var pad = PyTuple.Of(new PyInt(1), new PyInt(1));
+            var ecu = PyTuple.Of(new PyInt(1), new PyInt(2));
+            var placePad = Command(1, pad, new PyInt(padType), new PyReal(0.5), new PyReal(1.02));
+            Assert.IsType<PyObject>(Result(await Submit(Command(1, center, new PyInt(centerType), new PyReal(0.5), new PyReal(1)))));
+            var rejected = Assert.IsType<MachoPacket>(MachoPacket.Decode(await Submit(placePad)));
+            Assert.Equal(MachoMessage.ErrorResponse, rejected.Type);
+            var wrapped = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(rejected.Payload).Items[2]);
+            var error = Assert.IsType<PySubStream>(Assert.Single(wrapped.Items));
+            Assert.Equal("CannotAddToColonyCPUUsageExceeded", new MachoError(MachoErrorType.WrappedException, error.Decoded!).UserErrorMessage);
+            Assert.Equal(centerId, Assert.Single((await Saved()).Pins).Id);
+
+            var snapshot = Assert.IsType<PyObject>(Result(await Submit(
+                Command(9, center, new PyInt(1)),
+                placePad,
+                Command(1, ecu, new PyInt(ecuType), new PyReal(0.5), new PyReal(1.04)),
+                Command(3, center, pad, new PyInt(0)),
+                Command(3, ecu, pad, new PyInt(0)),
+                Command(10, ecu, new PyInt(0), new PyReal(0.5), new PyReal(1.05)),
+                Command(13, ecu, new PyInt(resource), new PyReal(0.05)),
+                Command(6, PyTuple.Of(new PyInt(2), new PyInt(1)), PyList.Of(ecu, pad), new PyInt(resource), new PyInt(4)))));
+            Assert.Equal(1, Number(PlanetLinkField(snapshot, "level")));
+            var built = await Saved();
+            Assert.Equal(1, built.Level);
+            var extractor = Assert.Single(built.Pins, p => p.Kind == PinKind.Ecu);
+            var padId = Assert.Single(built.Pins, p => p.Kind == PinKind.Launchpad).Id;
+            Assert.Equal(0, Assert.Single(extractor.Heads).Id);
+            Assert.Equal(resource, extractor.ProgramType);
+            Assert.True(extractor.QtyPerCycle > 0 && extractor.CycleTime > 0);
+            var route = Assert.Single(built.Routes);
+            Assert.Equal(new[] { extractor.Id, padId }, route.Path);
+            Assert.Equal((resource, 4L), (route.TypeId, route.Quantity));
+            var wireRoute = Assert.Single(Assert.IsType<PyList>(PlanetLinkField(snapshot, "routes")).Items);
+            Assert.Equal(route.Path, Assert.IsType<PyList>(PlanetLinkField(wireRoute, "path")).Items.Select(Number));
+
+            // Run past the first cycle, then use only goods delivered by the route.
+            now += extractor.CycleTime / TimeSpan.TicksPerMillisecond + 1;
+            var oneUnit = new PyDict([new(new PyInt(resource), new PyLong(1))]);
+            var path = PyList.Of(new PyLong(padId), center);
+            Assert.IsType<PyTuple>(Result(await Call(planet, "UserTransferCommodities", path, oneUnit)));
+            var launched = Assert.IsType<PyLong>(Result(await Call(planet, "UserLaunchCommodities", center, oneUnit)));
+            var launch = Assert.Single(await planets.LaunchesOfAsync(owner));
+            Assert.Equal(launch.LaunchTime, launched.Value);
+            Assert.Equal(1, await scheduler.RunDueAsync());
+            Assert.Equal(launch.ItemId, Assert.Single(((PlanetLaunchPlacementProxy)(object)simulation).PlacedWrecks).WreckId);
+            Assert.NotNull(await spaceItems.GetAsync(launch.ItemId));
+            var cargo = Assert.Single(await items.InContainerAsync(launch.ItemId));
+            Assert.Equal((resource, 1L), (cargo.TypeId, cargo.Quantity));
+            Assert.Empty((await Saved()).Pins.Single(p => p.Id == centerId).Contents);
+
+            var office = Assert.IsType<Item>(await items.GetAsync(Customs.OfficeId(planetId)));
+            registry.Register(new InvBrokerService(items, null!, null!, null!, dogma, () => now,
+                new CustomsOfficeHostTests.CustomsOfficeTestSpace(office)) { Customs = service });
+            var inventory = await Bind("invbroker", PyTuple.Of(new PyLong(office.Id)));
+            var rate = new PyReal(Assert.IsType<double>(await service.TaxRateAsync(office.Id, owner, default)));
+            async Task Transfer(PyDict imports, PyDict exports)
+            {
+                Assert.Equal(PyNone.Instance, Result(await Call(inventory, "ImportExportWithPlanet", new PyLong(padId), imports, exports, rate)));
+                Assert.Contains(sink.Sent, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnRefreshPins");
+            }
+
+            await Transfer(new PyDict([]), oneUnit);
+            var stock = Assert.Single(await items.InContainerAsync(office.Id));
+            Assert.Equal((owner, resource, 1L), (stock.OwnerId, stock.TypeId, stock.Quantity));
+            Assert.Equal(2, (await Saved()).Pins.Single(p => p.Id == padId).Contents[resource]);
+            await Transfer(new PyDict([new(new PyLong(stock.Id), new PyLong(1))]), new PyDict([]));
+            Assert.Empty(await items.InContainerAsync(office.Id));
+            Assert.Equal(3, (await Saved()).Pins.Single(p => p.Id == padId).Contents[resource]);
+        }
+        finally
+        {
+            foreach (var schema in new[] { planetSchema, inventorySchema, skillSchema, walletSchema, spaceSchema, schedulerSchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
     public class PlanetLaunchPlacementProxy : DispatchProxy
     {
-        private int _failNextPlacement = 1;
-        private int _failNextOfficePlacement = 1;
+        private int _failNextPlacement;
+        private int _failNextOfficePlacement;
+
+        public void FailFirstPlacements()
+        {
+            _failNextPlacement = 1;
+            _failNextOfficePlacement = 1;
+        }
+
         public List<SimPlaceWreck> PlacedWrecks { get; } = [];
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)

@@ -9,6 +9,22 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
+    /// <summary>Persist the entire field with its content instance so a partial placement cannot strand its depletion objective.</summary>
+    public async Task StoreIceFieldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, int system, long site,
+        SiteTemplate template, double[] origin)
+    {
+        var rocks = template.Rocks ?? throw new InvalidDataException($"Ice field {site} has no deposits.");
+        await _statics.EnsureTypesAsync(rocks.Select(rock => rock.TypeId).Distinct().ToArray());
+        foreach (var rock in rocks)
+        {
+            if (_statics.Type(rock.TypeId) is not { } type || !MiningTargets.IsIce(_statics, type))
+                throw new InvalidDataException($"Invalid ice type {rock.TypeId} in field {site}.");
+            double[] position = [origin[0] + rock.Offset[0], origin[1] + rock.Offset[1], origin[2] + rock.Offset[2]];
+            await _ships.CreateAsteroidAsync(connection, transaction, rock.TypeId, system, site, rock.Quantity,
+                position, [1d, 0d, 0d], ResourceRadius(type), _spaceItems);
+        }
+    }
+
     /// <summary>
     /// The resources of a gas or ore site, made when the site starts: the cloud of a reservoir (one of the candidates of its template, picked by the
     /// site's id), and the rocks of a deposit at their offsets from the site's origin. Each is an item launched by the site, in the scene of its system,
@@ -150,6 +166,12 @@ public sealed partial class SpaceContainers
             ? placed.ItemId
             : await PlaceSiteResourceAsync(solarSystemId, siteId, typeId, quantity, position);
 
+    private double ResourceRadius(Eve.Dogma.TypeDef type)
+    {
+        var radius = _statics.AttributeId("radius") is { } id ? type.Attributes.GetValueOrDefault(id) : 0;
+        return double.IsFinite(radius) && radius > 0 ? radius : 25d;
+    }
+
     private async Task<long> PlaceSiteResourceAsync(int solarSystemId, long siteId, int typeId, long quantity, double[] position)
     {
         await _statics.EnsureTypesAsync([typeId]);
@@ -158,12 +180,7 @@ public sealed partial class SpaceContainers
             _log?.Invoke($"site {siteId}: the resource type {typeId} has no static data and is not placed");
             return 0;
         }
-        var radiusId = _statics.AttributeId("radius");
-        var radius = radiusId is { } id ? type.Attributes.GetValueOrDefault(id, 25d) : 25d;
-        if (!double.IsFinite(radius) || radius <= 0)
-        {
-            radius = 25d;
-        }
+        var radius = ResourceRadius(type);
         var created = await _ships.CreateAsteroidAsync(type.TypeId, solarSystemId, siteId, quantity, position, [1d, 0d, 0d], radius, _spaceItems);
         if (_placed.TryAdd(created.Item.Id, 0))
         {

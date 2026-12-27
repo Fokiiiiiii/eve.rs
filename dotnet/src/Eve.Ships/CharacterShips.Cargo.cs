@@ -31,6 +31,7 @@ public sealed record OreMinedEvent(
     long AsteroidId = 0, long AsteroidRemaining = 0)
 {
     public const string Topic = "mining.ore_mined";
+    public long LauncherId { get; init; }
 }
 
 public sealed record MoonMiningObserverEvent(long MinedAtMs, OreMinedEvent Ore)
@@ -292,18 +293,28 @@ private sealed record ShipHoldRule(
         int typeId, int solarSystemId, long beltId, long units, IReadOnlyList<double> position, IReadOnlyList<double> direction,
         double radius, PgSpaceItemStore spaceItems, CancellationToken cancellationToken = default)
     {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var created = await CreateAsteroidAsync(connection, transaction, typeId, solarSystemId, beltId, units, position, direction,
+            radius, spaceItems, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return created;
+    }
+
+    public async Task<(Item Item, SpaceItem SpaceItem)> CreateAsteroidAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int typeId, int solarSystemId, long beltId, long units, IReadOnlyList<double> position, IReadOnlyList<double> direction,
+        double radius, PgSpaceItemStore spaceItems, CancellationToken cancellationToken = default)
+    {
         await statics.EnsureTypesAsync([typeId], cancellationToken);
         if (statics.Type(typeId) is not { } type || !MiningTargets.IsMineable(statics, type) || units <= 0)
         {
             throw new ArgumentException("The SDE type is not a published asteroid ore type.", nameof(typeId));
         }
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, 0, solarSystemId, InSpaceFlag, units, true), cancellationToken);
         var item = new Item(id, typeId, 0, solarSystemId, InSpaceFlag, units, true, null);
         var spaceItem = new SpaceItem(id, solarSystemId, position, direction, radius, type.GroupId, beltId, 0, 0, 0, 0, long.MaxValue);
         await spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
         return (item, spaceItem);
     }
 
@@ -560,7 +571,7 @@ private sealed record ShipHoldRule(
                 characterId, corporationId, solarSystemId, shipId, snapshot.Ship.TypeId, minerId, kind == MiningSource.Module ? miner.TypeId : 0, kind,
                 yieldTypeId, yieldKind, delivered, mined.WastedQuantity, mined.CriticalQuantity,
                 moonField?.MoonExtractionId ?? 0, moonField?.MoonStructureId ?? 0, moonField?.MoonId ?? 0, moonField?.MoonOwnerCorporationId ?? 0,
-                asteroidId, remaining);
+                asteroidId, remaining) { LauncherId = moonField?.LauncherId ?? 0 };
             var eventId = await events.PublishInTransactionAsync(connection, transaction, OreMinedEvent.Topic, ore,
                 $"char:{characterId}", cancellationToken);
             var minedAt = nowUnixMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

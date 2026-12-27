@@ -92,6 +92,31 @@ public sealed class SiteTemplates
     private readonly IReadOnlyList<SiteTemplate> _all;
     private readonly Dictionary<string, SiteTemplate> _byId;
 
+    public const int ShatteredIceDungeon = 5633;
+    public const string ShatteredIceId = "wormhole-5633";
+
+    // The embedded list identifies all 100 shattered systems, including the ordinary classes.
+    private static readonly HashSet<int> ShatteredSystems = Eve.Universe.JSpaceSystems.Load()
+        .Where(system => system.StaticsSource == "wiki-shattered").Select(system => system.Id).ToHashSet();
+
+    public static bool HasShatteredIce(int systemId) => ShatteredSystems.Contains(systemId);
+
+    public SiteTemplates WithShatteredIce(Eve.Dungeons.DungeonCatalog catalog, int? nameId)
+    {
+        var field = catalog.Dungeons.Single(dungeon => dungeon.DungeonID == ShatteredIceDungeon);
+        var rocks = field.MiningLocks.Select(rock =>
+        {
+            if (rock is not { Count: 1, Quantity: >= 1, PositionOffset: { X: { } x, Y: { } y, Z: { } z } } ||
+                !field.Resources.Ice.Contains(rock.TypeID))
+                throw new InvalidDataException($"Invalid ice deposit {rock.Key} in dungeon {field.DungeonID}.");
+            return new SiteRock(checked((int)rock.TypeID), checked((long)rock.Quantity.Value), [x, y, z]);
+        }).ToArray();
+        var template = new SiteTemplate(ShatteredIceId, ShatteredIceDungeon, "Shattered Ice Field", SiteTemplate.Anomaly,
+            "ice", field.Difficulty!.Value, [SiteTemplate.WormholeBand], (int?)field.ArchetypeID, null, nameId,
+            (int?)field.EntryObjectTypeID, [], [], Rocks: rocks);
+        return new SiteTemplates(_all.Append(template));
+    }
+
     public SiteTemplates(IEnumerable<SiteTemplate> templates)
     {
         _all = [.. templates];

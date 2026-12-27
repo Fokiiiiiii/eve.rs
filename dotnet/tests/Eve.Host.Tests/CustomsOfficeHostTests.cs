@@ -1077,7 +1077,7 @@ public sealed class CustomsOfficeHostTests : IAsyncLifetime
         return session;
     }
 
-    private sealed class CustomsOfficeTestSpace(Item office) : ISpaceContainers
+    internal sealed class CustomsOfficeTestSpace(Item office) : ISpaceContainers
     {
         public bool IsInSpace(ClientSession session) => true;
         public int? SolarSystemOf(ClientSession session) => (int)office.LocationId;

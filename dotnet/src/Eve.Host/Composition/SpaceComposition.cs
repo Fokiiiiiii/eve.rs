@@ -268,7 +268,11 @@ internal sealed partial class CharacterServicesComposition
             // Only use names that resolve back to the same scatter container at placement.
             var scatterIds = containerTypes.Values.Where(type => type.GroupId == 1207).Select(type => type.TypeId).ToArray();
             await dogma.EnsureTypesAsync(scatterIds);
-            var templates = SiteTemplates.Load().WithHackableContainers(scatterIds.Select(dogma.Type).OfType<TypeDef>());
+            var dungeonCatalog = Eve.Dungeons.DungeonCatalog.LoadEmbedded();
+            var ice = (await sde.ReadAsync("dungeons", [SiteTemplates.ShatteredIceDungeon])).SingleOrDefault();
+            var templates = SiteTemplates.Load().WithHackableContainers(scatterIds.Select(dogma.Type).OfType<TypeDef>())
+                .WithShatteredIce(dungeonCatalog, ice is not null && ice.Doc.TryGetProperty("dungeonNameID", out var nameId)
+                    && nameId.ValueKind == JsonValueKind.Number && nameId.TryGetInt32(out var iceNameId) ? iceNameId : null);
             // the sites of J-space: each wormhole system's class from the committed data (its plan is WormholeSites, the wormhole templates)
             var jSpaceClasses = Eve.Universe.JSpaceSystems.Load().ToDictionary(system => system.Id, system => system.WormholeClass);
             var siteAnchors = _siteAnchors ??= new Eve.Services.Space.Sites.SdeSiteAnchors(sde);
@@ -700,16 +704,30 @@ internal sealed partial class CharacterServicesComposition
             probeScans.SignatureResolved = (character, system, signature, type) =>
                 _ = dailyGoals.RecordScanAsync(corporations, character, system, signature, type);
             // a system a pilot comes to has its sites (a restart or a system nobody has scanned yet)
-            // a gas or ore site places its cloud or rocks in the scene of its system through the containers
-            if (cosmicSites is { } placingSites)
-                placingSites.PlaceResources = (system, site, template, origin) => spaceContainers!.PlaceSiteResourcesAsync(system, site, template, origin);
+            cosmicSites.PlaceResources = (connection, transaction, system, site, template, origin) =>
+                template.Id == SiteTemplates.ShatteredIceId
+                    ? containers.StoreIceFieldAsync(connection, transaction, system, site, template, origin)
+                    : containers.PlaceSiteResourcesAsync(system, site, template, origin);
+            foundations.Events.Subscribe("site.ice-placement", ["content.anomaly.started"], (context, _) =>
+            {
+                var started = context.Event.Json();
+                if (started.TryGetProperty("definition", out var definition) &&
+                    definition.GetString() == CosmicSiteDirector.DefinitionPrefix + SiteTemplates.ShatteredIceId)
+                {
+                    var system = started.GetProperty("owner").GetInt32();
+                    var site = started.GetProperty("instanceId").GetInt64();
+                    if (spaceSessions?.HasPilotsIn(system) == true)
+                        context.AfterCommit(_ => containers.RestoreSiteResourcesAsync(system, [site]));
+                }
+                return Task.CompletedTask;
+            });
             if (cosmicSites is { } endingSites)
                 endingSites.RemoveResources = (connection, transaction, system, site) => spaceContainers!.RemoveSiteResourcesAsync(connection, transaction, system, site);
             spaceSessions.SystemEntered += system => _ = EnsureSitesAsync(system);
             // the NPC waves of the dungeons (A-W1): the host runs their sweep and kill subscriber; a feature starts a dungeon through DungeonWaveDirector.StartAsync
             await Eve.Services.Space.Waves.DungeonWaveDirector.MigrateAsync(source, spaceSchema);
             var dungeonWaves = new Eve.Services.Space.Waves.DungeonWaveDirector(source, foundations.Content, foundations.Scheduler, foundations.Events,
-                Eve.Dungeons.DungeonCatalog.LoadEmbedded(), Eve.Dungeons.WaveRules.LoadEmbedded(), new NpcSelector(npcAuthority),
+                dungeonCatalog, Eve.Dungeons.WaveRules.LoadEmbedded(), new NpcSelector(npcAuthority),
                 new Eve.Services.Space.SpaceDungeonNpcs(spaceSessions), spaceSchema, message => Console.Error.WriteLine($"eve-host: space: {message}"));
 
             // every type of the gate group (ancient gates, rifts): a gate whose type is not here is not placed, and the rooms behind it cannot be entered

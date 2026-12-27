@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Eve.Content;
 using Eve.Marshal;
+using Eve.Services.Space.Sites;
 using Eve.Sde;
 using Eve.Services;
 using Eve.Services.Core;
@@ -133,11 +134,21 @@ public sealed class PersistenceDungeonReadModel(
             }
         }
 
+        var iceSystems = new Dictionary<long, DungeonIceSystemAuthority>();
+        foreach (var field in anomaliesTask.Result)
+        {
+            if (field.Definition == CosmicSiteDirector.DefinitionPrefix + SiteTemplates.ShatteredIceId &&
+                field.Owner is > 0 and <= int.MaxValue && SiteTemplates.HasShatteredIce((int)field.Owner) &&
+                byId.TryGetValue(field.Id, out var data) && Positive(data["solarSystemID"]) == field.Owner &&
+                Positive(data["dungeonID"]) == SiteTemplates.ShatteredIceDungeon)
+                iceSystems[field.Owner] = new DungeonIceSystemAuthority(SiteTemplates.ShatteredIceDungeon, 1);
+        }
+
         return new DungeonCacheSnapshot(
             catalogTask.Result,
             byId.Values.ToArray(),
             new Dictionary<long, int>(),
-            new Dictionary<long, DungeonIceSystemAuthority>(),
+            iceSystems,
             new Dictionary<long, int>());
     }
 

@@ -340,6 +340,8 @@ public sealed class DungeonInstanceCacheMgrService(
         var generatedIce = IsGeneratedIce(summary);
         var metadata = summary["metadata"] as JsonObject;
         var siteId = generatedIce ? Positive(metadata?["siteID"]) : 0;
+        if (siteId <= 0 && Text(summary["family"]) == "ice")
+            siteId = Positive(summary["siteID"]);
         if (siteId <= 0)
             siteId = instanceId;
         var archetypeId = Positive(summary["archetypeID"]);
@@ -397,8 +399,12 @@ public sealed class DungeonInstanceCacheMgrService(
             ("entryObjectTypeID", NullableNumber(site.EntryObjectTypeId)),
             ("dungeonNameID", NullableNumber(site.DungeonNameId)),
         };
-        if (withTarget && site.TargetId is { } targetId)
-            fields.Add(("targetID", new PyStr(targetId)));
+        if (withTarget)
+        {
+            var target = Text(site.Summary["targetID"], site.TargetId ?? "");
+            if (target.Length > 0)
+                fields.Add(("targetID", new PyStr(target)));
+        }
         if (site.Position is { } position)
             fields.Add(("position", new PyList([Py.Number(position.X), Py.Number(position.Y), Py.Number(position.Z)])));
         return (PyObject)Py.KeyVal(fields.ToArray());

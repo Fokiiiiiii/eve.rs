@@ -90,6 +90,59 @@ public sealed class CosmicSiteRulesTests
     }
 
     [Fact]
+    public async Task Shattered_ice_uses_the_catalog_deposits_and_the_live_scanner_target_in_both_agency_reads()
+    {
+        var systems = JSpaceSystems.Load();
+        var shattered = systems.Where(system => SiteTemplates.HasShatteredIce(system.Id)).ToArray();
+        Assert.Equal(100, shattered.Length);
+        Assert.Contains(shattered, system => system.WormholeClass == 13);
+        Assert.Contains(shattered, system => system.WormholeClass == 1);
+        Assert.DoesNotContain(shattered, system => system.StaticsSource != "wiki-shattered");
+        Assert.False(SiteTemplates.HasShatteredIce(30_000_142));
+
+        var templates = SiteTemplates.Load().WithShatteredIce(Eve.Dungeons.DungeonCatalog.LoadEmbedded(), null);
+        var field = Assert.IsType<SiteTemplate>(templates.ById(SiteTemplates.ShatteredIceId));
+        Assert.True(field.IsAnomaly);
+        Assert.Equal(28, field.ArchetypeId);
+        Assert.Equal(206, field.Rocks!.Count);
+        Assert.Equal(8, field.Rocks.Select(rock => rock.TypeId).Distinct().Count());
+        Assert.All(field.Rocks, rock => Assert.True(rock.Quantity > 0 && rock.Offset.Length == 3));
+        Assert.Equal(field.Rocks.Count, Assert.Single(CosmicSiteDirector.Definition(field).Objectives).Target);
+
+        var systemId = shattered[0].Id;
+        var siteId = CosmicSiteDirector.SiteIdOf(systemId, WormholeSites.MaxSignatures);
+        var code = SiteSeed.Code("field");
+        var data = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            siteID = siteId, targetID = code, dungeonID = field.DungeonId, archetypeID = field.ArchetypeId,
+            family = field.Family, position = new[] { 10, 20, 30 },
+        });
+        var active = new ContentInstance(123, "anomaly", field.DefinitionId, systemId, "active", data, 1, 100, null, null);
+        long now = 10;
+        var model = new Eve.Host.PersistenceDungeonReadModel(
+            (_, _) => Task.FromResult<IReadOnlyList<Eve.Sde.SdeRow>>([]),
+            (kind, _) => Task.FromResult<IReadOnlyList<ContentInstance>>(kind == "anomaly" ? [active] : []),
+            (_, _) => Task.FromResult(new System.Text.Json.Nodes.JsonObject()), () => now);
+        var cache = new Eve.Services.Core.DungeonInstanceCacheMgrService(model.ReadCacheSnapshotAsync, () => now);
+        async Task<PyDict> Read(string method) => Assert.IsType<PyDict>(
+            await cache.CallAsync(new ServiceCall { Session = new ClientSession(), Method = method, Args = [] }));
+
+        var count = Assert.Single((await Read("GetIceBeltsCount")).Entries);
+        Assert.Equal(new PyInt(systemId), count.Key);
+        Assert.Equal(new PyInt(1), count.Value);
+        var rows = Assert.Single((await Read("GetIceBeltInstances")).Entries);
+        Assert.Equal(count.Key, rows.Key);
+        var row = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyList>(rows.Value).Items));
+        var fields = Assert.IsType<PyDict>(row.Args).Entries.ToDictionary(pair => Assert.IsType<PyStr>(pair.Key).Value, pair => pair.Value);
+        Assert.Equal(Py.Number(siteId), fields["siteID"]);
+        Assert.Equal(new PyStr(code), fields["targetID"]);
+        Assert.Equal(new PyInt(field.DungeonId), fields["dungeonID"]);
+        now = 100;
+        Assert.Empty((await Read("GetIceBeltsCount")).Entries);
+        Assert.Empty((await Read("GetIceBeltInstances")).Entries);
+    }
+
+    [Fact]
     public void Ghost_and_booster_sites_come_to_a_few_systems_and_to_others_with_the_next_window()
     {
         var templates = SiteTemplates.Load();
@@ -372,7 +425,7 @@ public sealed class CosmicSiteDirectorTests
 
         // a prospecting array: its deposit with the rocks in space, and the Mercoxit; the one by chance is rolled for once in a window
         var placed = new List<string>();
-        director.PlaceResources = (_, _, template, _) =>
+        director.PlaceResources = (_, _, _, _, template, _) =>
         {
             if (template.Pool is null)
                 placed.Add(template.Name);
@@ -390,6 +443,56 @@ public sealed class CosmicSiteDirectorTests
         Assert.Contains("Large Mercoxit Deposit", placed);
         Assert.InRange(placed.Count(name => name == "Large Mercoxit Deposit"), 1, 12);
         Assert.DoesNotContain(await director.ActiveAsync(NullSystem), site => site.Slot is >= SovUpgradeSites.MinorSlots and < SovUpgradeSites.MajorSlots);
+    }
+
+    [PgFact]
+    public async Task Shattered_ice_returns_six_hours_after_the_last_deposit_even_across_restart()
+    {
+        var system = JSpaceSystems.Load().First(system => system.WormholeClass == 13);
+        var templates = SiteTemplates.Load().WithShatteredIce(Eve.Dungeons.DungeonCatalog.LoadEmbedded(), null);
+        await using var rig = await SiteRig.CreateAsync(templates, system);
+        await using var space = await Rig.CreateAsync();
+        void ConnectResources()
+        {
+            rig.Director.PlaceResources = (connection, transaction, id, site, template, origin) =>
+                template.Id == SiteTemplates.ShatteredIceId
+                    ? space.Containers.StoreIceFieldAsync(connection, transaction, id, site, template, origin)
+                    : Task.CompletedTask;
+            rig.Director.RemoveResources = space.Containers.RemoveSiteResourcesAsync;
+        }
+        ConnectResources();
+        async Task<SiteRecord[]> Fields() => (await rig.Director.ActiveAsync(system.Id))
+            .Where(site => site.TemplateId == SiteTemplates.ShatteredIceId).ToArray();
+        await rig.FillAsync(system.Id);
+        await rig.FillAsync(system.Id);
+        var field = Assert.Single(await Fields());
+        Assert.True(field.IsAnomaly);
+        var rocks = templates.ById(field.TemplateId)!.Rocks!;
+        var placed = (await space.SpaceItems.InSystemAsync(system.Id)).Where(item => item.LauncherId == field.InstanceId).ToArray();
+        Assert.Equal(rocks.Count, placed.Length);
+        await space.Containers.RestoreSiteResourcesAsync(system.Id, [field.InstanceId]);
+        Assert.Equal(rocks.Count, space.Sim.Heard.OfType<Eve.Space.SimPlaceAsteroid>().Count());
+        Task Mine(long launcherId, long asteroidId, long remaining) => rig.Bus.PublishAsync(Eve.Ships.OreMinedEvent.Topic,
+            new { solarSystemId = system.Id, launcherId, asteroidId, asteroidRemaining = remaining, yieldKind = "ice" });
+        await Mine(field.InstanceId + 1, placed[0].ItemId, 0);
+        await Mine(field.InstanceId, placed[0].ItemId, 1);
+        foreach (var rock in placed.Skip(1))
+            await Mine(field.InstanceId, rock.ItemId, 0);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal(field.InstanceId, Assert.Single(await Fields()).InstanceId);
+        await Mine(field.InstanceId, placed[0].ItemId, 0);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(await Fields());
+
+        Assert.Empty(await space.SpaceItems.InSystemAsync(system.Id));
+        await rig.RestartAsync();
+        ConnectResources();
+        rig.Advance(TimeSpan.FromMinutes(359));
+        await rig.FillAsync(system.Id);
+        Assert.Empty(await Fields());
+        rig.Advance(TimeSpan.FromMinutes(1));
+        await rig.RunDueAndDeliverAsync();
+        Assert.NotEqual(field.InstanceId, Assert.Single(await Fields()).InstanceId);
     }
 
     [PgFact]
@@ -497,8 +600,13 @@ public sealed class CosmicSiteDirectorTests
 
         private long _now = 1_700_000_000_000;
 
-        private SiteRig(NpgsqlDataSource source, string[] schemas)
+        private readonly SiteTemplates? _templates;
+        private readonly JSpaceSystem? _wormhole;
+
+        private SiteRig(NpgsqlDataSource source, string[] schemas, SiteTemplates? templates, JSpaceSystem? wormhole)
         {
+            _templates = templates;
+            _wormhole = wormhole;
             Source = source;
             _schemas = schemas;
             Scheduler = new DurableScheduler(source, () => _now, null, schemas[0]);
@@ -522,7 +630,7 @@ public sealed class CosmicSiteDirectorTests
         public SolarSystemCatalog Systems { get; }
         public CosmicSiteDirector Director { get; private set; }
 
-        public static async Task<SiteRig> CreateAsync()
+        public static async Task<SiteRig> CreateAsync(SiteTemplates? templates = null, JSpaceSystem? wormhole = null)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
@@ -531,7 +639,7 @@ public sealed class CosmicSiteDirectorTests
             await DurableScheduler.MigrateAsync(source, schemas[0]);
             await EventBus.MigrateAsync(source, schemas[1]);
             await ContentRuntime.MigrateAsync(source, schemas[2]);
-            var rig = new SiteRig(source, schemas);
+            var rig = new SiteRig(source, schemas, templates, wormhole);
             rig.Director.Attach(rig.Content, rig.Bus);
             await rig.Content.AttachAsync();
             await rig.Bus.PumpAsync();
@@ -540,7 +648,8 @@ public sealed class CosmicSiteDirectorTests
 
         /// <summary>A director over the same stores (what a restarted host makes).</summary>
         public CosmicSiteDirector NewDirector(Func<int, bool>? occupied = null, Func<int, int?>? wormholeClassOf = null) =>
-            new(Source, Content, Scheduler, SiteTemplates.Load(), new FixedAnchors(), Systems, occupied: occupied, wormholeClassOf: wormholeClassOf);
+            new(Source, Content, Scheduler, _templates ?? SiteTemplates.Load(), new FixedAnchors(), Systems, occupied: occupied,
+                wormholeClassOf: wormholeClassOf ?? (id => _wormhole?.Id == id ? _wormhole.WormholeClass : null));
 
         /// <summary>The slots a system without pirates of its own and without rooms fills now, in order.</summary>
         public int[] ExpectedSlots(int solarSystemId) => [.. new SiteDraw(Director.Templates, Systems.Get(solarSystemId)!, "nullsec", null, false).Slots(_now)

@@ -946,14 +946,22 @@ public sealed partial class CorporationStore
                 SET description=$2,url=$3,tax_rate=$4,lp_tax_rate=$5,
                     settings=settings || jsonb_build_object('applicationsEnabled',$6)
                 WHERE id=$1
+                RETURNING tax_rate,lp_tax_rate
                 """,corporation,description,url,taxRate,loyaltyPointTaxRate,applicationsEnabled);
-            await update.ExecuteNonQueryAsync(token);
-            if (_events is not null && taxRate != before.TaxRate)
+            decimal storedTaxRate, storedLoyaltyPointTaxRate;
+            await using (var reader = await update.ExecuteReaderAsync(token))
+            {
+                if (!await reader.ReadAsync(token))
+                    throw new CorporationError("CORPORATION_NOT_FOUND");
+                storedTaxRate = reader.GetDecimal(0);
+                storedLoyaltyPointTaxRate = reader.GetDecimal(1);
+            }
+            if (_events is not null && storedTaxRate != before.TaxRate)
                 await _events.PublishAsync(connection, tx, TaxChangedTopic,
-                    new TaxChange(corporation, actor, before.TaxRate, taxRate, false), $"corp:{corporation}", token);
-            if (_events is not null && loyaltyPointTaxRate != before.LoyaltyPointTaxRate)
+                    new TaxChange(corporation, actor, before.TaxRate, storedTaxRate, false), $"corp:{corporation}", token);
+            if (_events is not null && storedLoyaltyPointTaxRate != before.LoyaltyPointTaxRate)
                 await _events.PublishAsync(connection, tx, TaxChangedTopic,
-                    new TaxChange(corporation, actor, before.LoyaltyPointTaxRate, loyaltyPointTaxRate, true), $"corp:{corporation}", token);
+                    new TaxChange(corporation, actor, before.LoyaltyPointTaxRate, storedLoyaltyPointTaxRate, true), $"corp:{corporation}", token);
             return before;
         },token);
     }

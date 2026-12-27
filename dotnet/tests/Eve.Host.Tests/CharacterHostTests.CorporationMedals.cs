@@ -54,6 +54,20 @@ public sealed partial class CharacterHostTests
         Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], firstSink.Sent.Select(MedalNotificationName));
         Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], secondSink.Sent.Select(MedalNotificationName));
 
+        await rig.Events.PumpAsync();
+        var inboxResponse = await DispatchMedalAsync(dispatcher, firstSession, "notificationMgr", "GetAllNotifications", new PyInt(0));
+        var medalNotice = Assert.Single(Assert.IsType<PyList>(MedalResponse(inboxResponse)).Items,
+            notice => Field(notice, "typeID").Equals(new PyInt(3)));
+        var noticeData = Field(medalNotice, "data");
+        Assert.Equal(new PyInt(CharacterHostRigCorporation), Field(noticeData, "corpID"));
+        Assert.Equal(new PyInt(medalId), Field(noticeData, "medalID"));
+
+        var detailsResponse = await DispatchMedalAsync(dispatcher, firstSession, "corporationSvc", "GetMedalDetails",
+            Field(noticeData, "medalID"));
+        var details = Assert.Single(Assert.IsType<PyList>(Field(MedalResponse(detailsResponse), "info")).Items);
+        Assert.Equal(new PyWString("Service medal"), Field(details, "title"));
+        Assert.Equal(new PyWString("Visibility regression"), Field(details, "description"));
+
         firstSink.Sent.Clear();
         secondSink.Sent.Clear();
         var privacyUpdate = await DispatchMedalAsync(dispatcher, firstSession, "corporationSvc", "SetMedalStatus",

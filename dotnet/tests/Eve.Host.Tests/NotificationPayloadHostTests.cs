@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Eve.Host.Persistence.Structures;
+using Eve.Macho;
 using Eve.Structures;
 using Eve.Marshal;
 using Eve.Services;
@@ -103,6 +104,22 @@ public sealed class NotificationPayloadHostTests
         Assert.Equal(expected, Field(await ReadDataAsync(Box(typeId, data)), new PyStr(key)));
     }
 
+    [Theory]
+    [InlineData(9)]
+    [InlineData(12)]
+    public async Task Saved_character_bills_expose_the_due_date_required_by_the_client(int typeId)
+    {
+        var data = new JsonObject
+        {
+            ["dueDateTime"] = new JsonObject { ["type"] = "long", ["value"] = "133444736000000009" },
+        };
+
+        var wire = await ReadDataAsync(Box(typeId, data));
+
+        Assert.Equal(new PyLong(FileTime), Field(wire, new PyStr("dueDate")));
+        Assert.Equal(new PyLong(FileTime), Field(wire, new PyStr("dueDateTime")));
+    }
+
     [Fact]
     public async Task Office_rent_identifies_the_rental_and_both_owners_on_the_wire()
     {
@@ -114,6 +131,7 @@ public sealed class NotificationPayloadHostTests
         Assert.Equal(new PyInt(2), Field(wire, new PyStr("billTypeID")));
         Assert.Equal(new PyInt(SenderId), Field(wire, new PyStr("creditorID")));
         Assert.Equal(new PyInt(RecipientId), Field(wire, new PyStr("debtorID")));
+        Assert.Equal(new PyInt(27), Field(wire, new PyStr("externalID")));
         Assert.Equal(new PyInt(bill.StationId), Field(wire, new PyStr("externalID2")));
         Assert.Equal(new PyReal(12345.67), Field(wire, new PyStr("amount")));
         Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(bill.DueAtMs)), Field(wire, new PyStr("dueDate")));
@@ -215,16 +233,33 @@ public sealed class NotificationPayloadHostTests
     {
         var persisted = JsonNode.Parse(box.ToJsonString())!.AsObject();
         var service = new NotificationMgrService((_, _) => ValueTask.FromResult<JsonObject?>(persisted), () => ClockMs);
-        var result = await service.CallAsync(new ServiceCall
-        {
-            Session = new ClientSession { CharacterId = RecipientId },
-            Method = "GetAllNotifications",
-            Args = [new PyInt(0)],
-        });
+        var registry = new ServiceRegistry();
+        registry.Register(service);
+        var capture = new PacketCapture();
+        var session = new ClientSession(capture) { SessionId = 101, ClientId = 102, UserId = 103, CharacterId = RecipientId };
+        var open = new SessionOpen(101, 102, 103, 0, "127.0.0.1", "EN", "GB");
+        var request = Packets.CallWithKwargs(open, 1, "notificationMgr", "GetAllNotifications",
+            Py.Tuple(new PyInt(0)), Py.Dict(("machoVersion", new PyInt(1))));
+        var dispatcher = new PacketDispatcher(registry);
+        Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+
+        var reply = MarshalCodec.Decode(MarshalCodec.Encode(Assert.Single(capture.Sent)));
+        var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(reply));
+        Assert.Equal(MachoMessage.CallRsp, packet.Type);
+        var payload = Assert.IsType<PyTuple>(packet.Payload);
+        var result = Assert.IsType<PySubStream>(Assert.Single(payload.Items)).Decoded;
         var row = Assert.IsType<PyObject>(Assert.Single(Assert.IsType<PyList>(result).Items));
         return Field(row.Args, new PyStr("data"));
     }
 
     private static PyValue Field(PyValue value, PyValue key) =>
-        Assert.Single(Assert.IsType<PyDict>(value).Entries, entry => entry.Key == key).Value;
+        Assert.Single(Assert.IsType<PyDict>(value).Entries, entry => entry.Key == key ||
+            entry.Key is PyBytes bytes && key is PyStr text &&
+            bytes.Value.Span.SequenceEqual(System.Text.Encoding.UTF8.GetBytes(text.Value))).Value;
+
+    private sealed class PacketCapture : IPacketSink
+    {
+        public List<PyValue> Sent { get; } = [];
+        public void Send(PyValue packet) => Sent.Add(packet);
+    }
 }

@@ -31,6 +31,8 @@ internal sealed class CharacterBillNotifications(PersistenceTransactionMailbox m
                 ["debtorID"] = bill.DebtorCharacterId,
                 ["creditorID"] = bill.CreditorId,
                 ["externalID"] = bill.ExternalId,
+                ["externalID2"] = bill.ExternalId2,
+                ["dueDate"] = FiletimeLong(bill.DueFiletime),
                 ["dueDateTime"] = FiletimeLong(bill.DueFiletime),
                 ["paidDateTime"] = FiletimeLong(bill.PaidFiletime ?? 0),
                 ["paidByOwnerID"] = bill.PaidByOwnerId ?? 0,

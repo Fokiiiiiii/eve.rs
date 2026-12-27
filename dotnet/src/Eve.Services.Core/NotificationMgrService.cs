@@ -127,13 +127,16 @@ public sealed class NotificationMgrService(
         if (data is not JsonObject fields)
             return NormalizedData(data);
 
-        return new PyDict([.. fields.Select(field => new KeyValuePair<PyValue, PyValue>(
+        var entries = fields.Select(field => new KeyValuePair<PyValue, PyValue>(
             new PyStr(field.Key), (typeId, field.Key) switch
             {
                 (69, "agentLocation" or "targetLocation") when field.Value is JsonObject location => IntegerKeyedData(location),
                 (202 or 204 or 205 or 206, "oreVolumeByType") when field.Value is JsonObject ore => IntegerKeyedData(ore),
                 _ => Payload(field.Value),
-            }))]);
+            })).ToList();
+        if (typeId is 9 or 12 && !fields.ContainsKey("dueDate") && fields["dueDateTime"] is { } legacyDueDate)
+            entries.Add(new(new PyStr("dueDate"), Payload(legacyDueDate)));
+        return new PyDict(entries);
     }
 
     // JSON object keys are strings, while these client dictionaries are indexed by group or type ID.

@@ -74,7 +74,7 @@ internal sealed class CorporationInboxNotifications(CorporationStore corporation
     private async Task MembersAsync(EventContext context, CancellationToken token)
     {
         long corporation;
-        long excluded;
+        long? excluded;
         int type;
         var data = new JsonObject();
         IReadOnlyList<long> recipients;
@@ -99,7 +99,7 @@ internal sealed class CorporationInboxNotifications(CorporationStore corporation
                 {
                     var tax = context.Event.Payload<CorporationStore.TaxChange>()!;
                     corporation = tax.CorporationId;
-                    excluded = tax.ActorId;
+                    excluded = null;
                     type = 19;
                     data["oldTaxRate"] = (double)decimal.Round(tax.Previous * 100, 2, MidpointRounding.AwayFromZero);
                     data["newTaxRate"] = (double)decimal.Round(tax.Current * 100, 2, MidpointRounding.AwayFromZero);
@@ -113,7 +113,7 @@ internal sealed class CorporationInboxNotifications(CorporationStore corporation
                     type = 22;
                 }
                 var members = await corporations.ActiveMemberCharacterIdsAsync(context.Connection, context.Transaction, corporation, token);
-                recipients = members.Where(id => id != excluded).ToArray();
+                recipients = excluded is { } excludedId ? members.Where(id => id != excludedId).ToArray() : members;
                 break;
         }
         data["corpID"] = corporation;

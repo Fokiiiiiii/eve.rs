@@ -198,7 +198,7 @@ internal sealed class StructureOfficeRentDue(
         ["debtorID"] = bill.CorporationId,
         ["amount"] = (double)bill.AmountIsk,
         ["interest"] = 0,
-        ["externalID"] = CorporationOfficeStore.OfficeFolderTypeId,
+        ["externalID"] = CorporationOfficeNotifications.OfficeTypeId,
         ["externalID2"] = bill.StationId,
         ["dueDate"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),
         ["dueDateTime"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),

@@ -1,5 +1,9 @@
 # Deviations from the reference server
 
+## V24.02 corporation tax notices
+
+The committed tax-change notification (19) goes to all current corporation members, including the member who changed the rate. EveJS passes the acting character as an exclusion for both ISK and loyalty point tax in `server/src/services/corporation/corpRegistryRuntime.js:3657-3669`. The V24.02 formatter at `eve/common/script/util/notificationUtil.py:1144-1147` uses the corporation, rates and currency for the message and applies no actor exclusion.
+
 ## V24.02 mission turn-in and password-protected player channels
 
 - The completion reply carries the pilot's committed LP award after corporation tax. The V24.02 client uses the reply in `agentDialogueWindow.py:274-279`. EveJS `server/src/services/agent/agentMissionRuntime.js:313-335,9252-9276` leaves this field at zero. ISK, timed bonuses and item rewards are presented separately by the mission objective data.

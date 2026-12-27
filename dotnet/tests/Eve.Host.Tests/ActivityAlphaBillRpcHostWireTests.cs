@@ -163,17 +163,23 @@ public partial class HostServerTests
             new Eve.Skills.PgSkillStore(rig.Source, rig.SkillsSchema), () => rig.NowUnixMs,
             rig.CorporationsSchema, events: rig.Events);
         const long externalId = 98_000_002;
+        const long externalId2 = 60_000_001;
         var issuedBill = await corporationStore.CreateCharacterBillAsync(
             character, 4, amount, corporationId, DateTimeOffset.UtcNow.AddDays(30).ToFileTime(),
-            "host-character-bill", externalId: externalId);
+            "host-character-bill", externalId: externalId, externalId2: externalId2);
         Assert.Equal(issuedBill, await corporationStore.CreateCharacterBillAsync(
             character, 4, amount, corporationId, issuedBill.DueFiletime,
-            "host-character-bill", externalId: externalId));
+            "host-character-bill", externalId: externalId, externalId2: externalId2));
         billId = issuedBill.BillId;
         await rig.Events.PumpAsync();
 
         var billMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("billMgr"));
-        StartComposed(registry => registry.Register(billMgr), session =>
+        var notificationMgr = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("notificationMgr"));
+        StartComposed(registry =>
+        {
+            registry.Register(billMgr);
+            registry.Register(notificationMgr);
+        }, session =>
         {
             session.CharacterId = character;
             session.UserId = 1;
@@ -197,6 +203,28 @@ public partial class HostServerTests
         Assert.True((bool)(await bill.ExecuteScalarAsync())!);
 
         await rig.Events.PumpAsync();
+        var inbox = Assert.IsType<PyList>(await HostRpcAsync(
+            front, open, 2, "notificationMgr", "GetAllNotifications", new PyInt(0)));
+        foreach (var type in new[] { 9, 12 })
+        {
+            var row = Assert.Single(inbox.Items, notice => BillNoticeField(notice, "typeID").Equals(new PyInt(type)));
+            Assert.Equal(new PyInt(corporationId), BillNoticeField(row, "senderID"));
+            Assert.Equal(new PyInt(character), BillNoticeField(row, "receiverID"));
+            var data = BillNoticeField(row, "data");
+            Assert.Equal(new PyLong(issuedBill.DueFiletime), BillNoticeField(data, "dueDate"));
+            Assert.Equal(new PyLong(issuedBill.DueFiletime), BillNoticeField(data, "dueDateTime"));
+            Assert.Equal(new PyInt(externalId2), BillNoticeField(data, "externalID2"));
+        }
+
+        static PyValue BillNoticeField(PyValue row, string key) =>
+            Assert.Single(Assert.IsType<PyDict>(row is PyObject obj ? obj.Args : row).Entries,
+                entry => entry.Key switch
+                {
+                    PyStr text => text.Value == key,
+                    PyBytes bytes => bytes.Value.Span.SequenceEqual(Encoding.UTF8.GetBytes(key)),
+                    _ => false,
+                }).Value;
+
         await using var persistence = new Eve.GameStore.PersistenceStore(rig.Source, rig.GameStoreSchema);
         await persistence.EnsureSchemaAsync();
         var noticeTable = await persistence.LoadTableAsync("notifications", createIfMissing: false);

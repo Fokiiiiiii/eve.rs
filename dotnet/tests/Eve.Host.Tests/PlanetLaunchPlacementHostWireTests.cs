@@ -274,7 +274,9 @@ public partial class HostServerTests
             async Task<string> Bind(string name, PyValue location)
             {
                 var reply = await Dispatch(Packets.Call(open, ++callId, name, "MachoBindObject", location, PyNone.Instance));
-                return Assert.Single(BoundObjects.Registrations(Result(reply))).Oid;
+                var bound = Assert.IsType<PySubStruct>(Assert.IsType<PyTuple>(Result(reply)).Items[0]);
+                var reference = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(bound.Value).Decoded);
+                return Assert.IsType<string>(JsSemantics.StringValue(reference.Items[0]));
             }
 
             var planet = await Bind("planetMgr", new PyLong(planetId));

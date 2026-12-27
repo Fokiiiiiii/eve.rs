@@ -101,7 +101,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public IReadOnlyList<SimTetherCandidate> TetherAllowedCandidates = [];
         public bool TetherRepairing;
         public bool BallparkBound;
-        public (int System, long Station)? StationAfterUndock;
+        public bool AwaitingUndockBind;
+        public PendingStationTransfer? StationAfterUndock;
         public TetherGeometry? TetherGeometry;
         public SemaphoreSlim TetherPolicyGate { get; } = new(1, 1);
         public SemaphoreSlim LogoGate { get; } = new(1, 1);
@@ -2041,6 +2042,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     private async Task OnSessionClosedAsync(ClientSession session)
     {
+        if (_pilots.TryGetValue((ulong)session.SessionId, out var closing) && ReferenceEquals(closing.Session, session))
+            ClearStationAfterUndock(closing);
         try { await EndStructureControlAsync(session, true, CancellationToken.None); }
         catch (Exception error) { _log?.Invoke($"structure control cleanup on disconnect failed: {error.Message}"); }
         finally { ForgetStructureObserver(session); }

@@ -148,7 +148,11 @@ public sealed partial class SpaceSessions
                 var moved = result.Moved!;
                 var now = FileTimeNow();
                 pilot = new Pilot(session, characterId, moved.Ship.Id, moved.Ship.TypeId,
-                    systemId, now + UndockInvulnerabilityTicks, placeId) { PreparedNaturalBeltsSystem = naturalBeltsPrepared ? systemId : 0 };
+                    systemId, now + UndockInvulnerabilityTicks, placeId)
+                {
+                    AwaitingUndockBind = true,
+                    PreparedNaturalBeltsSystem = naturalBeltsPrepared ? systemId : 0
+                };
                 _pilots[sessionId] = pilot;
                 SystemEntered?.Invoke(systemId);
                 WatchPilotSession(session);
@@ -683,8 +687,9 @@ public sealed partial class SpaceSessions
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            _pilots.TryGetValue((ulong)session.SessionId, out var pilot);
             if (PrepareBeltsForBindAsync is { } prepare &&
-                _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.SimulationScene.InstanceId == 0 &&
+                pilot is not null && pilot.SimulationScene.InstanceId == 0 &&
                 SolarSystemOf(session) is { } system)
             {
                 var preparedAtUndock = pilot.PreparedNaturalBeltsSystem == system;
@@ -700,8 +705,12 @@ public sealed partial class SpaceSessions
             var reply = await _sim.BindAsync((ulong)session.SessionId, cancellationToken).ConfigureAwait(false);
             if (!reply.Accepted)
                 _log?.Invoke($"ballpark bind for session {session.SessionId} was refused: {reply.Reason}");
-            else if (!IsStructureObserver(session) && _pilots.TryGetValue((ulong)session.SessionId, out var boundPilot))
-                CompleteUndockBind(boundPilot);
+            else if (pilot is not null && !IsStructureObserver(session) &&
+                _pilots.TryGetValue((ulong)session.SessionId, out var current) && ReferenceEquals(current, pilot))
+            {
+                pilot.BallparkBound = true;
+                session.AfterResponse(() => CompleteUndockBind(pilot));
+            }
             return reply.Accepted;
         }
         finally

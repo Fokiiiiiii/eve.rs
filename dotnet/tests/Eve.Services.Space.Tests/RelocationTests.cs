@@ -118,18 +118,23 @@ public class RelocationTests
         await rig.Space.UndockAsync(session, null, CancellationToken.None);
         var system = session.GetInt("solarsystemid")!.Value;
         Events.Of(session);
+        var state = Py.Tuple(new PyInt(1), Py.Tuple(new PyStr("SetState"),
+            Py.Tuple(Py.KeyVal(("ego", InventoryWire.Id(character.ShipId))))));
+        var update = MarshalCodec.Encode(Py.Tuple(new PyList([state]), PyBool.False));
+        rig.Sim.Say(new SimNotify((ulong)session.SessionId, "DoDestinyUpdate", "clientID", update));
+        Assert.Equal(["DoDestinyUpdate"], Sequence.Of(session));
 
         var answer = await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr($"/tr me {Rig.Station}")]);
         Assert.Equal("Station transfer queued until the undock ballpark is ready.", JsSemantics.StringValue(answer));
         Assert.Empty(Sequence.Of(session));
         Assert.True(rig.Space.IsInSpace(session));
-        rig.Sim.BindHandler = (id, _) =>
+        rig.Sim.BindHandler = async (id, token) =>
         {
-            var state = Py.Tuple(new PyInt(1), Py.Tuple(new PyStr("SetState"),
-                Py.Tuple(Py.KeyVal(("ego", InventoryWire.Id(character.ShipId))))));
-            rig.Sim.Say(new SimNotify(id, "DoDestinyUpdate", "clientID", MarshalCodec.Encode(
-                Py.Tuple(new PyList([state]), PyBool.False))));
-            return Task.FromResult(new CommandReply(true, 1, null));
+            rig.Sim.Say(new SimNotify(id, "DoDestinyUpdate", "clientID", update));
+            Assert.Equal("Station transfer queued until the undock ballpark is ready.",
+                await rig.Space.RelocateToStationAsync(session, (int)system, Rig.Station, character.ShipId, token));
+            Assert.Empty(rig.Sim.Heard.OfType<SimLeave>());
+            return new CommandReply(true, 1, null);
         };
         var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
             [Py.Tuple(new PyInt(system), new PyInt(5)), PyNone.Instance]));
@@ -146,6 +151,33 @@ public class RelocationTests
     }
 
     [PgFact]
+    public async Task Expired_undock_station_transfer_does_not_run_on_a_late_bind()
+    {
+        var timeout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (duration, token) =>
+            duration == TimeSpan.FromSeconds(30) ? timeout.Task.WaitAsync(token) : Task.Delay(duration, token));
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var system = session.GetInt("solarsystemid")!.Value;
+        Events.Of(session);
+        Assert.Equal("Station transfer queued until the undock ballpark is ready.",
+            await rig.Space.RelocateToStationAsync(session, (int)system, Rig.Station, character.ShipId, CancellationToken.None));
+
+        timeout.SetResult();
+        await Rig.UntilAsync(() => Events.Of(session, clear: false).Any(evt => evt.Name == "OnRemoteMessage"));
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Empty(rig.Sim.Heard.OfType<SimLeave>());
+        await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
+            [Py.Tuple(new PyInt(system), new PyInt(5)), PyNone.Instance]);
+        await rig.Space.QuiesceAsync();
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Null(session.GetInt("stationid"));
+        Assert.Empty(rig.Sim.Heard.OfType<SimLeave>());
+    }
+
+    [PgFact]
     public async Task Gm_station_move_from_space_announces_only_the_final_docked_session()
     {
         foreach (var remote in new[] { false, true })
@@ -155,7 +187,8 @@ public class RelocationTests
             var session = await rig.SessionAsync(character);
             await rig.Space.UndockAsync(session, null, CancellationToken.None);
             var origin = (int)session.GetInt("solarsystemid2")!.Value;
-            await rig.BindBeyonceAsync(session);
+            await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
+                [Py.Tuple(new PyInt(origin), new PyInt(5)), PyNone.Instance]);
             var station = remote ? rig.Stations.All.First(s => s.SolarSystemId != origin) : rig.Stations.Get(Rig.Station)!;
             rig.Sim.ConditionAnswer = new SimCondition(0.1, 0.4, 0.75, 0.5);
             rig.Sim.Heard.Clear();

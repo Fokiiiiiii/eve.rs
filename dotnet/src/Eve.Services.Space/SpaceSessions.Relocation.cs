@@ -36,6 +36,10 @@ public sealed partial class SpaceSessions
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, PendingDockedEntry> _pendingDockedEntries = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<ClientSession, SemaphoreSlim> _relocationGates = new();
 
+    private sealed record PendingStationTransfer(int System, long Station, string TimerKey);
+    private static readonly TimeSpan UndockStationTransferTimeout = TimeSpan.FromSeconds(30);
+    private long _undockStationTransferTimers;
+
     public async Task<string?> RelocateToStationAsync(ClientSession session, int solarSystemId, long stationId,
         long expectedShipId, CancellationToken cancellationToken)
     {
@@ -56,9 +60,23 @@ public sealed partial class SpaceSessions
             // let the pending Michelle bind run before removing that ship or disconnecting its moniker.
             lock (pilot)
             {
-                if (pilot.UndockedFrom > 0 && !pilot.BallparkBound && _transitions.SessionChangeActive(id))
+                if (session.IsClosed || _dying.ContainsKey(pilot.ShipId))
+                    return "The active pilot is no longer available.";
+                if (pilot.AwaitingUndockBind)
                 {
-                    pilot.StationAfterUndock = (solarSystemId, stationId);
+                    if (pilot.StationAfterUndock is { } pending)
+                        pilot.StationAfterUndock = pending with { System = solarSystemId, Station = stationId };
+                    else
+                    {
+                        var key = $"space.station-after-undock:{Interlocked.Increment(ref _undockStationTransferTimers)}";
+                        pilot.StationAfterUndock = new PendingStationTransfer(solarSystemId, stationId, key);
+                        _timers.Set(key, UndockStationTransferTimeout, () =>
+                        {
+                            if (ClearStationAfterUndock(pilot, key) is not null && !session.IsClosed &&
+                                _pilots.TryGetValue(id, out var current) && ReferenceEquals(current, pilot))
+                                NotifyStationTransferFailure(session, "Station transfer expired before the undock ballpark was ready.");
+                        });
+                    }
                     return "Station transfer queued until the undock ballpark is ready.";
                 }
             }
@@ -83,29 +101,44 @@ public sealed partial class SpaceSessions
         finally { gate.Release(); }
     }
 
-    private void CompleteUndockBind(Pilot pilot)
+    private PendingStationTransfer? ClearStationAfterUndock(Pilot pilot, string? timerKey = null)
     {
-        (int System, long Station) destination;
         lock (pilot)
         {
-            pilot.BallparkBound = true;
-            if (pilot.StationAfterUndock is not { } pending) return;
-            destination = pending;
+            if (pilot.StationAfterUndock is not { } pending || (timerKey is not null && pending.TimerKey != timerKey))
+                return null;
             pilot.StationAfterUndock = null;
+            _timers.Cancel(pending.TimerKey);
+            return pending;
         }
+    }
+
+    private void CompleteUndockBind(Pilot pilot)
+    {
+        PendingStationTransfer? destination;
+        lock (pilot)
+        {
+            pilot.AwaitingUndockBind = false;
+            destination = ClearStationAfterUndock(pilot);
+        }
+        if (destination is null) return;
 
         var session = pilot.Session;
-        session.AfterResponse(() => Background(async () =>
+        Background(async () =>
         {
-            if (session.IsClosed || !_pilots.TryGetValue((ulong)session.SessionId, out var current) ||
-                !ReferenceEquals(current, pilot)) return;
+            if (session.IsClosed || _dying.ContainsKey(pilot.ShipId) ||
+                !_pilots.TryGetValue((ulong)session.SessionId, out var current) || !ReferenceEquals(current, pilot))
+                return;
             var failure = await RelocateToStationAsync(session, destination.System, destination.Station,
                 pilot.ShipId, CancellationToken.None);
             if (failure is not null)
-                session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
-                    Py.Dict(("notify", new PyStr(failure))));
-        }));
+                NotifyStationTransferFailure(session, failure);
+        });
     }
+
+    private static void NotifyStationTransferFailure(ClientSession session, string failure) =>
+        session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
+            Py.Dict(("notify", new PyStr(failure))));
 
     public async Task<string?> RelocateAsync(
         ClientSession session,

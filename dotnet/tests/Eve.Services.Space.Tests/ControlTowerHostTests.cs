@@ -245,8 +245,7 @@ public class ControlTowerHostTests
 
         // A battery is refused until it is online; a silo is never a battery, whatever its state.
         var offline = await Assert.ThrowsAsync<MachoWrappedException>(() => host.CallAsync("AssumeStructureControl", new PyLong(battery)));
-        Assert.Equal(MachoErrors.UserError("StructureNotControllableUntilOnline",
-            ("item", Py.Tuple(new PyInt(4), new PyInt(batteryTypeId)))).Payload, offline.Error.Payload);
+        AssertBatteryRefusal("StructureNotControllableUntilOnline", batteryTypeId, offline);
         Assert.Null(await HeldByAsync(rig, battery));
         await rig.Deployed.SetTowerStateAsync(battery, "online");
         await rig.Deployed.SetTowerStateAsync(silo, "online");
@@ -263,8 +262,7 @@ public class ControlTowerHostTests
 
         // A second pilot cannot take a battery another pilot holds, and relinquishing a grant it does not hold changes nothing.
         var taken = await Assert.ThrowsAsync<MachoWrappedException>(() => otherHost.CallAsync("AssumeStructureControl", new PyLong(battery)));
-        Assert.Equal(MachoErrors.UserError("StructureControlled",
-            ("item", Py.Tuple(new PyInt(4), new PyInt(batteryTypeId)))).Payload, taken.Error.Payload);
+        AssertBatteryRefusal("StructureControlled", batteryTypeId, taken);
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));
         Assert.IsType<PyNone>(await otherHost.CallAsync("RelinquishStructureControl", new PyLong(battery)));
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));
@@ -314,6 +312,15 @@ public class ControlTowerHostTests
     private const int HolderJumpDestinationSystem = 30100034;
 
     /// <summary>Records the battery grants that a pilot leaving space releases, through the same release the composition wires.</summary>
+    private static void AssertBatteryRefusal(string message, int batteryTypeId, MachoWrappedException refused)
+    {
+        Assert.Equal(message, refused.Error.UserErrorMessage);
+        var arguments = (PyTuple)((PyTuple)((PyObjectEx)refused.Error.Payload).Header).Items[1];
+        var item = Assert.Single(((PyDict)arguments.Items[1]).Entries);
+        Assert.Equal(new PyStr("item"), item.Key);
+        Assert.Equal(new PyValue[] { new PyInt(4), new PyInt(batteryTypeId) }, ((PyTuple)item.Value).Items);
+    }
+
     private static List<long> RecordBatteryReleases(Rig rig)
     {
         var released = new List<long>();

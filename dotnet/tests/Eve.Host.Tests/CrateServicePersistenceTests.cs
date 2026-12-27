@@ -249,7 +249,7 @@ public sealed class CrateServicePersistenceTests
             var bulk = Call("ClaimLootFromCrateStack", new PyInt(stackId), new PyInt(2));
             var missingSkills = new CrateService(new PersistenceCrateServiceBackend(source, items, itemTypes,
                 gameStoreCache: cache, savedFittings: savedFittings));
-            await Assert.ThrowsAsync<MachoWrappedException>(() => missingSkills.CallAsync(bulk).AsTask());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => missingSkills.CallAsync(bulk).AsTask());
             Assert.Equal(2, (await items.GetAsync(stackId))!.Quantity);
             Assert.Single(await restarted.ListAsync(FittingOwnerScope.Character, characterId));
             Assert.Equal(PyTuple.Of(new PyInt(2), new PyInt(2)), await service.CallAsync(bulk));

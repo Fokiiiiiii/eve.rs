@@ -28,9 +28,13 @@ public sealed partial class CharacterHostTests
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
         }
 
-        await new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema).TransferAndCommitAsync(
-            new Eve.Wallet.WalletAccount(chief), new Eve.Wallet.WalletAccount(900001001),
-            15_000_000m, 10, "Deposit", rig.NowUnixMs, "medal-privacy-funding", "test");
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var command = new NpgsqlCommand($"""
+            INSERT INTO {rig.WalletSchema}.balances (owner_id, account_key, isk, plex)
+            VALUES (900001001, 1000, 15000000, 0)
+            ON CONFLICT (owner_id, account_key) DO UPDATE SET isk = EXCLUDED.isk;
+            """, connection))
+            await command.ExecuteNonQueryAsync();
 
         var chiefSink = new RecordingPacketSink();
         var firstSink = new RecordingPacketSink();

@@ -140,10 +140,9 @@ public class InventoryRpcFixTests
 
         var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
         var shipInventory = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
-        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "MultiAdd", shipInventory,
+        Assert.Equal(PyBool.False, await Call(rig, session, "MultiAdd", shipInventory,
             [new PyList([InventoryWire.Id(delivered)]), InventoryWire.Id(Rig.Station)],
             ("flag", new PyInt(CharacterShips.CargoFlag))));
-        Assert.Equal("CustomNotify", denied.Error.UserErrorMessage);
         Assert.Equal((Rig.Corporation, Rig.Station, ItemFlags.CapsuleerDeliveries),
             ((await rig.Items.GetAsync(delivered))!.OwnerId, (await rig.Items.GetAsync(delivered))!.LocationId, (await rig.Items.GetAsync(delivered))!.Flag));
 
@@ -402,10 +401,9 @@ public class InventoryRpcFixTests
             Assert.Equal(amount == 10 ? 10 : 10 - amount, source.Quantity);
         }
         var tooSmall = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 2);
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "MultiAdd", bound,
+        Assert.Equal(PyBool.False, await Call(rig, session, "MultiAdd", bound,
             [new PyList([InventoryWire.Id(tooSmall)]), InventoryWire.Id(Rig.Station)],
             ("flag", new PyInt(CharacterShips.CargoFlag)), ("qty", new PyInt(3))));
-        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
         Assert.Equal(2, (await rig.Items.GetAsync(tooSmall))!.Quantity);
         Assert.Equal(Rig.Station, (await rig.Items.GetAsync(tooSmall))!.LocationId);
     }
@@ -680,10 +678,9 @@ public class InventoryRpcFixTests
         Assert.Equal((3L, ItemFlags.CorpSAG1), (corporate.Quantity, corporate.Flag));
         var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
         var cargo = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
-        var takeDenied = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(rig, session, "MultiAdd", cargo,
+        Assert.Equal(PyBool.False, await Call(rig, session, "MultiAdd", cargo,
             [new PyList([InventoryWire.Id(corporate.Id)]), InventoryWire.Id(Rig.Station)],
             ("flag", new PyInt(CharacterShips.CargoFlag)), ("quantity", new PyInt(1))));
-        Assert.Equal("CustomNotify", takeDenied.Error.UserErrorMessage);
         Assert.Equal(corporate, await rig.Items.GetAsync(corporate.Id));
         allowTake = true;
         Assert.Equal(PyBool.True, await Call(rig, session, "MultiAdd", cargo,
@@ -908,13 +905,12 @@ public class InventoryRpcFixTests
         {
             Session = session, Method = "GetInventoryFromId", Args = [InventoryWire.Id(batch.Ship)],
         }));
-        var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
+        Assert.Equal(PyBool.False, await service.CallAsync(new ServiceCall
         {
             Session = session, Method = "MultiAdd", BoundObjectId = bound,
             Args = [new PyList([InventoryWire.Id(batch.First)]), InventoryWire.Id(batch.Can)],
             Kwargs = Py.Dict(("qty", new PyInt(3)), ("flag", new PyInt(CharacterShips.CargoFlag))),
         }));
-        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
         Assert.Equal(3L, space.Quantity);
         Assert.Equal((batch.Can, 10L), ((await rig.Items.GetAsync(batch.First))!.LocationId, (await rig.Items.GetAsync(batch.First))!.Quantity));
     }

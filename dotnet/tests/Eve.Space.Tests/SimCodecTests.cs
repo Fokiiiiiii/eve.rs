@@ -643,7 +643,11 @@ public class SimCodecTests
             "ServiceNotify" => new SimServiceNotify(Session(), (string)c["service"]!, (string)c["method"]!, Hex((string)c["args"]!)),
             "Docked" => new SimDocked(Session(), Wide(c, "stationId"), ConditionOf(c["condition"]!)),
             "Condition" => new SimConditionReply(Session(), (byte)(int)c["command"]!, ConditionOf(c["condition"]!)),
-            "Refused" => new SimRefused(Session(), (byte)(int)c["command"]!, (string)c["reason"]!),
+            "Refused" => new SimRefused(Session(), (byte)(int)c["command"]!, (string)c["reason"]!)
+            {
+                Reactivation = c["elapsedMs"] is null ? null : (Wide(c, "elapsedMs"), Wide(c, "remainingMs")),
+                CloakBlockingModuleType = (int?)c["blockingModuleType"],
+            },
             "Accepted" => new SimAccepted(Session(), (byte)(int)c["command"]!, Wide(c, "at")),
             "Approaching" => new SimApproaching(Session(), (byte)(int)c["command"]!, (double)c["distance"]!),
             "Jumping" => new SimJumping(Session(), (byte)(int)c["command"]!, (int)c["destinationSystem"]!, Wide(c, "destinationGate")),

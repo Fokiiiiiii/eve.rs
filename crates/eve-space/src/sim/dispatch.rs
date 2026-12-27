@@ -230,6 +230,9 @@ impl Sim {
             Out::Condition { session, command, condition } => {
                 Message::Condition { session_id: session, command, condition }
             }
+            Out::ActivationRefused { session, detail } => {
+                Message::ActivationRefused { session_id: session, detail }
+            }
             Out::Refused { session, command, reason } => {
                 Message::Refused { session_id: session, command, reason: reason.to_string() }
             }

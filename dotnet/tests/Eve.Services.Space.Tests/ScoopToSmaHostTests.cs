@@ -49,8 +49,13 @@ public sealed class ScoopToSmaHostTests
         var original = (await rig.Items.GetAsync(scenario.TargetShipId))!;
         var sink = Assert.IsType<Sink>(scenario.CarrierSession.Sink);
         sink.Sent.Clear();
-        rig.Sim.RemoveUnpilotedShipAnswer = request => new(request.RequestId, request.Scene, request.ShipId, false, null);
+        rig.Sim.RemoveUnpilotedShipAnswer = _ => throw new SimUnavailableException("The simulation link failed.");
+        await Assert.ThrowsAsync<SimUnavailableException>(() => rig.RegisteredCallAsync(
+            scenario.CarrierSession, scenario.CarrierOid, "ScoopToSMA", new PyLong(scenario.TargetShipId)));
+        Assert.Equal(original.LocationId, (await rig.Items.GetAsync(scenario.TargetShipId))!.LocationId);
+        Assert.Empty(Events.Of(scenario.CarrierSession));
 
+        rig.Sim.RemoveUnpilotedShipAnswer = request => new(request.RequestId, request.Scene, request.ShipId, false, null);
         await Assert.ThrowsAsync<MachoWrappedException>(() => rig.RegisteredCallAsync(
             scenario.CarrierSession, scenario.CarrierOid, "ScoopToSMA", new PyLong(scenario.TargetShipId)));
 

@@ -8,6 +8,8 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    public const int StructureJumpRangeMeters = 2_500;
+
     private sealed record StructureJumpReservation(long SourceId, string? RefundKey,
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete)
     {
@@ -26,7 +28,8 @@ public sealed partial class SpaceSessions
         CancellationToken cancellationToken,
         Func<CancellationToken, ValueTask>? reserve = null,
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? complete = null,
-        string? refundKey = null)
+        string? refundKey = null,
+        bool shipcaster = false)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -67,7 +70,7 @@ public sealed partial class SpaceSessions
             reservation.Ready.TrySetResult(false);
             Interlocked.CompareExchange(ref pilot.PendingStructureJump, null, reservation);
             _log?.Invoke($"Ansiblex jump of session {session.SessionId} through {structureId} refused: {reply.Reason}");
-            throw StructureBridgeRefusal(reply.Reason);
+            throw StructureBridgeRefusal(reply.Reason, shipcaster);
         }
 
         try
@@ -92,8 +95,10 @@ public sealed partial class SpaceSessions
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
         Volatile.Read(ref pilot.PendingStructureJump)?.SourceId == structureId;
 
-    private static MachoWrappedException StructureBridgeRefusal(string? reason) => reason switch
+    private static MachoWrappedException StructureBridgeRefusal(string? reason, bool shipcaster) => reason switch
     {
+        "TOO_FAR_FROM_STRUCTURE" when !shipcaster =>
+            MachoErrors.ThrowUserError("NotCloseEnoughToJump", ("maxdist", new PyInt(StructureJumpRangeMeters))),
         "TOO_FAR_FROM_STRUCTURE" => Notify("You are too far away from the jump bridge."),
         "WARP_DISRUPTED_BY_BUBBLE" => Notify("You cannot use an Ansiblex while inside a warp disruption field."),
         "JUMP_DISRUPTED" => Notify("You cannot use an Ansiblex while warp disrupted."),

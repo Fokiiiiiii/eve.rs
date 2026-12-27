@@ -285,9 +285,9 @@ public sealed partial class WarRegistryService
                 : await resolveWalletOwnerAsync(receiverOwnerId, call.Cancellation);
             var amount = currentNegotiation.IskValue;
             if (typeId == AllyOfferType && (payerWalletOwner is null || receiverWalletOwner is null))
-                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The ally contract wallet could not be found.")));
+                throw new InvalidOperationException("The ally offer references an unavailable wallet owner.");
             if (typeId == SurrenderOfferType && amount > 0 && (payerWalletOwner is null || receiverWalletOwner is null))
-                throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The surrender payment wallet could not be found.")));
+                throw new InvalidOperationException("The surrender offer references an unavailable wallet owner.");
 
             var accountKey = typeId == AllyOfferType
                 ? SessionAccountKey(call.Session)

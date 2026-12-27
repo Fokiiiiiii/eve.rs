@@ -558,7 +558,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         var eligible = new List<Item>();
         var corporationTakeAccess = new Dictionary<int, bool>();
-        if (activeShip > 0 && itemIds.Contains(activeShip)) throw Notify("You cannot reprocess the ship you are flying.");
+        if (activeShip > 0 && itemIds.Contains(activeShip)) throw MachoErrors.ThrowUserError("CannotReprocessActive");
         var rows = (await items.GetManyAsync(connection, transaction, itemIds, forUpdate, cancellationToken).ConfigureAwait(false)).ToDictionary(i => i.Id);
         var parents = new Dictionary<long, Item?>();
         // Read/lock in id order but preserve the selection order for the default output location and the reply.

@@ -21,8 +21,7 @@ internal sealed class VoidSpaceCatalog(JsonElement root)
     internal static MachoWrappedException Error(int code, params PyValue[] args) =>
         MachoErrors.ThrowUserError("VoidSpaceJumpError", ("errors", PyList.Of(new PyTuple([new PyInt(code), new PyTuple(args)]))));
 
-    internal static MachoWrappedException Unavailable() =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The Void Space encounter data for this filament is unavailable.")));
+    internal static InvalidOperationException Unavailable() => new("The Void Space encounter data is missing.");
 
     internal static void CheckShip(SdeTypeList list, int type, int group, int category, long pilot)
     {

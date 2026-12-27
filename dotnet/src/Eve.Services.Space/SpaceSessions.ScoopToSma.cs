@@ -45,7 +45,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"measuring abandoned ship {targetShipId} for scoop: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         if (!measure.Accepted || measure.Distance is not { } distance)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That ship is not in space near you.")));
@@ -70,7 +70,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"removing abandoned ship {targetShipId} during scoop: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
 
         switch (outcome)

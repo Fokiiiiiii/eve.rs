@@ -139,7 +139,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public int? SolarSystemOf(ClientSession session) => _space.SolarSystemOf(session);
 
-    private static MachoWrappedException Unavailable() => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+    private static InvalidOperationException Unavailable() => new("The space container operation lacks simulation or storage state.");
 
     private ItemRow RowOf(Item item)
     {

@@ -94,11 +94,10 @@ public sealed class StructureDataRpcServicesTests
     [InlineData("StartNewExtraction")]
     [InlineData("FractureChunkWithStructure")]
     [InlineData("CancelExtraction")]
-    public async Task Unwired_moon_mutations_refuse_with_a_named_custom_notify(string method)
+    public async Task Unwired_moon_mutations_fail_internally(string method)
     {
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             new MoonExtractionsRpcService().CallAsync(Call(method)).AsTask());
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
     }
 
     [Fact]

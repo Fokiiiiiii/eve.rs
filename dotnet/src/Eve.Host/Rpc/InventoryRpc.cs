@@ -319,8 +319,7 @@ internal sealed partial class CharacterServicesComposition
                 foreach (var moduleId in moduleIds.Distinct())
                     if (snapshot.Fitted.FirstOrDefault(module => module.Id == moduleId) is { } module
                         && snapshot.ChargeOf(module) is { } charge && quantity != charge.Quantity)
-                        throw MachoErrors.ThrowUserError("CustomNotify",
-                            ("notify", new PyStr("Unload the whole charge stack into trade; partial fitted-charge trade is not available yet.")));
+                        throw new NotSupportedException("Partial fitted-charge transfers to trade are unsupported.");
             }
 
             return await ships.UnloadAmmoToTradeAsync(characterId, shipId, moduleIds, async (charges, token) =>

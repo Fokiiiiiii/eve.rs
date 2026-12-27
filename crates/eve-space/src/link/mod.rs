@@ -52,10 +52,26 @@ use crate::ship::{ModuleSpec, NpcCombat, NpcIdentity, NpcSelfRepair, NpcWeapon, 
 use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 
 use crate::world::StructureStatus;
-use crate::wreck::WreckKind;
 pub use crate::wreck::ContainerAnchor;
+use crate::wreck::WreckKind;
 
 pub const PROTOCOL_VERSION: u16 = 130;
+
+/// Simulation state needed by the client for specific activation errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivationRefusal {
+    Reactivating { elapsed_ms: i64, remaining_ms: i64 },
+    CloakBlocked { module_type: i32 },
+}
+
+impl ActivationRefusal {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Reactivating { .. } => "MODULE_REACTIVATING",
+            Self::CloakBlocked { .. } => "CLOAK_MODULE_ACTIVE",
+        }
+    }
+}
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
 
@@ -1423,6 +1439,10 @@ pub enum Message {
         command: u8,
         reason: String,
     },
+    ActivationRefused {
+        session_id: u64,
+        detail: ActivationRefusal,
+    },
     Accepted {
         session_id: u64,
         command: u8,
@@ -2124,7 +2144,7 @@ impl Message {
             Self::Docked { .. } => kind::DOCKED,
             Self::Arrived { .. } => kind::ARRIVED,
             Self::WarpExited { .. } => kind::WARP_EXITED,
-            Self::Refused { .. } => kind::REFUSED,
+            Self::Refused { .. } | Self::ActivationRefused { .. } => kind::REFUSED,
             Self::Accepted { .. } => kind::ACCEPTED,
             Self::Position { .. } => kind::POSITION,
             Self::ScanTargets { .. } => kind::SCAN_TARGETS,

@@ -106,8 +106,7 @@ internal sealed partial class CharacterServicesComposition
 
         var profile = await moonExtractionStore.ProfileAsync(connection, null, structureId, cancellationToken);
         if (requireProfile && (profile is null || profile.MoonId <= 0))
-            throw MachoErrors.ThrowUserError("CustomInfo",
-                ("info", new PyStr("Auto moon miner details require a seeded moon resource profile.")));
+            throw new InvalidOperationException("The auto moon miner's resource profile is missing.");
 
         var contents = await items.InContainerAsync(connection, null, structureId, cancellationToken);
         return (structure, profile, contents);

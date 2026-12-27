@@ -271,11 +271,9 @@ public sealed class BountyProxyKillRightService(
         return null;
     }
 
-    private static Exception ServiceNotWired(string service) =>
-        Eve.Services.MachoErrors.ThrowUserError(
-            "CustomNotify", ("notify", new PyStr($"{service} service is not wired on this server.")));
+    private static InvalidOperationException ServiceNotWired(string service) =>
+        new($"The {service} provider is missing.");
 
     private static ValueTask<PyValue> UnsupportedGmBountyOperation() =>
-        throw Eve.Services.MachoErrors.ThrowUserError(
-            "CustomNotify", ("notify", new PyStr("GM bounty operations are not supported on this server.")));
+        throw new NotSupportedException("The GM bounty operation is unsupported.");
 }

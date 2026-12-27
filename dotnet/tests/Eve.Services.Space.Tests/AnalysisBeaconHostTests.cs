@@ -60,10 +60,7 @@ public sealed class AnalysisBeaconHostTests
             rig.Deployed, spawner ?? new SpaceDungeonNpcs(rig.Space), new NpcSelector(NpcAuthority.Load()), () => rig.Now,
             initialCharacterEnergy: (_, now) => CharacterEnergyState.Default(now),
             characterEnergyChanged: (session, state) => session.SendNotification(
-                "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(rig.Now)))
-        {
-            OwnerSession = rig.CharacterSessions.Of,
-        };
+                "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(rig.Now)));
         await director.AttachAsync();
         rig.Containers.LaunchAnalysisBeacon = director.LaunchAsync;
         rig.Containers.AnalysisBeaconDamagedAsync = director.ApplyDamageAsync;
@@ -640,7 +637,7 @@ var fields = Assert.IsType<PyTuple>(header.Items[1]);
         await RunAsync(rig, scheduler, bus);
 
         Assert.Single(rig.Sim.Heard.OfType<SimRemoveDeployed>(), removal => removal.DeployableId == beacon);
-        Assert.Single(sent.Skip(before).Select(MachoPacket.Decode), packet => packet?.Dest.BroadcastId == "OnRemoteMessage");
+        Assert.DoesNotContain(sent.Skip(before).Select(MachoPacket.Decode), packet => packet?.Dest.BroadcastId == "OnRemoteMessage");
         Assert.Equal(drones.Order(), rig.Sim.Heard.OfType<SimDestroy>().Select(command => command.ShipId).Order());
         Assert.Null(await rig.Items.GetAsync(beacon));
         Assert.Null(await rig.Deployed.GetAsync(beacon));

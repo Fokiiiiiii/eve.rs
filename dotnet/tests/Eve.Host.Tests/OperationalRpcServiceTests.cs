@@ -276,23 +276,14 @@ public sealed class OperationalRpcServiceTests
     }
 
     [Fact]
-    public async Task Compress_item_in_space_without_a_facility_backend_refuses_by_name()
+    public async Task Compress_item_in_space_without_a_facility_backend_fails_internally()
     {
         var item = new Item(55, 123, 20, 400, 5, 40, false, null);
         IService service = new InSpaceCompressionMgrRpcService(
             (_, _) => ValueTask.FromResult<Item?>(item));
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CallAsync(Call(
             "CompressItemInSpace",
             args: [new PyLong(55), new PyLong(901)])).AsTask());
-
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
-        var values = ((PyDict)arguments[1]).Entries.ToDictionary(e => ((PyStr)e.Key).Value, e => e.Value);
-        var notice = ((PyStr)values["notify"]).Value;
-        Assert.Equal("In-space compression is not available right now. Try again in a moment.", notice);
-        // a ship's compressor module does this work: no structure and no phase is involved
-        Assert.DoesNotContain("structure", notice, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("phase", notice, StringComparison.OrdinalIgnoreCase);
     }
 }

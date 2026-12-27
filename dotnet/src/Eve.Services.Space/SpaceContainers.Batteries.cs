@@ -136,7 +136,7 @@ public sealed partial class SpaceContainers
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"battery {batteryId} targeting: {error.Message}");
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+            throw;
         }
         finally
         {
@@ -272,7 +272,7 @@ public sealed partial class SpaceContainers
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"battery {batteryId} fire: {error.Message}");
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+            throw;
         }
         finally
         {

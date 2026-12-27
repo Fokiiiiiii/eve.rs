@@ -1,4 +1,3 @@
-using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Space;
@@ -11,8 +10,6 @@ namespace Eve.Services.Space.Tests;
 /// </summary>
 public sealed class StructureTravelTests
 {
-    private const string Unwired = "A Pharolux or Upwell cynosural beacon cannot be jumped to: the structure service that keeps the beacon's state (the Upwell structure phase) is not built on this server.";
-
     public static TheoryData<string> CynoBeaconMethods { get; } =
     [
         "CmdBridgeToStructureBeacon",
@@ -20,17 +17,14 @@ public sealed class StructureTravelTests
         "CmdJumpToStructureBeacon",
     ];
 
-    /// <summary>Unwired, every advertised call throws the user error; a PyNone answer would be read by the client as a jump that went through.</summary>
     [Theory]
     [MemberData(nameof(CynoBeaconMethods))]
-    public async Task An_unwired_cyno_beacon_call_is_a_user_error_with_its_text(string method)
+    public async Task An_unwired_cyno_beacon_call_fails_internally(string method)
     {
         var service = new StructureTravelRpcService("structureCynoBeaconMgr");
         Assert.True(service.HasMethod(method));
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(method)).AsTask());
-
-        Assert.Equal(Unwired, NotifyText(error));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CallAsync(Call(method)).AsTask());
     }
 
     [Fact]
@@ -55,9 +49,4 @@ public sealed class StructureTravelTests
         Session = new ClientSession(),
     };
 
-    private static string? NotifyText(MachoWrappedException error) =>
-        error.Error.Payload is PyObjectEx { Header: PyTuple { Items: [_, PyTuple { Items: [_, PyDict arguments] }, ..] } }
-            && arguments.Entries.FirstOrDefault(entry => entry.Key is PyStr { Value: "notify" }).Value is PyStr text
-                ? text.Value
-                : null;
 }

@@ -21,7 +21,6 @@ public static class ModuleRefusals
             return refusal.Reason switch
             {
                 "NOT_IN_SPACE" or "NO_SHIP_IN_SPACE" or "MODULE_NOT_FOUND" => MachoErrors.ThrowUserError("DeniedShipChanged"),
-                "MODULE_NOT_ACTIVE" => Notify($"{name} is not active."),
                 "MODULE_INCAPACITATED" => Notify($"{name} is too damaged to overload."),
                 "MODULE_NOT_OVERLOADABLE" => Notify($"{name} cannot be overloaded."),
                 "THERMODYNAMICS_SKILL_REQUIRED" => MachoErrors.ThrowUserError("DontHaveThermoDynamicsSkill", ("skillLevel", new PyInt(1))),
@@ -62,10 +61,17 @@ public static class ModuleRefusals
 
             "ACTIVE_INDUSTRIAL_CORE_REQUIRED" => Notify("An active industrial core is required to activate that module."),
 
-            "CLOAK_MODULE_ACTIVE" => Notify("You cannot activate a cloaking device while a module that cannot be deactivated early is still running."),
-            // a module that waits after it stopped (its reactivation delay, 669). shortcut: the client's ModuleReactivationDelayed2 wants the time since the stop and the
-            // module id, which the refusal does not carry yet; until then the pilot is told in words of ours
-            "MODULE_REACTIVATING" => Notify($"{name} cannot be reactivated yet."),
+            // FakeCloaking.PreStartChecks identifies the running module by type.
+            "CLOAK_MODULE_ACTIVE" => MachoErrors.ThrowUserError("CantCloakModuleActive",
+                ("module", Py.Tuple(new PyInt(TypeReference), new PyInt(refusal.CloakBlockingModuleType
+                    ?? throw new InvalidOperationException("The cloak refusal is missing the blocking module type."))))),
+            // The module button reads the elapsed milliseconds. The message displays the remaining seconds.
+            "MODULE_REACTIVATING" when refusal.Reactivation is { } cooldown => MachoErrors.ThrowUserError("ModuleReactivationDelayed2",
+                ("item", Py.Tuple(new PyInt(TypeReference), new PyInt(refusal.ModuleType))),
+                ("delay", new PyReal(cooldown.RemainingMs / 1000.0)),
+                ("itemID", new PyLong(cooldown.ModuleId)),
+                ("timeSinceLastStop", new PyLong(cooldown.ElapsedMs))),
+            "MODULE_REACTIVATING" => throw new InvalidOperationException("The module refusal is missing reactivation timing."),
             "CLOAK_WARP_BLOCKED" => Notify("You cannot activate that cloaking device while warping."),
             "MODULE_CLOAKED" => MachoErrors.ThrowUserError("DeniedActivateCloaked"),
             // a module under nanite repair does not run, and no module is overheated while one is repaired (the wording is ours: the client has no text for it)

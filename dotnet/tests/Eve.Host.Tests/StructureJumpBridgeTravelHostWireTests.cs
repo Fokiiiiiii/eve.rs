@@ -512,7 +512,7 @@ public partial class HostServerTests
 
         var failure = await CallJumpFailureAsync(front, open, 1);
 
-        Assert.Equal("CustomNotify", UserErrorKey(failure));
+        Assert.Equal("NotCloseEnoughToJump", UserErrorKey(failure));
         Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
         Assert.Single(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);

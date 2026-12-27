@@ -2272,9 +2272,8 @@ public partial class HostServerTests : IAsyncLifetime
         var state = ((PyTuple)((PyObject)MarshalCodec.Decode(reply.Payload)).Args).Items;
         Assert.Equal(15, ((PyInt)state[0]).Value); // ERRORRESPONSE, not a CALL_RSP carrying None
         var text = Encoding.ASCII.GetString(reply.Payload.Span);
-        Assert.Contains("eveexceptions.UserError", text);
-        Assert.Contains("InvalidOperationException: boom went the handler", text);
-        Assert.Contains("Server error ", text);
+        Assert.Contains(MachoErrors.RuntimeErrorClass, text);
+        Assert.DoesNotContain("boom went the handler", text);
     }
 
     /// <summary>

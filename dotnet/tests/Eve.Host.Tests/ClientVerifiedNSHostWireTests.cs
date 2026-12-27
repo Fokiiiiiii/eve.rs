@@ -131,8 +131,8 @@ public partial class HostServerTests
             front, open, 1, "seasonManager", "process_client_event",
             new PyTuple([new PyInt(19)]), kwargs);
 
-        Assert.Contains("CustomInfo", body);
-        Assert.Contains("Season progression is unavailable.", body);
+        Assert.Contains(MachoErrors.RuntimeErrorClass, body);
+        Assert.DoesNotContain("eveexceptions.UserError", body);
     }
 
     [Fact]

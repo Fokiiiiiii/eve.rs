@@ -763,7 +763,13 @@ public static partial class SimCodec
                 message = new SimConditionReply(r.U64(), r.U8(), ReadCondition(ref r));
                 break;
             case Kind.Refused:
-                message = new SimRefused(r.U64(), r.U8(), r.Text());
+                var refusal = new SimRefused(r.U64(), r.U8(), r.Text());
+                message = (refusal.Command, refusal.Reason) switch
+                {
+                    (SimCommands.Activate, "MODULE_REACTIVATING") => refusal with { Reactivation = (r.I64(), r.I64()) },
+                    (SimCommands.Activate, "CLOAK_MODULE_ACTIVE") => refusal with { CloakBlockingModuleType = r.I32() },
+                    _ => refusal,
+                };
                 break;
             case Kind.Accepted:
                 message = new SimAccepted(r.U64(), r.U8(), r.I64());

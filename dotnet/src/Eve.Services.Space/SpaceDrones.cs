@@ -624,7 +624,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"drones: {error.Message}");
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+            throw;
         }
         var refused = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var result in reply.Drones.Where(r => r.Reason.Length > 0))
@@ -725,7 +725,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 catch (SimUnavailableException error)
                 {
                     _log?.Invoke($"drones: {error.Message}");
-                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+                    throw;
                 }
                 foreach (var result in reply.Drones)
                 {
@@ -820,7 +820,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 {
                     _pendingScoops.TryRemove(id, out _);
                     _log?.Invoke($"drones: {error.Message}");
-                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+                    throw;
                 }
 
                 var result = reply.Drones.FirstOrDefault(r => r.DroneId == id);

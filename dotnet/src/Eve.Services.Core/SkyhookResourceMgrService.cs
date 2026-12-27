@@ -38,11 +38,12 @@ public sealed class SkyhookResourceMgrService : IService
         var result = await resources.GetAllByCorporationAsync(call, corporationId);
         if (result.Code != SkyhookResourceResultCode.Ok)
         {
+            if (result.Code == SkyhookResourceResultCode.PersistenceFailure)
+                throw new InvalidOperationException("Skyhook resource persistence failed.");
             var message = result.Code switch
             {
                 SkyhookResourceResultCode.NotFound => "Skyhook not found.",
                 SkyhookResourceResultCode.Forbidden => "You cannot access corporation skyhooks.",
-                SkyhookResourceResultCode.PersistenceFailure => "Skyhook data could not be loaded.",
                 _ => "Skyhook request failed.",
             };
             throw MachoErrors.ThrowUserError(

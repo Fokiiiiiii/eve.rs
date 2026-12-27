@@ -424,7 +424,11 @@ public sealed record SimDocked(ulong SessionId, long StationId, SimCondition? Co
 public sealed record SimConditionReply(ulong SessionId, byte Command, SimCondition Condition) : SimMessage;
 
 /// <summary>A command the scene cannot do.</summary>
-public sealed record SimRefused(ulong SessionId, byte Command, string Reason) : SimMessage;
+public sealed record SimRefused(ulong SessionId, byte Command, string Reason) : SimMessage
+{
+    public (long ElapsedMs, long RemainingMs)? Reactivation { get; init; }
+    public int? CloakBlockingModuleType { get; init; }
+}
 
 /// <summary>A command was accepted, after the update it made. A <c>Dock</c> is answered with the time (a FILETIME); <see cref="SimCommands.DockingReady"/> carries a station id.</summary>
 public sealed record SimAccepted(ulong SessionId, byte Command, long At) : SimMessage;

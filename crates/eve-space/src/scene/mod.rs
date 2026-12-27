@@ -368,44 +368,119 @@ pub enum Out {
         inside: bool,
     },
     /// A notification for the player's client; the host numbers it and sends it.
-    Notify { session: SessionId, name: &'static str, id_type: &'static str, args: NotifyArgs },
+    Notify {
+        session: SessionId,
+        name: &'static str,
+        id_type: &'static str,
+        args: NotifyArgs,
+    },
     /// Call a client-side service instead of broadcasting a named event.
-    ServiceNotify { session: SessionId, service: &'static str, method: &'static str, args: Vec<Value> },
+    ServiceNotify {
+        session: SessionId,
+        service: &'static str,
+        method: &'static str,
+        args: Vec<Value>,
+    },
     /// A command was accepted, after the update it made (a `Dock` is answered with the time it was accepted at).
-    Accepted { session: SessionId, command: u8, at: i64 },
+    Accepted {
+        session: SessionId,
+        command: u8,
+        at: i64,
+    },
 
     /// The result of a host position query; it does not move the ship.
-    Position { session: SessionId, command: u8, position: Vec3, direction: Option<Vec3>, radius: Option<f64> },
+    Position {
+        session: SessionId,
+        command: u8,
+        position: Vec3,
+        direction: Option<Vec3>,
+        radius: Option<f64>,
+    },
     /// The scan targets of the scene for the host's probe scan (command 27); it does not move anything.
-    ScanTargets { session: SessionId, command: u8, targets: Vec<crate::link::ScanTarget> },
+    ScanTargets {
+        session: SessionId,
+        command: u8,
+        targets: Vec<crate::link::ScanTarget>,
+    },
     /// The things a directional scan can see (command 28); it does not move anything.
-    DirectionalTargets { session: SessionId, command: u8, targets: Vec<crate::link::DirectionalTarget> },
+    DirectionalTargets {
+        session: SessionId,
+        command: u8,
+        targets: Vec<crate::link::DirectionalTarget>,
+    },
     /// A `Dock` could not be done from here: the ship now approaches the station, `distance` metres off its surface.
-    Approaching { session: SessionId, command: u8, distance: f64 },
+    Approaching {
+        session: SessionId,
+        command: u8,
+        distance: f64,
+    },
     /// A `Jump` was accepted: the ship's jump-out effect has begun and it will be in `destination_system` a few seconds on (the host is then told
     /// with a `Jumped`).
-    Jumping { session: SessionId, command: u8, destination_system: i32, destination_gate: i64 },
+    Jumping {
+        session: SessionId,
+        command: u8,
+        destination_system: i32,
+        destination_gate: i64,
+    },
     /// The ship has docked: the host moves the character into the station and keeps what the ship has taken.
-    Docked { session: SessionId, station_id: i64, condition: Condition },
+    Docked {
+        session: SessionId,
+        station_id: i64,
+        condition: Condition,
+    },
     /// A player's ship came to rest at a belt after a warp (the belt it warped to, or the nearest within [`BELT_LANDING_RADIUS`] of it): the host
     /// decides whether anything lives there. `position` is where the belt is (what the host places what lives there around).
-    Arrived { session: SessionId, belt_id: i64, position: Vec3 },
+    Arrived {
+        session: SessionId,
+        belt_id: i64,
+        position: Vec3,
+    },
     /// A ship left warp and can receive new movement orders while its existing velocity coasts down.
-    WarpExited { session: SessionId },
+    WarpExited {
+        session: SessionId,
+    },
     /// The answer to a battery placement (protocol 102): the reason, empty when the battery is in the scene.
-    BatteryPlaced { battery_id: i64, reason: String },
+    BatteryPlaced {
+        battery_id: i64,
+        reason: String,
+    },
     /// The answer to a force field placement (protocol 104): the reason, empty when the field is in the scene.
-    ForceFieldPlaced { field_id: i64, reason: String },
+    ForceFieldPlaced {
+        field_id: i64,
+        reason: String,
+    },
     /// The answer to a force field removal (protocol 104): the reason, empty when the field was taken out.
-    ForceFieldRemoved { tower_id: i64, reason: String },
+    ForceFieldRemoved {
+        tower_id: i64,
+        reason: String,
+    },
     /// The answer to a battery's target order (protocol 102): the reason (empty when accepted), whether a lock is pending, what the battery holds.
-    BatteryTargets { request_id: u64, battery_id: i64, reason: String, pending: bool, targets: Vec<i64> },
+    BatteryTargets {
+        request_id: u64,
+        battery_id: i64,
+        reason: String,
+        pending: bool,
+        targets: Vec<i64>,
+    },
     /// The answer to a battery's fire order (protocol 104): the reason (empty when accepted), whether it fires, and at what target (0 for none).
-    BatteryFired { request_id: u64, battery_id: i64, reason: String, active: bool, target: i64 },
+    BatteryFired {
+        request_id: u64,
+        battery_id: i64,
+        reason: String,
+        active: bool,
+        target: i64,
+    },
     /// The answer to a question about the ship's condition.
-    Condition { session: SessionId, command: u8, condition: Condition },
+    Condition {
+        session: SessionId,
+        command: u8,
+        condition: Condition,
+    },
     /// A cynosural field was lit by the ship of `session`: the host keeps its record (`Message::Deployed`).
-    DeployedLit { session: SessionId, placement: Box<crate::link::DeployedPlacement> },
+    DeployedLit {
+        session: SessionId,
+        placement: Box<crate::link::DeployedPlacement>,
+    },
     /// A hit emptied a layer of a structure or paused its repair; the host decides what that means (protocol 60).
     StructureDamaged {
         structure_id: i64,
@@ -415,13 +490,35 @@ pub enum Out {
         checkpoint: Option<crate::link::StructureCheckpoint>,
     },
     /// A tether transition; the host owns its client FX and access policy (protocol 62).
-    TetherChanged { session: SessionId, previous_structure_id: i64, structure_id: i64, repairing: bool },
+    TetherChanged {
+        session: SessionId,
+        previous_structure_id: i64,
+        structure_id: i64,
+        repairing: bool,
+    },
     /// A pilot's ship harmonic changed in the simulation; the host keeps the ship's slim harmonic in step with it (protocol 105).
-    ShipForceFieldHarmonic { session: SessionId, ship_id: i64, harmonic: i64 },
+    ShipForceFieldHarmonic {
+        session: SessionId,
+        ship_id: i64,
+        harmonic: i64,
+    },
     /// A command the scene cannot do.
-    Refused { session: SessionId, command: u8, reason: &'static str },
+    Refused {
+        session: SessionId,
+        command: u8,
+        reason: &'static str,
+    },
+    ActivationRefused {
+        session: SessionId,
+        detail: crate::link::ActivationRefusal,
+    },
     /// The answer to a targeting order: whether a lock is going, and the ships and bodies locked (or, to `GetTargeters`, the ships that lock this one).
-    Targets { session: SessionId, command: u8, pending: bool, targets: Vec<i64> },
+    Targets {
+        session: SessionId,
+        command: u8,
+        pending: bool,
+        targets: Vec<i64>,
+    },
     /// The ship of this session was destroyed (its hull was gone): it is no longer in the scene. `wreck` is the wreck the scene made of it, when it
     /// did (an NPC's; for a player's ship the host makes the wreck, and the pod).
     Destroyed {
@@ -461,27 +558,72 @@ pub enum Out {
         removed_wear: Option<crate::weapons::CrystalWear>,
     },
     /// A can the host asked for (`PlaceContainer`) is in space: where, and how it lies.
-    ContainerPlaced { session: SessionId, container_id: i64, position: Vec3, direction: Vec3 },
+    ContainerPlaced {
+        session: SessionId,
+        container_id: i64,
+        position: Vec3,
+        direction: Vec3,
+    },
     /// The answer to a question about how far a wreck or can is: metres from the ship's centre to its surface, or `None` when there is no such wreck.
-    Measured { session: SessionId, command: u8, distance: Option<f64> },
+    Measured {
+        session: SessionId,
+        command: u8,
+        distance: Option<f64>,
+    },
     /// A drone is in reach and reserved until the host answers its scoop.
-    DroneScooped { session: SessionId, drone_id: i64, condition: Condition },
+    DroneScooped {
+        session: SessionId,
+        drone_id: i64,
+        condition: Condition,
+    },
     /// A drone is let go (`Abandon`, or its controller left the scene): it is out of the scene and the host decides what becomes of its item.
-    DroneReleased { session: SessionId, drone_id: i64, position: Vec3 },
+    DroneReleased {
+        session: SessionId,
+        drone_id: i64,
+        position: Vec3,
+    },
     /// A fighter squadron came back and landed (within reach of its ship after a recall): the host moves its item into the tube it came from.
-    FighterLanded { session: SessionId, fighter_id: i64 },
+    FighterLanded {
+        session: SessionId,
+        fighter_id: i64,
+    },
     /// A fighter squadron is let go (abandoned, or its controller left the scene): the host decides what becomes of its item.
-    FighterReleased { session: SessionId, fighter_id: i64, position: Vec3 },
+    FighterReleased {
+        session: SessionId,
+        fighter_id: i64,
+        position: Vec3,
+    },
     /// The answer to an order to fighter squadrons: for each `None` when it took the order, the reason when it did not.
-    FighterResults { session: SessionId, command: u8, results: Vec<(i64, Option<&'static str>)> },
+    FighterResults {
+        session: SessionId,
+        command: u8,
+        results: Vec<(i64, Option<&'static str>)>,
+    },
     /// A squadron out in space lost members: its size now (the squadron is never told a size of zero, its destruction is told instead).
-    FighterSize { session: SessionId, fighter_id: i64, size: i32 },
+    FighterSize {
+        session: SessionId,
+        fighter_id: i64,
+        size: i32,
+    },
     /// An ECM burst reached the ships about it (not cloaked ones): the ship that runs it, and each ship reached with whether its roll jammed it.
-    EcmBurst { session: SessionId, ship_id: i64, reached: Vec<(i64, bool)> },
+    EcmBurst {
+        session: SessionId,
+        ship_id: i64,
+        reached: Vec<(i64, bool)>,
+    },
     /// A pilot's smartbomb hit the ships in its blast; the host records each player victim for Crimewatch.
-    SmartbombHit { session: SessionId, ship_id: i64, module_id: i64, targets: Vec<(i64, i64, i32)> },
+    SmartbombHit {
+        session: SessionId,
+        ship_id: i64,
+        module_id: i64,
+        targets: Vec<(i64, i64, i32)>,
+    },
     /// The answer to an order to drones: for each drone `None` when it took the order, the reason when it did not.
-    DroneResults { session: SessionId, command: u8, results: Vec<(i64, Option<&'static str>)> },
+    DroneResults {
+        session: SessionId,
+        command: u8,
+        results: Vec<(i64, Option<&'static str>)>,
+    },
     /// A completed drone work cycle waiting for authoritative inventory/cargo settlement by the host.
     DroneWorkCycle {
         session: SessionId,
@@ -535,7 +677,10 @@ pub enum Out {
         war_faction_id: i64,
     },
     /// A Sim-owned damageable entity left the scene without a death event.
-    SimDamageableEntityRemoved { solar_system_id: i32, entity_id: i64 },
+    SimDamageableEntityRemoved {
+        solar_system_id: i32,
+        entity_id: i64,
+    },
     /// A work cycle of a mining laser or a salvager ended with its target there: the host decides its outcome, and the module waits (ADR 0013).
     ModuleWorkCycle {
         session: SessionId,
@@ -560,9 +705,16 @@ pub enum Out {
         recipients: Vec<i64>,
     },
     /// An effect of a module ended (once per end): the host clears it from the ship it sends (`reason` is `Ending::wire_reason`, FP-C1).
-    ModuleEnded { session: SessionId, module_id: i64, reason: u8 },
+    ModuleEnded {
+        session: SessionId,
+        module_id: i64,
+        reason: u8,
+    },
     /// An offensive module effect is still running; the host uses this heartbeat to bound stale Crimewatch activity after a lost end event.
-    ModuleActivityRefresh { session: SessionId, module_id: i64 },
+    ModuleActivityRefresh {
+        session: SessionId,
+        module_id: i64,
+    },
     /// A targeting order the scene refused, with what the client is told about the target.
     TargetRefused {
         session: SessionId,
@@ -591,6 +743,7 @@ impl Out {
             | Out::TetherChanged { session, .. }
             | Out::ShipForceFieldHarmonic { session, .. }
             | Out::Refused { session, .. }
+            | Out::ActivationRefused { session, .. }
             | Out::Targets { session, .. }
             | Out::ChargeSpent { session, .. }
             | Out::ChargeAdjusted { session, .. }

@@ -13,7 +13,7 @@ public static class AbyssalErrorAdapter
         Console.Error.WriteLine($"eve-host: abyssal.rule_refused code={(int)error.Code} gate={(isGateActivation ? 1 : 0)}");
 
         if (error.Code == AbyssalRuleCode.AdmissionConflict)
-            return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("An Abyssal run is already active.")));
+            return ClientError(1); // abyss.error.Error.ABYSS_CONTENT_ACTIVE
 
         if (isGateActivation && error.Code is AbyssalRuleCode.GateLocked or AbyssalRuleCode.InvalidGate)
             return MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This gate cannot be activated.")));
@@ -41,10 +41,7 @@ public static class AbyssalErrorAdapter
     }
 
     public static MachoWrappedException SecurityRestricted() =>
-        MachoErrors.ThrowUserError(
-            "CustomNotify",
-            ("notify", new PyStr("Only Tranquil (Tier 0) Abyssal filaments can be activated in 0.9 or 1.0 security systems."))
-        );
+        ClientError(36); // abyss.error.Error.VERY_SECURE_SYSTEM_DISALLOWED
 
     public static MachoWrappedException ClientError(int clientErrorCode, params PyValue[] args)
     {

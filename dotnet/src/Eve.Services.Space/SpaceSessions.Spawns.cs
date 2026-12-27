@@ -123,7 +123,7 @@ public sealed partial class SpaceSessions : ISpaceSpawns
             catch (SimUnavailableException error)
             {
                 _log?.Invoke($"spawned ship {shipId} could not be removed: {error.Message}");
-                throw Notify("Space is not available right now. Try again in a moment.");
+                throw;
             }
             _spawned.TryRemove(shipId, out _);
             _npcShips.TryRemove(shipId, out _);

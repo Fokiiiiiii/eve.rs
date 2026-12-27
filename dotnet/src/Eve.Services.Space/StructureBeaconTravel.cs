@@ -69,9 +69,9 @@ public sealed class StructureBeaconTravel
                 checked((int)beacon.SolarSystemId),
                 call.BoundObjectId,
                 call.Cancellation),
-            "CmdBridgeToStructureBeacon" => await (_bridge ?? throw Notice("Structure cyno bridging is not available."))(
+            "CmdBridgeToStructureBeacon" => await (_bridge ?? throw new InvalidOperationException("The cynosural bridge provider is missing."))(
                 call, structureId, beacon),
-            "CmdGroupJumpToStructureBeacon" => await (_groupJump ?? throw Notice("Structure group jumps are not available."))(
+            "CmdGroupJumpToStructureBeacon" => await (_groupJump ?? throw new InvalidOperationException("The conduit travel provider is missing."))(
                 call, structureId, beacon),
             _ => PyNone.Instance,
         };

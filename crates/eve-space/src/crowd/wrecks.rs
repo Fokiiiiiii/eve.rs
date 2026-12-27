@@ -47,7 +47,13 @@ impl Scene {
             .collect()
     }
 
-    fn update_container_anchor(&mut self, id: i64, anchor: ContainerAnchor, position: Vec3, now: i64) -> Vec<Out> {
+    fn update_container_anchor(
+        &mut self,
+        id: i64,
+        anchor: ContainerAnchor,
+        position: Vec3,
+        now: i64,
+    ) -> Vec<Out> {
         let wreck = self.wrecks.get_mut(&id).expect("container exists");
         if wreck.anchor == anchor {
             return Vec::new();
@@ -79,10 +85,12 @@ impl Scene {
             ));
         }
         if !actions.is_empty() {
-            out.extend(self.wreck_view_sessions()
-                .into_iter()
-                .filter(|observer| self.sees_wreck(*observer, id))
-                .map(|watcher| Self::update(watcher, actions.clone())));
+            out.extend(
+                self.wreck_view_sessions()
+                    .into_iter()
+                    .filter(|observer| self.sees_wreck(*observer, id))
+                    .map(|watcher| Self::update(watcher, actions.clone())),
+            );
         }
         out
     }

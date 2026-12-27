@@ -44,7 +44,7 @@ internal sealed partial class CharacterServicesComposition
         CancellationToken cancellationToken)
     {
         if (spaceSessions?.JumpDrive is not { } jumpDrive)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Your jump drive is not available.")));
+            throw new InvalidOperationException("The jump drive provider is missing.");
         return jumpDrive.JumpToStructureBeaconAsync(session, structureId, typeId, solarSystemId, boundObjectId, cancellationToken);
     }
 
@@ -52,7 +52,7 @@ internal sealed partial class CharacterServicesComposition
         ServiceCall call, long structureId, Eve.Services.Space.StructureBeaconInfo beacon)
     {
         if (spaceSessions?.Bridges is not { } bridges)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Structure cyno bridging is not available.")));
+            throw new InvalidOperationException("The cynosural bridge provider is missing.");
         await bridges.OpenStructureAsync(
             call.Session, structureId, beacon.TypeId, checked((int)beacon.SolarSystemId), call.Cancellation);
         return PyBool.True;
@@ -62,7 +62,7 @@ internal sealed partial class CharacterServicesComposition
         ServiceCall call, long structureId, Eve.Services.Space.StructureBeaconInfo beacon)
     {
         if (spaceSessions?.Conduits is not { } conduits)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Structure group jumps are not available.")));
+            throw new InvalidOperationException("The conduit travel provider is missing.");
         return await conduits.GroupJumpToStructureBeaconAsync(
             call.Session, structureId, beacon.TypeId, checked((int)beacon.SolarSystemId), call.BoundObjectId, call.Cancellation);
     }

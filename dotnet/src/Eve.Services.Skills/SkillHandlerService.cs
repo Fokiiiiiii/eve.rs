@@ -270,7 +270,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
         var duration = world.Get(itemId, BoosterDurationAttributeId);
         if (!double.IsFinite(duration) || duration <= 0)
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("This booster has no valid SDE duration.")));
+            throw new InvalidOperationException("The booster has no valid duration in dogma.");
         }
         var sideEffects = new List<int>();
         foreach (var effectId in boosterType.EffectIds)

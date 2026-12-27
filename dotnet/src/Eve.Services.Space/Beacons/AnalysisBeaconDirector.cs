@@ -67,7 +67,6 @@ public sealed class AnalysisBeaconDirector
     private readonly Action<ClientSession, CharacterEnergyState>? _characterEnergyChanged;
     private readonly SemaphoreSlim _interferenceNotifications = new(1);
     public Action<int, double, long>? InterferenceChanged { get; init; }
-    public Func<long, ClientSession?>? OwnerSession { get; init; }
 
     public AnalysisBeaconDirector(
         NpgsqlDataSource source, string schema, AnalysisBeaconRules rules, DurableScheduler scheduler, EventBus bus, ISimulation sim, CharacterShips ships,
@@ -633,7 +632,7 @@ public sealed class AnalysisBeaconDirector
         var id = damage.StructureId;
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await _store.GetAsync(connection, transaction, id, forUpdate: true, cancellationToken) is not { Outcome: not ("expired" or "destroyed") } row ||
+        if (await _store.GetAsync(connection, transaction, id, forUpdate: true, cancellationToken) is not { Outcome: not ("expired" or "destroyed") } ||
             await _deployed.LockAndGetAsync(connection, transaction, id, cancellationToken) is not { Kind: Kind } record)
             return;
         if (hit.Hull > 0)
@@ -656,8 +655,6 @@ public sealed class AnalysisBeaconDirector
 
         _spawner.Remove(drones);
         await _sim.RemoveDeployedAsync(id, cancellationToken);
-        OwnerSession?.Invoke(row.OwnerId)?.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
-            new PyDict([new(new PyStr("notify"), new PyStr("Your CONCORD Rogue Analysis Beacon was destroyed."))]));
     }
 
     /// <summary>Restore the beacon's slim state and combat layers together before the entering pilot sees the scene.</summary>

@@ -47,7 +47,7 @@ public sealed partial class SpaceSessions
             // A simulation restart drops its in-memory scenes. There cannot be an unpiloted ball to remove until
             // the subsequent SimEnter rebuilds that scene from this durable pose.
             if (removed.Error is not null && !removed.Error.Equals("SCENE_NOT_LOADED", StringComparison.Ordinal))
-                throw Notify("Space is not available right now. Try again in a moment.");
+                throw new InvalidOperationException($"The simulation could not restore the combat-logoff hull: {removed.Error}.");
             return gate;
         }
         catch

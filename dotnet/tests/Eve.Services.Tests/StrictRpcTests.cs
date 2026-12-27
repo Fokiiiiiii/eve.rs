@@ -136,12 +136,12 @@ public class StrictRpcTests
         var packet = sink.Sent.Single();
         Assert.Equal(ErrorResponse, KindOf(packet));
         var text = Ascii(packet);
-        Assert.Contains("eveexceptions.UserError", text);
-        Assert.Contains("InvalidOperationException: boom went the handler", text);
+        Assert.Contains(MachoErrors.RuntimeErrorClass, text);
+        Assert.DoesNotContain("boom went the handler", text);
         // the log has the same id, the call summary and the stack trace
         var correlation = Regex.Match(log, @"\[strict-rpc\] ([0-9a-f]{8}) ").Groups[1].Value;
         Assert.Matches("^[0-9a-f]{8}$", correlation);
-        Assert.Contains($"Server error {correlation}:", text);
+        Assert.Contains(correlation, text);
         Assert.Contains("boomSvc.Boom args=[]", log);
         Assert.Contains("InvalidOperationException: boom went the handler", log);
         Assert.Contains("   at ", log);

@@ -38,7 +38,7 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
     private Eve.Services.Space.Waves.DungeonWaveDirector EditorDirector() => dungeonWavesDirector ??
-        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Dungeon storage is unavailable.")));
+        throw new InvalidOperationException("The dungeon editor provider is missing.");
 
     private static IReadOnlyList<DungeonEditorRoom> EditorRooms(Eve.Dungeons.DungeonDesign design) =>
         [.. design.Rooms.Select(room => new DungeonEditorRoom(room.Id, room.Name,

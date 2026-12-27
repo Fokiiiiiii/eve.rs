@@ -5,7 +5,6 @@ using Eve.Marshal;
 using Eve.Market;
 using Eve.Wallet;
 using Eve.Ships;
-using Npgsql;
 
 namespace Eve.Services.Market;
 
@@ -13,15 +12,8 @@ namespace Eve.Services.Market;
 public sealed partial class MarketProxyService(MarketStore store,MarketTrading trading,MarketTopology topology,
     PgCharacterStore characters,Eve.Corporations.CorporationStore corporations,WalletTransactions wallets,MarketCatalog catalog,Func<long> now,
     MarketExpiryWorker expiry,PgItemStore items,ItemTypeCatalog itemTypes,CharacterSessions? characterSessions=null,
-    Func<IReadOnlyList<ItemChanged>,ClientSession?,Task>? corporationInventoryObservers=null) : IServiceExceptionMapper
+    Func<IReadOnlyList<ItemChanged>,ClientSession?,Task>? corporationInventoryObservers=null)
 {
-    private const string MarketUnavailableMessage = "Market is currently offline, elysian says sorry!";
-
-    public MachoError? MapException(Exception exception) =>
-        exception is NpgsqlException ? MarketUnavailable().Error : null;
-
-    private static MachoWrappedException MarketUnavailable() =>
-        MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr(MarketUnavailableMessage)));
     private static long Integer(PyValue v,long fallback = 0) => v switch
     {
         PyInt n => n.Value,
@@ -88,6 +80,8 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         "MARKET_BULK_ARGUMENT_INVALID" => MachoErrors.ThrowUserError(error.Code),
         "MktBrokersFeeUnexpected2" => MachoErrors.ThrowUserError(error.Code,
             [.. error.Arguments.Select(argument => (argument.Name,(PyValue)Py.Number(Convert.ToDouble(argument.Value,System.Globalization.CultureInfo.InvariantCulture))))]),
+        "MARKET_ESCROW_INCONSISTENT" or "MARKET_SETTLEMENT_RECONCILIATION_REQUIRED" =>
+            throw new InvalidOperationException("Market settlement requires reconciliation.", error),
         "MARKET_MODIFY_TOO_SOON" => MachoErrors.ThrowUserError("CustomInfo",("info",new PyStr(
             $"That order was placed or modified less than five minutes ago; it can be modified in {Convert.ToInt64(error.Arguments[0].Value,System.Globalization.CultureInfo.InvariantCulture)} seconds."))),
         _ => MachoErrors.ThrowUserError("CustomInfo",("info",new PyStr(MarketErrorText(error.Code)))),
@@ -99,13 +93,11 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         "MARKET_VISIBILITY_REQUIRED" => "Your Visibility skill does not allow a buy order with that range.",
         "MARKET_ORDER_LIMIT" => "You have reached your limit of open market orders.",
         "MARKET_ITEM_CUSTODY_INVALID" => "The items to sell are not in this station's hangar.",
-        "MARKET_ESCROW_INCONSISTENT" => "The order's escrow does not match its book, so nothing was changed.",
         "MARKET_ORDER_NOT_ACTIVE" => "That order is no longer active.",
         "MARKET_ORDER_NOT_FOUND" => "That order does not exist.",
         "MARKET_ORDER_ACCESS_DENIED" => "You may not change that order.",
         "MARKET_ORDER_NOT_EXPIRED" => "That order has not expired yet.",
         "MARKET_OPERATION_CONFLICT" => "The same request was sent with different terms.",
-        "MARKET_SETTLEMENT_RECONCILIATION_REQUIRED" => "The market could not settle that trade, so nothing was changed.",
         "MARKET_STATION_NOT_FOUND" => "That station has no market.",
         "CHARACTER_NOT_FOUND" => "The character is not known to the market.",
         "INVALID_MARKET_PRICE" => "That price is not a valid order price.",
@@ -153,7 +145,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     public async ValueTask<PyValue> StartupCheck(ServiceCall call)
     {
         if (!await store.IsReadyAsync(call.Cancellation))
-            throw MarketUnavailable();
+            throw new InvalidOperationException("The market store is unavailable.");
         return PyNone.Instance;
     }
 

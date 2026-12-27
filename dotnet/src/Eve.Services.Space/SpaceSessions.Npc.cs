@@ -156,7 +156,7 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"{what}: {error.Message}");
             // a link that is down is a scene that is not there (yet): a caller that waits for the scene waits for the link too
             sceneUnavailable?.Invoke();
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         catch (OperationCanceledException) when (tracked)
         {
@@ -283,7 +283,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"ESS range query of session {session.SessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         if (!measured.Accepted || measured.Distance is not { } distance)
         {
@@ -1430,7 +1430,7 @@ public sealed partial class SpaceSessions
     }
 
     /// <summary>Spawns the configured CONCORD response fleet around an active criminal and schedules the ship loss after the response ships engage.</summary>
-    /// <summary>One order about a pilot's modules or targets is asked of the simulation at a time (the answers are matched by what was asked); an unreachable simulation is a message the client shows.</summary>
+    /// <summary>Serializes a pilot's module and targeting orders so responses match their requests.</summary>
     private async Task<CommandReply> AskSimAsync(ulong id, Func<Task<CommandReply>> ask, ClientSession session)
     {
         var gate = _targeting.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
@@ -1442,7 +1442,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"modules of session {session.SessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         finally
         {

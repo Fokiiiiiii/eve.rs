@@ -530,7 +530,11 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             case SimDirectionalTargets:
                 Unmatched(message); break; // nobody is waiting for it
             case SimRefused refused when TryTakeCommandReply((refused.SessionId, refused.Command), out var refusing):
-                refusing.TrySetResult(new CommandReply(false, 0, refused.Reason));
+                refusing.TrySetResult(new CommandReply(false, 0, refused.Reason)
+                {
+                    Reactivation = refused.Reactivation,
+                    CloakBlockingModuleType = refused.CloakBlockingModuleType,
+                });
                 break;
             case SimAccepted { Command: SimCommands.DepartNpcIfNotTackled }:
             case SimRefused { Command: SimCommands.DepartNpcIfNotTackled }:

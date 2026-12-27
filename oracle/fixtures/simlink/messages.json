@@ -15,6 +15,25 @@
    "hex": "0700000002820004000000"
   },
   {
+   "name": "module reactivation refusal",
+   "kind": "Refused",
+   "sessionId": "7",
+   "command": 17,
+   "reason": "MODULE_REACTIVATING",
+   "elapsedMs": "12500",
+   "remainingMs": "17000",
+   "hex": "2f0000000b07000000000000001113004d4f44554c455f524541435449564154494e47d4300000000000006842000000000000"
+  },
+  {
+   "name": "cloak blocked by an active module",
+   "kind": "Refused",
+   "sessionId": "7",
+   "command": 17,
+   "reason": "CLOAK_MODULE_ACTIVE",
+   "blockingModuleType": 21857,
+   "hex": "230000000b0700000000000000111300434c4f414b5f4d4f44554c455f41435449564561550000"
+  },
+  {
    "name": "partial incursion control",
    "kind": "IncursionPenalty",
    "systemId": 30000001,

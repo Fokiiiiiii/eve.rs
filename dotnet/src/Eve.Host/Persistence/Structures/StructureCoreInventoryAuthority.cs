@@ -101,7 +101,7 @@ internal sealed class StructureCoreInventoryAuthority(
             }
             installed = installed with { OwnerId = corporationId, LocationId = structureId, Flag = ItemFlags.StructureDeed, Quantity = 1, Singleton = true };
             if (await timers.ApplyAsync(connection, transaction, structureId, new CoreInserted(), cancellationToken) is not { Changed: true, Refusal: null })
-                throw Notify("The Quantum Core could not be installed.");
+                throw new InvalidOperationException("The structure state did not accept the locked Quantum Core installation.");
             if (!IsDockedAt(session, structureId))
                 throw Notify("You must be docked at the structure to install a Quantum Core.");
             if (session.CharacterId != characterId || CorporationOf(session) != corporationId)

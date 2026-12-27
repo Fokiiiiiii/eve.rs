@@ -51,7 +51,7 @@ public sealed partial class ShipService(
     public async ValueTask<PyValue> ResetDirtTimestamp(ServiceCall call)
     {
         if (shipDirts is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Ship dirt storage is unavailable.")));
+            throw new InvalidOperationException("The ship dirt provider is missing.");
         if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0 || call.Session.GetInt("shipid") != shipId)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Ship dirt cannot be reset in this session.")));
         var now = CurrentFileTime();
@@ -133,8 +133,7 @@ public sealed partial class ShipService(
         _ => true,
     };
 
-    private static MachoWrappedException ConfigurationUnavailable() => MachoErrors.ThrowUserError(
-        "CustomNotify", ("notify", new PyStr("Ship configuration storage is unavailable.")));
+    private static InvalidOperationException ConfigurationUnavailable() => new("The ship configuration provider is missing.");
 
     /// <summary>The proxy node serves every ship object.</summary>
     [Method("MachoResolveObject")]
@@ -429,7 +428,7 @@ public sealed partial class ShipService(
                 ? await space.BoardAsync(call.Session, shipId, currentShipId, call.Cancellation)
                 : throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (containers is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Unable to use this ship maintenance bay.")));
+            throw new InvalidOperationException("The ship maintenance bay provider is missing.");
         return await containers.BoardStoredShipAsync(call.Session, sourceId, shipId, call.Cancellation);
     }
 

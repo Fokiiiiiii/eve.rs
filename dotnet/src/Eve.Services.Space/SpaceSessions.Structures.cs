@@ -53,7 +53,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"docking of session {session.SessionId} at structure {structureId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         if (reply.Accepted)
             return;

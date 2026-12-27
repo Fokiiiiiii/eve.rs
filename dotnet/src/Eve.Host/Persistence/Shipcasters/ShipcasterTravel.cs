@@ -116,7 +116,8 @@ internal sealed class ShipcasterTravel(
             throw Notify(RegularFailure);
 
         var result = await (space ?? throw Notify(RegularFailure)).StructureJumpAsync(
-            call.Session, launcher.ItemId, target.SolarSystemId, target.LandingPadId, call.BoundObjectId, call.Cancellation);
+            call.Session, launcher.ItemId, target.SolarSystemId, target.LandingPadId, call.BoundObjectId, call.Cancellation,
+            shipcaster: true);
         state.Accepted = request with
         {
             DestinationSystemId = target.SolarSystemId,
@@ -156,7 +157,7 @@ internal sealed class ShipcasterTravel(
                     if (!await store.CompleteStarterJumpAsync(pilot.CharacterId, now(), cancellationToken).ConfigureAwait(false))
                         throw new InvalidOperationException("The accepted starter shipcaster jump lost its persistent claim.");
                     completed = true;
-                });
+                }, shipcaster: true);
             state.Accepted = request with
             {
                 DestinationSystemId = destinationSystemId,

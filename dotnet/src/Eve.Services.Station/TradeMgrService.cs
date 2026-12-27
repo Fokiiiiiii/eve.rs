@@ -57,7 +57,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
             throw Notify("Both pilots must be docked in the same station or structure to trade.");
 
         if (trades is null)
-            throw Notify("Direct trading is not available.");
+            throw new InvalidOperationException("The trade authority provider is missing.");
         var solarSystem = initiator.GetInt("solarsystemid2") ?? initiator.GetInt("solarsystemid") ?? target.GetInt("solarsystemid2") ?? target.GetInt("solarsystemid") ?? 0;
         TradeView view;
         try
@@ -499,7 +499,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
 
     private async Task<ItemRow> RowAsync(Item item, CancellationToken cancellationToken)
     {
-        if (types is null) throw Notify("Direct trading is not available.");
+        if (types is null) throw new InvalidOperationException("The trade item type provider is missing.");
         var type = await types.GetAsync(item.TypeId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"the item type {item.TypeId} is not in the static data");
         return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Singleton ? -1 : item.Quantity, type.GroupId, type.CategoryId);

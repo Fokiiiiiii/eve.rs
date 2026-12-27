@@ -1041,7 +1041,8 @@ public sealed class ContractReadModelTests
 
             var refused = await Assert.ThrowsAsync<Eve.Services.Core.ContractUserErrorException>(() =>
                 writer.CreateContractAsync(Request(1, 1), CancellationToken.None).AsTask());
-            Assert.Equal("CustomInfo", refused.Message);
+            Assert.Equal("ConTooManyContractsMax", refused.Message);
+            Assert.Equal(("max", (Eve.Marshal.PyValue)new Eve.Marshal.PyInt(1)), Assert.Single(refused.Values));
             Assert.Equal(3, (await itemStore.GetAsync(itemId, CancellationToken.None))!.Quantity);
             await using (var read = source.CreateCommand($"SELECT count(*) FROM {contractsSchema}.contract_records"))
                 Assert.Equal(1L, (long)(await read.ExecuteScalarAsync())!);

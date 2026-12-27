@@ -57,7 +57,7 @@ internal sealed partial class CharacterServicesComposition
                 async (call, item, facilityBallId, cancellationToken) =>
                 {
                     if (spaceContainers is null)
-                        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new Eve.Marshal.PyStr(Eve.Host.InSpaceCompressionMgrRpcService.UnavailableNotice)));
+                        throw new InvalidOperationException("The in-space compression provider is missing.");
                     var made = await spaceContainers.CompressInSpaceAsync(call.Session, item, facilityBallId, cancellationToken);
                     return new Eve.Host.SpaceCompressionResult(
                         made.SourceItemId, made.SourceTypeId, made.SourceQuantity, made.OutputItemId, made.OutputTypeId, made.OutputQuantity);

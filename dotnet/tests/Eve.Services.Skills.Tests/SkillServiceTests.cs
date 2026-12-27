@@ -593,7 +593,12 @@ public class SkillHandlerTests
 
         Task<PyValue> Extract() => Rig.CallAsync(rig.Handler, session, "ExtractSkills", new PyLong(extractor),
             new PyDict([new(new PyInt(selectedType), new PyInt(500_000))]));
-        await Assert.ThrowsAsync<MachoWrappedException>(Extract);
+        var lowPoints = await Assert.ThrowsAsync<MachoWrappedException>(Extract);
+        Assert.Equal("SkillExtractionNotEnoughSP", lowPoints.Error.UserErrorMessage);
+        var args = ((PyTuple)((PyTuple)((PyObjectEx)lowPoints.Error.Payload).Header).Items[1]).Items;
+        Assert.Equal(new PyInt(5_500_000), Assert.IsType<PyDict>(args[1]).Entries.Single(entry => entry.Key == new PyStr("limit")).Value);
+        Assert.Equal(new PyInt(extractorType), Assert.IsType<PyDict>(args[1]).Entries.Single(entry => entry.Key == new PyStr("extractor")).Value);
+        Assert.NotNull(await rig.ItemStore.GetAsync(extractor));
         rig.Wait(TimeSpan.FromMinutes(1));
         Assert.IsType<PyNone>(await Extract());
         var saved = await rig.Store.ForCharacterAsync(character);

@@ -60,7 +60,7 @@ public sealed class TradeMgrRpcTests
     }
 
     [Fact]
-    public async Task InitiateTrade_without_a_trade_store_says_so_to_the_pilot()
+    public async Task InitiateTrade_without_a_trade_store_fails_internally()
     {
         var sessions = new CharacterSessions();
         var initiator = Session(1001, stationId: 600001);
@@ -69,15 +69,13 @@ public sealed class TradeMgrRpcTests
         sessions.Enter(1002, target);
         IService service = new TradeMgrService(sessions);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await service.CallAsync(new ServiceCall
             {
                 Method = "InitiateTrade",
                 Args = [new PyInt(1002)],
                 Session = initiator,
             }));
-
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
     }
 
     [Fact]

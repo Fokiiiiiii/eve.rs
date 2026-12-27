@@ -38,8 +38,7 @@ public class LpStoreMgrServiceTests
                 : Task.FromResult<IReadOnlyList<LpStoreOffer>>([]);
         var call = Call("GetAvailableOffersFromCorp", new ClientSession(new Sink()) { CharacterId = Character }, new PyInt(Corporation));
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        await Assert.ThrowsAsync<LpStoreCatalogUnavailableException>(() => service.CallAsync(call).AsTask());
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(call)).Items);
         Assert.Equal(2, attempts);
     }

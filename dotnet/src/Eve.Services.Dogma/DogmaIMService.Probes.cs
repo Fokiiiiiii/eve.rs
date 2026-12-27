@@ -20,7 +20,7 @@ public sealed partial class DogmaIMService
         var count = (int)Math.Clamp(IdOf(call.Arg(1)) ?? 1, 1, 1000);
         if (probes is null)
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Scanner probes are not wired on this server.")));
+            throw new InvalidOperationException("The scanner probe provider is missing.");
         }
         await probes.LaunchAsync(call.Session, moduleId, count, call.Cancellation);
         return None;

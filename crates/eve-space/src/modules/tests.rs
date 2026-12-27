@@ -4513,8 +4513,11 @@ fn a_second_cloak_device_is_refused_while_the_ship_is_cloaked() {
 #[test]
 fn a_cloak_is_refused_while_a_module_that_cannot_be_deactivated_early_runs() {
     let (mut scene, t) = crowd();
-    let held =
-        Effect { rules: Rules { disallow_early_deactivation: true, ..Default::default() }, ..afterburner() };
+    let held = Effect {
+        module_type: 123,
+        rules: Rules { disallow_early_deactivation: true, ..Default::default() },
+        ..afterburner()
+    };
     assert!(accepted(&scene.activate(A, held, t)));
     let cloak = Effect {
         module_id: MODULE + 500,
@@ -4523,7 +4526,10 @@ fn a_cloak_is_refused_while_a_module_that_cannot_be_deactivated_early_runs() {
     };
     assert_eq!(
         scene.activate(A, cloak.clone(), t),
-        [Out::Refused { session: A, command: 17, reason: "CLOAK_MODULE_ACTIVE" }]
+        [Out::ActivationRefused {
+            session: A,
+            detail: crate::link::ActivationRefusal::CloakBlocked { module_type: 123 },
+        }]
     );
     scene.deactivate(A, MODULE, t + SECOND);
     poll_until(&mut scene, t + SECOND, 15.0);
@@ -4572,9 +4578,13 @@ fn a_module_with_a_reactivation_delay_waits_after_it_stops() {
     assert!(accepted(&scene.activate(A, cloaking.clone(), t)));
     scene.deactivate(A, MODULE + 520, t + SECOND);
     poll_until(&mut scene, t + SECOND, 15.0);
+    let &(_, stopped, _) = scene.pilots[&A].modules.reactivation.first().unwrap();
     assert_eq!(
-        scene.activate(A, cloaking.clone(), t + 20 * SECOND),
-        [Out::Refused { session: A, command: 17, reason: "MODULE_REACTIVATING" }]
+        scene.activate(A, cloaking.clone(), stopped + 12 * SECOND + SECOND / 2),
+        [Out::ActivationRefused {
+            session: A,
+            detail: crate::link::ActivationRefusal::Reactivating { elapsed_ms: 12_500, remaining_ms: 17_500 },
+        }]
     );
     assert!(
         accepted(&scene.activate(A, cloaking, t + 60 * SECOND)),

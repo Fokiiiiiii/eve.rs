@@ -142,12 +142,11 @@ public sealed partial class AccessGroupBookmarkMgrService(BookmarkStore store, F
     }
 
     /// <summary>
-    /// Bookmarks the ship's place in space: the place needs the space scene, which the bookmark store does not read. Refused with the notice
-    /// rather than answered with a made-up place.
+    /// An in-space bookmark requires the scene's position provider.
     /// </summary>
     [Method("BookmarkLocation")]
     public ValueTask<PyValue> BookmarkLocation(ServiceCall call) =>
-        throw Notify("Bookmarks of places in space are not available on this server.");
+        throw new NotSupportedException("In-space bookmark placement is unsupported by this provider.");
 
     [Method("UpdateBookmark")]
     public async ValueTask<PyValue> UpdateBookmark(ServiceCall call)

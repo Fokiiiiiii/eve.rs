@@ -177,8 +177,6 @@ public class ModuleOrderTests
         Assert.True(blockedValues.ContainsKey("moduleName"));
 
         Assert.Equal("An active industrial core is required to activate that module.", await Said("ACTIVE_INDUSTRIAL_CORE_REQUIRED"));
-        Assert.Equal("You cannot activate a cloaking device while a module that cannot be deactivated early is still running.", await Said("CLOAK_MODULE_ACTIVE"));
-        Assert.Equal("1MN Civilian Afterburner cannot be reactivated yet.", await Said("MODULE_REACTIVATING"));
         // the reference's wording (moduleOperation.js): the microwarpdrive is held by a scrambler, and a module too damaged to start says so
         Assert.Equal("That module cannot be activated while you are warp scrambled.", await Said("MICROWARPDRIVE_BLOCKED"));
         Assert.Equal("1MN Civilian Afterburner is too damaged to activate.", await Said("MODULE_INCAPACITATED"));
@@ -214,13 +212,30 @@ public class ModuleOrderTests
         Assert.Empty(values);
     }
 
+    [Fact]
+    public void Activation_errors_carry_the_blocking_module_and_the_simulation_cooldown()
+    {
+        var cloak = ModuleResult.Refusal("CLOAK_MODULE_ACTIVE", 11577) with { CloakBlockingModuleType = 21857 };
+        var (cloakKey, cloakValues) = UserError(ModuleRefusals.Of(cloak, starting: true));
+        Assert.Equal("CantCloakModuleActive", cloakKey);
+        Assert.Equal(Py.Tuple(new PyInt(4), new PyInt(21857)), Assert.Single(cloakValues).Value);
+        Assert.Contains("module", cloakValues.Keys);
+
+        var cooldown = ModuleResult.Refusal("MODULE_REACTIVATING", 11577) with { Reactivation = (Module, 12_500, 17_000) };
+        var (cooldownKey, cooldownValues) = UserError(ModuleRefusals.Of(cooldown, starting: true));
+        Assert.Equal("ModuleReactivationDelayed2", cooldownKey);
+        Assert.Equal(4, cooldownValues.Count);
+        Assert.Equal(Py.Tuple(new PyInt(4), new PyInt(11577)), cooldownValues["item"]);
+        Assert.Equal(new PyReal(17), cooldownValues["delay"]);
+        Assert.Equal(new PyLong(Module), cooldownValues["itemID"]);
+        Assert.Equal(new PyLong(12_500), cooldownValues["timeSinceLastStop"]);
+    }
+
     [PgFact]
-    public async Task Stopping_what_is_not_running_is_a_message_that_names_the_module()
+    public async Task Unclassified_stop_failures_keep_their_existing_wire_errors()
     {
         var (rig, session, oid) = await InSpaceAsync();
         await using var _ = rig;
-        var (name, values) = await RefusedAsync(rig, session, oid, ModuleResult.Refusal("MODULE_NOT_ACTIVE", 21857, "1MN Civilian Afterburner"), starting: false);
-        Assert.Equal(("CustomNotify", "1MN Civilian Afterburner is not active."), (name, ((PyStr)values["notify"]).Value));
         var (other, otherValues) = await RefusedAsync(rig, session, oid, ModuleResult.Refusal("SOMETHING", 21857, "1MN Civilian Afterburner"), starting: false);
         Assert.Equal(("CustomNotify", "Failed to deactivate 1MN Civilian Afterburner."), (other, ((PyStr)otherValues["notify"]).Value));
         Assert.Equal("DeniedShipChanged", (await RefusedAsync(rig, session, oid, ModuleResult.Refusal("MODULE_NOT_FOUND"), starting: false)).Name);

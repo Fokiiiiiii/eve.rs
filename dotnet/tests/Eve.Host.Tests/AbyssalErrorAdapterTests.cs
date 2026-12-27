@@ -38,17 +38,15 @@ public sealed class AbyssalErrorAdapterTests
 
 
     [Fact]
-    public void Admission_conflict_uses_the_reference_custom_notification()
+    public void Admission_conflict_uses_the_clients_active_encounter_error()
     {
         var error = AbyssalErrorAdapter.FromRule(
             new AbyssalRuleException(AbyssalRuleCode.AdmissionConflict, "run already active"),
             isGateActivation: false);
 
         var payload = MachoErrors.UserErrorPayload(
-            "CustomNotify",
-            [new KeyValuePair<PyValue, PyValue>(
-                new PyStr("notify"),
-                new PyStr("An Abyssal run is already active."))]);
+            "AbyssError",
+            [new(new PyStr("errors"), PyList.Of(Py.Tuple(new PyInt(1), new PyTuple([]))))]);
         Assert.Equal(payload, error.Error.Payload);
     }
 
@@ -87,12 +85,9 @@ public sealed class AbyssalErrorAdapterTests
     {
         var error = AbyssalErrorAdapter.SecurityRestricted();
 
-        Assert.Equal(
-            MachoErrors.UserErrorPayload(
-                "CustomNotify",
-                [new KeyValuePair<PyValue, PyValue>(
-                    new PyStr("notify"),
-                    new PyStr("Only Tranquil (Tier 0) Abyssal filaments can be activated in 0.9 or 1.0 security systems."))]),
-            error.Error.Payload);
+        var payload = MachoErrors.UserErrorPayload(
+            "AbyssError",
+            [new(new PyStr("errors"), PyList.Of(Py.Tuple(new PyInt(36), new PyTuple([]))))]);
+        Assert.Equal(payload, error.Error.Payload);
     }
 }

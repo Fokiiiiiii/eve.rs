@@ -100,15 +100,11 @@ public partial class HostServerTests
             entry => KeyName(entry.Key) == "restrictedTo" && entry.Value == PyNone.Instance);
 
         var unwiredBounty = await Call("GetMyBounties", 4);
-        AssertWrappedError(unwiredBounty, "eveexceptions.UserError", "CustomNotify");
-        Assert.Contains("Bounty service is not wired",
-            Encoding.Latin1.GetString(unwiredBounty.Payload.Span));
+        AssertWrappedError(unwiredBounty, Eve.Services.MachoErrors.RuntimeErrorClass, "bountyProxy.GetMyBounties");
 
         var unrestrictedSale = await Call(
             "SellKillRight", 5, new PyLong(1), new PyLong(10), PyNone.Instance);
-        AssertWrappedError(unrestrictedSale, "eveexceptions.UserError", "CustomNotify");
-        Assert.Contains("Kill-right service is not wired",
-            Encoding.Latin1.GetString(unrestrictedSale.Payload.Span));
+        AssertWrappedError(unrestrictedSale, Eve.Services.MachoErrors.RuntimeErrorClass, "bountyProxy.SellKillRight");
 
         foreach (var (method, callId) in new[]
                  {
@@ -117,9 +113,7 @@ public partial class HostServerTests
                  })
         {
             var unsupported = await Call(method, callId);
-            AssertWrappedError(unsupported, "eveexceptions.UserError", "CustomNotify");
-            Assert.Contains("GM bounty operations are not supported",
-                Encoding.Latin1.GetString(unsupported.Payload.Span));
+            AssertWrappedError(unsupported, Eve.Services.MachoErrors.RuntimeErrorClass, $"bountyProxy.{method}");
         }
     }
 }

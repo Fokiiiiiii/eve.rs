@@ -1425,6 +1425,15 @@ private static void WriteStructureDamageCorrelation(
                 w.U64(m.SessionId);
                 w.U8(m.Command);
                 w.Text(m.Reason);
+                if (m.Reactivation is { } cooldown)
+                {
+                    w.I64(cooldown.ElapsedMs);
+                    w.I64(cooldown.RemainingMs);
+                }
+                else if (m.CloakBlockingModuleType is { } moduleType)
+                {
+                    w.I32(moduleType);
+                }
                 break;
             case SimAccepted m:
                 w.U8(Kind.Accepted);

@@ -75,8 +75,7 @@ public sealed partial class PersistenceContractWriteModel(
         var counts = await PersistenceContractReadModel.CountOutstandingAsync(connection, transaction, _schema,
             ownerId, request.IsCorporationIssued, nowFileTime, cancellationToken);
         if ((internalAssignment ? counts.Total : counts.External) >= request.OutstandingLimit)
-            throw new ContractUserErrorException("CustomInfo", ("info", new Eve.Marshal.PyStr(
-                $"You have reached the maximum of {request.OutstandingLimit} outstanding contracts.")));
+            throw new ContractUserErrorException("ConTooManyContractsMax", ("max", new Eve.Marshal.PyInt(request.OutstandingLimit)));
         long contractId;
         await using (var command = new NpgsqlCommand($"""
             INSERT INTO {_schema}.contract_records

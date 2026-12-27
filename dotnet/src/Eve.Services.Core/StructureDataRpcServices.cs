@@ -43,10 +43,8 @@ public sealed class MoonExtractionsRpcService : IService
         if (!HasMethod(call.Method)) return PyNone.Instance;
         if (call.Method is "StartNewExtraction" or "FractureChunkWithStructure" or "CancelExtraction")
         {
-            // The client treats any return as success (schedulingSvc.py), so an unwired mutation must refuse by name.
             if (_mutationBackend is null)
-                throw MachoErrors.ThrowUserError("CustomNotify",
-                    ("notify", new PyStr("Moon extraction is not available on this server.")));
+                throw new InvalidOperationException("The moon extraction provider is missing.");
             var result = await _mutationBackend(call).ConfigureAwait(false);
             return call.Method == "StartNewExtraction" ? result : PyNone.Instance;
         }

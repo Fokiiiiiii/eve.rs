@@ -139,10 +139,7 @@ public sealed class PacketDispatcher
             if (traceRpc)
                 Console.Error.WriteLine($"[rpc-trace] unhandled session={session.SessionId} service=<none> method={call.Method} reason=missing-service-address");
             if (StrictRpc)
-            {
-                FailStrictly(packet, session, null, call, "unknown service", "the call names no service");
-                return true;
-            }
+                LogStrictFailure(session, null, call, "unknown service", "the call names no service");
             SendError(packet, MachoErrors.UserError("UnMachoDestination", ("what", new PyStr("The call has no destination."))), session, null);
             return true;
         }
@@ -174,13 +171,13 @@ public sealed class PacketDispatcher
                 return true;
             }
             if (StrictRpc)
+                LogStrictFailure(session, serviceName, call, "unknown service", serviceName);
+            else
             {
-                FailStrictly(packet, session, serviceName, call, "unknown service", serviceName);
-                return true;
+                if (traceRpc)
+                    Console.Error.WriteLine($"[rpc-trace] unhandled session={session.SessionId} service={serviceName} method={call.Method} reason=service-not-registered");
+                ReportUnroutable($"unknown service {serviceName} (method {call.Method})");
             }
-            if (traceRpc)
-                Console.Error.WriteLine($"[rpc-trace] unhandled session={session.SessionId} service={serviceName} method={call.Method} reason=service-not-registered");
-            ReportUnroutable($"unknown service {serviceName} (method {call.Method})");
             // The V24.01 server's answer to an unknown service: ServiceNotFound, wrapped (machoNetTransport.SessionCall).
             SendError(packet, MachoErrors.Wrapped(ServiceNotFoundClass, [new PyStr(serviceName)]), session, serviceName);
             return true;
@@ -191,11 +188,9 @@ public sealed class PacketDispatcher
             if (traceRpc)
                 Console.Error.WriteLine($"[rpc-trace] unhandled session={session.SessionId} service={service.Name} method={call.Method} reason=method-not-registered");
             if (StrictRpc)
-            {
-                FailStrictly(packet, session, service.Name, call, "unknown method", $"{service.Name}.{call.Method}");
-                return true;
-            }
-            ReportUnroutable($"unknown method {service.Name}.{call.Method}");
+                LogStrictFailure(session, service.Name, call, "unknown method", $"{service.Name}.{call.Method}");
+            else
+                ReportUnroutable($"unknown method {service.Name}.{call.Method}");
             // The V24.01 server's answer to a method it does not export: the AttributeError of getattr, wrapped
             // (ObjectCallGPCS.ObjectCall, then ExceptionWrapper.CallUp).
             SendError(packet, MachoErrors.Wrapped(AttributeErrorClass,
@@ -329,15 +324,10 @@ public sealed class PacketDispatcher
                 SendError(packet, refusal, session, service.Name);
                 return true;
             }
-            if (StrictRpc)
-            {
-                OnProblem?.Invoke($"{service.Name}.{call.Method}: {ex.Message}", ex);
-                FailStrictly(packet, session, service.Name, call, "unhandled exception", $"{ex.GetType().Name}: {ex.Message}", ex);
-                return true;
-            }
-            // Answered as the V24.01 server answers an unexpected exception: a wrapped error under an ID. The host logs
-            // the exception under the same ID; the client gets the ID and neither the message nor the stack.
-            var errorId = RpcDiagnostics.CorrelationId();
+            // ExceptionWrapper.CallUp reports the correlation ID and keeps the exception details in server logs.
+            var errorId = StrictRpc
+                ? LogStrictFailure(session, service.Name, call, "unhandled exception", $"{ex.GetType().Name}: {ex.Message}", ex)
+                : RpcDiagnostics.CorrelationId();
             OnProblem?.Invoke($"{service.Name}.{call.Method} [{errorId}]: {ex.GetType().Name}: {ex.Message}", ex);
             SendError(packet, MachoErrors.UnexpectedFailure(errorId, $"{service.Name}.{call.Method}"), session, service.Name);
             return true;
@@ -605,14 +595,14 @@ public sealed class PacketDispatcher
         }
     }
 
-    private void FailStrictly(MachoPacket packet, ClientSession session, string? serviceName, CallRequest call, string kind, string detail, Exception? error = null)
+    private static string LogStrictFailure(ClientSession session, string? serviceName, CallRequest call, string kind, string detail, Exception? error = null)
     {
         var correlation = RpcDiagnostics.CorrelationId();
         Console.Error.WriteLine(
             $"[strict-rpc] {correlation} session={session.SessionId} {kind}: {detail} at {serviceName ?? "<none>"}.{call.Method} args={RpcDiagnostics.Args(call.Args)}");
         if (error is not null)
             Console.Error.WriteLine(error.ToString());
-        SendError(packet, MachoErrors.UserError("CustomNotify", ("notify", new PyStr($"Server error {correlation}: {kind}: {detail}"))), session, serviceName);
+        return correlation;
     }
 
     private static void SendCallResponse(MachoPacket packet, PyValue result, ClientSession session, string? serviceName) =>

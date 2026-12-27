@@ -1015,6 +1015,20 @@ impl Message {
                 out.push(*command);
                 put_condition(&mut out, condition);
             }
+            Self::ActivationRefused { session_id, detail } => {
+                out.extend_from_slice(&session_id.to_le_bytes());
+                out.push(17);
+                put_text(&mut out, detail.reason());
+                match detail {
+                    super::ActivationRefusal::Reactivating { elapsed_ms, remaining_ms } => {
+                        out.extend_from_slice(&elapsed_ms.to_le_bytes());
+                        out.extend_from_slice(&remaining_ms.to_le_bytes());
+                    }
+                    super::ActivationRefusal::CloakBlocked { module_type } => {
+                        out.extend_from_slice(&module_type.to_le_bytes());
+                    }
+                }
+            }
             Self::Refused { session_id, command, reason } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);

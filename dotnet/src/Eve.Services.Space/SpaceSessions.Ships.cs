@@ -64,7 +64,7 @@ public sealed partial class SpaceSessions
         var previousStructureId = session.GetInt("structureid") ?? 0;
         if (!_sim.IsConnected)
         {
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw new SimUnavailableException("The simulation link is unavailable.");
         }
         if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot
             || (requestedShipId is { } asked && asked != snapshot.Ship.Id && asked != session.GetInt("shipid")))
@@ -127,7 +127,7 @@ public sealed partial class SpaceSessions
                     {
                         await _ships.RecoverFromSpaceAsync(characterId, CancellationToken.None);
                     }
-                    throw Notify("Space is not available right now. Try again in a moment.");
+                    throw new InvalidOperationException("The simulation refused the undock after the ship move was committed.");
                 }
                 if (PrepareBeltsForBindAsync is { } prepareBelts)
                 {

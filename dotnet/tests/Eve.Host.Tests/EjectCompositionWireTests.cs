@@ -13,17 +13,12 @@ namespace Eve.Host.Tests;
 /// </summary>
 public sealed class EjectCompositionWireTests
 {
-    private const string NoSpaceNotice = "Space is not available right now. Try again in a moment.";
-
     [Fact]
-    public async Task No_space_composition_refuses_a_valid_eject_with_the_space_unavailable_notice()
+    public async Task No_space_composition_fails_internally_for_a_valid_eject()
     {
         var eject = EjectServiceOfNoSpaceComposition();
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => eject.CallAsync(Call(900, 901)).AsTask());
-
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-        Assert.Equal(NoSpaceNotice, Notify(error));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => eject.CallAsync(Call(900, 901)).AsTask());
     }
 
     [Fact]
@@ -77,11 +72,4 @@ public sealed class EjectCompositionWireTests
         field.SetValue(host, RuntimeHelpers.GetUninitializedObject(field.FieldType));
     }
 
-    private static string Notify(MachoWrappedException error)
-    {
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
-        var values = ((PyDict)arguments[1]).Entries.ToDictionary(e => ((PyStr)e.Key).Value, e => e.Value);
-        return ((PyStr)values["notify"]).Value;
-    }
 }

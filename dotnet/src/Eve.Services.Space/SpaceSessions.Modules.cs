@@ -95,7 +95,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"targeting of session {session.SessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         finally
         {
@@ -614,9 +614,14 @@ public sealed partial class SpaceSessions
                     ReportNoCharges(snapshot, moduleId, "simulation", package.Turret?.Charge);
                 var refusal = ModuleResult.Refusal(reply.Reason == "ALREADY_ACTIVE" ? "MODULE_ALREADY_ACTIVE" : reply.Reason ?? "REFUSED", made.ModuleType, made.ModuleName);
                 // a target out of reach is told with how far the module reaches and how far the target is
-                return reply.Reason == "TARGET_OUT_OF_RANGE"
-                    ? refusal with { TargetType = reply.TargetType, ShipType = snapshot.Ship.TypeId, DesiredRange = reply.DesiredRange, ActualDistance = reply.ActualDistance, EffectName = effectName }
-                    : refusal;
+                return reply.Reason switch
+                {
+                    "TARGET_OUT_OF_RANGE" => refusal with { TargetType = reply.TargetType, ShipType = snapshot.Ship.TypeId, DesiredRange = reply.DesiredRange, ActualDistance = reply.ActualDistance, EffectName = effectName },
+                    "MODULE_REACTIVATING" when reply.Reactivation is { } cooldown =>
+                        refusal with { Reactivation = (moduleId, cooldown.ElapsedMs, cooldown.RemainingMs) },
+                    "CLOAK_MODULE_ACTIVE" => refusal with { CloakBlockingModuleType = reply.CloakBlockingModuleType },
+                    _ => refusal,
+                };
             }
             if (string.Equals(effectName, Effects.TypeAttributeResistanceEffect.EffectName, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(effectName, Effects.TypeAttributeResistanceEffect.BreacherControl, StringComparison.OrdinalIgnoreCase))
@@ -1015,7 +1020,7 @@ public sealed partial class SpaceSessions
         if (pilot.RunningModules.TryGetValue(moduleId, out var running)
             && !EffectNameMatches(running.EffectName, effectName))
         {
-            return ModuleResult.Refusal("MODULE_NOT_ACTIVE", module?.TypeId ?? 0, type?.Name ?? "");
+            return module is null ? ModuleResult.Refusal("MODULE_NOT_FOUND") : ModuleResult.Done;
         }
         var reply = await AskSimAsync(id, () => _sim.CommandAsync(id, SimCommands.Deactivate, [moduleId], cancellationToken), session);
         if (reply.Accepted && running is not null)
@@ -1030,7 +1035,9 @@ public sealed partial class SpaceSessions
                 }
             }
         }
-        return reply.Accepted ? ModuleResult.Done : ModuleResult.Refusal(reply.Reason == "NOT_ACTIVE" ? "MODULE_NOT_ACTIVE" : reply.Reason ?? "REFUSED", module?.TypeId ?? 0, type?.Name ?? "");
+        if (reply.Reason == "NOT_ACTIVE")
+            return module is null ? ModuleResult.Refusal("MODULE_NOT_FOUND") : ModuleResult.Done;
+        return reply.Accepted ? ModuleResult.Done : ModuleResult.Refusal(reply.Reason ?? "REFUSED", module?.TypeId ?? 0, type?.Name ?? "");
     }
 
     private static bool RemoveRunningGeneration(Pilot pilot, long moduleId, Guid? generation)
@@ -1247,7 +1254,7 @@ public sealed partial class SpaceSessions
             if (!_sim.IsConnected)
                 throw new Eve.Space.SimUnavailableException("the simulation is not running");
             if (await ModuleShipAsync(pilot, cancellationToken) is not { } structure)
-                throw Notify("The controlled structure could not be loaded.");
+                throw new InvalidOperationException("The controlled structure snapshot is unavailable.");
             _sim.ShipChanged(id, SimShips.Of(structure, _statics, 0));
             return;
         }

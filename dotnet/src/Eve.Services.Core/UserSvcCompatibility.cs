@@ -35,7 +35,7 @@ public sealed partial class RedeemService
         call.Cancellation.ThrowIfCancellationRequested();
         var requestedTraining = call.Args.Count > 1 ? call.Arg(1) : call.Kwarg("trainingID") ?? PyNone.Instance;
         if (_multipleTraining is null)
-            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Multiple Character Training is not available on this server.")));
+            throw new InvalidOperationException("The multiple character training provider is missing.");
         var itemId = call.Arg(0) switch { PyInt i => i.Value, PyLong l => l.Value, _ => 0L };
         try
         {
@@ -55,7 +55,7 @@ public sealed partial class RedeemService
         call.Cancellation.ThrowIfCancellationRequested();
         var requestedTraining = call.Args.Count > 2 ? call.Arg(2) : call.Kwarg("trainingID") ?? PyNone.Instance;
         if (_multipleTraining is null)
-            throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Multiple Character Training is not available on this server.")));
+            throw new InvalidOperationException("The multiple character training provider is missing.");
         try
         {
             var slots = await _multipleTraining.ActivateCertificatesAsync(

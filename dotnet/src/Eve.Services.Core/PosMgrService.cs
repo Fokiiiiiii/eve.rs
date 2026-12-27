@@ -197,6 +197,5 @@ public sealed partial class PosMgrService(
         return position;
     }
 
-    private static MachoWrappedException NotAvailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("Control tower operations are not available on this server.")));
+    private static InvalidOperationException NotAvailable() => new("The control tower provider is missing.");
 }

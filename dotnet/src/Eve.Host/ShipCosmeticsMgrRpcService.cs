@@ -278,7 +278,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
                     ["source"] = "shipCosmeticsMgr.ActivateSkinLicense",
                 };
                 var write = _store.Write("shipCosmetics", path, overrideRecord);
-                if (!write.Success) Notify("That SKIN license could not be activated.");
+                if (!write.Success) throw new InvalidOperationException("The SKIN license activation could not be saved.");
                 await SkinLicenseActivationIntents.InsertAsync(connection, transaction, _inventorySchema,
                     intentId, characterId, entry.License.SkinId, path, overrideRecord.ToJsonString(), activatedAt,
                     call.Cancellation);

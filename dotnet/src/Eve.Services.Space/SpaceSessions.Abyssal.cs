@@ -1196,7 +1196,7 @@ public sealed partial class SpaceSessions
         {
             if (!_abyssalOfflineResidents.TryGetValue(snapshot.Ship.Id, out var returnedResident)) return false;
             if (returnedResident.Scene.InstanceId != 0)
-                throw Notify("The stored Abyssal run must be reconciled before this ship can enter space.");
+                throw new InvalidOperationException("The stored Abyssal run requires reconciliation before space login.");
             var returnedPilot = new Pilot(
                 session,
                 characterId,
@@ -1206,7 +1206,7 @@ public sealed partial class SpaceSessions
                 FileTimeNow(),
                 snapshot.Character.StationId);
             var returnedRefusal = await RebindAbyssalParticipantAsync(returnedPilot, null, returnedResident.Scene, cancellationToken).ConfigureAwait(false);
-            if (returnedRefusal is not null) throw Notify($"The returned resident ship could not be rebound: {returnedRefusal}");
+            if (returnedRefusal is not null) throw new InvalidOperationException($"The simulation could not rebind the returned Abyssal ship: {returnedRefusal}.");
             _pilots[sessionId] = returnedPilot;
             _abyssalOfflineResidents.TryRemove(snapshot.Ship.Id, out _);
             await RefreshEnvironmentAsync(session, characterId, snapshot.Ship.Id).ConfigureAwait(false);
@@ -1232,7 +1232,7 @@ public sealed partial class SpaceSessions
                 binding.Scene.LocationId, FileTimeNow(), snapshot.Character.StationId);
             var refusal = await RebindAbyssalParticipantAsync(pilot, binding.ContentId, binding.Scene, cancellationToken).ConfigureAwait(false);
             if (refusal is not null)
-                throw Notify($"The existing Abyssal ship could not be rebound: {refusal}");
+                throw new InvalidOperationException($"The simulation could not rebind the existing Abyssal ship: {refusal}.");
             _pilots[sessionId] = pilot;
         }
         _abyssalOfflineResidents.TryRemove(snapshot.Ship.Id, out _);
@@ -1266,7 +1266,7 @@ public sealed partial class SpaceSessions
             return;
         }
         if (refusal != "ABYSSAL_RESIDENT_SHIP_NOT_FOUND" || _abyssalOfflineResidents.ContainsKey(snapshot.Ship.Id))
-            throw Notify($"The existing Abyssal ship could not be rebound: {refusal}");
+            throw new InvalidOperationException($"The simulation could not rebind the existing Abyssal ship: {refusal}.");
 
         await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
         await PrepareSolarSystemAsync(source.LocationId, cancellationToken).ConfigureAwait(false);
@@ -1276,7 +1276,7 @@ public sealed partial class SpaceSessions
         refusal = await _sim.EnterAsync(new SimEnter(sessionId, source, EnterHow.InSpace, 0, ship,
             [position.X, position.Y, position.Z], direction), cancellationToken).ConfigureAwait(false);
         if (refusal is not null)
-            throw Notify($"The Abyssal participant's source ship could not be restored: {refusal}");
+            throw new InvalidOperationException($"The simulation could not restore the Abyssal participant's source ship: {refusal}.");
 
         _pilots[sessionId] = pilot;
         WatchPilotSession(session);
@@ -1286,7 +1286,7 @@ public sealed partial class SpaceSessions
             var error = await MoveAbyssalParticipantAsync(binding.ContentId, snapshot.Ship.Id, source, binding.Scene,
                 [destination.X, destination.Y, destination.Z], direction, cancellationToken).ConfigureAwait(false);
             if (error is not null)
-                throw Notify($"The pending Abyssal entry could not be completed: {error}");
+                throw new InvalidOperationException($"The simulation could not complete the pending Abyssal entry: {error}.");
         }
         catch
         {

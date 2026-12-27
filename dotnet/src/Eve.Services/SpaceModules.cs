@@ -16,6 +16,9 @@ public sealed record ModuleResult(bool Ok, string? Reason = null, int ModuleType
 
     public IReadOnlyList<long> ModuleIds { get; init; } = [];
 
+    public (long ModuleId, long ElapsedMs, long RemainingMs)? Reactivation { get; init; }
+    public int? CloakBlockingModuleType { get; init; }
+
     public int ShipType { get; init; }
 
     public double DesiredRange { get; init; }

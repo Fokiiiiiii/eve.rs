@@ -347,20 +347,26 @@ impl Scene {
                 .modules
                 .reactivation
                 .iter()
-                .any(|(module_id, until)| *module_id == effect.module_id && *until > now)
+                .any(|(module_id, _, until)| *module_id == effect.module_id && *until > now)
             {
                 return vec![Out::Refused { session, command: CODE, reason: "MJD_COOLDOWN" }];
             }
         }
         // a module that waits after it stopped (its reactivation delay, 669) does not start again before the time has passed
         if !matches!(effect.action, Some(Action::MicroJumpDrive { .. }))
-            && pilot
+            && let Some(&(_, stopped, until)) = pilot
                 .modules
                 .reactivation
                 .iter()
-                .any(|(module_id, until)| *module_id == effect.module_id && *until > now)
+                .find(|(module_id, _, until)| *module_id == effect.module_id && *until > now)
         {
-            return vec![Out::Refused { session, command: CODE, reason: "MODULE_REACTIVATING" }];
+            return vec![Out::ActivationRefused {
+                session,
+                detail: crate::link::ActivationRefusal::Reactivating {
+                    elapsed_ms: now.saturating_sub(stopped).max(0) / (TICKS_PER_SECOND / 1000),
+                    remaining_ms: until.saturating_sub(now) / (TICKS_PER_SECOND / 1000),
+                },
+            }];
         }
         // a smartbomb that the safety forbids does not start with another pilot in its range
         if let Some(Action::Smartbomb { range, hurts_pilots: false, .. }) = effect.action.as_ref()
@@ -531,8 +537,15 @@ impl Scene {
                 return vec![Out::Refused { session, command: CODE, reason: "MODULE_ALREADY_ACTIVE" }];
             }
             // SDE attribute 906 blocks cloaking while a non-early-deactivating module runs.
-            if pilot.modules.running.iter().any(|r| r.effect.rules.disallow_early_deactivation) {
-                return vec![Out::Refused { session, command: CODE, reason: "CLOAK_MODULE_ACTIVE" }];
+            if let Some(blocking) =
+                pilot.modules.running.iter().find(|r| r.effect.rules.disallow_early_deactivation)
+            {
+                return vec![Out::ActivationRefused {
+                    session,
+                    detail: crate::link::ActivationRefusal::CloakBlocked {
+                        module_type: blocking.effect.module_type,
+                    },
+                }];
             }
             if pilot.no_jump_until > now {
                 return vec![Out::Refused { session, command: CODE, reason: "NO_JUMP_OR_CLOAK" }];

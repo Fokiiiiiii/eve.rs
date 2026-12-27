@@ -361,6 +361,7 @@ impl Dogma for SceneWorld<'_> {
             };
             let told = self.scene.activate(session, effect, self.now);
             let refused = told.iter().find_map(|out| match out {
+                Out::ActivationRefused { detail, .. } => Some(detail.reason()),
                 Out::Refused { reason, .. } | Out::TargetRefused { reason, .. } => Some(*reason),
                 _ => None,
             });
@@ -385,6 +386,7 @@ impl Dogma for SceneWorld<'_> {
             );
             let told = self.scene.activate(session, effect, self.now);
             let refusal = told.iter().find_map(|out| match out {
+                Out::ActivationRefused { detail, .. } => Some(detail.reason().to_string()),
                 Out::Refused { reason, .. } | Out::TargetRefused { reason, .. } => {
                     Some((*reason).to_string())
                 }
@@ -421,6 +423,7 @@ impl Dogma for SceneWorld<'_> {
         let told = self.scene.activate(session, effect, self.now);
         // a launcher that is out of reach of its target is refused like any other activation (the tree has to bring the NPC into range)
         let refusal = told.iter().find_map(|out| match out {
+            Out::ActivationRefused { detail, .. } => Some(detail.reason().to_string()),
             Out::Refused { reason, .. } | Out::TargetRefused { reason, .. } => Some((*reason).to_string()),
             _ => None,
         });
@@ -452,6 +455,7 @@ impl Dogma for SceneWorld<'_> {
         };
         let told = self.scene.target_order(session, Order::Lock(target_id), self.now);
         let refusal = told.iter().find_map(|out| match out {
+            Out::ActivationRefused { detail, .. } => Some(detail.reason().to_string()),
             Out::TargetRefused { reason, .. } | Out::Refused { reason, .. } => Some((*reason).to_string()),
             _ => None,
         });

@@ -493,10 +493,9 @@ public sealed class WormholeJumpServiceTests
         var before = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);
         Assert.NotNull(before);
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(
+        await Assert.ThrowsAsync<InvalidOperationException>(
             () => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None));
 
-        Assert.Equal("The wormhole's destination is unavailable. Please try again.", NotifyOf(refusal));
         Assert.Equal(JSystem, session.GetInt("solarsystemid"));
         Assert.Null(await rig.Space.PolarizationOfAsync(end.BodyId, character.CharacterId));
         var stored = await world.World.Store.GetAsync(connection, null, end.BodyId / 2, forUpdate: false);

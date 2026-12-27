@@ -96,7 +96,7 @@ public sealed partial class SkillHandlerService
     private static long DiminishingTotal(long trained, long free)
     {
         if (trained < 0 || free < 0)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector cannot be used.")));
+            throw new InvalidOperationException("The trained or unallocated skill point balance is negative.");
         const long threshold = 80_000_000;
         return trained >= threshold || free >= threshold - trained ? threshold : trained + free;
     }
@@ -231,7 +231,7 @@ public sealed partial class SkillHandlerService
                 return InjectorAward(total, item.TypeId, quantity, 0);
             }, call.Cancellation);
             if (award == 0)
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector cannot be used.")));
+                throw new InvalidOperationException("The mini skill injector is missing valid SDE attributes.");
         }
         return None;
     }
@@ -303,24 +303,25 @@ public sealed partial class SkillHandlerService
     [Method("ExtractSkills")]
     public async ValueTask<PyValue> ExtractSkills(ServiceCall call)
     {
+        var extractorTypeId = catalog.ItemTypeId("Skill Extractor")
+            ?? throw new InvalidOperationException("The skill extractor is missing from the catalog.");
         if (CharacterOf(call) is not { } character
             || call.Session.DockedLocationId is not { } station
             || call.Session.GetInt("shipid") is not { } shipId
             || await items.GetAsync(shipId, call.Cancellation) is not { TypeId: var shipTypeId })
-            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
+            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation", ("extractor", new PyInt(extractorTypeId)));
         await dogmaStatic.EnsureTypesAsync([shipTypeId], call.Cancellation);
         if (dogmaStatic.Type(shipTypeId)?.GroupId != CharacterShips.CapsuleGroupId)
-            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
+            throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation", ("extractor", new PyInt(extractorTypeId)));
 
-        var extractorTypeId = catalog.ItemTypeId("Skill Extractor");
         var injectorTypeId = catalog.ItemTypeId("Large Skill Injector");
-        if (extractorTypeId is null || injectorTypeId is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Skill extraction is unavailable.")));
-        await dogmaStatic.EnsureTypesAsync([extractorTypeId.Value, injectorTypeId.Value], call.Cancellation);
-        var extractorType = dogmaStatic.Type(extractorTypeId.Value);
+        if (injectorTypeId is null)
+            throw new InvalidOperationException("The large skill injector is missing from the catalog.");
+        await dogmaStatic.EnsureTypesAsync([extractorTypeId, injectorTypeId.Value], call.Cancellation);
+        var extractorType = dogmaStatic.Type(extractorTypeId);
         var injectorType = dogmaStatic.Type(injectorTypeId.Value);
         if (extractorType is null || injectorType is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Skill extraction is unavailable.")));
+            throw new InvalidOperationException("The skill extractor or large skill injector is missing from the SDE.");
 
         Eve.Inventory.Item? extractor = null;
         var extractorArgument = -1;
@@ -328,7 +329,7 @@ public sealed partial class SkillHandlerService
         {
             if (IdOf(call.Args[index]) is not { } candidateId
                 || await items.GetAsync(candidateId, call.Cancellation) is not { } candidate
-                || candidate.TypeId != extractorTypeId.Value)
+                || candidate.TypeId != extractorTypeId)
                 continue;
             extractor = candidate;
             extractorArgument = index;
@@ -360,7 +361,7 @@ public sealed partial class SkillHandlerService
         if (alphaAccount)
         {
             if (await characters.GetAsync(character, call.Cancellation) is not { RaceId: > 0 } characterRecord)
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The character's Alpha skill limits could not be verified.")));
+                throw new InvalidOperationException("The Alpha character is missing a race for skill extraction.");
             alphaRaceId = characterRecord.RaceId;
         }
         // Settle any completed training before extraction. Queue membership is checked again below under the shared skill lock.
@@ -376,7 +377,7 @@ public sealed partial class SkillHandlerService
             }
             var queue = await training.LoadQueueAsync(connection, transaction, character, token);
             if (await items.LockAndGetAsync(connection, transaction, extractor.Id, token) is not { } locked
-                || locked.OwnerId != character || locked.TypeId != extractorTypeId.Value
+                || locked.OwnerId != character || locked.TypeId != extractorTypeId
                 || call.Session.DockedLocationId != station || locked.LocationId != station
                 || locked.Flag != HangarFlag || locked.Quantity < 1)
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill extractor cannot be used.")));
@@ -385,8 +386,10 @@ public sealed partial class SkillHandlerService
             var byId = skills.ToDictionary(skill => skill.TypeId);
             var total = await training.ProjectedTotalAsync(connection, transaction, character, AccountOf(call), token);
             var free = await store.FreeSkillPointsAsync(connection, transaction, character, token);
-            if (total < 5_500_000 && free < 5_500_000 - total)
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("A character must retain at least 5,000,000 skill points to extract skills.")));
+            const long minimumSkillPoints = 5_500_000;
+            if (total < minimumSkillPoints && free < minimumSkillPoints - total)
+                throw MachoErrors.ThrowUserError("SkillExtractionNotEnoughSP",
+                    ("limit", new PyInt(minimumSkillPoints)), ("extractor", new PyInt(extractorTypeId)));
 
             var deductions = new Dictionary<int, long>();
             var remaining = extractorPoints;
@@ -488,7 +491,7 @@ public sealed partial class SkillHandlerService
         var smallType = catalog.ItemTypeId("Small Skill Injector");
         var largeType = catalog.ItemTypeId("Large Skill Injector");
         if (smallType is null || largeType is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Skill injector splitting is unavailable.")));
+            throw new InvalidOperationException("A skill injector transformation type is missing from the catalog.");
         var fromType = splitting ? largeType.Value : smallType.Value;
         var toType = splitting ? smallType.Value : largeType.Value;
         if (!splitting && quantity < SmallInjectorDivisor)
@@ -501,7 +504,7 @@ public sealed partial class SkillHandlerService
         var fromTypeData = dogmaStatic.Type(fromType);
         var toTypeData = dogmaStatic.Type(toType);
         if (fromTypeData is null || toTypeData is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Skill injector transformation is unavailable.")));
+            throw new InvalidOperationException("A skill injector transformation type is missing from the SDE.");
 
         var transformed = await store.InTransactionAsync(async (connection, transaction, token) =>
         {

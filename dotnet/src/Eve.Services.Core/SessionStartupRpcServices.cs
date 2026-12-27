@@ -252,8 +252,7 @@ public sealed partial class SeasonManagerService(
     {
         call.Cancellation.ThrowIfCancellationRequested();
         if (processEvent is not { } callback)
-            throw MachoErrors.ThrowUserError(
-                "CustomInfo", ("info", new PyStr("Season progression is unavailable.")));
+            throw new InvalidOperationException("The season progression provider is missing.");
 
         await callback(new SeasonClientEvent(
                 call.Arg(0),

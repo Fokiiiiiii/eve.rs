@@ -86,7 +86,7 @@ public sealed partial class EjectRpcService(
         }
         if (launch is null)
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available right now. Try again in a moment.")));
+            throw new InvalidOperationException("The launch-from-container provider is missing.");
         }
         await launch(call, sourceId.Value, itemId.Value, call.Cancellation);
         return PyNone.Instance;
@@ -186,12 +186,6 @@ public sealed partial class InSpaceCompressionMgrRpcService(
     Func<long, CancellationToken, ValueTask<Item?>> getItem,
     Func<ServiceCall, Item, long, CancellationToken, ValueTask<SpaceCompressionResult?>>? compress = null)
 {
-    /// <summary>
-    /// Shown to the pilot when no compression authority is attached (the space host is not running). In-space compression is done by a ship's compressor module and
-    /// needs no structure; the request is refused by name instead of answering None, which would look like a silent success.
-    /// </summary>
-    public const string UnavailableNotice = "In-space compression is not available right now. Try again in a moment.";
-
     /// <summary>Shown when the request names no usable item, facility or active ship. Never answered with None (a silent success).</summary>
     public const string InvalidRequestNotice = "That item cannot be compressed here: pick an item in your active ship and a valid facility.";
 
@@ -223,7 +217,7 @@ public sealed partial class InSpaceCompressionMgrRpcService(
             throw Refuse(NotInActiveShipNotice);
         }
         if (compress is null)
-            throw Refuse(UnavailableNotice);
+            throw new InvalidOperationException("The in-space compression provider is missing.");
 
         var result = await compress(call, item, facilityId.Value, call.Cancellation);
         if (result is null ||

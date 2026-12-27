@@ -2216,16 +2216,14 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Without_the_simulation_a_targeting_order_is_a_message_the_client_shows()
+    public async Task Without_the_simulation_a_targeting_order_propagates_the_link_failure()
     {
         var (rig, _, session) = await DockedAsync();
         await using var _ = rig;
         await InSpaceAsync(rig, session);
         rig.Sim.TargetsUnavailable = true;
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.Space.OrderAsync(session, TargetingOrder.Lock, [1], CancellationToken.None));
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
-        Assert.Equal("Space is not available right now. Try again in a moment.", ((PyStr)((PyDict)arguments[1]).Entries.Single().Value).Value);
+        await Assert.ThrowsAsync<SimUnavailableException>(async () => await rig.Space.OrderAsync(session, TargetingOrder.Lock, [1], CancellationToken.None));
+        Assert.Empty(Events.Of(session));
     }
 
     [PgFact]
@@ -2864,7 +2862,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Asking_for_an_effect_to_stop_is_given_to_the_simulation_and_a_refusal_names_the_module()
+    public async Task Stopping_an_inactive_fitted_module_is_a_no_op()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
@@ -2875,7 +2873,10 @@ public class SpaceServiceTests
         Assert.Equal(new SimCommand((ulong)session.SessionId, SimCommands.Deactivate, [afterburner]).Code, ((SimCommand)rig.Sim.Heard.Last()).Code);
         Assert.Equal([(double)afterburner], ((SimCommand)rig.Sim.Heard.Last()).Args);
         rig.Sim.DockAnswer = new CommandReply(false, 0, "NOT_ACTIVE");
-        Assert.Equal(new ModuleResult(false, "MODULE_NOT_ACTIVE", 21857, "1MN Civilian Afterburner"), await rig.Space.DeactivateAsync(session, afterburner, "moduleBonusAfterburner", CancellationToken.None));
+        Events.Of(session);
+        Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(session, afterburner, "moduleBonusAfterburner", CancellationToken.None));
+        Assert.Equal("MODULE_NOT_FOUND", (await rig.Space.DeactivateAsync(session, afterburner + 100_000, "moduleBonusAfterburner", CancellationToken.None))!.Reason);
+        Assert.Empty(Events.Of(session));
     }
 
     [PgFact]

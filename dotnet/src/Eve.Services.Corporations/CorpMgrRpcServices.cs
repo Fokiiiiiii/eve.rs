@@ -731,8 +731,7 @@ if (readInvitesBlocked is null) throw NotAvailable();
         return PyNone.Instance;
     }
 
-    private static MachoWrappedException NotAvailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("Mutual war invitations are not available on this server.")));
+    private static InvalidOperationException NotAvailable() => new("The mutual war invitation provider is missing.");
 
     private static long OwnerId(ClientSession session) =>
         Positive(session.GetInt("allianceID")) ??

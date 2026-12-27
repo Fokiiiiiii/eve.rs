@@ -76,7 +76,7 @@ public sealed partial class SpaceSessions
         {
             if (active && StructureControlLeaseGenerationOf is { } readLease
                 && await readLease(session, structureId, token) != controlLeaseGeneration)
-                throw Notify("Structure control lease changed before attachment.");
+                throw new InvalidOperationException("The structure control lease changed before attachment.");
             var refusal = await _sim.ControlStructureAsync(
                 new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration), token);
             if (refusal is not null) throw Notify($"Structure control was refused: {refusal}");
@@ -120,7 +120,7 @@ public sealed partial class SpaceSessions
                     if (!_pilots.TryGetValue(id, out currentPilot)
                         || currentPilot.StructureControlCapsulePosition is not { } deathPosition
                         || currentPilot.StructureControlCapsuleDirection is not { } deathDirection)
-                        throw Notify("The destroyed ship was not persisted; structure control remains active.");
+                        throw new InvalidOperationException("The structure controller's destroyed ship was not persisted.");
 
                     if (currentPilot.TypeId != CharacterShips.CapsuleTypeId)
                     {
@@ -128,7 +128,7 @@ public sealed partial class SpaceSessions
                         if (fitting is null
                             || fitting.Ship.TypeId != CharacterShips.CapsuleTypeId
                             || fitting.Character.ShipId != fitting.Ship.Id)
-                            throw Notify("The replacement capsule was not persisted.");
+                            throw new InvalidOperationException("The replacement capsule was not persisted.");
 
                         var capsulePilot = new Pilot(
                             currentPilot.Session, currentPilot.CharacterId, fitting.Ship.Id, fitting.Ship.TypeId,
@@ -139,7 +139,7 @@ public sealed partial class SpaceSessions
                             StructureControlCapsuleDirection = deathDirection
                         };
                         if (!_pilots.TryUpdate(id, capsulePilot, currentPilot))
-                            throw Notify("The replacement capsule could not be associated with the controller.");
+                            throw new InvalidOperationException("The replacement capsule could not be associated with the controller.");
                         EndTetherPilot(currentPilot);
                         currentPilot.End();
                         currentPilot = capsulePilot;
@@ -155,7 +155,7 @@ public sealed partial class SpaceSessions
                         || capsule.Ship.Id != currentPilot.ShipId
                         || capsule.Character.ShipId != currentPilot.ShipId
                         || capsule.Ship.TypeId != CharacterShips.CapsuleTypeId)
-                        throw Notify("The replacement capsule was not persisted.");
+                        throw new InvalidOperationException("The replacement capsule was not persisted.");
 
                     var capsuleRefusal = await _sim.RespawnAsync(new SimRespawn(
                         id,
@@ -163,7 +163,7 @@ public sealed partial class SpaceSessions
                         position,
                         direction), CancellationToken.None);
                     if (capsuleRefusal is not null)
-                        throw Notify($"The replacement capsule was refused by the simulation: {capsuleRefusal}");
+                        throw new InvalidOperationException($"The simulation refused the replacement capsule: {capsuleRefusal}.");
                     currentPilot.StructureControlDeath = null;
                     currentPilot.StructureControlCapsulePosition = null;
                     currentPilot.StructureControlCapsuleDirection = null;
@@ -217,7 +217,7 @@ public sealed partial class SpaceSessions
             var refusal = await _sim.ControlStructureAsync(
                 new SimControlStructure(id, solarSystemId, structureId, characterId, true, controlLeaseGeneration), CancellationToken.None);
             if (refusal is not null)
-                throw Notify($"Structure control was refused while restoring the controller: {refusal}");
+                throw new InvalidOperationException($"The simulation refused to restore structure control: {refusal}.");
             session.Set("structureControlLeaseGeneration", new PyLong(controlLeaseGeneration));
         }
         catch (Exception error)
@@ -234,7 +234,7 @@ public sealed partial class SpaceSessions
         // A hangar without a park will instead request its first state through MachoBindObject.
         if (session.BoundOids.Any(oid => IsSolarSystemBallpark(session, oid, system)) &&
             !await BindAsync(session, token))
-            throw Notify("The controlled structure could not be loaded.");
+            throw new InvalidOperationException("The retained structure ballpark could not be bound.");
     }
 
     public void ApplyStructureControlSession(ClientSession session, int system, long structureId,
@@ -289,7 +289,7 @@ public sealed partial class SpaceSessions
         if (StructureControlLeavingAsync is { } leave)
             await leave(session, disconnected, token);
         else if (IsStructureObserver(session))
-            throw Notify("The structure control lifecycle backend is not available.");
+            throw new InvalidOperationException("The structure control lifecycle provider is missing.");
     }
 
     public async ValueTask<bool> EjectStructureControlToCapsuleAsync(ClientSession session, CancellationToken token)

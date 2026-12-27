@@ -11,7 +11,7 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [Fact]
-    public async Task Market_proxy_database_failures_are_client_user_errors_over_the_host_route()
+    public async Task Market_proxy_database_failures_use_the_generic_error_over_the_host_route()
     {
         await using var source = NpgsqlDataSource.Create(
             "Host=127.0.0.1;Port=1;Database=market_probe;Username=market_probe;Timeout=1;Pooling=false");
@@ -44,10 +44,8 @@ public partial class HostServerTests
             var state = ((PyTuple)((PyObject)MarshalCodec.Decode(reply.Payload)).Args).Items;
             Assert.Equal(15, ((PyInt)state[0]).Value);
             var wire = Encoding.ASCII.GetString(reply.Payload.Span);
-            Assert.Contains("eveexceptions.UserError", wire);
-            Assert.Contains("CustomInfo", wire);
-            Assert.Contains("Market is currently offline, elysian says sorry!", wire);
-            Assert.DoesNotContain("RuntimeError", wire);
+            Assert.Contains(Eve.Services.MachoErrors.RuntimeErrorClass, wire);
+            Assert.DoesNotContain("eveexceptions.UserError", wire);
         }
 
         await AssertUnavailableAsync(1, "StartupCheck");

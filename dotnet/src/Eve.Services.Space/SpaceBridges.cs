@@ -219,7 +219,7 @@ public sealed class SpaceBridges(
             throw;
         }
         if (activationFuel > 0 && !await scheduler.CancelAsync(ActivationRefund, key, CancellationToken.None))
-            throw Notify("The bridge activation expired before the simulation confirmed it.");
+            throw new InvalidOperationException("The bridge activation refund could not be canceled after simulation acceptance.");
 
         var record = new JumpBridgeRecord(
             character,
@@ -311,7 +311,7 @@ public sealed class SpaceBridges(
         }
         if (!hull.Attributes.TryGetValue(JumpDriveRules.MassAttribute, out var mass) || mass <= 0)
         {
-            throw Notify("Your ship mass could not be calculated for the jump bridge.");
+            throw new InvalidOperationException("The passenger hull has no valid jump bridge mass.");
         }
         var lightYears = systems.LightYearsBetween(origin, solarSystemId) ?? throw Refusal("DeniedShipChanged");
         var quantity = JumpDriveRules.BridgeFuelQuantity(lightYears, mass, bridge.PortalMassFactor, bridge.FuelPerLightYear, bridge.AdditionalConsumption);

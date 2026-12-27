@@ -97,7 +97,7 @@ public class ModuleFuelHostTests
     }
 
     [PgFact]
-    public async Task Siege_pays_the_trained_cost_before_start_and_reports_an_empty_repeat_once()
+    public async Task Siege_pays_the_trained_cost_and_stops_on_an_unfunded_cycle()
     {
         await using var rig = await Rig.CreateAsync();
         var flying = await FlyingWithModuleAsync(rig, SiegeModuleI);
@@ -133,9 +133,7 @@ public class ModuleFuelHostTests
         rig.Sim.Say(end);
         var notices = Events.Of(flying.Session);
         Assert.DoesNotContain(notices, e => e.Name == "OnItemChange");
-        var message = Assert.Single(notices, e => e.Name == "OnRemoteMessage");
-        Assert.Equal("CustomNotify", JsSemantics.StringValue(message.Args[0]));
-        Assert.Contains("fuel", JsSemantics.StringValue(Assert.Single(Assert.IsType<PyDict>(message.Args[1]).Entries).Value));
+        Assert.DoesNotContain(notices, e => e.Name == "OnRemoteMessage");
     }
 
     [PgFact]

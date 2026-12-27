@@ -722,7 +722,12 @@ def build(m):
     if k == "Condition":
         return frame(k, u64(m["sessionId"]) + bytes([m["command"]]) + condition(m["condition"]))
     if k == "Refused":
-        return frame(k, u64(m["sessionId"]) + bytes([m["command"]]) + s(m["reason"]))
+        payload = u64(m["sessionId"]) + bytes([m["command"]]) + s(m["reason"])
+        if m["command"] == 17 and m["reason"] == "MODULE_REACTIVATING":
+            payload += i64(m["elapsedMs"]) + i64(m["remainingMs"])
+        elif m["command"] == 17 and m["reason"] == "CLOAK_MODULE_ACTIVE":
+            payload += struct.pack("<i", m["blockingModuleType"])
+        return frame(k, payload)
     if k == "Accepted":
         return frame(k, u64(m["sessionId"]) + bytes([m["command"]]) + i64(m["at"]))
     if k == "Approaching":
@@ -1001,6 +1006,10 @@ BARE = dict(IBIS, name="", modules=[], allianceId=99000001, securityStatus=-2.5,
 valid = [
     {"name": "hello", "kind": "Hello", "version": PROTOCOL_VERSION},
     {"name": "hello ack", "kind": "HelloAck", "version": PROTOCOL_VERSION, "pollHz": 4},
+    {"name": "module reactivation refusal", "kind": "Refused", "sessionId": "7", "command": 17,
+     "reason": "MODULE_REACTIVATING", "elapsedMs": "12500", "remainingMs": "17000"},
+    {"name": "cloak blocked by an active module", "kind": "Refused", "sessionId": "7", "command": 17,
+     "reason": "CLOAK_MODULE_ACTIVE", "blockingModuleType": 21857},
     {"name": "partial incursion control", "kind": "IncursionPenalty", "systemId": 30000001, "penalty": 0.125},
     {"name": "research cache explosion", "kind": "GhostExplosion", "systemId": 30000001, "position": [1.0, 2.0, 3.0]},
     {"name": "detonate one ghost site", "kind": "DetonateGhostSite", "siteId": "123", "systemId": 30000001,

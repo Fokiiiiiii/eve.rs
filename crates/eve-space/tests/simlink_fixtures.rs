@@ -1595,6 +1595,19 @@ fn message_of(case: &Value) -> Message {
             command: number("command") as u8,
             condition: condition_of(&case["condition"]),
         },
+        "Refused" if case["reason"] == "MODULE_REACTIVATING" => Message::ActivationRefused {
+            session_id: session_id(),
+            detail: eve_space::link::ActivationRefusal::Reactivating {
+                elapsed_ms: wide(case, "elapsedMs"),
+                remaining_ms: wide(case, "remainingMs"),
+            },
+        },
+        "Refused" if case["reason"] == "CLOAK_MODULE_ACTIVE" => Message::ActivationRefused {
+            session_id: session_id(),
+            detail: eve_space::link::ActivationRefusal::CloakBlocked {
+                module_type: number("blockingModuleType") as i32,
+            },
+        },
         "Refused" => Message::Refused {
             session_id: session_id(),
             command: number("command") as u8,

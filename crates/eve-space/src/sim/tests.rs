@@ -3960,7 +3960,8 @@ fn secure_container_anchor_stops_movement_and_survives_a_fresh_scene() {
     let scene_key = SceneKey::solar_system(SYSTEM);
     let position = sim.scenes[&scene_key].pilots[&SESSION].ship.position;
     let id = 1_990_000_124;
-    let Message::PlaceWreck(mut placement) = wreck_placement(SYSTEM, id, [position.x, position.y, position.z])
+    let Message::PlaceWreck(mut placement) =
+        wreck_placement(SYSTEM, id, [position.x, position.y, position.z])
     else {
         unreachable!()
     };
@@ -3981,14 +3982,21 @@ fn secure_container_anchor_stops_movement_and_survives_a_fresh_scene() {
 
     placement.anchor = ContainerAnchor::Anchored;
     let anchored = sim.handle(Message::PlaceWreck(placement.clone()), NOON + 2 * SECOND).unwrap();
-    assert!(anchored.iter()
-        .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
-        .flat_map(destiny_actions)
-        .any(|(name, _)| name == "SetBallFree"));
+    assert!(
+        anchored
+            .iter()
+            .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .any(|(name, _)| name == "SetBallFree")
+    );
     let scene = sim.scenes.get_mut(&scene_key).unwrap();
     assert!(!scene.wreck(id).unwrap().ball().is_free_ball());
     assert!(scene.tractor_pull(SESSION, id, 500.0, 100.0, NOON + 2 * SECOND).is_empty());
-    assert!(scene.move_tractored_wreck(id, [position.x + 500.0, position.y, position.z], true, NOON + 2 * SECOND).is_empty());
+    assert!(
+        scene
+            .move_tractored_wreck(id, [position.x + 500.0, position.y, position.z], true, NOON + 2 * SECOND)
+            .is_empty()
+    );
     assert_eq!(scene.wreck(id).unwrap().position, position);
 
     let mut restarted = undocked();
@@ -4005,10 +4013,12 @@ fn secure_container_anchor_stops_movement_and_survives_a_fresh_scene() {
 
     placement.anchor = ContainerAnchor::Free;
     let free = sim.handle(Message::PlaceWreck(placement), NOON + 4 * SECOND).unwrap();
-    assert!(free.iter()
-        .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
-        .flat_map(destiny_actions)
-        .any(|(name, _)| name == "SetBallFree"));
+    assert!(
+        free.iter()
+            .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+            .flat_map(destiny_actions)
+            .any(|(name, _)| name == "SetBallFree")
+    );
     assert!(sim.scenes[&scene_key].wreck(id).unwrap().ball().is_free_ball());
 }
 

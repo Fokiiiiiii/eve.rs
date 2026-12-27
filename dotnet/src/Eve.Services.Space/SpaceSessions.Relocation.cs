@@ -667,7 +667,7 @@ public sealed partial class SpaceSessions
         catch (SimUnavailableException error)
         {
             _log?.Invoke($"item position query of session {caller.SessionId}: {error.Message}");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw;
         }
         return reply.Accepted && reply.Position.Count >= 3 ? (system, new double[] { reply.Position[0], reply.Position[1], reply.Position[2] }) : null;
     }

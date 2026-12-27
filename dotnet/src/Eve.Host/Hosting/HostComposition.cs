@@ -658,7 +658,7 @@ internal static class HostComposition
             }
             if (space.PosMgrControlTowerOperation is { } controlTowerOperation)
                 return await controlTowerOperation(call).ConfigureAwait(false);
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("POS management is not available on this server.")));
+            throw new InvalidOperationException("The POS management provider is missing.");
         };
         var contractInventory = characterServices.Count > 0
             ? CharacterServicesComposition.SingleRegisteredService<InvBrokerService>(characterServices)

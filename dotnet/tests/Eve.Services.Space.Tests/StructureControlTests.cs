@@ -154,6 +154,14 @@ public sealed class StructureControlTests
         Assert.Equal(501, session.GetInt("shipid"));
         Assert.Empty(sink.Sent);
         Assert.False(space.IsStructureObserver(session));
+        space.StructureControlLeaseGenerationOf = (_, _, _) => Task.FromResult<long?>(2);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            space.SetStructureObserverAsync(session, System, Structure, 20, true, controlLeaseGeneration: 1).AsTask());
+        Assert.Equal(501, session.GetInt("shipid"));
+        Assert.Empty(sink.Sent);
+        Assert.False(space.IsStructureObserver(session));
+
+        space.StructureControlLeaseGenerationOf = null;
         sim.IsConnected = false;
         await Assert.ThrowsAsync<SimUnavailableException>(() => space.SetStructureObserverAsync(session, System, Structure, 20, true, controlLeaseGeneration: 1).AsTask());
         Assert.False(space.IsStructureObserver(session));

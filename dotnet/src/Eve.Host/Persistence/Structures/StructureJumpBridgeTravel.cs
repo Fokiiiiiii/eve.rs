@@ -48,7 +48,6 @@ internal sealed class StructureJumpBridgeTravel(
     internal const int LiquidOzoneTypeId = 16_273;
     private const int StructureFuelBayFlag = 172;
     private const int JournalRefType = 140;
-    private const double JumpRangeMeters = 2_500;
     private const double MaximumRangeLy = 5;
     private const double MaximumShipMassKg = 1_480_000_000;
     private const decimal MaximumIskPerLiquidOzone = 2_000;
@@ -221,8 +220,8 @@ internal sealed class StructureJumpBridgeTravel(
             throw Notify("That jump bridge is not reachable from your current location.");
         var surfaceDistance = Distance(sourceAt.X, sourceAt.Y, sourceAt.Z,
             shipAt.X, shipAt.Y, shipAt.Z) - Math.Max(0, sourceAt.Radius ?? 0) - Math.Max(0, shipAt.Radius ?? 0);
-        if (Math.Max(0, surfaceDistance) > JumpRangeMeters)
-            throw Notify("You are too far away from the jump bridge.");
+        if (Math.Max(0, surfaceDistance) > SpaceSessions.StructureJumpRangeMeters)
+            throw MachoErrors.ThrowUserError("NotCloseEnoughToJump", ("maxdist", new PyInt(SpaceSessions.StructureJumpRangeMeters)));
         if (await space.IsWarpScrambledAsync(call.Session, call.Cancellation))
             throw Notify("You cannot use an Ansiblex while warp disrupted.");
 

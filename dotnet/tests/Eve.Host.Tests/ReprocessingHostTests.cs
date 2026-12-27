@@ -110,7 +110,7 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             var wallet = new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA"));
             var balances = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            long input;
+            long input, activeShip;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
@@ -119,6 +119,9 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                     "reprocessing host test funds", now, $"reprocess-host-funds:{Guid.NewGuid():N}");
                 input = await items.CreateAsync(connection, transaction,
                     new NewItem(Veldspar, character, StationId, ItemFlags.Hangar, 100));
+                activeShip = await items.CreateAsync(connection, transaction,
+                    new NewItem(587, character, StationId, ItemFlags.Hangar, 1, Singleton: true));
+                await characters.SetShipAsync(connection, transaction, character, activeShip);
                 await transaction.CommitAsync();
             }
 
@@ -129,6 +132,16 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
                 Method = "MachoResolveObject", Args = [new PyLong(StationId)], Session = session,
             });
             Assert.Equal(new PyInt(MachoMessage.ProxyNodeId), resolved);
+            var activeShipRequest = PlantCall(session, "Reprocess",
+                new PyList([new PyLong(activeShip), new PyLong(input)]), new PyLong(StationId), new PyLong(character),
+                new PyLong(StationId), new PyInt(ItemFlags.Hangar));
+            var activeShipRefusal = await Assert.ThrowsAsync<MachoWrappedException>(
+                async () => await service.CallAsync(activeShipRequest));
+            Assert.Equal("CannotReprocessActive", activeShipRefusal.Error.UserErrorMessage);
+            Assert.NotNull(await items.GetAsync(activeShip));
+            Assert.Equal(100, (await items.GetAsync(input))!.Quantity);
+            Assert.Equal(100_000m, (await balances.GetAsync(character))!.Isk);
+
             var call = PlantCall(session, "Reprocess",
                 new PyList([new PyLong(input)]), new PyLong(StationId), new PyLong(character), new PyLong(StationId),
                 new PyInt(ItemFlags.Hangar));

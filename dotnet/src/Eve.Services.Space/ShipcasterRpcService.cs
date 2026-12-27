@@ -1,5 +1,4 @@
 using Eve.FactionWarfare;
-using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Universe;
@@ -87,13 +86,7 @@ public sealed class ShipcasterRpcService : IService
                 ? PyBool.True
                 : PyBool.False;
 
-        if (_travel is not null)
-            return await _travel(call).ConfigureAwait(false);
-
-        var notify = Name == "shipcasterTravelMgr"
-            ? "No active shipcaster destination is available."
-            : "No starter shipcaster destination is available.";
-        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(notify)));
+        return await (_travel ?? throw MissingBackend("Shipcaster travel"))(call).ConfigureAwait(false);
     }
 
     private async ValueTask<IReadOnlyList<ShipcasterLandingPad>> LandingPads(int? factionId, CancellationToken cancellationToken) =>
@@ -107,9 +100,8 @@ public sealed class ShipcasterRpcService : IService
         .ThenBy(pad => pad.ItemId)
         .ToArray();
 
-    private static MachoWrappedException MissingBackend(string backend) => MachoErrors.ThrowUserError(
-        "CustomNotify",
-        ("notify", new PyStr($"{backend} is not available on this server.")));
+    private static InvalidOperationException MissingBackend(string backend) =>
+        new($"The {backend} provider is missing.");
 
     private static PyObjectEx ToWire(ShipcasterLandingPad pad) => new(
         ObjectExKind.Ex1,

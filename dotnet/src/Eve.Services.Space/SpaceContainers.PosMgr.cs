@@ -94,7 +94,7 @@ public sealed partial class SpaceContainers
             "GetMoonProcessInfoForTower" => throw await ProcessInfoAsync(call).ConfigureAwait(false),
             "AssumeStructureControl" => await AssumeStructureControlAsync(call).ConfigureAwait(false),
             "RelinquishStructureControl" => await RelinquishStructureControlAsync(call).ConfigureAwait(false),
-            _ => throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That POS operation is not available on this server."))),
+            _ => throw new NotSupportedException("The POS operation is unsupported."),
         };
     }
 
@@ -1323,24 +1323,24 @@ public sealed partial class SpaceContainers
         ("notify", new PyStr("The starbase settings contain an invalid value.")));
     private static MachoWrappedException TowerNotFound() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("The control tower could not be found or is not available in this system.")));
-    private static MachoWrappedException LegacyProductionUnavailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("Legacy POS production is not available: historical recipes, moon abundance and the removed production interface have not been restored. No cycle was run.")));
+    private static NotSupportedException LegacyProductionUnavailable() =>
+        new("The legacy POS production provider is unavailable.");
     private static MachoWrappedException ProductionGraphRequired() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("No production links are configured for this control tower. No cycle was run.")));
-    private static MachoWrappedException ProductionStaticDataUnavailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("The pinned static data lacks a required POS silo or material value. No cycle was run.")));
-    private static MachoWrappedException ProcessInfoUnavailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("The historical production-info RPC payload is unavailable in this client build. Use /pos production status <towerID> for server diagnostics.")));
+    private static InvalidOperationException ProductionStaticDataUnavailable() =>
+        new("A required POS silo or material value is missing from the SDE.");
+    private static NotSupportedException ProcessInfoUnavailable() =>
+        new("The historical POS production information payload is unsupported.");
     private static MachoWrappedException ProductionStructureInvalid() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Production links must connect valid structures belonging to this control tower.")));
     private static MachoWrappedException ProductionMustBeOffline() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Offline this starbase production structure before changing its material type.")));
     private static MachoWrappedException ProductionProvisionInvalid() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("This material cannot be stored in that silo.")));
-    private static MachoWrappedException LegacyMoonAuthorityUnavailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("No verified historical POS moon-material abundance is available for this moon. Harvesting cannot be configured.")));
-    private static MachoWrappedException LegacyReactionAuthorityUnavailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("Legacy POS reaction recipes are not available in the pinned data. This reactor cannot be configured.")));
+    private static InvalidOperationException LegacyMoonAuthorityUnavailable() =>
+        new("Verified historical POS moon abundance is missing.");
+    private static InvalidOperationException LegacyReactionAuthorityUnavailable() =>
+        new("Historical POS reaction recipes are missing from the pinned data.");
     private static MachoWrappedException ProductionLinkInvalid() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Production links must connect valid structures belonging to this control tower.")));
     private static MachoWrappedException ProductionLinkTypeMismatch() => MachoErrors.ThrowUserError("CustomNotify",
@@ -1349,6 +1349,5 @@ public sealed partial class SpaceContainers
         ("notify", new PyStr("A material may have only one source and one destination at each production connection.")));
     private static MachoWrappedException ProductionLinkCycle() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Production links cannot form a circular chain.")));
-    private static MachoWrappedException NotAvailable() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("POS management is not available on this server.")));
+    private static InvalidOperationException NotAvailable() => new("The POS management provider is missing.");
 }

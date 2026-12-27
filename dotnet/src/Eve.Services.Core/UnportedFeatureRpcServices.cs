@@ -502,12 +502,7 @@ public sealed record SuperWeaponRpcCallbacks(
 [Service("superWeaponMgr")]
 public sealed partial class SuperWeaponMgrService(SuperWeaponRpcCallbacks? callbacks = null)
 {
-    /// <summary>
-    /// The user error of a superweapon call this server does not serve. It is an error, not <c>PyNone</c>: the client reads <c>PyNone</c> as an activation
-    /// that went through (AGENTS rule 4), so an unwired route must say so.
-    /// </summary>
-    public static MachoWrappedException NotWired() =>
-        MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Superweapon activation is not wired on this server.")));
+    public static InvalidOperationException NotWired() => new("The superweapon activation provider is missing.");
 
     /// <summary>A callback that answers no: the activation did not go through, and the client is told so (never a silent <c>PyNone</c>).</summary>
     private static MachoWrappedException Refused() =>

@@ -161,7 +161,7 @@ internal sealed partial class CharacterServicesComposition
     }
 
     private StructureControlBackend RequireStructureControl() => structureControl
-        ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available for structure control.")));
+        ?? throw new InvalidOperationException("The structure control provider is missing.");
 
     private async ValueTask<long?> ReadStructurePilotAsync(long structureId, CancellationToken token)
     {
@@ -547,10 +547,10 @@ internal sealed partial class CharacterServicesComposition
             GetMyHangarViewStateAsync = (call, structureId) =>
                 structureProfilesRpcBackend.GetMyHangarViewStateAsync(structureId, call.Cancellation),
             UndockAsync = (call, structureId, shipId, ignoreContraband) => spaceSessions is null
-                ? throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Space is not available right now. Try again in a moment.")))
+                ? throw new InvalidOperationException("The structure docking simulation provider is missing.")
                 : new ValueTask(spaceSessions.UndockStructureAsync(call.Session, structureId, shipId, call.Cancellation, ignoreContraband)),
             DockAsync = (call, structureId, shipId) => spaceSessions is null
-                ? throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("Space is not available right now. Try again in a moment.")))
+                ? throw new InvalidOperationException("The structure docking simulation provider is missing.")
                 : new ValueTask(spaceSessions.DockStructureAsync(call.Session, structureId, shipId, call.Cancellation)),
             CreateProfileAsync = (call, corporationId, name, description) =>
                 structureProfilesRpcBackend.CreateProfileAsync(corporationId, name, description, call.Cancellation),

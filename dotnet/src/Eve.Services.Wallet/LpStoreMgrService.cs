@@ -58,17 +58,10 @@ public sealed class LpStoreMgrService(
         await RequirePochvenStationStandingAsync(call);
         var corporationId = Positive(call.Args.Count > 0 ? call.Args[0] : null);
         if (corporationId == 0) return new PyList([]);
-        try
-        {
-            var rows = readOffers is null
-                ? await offers.GetAsync(corporationId, call.Cancellation)
-                : await readOffers(corporationId, call.Cancellation);
-            return new PyList([.. rows.Select(Row)]);
-        }
-        catch (LpStoreCatalogUnavailableException unavailable)
-        {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(unavailable.Message)));
-        }
+        var rows = readOffers is null
+            ? await offers.GetAsync(corporationId, call.Cancellation)
+            : await readOffers(corporationId, call.Cancellation);
+        return new PyList([.. rows.Select(Row)]);
     }
 
     private async ValueTask<PyValue> TakeForCharacterAsync(ServiceCall call)

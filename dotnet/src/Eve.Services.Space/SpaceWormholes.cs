@@ -447,7 +447,7 @@ public sealed partial class SpaceSessions
                 case WormholeJumpRejection.SimulationRefused:
                     _log?.Invoke($"wormhole jump of session {session.SessionId} through {endId} refused: {reply?.Reason}");
                     if (reply?.Reason == "DESTINATION_UNAVAILABLE")
-                        throw Notify("The wormhole's destination is unavailable. Please try again.");
+                        throw new InvalidOperationException("The wormhole destination scene is unavailable.");
                     throw JumpRefused(string.IsNullOrWhiteSpace(reply?.Reason) ? "SCENE_NOT_FOUND" : reply.Reason);
             }
 

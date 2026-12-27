@@ -76,15 +76,6 @@ public sealed class StructureTravelRpcService : IService
                 : PyNone.Instance;
         }
 
-        if (_travel is null)
-        {
-
-            var text = Name == "structureCynoBeaconMgr"
-                ? "A Pharolux or Upwell cynosural beacon cannot be jumped to: the structure service that keeps the beacon's state (the Upwell structure phase) is not built on this server."
-                : "Structure travel is not wired on this server.";
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
-        }
-
-        return await _travel(call).ConfigureAwait(false);
+        return await (_travel ?? throw new InvalidOperationException("The structure travel provider is missing."))(call).ConfigureAwait(false);
     }
 }

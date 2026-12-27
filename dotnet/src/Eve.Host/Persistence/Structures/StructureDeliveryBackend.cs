@@ -107,7 +107,7 @@ public sealed class StructureDeliveryBackend(
             throw Notify("Choose a capsuleer to receive the delivered items.");
         await RequireDeployedAsync(structureID, call.Cancellation);
         var inboxWriter = persistDeliveryInboxAsync ??
-            throw Notify("Structure delivery inbox persistence is unavailable.");
+            throw new InvalidOperationException("The structure delivery inbox provider is missing.");
         var ids = Normalize(itemIDs);
         var changes = new List<Move>();
         DeliveryInboxNotification? inbox = null;

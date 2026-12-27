@@ -26,8 +26,7 @@ public sealed partial class AutoMoonMiningRpcService(
             throw MachoErrors.ThrowUserError("CustomInfo",
                 ("info", new PyStr("Auto moon miner details require a structure ID.")));
         if (readDetails is not { } read)
-            throw MachoErrors.ThrowUserError("CustomInfo",
-                ("info", new PyStr("Auto moon miner details are unavailable.")));
+            throw new InvalidOperationException("The auto moon miner details provider is missing.");
         return await read(call.Session, structureId, call.Cancellation).ConfigureAwait(false);
     }
 
@@ -39,8 +38,7 @@ public sealed partial class AutoMoonMiningRpcService(
         if (structureId <= 0)
             return EmptyDictionary;
         if (readCycleOutput is not { } read)
-            throw MachoErrors.ThrowUserError("CustomInfo",
-                ("info", new PyStr("Auto moon miner cycle output is unavailable.")));
+            throw new InvalidOperationException("The auto moon miner cycle output provider is missing.");
         return await read(call.Session, structureId, call.Cancellation).ConfigureAwait(false);
     }
 

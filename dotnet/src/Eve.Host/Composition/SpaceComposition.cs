@@ -789,7 +789,6 @@ internal sealed partial class CharacterServicesComposition
                     "OnCharacterEnergyChanged", "charid", new PyInt(session.CharacterId ?? 0), state.ToClientValue(now())))
             {
                 InterferenceChanged = NotifyInterferenceChanged,
-                OwnerSession = characterSessions.Of,
             };
             await beacons.AttachAsync();
             spaceContainers.RegisterDeployedKind(Eve.Services.Space.Beacons.AnalysisBeaconDirector.Kind, beacons.ExpireAsync, beacons.RestoreAsync);

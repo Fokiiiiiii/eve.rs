@@ -1,4 +1,3 @@
-using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Space;
@@ -98,11 +97,11 @@ public sealed class ShipcasterRpcTests
     [Theory]
     [InlineData("shipcasterTravelMgr", "CmdJumpThroughShipcaster")]
     [InlineData("starterShipcasterTravelMgr", "CmdJumpThroughStarterShipcaster")]
-    public async Task Travel_rpcs_report_missing_backends(string serviceName, string method)
+    public async Task Travel_rpcs_fail_internally_when_backends_are_missing(string serviceName, string method)
     {
         var service = new ShipcasterRpcService(serviceName, Systems);
 
-        await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(TravelCall(method)));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await service.CallAsync(TravelCall(method)));
     }
 
     [Fact]
@@ -117,7 +116,7 @@ public sealed class ShipcasterRpcTests
 
         Assert.Equal(PyBool.True, await service.CallAsync(Call("CanCharacterJump", session: session)));
         Assert.Equal(PyBool.False, await falseService.CallAsync(Call("CanCharacterJump", session: session)));
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await defaultService.CallAsync(Call("CanCharacterJump", session: session)));
     }
 
@@ -135,9 +134,9 @@ public sealed class ShipcasterRpcTests
         var landingPads = new ShipcasterRpcService("shipCasterLandingPadMgr", Systems);
         var launchers = new ShipcasterRpcService("shipCasterLauncherMgr", Systems);
 
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await landingPads.CallAsync(Call("GetAllLandingPads")));
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await launchers.CallAsync(Call("GetFactionsWithShipcaster")));
     }
 

@@ -1053,8 +1053,8 @@ impl Scene {
             let until =
                 at + (run.effect.rules.reactivation_delay_ms * TICKS_PER_SECOND as f64 / 1000.0) as i64;
             if let Some(pilot) = self.pilots.get_mut(&session) {
-                pilot.modules.reactivation.retain(|(id, _)| *id != run.effect.module_id);
-                pilot.modules.reactivation.push((run.effect.module_id, until));
+                pilot.modules.reactivation.retain(|(id, _, _)| *id != run.effect.module_id);
+                pilot.modules.reactivation.push((run.effect.module_id, at, until));
             }
         }
         let mut out = Vec::new();

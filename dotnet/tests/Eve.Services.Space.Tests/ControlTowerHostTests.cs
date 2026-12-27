@@ -1096,13 +1096,12 @@ public class ControlTowerHostTests
         Assert.Equal("OnMoonProcessChange", observerEvent.Name);
         Assert.Equal(tower, Events.Number(observerEvent.Args[0]));
 
-        foreach (var method in new[] { "RunMoonProcessCycleforTower", "GetMoonProcessInfoForTower" })
-        {
-            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(method, new PyLong(tower)));
-            Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-            if (method == "GetMoonProcessInfoForTower")
-                Assert.Contains("Use /pos production status <towerID> for server diagnostics", Texts(error.Error.Payload));
-        }
+        var playerCycleError = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Call("RunMoonProcessCycleforTower", new PyLong(tower)));
+        Assert.Equal("CustomNotify", playerCycleError.Error.UserErrorMessage);
+        var infoError = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Call("GetMoonProcessInfoForTower", new PyLong(tower)));
+        Assert.Equal(MachoErrors.RuntimeErrorClass, infoError.Error.ClassName);
         SetBothSessions("role", new PyLong(1L << 54));
         var gmCycleError = await Assert.ThrowsAsync<MachoWrappedException>(() => Call("RunMoonProcessCycleforTower", new PyLong(tower)));
         Assert.Equal("CustomNotify", gmCycleError.Error.UserErrorMessage);

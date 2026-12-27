@@ -225,7 +225,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
                     return PyNone.Instance;
                 var state = await ReadCharacterStateAsync(characterId, call.Cancellation);
                 if (state?.DirectFactionId is > 0)
-                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/AlreadyInMilitia")));
+                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", Py.Tuple(new PyInt(101), new PyStr("UI/FactionWarfare/AlreadyInMilitia"))));
                 var now = callbacks?.CurrentFileTime?.Invoke() ?? DateTimeOffset.UtcNow.ToFileTime();
                 if (state is not null && state.DirectEnlistmentCooldownFileTime > now)
                     throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/CooldownActive")));
@@ -234,7 +234,7 @@ public sealed class FwCharacterEnlistmentMgrService(FwCharacterEnlistmentRpcCall
                     return PyNone.Instance;
                 if (callbacks?.ReadPendingCorporationFactionIdAsync is { } readPending
                     && await readPending(CorporationId(call.Session), call.Cancellation) is > 0)
-                    throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/Enlistment/CorpHasJoinPending")));
+                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", Py.Tuple(new PyInt(101), new PyStr("UI/FactionWarfare/Enlistment/CorpHasJoinPending"))));
                 if (callbacks?.ReadStandingAsync is not { } readStanding
                     || !FwRules.MeetsEnlistmentStanding(await readStanding(characterId, factionId, call.Cancellation)))
                     throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("UI/FactionWarfare/StandingTooLow")));

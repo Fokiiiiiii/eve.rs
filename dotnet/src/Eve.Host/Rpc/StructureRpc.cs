@@ -71,7 +71,7 @@ internal sealed partial class CharacterServicesComposition
     private ValueTask JettisonStructureFuelAsync(ServiceCall call, long structureId, IReadOnlyList<long> itemIds)
     {
         if (sim is null)
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Space is not available for structure fuel jettison.")));
+            throw new InvalidOperationException("The simulation provider for structure fuel jettison is missing.");
         var backend = new StructureFuelJettisonBackend(source, structureStore, items, dogma, sim, spaceItemStore,
             foundations.Events,
             async (characterId, corporationId, token) =>

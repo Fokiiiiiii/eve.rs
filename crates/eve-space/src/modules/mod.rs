@@ -1032,8 +1032,8 @@ impl Running {
 pub(crate) struct Modules {
     pub(crate) capacitor: Option<Capacitor>,
     pub(crate) running: Vec<Running>,
-    /// The modules that wait after they stopped: the micro jump drives' cooldowns and the reactivation delay of any module (669), until the tick given.
-    reactivation: Vec<(i64, i64)>,
+    /// Module ID, stop tick, and the tick when reactivation is allowed.
+    reactivation: Vec<(i64, i64, i64)>,
     /// The modules burned out by an effect that sets their damage as it ends (an emergency hull energizer sets its module's damage to its hit points): they
     /// cannot start again (the reference's MODULE_INCAPACITATED).
     burnt_out: Vec<i64>,

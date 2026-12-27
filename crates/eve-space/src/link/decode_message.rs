@@ -1537,7 +1537,23 @@ impl Message {
                 command: r.u8()?,
                 condition: read_condition(&mut r)?,
             },
-            kind::REFUSED => Message::Refused { session_id: r.u64()?, command: r.u8()?, reason: r.text()? },
+            kind::REFUSED => {
+                let (session_id, command, reason) = (r.u64()?, r.u8()?, r.text()?);
+                match (command, reason.as_str()) {
+                    (17, "MODULE_REACTIVATING") => Message::ActivationRefused {
+                        session_id,
+                        detail: super::ActivationRefusal::Reactivating {
+                            elapsed_ms: r.i64()?,
+                            remaining_ms: r.i64()?,
+                        },
+                    },
+                    (17, "CLOAK_MODULE_ACTIVE") => Message::ActivationRefused {
+                        session_id,
+                        detail: super::ActivationRefusal::CloakBlocked { module_type: r.i32()? },
+                    },
+                    _ => Message::Refused { session_id, command, reason },
+                }
+            }
             kind::ACCEPTED => Message::Accepted { session_id: r.u64()?, command: r.u8()?, at: r.i64()? },
             kind::POSITION => {
                 let (session_id, command, position) = (r.u64()?, r.u8()?, read_vector(&mut r)?);

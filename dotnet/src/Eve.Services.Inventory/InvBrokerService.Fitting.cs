@@ -403,7 +403,7 @@ public sealed partial class InvBrokerService
         var station = docked ?? context.ItemId;
         if (docked is null && (space is null || call.Session.GetInt("shipid") != context.ItemId ||
             !await space.HasDepotFittingAsync(call.Session, call.Cancellation)))
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be within 3000 meters of an active Mobile Depot you own to refit in space.")));
+            throw MachoErrors.ThrowUserError("CannotLoadFittingInSpace");
         if (docked is not null && !await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
         {
             return new PyList([]);

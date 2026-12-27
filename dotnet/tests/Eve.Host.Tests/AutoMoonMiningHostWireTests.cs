@@ -19,5 +19,12 @@ public partial class HostServerTests
         var cycle = Assert.IsType<PyDict>(await HostRpcAsync(front, open, 2,
             "autoMoonMining", "RequestMiningCycleOutput", new PyInt(30_000_142), new PyInt(0)));
         Assert.Empty(cycle.Entries);
+
+        var missingDetails = await NsHostRpcErrorAsync(front, open, 3,
+            "autoMoonMining", "RequestMiningDetails", new PyTuple([new PyInt(30_000_142), new PyLong(1_000_000_000_001)]));
+        var missingCycle = await NsHostRpcErrorAsync(front, open, 4,
+            "autoMoonMining", "RequestMiningCycleOutput", new PyTuple([new PyInt(30_000_142), new PyLong(1_000_000_000_001)]));
+        Assert.Contains(Eve.Services.MachoErrors.RuntimeErrorClass, missingDetails);
+        Assert.Contains(Eve.Services.MachoErrors.RuntimeErrorClass, missingCycle);
     }
 }

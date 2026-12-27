@@ -16,6 +16,20 @@ public sealed class WarRegistryTests
     private const long Defender = 9100002;
     private const long Bystander = 9100003;
 
+    [Fact]
+    public async Task Sending_a_mutual_war_invite_without_the_provider_fails_internally()
+    {
+        var service = new MutualWarInviteMgrService();
+        var session = Session(Declarer);
+        session.Set("corporationID", new PyLong(Declarer));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await service.SendInviteByPlayer(new ServiceCall
+        {
+            Method = "SendInviteByPlayer",
+            Args = [new PyLong(Defender)],
+            Session = session,
+        }));
+    }
+
     [PgFact]
     public async Task Ally_offers_are_listed_after_restart_and_only_the_pending_owner_can_transition_them()
     {

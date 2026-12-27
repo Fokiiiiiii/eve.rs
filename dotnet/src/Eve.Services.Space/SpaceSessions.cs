@@ -758,11 +758,11 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             throw Notify("Scanner probes cannot be launched in this system.");
         }
-        return (Probes ?? throw Notify("Scanner probes are not wired on this server.")).LaunchAsync(session, moduleId, count, cancellationToken);
+        return (Probes ?? throw new InvalidOperationException("The scanner probe provider is missing.")).LaunchAsync(session, moduleId, count, cancellationToken);
     }
 
     public Task RecallAsync(ClientSession session, long probeId, CancellationToken cancellationToken) =>
-        (Probes ?? throw Notify("Scanner probes are not wired on this server.")).RecallAsync(session, probeId, cancellationToken);
+        (Probes ?? throw new InvalidOperationException("The scanner probe provider is missing.")).RecallAsync(session, probeId, cancellationToken);
 
     /// <summary>The session of the pilot whose ship is <paramref name="shipId"/> and is in space, or null (a ship a scanner reads the capacitor of).</summary>
     public ClientSession? SessionOfShip(long shipId) =>
@@ -874,7 +874,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (restore.CanRestore)
             {
                 if (!_sim.IsConnected)
-                    throw Notify("Space is not available right now. Try again in a moment.");
+                    throw new SimUnavailableException("The simulation link is unavailable.");
                 attributes.AddRange([
                     ("stationid", None),
                     ("stationid2", None),
@@ -892,7 +892,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (_spaceItems is not null && restore.HasSavedRow)
                 await _spaceItems.RemoveAsync(ship.Id, cancellationToken);
             if (!await _ships.RecoverFromSpaceAsync(characterId, PlaceOfStation, cancellationToken))
-                throw Notify("Space is not available right now. Try again in a moment.");
+                throw new InvalidOperationException("The ship's persisted location could not be recovered.");
             if (await _ships.LoadAsync(characterId, cancellationToken) is not { } recovered)
                 return attributes;
             snapshot = recovered;
@@ -981,7 +981,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
         {
             _log?.Invoke($"space login for character {characterId} has no persisted ship restore state");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw new InvalidOperationException("Space login has no persisted ship restore state.");
         }
         if (await ReconnectAbyssalBeforeNormalEntryAsync(session, characterId, snapshot, cancellationToken).ConfigureAwait(false))
             return;
@@ -992,13 +992,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (spaceItems is null)
         {
             _log?.Invoke($"space login for character {characterId} has no persisted ship restore state");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw new InvalidOperationException("Space login has no persisted ship restore state.");
         }
         var state = await spaceItems.GetAsync(snapshot.Ship.Id, cancellationToken);
         if (state is null || !HasValidSpaceRestore(snapshot, state))
         {
             _log?.Invoke($"space login for character {characterId} has no valid persisted pose");
-            throw Notify("Space is not available right now. Try again in a moment.");
+            throw new InvalidOperationException("Space login cannot restore a ship without a valid persisted pose.");
         }
 
         var combatLogoffGate = await BeginCombatLogoffEntryAsync(state, cancellationToken).ConfigureAwait(false);
@@ -1029,7 +1029,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (refusal is not null)
             {
                 _log?.Invoke($"space login for character {characterId} was refused: {refusal}");
-                throw Notify("Space is not available right now. Try again in a moment.");
+                throw new InvalidOperationException("The simulation refused to restore the ship for space login.");
             }
             TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
 
@@ -1638,9 +1638,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     }
                     if (moduleRemoved)
                     {
-                        if (ended.Reason == SimModuleEndReasons.NoFuel)
-                            endedPilot.Session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
-                                Py.Dict(("notify", new PyStr("The module stopped because there is not enough fuel for another cycle."))));
                         Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.Reset(ended.ModuleId);
                         Background(() => RefreshDogmaAsync(ended.SessionId, endedPilot, CancellationToken.None, endedModule: ended.ModuleId));
                     }

@@ -120,14 +120,13 @@ public sealed class PosMgrServiceTests
         var service = (IService)new PosMgrService();
         using var cancellation = new CancellationTokenSource();
 
-        var unavailable = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await service.CallAsync(new ServiceCall
         {
             Method = "UnanchorStructure",
             Args = [new PyInt(5)],
             Session = new ClientSession(),
             Cancellation = cancellation.Token,
         }));
-        Assert.Equal("CustomNotify", unavailable.Error.UserErrorMessage);
 
         var invalidId = await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(new ServiceCall
         {

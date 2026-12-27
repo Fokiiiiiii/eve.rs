@@ -9,7 +9,7 @@ public sealed partial class DogmaIMService
     [Method("InjectImplant")]
     public async ValueTask<PyValue> InjectImplant(ServiceCall call)
     {
-        await AugmentationsOf(call).InjectImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
+        await AugmentationsOf().InjectImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
         return None;
     }
 
@@ -17,7 +17,7 @@ public sealed partial class DogmaIMService
     [Method("DestroyImplant")]
     public async ValueTask<PyValue> DestroyImplant(ServiceCall call)
     {
-        await AugmentationsOf(call).DestroyImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
+        await AugmentationsOf().DestroyImplantAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, call.Cancellation);
         return None;
     }
 
@@ -26,12 +26,12 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> UseBooster(ServiceCall call)
     {
         var location = IdOf(call.Arg(1)) ?? 0;
-        await AugmentationsOf(call).UseBoosterAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, location > 0 ? location : null, call.Cancellation);
+        await AugmentationsOf().UseBoosterAsync(call.Session, CharacterOf(call), IdOf(call.Arg(0)) ?? 0, location > 0 ? location : null, call.Cancellation);
         return None;
     }
 
-    private PilotAugmentationRpc AugmentationsOf(ServiceCall call) =>
-        augmentations ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Implants and boosters are not available on this server.")));
+    private PilotAugmentationRpc AugmentationsOf() =>
+        augmentations ?? throw new InvalidOperationException("The pilot augmentation provider is missing.");
 
     private static long CharacterOf(ServiceCall call) =>
         call.Session.CharacterId ?? throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No character is selected.")));

@@ -134,6 +134,9 @@ public sealed partial class CorporationStore
         return received;
     }
 
+    public const string MedalAwardedTopic = "corporation.medal.awarded";
+    public sealed record MedalAwarded(long CorporationId, long CharacterId, long MedalId, long IssuerId);
+
     public async Task AwardMedalAsync(long corporationId, long medalId, IReadOnlyList<long> characterIds,
         long issuerId, string reason, CancellationToken token = default)
     {
@@ -146,7 +149,9 @@ public sealed partial class CorporationStore
                     $"INSERT INTO {_schema}.medal_awards(medal_id,character_id,issuer_id,reason,created_ms) " +
                     $"SELECT m.id,$3,$4,$5,$6 FROM {_schema}.medals m WHERE m.id=$1 AND m.corporation_id=$2",
                     medalId, corporationId, characterId, issuerId, reason, _now());
-                await command.ExecuteNonQueryAsync(token);
+                if (await command.ExecuteNonQueryAsync(token) == 1 && _events is not null)
+                    await _events.PublishAsync(connection, tx, MedalAwardedTopic,
+                        new MedalAwarded(corporationId, characterId, medalId, issuerId), $"medal:{medalId}", token);
             }
             return true;
         }, token);

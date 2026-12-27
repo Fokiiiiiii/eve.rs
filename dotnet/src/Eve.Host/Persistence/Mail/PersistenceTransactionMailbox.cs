@@ -100,7 +100,9 @@ internal sealed class PersistenceTransactionMailbox
                 if (records is null)
                     box["byID"] = records = new JsonObject();
 
-                var recipientIdempotencyKey = $"{idempotencyKey}:{recipientKey}";
+                // These single-recipient events already have durable, unsuffixed keys in older inboxes.
+                var recipientIdempotencyKey = typeId is 56 or 57 or 69 or 117
+                    ? idempotencyKey : $"{idempotencyKey}:{recipientKey}";
                 var existing = FindIdempotentRecord(records, recipientIdempotencyKey);
                 if (existing is { } duplicate)
                 {

@@ -19,13 +19,35 @@ internal sealed class SovereigntyClaimNotifications(
     private const int CorporationClaimAcquiredTypeId = 44;
     private const int SovereigntyGroupId = 6;
 
+    public void Subscribe(Eve.Events.EventBus events) => events.Subscribe("sov.claim-loss.inbox",
+        [WarSovereigntyEvents.Topic], async (context, token) =>
+        {
+            var changes = context.Event.Payload<WarSovereigntyEvents.OwnersChanged>()!;
+            foreach (var loss in changes.LostClaims ?? [])
+            {
+                var data = Payload(loss.CorporationId, loss.AllianceId);
+                data["solarSystemID"] = loss.SolarSystemId;
+                var key = $"sov-lost:{context.Event.Id}:{loss.SolarSystemId}";
+                var members = await AllianceMembersAsync(loss.AllianceId, token);
+                await mailbox.WriteNotificationsAsync(1_000_137, 41, SovereigntyGroupId, members,
+                    $"{key}:41", data, token, context);
+                if (loss.CorporationId > 0)
+                    await mailbox.WriteNotificationsAsync(1_000_137, 42, SovereigntyGroupId,
+                        await MembersAsync(loss.CorporationId, token), $"{key}:42", data, token, context);
+            }
+        });
+
+    private async Task<SortedSet<long>> AllianceMembersAsync(long allianceId, CancellationToken token)
+    {
+        var members = new SortedSet<long>();
+        foreach (var corporation in await allianceCorporations(allianceId, token))
+            members.UnionWith(await MembersAsync(corporation, token));
+        return members;
+    }
+
     public async Task WriteAsync(long hubId, long claimFileTime, long corporationId, long allianceId, CancellationToken cancellationToken)
     {
-        var allianceMembers = new SortedSet<long>();
-        foreach (var corporation in await allianceCorporations(allianceId, cancellationToken))
-        {
-            allianceMembers.UnionWith(await MembersAsync(corporation, cancellationToken));
-        }
+        var allianceMembers = await AllianceMembersAsync(allianceId, cancellationToken);
         await mailbox.WriteNotificationsAsync(
             allianceId, AllianceClaimAcquiredTypeId, SovereigntyGroupId, allianceMembers,
             $"sov-claim:{AllianceClaimAcquiredTypeId}:hub:{hubId}:claim:{claimFileTime}", Payload(corporationId, allianceId), cancellationToken);

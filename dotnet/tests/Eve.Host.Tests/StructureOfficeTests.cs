@@ -325,6 +325,20 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         $"SELECT count(*) FROM {Schema("EVE_ASSET_SAFETY_SCHEMA")}.asset_safety_wraps WHERE scope = 2 AND corporation_id = $1 AND source_structure_id = $2",
         corporationId, StructureId);
 
+    private async Task<JsonObject> WaitForInboxAsync(NpgsqlDataSource source, long recipient, int type)
+    {
+        await using var mailbox = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        JsonObject? notice = null;
+        Assert.True(await WaitForAsync(async () =>
+        {
+            var box = await mailbox.ReadGroupEntityAsync("notifications", "boxes", recipient.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            notice = (box?["byID"] as JsonObject)?.Select(row => row.Value).OfType<JsonObject>()
+                .SingleOrDefault(row => row["typeID"]!.GetValue<int>() == type);
+            return notice is not null;
+        }, TimeSpan.FromSeconds(60)));
+        return notice!;
+    }
+
     private async Task SetRentDueAsync(long corporationId, long? dueAt = null)
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
@@ -618,6 +632,11 @@ public sealed class StructureOfficeTests : IAsyncLifetime
             $"SELECT (SELECT count(*) FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 1) = 1 AND " +
             $"EXISTS (SELECT 1 FROM {Schema("EVE_SCHEDULER_SCHEMA")}.jobs WHERE kind = 'office.rent_due' AND state = 'pending' AND run_at_ms > $2)",
             Outsider, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), TimeSpan.FromSeconds(60)));
+        var receipt = await WaitForInboxAsync(source, renter, 13);
+        Assert.Equal(Corporation, receipt["senderID"]!.GetValue<long>());
+        Assert.Equal(Outsider, receipt["data"]!["debtorID"]!.GetValue<long>());
+        Assert.Equal(2, receipt["data"]!["billTypeID"]!.GetValue<int>());
+        Assert.Equal("long", receipt["data"]!["paidDateTime"]!["type"]!.GetValue<string>());
         await host.ShutdownAsync();
 
         Assert.True(await OfficeActiveAsync(Outsider));
@@ -647,6 +666,11 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         await SetRentDueAsync(Outsider);
         var restarted = await HostComposition.BuildAsync(Settings());
         Assert.True(await WaitForAsync(async () => !await OfficeActiveAsync(Outsider), TimeSpan.FromSeconds(60)));
+        var moved = await WaitForInboxAsync(source, renter, 190);
+        Assert.Equal(Corporation, moved["senderID"]!.GetValue<long>());
+        Assert.Equal(StructureId, moved["data"]!["structureID"]!.GetValue<long>());
+        Assert.True(moved["data"]!["isCorpOwned"]!.GetValue<bool>());
+        Assert.Equal("long", moved["data"]!["assetSafetyMinimumTimestamp"]!["type"]!.GetValue<string>());
         await restarted.ShutdownAsync();
 
         Assert.Equal(1L, await ScalarAsync<long>(

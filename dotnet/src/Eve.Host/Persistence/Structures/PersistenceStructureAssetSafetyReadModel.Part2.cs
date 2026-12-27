@@ -37,6 +37,11 @@ namespace Eve.Host;
 
 public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Services.Core.IStructureAssetSafetyReadCallbacks
 {
+    internal Eve.Events.EventBus? Events { get; init; }
+    internal const string WrappedTopic = "structure.asset_safety.wrapped";
+    internal sealed record AssetsWrapped(long WrapId, long OwnerId, bool IsCorporation, long StructureId, int TypeId,
+        int SystemId, long SenderId, string Name, long CreatedMs, long? StationId, int[] DeliverySystems);
+
     public static System.Collections.Generic.IReadOnlyList<Eve.Data.Migration> MigrationSet() =>
     [
         new Eve.Data.Migration("0001_asset_safety", """
@@ -589,6 +594,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
                 await _items.RelocateAsync(connection, transaction, item.Id, markerId, item.Flag, cancellationToken);
         }
 
+        var createdMs = _now();
         await using (var insert = new Npgsql.NpgsqlCommand(
             $"""
             INSERT INTO {_schema}.asset_safety_wraps
@@ -600,12 +606,21 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             foreach (var value in new object[]
             {
                 markerId, scope, ownerId, corporationId, structureId, checked((int)solarSystemId), source.TypeId,
-                source.Name, data.Systems[source.SystemId].Name, wrapName, _now(), ejected ? Ejected : Stored,
+                source.Name, data.Systems[source.SystemId].Name, wrapName, createdMs, ejected ? Ejected : Stored,
             })
                 insert.Parameters.Add(new Npgsql.NpgsqlParameter { Value = value });
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (!ejected && Events is not null)
+        {
+            int[] systems = IsPirateForwardBase(source.TypeId) && source.SystemId != ZarzakhSystemId
+                ? [source.SystemId, ZarzakhSystemId] : [source.SystemId];
+            await Events.PublishInTransactionAsync(connection, transaction, WrappedTopic,
+                new AssetsWrapped(markerId, ownerId, scope == Corporation, structureId, source.TypeId, source.SystemId,
+                    source.OwnerCorporationId, source.Name, createdMs, DefaultStation(source.SystemId, source.TypeId, data)?.Id, systems),
+                $"wrap:{markerId}", cancellationToken);
+        }
         return (ejected ? Eve.Services.Core.AssetSafetyActionState.ItemsEjected
                     : scope == Corporation ? Eve.Services.Core.AssetSafetyActionState.CorporationWrapCreated
                                            : Eve.Services.Core.AssetSafetyActionState.PersonalWrapCreated, markerId);

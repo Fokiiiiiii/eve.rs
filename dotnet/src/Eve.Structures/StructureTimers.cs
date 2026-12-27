@@ -14,7 +14,8 @@ public interface IStructureRulesSource
 public sealed record StructureTimerInfo(long StartedMs, long EndsMs, long PausedMs);
 
 /// <summary>The payload of <see cref="StructureTimers.StateChangedTopic"/>. <c>PreviousState</c>/<c>PreviousUpkeep</c>: what the structure was before the change. <c>Repaired</c>: a repair countdown completed, the simulation must make the layers whole. <c>Removal</c>: "unanchored" or "destroyed" when the structure is gone.</summary>
-public sealed record StructureStateChanged(long StructureId, int SolarSystemId, int State, int Upkeep, StructureTimerInfo Timer, bool Repaired, string? Removal, int PreviousState = 0, int PreviousUpkeep = 0, StructureUnanchorDrop? UnanchorDrop = null, long UnanchorEndsMs = 0, long PreviousUnanchorEndsMs = 0);
+public sealed record StructureStateChanged(long StructureId, int SolarSystemId, int State, int Upkeep, StructureTimerInfo Timer, bool Repaired, string? Removal, int PreviousState = 0, int PreviousUpkeep = 0, StructureUnanchorDrop? UnanchorDrop = null, long UnanchorEndsMs = 0, long PreviousUnanchorEndsMs = 0,
+    long OwnerCorporationId = 0, int TypeId = 0);
 
 /// <summary>The payload of <c>structure.anchored</c> (<c>StructureAnchorAuthority.AnchoredTopic</c>): an Upwell structure was anchored from an item of the pilot's ship.</summary>
 public sealed record StructureAnchored(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId);
@@ -26,7 +27,7 @@ public sealed record StructureUnderAttack(long StructureId, int SolarSystemId, i
 public sealed record StructureServiceChanged(long StructureId, int SolarSystemId, int ServiceId, int State, long OnlineSinceMs);
 
 /// <summary>The service modules taken offline when a structure enters Hull Reinforce or runs out of fuel.</summary>
-public sealed record StructureServiceModulesOfflined(long StructureId, int SolarSystemId, long[] ModuleIds, long OccurredAtMs);
+public sealed record StructureServiceModulesOfflined(long StructureId, int SolarSystemId, long[] ModuleIds, long OccurredAtMs, int[]? ModuleTypeIds = null, long OwnerCorporationId = 0, int TypeId = 0);
 
 /// <summary>
 /// The glue of the timeline: loads a structure, applies an event with <see cref="StructureStateMachine"/>, saves the result, publishes <c>structure.state_changed</c> and schedules the next
@@ -121,12 +122,12 @@ public sealed class StructureTimers
         {
             unanchorDrop = await loot(connection, transaction, record, cancellationToken);
         }
-        long[] offlinedModuleIds = [];
+        IReadOnlyList<StructureServiceModuleFuelCycle> offlinedModules = [];
         int[] offlinedServiceIds = [];
         if (transition.Changed && record.Snapshot.State != StructureState.HullReinforce &&
             transition.Next.State == StructureState.HullReinforce)
         {
-            (offlinedModuleIds, offlinedServiceIds) = await OfflineServiceModulesAsync(connection, transaction, structureId, cancellationToken);
+            (offlinedModules, offlinedServiceIds) = await OfflineServiceModulesAsync(connection, transaction, structureId, cancellationToken);
             if (offlinedServiceIds.Length > 0)
             {
                 var after = transition.Next with { OnlineServices = Math.Max(0, transition.Next.OnlineServices - offlinedServiceIds.Length) };
@@ -142,12 +143,13 @@ public sealed class StructureTimers
             await _events.PublishInTransactionAsync(connection, transaction, StateChangedTopic,
                 new StructureStateChanged(structureId, record.SolarSystemId, next.State, next.Upkeep, new StructureTimerInfo(next.StateStartedMs, next.StateEndsMs, next.TimerPausedMs),
                     transition.Repaired, transition.Removal switch { StructureRemoval.Unanchored => "unanchored", StructureRemoval.Destroyed => "destroyed", _ => null },
-                    record.Snapshot.State, record.Snapshot.Upkeep, unanchorDrop, next.UnanchorEndsMs, record.Snapshot.UnanchorEndsMs),
+                    record.Snapshot.State, record.Snapshot.Upkeep, unanchorDrop, next.UnanchorEndsMs, record.Snapshot.UnanchorEndsMs,
+                    record.OwnerCorporationId, record.TypeId),
                 $"structure:{structureId}", cancellationToken);
         }
         foreach (var serviceId in offlinedServiceIds)
             await PublishServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, now, cancellationToken);
-        await PublishServiceModulesOfflinedAsync(connection, transaction, structureId, offlinedModuleIds, cancellationToken);
+        await PublishServiceModulesOfflinedAsync(connection, transaction, structureId, offlinedModules, cancellationToken);
         if (e is Damaged { Depleted: false, Attack: { } hit } && transition.Refusal is null
             && hit.State == record.Snapshot.State && transition.Next.State == hit.State
             && record.OwnerCorporationId > 0)
@@ -251,17 +253,19 @@ public sealed class StructureTimers
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long structureId,
-        IReadOnlyList<long> moduleIds,
-        CancellationToken cancellationToken = default)
+        IReadOnlyList<StructureServiceModuleFuelCycle> modules,
+        CancellationToken cancellationToken = default,
+        bool notifyDogma = true)
     {
-        var ids = moduleIds.Where(id => id > 0).Distinct().Order().ToArray();
-        if (ids.Length == 0 || await _store.GetAsync(connection, transaction, structureId, false, cancellationToken) is not { } record)
+        if (modules.Count == 0 || await _store.GetAsync(connection, transaction, structureId, false, cancellationToken) is not { } record)
             return;
         await _events.PublishInTransactionAsync(connection, transaction, ServiceModulesOfflinedTopic,
-            new StructureServiceModulesOfflined(structureId, record.SolarSystemId, ids, _scheduler.Now), $"structure:{structureId}", cancellationToken);
+            new StructureServiceModulesOfflined(structureId, record.SolarSystemId,
+                notifyDogma ? modules.Select(m => m.ModuleId).Distinct().Order().ToArray() : [], _scheduler.Now,
+                modules.Select(m => m.ModuleTypeId).Distinct().Order().ToArray(), record.OwnerCorporationId, record.TypeId), $"structure:{structureId}", cancellationToken);
     }
 
-    private async Task<(long[] Modules, int[] Services)> OfflineServiceModulesAsync(
+    private async Task<(IReadOnlyList<StructureServiceModuleFuelCycle> Modules, int[] Services)> OfflineServiceModulesAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         long structureId,
@@ -281,7 +285,7 @@ public sealed class StructureTimers
             .Where(id => current.GetValueOrDefault(id) == ServiceState.Online).Order().ToArray();
         foreach (var serviceId in services)
             await _store.SetServiceAsync(connection, transaction, structureId, serviceId, ServiceState.Offline, 0, cancellationToken);
-        return (_moduleStates is null ? [] : [.. cycles.Select(cycle => cycle.ModuleId)], services);
+        return (_moduleStates is null ? [] : cycles, services);
     }
 
     /// <summary>Creates the structure and anchors it (the 15 minute anchoring vulnerability begins). Returns null when the id is taken.</summary>

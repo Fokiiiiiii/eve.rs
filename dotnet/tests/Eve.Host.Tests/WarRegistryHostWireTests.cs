@@ -82,6 +82,70 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
         new AccountOptions { AutoCreate = true }, StrictRpc: true);
 
     [PgFact]
+    public async Task Committed_declaration_and_mutual_retraction_reach_the_correct_offline_members()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var host = await HostComposition.BuildAsync(Settings(), () => NowMs);
+        try
+        {
+            var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+            var station = (await StationCatalog.LoadAsync(new SdeReader(source))).All.First();
+            long actor, opponent;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                actor = await InsertCharacterAsync(characters, connection, transaction, Declarer, station.Id,
+                    station.SolarSystemId, station.ConstellationId, station.RegionId, _prefix + "1");
+                opponent = await InsertCharacterAsync(characters, connection, transaction, Defender, station.Id,
+                    station.SolarSystemId, station.ConstellationId, station.RegionId, _prefix + "2");
+                await SeedCorporationsAsync(connection, transaction, (Declarer, actor, "WRA"), (Defender, opponent, "WRD"));
+                await transaction.CommitAsync();
+            }
+            var events = host.Events!;
+            await events.PumpAsync();
+            await using var scheduler = new Eve.Scheduler.DurableScheduler(source, () => NowMs, schema: Schema("EVE_SCHEDULER_SCHEMA"));
+            var relations = new Eve.Relations.RelationStore(source, scheduler, events, Schema("EVE_RELATIONS_SCHEMA"));
+            var attrs = new System.Text.Json.Nodes.JsonObject
+            {
+                ["declaredByCharacterID"] = actor, ["timeDeclared"] = Py.FileTimeFromUnixMs(NowMs),
+                ["timeStarted"] = Py.FileTimeFromUnixMs(NowMs + 86_400_000), ["mutual"] = 0,
+            };
+            var war = await relations.SetAsync("war", Declarer, Defender, 1, "declared", attrs, null);
+            Assert.NotNull(war);
+            Assert.Null(await relations.SetAsync("war", Declarer, Defender, 1, "declared", attrs, null));
+            await events.PumpAsync();
+            attrs["mutual"] = 1;
+            attrs["mutualByCharacterID"] = opponent;
+            await relations.SetAsync("war", Declarer, Defender, 1, "mutual", attrs, null);
+            await events.PumpAsync();
+            var service = host.Registry.Lookup("warRegistry")!;
+            await service.CallAsync(new ServiceCall
+            {
+                Method = "RetractMutualWar", Session = Session(actor, Declarer, new Sink(), 1000), Args = [new PyLong(war.RelationId)],
+            });
+            await events.PumpAsync();
+
+            await using var store = new Eve.GameStore.PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+            foreach (var id in new[] { actor, opponent })
+            {
+                var box = await store.ReadGroupEntityAsync("notifications", "boxes", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                var rows = box!["byID"]!.AsObject().Select(pair => pair.Value!.AsObject()).ToArray();
+                var types = rows.Select(row => row["typeID"]!.GetValue<int>()).Order().ToArray();
+                Assert.Equal(id == actor ? new[] { 121, 124, 125, 232, 238 } : new[] { 124, 125, 232, 238 }, types);
+                var declaration = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 232);
+                Assert.Equal(24, declaration["data"]!["delayHours"]!.GetValue<int>());
+                var retract = Assert.Single(rows, row => row["typeID"]!.GetValue<int>() == 125);
+                Assert.Equal(id == actor ? Defender : Declarer, retract["data"]!["enemyID"]!.GetValue<long>());
+                Assert.Equal(actor, retract["data"]!["charID"]!.GetValue<long>());
+            }
+        }
+        finally
+        {
+            await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Registered_war_registry_creates_and_accepts_an_ally_offer_through_macho_with_persisted_state_and_notifications()
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")

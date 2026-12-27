@@ -143,6 +143,7 @@ public sealed class MutualWarInviteRuntimeState(
                 ?? new JsonObject();
             if (ReadLong(attrs, "mutual") == 1) return null;
             attrs["mutual"] = 1;
+            attrs["mutualByCharacterID"] = call.Session.CharacterId;
             attrs["openForAllies"] = 0;
             var change = await relations.SetAsync(connection, transaction, RelationKinds.War.Name, existing.Subject, existing.Object,
                 existing.Value, "mutual", attrs, null, cancellationToken);

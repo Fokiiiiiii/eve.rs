@@ -5,6 +5,11 @@ namespace Eve.Corporations;
 
 public sealed partial class CorporationStore
 {
+    public sealed record ApplicationChange(Application Application, long ActorId);
+    public const string ApplicationTopic = "corporation.application.changed";
+    public const string CeoChangedTopic = "corporation.ceo.changed";
+    public sealed record CeoChange(long CorporationId, long FormerCeoId);
+
     private const string ApplicationColumns = "id,corporation_id,character_id,text,status,created_ms,updated_ms,response,archived";
     private static Application ReadApplication(NpgsqlDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),
         r.GetString(3),r.GetInt32(4),r.GetInt64(5),r.GetInt64(6),r.GetString(7),r.GetBoolean(8));
@@ -149,7 +154,13 @@ public sealed partial class CorporationStore
             await using var reader = await command.ExecuteReaderAsync(token);
             if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Application insert returned no row.");
             var invitationOrdinal = reader.GetOrdinal("invitation_id");
-            return (ReadApplication(reader),reader.IsDBNull(invitationOrdinal) ? null : reader.GetInt64(invitationOrdinal));
+            var application = ReadApplication(reader);
+            long? invitationId = reader.IsDBNull(invitationOrdinal) ? null : reader.GetInt64(invitationOrdinal);
+            await reader.CloseAsync();
+            if (_events is not null && application.Status is 0 or 8)
+                await _events.PublishOnceInTransactionAsync(connection, tx, ApplicationTopic,
+                    new ApplicationChange(application, inviter ?? character), $"application:{application.Id}:created", token);
+            return (application, invitationId);
         },token);
 
     public async Task<IReadOnlyList<Application>> ApplicationsAsync(long? corporation = null,long? character = null,bool archived = false,CancellationToken token = default)
@@ -226,9 +237,11 @@ public sealed partial class CorporationStore
             var terminal = status is 2 or 3 or 4 or 7;
             await using (var update = Command(connection,tx,$"UPDATE {_schema}.applications SET text=$2,status=$3,response=$4,updated_ms=$5,archived=$6 WHERE id=$1",applicationId,text,status,response,now,terminal))
                 await update.ExecuteNonQueryAsync(token);
-            return new ApplicationOutcome(
-                application with { Text = text,Status = status,Response = response,UpdatedMs = now,Archived = terminal },
-                true,previousMember,newMember);
+            var updated = application with { Text = text, Status = status, Response = response, UpdatedMs = now, Archived = terminal };
+            if (_events is not null && status is 2 or 3 or 4 or 6 or 7)
+                await _events.PublishAsync(connection, tx, ApplicationTopic, new ApplicationChange(updated, actor),
+                    $"application:{applicationId}", token);
+            return new ApplicationOutcome(updated, true, previousMember, newMember);
         },token);
 
     private async Task CanLeaveAsync(NpgsqlConnection connection,NpgsqlTransaction tx,Character character,CancellationToken token)
@@ -276,6 +289,8 @@ public sealed partial class CorporationStore
                 """,corp.Id,successor,actor,CorporationRoles.Director);
             var affected = await update.ExecuteNonQueryAsync(token);
             if (affected != 2) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            if (_events is not null)
+                await _events.PublishAsync(connection, tx, CeoChangedTopic, new CeoChange(corp.Id, actor), $"corp:{corp.Id}", token);
             return 0;
         },token);
 

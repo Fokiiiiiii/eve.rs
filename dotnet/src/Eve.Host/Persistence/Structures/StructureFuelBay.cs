@@ -35,7 +35,8 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
         NpgsqlTransaction transaction,
         long structureId,
         Func<long, long> selectQuantity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        double dailyFuel = 0)
     {
         var lockedStacks = new List<Item>();
         foreach (var stack in await FuelBlocksAsync(connection, transaction, structureId, cancellationToken))
@@ -101,7 +102,7 @@ public sealed class InventoryStructureFuelBay(PgItemStore items, DogmaStatic dog
                     .GroupBy(stack => stack.TypeId)
                     .Select(group => new StructureFuelRemaining(group.Key, group.Sum(stack => left[stack.Id])))
                     .Where(entry => entry.Quantity > 0)
-                    .ToArray()),
+                    .ToArray(), available >= dailyFuel && available - taken < dailyFuel),
                 $"structure:{structureId}",
                 cancellationToken);
         }

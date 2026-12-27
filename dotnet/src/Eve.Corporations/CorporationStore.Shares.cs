@@ -126,8 +126,12 @@ public sealed partial class CorporationStore
         return [new(owner.Id,issuerId,shares)];
     }
 
+    public const string DividendPaidTopic = "corporation.dividend.paid";
+    public sealed record DividendPaid(long CorporationId, long CharacterId, decimal Amount, bool IsMembers);
+
     public async Task<Eve.Wallet.WalletSettlement> DistributeDividendAsync(
-        long corporationId,IReadOnlyList<Eve.Wallet.WalletAllocation> recipients,string operationKey,CancellationToken token = default)
+        long corporationId,IReadOnlyList<Eve.Wallet.WalletAllocation> recipients,string operationKey,CancellationToken token = default,
+        bool isMembers = false)
     {
         if (corporationId <= 0 || recipients.Count == 0 || string.IsNullOrWhiteSpace(operationKey))
             throw new CorporationError("CORPORATION_INVALID_DIVIDEND");
@@ -135,6 +139,15 @@ public sealed partial class CorporationStore
         await using var transaction = await connection.BeginTransactionAsync(token);
         var settlement = await _wallets.DistributeAsync(connection,transaction,new Eve.Wallet.WalletAccount(corporationId,1000),
             recipients,37,"Dividend",_now(),operationKey,$"corporation:{corporationId}",token);
+        if (!settlement.Replayed && _events is not null)
+        {
+            var pilots = await _characters.GetLiveManyAsync(connection, transaction,
+                recipients.Select(row => row.Account.OwnerId).ToArray(), token);
+            var ids = pilots.Select(pilot => pilot.Id).ToHashSet();
+            foreach (var row in recipients.Where(row => ids.Contains(row.Account.OwnerId)))
+                await _events.PublishAsync(connection, transaction, DividendPaidTopic,
+                    new DividendPaid(corporationId, row.Account.OwnerId, row.Amount, isMembers), operationKey, token);
+        }
         await transaction.CommitAsync(token);
         if (!settlement.Replayed)
         {

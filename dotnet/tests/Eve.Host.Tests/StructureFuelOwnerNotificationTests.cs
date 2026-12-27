@@ -18,7 +18,7 @@ namespace Eve.Host.Tests;
 
 /// <summary>
 /// The owner corporation hears of a structure fuel burn (EveJS createStructureFuelAlertNotifications), through a real event bus on PostgreSQL: an owner
-/// member online outside the structure gets OnItemChange for the burnt fuel; when no member is online the fuel alert is written with the fuel left in the bay.
+/// member outside the structure receives OnItemChange. A low-fuel alert reaches all members, including offline ones.
 /// </summary>
 public sealed class StructureFuelOwnerNotificationTests
 {
@@ -113,11 +113,11 @@ public sealed class StructureFuelOwnerNotificationTests
         public List<PyValue> PacketsOf(long characterId) => _sinks.TryGetValue(characterId, out var sink) ? sink.Packets : [];
 
         /// <summary>Burns fuel out of the structure bay (the remaining stacks given) and lets the bus deliver it.</summary>
-        public async Task BurnAsync(params StructureFuelRemaining[] remaining)
+        public async Task BurnAsync(bool lowFuel, params StructureFuelRemaining[] remaining)
         {
             var after = new Item(ItemId, HydrogenFuelBlock, Corporation, Structure, FuelBayFlag, 500, false, null);
             await _bus.PublishAsync(StructureFuelBayNotifications.Topic,
-                new StructureFuelBayItemsChanged(Structure, [new ItemChanged(after, Structure, FuelBayFlag, 1_000)], remaining));
+                new StructureFuelBayItemsChanged(Structure, [new ItemChanged(after, Structure, FuelBayFlag, 1_000)], remaining, lowFuel));
             await _bus.PumpAsync();
         }
 
@@ -125,16 +125,18 @@ public sealed class StructureFuelOwnerNotificationTests
     }
 
     [PgFact]
-    public async Task An_owner_member_online_outside_the_structure_gets_the_burn_as_an_item_change_and_no_alert()
+    public async Task An_online_owner_sees_burns_and_does_not_suppress_the_low_fuel_alert()
     {
         await using var rig = await Rig.CreateAsync();
         var member = await rig.MemberAsync("Online Member", online: true);
-        await rig.MemberAsync("Offline Member", online: false);
+        var offline = await rig.MemberAsync("Offline Member", online: false);
 
-        await rig.BurnAsync(new StructureFuelRemaining(HydrogenFuelBlock, 500));
-
+        await rig.BurnAsync(false, new StructureFuelRemaining(HydrogenFuelBlock, 500));
         Assert.NotEmpty(rig.PacketsOf(member));
         Assert.Empty(rig.Alerts);
+
+        await rig.BurnAsync(true, new StructureFuelRemaining(HydrogenFuelBlock, 250));
+        Assert.Equal(new[] { member, offline }.Order(), Assert.Single(rig.Alerts).Recipients.Order());
     }
 
     [PgFact]
@@ -144,7 +146,7 @@ public sealed class StructureFuelOwnerNotificationTests
         var first = await rig.MemberAsync("Offline Member", online: false);
         var second = await rig.MemberAsync("Second Offline Member", online: false);
 
-        await rig.BurnAsync(new StructureFuelRemaining(HydrogenFuelBlock, 500));
+        await rig.BurnAsync(true, new StructureFuelRemaining(HydrogenFuelBlock, 500));
 
         var alert = Assert.Single(rig.Alerts);
         Assert.Equal(Corporation, alert.Corporation);
@@ -162,7 +164,7 @@ public sealed class StructureFuelOwnerNotificationTests
         await using var rig = await Rig.CreateAsync();
         await rig.MemberAsync("Offline Member", online: false);
 
-        await rig.BurnAsync();
+        await rig.BurnAsync(true);
 
         Assert.Empty(rig.Alerts);
     }

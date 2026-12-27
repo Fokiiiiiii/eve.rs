@@ -9,11 +9,7 @@ using Eve.Structures;
 
 namespace Eve.Host.Persistence.Structures;
 
-/// <summary>
-
-/// corporation). A corporation member with a session gets OnItemChange for the burnt fuel blocks; when none is online, the burn is written to the notifications
-/// mailbox in the burn transaction with the fuel left in the bay. Members already in the structure get the change from StructureFuelBayNotifications.
-/// </summary>
+/// <summary>Send inventory changes to online owners and a low-fuel warning to the entire corporation.</summary>
 internal sealed class StructureFuelOwnerNotifications(
     StructureStore structures,
     PgCharacterStore characters,
@@ -51,17 +47,16 @@ internal sealed class StructureFuelOwnerNotifications(
             {
                 var inStructure = sessions.InStructure(change.StructureId);
                 var owners = online.Where(session => !inStructure.Contains(session)).ToArray();
-                if (owners.Length == 0)
-                    return;
-                await dogma.EnsureTypesAsync(change.Changes.Select(item => item.After.TypeId).Distinct(), cancellationToken);
-                foreach (var itemChange in change.Changes)
-                    foreach (var session in owners)
-                        ShipNotifications.SendItemChange(session, itemChange, item => StructureFuelBayNotifications.RowOf(item, dogma));
-                return;
+                if (owners.Length > 0)
+                {
+                    await dogma.EnsureTypesAsync(change.Changes.Select(item => item.After.TypeId).Distinct(), cancellationToken);
+                    foreach (var itemChange in change.Changes)
+                        foreach (var session in owners)
+                            ShipNotifications.SendItemChange(session, itemChange, item => StructureFuelBayNotifications.RowOf(item, dogma));
+                }
             }
 
-            var remaining = change.Remaining ?? [];
-            if (remaining.Count == 0)
+            if (!change.LowFuel || change.Remaining is not { Count: > 0 } remaining)
                 return;
             var data = new JsonObject
             {

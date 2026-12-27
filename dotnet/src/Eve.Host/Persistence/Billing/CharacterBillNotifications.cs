@@ -46,7 +46,7 @@ internal sealed class CharacterBillNotifications(PersistenceTransactionMailbox m
                 context);
         });
 
-    private static JsonObject FiletimeLong(long value) => new()
+    internal static JsonObject FiletimeLong(long value) => new()
     {
         ["type"] = "long",
         ["value"] = value.ToString(CultureInfo.InvariantCulture),

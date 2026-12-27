@@ -632,20 +632,6 @@ public sealed class PersistenceMailSendHostAdapter(
             Eve.Services.Crimewatch.KillRightNotificationTypes.MiscGroup,
             data, idempotencyKey, cancellationToken);
 
-    /// <summary>Persists KillRightEarned and sends its cache invalidation before the standard notification packet.</summary>
-    public Task WriteKillRightEarnedNotificationAsync(
-        long recipientId,
-        long senderId,
-        JsonObject data,
-        string idempotencyKey,
-        Action beforeLiveNotification,
-        CancellationToken cancellationToken) =>
-        WriteNotificationAsync(recipientId, senderId,
-            Eve.Services.Crimewatch.KillRightNotificationTypes.Earned,
-            Eve.Services.Crimewatch.KillRightNotificationTypes.MiscGroup,
-            data, idempotencyKey, cancellationToken, beforeLiveNotification);
-
-
     public Task WriteBountyPlacedNotificationAsync(
         long recipientId,
         long placerId,
@@ -665,11 +651,12 @@ public sealed class PersistenceMailSendHostAdapter(
         WriteNotificationAsync(notice.RecipientId, 1_000_113, notice.NotificationType, 11,
             notice.WireData(), notice.Key, token);
 
-    /// <summary>Persists and delivers a war notice using the V24.01 war notification group.</summary>
-    public Task WriteWarNotificationAsync(
-        long recipientId, long senderId, int typeId, JsonObject data, string idempotencyKey,
-        CancellationToken cancellationToken) =>
-        WriteNotificationAsync(recipientId, senderId, typeId, groupId: 8, data, idempotencyKey, cancellationToken);
+    internal static JsonObject CloneData(long characterId, long destroyerId, IReadOnlyList<int> implantTypeIds) => new()
+    {
+        ["locationOwnerID"] = characterId,
+        ["destroyerID"] = destroyerId,
+        ["typeIDs"] = new JsonArray(implantTypeIds.Select(typeId => (JsonNode?)JsonValue.Create(typeId)).ToArray()),
+    };
 
     public Task WriteJumpCloneDeletedNotificationAsync(
         long characterId,
@@ -683,12 +670,7 @@ public sealed class PersistenceMailSendHostAdapter(
         if (cloneId <= 0)
             throw new ArgumentOutOfRangeException(nameof(cloneId));
 
-        var data = new JsonObject
-        {
-            ["locationOwnerID"] = characterId,
-            ["destroyerID"] = destroyerId,
-            ["typeIDs"] = new JsonArray(implantTypeIds.Select(typeId => (JsonNode?)JsonValue.Create(typeId)).ToArray()),
-        };
+        var data = CloneData(characterId, destroyerId, implantTypeIds);
         return WriteNotificationAsync(
             characterId,
             destroyerId,
@@ -721,7 +703,7 @@ public sealed class PersistenceMailSendHostAdapter(
 
     private async Task WriteNotificationAsync(
         long recipientId, long senderId, int typeId, int groupId, JsonObject data,
-        string? idempotencyKey, CancellationToken cancellationToken, Action? beforeLiveNotification = null)
+        string? idempotencyKey, CancellationToken cancellationToken)
     {
         if (recipientId <= 0 || senderId <= 0 || typeId <= 0 || groupId < 0)
             return;
@@ -732,36 +714,9 @@ public sealed class PersistenceMailSendHostAdapter(
             var recipientKey = Key(recipientId);
             if (idempotencyKey is not null &&
                 (boxes[recipientKey] as JsonObject)?["byID"] is JsonObject existingRows &&
-                existingRows.FirstOrDefault(entry => entry.Value is JsonObject existing &&
-                    string.Equals(Text(existing["idempotencyKey"]), idempotencyKey, StringComparison.Ordinal)) is { Value: JsonObject existing })
-            {
-                if (beforeLiveNotification is null)
-                    return;
-                var existingId = Number(existing["notificationID"]);
-                if (existingId <= 0 || Number(existing["typeID"]) != typeId ||
-                    Number(existing["senderID"]) != senderId || Number(existing["receiverID"]) != recipientId ||
-                    Number(existing["groupID"]) != groupId)
-                    throw new InvalidOperationException($"Notification idempotency key {idempotencyKey} has different terms.");
-                await FlushUntilVisibleAsync("notifications", persisted =>
-                {
-                    var saved = (persisted["boxes"] as JsonObject)?[recipientKey] is JsonObject recipientBox &&
-                        recipientBox["byID"] is JsonObject rows ? rows[Key(existingId)] as JsonObject : null;
-                    return saved is not null && Number(saved["typeID"]) == typeId &&
-                        Number(saved["senderID"]) == senderId && Number(saved["receiverID"]) == recipientId &&
-                        Number(saved["groupID"]) == groupId &&
-                        string.Equals(Text(saved["idempotencyKey"]), idempotencyKey, StringComparison.Ordinal);
-                }, cancellationToken);
-                beforeLiveNotification();
-                sendNotification(recipientId,
-                [
-                    Py.Number(existingId),
-                    new Eve.Marshal.PyInt(typeId),
-                    Py.Number(senderId),
-                    Py.FileTimeLong(Number(existing["created"])),
-                    NotificationMgrService.ToWireData(typeId, data),
-                ]);
+                existingRows.Any(entry => entry.Value is JsonObject existing &&
+                    string.Equals(Text(existing["idempotencyKey"]), idempotencyKey, StringComparison.Ordinal)))
                 return;
-            }
 
             var notificationId = await nextNotificationIdAsync(cancellationToken);
             var created = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs()).UtcDateTime.ToFileTimeUtc();
@@ -787,7 +742,6 @@ public sealed class PersistenceMailSendHostAdapter(
                     Number(saved["senderID"]) == senderId && Number(saved["receiverID"]) == recipientId &&
                     Number(saved["groupID"]) == groupId;
             }, cancellationToken);
-            beforeLiveNotification?.Invoke();
             sendNotification(recipientId,
             [
                 Py.Number(notificationId),

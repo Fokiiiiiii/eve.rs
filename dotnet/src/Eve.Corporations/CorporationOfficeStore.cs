@@ -20,12 +20,15 @@ public sealed class CorporationOfficeStore
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
 
-    public CorporationOfficeStore(NpgsqlDataSource source, string schema = CorporationStore.DefaultSchema)
+    private readonly Eve.Events.EventBus? _events;
+
+    public CorporationOfficeStore(NpgsqlDataSource source, string schema = CorporationStore.DefaultSchema, Eve.Events.EventBus? events = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
             throw new ArgumentException($"not a usable schema name: {schema}", nameof(schema));
         _source = source;
         _schema = schema;
+        _events = events;
     }
 
     public static IReadOnlyList<Migration> MigrationSet() =>
@@ -327,6 +330,13 @@ public sealed class CorporationOfficeStore
             """, bill.OfficeId, corporationId, bill.StationId, nextAmountIsk, Math.Min(nowMs, bill.DueAtMs), nextDueAtMs,
             $"office-rent:{bill.OfficeId}:renewal:{bill.BillId}", bill.CreditorId))
             await nextBill.ExecuteNonQueryAsync(cancellationToken);
+        if (_events is not null && bill.CreditorId is { } creditor)
+            await _events.PublishAsync(connection, transaction, CorporationStore.BillPaidTopic,
+                new CorporationBill(billId, 2, bill.AmountIsk, 0, corporationId, creditor,
+                    DateTimeOffset.FromUnixTimeMilliseconds(bill.DueAtMs).UtcDateTime.ToFileTimeUtc(),
+                    OfficeFolderTypeId, bill.StationId, 0, true,
+                    DateTimeOffset.FromUnixTimeMilliseconds(nowMs).UtcDateTime.ToFileTimeUtc(), paidByOwnerId,
+                    $"office-rent:{bill.OfficeId}:{billId}"), $"office:{bill.OfficeId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }

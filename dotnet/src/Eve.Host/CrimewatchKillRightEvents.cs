@@ -66,7 +66,7 @@ internal static class CrimewatchKillRightEvents
 
     public static void Subscribe(
         EventBus events,
-        PersistenceMailSendHostAdapter mail,
+        Persistence.Mail.PersistenceTransactionMailbox mailbox,
         CharacterSessions sessions) =>
         events.Subscribe(NotificationSubscriber, [CreatedTopic], async (context, cancellationToken) =>
         {
@@ -78,13 +78,14 @@ internal static class CrimewatchKillRightEvents
                 created.ExpiresAtUnixMs != created.CreatedAtUnixMs + PgCrimewatchStore.KillRightLifetimeMs)
                 throw new InvalidOperationException("Kill-right creation event has invalid identities or lifetime.");
 
-            await mail.WriteKillRightEarnedNotificationAsync(
-                created.OwnerCharacterId,
-                created.TargetCharacterId,
-                new JsonObject { ["charID"] = created.TargetCharacterId },
-                $"kill-right-earned:{created.KillRightId}",
-                () => TellCreated(created, sessions),
-                cancellationToken);
+            context.AfterCommit(_ =>
+            {
+                TellCreated(created, sessions);
+                return Task.CompletedTask;
+            });
+            await mailbox.WriteNotificationsAsync(created.TargetCharacterId, KillRightNotificationTypes.Earned,
+                KillRightNotificationTypes.MiscGroup, [created.OwnerCharacterId], $"kill-right-earned:{created.KillRightId}",
+                new JsonObject { ["charID"] = created.TargetCharacterId }, cancellationToken, context);
         });
 
     private static void TellCreated(Created created, CharacterSessions sessions)

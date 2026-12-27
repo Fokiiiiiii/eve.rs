@@ -1931,7 +1931,7 @@ private static int MemberFieldInteger(PyValue value)
               : Guid.NewGuid().ToString("N");
           try
           {
-              await store.DistributeDividendAsync(corporation.Id,allocations,operationKey,call.Cancellation);
+              await store.DistributeDividendAsync(corporation.Id,allocations,operationKey,call.Cancellation,isMembers: !payShareholders);
           }
           catch (Eve.Wallet.InsufficientFundsException error) when (error.AvailableBalance is decimal balance)
           {

@@ -47,7 +47,7 @@ internal sealed partial class CharacterServicesComposition
         corporationSchema = Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema);
         await Eve.Corporations.CorporationStore.MigrateAsync(source, corporationSchema);
         await Eve.Corporations.CorporationOfficeStore.MigrateAsync(source, corporationSchema);
-        corporationOfficeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
+        corporationOfficeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema, foundations.Events);
     }
 
     async Task SetCorporationBlueprintLockAsync(
@@ -204,6 +204,7 @@ internal sealed partial class CharacterServicesComposition
         var warInheritance = new Eve.Services.Corporations.AllianceWarInheritanceWorker(
             source, corporations, officeStore, foundations.Relations, foundations.Scheduler, now, characterSessions);
         await warInheritance.RegisterAsync();
+        SubscribeWarInbox();
         warInheritance.SubscribeToHeadquartersLoss(foundations.Events, NotifyWarOwnersAsync);
         foundations.Events.Subscribe("war.headquarters.structure-removal", [Eve.Structures.StructureTimers.StateChangedTopic],
             async (context, token) =>

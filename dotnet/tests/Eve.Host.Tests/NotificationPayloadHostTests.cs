@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using Eve.Host.Persistence.Structures;
+using Eve.Structures;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
@@ -81,6 +83,8 @@ public sealed class NotificationPayloadHostTests
 
     [Theory]
     [InlineData(9, "dueDateTime")]
+    [InlineData(10, "dueDate")]
+    [InlineData(13, "paidDateTime")]
     [InlineData(12, "paidDateTime")]
     [InlineData(99, "startTime")]
     [InlineData(100, "startTime")]
@@ -97,6 +101,89 @@ public sealed class NotificationPayloadHostTests
 
         Assert.Equal(expected, Field(NotificationMgrService.ToWireData(typeId, data), new PyStr(key)));
         Assert.Equal(expected, Field(await ReadDataAsync(Box(typeId, data)), new PyStr(key)));
+    }
+
+    [Fact]
+    public async Task Office_rent_identifies_the_rental_and_both_owners_on_the_wire()
+    {
+        var bill = new Eve.Corporations.CorporationOfficeRentBill(71, 81, RecipientId, 60_000_001,
+            12345.67m, ClockMs, ClockMs + 123, 0, CreditorId: SenderId);
+        var data = StructureOfficeRentDue.BillData(bill, SenderId);
+        var wire = await ReadDataAsync(Box(10, data));
+
+        Assert.Equal(new PyInt(2), Field(wire, new PyStr("billTypeID")));
+        Assert.Equal(new PyInt(SenderId), Field(wire, new PyStr("creditorID")));
+        Assert.Equal(new PyInt(RecipientId), Field(wire, new PyStr("debtorID")));
+        Assert.Equal(new PyInt(bill.StationId), Field(wire, new PyStr("externalID2")));
+        Assert.Equal(new PyReal(12345.67), Field(wire, new PyStr("amount")));
+        Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(bill.DueAtMs)), Field(wire, new PyStr("dueDate")));
+    }
+
+    [Theory]
+    [InlineData(0, "", 16)]
+    [InlineData(2, "", 128)]
+    [InlineData(3, "", 129)]
+    [InlineData(4, "", 17)]
+    [InlineData(4, "Response", 142)]
+    [InlineData(6, "", 18)]
+    [InlineData(7, "", 130)]
+    [InlineData(8, "", 139)]
+    [InlineData(1, "", 0)]
+    [InlineData(5, "", 0)]
+    public void Application_notices_distinguish_the_actor_and_custom_rejections(int status, string response, int type)
+    {
+        var application = new Eve.Corporations.Application(1, SenderId, RecipientId, "", status, ClockMs, ClockMs, response, false);
+        Assert.Equal(type, CorporationInboxNotifications.ApplicationType(application));
+    }
+
+    [Theory]
+    [InlineData(StructureState.AnchorVulnerable, StructureState.Anchoring, 182)]
+    [InlineData(StructureState.OnliningVulnerable, StructureState.ShieldVulnerable, 185)]
+    [InlineData(StructureState.ShieldVulnerable, StructureState.ArmorReinforce, 186)]
+    [InlineData(StructureState.ShieldVulnerable, StructureState.HullReinforce, 186)]
+    [InlineData(StructureState.ArmorVulnerable, StructureState.HullReinforce, 187)]
+    public async Task Structure_transition_uses_vulnerability_durations_and_absolute_deadlines(int previous, int state, int type)
+    {
+        var change = new StructureStateChanged(71, 30_000_001, state, UpkeepState.FullPower,
+            new StructureTimerInfo(ClockMs, ClockMs + 1234, 0), false, null, previous, UpkeepState.FullPower,
+            OwnerCorporationId: SenderId, TypeId: 35832);
+        Assert.Equal(type, Assert.Single(StructureLifecycleNotifications.Types(change)));
+        Assert.Empty(StructureLifecycleNotifications.Types(change with { PreviousState = state }));
+        var data = await ReadDataAsync(Box(type, StructureLifecycleNotifications.StateData(change, type, ClockMs)));
+        Assert.Equal(new PyInt(71), Field(data, new PyStr("structureID")));
+        if (type == 185) return;
+        Assert.Equal(new PyLong(1234 * TimeSpan.TicksPerMillisecond), Field(data, new PyStr("timeLeft")));
+        var minutes = state == StructureState.HullReinforce ? 30 : 15;
+        Assert.Equal(new PyLong(minutes * TimeSpan.TicksPerMinute), Field(data, new PyStr("vulnerableTime")));
+        if (type is 186 or 187)
+            Assert.Equal(new PyLong(Py.FileTimeFromUnixMs(ClockMs + 1234)), Field(data, new PyStr("timestamp")));
+    }
+
+    [Fact]
+    public void Unanchoring_power_changes_and_removal_only_notify_on_their_own_edges()
+    {
+        var change = new StructureStateChanged(71, 30_000_001, StructureState.ShieldVulnerable, UpkeepState.FullPower,
+            new StructureTimerInfo(0, 0, 0), false, null, StructureState.ShieldVulnerable, UpkeepState.FullPower);
+        var started = change with { UnanchorEndsMs = ClockMs + 5000 };
+        Assert.Equal(183, Assert.Single(StructureLifecycleNotifications.Types(started)));
+        Assert.Empty(StructureLifecycleNotifications.Types(started with { PreviousUnanchorEndsMs = started.UnanchorEndsMs }));
+        Assert.Equal(207, Assert.Single(StructureLifecycleNotifications.Types(change with { Upkeep = UpkeepState.LowPower })));
+        Assert.Equal(208, Assert.Single(StructureLifecycleNotifications.Types(change with { PreviousUpkeep = UpkeepState.LowPower })));
+        Assert.Equal(188, Assert.Single(StructureLifecycleNotifications.Types(change with { Removal = "destroyed" })));
+        Assert.Empty(StructureLifecycleNotifications.Types(change with { Removal = "unanchored" }));
+    }
+
+    [Fact]
+    public void Claim_loss_uses_the_previous_owners_even_when_the_new_owner_has_another_hub()
+    {
+        var old = new JsonObject { ["allianceID"] = 91, ["corporationID"] = 81, ["infrastructureHubID"] = 71 };
+        var before = new JsonObject { ["systems"] = new JsonObject { ["30000001"] = old } };
+        var after = before.DeepClone().AsObject();
+        after["systems"]!["30000001"]!["infrastructureHubID"] = 72;
+        Assert.Empty(WarSovereigntyEvents.LostClaims(before, after));
+        after["systems"]!["30000001"]!["allianceID"] = 92;
+        after["systems"]!["30000001"]!["corporationID"] = 82;
+        Assert.Equal(new WarSovereigntyEvents.ClaimLost(30_000_001, 81, 91), Assert.Single(WarSovereigntyEvents.LostClaims(before, after)));
     }
 
     private static void AssertLocations(PyValue data)

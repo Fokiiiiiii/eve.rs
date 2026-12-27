@@ -1827,7 +1827,7 @@ public sealed class AllianceWarInheritanceWorker(
     private const string HeadquartersLostTopic = "war.headquarters.lost";
 
     public void SubscribeToHeadquartersLoss(Eve.Events.EventBus events,
-        Func<IReadOnlyList<long>, long, int, System.Text.Json.Nodes.JsonObject, string, CancellationToken, Task> notifyOwners)
+        Func<IReadOnlyList<long>, long, int, System.Text.Json.Nodes.JsonObject, string, CancellationToken, Eve.Events.EventContext?, Task> notifyOwners)
     {
         events.Subscribe("war.headquarters.notifications", [HeadquartersLostTopic], async (context, token) =>
         {
@@ -1846,7 +1846,7 @@ public sealed class AllianceWarInheritanceWorker(
                 ["warHQ"] = notice.StructureName,
             };
             await notifyOwners([war.DeclaredById, war.AgainstId, .. war.Allies.Select(ally => ally.AllyId)],
-                ConcordCorporationId, 223, data, $"war-headquarters-lost:{war.WarId}", token);
+                ConcordCorporationId, 223, data, $"war-headquarters-lost:{war.WarId}", token, context);
             context.AfterCommit(_ =>
             {
                 CorporationNotificationAdapter.WarChangedBackground(characterSessions, war.DeclaredById,
@@ -2336,12 +2336,14 @@ public sealed class AllianceWarInheritanceWorker(
             ?? new System.Text.Json.Nodes.JsonObject();
         var allies = attrs["allies"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         var corporationKey = job.CorporationId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (allies[corporationKey] is null)
-            allies[corporationKey] = new System.Text.Json.Nodes.JsonObject
-            {
-                ["timeStarted"] = allianceAlly.TimeStartedFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ["timeFinished"] = allianceAlly.TimeFinishedFiletime?.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            };
+        if (allies[corporationKey] is not null) return;
+        attrs["inheritedAllyAllianceID"] = job.AllianceId;
+        attrs["inheritedAllyCorporationID"] = job.CorporationId;
+        allies[corporationKey] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["timeStarted"] = allianceAlly.TimeStartedFiletime.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["timeFinished"] = allianceAlly.TimeFinishedFiletime?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
         attrs["allies"] = allies;
         await relations.SetAsync(connection, transaction, "war", relation.Subject, relation.Object,
             relation.Value, "alliance-ally-inherited", attrs, relation.UntilMs, token);

@@ -393,6 +393,12 @@ public sealed class PlayerBountyHostTests : IAsyncLifetime
             Assert.Equal(payoutId, await store.ClaimKillAsync(new PlayerBountyClaim(payoutId, "player-bounty:" + payoutId + ":credit", hunter, 0, 0, [victim], 10_000_000m, now),
                 (_, _, _) => throw new InvalidOperationException("a claimed kill schedules nothing again")));
             Assert.Equal(2_000_000m, await WalletIskAsync(source, hunter));
+            await host.Events!.PumpAsync();
+            await using var inbox = new Eve.GameStore.PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+            var box = await inbox.ReadGroupEntityAsync("notifications", "boxes", hunter.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var receipt = Assert.Single(box!["byID"]!.AsObject(), row => (int?)row.Value!["typeID"] == 14).Value!;
+            Assert.Equal(victim, receipt["data"]!["victimID"]!.GetValue<long>());
+            Assert.Equal(2_000_000m, receipt["data"]!["amount"]!.GetValue<decimal>());
         }
         finally
         {

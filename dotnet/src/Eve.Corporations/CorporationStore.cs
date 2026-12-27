@@ -932,6 +932,9 @@ public sealed partial class CorporationStore
     }
 
     /// Returns the corporation as it was before the update.
+    public const string TaxChangedTopic = "corporation.tax.changed";
+    public sealed record TaxChange(long CorporationId, long ActorId, decimal Previous, decimal Current, bool LoyaltyPoints);
+
     public Task<Corporation> UpdateCorporationAsync(long actor,long corporation,string description,string url,decimal taxRate,decimal loyaltyPointTaxRate,bool applicationsEnabled,CancellationToken token = default)
     {
         ValidateTaxRates(taxRate,loyaltyPointTaxRate);
@@ -945,6 +948,12 @@ public sealed partial class CorporationStore
                 WHERE id=$1
                 """,corporation,description,url,taxRate,loyaltyPointTaxRate,applicationsEnabled);
             await update.ExecuteNonQueryAsync(token);
+            if (_events is not null && taxRate != before.TaxRate)
+                await _events.PublishAsync(connection, tx, TaxChangedTopic,
+                    new TaxChange(corporation, actor, before.TaxRate, taxRate, false), $"corp:{corporation}", token);
+            if (_events is not null && loyaltyPointTaxRate != before.LoyaltyPointTaxRate)
+                await _events.PublishAsync(connection, tx, TaxChangedTopic,
+                    new TaxChange(corporation, actor, before.LoyaltyPointTaxRate, loyaltyPointTaxRate, true), $"corp:{corporation}", token);
             return before;
         },token);
     }

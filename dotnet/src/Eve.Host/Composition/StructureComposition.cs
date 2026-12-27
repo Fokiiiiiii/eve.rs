@@ -597,6 +597,7 @@ internal sealed partial class CharacterServicesComposition
             assetSafetySchema, structureDirectoryReadModel, (ids, ct) => market.LatestAverageSalesAsync(ids, ct),
             message => Console.Error.WriteLine($"eve-host: asset safety: {message}"))
         {
+            Events = foundations.Events,
             DeliveredWrapCommitted = NotifyDeliveredSafetyWrap,
             DeliveryStructures = structureStore,
         };

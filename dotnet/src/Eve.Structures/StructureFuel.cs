@@ -102,7 +102,7 @@ public interface IStructureFuelBay
 
     /// <summary>Selects the amount to take once, from the stock locked in the caller's transaction.</summary>
     Task<StructureFuelTake> TakeSelectedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
-        Func<long, long> selectQuantity, CancellationToken cancellationToken);
+        Func<long, long> selectQuantity, CancellationToken cancellationToken, double dailyFuel = 0);
 }
 
 public enum ServiceOnlineOutcome
@@ -329,10 +329,16 @@ public sealed class StructureFuel
 
         await _store.DeleteServiceModuleFuelCycleAsync(connection, transaction, structureId, moduleId, cancellationToken);
         var current = await _store.ServicesAsync(connection, transaction, structureId, cancellationToken);
+        var lostService = false;
         foreach (var serviceId in cycle.ServiceIds)
             if (current.GetValueOrDefault(serviceId) == ServiceState.Online
                 && !await _store.HasOnlineServiceModuleAsync(connection, transaction, structureId, serviceId, cancellationToken))
+            {
                 await _timers.SetServiceAsync(connection, transaction, structureId, serviceId, false, cancellationToken, manageFuelCycle: false);
+                lostService = true;
+            }
+        if (lostService)
+            await _timers.PublishServiceModulesOfflinedAsync(connection, transaction, structureId, [cycle], cancellationToken, notifyDogma: false);
         await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
         return StructureServiceModuleOutcome.Changed;
     }
@@ -382,6 +388,9 @@ public sealed class StructureFuel
             return total;
         }
 
+        var hourlyFuel = serviceCycles.Where(service => service.State == ServiceState.Online && service.NextFuelCycleMs > 0)
+            .Sum(service => _rules.RuleOf(service.ServiceId)?.FuelPerHour ?? 0)
+            + moduleCycles.Sum(cycle => _rules.RuleOfModule(cycle.ModuleTypeId, record.TypeId)?.FuelPerHour ?? 0);
         var fullCharge = FuelThrough(now);
         long? shortfallAt = null;
         await _bay.TakeSelectedAsync(connection, transaction, structureId, available =>
@@ -402,7 +411,7 @@ public sealed class StructureFuel
             }
             shortfallAt = unpaidThrough;
             return FuelThrough(paidThrough);
-        }, cancellationToken);
+        }, cancellationToken, hourlyFuel * 24);
 
         if (shortfallAt is { } at)
         {
@@ -436,7 +445,7 @@ public sealed class StructureFuel
         await _timers.FuelOutAsync(connection, transaction, structureId, cancellationToken, shortfallAtMs);
         if (_moduleStates is not null)
             await _timers.PublishServiceModulesOfflinedAsync(connection, transaction, structureId,
-                [.. moduleCycles.Select(cycle => cycle.ModuleId)], cancellationToken);
+                moduleCycles, cancellationToken);
     }
 
     private async Task ScheduleNextHourAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)

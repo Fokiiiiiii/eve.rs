@@ -119,6 +119,7 @@ public sealed partial class WarRegistryService(
                 attrs["retracted"] = Py.FileTimeFromUnixMs(now).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 attrs["timeFinished"] = Py.FileTimeFromUnixMs(now).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 attrs["retractedBy"] = entity;
+                attrs["retractedByCharacterID"] = call.Session.CharacterId;
             }, now, call.Cancellation);
         return PyNone.Instance;
     }
@@ -136,9 +137,10 @@ public sealed partial class WarRegistryService(
         var current = await relations.GetAsync(WarKind, war.DeclaredById, war.AgainstId, connection, transaction, token, forUpdate: true);
         if (current is null || current.Id != warId) return;
         var attrs = (JsonNode.Parse(string.IsNullOrWhiteSpace(current.AttrsJson) ? "{}" : current.AttrsJson) as JsonObject) ?? new JsonObject();
+        if (endAtMs.HasValue && (attrs["retracted"] is not null || current.UntilMs <= endAtMs)) return;
         change(attrs, war);
         await relations.SetAsync(connection, transaction, WarKind, current.Subject, current.Object, current.Value,
-            null, attrs, endAtMs ?? current.UntilMs, token);
+            endAtMs.HasValue ? "mutual retracted" : null, attrs, endAtMs ?? current.UntilMs, token);
         await transaction.CommitAsync(token);
         var updated = await WarsAsync(token);
         var after = updated.FirstOrDefault(candidate => candidate.WarId == warId);

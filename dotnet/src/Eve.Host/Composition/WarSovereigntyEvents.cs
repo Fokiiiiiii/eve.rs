@@ -8,7 +8,25 @@ namespace Eve.Host;
 internal static class WarSovereigntyEvents
 {
     internal const string Topic = "war.sovereignty_owners_changed";
-    internal sealed record OwnersChanged(long[] Corporations, long[] Alliances);
+    internal sealed record ClaimLost(long SolarSystemId, long CorporationId, long AllianceId);
+    internal sealed record OwnersChanged(long[] Corporations, long[] Alliances, ClaimLost[]? LostClaims = null);
+
+    internal static IEnumerable<ClaimLost> LostClaims(JsonObject before, JsonObject after)
+    {
+        if (before["systems"] is not JsonObject systems) yield break;
+        foreach (var (key, row) in systems)
+        {
+            if (row is not JsonObject old || !long.TryParse(key, out var systemId) || systemId <= 0) continue;
+            var alliance = CharacterServicesComposition.WarOwnerId(old["allianceID"]);
+            if (alliance <= 0 || (CharacterServicesComposition.WarOwnerId(old["claimStructureID"]) <= 0 &&
+                CharacterServicesComposition.WarOwnerId(old["infrastructureHubID"]) <= 0)) continue;
+            var current = after["systems"]?[key];
+            if (CharacterServicesComposition.WarOwnerId(current?["allianceID"]) == alliance &&
+                (CharacterServicesComposition.WarOwnerId(current?["claimStructureID"]) > 0 ||
+                 CharacterServicesComposition.WarOwnerId(current?["infrastructureHubID"]) > 0)) continue;
+            yield return new ClaimLost(systemId, CharacterServicesComposition.WarOwnerId(old["corporationID"]), alliance);
+        }
+    }
 
     internal static async Task BeforeApplyAsync(EventBus events, string schema, NpgsqlConnection connection,
         NpgsqlTransaction transaction, PersistenceOperation operation, CancellationToken token)
@@ -33,13 +51,16 @@ internal static class WarSovereigntyEvents
         }
         foreach (var row in operation.Upserts.Where(row => keys.Contains(row.Key)))
             next.Add(new(row.Key, JsonNode.Parse(row.Json)));
-        var (oldCorporations, oldAlliances) = CharacterServicesComposition.WarSovereigntyOwners(RowCodec.Assemble("sovereignty", previous));
-        var (newCorporations, newAlliances) = CharacterServicesComposition.WarSovereigntyOwners(RowCodec.Assemble("sovereignty", next));
-        if (oldCorporations.SetEquals(newCorporations) && oldAlliances.SetEquals(newAlliances)) return;
+        var before = RowCodec.Assemble("sovereignty", previous);
+        var after = RowCodec.Assemble("sovereignty", next);
+        var losses = LostClaims(before, after).ToArray();
+        var (oldCorporations, oldAlliances) = CharacterServicesComposition.WarSovereigntyOwners(before);
+        var (newCorporations, newAlliances) = CharacterServicesComposition.WarSovereigntyOwners(after);
+        if (losses.Length == 0 && oldCorporations.SetEquals(newCorporations) && oldAlliances.SetEquals(newAlliances)) return;
         oldCorporations.UnionWith(newCorporations);
         oldAlliances.UnionWith(newAlliances);
         await events.PublishInTransactionAsync(connection, transaction, Topic,
-            new OwnersChanged(oldCorporations.ToArray(), oldAlliances.ToArray()),
+            new OwnersChanged(oldCorporations.ToArray(), oldAlliances.ToArray(), losses),
             $"sovereignty-operation:{operation.OperationId}", token);
     }
 }

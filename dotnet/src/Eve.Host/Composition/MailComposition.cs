@@ -350,8 +350,8 @@ internal sealed partial class CharacterServicesComposition
                         async (id, ct) => (await characters.GetAsync(id, ct))?.CorporationId ?? 0), economyWallets), now),
         };
         await mailSendWriter.InitializeMailIdsAsync(CancellationToken.None);
-        CrimewatchKillRightEvents.Subscribe(foundations.Events, mailSendWriter, characterSessions);
         SubscribeMoonOwnerNotifications();
+        CrimewatchKillRightEvents.Subscribe(foundations.Events, notificationMailbox!, characterSessions);
         await mailStore.EnsureWarKillmailIndexAsync();
         SubscribeShipKillmailNotifications();
         if (allianceMaintenanceBillWorker is { } maintenanceWorker)
@@ -388,12 +388,15 @@ internal sealed partial class CharacterServicesComposition
             source, mailStore, mailCache, mailStoreOwner, mailSendWriter.MutationGate, now,
             (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnNotificationReceived", "clientID", args));
         notificationMailbox = mailbox;
+        new CorporationInboxNotifications(corporations, mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Billing.CharacterBillNotifications(mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Mail.CharacterBiomassMailNotifications(characters, corporations, mailSendWriter)
             .Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.MoonOwnerNotifications(
             source, structureStore, moonExtractionStore, characters, mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.ReinforcementChangedNotifications(characters, mailbox)
+            .Subscribe(foundations.Events);
+        new Eve.Host.Persistence.Structures.StructureLifecycleNotifications(characters, corporations, dogma, mailbox)
             .Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.StructureAttackNotifications(characters,
             async (id, token) => (await corporations.GetAsync(id, token))?.Name,
@@ -405,6 +408,7 @@ internal sealed partial class CharacterServicesComposition
         sovClaimNotifications = new Eve.Host.Persistence.Sovereignty.SovereigntyClaimNotifications(
             async (allianceId, ct) => (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
             characters, mailbox);
+        sovClaimNotifications.Subscribe(foundations.Events);
         new Eve.Host.Persistence.Structures.StructureFuelOwnerNotifications(structureStore, characters, characterSessions, dogma,
             Eve.Host.Persistence.Structures.StructureFuelOwnerNotifications.ToMailbox(mailbox))
             .Subscribe(foundations.Events);

@@ -91,6 +91,26 @@ public sealed class SovereigntyClaimNotificationTests
         await notifications.WriteAsync(Hub, ClaimTime + TimeSpan.TicksPerDay, ExecutorCorporation, ClaimingAlliance, CancellationToken.None);
         Assert.Equal(4, (await RecordsAsync(source, mailStore, executorMember)).Length);
 
+        var eventSchema = $"sovclaim_events_{suffix}";
+        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, eventSchema);
+        await Eve.Events.EventBus.MigrateAsync(source, eventSchema);
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(source, () => NowMs, schema: eventSchema);
+        var events = new Eve.Events.EventBus(source, scheduler, schema: eventSchema);
+        notifications.Subscribe(events);
+        await events.PumpAsync();
+        await events.PublishAsync(WarSovereigntyEvents.Topic, new WarSovereigntyEvents.OwnersChanged(
+            [ExecutorCorporation], [ClaimingAlliance], [new(SolarSystemId, ExecutorCorporation, ClaimingAlliance)]));
+        Assert.Equal(1, (await events.PumpAsync()).Delivered);
+        var losses = (await RecordsAsync(source, mailStore, executorMember))
+            .Where(row => row["typeID"]!.GetValue<int>() is 41 or 42).ToArray();
+        Assert.Equal(new[] { 41, 42 }, losses.Select(row => row["typeID"]!.GetValue<int>()).Order());
+        Assert.All(losses, row => Assert.Equal(SolarSystemId, row["data"]!["solarSystemID"]!.GetValue<int>()));
+        Assert.Equal(41, Assert.Single(await RecordsAsync(source, mailStore, allianceMember),
+            row => row["typeID"]!.GetValue<int>() != 43)["typeID"]!.GetValue<int>());
+        Assert.Empty(await RecordsAsync(source, mailStore, foreign));
+        await using (var dropEvents = source.CreateCommand($"DROP SCHEMA IF EXISTS {eventSchema} CASCADE"))
+            await dropEvents.ExecuteNonQueryAsync();
+
         await mailCache.DisposeAsync();
         await mailOwner.DisposeAsync();
         await using (var drop = source.CreateCommand(

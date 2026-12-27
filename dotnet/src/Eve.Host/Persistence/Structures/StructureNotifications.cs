@@ -132,6 +132,7 @@ public static class StructureNotifications
         events.Subscribe("structure.service_module.notify", [StructureTimers.ServiceModulesOfflinedTopic], (context, _) =>
         {
             var change = context.Event.Payload<StructureServiceModulesOfflined>()!;
+            if (change.ModuleIds.Length == 0) return Task.CompletedTask;
             var dogmaEvents = change.ModuleIds.SelectMany(moduleId => new DogmaEvent[]
             {
                 new AttributeChanged(moduleId, BuiltInEffects.IsOnline, 1, 0),

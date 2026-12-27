@@ -3,6 +3,7 @@ using Eve.Characters;
 using Eve.Corporations;
 using Eve.Events;
 using Eve.Host.Persistence.Mail;
+using static Eve.Host.Persistence.Billing.CharacterBillNotifications;
 using Eve.Scheduler;
 using Eve.Structures;
 using Eve.Services;
@@ -187,6 +188,22 @@ internal sealed class StructureOfficeRentDue(
         }
     }
 
+    internal static JsonObject BillData(CorporationOfficeRentBill bill, long creditor) => new()
+    {
+        ["officeID"] = bill.OfficeId,
+        ["stationID"] = bill.StationId,
+        ["billID"] = bill.BillId,
+        ["billTypeID"] = RentalBillTypeId,
+        ["creditorID"] = creditor,
+        ["debtorID"] = bill.CorporationId,
+        ["amount"] = (double)bill.AmountIsk,
+        ["interest"] = 0,
+        ["externalID"] = CorporationOfficeStore.OfficeFolderTypeId,
+        ["externalID2"] = bill.StationId,
+        ["dueDate"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),
+        ["dueDateTime"] = FiletimeLong(Py.FileTimeFromUnixMs(bill.DueAtMs)),
+    };
+
     /// <summary>
     /// Delivers the committed eviction notice to the corporation's members. The mailbox writes and subscriber cursor share a transaction.
     /// </summary>
@@ -199,15 +216,8 @@ internal sealed class StructureOfficeRentDue(
         if (recipients.Length == 0 || bill.CreditorId is not { } creditor) return;
         foreach (var (outcome, text) in new[] { ("rent-due", "unpaid"), ("evicted", "evicted") })
         {
-            var data = new JsonObject
-            {
-                ["officeID"] = bill.OfficeId,
-                ["stationID"] = bill.StationId,
-                ["billID"] = bill.BillId,
-                ["amount"] = (double)bill.AmountIsk,
-                ["dueAtMs"] = bill.DueAtMs,
-                ["outcome"] = text,
-            };
+            var data = BillData(bill, creditor);
+            data["outcome"] = text;
             await mailbox.WriteNotificationsAsync(creditor, BillNotificationTypeId, BillsNotificationGroupId, recipients,
                 $"office-rent:{bill.OfficeId}:{outcome}:{bill.BillId}", data, cancellationToken, context);
         }

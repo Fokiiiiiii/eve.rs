@@ -35,76 +35,22 @@ public sealed partial class CrimewatchKillRightHostTests
         var events = new EventBus(source, scheduler, new EventBusOptions { PollMs = 5 }, eventSchema);
         var liveOrder = new List<string>();
         var liveNotificationIds = new List<long>();
-        var failFirstLiveNotification = true;
-        var notifications = new JsonObject { ["boxes"] = new JsonObject() };
-        var committed = (JsonObject)notifications.DeepClone();
-
-        JsonObject ReadCache(string table)
-        {
-            Assert.Equal("notifications", table);
-            return (JsonObject)notifications.DeepClone();
-        }
-
-        WriteResult Write(string table, string? path, JsonNode? value)
-        {
-            Assert.Equal("notifications", table);
-            if (path is null)
-            {
-                notifications = (JsonObject)value!.DeepClone();
-                return new WriteResult(true, null);
-            }
-            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            var current = notifications;
-            for (var index = 0; index < segments.Length - 1; index++)
-            {
-                if (current[segments[index]] is not JsonObject child)
-                {
-                    child = new JsonObject();
-                    current[segments[index]] = child;
-                }
-                current = child;
-            }
-            current[segments[^1]] = value?.DeepClone();
-            return new WriteResult(true, null);
-        }
-
-        Task<int> Flush(string table, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Assert.Equal("notifications", table);
-            committed = (JsonObject)notifications.DeepClone();
-            return Task.FromResult(1);
-        }
-
-        Task<JsonObject> ReadCommitted(string table, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Assert.Equal("notifications", table);
-            return Task.FromResult((JsonObject)committed.DeepClone());
-        }
-
-        var nextNotificationId = 1L;
-        var mail = new PersistenceMailSendHostAdapter(
-            ReadCache,
-            Write,
-            Flush,
-            ReadCommitted,
-            (_, _, _) => Task.FromResult<PersistenceMailSendRecipients?>(null),
-            () => now,
+        var mailSchema = "mail_" + suffix;
+        await using var mailStore = new PersistenceStore(source, mailSchema);
+        await mailStore.EnsureSchemaAsync();
+        var mailOwner = await OwnerSession.StartAsync(mailStore, "world", $"right-{suffix}",
+            new AcquireOptions(LeaseMs: 600_000), renewEvery: TimeSpan.FromHours(1));
+        var cache = new GameStoreCache(mailStore, mailOwner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+        await mailStore.LoadTableAsync("notifications", createIfMissing: true);
+        await cache.LoadAsync("notifications");
+        var mail = new Eve.Host.Persistence.Mail.PersistenceTransactionMailbox(
+            source, mailStore, cache, mailOwner, new SemaphoreSlim(1, 1), () => now,
             (recipientId, arguments) =>
             {
-                Assert.Equal(owner, recipientId);
-                Assert.Equal(KillRightNotificationTypes.Earned,
-                    Assert.IsType<PyInt>(arguments[1]).Value);
                 liveNotificationIds.Add(Assert.IsType<PyInt>(arguments[0]).Value);
-                if (failFirstLiveNotification)
-                {
-                    failFirstLiveNotification = false;
-                    throw new InvalidOperationException("injected live notification failure after persistence");
-                }
                 liveOrder.Add($"mail:{recipientId}:OnNotificationReceived");
-            },
-            _ => Task.FromResult(nextNotificationId++));
+                throw new InvalidOperationException("injected live notification failure after persistence");
+            });
         var sessions = new CharacterSessions();
         var ownerSink = new NotificationSink(name => liveOrder.Add($"client:{owner}:{name}"));
         var targetSink = new NotificationSink(name => liveOrder.Add($"client:{target}:{name}"));
@@ -123,19 +69,14 @@ public sealed partial class CrimewatchKillRightHostTests
             Assert.Empty(liveOrder);
 
             var firstDelivery = await events.PumpAsync();
-            Assert.Equal(0, firstDelivery.Delivered);
-            Assert.NotNull(firstDelivery.RetryAtMs);
-            Assert.Equal([
-                $"client:{owner}:OnKillRightCreated",
-                $"client:{target}:OnKillRightCreated",
-            ], liveOrder);
-
+            Assert.Equal(1, firstDelivery.Delivered);
+            Assert.Null(firstDelivery.RetryAtMs);
             now += 1_000;
-            Assert.Equal(1, (await events.PumpAsync()).Delivered);
             Assert.Equal(0, (await events.PumpAsync()).Delivered);
 
             var right = Assert.Single(await store.KillRightsOfAsync(owner));
             Assert.Equal(createdAt + PgCrimewatchStore.KillRightLifetimeMs, right.ExpiresAtUnixMs);
+            var committed = await mailStore.LoadTableAsync("notifications", createIfMissing: false);
             var persisted = committed["boxes"]![owner.ToString()]!["byID"]!.AsObject();
             var notification = Assert.Single(persisted.Select(pair => pair.Value).OfType<JsonObject>());
             Assert.Equal(KillRightNotificationTypes.Earned, notification["typeID"]!.GetValue<int>());
@@ -148,12 +89,9 @@ public sealed partial class CrimewatchKillRightHostTests
             Assert.Equal([
                 $"client:{owner}:OnKillRightCreated",
                 $"client:{target}:OnKillRightCreated",
-                $"client:{owner}:OnKillRightCreated",
-                $"client:{target}:OnKillRightCreated",
                 $"mail:{owner}:OnNotificationReceived",
             ], liveOrder);
-            Assert.Equal(2, liveNotificationIds.Count);
-            Assert.Equal(liveNotificationIds[0], liveNotificationIds[1]);
+            Assert.Equal(notification["notificationID"]!.GetValue<long>(), Assert.Single(liveNotificationIds));
             PyValue[] expectedCreatedArgs =
             [
                 InventoryWire.Id(rightId!.Value),
@@ -164,7 +102,7 @@ public sealed partial class CrimewatchKillRightHostTests
             foreach (var sink in new[] { ownerSink, targetSink })
             {
                 var notes = NotificationsOf(sink);
-                Assert.Equal(2, notes.Count);
+                Assert.Single(notes);
                 Assert.All(notes, note =>
                 {
                     Assert.Equal("OnKillRightCreated", note.Name);
@@ -175,9 +113,11 @@ public sealed partial class CrimewatchKillRightHostTests
         }
         finally
         {
+            await cache.DisposeAsync();
+            await mailOwner.DisposeAsync();
             await using var connection = await source.OpenConnectionAsync();
             await using var command = new NpgsqlCommand(
-                $"DROP SCHEMA IF EXISTS {crimewatchSchema} CASCADE; DROP SCHEMA IF EXISTS {eventSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE",
+                $"DROP SCHEMA IF EXISTS {crimewatchSchema} CASCADE; DROP SCHEMA IF EXISTS {eventSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE; DROP SCHEMA IF EXISTS {mailSchema} CASCADE",
                 connection);
             await command.ExecuteNonQueryAsync();
         }

@@ -213,6 +213,12 @@ internal sealed class PersistenceShipKillmailRecorder(
         });
         if (occurred.CharacterId is { } victimCharacterId && victimCharacterId > 0)
         {
+            if (bountyClaimed is > 0)
+                await mailbox.WriteNotificationsAsync(ConcordCorporationId, 111, 10, [victimCharacterId],
+                    $"bounty-claimed:{killId}", new JsonObject
+                    {
+                        ["victimID"] = victimCharacterId, ["bounty"] = (double)bountyClaimed.Value,
+                    }, cancellationToken, context, killTime);
             await mailbox.WriteNotificationsAsync(ConcordCorporationId, 140, 8, [victimCharacterId],
                 $"killmail:{killId}", notificationData, cancellationToken, context, killTime);
             context.AfterCommit(_ =>

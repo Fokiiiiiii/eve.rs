@@ -99,12 +99,25 @@ internal sealed partial class CharacterServicesComposition
         {
             var settlement = await playerBountyKills.SettlePayoutAsync(context.Connection, context.Transaction,
                 context.Payload<Eve.Services.Crimewatch.PlayerBountyPayoutDue>()!.PayoutId, now(), token);
-            if (settlement is { Replayed: false })
-                context.AfterCommit(_ =>
+            if (settlement is not { Replayed: false }) return;
+            foreach (var credit in settlement.Entries.Where(entry => entry.Amount > 0))
+                await foundations.Events.PublishInTransactionAsync(context.Connection, context.Transaction,
+                    "player-bounty.paid", credit, settlement.OperationKey, token);
+            context.AfterCommit(_ =>
+            {
+                economyWallets.AnnounceSettlements(settlement);
+                return Task.CompletedTask;
+            });
+        });
+        foundations.Events.Subscribe("player-bounty.inbox", ["player-bounty.paid"], async (context, token) =>
+        {
+            var credit = context.Event.Payload<Eve.Wallet.JournalEntry>()!;
+            await notificationMailbox!.WriteNotificationsAsync(1_000_125, 14, 10, [credit.OwnerId],
+                $"bounty-paid:{credit.Id}", new JsonObject
                 {
-                    economyWallets.AnnounceSettlements(settlement);
-                    return Task.CompletedTask;
-                });
+                    ["victimID"] = credit.CounterpartyId, ["amount"] = (double)credit.Amount,
+                    ["bounty"] = (double)credit.Amount,
+                }, token, context);
         });
     }
 

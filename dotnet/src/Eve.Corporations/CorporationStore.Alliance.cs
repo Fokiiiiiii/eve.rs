@@ -1333,11 +1333,23 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         await using var mark = Command(connection,transaction,$"UPDATE {_schema}.corporation_bills SET paid=true,paid_filetime=$2,paid_by_owner_id=$3 WHERE bill_id=$1 AND NOT paid AND processing_status IS NULL",billId,paidFiletime,paidByOwnerId);
         if (await mark.ExecuteNonQueryAsync(token) != 1)
             throw new CorporationError("BILL_NOT_PAYABLE");
+        await PublishPaidBillAsync(connection, transaction, bill, paidFiletime, paidByOwnerId, token);
         await transaction.CommitAsync(token);
         if (!settlement.Replayed)
             foreach (var entry in settlement.Entries.GroupBy(entry => (entry.OwnerId,entry.AccountKey)).Select(group => group.Last()))
                 _wallets.AnnounceCommitted(new Eve.Wallet.WalletBalanceChange(entry.OwnerId,entry.AccountKey,entry.Balance));
         return true;
+    }
+
+    public const string BillPaidTopic = "corporation.bill.paid";
+
+    private async Task PublishPaidBillAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        CorporationBill bill, long paidFiletime, long payer, CancellationToken token)
+    {
+        if (_events is not null)
+            await _events.PublishAsync(connection, transaction, BillPaidTopic,
+                bill with { Paid = true, PaidFiletime = paidFiletime, PaidByOwnerId = payer },
+                $"bill:{bill.DebtorId}:{bill.BillId}", token);
     }
 
     private static CorporationBill ReadCorporationBill(NpgsqlDataReader reader) =>
@@ -1984,6 +1996,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             """, billId, paidFiletime, paidByOwnerId);
         if (await mark.ExecuteNonQueryAsync(token) != 1)
             throw new CorporationError("BILL_NOT_PAYABLE");
+        await PublishPaidBillAsync(connection, transaction, bill, paidFiletime, paidByOwnerId, token);
         return settlement;
     }
 
@@ -2209,6 +2222,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             """, billId, paidFiletime, payerCorporationId);
         if (await mark.ExecuteNonQueryAsync(token) != 1)
             throw new CorporationError("BILL_NOT_PAYABLE");
+        await PublishPaidBillAsync(connection, transaction, bill, paidFiletime, payerCorporationId, token);
         await transaction.CommitAsync(token);
         if (!settlement.Replayed)
             foreach (var entry in settlement.Entries.GroupBy(entry => (entry.OwnerId, entry.AccountKey)).Select(group => group.Last()))

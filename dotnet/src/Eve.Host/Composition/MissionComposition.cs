@@ -331,7 +331,8 @@ internal sealed partial class CharacterServicesComposition
         foundations.Events.Subscribe("agents.locate-notice", [LocateDelivered.Topic], async (context, ct) =>
         {
             var located = context.Event.Payload<LocateDelivered>()!;
-            await mailSendWriter!.WriteLocateNotificationAsync(located.CharacterId, located.AgentId, located.Data, $"locate:{context.Event.Id}", ct);
+            await notificationMailbox!.WriteNotificationsAsync(located.AgentId, 69, 1, [located.CharacterId],
+                $"locate:{context.Event.Id}", located.Data, ct, context);
         });
         new AgentMissionAcceptedEvents(foundations.Events, async (change, context, ct) =>
         {

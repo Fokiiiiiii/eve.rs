@@ -5,6 +5,9 @@ namespace Eve.Corporations;
 
 public sealed partial class CorporationStore
 {
+    public const string MemberKickedTopic = "corporation.member.kicked";
+    public sealed record MemberKicked(long CorporationId, long CharacterId);
+
     public Task<Member?> RequestMemberKickAsync(long actor, long target, long npcCorporation, Func<bool> mustWait,
         CancellationToken token = default) =>
         WriteAsync<Member?>(async (connection, tx) =>
@@ -28,6 +31,8 @@ public sealed partial class CorporationStore
             if (!mustWait())
             {
                 await MoveAsync(connection, tx, character, npc.Id, null, _now(), false, token);
+                if (_events is not null)
+                    await _events.PublishAsync(connection, tx, MemberKickedTopic, new MemberKicked(corp.Id, target), $"corp:{corp.Id}", token);
                 return member;
             }
 
@@ -89,6 +94,8 @@ public sealed partial class CorporationStore
                 return null;
 
             await MoveAsync(connection, tx, character, npcId, null, _now(), false, token);
+            if (_events is not null)
+                await _events.PublishAsync(connection, tx, MemberKickedTopic, new MemberKicked(corporationId, target), $"corp:{corporationId}", token);
             return member;
         }, token);
 

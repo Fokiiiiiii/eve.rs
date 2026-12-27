@@ -91,7 +91,7 @@ internal sealed partial class CharacterServicesComposition
                 new Eve.Corporations.WarNegotiationStore(source, corporationSchema), economyWallets,
                 characterSessions, now, CanManageWarAsync,
                 ResolveWarWalletOwnerAsync, ReadCharacterAllyBaseCostAsync,
-                NotifyWarOwnersAsync,
+                (owners, sender, type, data, key, token) => NotifyWarOwnersAsync(owners, sender, type, data, key, token, null),
                 async (ownerId, token) => await corporations.AllianceAsync(ownerId, token) is { Deleted: false },
                 staffAudit: new Eve.Host.Persistence.StaffAuditStore(source, accounts.Schema).RunAsync),
         ];
@@ -106,7 +106,7 @@ internal sealed partial class CharacterServicesComposition
     }
 
     private async Task NotifyWarOwnersAsync(IReadOnlyList<long> ownerIds, long senderId, int typeId,
-        JsonObject data, string idempotencyKey, CancellationToken token)
+        JsonObject data, string idempotencyKey, CancellationToken token, Eve.Events.EventContext? context)
     {
         var recipientCorporations = new SortedSet<long>();
         foreach (var ownerId in ownerIds.Distinct())
@@ -124,7 +124,13 @@ internal sealed partial class CharacterServicesComposition
         }
 
         var recipients = new SortedSet<long>();
-        if (recipientCorporations.Count > 0)
+        if (recipientCorporations.Count == 0) return;
+        if (context is not null)
+        {
+            foreach (var corporationId in recipientCorporations)
+                recipients.UnionWith(await corporations.ActiveMemberCharacterIdsAsync(context.Connection, context.Transaction, corporationId, token));
+        }
+        else
         {
             await using var connection = await source.OpenConnectionAsync(token);
             await using var transaction = await connection.BeginTransactionAsync(token);
@@ -133,9 +139,7 @@ internal sealed partial class CharacterServicesComposition
             await transaction.CommitAsync(token);
         }
 
-        foreach (var recipient in recipients)
-            await mailSendWriter.WriteWarNotificationAsync(recipient, senderId, typeId,
-                (JsonObject)data.DeepClone(), $"{idempotencyKey}:{recipient}", token);
+        await notificationMailbox!.WriteNotificationsAsync(senderId, typeId, 8, recipients, idempotencyKey, data, token, context);
     }
 
     private async Task<bool> CanManageWarAsync(long characterId, long ownerId, CancellationToken token)

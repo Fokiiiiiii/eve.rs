@@ -304,14 +304,19 @@ internal sealed partial class CharacterServicesComposition
         foundations.Events.Subscribe("character.jump_clone_loss_notice", [CloneLostTopic], async (context, token) =>
         {
             var loss = context.Event.Payload<CloneLoss>()!;
-            await mailSendWriter.WriteJumpCloneDeletedNotificationAsync(loss.CharacterId, loss.DestroyerId,
-                loss.CloneId, loss.ImplantTypeIds, token);
-            if (loss.StructureId > 0 && characterSessions.Of(loss.CharacterId) is { } session)
+            await notificationMailbox!.WriteNotificationsAsync(loss.DestroyerId, loss.CharacterId == loss.DestroyerId ? 56 : 57,
+                4, [loss.CharacterId], $"jump-clone-deleted:{loss.CharacterId}:{loss.CloneId}",
+                PersistenceMailSendHostAdapter.CloneData(loss.CharacterId, loss.DestroyerId, loss.ImplantTypeIds), token, context);
+            context.AfterCommit(_ =>
             {
-                session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
-                session.SendNotification("OnStationJumpCloneCacheInvalidated", "clientID",
-                    new PyLong(loss.StructureId), new PyLong(loss.CharacterId));
-            }
+                if (loss.StructureId > 0 && characterSessions.Of(loss.CharacterId) is { } session)
+                {
+                    session.SendNotification("OnJumpCloneCacheInvalidated", "clientID");
+                    session.SendNotification("OnStationJumpCloneCacheInvalidated", "clientID",
+                        new PyLong(loss.StructureId), new PyLong(loss.CharacterId));
+                }
+                return Task.CompletedTask;
+            });
         });
         Eve.Host.ProjectDiscovery.ProjectDiscoveryParticipationRewards? participationRewards = null;
         Eve.Host.ProjectDiscovery.SubcellTrainingCatalog? trainingCatalog = null;

@@ -39,6 +39,7 @@ public class StructureFuelTests
     private sealed class FakeBay : IStructureFuelBay
     {
         public Dictionary<long, long> Stock { get; } = [];
+        public double DailyFuel { get; private set; }
 
         public Task<long> QuantityAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken) =>
             Task.FromResult(Stock.GetValueOrDefault(structureId));
@@ -47,8 +48,9 @@ public class StructureFuelTests
             TakeSelectedAsync(connection, transaction, structureId, available => quantity <= available ? quantity : allowPartial ? available : 0, cancellationToken);
 
         public Task<StructureFuelTake> TakeSelectedAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, long structureId,
-            Func<long, long> selectQuantity, CancellationToken cancellationToken)
+            Func<long, long> selectQuantity, CancellationToken cancellationToken, double dailyFuel = 0)
         {
+            DailyFuel = dailyFuel;
             var have = Stock.GetValueOrDefault(structureId);
             var taken = selectQuantity(have);
             Stock[structureId] = have - taken;
@@ -168,6 +170,7 @@ public class StructureFuelTests
         rig.Now = firstDue;
         await rig.Tick();
         Assert.Equal(1000 - 40, bay.Stock[Structure]);
+        Assert.Equal(24d * (40 + 10), bay.DailyFuel);
         var secondDue = firstDue + 15 * 60_000;
         Assert.Equal(secondDue, (await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"))!.RunAtMs);
 

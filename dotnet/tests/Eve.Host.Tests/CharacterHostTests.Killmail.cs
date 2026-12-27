@@ -283,6 +283,9 @@ public sealed partial class CharacterHostTests
         var record = Assert.IsType<JsonObject>((killmailState["records"] as JsonObject)?[killmailId.ToString()]);
         Assert.Equal(killRightOwnerId, (long?)record["killRightSupplied"]);
         Assert.Equal(12_345m, (decimal?)record["bountyClaimed"]);
+        var claimed = Assert.Single(await NoticesAsync(rig, victimId), row => (int?)row["typeID"] == 111);
+        Assert.Equal(victimId, claimed["data"]!["victimID"]!.GetValue<long>());
+        Assert.Equal(12_345m, claimed["data"]!["bounty"]!.GetValue<decimal>());
         Assert.Equal(0m, Assert.Single(await playerBounties.PoolsOfAsync([victimId])).Bounty);
         Assert.Equal(12_345m, Assert.Single(
             await playerBounties.TopHuntersAsync(Eve.Crimewatch.BountyOwnerKind.Character, 10),

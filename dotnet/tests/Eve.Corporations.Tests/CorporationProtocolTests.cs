@@ -2164,7 +2164,7 @@ public class CorporationProtocolTests
     public async Task Corporation_medal_rpcs_enforce_manager_roles_and_member_recipients()
     {
         await using var rig = await Rig.CreateAsync();
-        var founder = await rig.CharacterAsync("Medal Founder");
+        var founder = await rig.CharacterAsync("Medal Founder", 30_000_000m);
         var member = await rig.CharacterAsync("Medal Member");
         var outsider = await rig.CharacterAsync("Medal Outsider");
         var corp = await rig.Store.CreateAsync(founder, new("Medal Works", "MEDAL", "", "", 0.05m), "medals");
@@ -2314,7 +2314,7 @@ public class CorporationProtocolTests
     public async Task Corporation_membership_role_and_medal_notifications_run_after_commit()
     {
         await using var rig = await Rig.CreateAsync();
-        var founder = await rig.CharacterAsync("Notice Founder");
+        var founder = await rig.CharacterAsync("Notice Founder", 30_000_000m);
         var member = await rig.CharacterAsync("Notice Member");
         var corp = await rig.Store.CreateAsync(founder,new("Notice Works","NOTICE","","",0.05m),"notice-corp");
         await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),

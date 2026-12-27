@@ -1600,9 +1600,10 @@ public sealed partial class InvBrokerService(
     private async ValueTask<PyValue> SetLabelCoreAsync(ServiceCall call)
     {
         space?.RequirePublicMoveSettled(call.Session);
-        if (call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } itemId
-            || await items.GetAsync(itemId, call.Cancellation) is not { } item)
+        if (call.Session.CharacterId is not { } character || IdOf(call.Arg(0)) is not { } itemId)
             return None;
+        if (await items.GetAsync(itemId, call.Cancellation) is not { } item)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
         var owner = item.OwnerId;
         var type = await types.GetAsync(item.TypeId, call.Cancellation);
@@ -1637,7 +1638,7 @@ public sealed partial class InvBrokerService(
 
         // Refuse a stale authorization snapshot, and publish only the item returned after commit.
         if (await items.SetCustomNameAsync(item, label, call.Cancellation) is not { } updated)
-            return None;
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         if (call.Session.GetInt("shipid") == itemId)
             call.Session.Set("shipName", new PyStr(updated.CustomName!));
         if (isDockedContainer && type is not null)
@@ -2395,7 +2396,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             PyLong value => value.Value == 1,
             _ => false,
         };
-        var (changes, confirmationItemIds) = await ships.RepackageItemsAsync(
+        var (changes, confirmationItemIds, hasDamagedItem) = await ships.RepackageItemsAsync(
             characterId, requests, destroyable, call.Cancellation);
         foreach (var changed in changes)
             await SendDockedMoveAsync(call.Session, characterId, changed, office);
@@ -2408,6 +2409,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 "ConfirmRepackageMultipleItemsWithUpgrades",
                 ("itemIDs", new PyList([.. confirmationItemIds.Select(InventoryWire.Id)])));
         }
+        if (hasDamagedItem)
+            throw MachoErrors.ThrowUserError("CantRepackageDamagedItem");
         return None;
     }
 

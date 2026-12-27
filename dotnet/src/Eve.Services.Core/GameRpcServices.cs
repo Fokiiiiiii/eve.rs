@@ -523,8 +523,10 @@ public sealed partial class ContractProxyService(
         try
         {
             var hasCorpContractManager = await HasContractManagerRoleAsync(call, characterId, corporationId);
-            return await writer.DeleteContractAsync(contractId, characterId, corporationId,
-                hasCorpContractManager, call.Cancellation) ? PyBool.True : PyBool.False;
+            if (!await writer.DeleteContractAsync(contractId, characterId, corporationId,
+                hasCorpContractManager, call.Cancellation))
+                throw MachoErrors.ThrowUserError("ConContractNotFound");
+            return PyBool.True;
         }
         catch (ContractUserErrorException error)
         {

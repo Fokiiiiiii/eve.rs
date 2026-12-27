@@ -974,6 +974,64 @@ public partial class HostServerTests
     }
 
     [PgFact]
+    public async Task Fleet_unit_creation_reports_denied_roles_missing_wings_and_full_rosters()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = await CreateFleetSchemaAsync(source);
+        var store = new FleetStore(source, schema);
+        const long leaderId = 900001;
+        const long memberId = 900002;
+        try
+        {
+            var fleetId = await store.CreateAsync(leaderId);
+            var wingId = Assert.Single((await store.SnapshotAsync(fleetId))!.Wings).WingId;
+            Assert.True(await store.InviteAsync(fleetId, leaderId, memberId,
+                FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+            Assert.NotNull(await store.JoinAsync(fleetId, memberId));
+            for (var i = 1; i < FleetStore.MaxWings; i++)
+                Assert.True(await store.CreateWingAsync(fleetId, leaderId) > 0);
+            for (var i = 1; i < FleetStore.MaxSquadsPerWing; i++)
+                Assert.True(await store.CreateSquadAsync(fleetId, leaderId, wingId) > 0);
+
+            var service = new FleetObjectService(store, () => FixedNowMs);
+            var sessionsOpened = 0;
+            Start(strictRpc: true,
+                configure: registry => registry.Register(service),
+                sessionOpened: session =>
+                {
+                    var characterId = Interlocked.Increment(ref sessionsOpened) == 1 ? leaderId : memberId;
+                    session.CharacterId = characterId;
+                    session.Set("charid", new PyLong(characterId));
+                });
+
+            var leader = await OpenFleetFrontAsync(leaderId, 51);
+            var member = await OpenFleetFrontAsync(memberId, 52);
+            var leaderOid = await BindFleetAsync(leader.Front, leader.Open, fleetId, 1);
+            var memberOid = await BindFleetAsync(member.Front, member.Open, fleetId, 1);
+
+            Assert.Equal("FleetNotCreator", FleetUserError(
+                await BoundFleetCallAsync(member.Front, member.Open, memberOid, 2, "CreateWing")));
+            Assert.Equal("FleetNotCommanderOrBoss", FleetUserError(
+                await BoundFleetCallAsync(member.Front, member.Open, memberOid, 3, "CreateSquad", new PyLong(wingId))));
+            Assert.Equal("FleetNotFound", FleetUserError(
+                await BoundFleetCallAsync(leader.Front, leader.Open, leaderOid, 2, "CreateSquad", new PyLong(long.MaxValue))));
+            Assert.Equal("FleetError", FleetUserError(
+                await BoundFleetCallAsync(leader.Front, leader.Open, leaderOid, 3, "CreateWing")));
+            Assert.Equal("FleetError", FleetUserError(
+                await BoundFleetCallAsync(leader.Front, leader.Open, leaderOid, 4, "CreateSquad", new PyLong(wingId))));
+
+            var after = (await store.SnapshotAsync(fleetId))!;
+            Assert.Equal(FleetStore.MaxWings, after.Wings.Count);
+            Assert.Equal(FleetStore.MaxSquadsPerWing, after.Wings.Single(wing => wing.WingId == wingId).Squads.Count);
+        }
+        finally
+        {
+            await DropFleetSchemaAsync(source, schema);
+        }
+    }
+
+    [PgFact]
     public async Task Fleet_members_dropped_on_a_wing_are_assigned_to_its_squad()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(

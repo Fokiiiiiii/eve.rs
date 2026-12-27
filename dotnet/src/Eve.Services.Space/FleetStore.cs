@@ -19,6 +19,13 @@ public enum FleetUnitDeletionResult
     Occupied
 }
 
+internal enum FleetUnitCreationRefusal
+{
+    NotFound,
+    NotAuthorized,
+    AtCapacity
+}
+
 internal sealed class FleetRoleConflictException : Exception
 {
     public FleetRoleConflictException() : base("The requested fleet command role is already assigned in that position.") { }
@@ -999,19 +1006,27 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         return deleted;
     }
 
-    public async Task<long> CreateWingAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default)
+    public async Task<long> CreateWingAsync(long fleetId, long issuerId, CancellationToken cancellationToken = default) =>
+        (await CreateWingWithResultAsync(fleetId, issuerId, cancellationToken)).UnitId;
+
+    internal async Task<(long UnitId, FleetUnitCreationRefusal? Refusal)> CreateWingWithResultAsync(
+        long fleetId, long issuerId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (!await CanManageAsync(connection, transaction, fleetId, issuerId, cancellationToken) ||
-            await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_wings WHERE fleet_id = $1", cancellationToken, fleetId) >= MaxWings)
-            return 0;
+        if (!await CanManageAsync(connection, transaction, fleetId, issuerId, cancellationToken))
+        {
+            var exists = await MemberLimitAsync(connection, transaction, fleetId, lockFleet: false, cancellationToken) is not null;
+            return (0, exists ? FleetUnitCreationRefusal.NotAuthorized : FleetUnitCreationRefusal.NotFound);
+        }
+        if (await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_wings WHERE fleet_id = $1", cancellationToken, fleetId) >= MaxWings)
+            return (0, FleetUnitCreationRefusal.AtCapacity);
         await using var command = Command(connection, transaction,
             $"INSERT INTO {_schema}.fleet_wings (fleet_id, name, position) VALUES ($1, '', (SELECT COUNT(*) FROM {_schema}.fleet_wings WHERE fleet_id = $1)) RETURNING wing_id",
             fleetId);
         var id = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
         await transaction.CommitAsync(cancellationToken);
-        return id;
+        return (id, null);
     }
 
     public async Task<FleetUnitDeletionResult> DeleteWingAsync(long fleetId, long issuerId, long wingId, CancellationToken cancellationToken = default)
@@ -1042,21 +1057,28 @@ public Task<FleetMemberSnapshot?> JoinAsync(long fleetId, long characterId,
         return FleetUnitDeletionResult.Deleted;
     }
 
-    public async Task<long> CreateSquadAsync(long fleetId, long issuerId, long wingId, CancellationToken cancellationToken = default)
+    public async Task<long> CreateSquadAsync(long fleetId, long issuerId, long wingId, CancellationToken cancellationToken = default) =>
+        (await CreateSquadWithResultAsync(fleetId, issuerId, wingId, cancellationToken)).UnitId;
+
+    internal async Task<(long UnitId, FleetUnitCreationRefusal? Refusal)> CreateSquadWithResultAsync(
+        long fleetId, long issuerId, long wingId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken) is null ||
-            !await CanCommandAsync(connection, transaction, fleetId, issuerId, cancellationToken) ||
-            !await WingExistsAsync(connection, transaction, fleetId, wingId, cancellationToken) ||
-            await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_squads WHERE wing_id = $1", cancellationToken, wingId) >= MaxSquadsPerWing)
-            return 0;
+        if (await MemberLimitAsync(connection, transaction, fleetId, lockFleet: true, cancellationToken) is null)
+            return (0, FleetUnitCreationRefusal.NotFound);
+        if (!await CanCommandAsync(connection, transaction, fleetId, issuerId, cancellationToken))
+            return (0, FleetUnitCreationRefusal.NotAuthorized);
+        if (!await WingExistsAsync(connection, transaction, fleetId, wingId, cancellationToken))
+            return (0, FleetUnitCreationRefusal.NotFound);
+        if (await CountAsync(connection, transaction, $"SELECT COUNT(*) FROM {_schema}.fleet_squads WHERE wing_id = $1", cancellationToken, wingId) >= MaxSquadsPerWing)
+            return (0, FleetUnitCreationRefusal.AtCapacity);
         await using var command = Command(connection, transaction,
             $"INSERT INTO {_schema}.fleet_squads (fleet_id, wing_id, name, position) VALUES ($1, $2, '', (SELECT COUNT(*) FROM {_schema}.fleet_squads WHERE wing_id = $2)) RETURNING squad_id",
             fleetId, wingId);
         var id = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture);
         await transaction.CommitAsync(cancellationToken);
-        return id;
+        return (id, null);
     }
 
     public async Task<FleetUnitDeletionResult> DeleteSquadAsync(long fleetId, long issuerId, long squadId, CancellationToken cancellationToken = default)

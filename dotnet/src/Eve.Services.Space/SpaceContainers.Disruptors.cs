@@ -146,9 +146,7 @@ public sealed partial class SpaceContainers
     public async Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken)
     {
         if (await _items.GetAsync(itemId, cancellationToken) is not { } item)
-        {
-            return null;
-        }
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         if (_statics.Type(item.TypeId) is not { } type)
         {

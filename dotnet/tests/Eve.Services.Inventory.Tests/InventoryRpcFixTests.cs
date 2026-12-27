@@ -509,6 +509,9 @@ public class InventoryRpcFixTests
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(foreign), new PyStr("Denied")));
         Assert.Equal("ItemNotYours", refused.Error.UserErrorMessage);
+        var missing = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(long.MaxValue), new PyStr("Missing")));
+        Assert.Equal("FakeItemNotFound", missing.Error.UserErrorMessage);
         Assert.Equal(PyNone.Instance, await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(remote), new PyStr("Remote")));
         Assert.Null((await rig.Items.GetAsync(foreign))!.CustomName);
         Assert.Null((await rig.Items.GetAsync(remote))!.CustomName);
@@ -804,8 +807,9 @@ public class InventoryRpcFixTests
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
         var mayTake = false;
+        var mayDeposit = false;
         var (service, office) = CorporationDeliveries(rig, (_, _, _, flag, operation, _) =>
-            ValueTask.FromResult(operation == CorporationHangarOperation.Deposit && flag == ItemFlags.CorpSAG2 ||
+            ValueTask.FromResult(mayDeposit && operation == CorporationHangarOperation.Deposit && flag == ItemFlags.CorpSAG2 ||
                 mayTake && operation == CorporationHangarOperation.Take && flag == ItemFlags.CorpSAG1));
         var first = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.Station, ItemFlags.CorpSAG1, quantity: 5);
         var second = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG1, quantity: 7);
@@ -817,9 +821,34 @@ public class InventoryRpcFixTests
                 new PyList([new PyLong(first), new PyLong(second)]), PyNone.Instance,
                 new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG2)],
         };
-        await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
-        Assert.Equal(ItemFlags.CorpSAG1, (await rig.Items.GetAsync(first))!.Flag);
+        async Task AssertDenied(ServiceCall request, string message)
+        {
+            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(request).AsTask());
+            Assert.Equal(message, error.Error.UserErrorMessage);
+            Assert.Equal(ItemFlags.CorpSAG1, (await rig.Items.GetAsync(first))!.Flag);
+            Assert.Equal(ItemFlags.CorpSAG1, (await rig.Items.GetAsync(second))!.Flag);
+        }
+
+        await AssertDenied(call, "CrpAccessDenied");
+        mayDeposit = true;
+        await AssertDenied(call, "CrpAccessDenied");
+        var directSource = new ServiceCall
+        {
+            Method = "DeliverToCorpHangar", Session = session,
+            Args = [new PyLong(Rig.Station), new PyLong(Rig.Station),
+                new PyList([new PyLong(first)]), PyNone.Instance,
+                new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG2)],
+        };
+        await AssertDenied(directSource, "CrpAccessDenied");
         mayTake = true;
+        var missing = new ServiceCall
+        {
+            Method = "DeliverToCorpHangar", Session = session,
+            Args = [new PyLong(Rig.Station), new PyLong(Rig.Station),
+                new PyList([new PyLong(first), new PyLong(long.MaxValue)]), PyNone.Instance,
+                new PyLong(Rig.Corporation), new PyInt(ItemFlags.CorpSAG2)],
+        };
+        await AssertDenied(missing, "FakeItemNotFound");
         Assert.Same(PyBool.True, await service.CallAsync(call));
         var moved = await rig.Items.GetManyAsync([first, second]);
         Assert.Equal(2, moved.Count);

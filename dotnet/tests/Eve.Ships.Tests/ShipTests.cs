@@ -460,14 +460,14 @@ public class ShipTests
 
         var request = new RepackageItemRequest(
             shipId, Rig.Station, character.CharacterId, Rig.Station, ItemFlags.Hangar);
-        var (unchanged, confirmation) = await rig.Ships.RepackageItemsAsync(
+        var (unchanged, confirmation, _) = await rig.Ships.RepackageItemsAsync(
             character.CharacterId, [request], destroyable: false);
         Assert.Empty(unchanged);
         Assert.Equal([shipId], confirmation);
         Assert.True((await rig.Items.GetAsync(shipId))!.Singleton);
         Assert.Empty(hook.Events);
 
-        var (changes, secondConfirmation) = await rig.Ships.RepackageItemsAsync(
+        var (changes, secondConfirmation, _) = await rig.Ships.RepackageItemsAsync(
             character.CharacterId, [request], destroyable: true);
         var changed = Assert.Single(changes);
         Assert.Empty(secondConfirmation);

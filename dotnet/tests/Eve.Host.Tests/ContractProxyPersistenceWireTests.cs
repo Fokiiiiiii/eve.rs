@@ -627,7 +627,7 @@ public partial class HostServerTests
             var open = Open();
             await front.SendAsync(open);
             _ = await front.ReceiveAsync();
-            async Task<PyValue> Rpc(uint id, string method, PyValue[] args)
+            async Task<Send> Exchange(uint id, string method, PyValue[] args)
             {
                 await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
                     open, id, "contractProxy", method, new PyTuple(args),
@@ -639,11 +639,19 @@ public partial class HostServerTests
                     if (response is not PyObject { Args: PyTuple callArgs } || callArgs.Items.Count < 3 ||
                         MachoAddress.Decode(callArgs.Items[2]).CallId != new PyInt(id))
                         continue;
-                    Assert.Equal(new PyInt(7), callArgs.Items[0]);
-                    return Result(response)!;
+                    return send;
                 }
             }
 
+            async Task<PyValue> Rpc(uint id, string method, PyValue[] args)
+            {
+                var response = MarshalCodec.Decode((await Exchange(id, method, args)).Payload);
+                Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(response)).Type);
+                return Result(response)!;
+            }
+
+            var missing = await Exchange(3, "DeleteContract", [new PyInt(7204)]);
+            Assert.Equal("ConContractNotFound", UserErrorKey(missing));
             Assert.Same(PyBool.True, await Rpc(1, "DeleteContract", [new PyInt(7201)]));
             var batch = Assert.IsType<PyTuple>(await Rpc(2, "DeleteMultipleContracts",
                 [new PyList([new PyInt(7202), new PyLong(7203)])]));

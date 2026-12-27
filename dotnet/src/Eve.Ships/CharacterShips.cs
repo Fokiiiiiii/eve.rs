@@ -735,15 +735,15 @@ public sealed partial class CharacterShips(
     }
 
     /// <summary>Repackages eligible items in the active station hangar.</summary>
-    public async Task<(IReadOnlyList<ShipChanged> Changes, IReadOnlyList<long> ConfirmationItemIds)> RepackageItemsAsync(
+    public async Task<(IReadOnlyList<ShipChanged> Changes, IReadOnlyList<long> ConfirmationItemIds, bool HasDamagedItem)> RepackageItemsAsync(
         long characterId,
         IReadOnlyList<RepackageItemRequest> requests,
         bool destroyable,
         CancellationToken cancellationToken = default)
     {
-        if (characterId <= 0 || requests.Count == 0) return ([], []);
+        if (characterId <= 0 || requests.Count == 0) return ([], [], false);
         var active = await LoadAsync(characterId, cancellationToken);
-        if (active is null || active.Character.StationId <= 0) return ([], []);
+        if (active is null || active.Character.StationId <= 0) return ([], [], false);
         var unique = requests.Where(request => request.ItemId > 0).DistinctBy(request => request.ItemId).ToArray();
 
         if (!destroyable)
@@ -752,18 +752,20 @@ public sealed partial class CharacterShips(
             foreach (var request in unique)
                 if (await NeedsRigConfirmationAsync(characterId, active, request, cancellationToken))
                     confirm.Add(request.ItemId);
-            if (confirm.Count > 0) return ([], confirm);
+            if (confirm.Count > 0) return ([], confirm, false);
         }
 
         var changes = new List<ShipChanged>();
         var confirmations = new List<long>();
+        var hasDamagedItem = false;
         foreach (var request in unique)
         {
-            var (change, confirmationRequired) = await RepackageItemAsync(characterId, request, destroyable, cancellationToken);
+            var (change, confirmationRequired, damaged) = await RepackageItemAsync(characterId, request, destroyable, cancellationToken);
             if (change is not null) changes.Add(change);
             if (confirmationRequired) confirmations.Add(request.ItemId);
+            hasDamagedItem |= damaged;
         }
-        return (changes, confirmations);
+        return (changes, confirmations, hasDamagedItem);
     }
 
     private async Task<bool> NeedsRigConfirmationAsync(
@@ -794,7 +796,7 @@ public sealed partial class CharacterShips(
             && contents.Any(content => Slots.FamilyOfFlag(content.Flag) == SlotFamily.Rig);
     }
 
-    private async Task<(ShipChanged? Change, bool ConfirmationRequired)> RepackageItemAsync(
+    private async Task<(ShipChanged? Change, bool ConfirmationRequired, bool Damaged)> RepackageItemAsync(
         long characterId,
         RepackageItemRequest request,
         bool destroyable,
@@ -806,64 +808,68 @@ public sealed partial class CharacterShips(
 
         var active = await LoadAsync(characterId, cancellationToken);
         if (active is null || active.Character.StationId <= 0 || request.StationId != active.Character.StationId)
-            return (null, false);
+            return (null, false, false);
 
         var item = await items.LockAndGetAsync(connection, transaction, request.ItemId, cancellationToken);
         if (item is null || item.OwnerId != request.OwnerId
             || item.LocationId != request.LocationId || item.Flag != request.Flag || !item.Singleton)
-            return (null, false);
+            return (null, false, false);
 
         var personalHangar = item.OwnerId == characterId
             && item.LocationId == request.StationId && item.Flag == ItemFlags.Hangar;
         var corporationHangar = item.OwnerId != characterId
             && ItemFlags.IsCorporationHangar(item.Flag);
         if (!personalHangar && !corporationHangar)
-            return (null, false);
+            return (null, false, false);
 
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = statics.Type(item.TypeId);
-        if (type is null) return (null, false);
+        if (type is null) return (null, false, false);
         var category = statics.CategoryName(type.CategoryId);
         var isShip = string.Equals(category, "Ship", StringComparison.OrdinalIgnoreCase);
         var isDrone = string.Equals(category, "Drone", StringComparison.OrdinalIgnoreCase);
         if (corporationHangar &&
             (isShip || string.Equals(category, "Blueprint", StringComparison.OrdinalIgnoreCase)))
-            return (null, false);
+            return (null, false, false);
         if (isShip && (item.OwnerId != characterId || item.Id == active.Ship.Id))
-            return (null, false);
+            return (null, false, false);
 
         var contents = await items.LockContainerAsync(connection, transaction, item.Id, cancellationToken);
         if (contents.Any(content => content.OwnerId != item.OwnerId))
-            return (null, false);
+            return (null, false, false);
 
         ShipSnapshot? ship = null;
         var returnRigs = false;
         if (isShip)
         {
             ship = await LoadShipAsync(characterId, item.Id, cancellationToken);
-            if (ship is null || ship.Condition.Damage > 0 || ship.Condition.ArmorDamage > 0 || ship.Condition.Incapacitated)
-                return (null, false);
+            if (ship is null)
+                return (null, false, false);
+            if (ship.Condition.Damage > 0 || ship.Condition.ArmorDamage > 0)
+                return (null, false, true);
+            if (ship.Condition.Incapacitated)
+                return (null, false, false);
             returnRigs = string.Equals(statics.GroupName(type.GroupId), "Strategic Cruiser", StringComparison.OrdinalIgnoreCase);
             if (!destroyable && !returnRigs && contents.Any(content => Slots.FamilyOfFlag(content.Flag) == SlotFamily.Rig))
-                return (null, true);
+                return (null, true, false);
         }
         else
         {
             if (contents.Count != 0)
-                return (null, false);
+                return (null, false, false);
             var conditions = await modules.ModuleConditionsAsync([item.Id], cancellationToken);
             if (conditions.TryGetValue(item.Id, out var condition)
                 && (condition.Damage > 0 || (isDrone && condition.ArmorDamage > 0)))
-                return (null, false);
+                return (null, false, true);
         }
 
         if (!isShip)
         {
             var packaged = await items.RepackageAsync(connection, transaction, item.Id, ship: false, cancellationToken);
-            if (packaged is null) return (null, false);
+            if (packaged is null) return (null, false, false);
             await transaction.CommitAsync(cancellationToken);
             return (new ShipChanged(item.Id, active.Ship.Id, [], [],
-                [new ItemChanged(packaged, item.LocationId, item.Flag, item.Quantity)]), false);
+                [new ItemChanged(packaged, item.LocationId, item.Flag, item.Quantity)]), false, false);
         }
 
         var world = ship!.World;
@@ -905,14 +911,14 @@ public sealed partial class CharacterShips(
         var events = new List<DogmaEvent>(ShipChanges(item.Id, shipBefore, world.Attributes(item.Id)));
         events.AddRange(stoppedEffects);
         var packagedShip = await items.RepackageAsync(connection, transaction, item.Id, ship: true, cancellationToken);
-        if (packagedShip is null) return (null, false);
+        if (packagedShip is null) return (null, false, false);
         await transaction.CommitAsync(cancellationToken);
         return (new ShipChanged(
             item.Id,
             item.Id,
             movedItems,
             events,
-            [new ItemChanged(packagedShip, item.LocationId, item.Flag, item.Quantity)]), false);
+            [new ItemChanged(packagedShip, item.LocationId, item.Flag, item.Quantity)]), false, false);
     }
 
     /// <summary>Checks a batch that takes fitted modules out of the active ship before its per-item moves begin.</summary>

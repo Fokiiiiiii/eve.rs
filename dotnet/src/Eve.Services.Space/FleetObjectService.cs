@@ -414,8 +414,13 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     public async ValueTask<PyValue> CreateWing(ServiceCall call)
     {
         if (FleetId(call) is not { } fleetId) return None;
-        var wingId = await store.CreateWingAsync(fleetId, CharacterId(call.Session), call.Cancellation);
-        if (wingId <= 0) return None;
+        var (wingId, refusal) = await store.CreateWingWithResultAsync(fleetId, CharacterId(call.Session), call.Cancellation);
+        if (refusal is FleetUnitCreationRefusal.NotAuthorized)
+            throw MachoErrors.ThrowUserError("FleetNotCreator");
+        if (refusal is FleetUnitCreationRefusal.NotFound)
+            throw MachoErrors.ThrowUserError("FleetNotFound");
+        if (refusal is FleetUnitCreationRefusal.AtCapacity)
+            throw MachoErrors.ThrowUserError("FleetError");
         if (await store.SnapshotAsync(fleetId, call.Cancellation) is { } after)
             NotifyFleetMembers(after, call.Session, "OnFleetWingAdded", new PyLong(wingId));
         return new PyLong(wingId);
@@ -449,8 +454,13 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
     {
         if (FleetId(call) is not { } fleetId) return None;
         var wingId = Number(call.Arg(0)) ?? 0;
-        var squadId = await store.CreateSquadAsync(fleetId, CharacterId(call.Session), wingId, call.Cancellation);
-        if (squadId <= 0) return None;
+        var (squadId, refusal) = await store.CreateSquadWithResultAsync(fleetId, CharacterId(call.Session), wingId, call.Cancellation);
+        if (refusal is FleetUnitCreationRefusal.NotAuthorized)
+            throw MachoErrors.ThrowUserError("FleetNotCommanderOrBoss");
+        if (refusal is FleetUnitCreationRefusal.NotFound)
+            throw MachoErrors.ThrowUserError("FleetNotFound");
+        if (refusal is FleetUnitCreationRefusal.AtCapacity)
+            throw MachoErrors.ThrowUserError("FleetError");
         if (await store.SnapshotAsync(fleetId, call.Cancellation) is { } after)
             NotifyFleetMembers(after, call.Session, "OnFleetSquadAdded", new PyLong(wingId), new PyLong(squadId));
         return new PyLong(squadId);

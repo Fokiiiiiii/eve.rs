@@ -130,6 +130,29 @@ public class MobileWarpDisruptorHostTests
     }
 
     [PgFact]
+    public async Task A_missing_deployable_returns_the_drop_item_error()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, deployableId) = await PilotWithDisruptorAsync(rig);
+        var bound = await rig.BindShipInSpaceAsync(session);
+        var missingItem = new PyLong(long.MaxValue);
+        var deployable = new PyLong(deployableId);
+        var requests = new PyList([
+            new PyTuple([missingItem, new PyInt(1)]),
+            new PyTuple([deployable, new PyInt(1)]),
+        ]);
+        var reply = await rig.ShipCallAsync(session, "Drop", bound, requests);
+        var entries = Assert.IsType<PyDict>(reply).Entries;
+        var refusal = Assert.Single(entries, entry => entry.Key == missingItem);
+        var error = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(refusal.Value).Items));
+        Assert.Equal(new PyStr("FakeItemNotFound"), error.Items[0]);
+        Assert.Empty(Assert.IsType<PyDict>(error.Items[1]).Entries);
+        var launched = Assert.Single(entries, entry => entry.Key == deployable);
+        Assert.Equal(deployable, Assert.Single(Assert.IsType<PyList>(launched.Value).Items));
+        Assert.NotNull(await rig.Deployed.GetAsync(deployableId));
+    }
+
+    [PgFact]
     public async Task Mobile_jump_and_scan_units_restore_with_their_own_ranges_and_deadlines()
     {
         foreach (var (name, kind, range, hours, anchoringLevel) in new[]

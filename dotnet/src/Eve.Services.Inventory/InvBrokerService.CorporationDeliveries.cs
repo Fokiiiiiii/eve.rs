@@ -73,10 +73,11 @@ public sealed partial class InvBrokerService
         var corporationId = CorporationIdOf(call.Session);
         if (corporationId <= 0 || ownerId != characterId && ownerId != corporationId
             || hasCorporationOffice is null
-            || !await hasCorporationOffice(corporationId, dockedStation, call.Cancellation)
-            || !await CorporationAccessAsync(characterId, corporationId, dockedStation,
-                (int)destinationFlag, CorporationHangarOperation.Deposit, call.Cancellation))
+            || !await hasCorporationOffice(corporationId, dockedStation, call.Cancellation))
             return None;
+        if (!await CorporationAccessAsync(characterId, corporationId, dockedStation,
+                (int)destinationFlag, CorporationHangarOperation.Deposit, call.Cancellation))
+            throw OfficeAccessDenied();
 
         var rawIds = call.Arg(2) switch
         {
@@ -97,17 +98,11 @@ public sealed partial class InvBrokerService
         {
             if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.OwnerId != ownerId
                 || (fromOffice ? !MatchesOfficeSource(item, office!) : item.LocationId != sourceLocation))
-            {
-                if (fromOffice) throw MachoErrors.ThrowUserError("FakeItemNotFound");
-                return None;
-            }
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
             if (ownerId == corporationId && !(fromOffice
                 ? await CanTakeFromOfficeAsync(characterId, item, office!, call.Cancellation)
                 : await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)))
-            {
-                if (fromOffice) throw OfficeAccessDenied();
-                return None;
-            }
+                throw OfficeAccessDenied();
             selected.Add(item);
         }
 

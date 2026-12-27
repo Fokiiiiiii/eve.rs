@@ -88,9 +88,16 @@ public sealed class CorporationDeliveriesHostWireTests
         var registry = new ServiceRegistry();
         registry.Register(service);
 
-        var result = await registry.Lookup("invbroker")!.CallAsync(DeliveryCall(Session()));
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            registry.Lookup("invbroker")!.CallAsync(DeliveryCall(Session())).AsTask());
 
-        Assert.Same(PyNone.Instance, result);
+        Assert.Equal("CrpAccessDenied", error.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(error.Error.Payload);
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(payload.Header).Items[1]);
+        var reason = Assert.Single(Assert.IsType<PyDict>(arguments.Items[1]).Entries);
+        Assert.Equal(new PyStr("reason"), reason.Key);
+        Assert.Equal(new PyValue[] { new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles") },
+            Assert.IsType<PyTuple>(reason.Value).Items);
         Assert.Equal(1, accessChecks);
     }
 }

@@ -11,10 +11,13 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceContainers
 {
+    // inventorycommon/const.py: typeHangarContainer, used by OfferLaunchShipFromSpaceContainer.
+    private const int LaunchHangarContainerTypeId = 41567;
+
     private readonly SemaphoreSlim[] _launchItemGates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
 
     /// <summary>
-    /// Launches an assembled ship or a single container item from a visible wreck or container. Inventory and its durable space pose commit together;
+    /// Launches a ship or a single container item from a visible wreck or container. Inventory and its durable space pose commit together;
     /// simulation placement follows the commit and can be retried from the persisted pose.
     /// </summary>
     public async Task LaunchShipOrContainerFromWreckOrContainerAsync(
@@ -80,12 +83,12 @@ public sealed partial class SpaceContainers
                 ?? throw new InvalidOperationException($"SDE type {source.TypeId} for source container {sourceId} is missing.");
             var isShip = string.Equals(_statics.CategoryName(type.CategoryId), "Ship", StringComparison.Ordinal);
             var isContainer = _statics.GroupName(type.GroupId).Contains("container", StringComparison.OrdinalIgnoreCase);
-            if (!(isShip && before.Singleton && before.Quantity == 1) &&
-                !(isContainer && before.Quantity == 1))
-            {
-                throw new InvalidOperationException("The item is neither an assembled ship nor a single container.");
-            }
-            var theft = await WreckTheftAsync(session, characterId, source, cancellationToken);
+            // The client also offers Launch Ship for a packaged non-modular hull in a wreck or hangar container.
+            var canAssemble = isShip && type.GroupId != Eve.Fitting.StrategicCruisers.GroupId &&
+                (sourceType.GroupId == WreckGroup || source.TypeId == LaunchHangarContainerTypeId);
+            if (before.Quantity != 1 || !(isShip && (before.Singleton || canAssemble) || isContainer))
+                throw new InvalidOperationException("The item is not eligible to launch from this container.");
+            var theft = await SpaceLootTheftAsync(session, characterId, source, cancellationToken);
 
             CommandReply pose;
             try
@@ -126,6 +129,7 @@ public sealed partial class SpaceContainers
             var rightsCharacter = owner?.Id ?? 0;
             var rightsCorporation = owner?.CorporationId ?? (before.OwnerId == characterId ? 0 : before.OwnerId);
             var secureContainer = IsSecureContainer(type);
+            var assemble = isShip || secureContainer;
             var spaceItem = new SpaceItem(
                 before.Id, systemId, position, direction, Math.Max(1, type.Attributes.GetValueOrDefault(162, 0)),
                 type.GroupId, shipId, rightsCharacter, rightsCorporation, owner?.AllianceId ?? 0, owner?.FactionId ?? 0,
@@ -149,13 +153,14 @@ public sealed partial class SpaceContainers
                 await _items.LockContainerAsync(connection, transaction, sourceId, cancellationToken);
                 var locked = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
                 if (locked is null || locked.LocationId != sourceId || locked.OwnerId != before.OwnerId ||
-                    locked.TypeId != before.TypeId || locked.Quantity != 1 ||
-                    (isShip && !locked.Singleton))
+                    locked.TypeId != before.TypeId || locked.Quantity != 1 || locked.Flag != before.Flag ||
+                    locked.Singleton != before.Singleton ||
+                    await _items.IsInCustodyAsync(connection, transaction, locked, cancellationToken))
                 {
                     throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 }
                 await _items.MoveAsync(connection, transaction, itemId, systemId, CharacterShips.InSpaceFlag, cancellationToken);
-                if (secureContainer && !locked.Singleton)
+                if (assemble && !locked.Singleton)
                     await _items.MakeSingletonAsync(connection, transaction, itemId, cancellationToken);
                 await _spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
                 if (theft is not null)
@@ -170,12 +175,12 @@ public sealed partial class SpaceContainers
             {
                 LocationId = systemId,
                 Flag = CharacterShips.InSpaceFlag,
-                Singleton = before.Singleton || secureContainer,
+                Singleton = before.Singleton || assemble,
             };
             if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, cancellationToken))
                 throw Unavailable();
 
-            await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken);
+            await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken, before.Flag);
         }
         finally
         {
@@ -250,11 +255,12 @@ public sealed partial class SpaceContainers
         ClientSession session,
         Item launched,
         long sourceId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int previousFlag = 0)
     {
         ShipNotifications.SendItemChange(
             session,
-            new ItemChanged(launched, sourceId, 0, launched.Quantity),
+            new ItemChanged(launched, sourceId, previousFlag, launched.Quantity),
             RowOf);
         if (await _items.GetAsync(sourceId, cancellationToken) is not { } source)
             return;

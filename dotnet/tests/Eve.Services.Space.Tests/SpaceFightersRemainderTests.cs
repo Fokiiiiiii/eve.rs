@@ -276,21 +276,25 @@ public sealed class SpaceFightersRemainderTests
         Assert.Empty(Assert.IsType<PyList>(state[1]).Items);
     }
 
-    [PgFact]
-    public async Task Abandoned_fighters_scoop_into_the_selected_cargo_or_fleet_hold_after_a_simulation_retry()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Abandoned_fighters_transfer_to_the_recovering_pilot_only_after_simulation_accepts(bool foreign)
     {
         const int orca = 28_606;
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync(shipTypeId: orca);
         var session = await rig.SessionAsync(pilot);
+        var owner = foreign ? await rig.NewCharacterAsync(shipTypeId: orca) : pilot;
+        var ownerSession = foreign ? await rig.SessionAsync(owner, id: 2) : session;
         var sim = new FakeSim();
         using var fighters = Host(sim, rig);
         IService service = new FighterMgrService { Provider = fighters };
 
         foreach (var flag in new[] { CharacterShips.CargoFlag, CharacterShips.FleetHangarFlag })
         {
-            var fighterId = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 1);
-            await fighters.RebuildAsync(session, pilot.CharacterId);
+            var fighterId = await SquadronInSpaceAsync(rig, owner.CharacterId, Templar, 1);
+            await fighters.RebuildAsync(ownerSession, owner.CharacterId);
             var call = Call("CmdScoopAbandonedFighterFromSpace", session, new PyLong(fighterId), new PyInt(flag));
 
             using var cancellation = new CancellationTokenSource();
@@ -313,14 +317,18 @@ public sealed class SpaceFightersRemainderTests
             var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(cancelAfterMove).AsTask());
             Assert.Equal("That fighter is too far away to be scooped back into your ship.", refused.Error.UserErrorMessage);
             var released = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
-            Assert.Equal(((long)SolarSystem, CharacterShips.InSpaceFlag), (released.LocationId, released.Flag));
+            Assert.Equal((owner.CharacterId, (long)SolarSystem, CharacterShips.InSpaceFlag),
+                (released.OwnerId, released.LocationId, released.Flag));
             Assert.DoesNotContain(Events.Of(session), notice => notice.Name == "OnItemChange");
 
             sim.FighterAnswer = null;
             Assert.Equal(PyBool.True, await service.CallAsync(call));
             var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
-            Assert.Equal((pilot.ShipId, flag), (recovered.LocationId, recovered.Flag));
-            Assert.Contains(Events.Of(session), notice => notice.Name == "OnItemChange");
+            Assert.Equal((pilot.CharacterId, pilot.ShipId, flag), (recovered.OwnerId, recovered.LocationId, recovered.Flag));
+            var notice = Assert.Single(Events.Of(session), notice => notice.Name == "OnItemChange");
+            var changes = Assert.IsType<PyDict>(notice.Args[1]);
+            if (foreign)
+                Assert.Contains(changes.Entries, entry => Events.Number(entry.Key) == 2 && Events.Number(entry.Value) == owner.CharacterId);
         }
     }
 

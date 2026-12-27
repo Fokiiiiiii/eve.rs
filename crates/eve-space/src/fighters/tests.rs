@@ -330,30 +330,28 @@ fn a_squadron_runs_an_ability_through_the_simulation_as_a_pilot_does() {
 }
 
 #[test]
-fn a_squadron_let_go_is_scooped_back_from_within_reach_and_only_from_its_own_ship() {
+fn a_nearby_pilot_can_scoop_a_squadron_from_another_ship_after_it_is_abandoned() {
+    use crate::scene::tests::spec;
+
     let (mut scene, squadron, _) = launched();
-    // one with a controller is not let go
-    let refused = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + SECOND);
+    const RECOVERER: SessionId = PLAYER + 1;
+    let mut ship = spec();
+    ship.ship_id += 1;
+    ship.character_id += 1;
+    let position = scene.pilots[&squadron].ship.position;
+    scene
+        .enter_in_space(RECOVERER, ship, [position.x + 50.0, position.y, position.z], [1.0, 0.0, 0.0], LATER)
+        .unwrap();
+    scene.bind(RECOVERER, LATER);
+    let refused = scene.fighter_order(RECOVERER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + 1);
     assert_eq!(results_of(&refused), [(SQUADRON_SHIP, Some(NOT_ABANDONED))]);
     assert!(scene.is_fighter(squadron));
-    let _ = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Abandon, LATER + 2 * SECOND);
-    // a squadron launched from another ship is not this pilot's to take back
-    let link =
-        scene.pilots.get_mut(&squadron).and_then(|pilot| pilot.ship.npc.as_mut()?.drone.as_mut()).unwrap();
-    link.launched_from_ship_id = 42;
-    let other = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + 3 * SECOND);
-    assert_eq!(results_of(&other), [(SQUADRON_SHIP, Some(NOT_YOURS))]);
-    let pilot_ship = scene.pilots[&PLAYER].ship.spec.ship_id;
-    scene
-        .pilots
-        .get_mut(&squadron)
-        .and_then(|pilot| pilot.ship.npc.as_mut()?.drone.as_mut())
-        .unwrap()
-        .launched_from_ship_id = pilot_ship;
-    let taken = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + 4 * SECOND);
+
+    let _ = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Abandon, LATER + 2);
+    let taken = scene.fighter_order(RECOVERER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + 3);
     assert_eq!(results_of(&taken), [(SQUADRON_SHIP, None)]);
     assert!(scene.session_of(SQUADRON_SHIP).is_none(), "a squadron scooped is out of the scene");
-    assert!(taken.iter().any(|out| matches!(out, Out::FighterLanded { session, .. } if *session == PLAYER)));
+    assert!(taken.iter().any(|out| matches!(out, Out::FighterLanded { session, .. } if *session == RECOVERER)));
 }
 
 #[test]

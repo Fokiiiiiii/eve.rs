@@ -245,10 +245,10 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>
-    /// A squadron let go in space returns to the requested hold if there is room, or to a free launch tube that accepts its class.
-    /// <see cref="ReleaseScoopedFighterAsync"/> puts it back in space if the simulation refuses the scoop.
+    /// Moves an abandoned squadron to the requested hold or tube after the simulation accepts the scoop.
     /// </summary>
-    public async Task<FighterMove> ScoopFighterAsync(long characterId, long shipId, long fighterId, int solarSystemId, int flag, CancellationToken cancellationToken = default)
+    public async Task<FighterMove> ScoopFighterAsync(long characterId, long shipId, long fighterId, long sourceOwnerId,
+        int solarSystemId, int flag, Func<Task> confirmScoop, CancellationToken cancellationToken = default)
     {
         if (flag is not (CargoFlag or FleetHangarFlag or FighterBayFlag) && !FighterTubes.IsTube(flag))
         {
@@ -263,7 +263,7 @@ public sealed partial class CharacterShips
             return new(FighterMoveRefusal.NoShip);
         }
         if (await items.LockAndGetAsync(connection, transaction, fighterId, cancellationToken) is not { } fighter
-            || fighter.OwnerId != characterId || fighter.LocationId != solarSystemId || fighter.Flag != InSpaceFlag)
+            || fighter.OwnerId != sourceOwnerId || fighter.LocationId != solarSystemId || fighter.Flag != InSpaceFlag)
         {
             return new(FighterMoveRefusal.NotInSpace);
         }
@@ -297,24 +297,12 @@ public sealed partial class CharacterShips
             }
         }
 
-        await items.MoveAsync(connection, transaction, fighterId, shipId, flag, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return new(null, new ItemChanged(fighter with { LocationId = shipId, Flag = flag }, solarSystemId, InSpaceFlag, fighter.Quantity));
-    }
-
-    /// <summary>A squadron that was scooped into the ship goes back into space where it was, when the simulation refused the scoop.</summary>
-    public async Task ReleaseScoopedFighterAsync(long characterId, long shipId, long fighterId, int solarSystemId, CancellationToken cancellationToken = default)
-    {
-        await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await LockAsync(connection, transaction, characterId, cancellationToken);
-        if (await items.LockAndGetAsync(connection, transaction, fighterId, cancellationToken) is not { } fighter
-            || fighter.OwnerId != characterId || fighter.LocationId != shipId)
-        {
-            return;
-        }
-        await items.MoveAsync(connection, transaction, fighterId, solarSystemId, InSpaceFlag, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await items.MoveToOwnerAsync(connection, transaction, fighterId, characterId, shipId, flag, cancellationToken);
+        // Keep ownership and capacity reserved until the scene replies. A refusal rolls the inventory move back.
+        await confirmScoop();
+        await transaction.CommitAsync(CancellationToken.None);
+        return new(null, new ItemChanged(fighter with { OwnerId = characterId, LocationId = shipId, Flag = flag },
+            solarSystemId, InSpaceFlag, fighter.Quantity, sourceOwnerId));
     }
 
     /// <summary>A squadron out in space that was destroyed: its item is deleted. Null when it is not the character's squadron out in space.</summary>

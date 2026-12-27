@@ -286,7 +286,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
             return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
-        return IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
+        return IsFreeSpaceLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
     }
 
     public async Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken)
@@ -303,24 +303,24 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewput", cancellationToken);
         return await MayTakeFromAsync(session, container, cancellationToken)
-            || (WreckTheftSystem(session, container) is not null
+            || (SpaceLootTheftSystem(session, container) is not null
                 && await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is not null);
     }
 
-    private bool IsFreeWreckLoot(ClientSession session, Item container) =>
-        _statics.Type(container.TypeId)?.GroupId == WreckGroup
+    private bool IsFreeSpaceLoot(ClientSession session, Item container) =>
+        (IsCan(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
         && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
         && _space.SolarSystemOf(session) is { } system && container.LocationId == system
         && _space.SecurityOfSystem(system) is { } security && Security.IsZeroSec(Security.ClassFromLevel(security));
 
-    private int? WreckTheftSystem(ClientSession session, Item container) =>
-        _statics.Type(container.TypeId)?.GroupId == WreckGroup
+    private int? SpaceLootTheftSystem(ClientSession session, Item container) =>
+        (IsCan(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
         && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
-        && _space.SolarSystemOf(session) is { } system
+        && _space.SolarSystemOf(session) is { } system && container.LocationId == system
         && _space.SecurityOfSystem(system) is > 0
             ? system : null;
 
-    private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> WreckTheftAsync(
+    private async Task<Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>?> SpaceLootTheftAsync(
         ClientSession session, long characterId, Item container, CancellationToken cancellationToken)
     {
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
@@ -329,9 +329,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 return null;
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
-        if (IsFreeWreckLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken))
+        if (IsFreeSpaceLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken))
             return null;
-        if (WreckTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch
+        if (SpaceLootTheftSystem(session, container) is not { } system || CrimewatchStore is not { } crimewatch
             || await crimewatch.SafetyOfAsync(characterId, cancellationToken) > SafetyLevel.Partial)
             throw MachoErrors.ThrowUserError("SafetyActivated");
         return (connection, transaction, token) =>
@@ -404,7 +404,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (IsPosShipMaintenanceArray(container) || _statics.Type(container.TypeId) is { } type && IsSecureContainer(type))
                 continue;
             var rights = await _spaceItems.GetAsync(containerId, cancellationToken);
-            if (!IsFreeWreckLoot(session, container) && !await MayTakeFromAsync(characterId, container, cancellationToken, rights))
+            if (!IsFreeSpaceLoot(session, container) && !await MayTakeFromAsync(characterId, container, cancellationToken, rights))
             {
                 throw MachoErrors.ThrowUserError("SafetyActivated");
             }
@@ -488,7 +488,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
             else if (!site)
-                theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
+                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken);
         }
         else if (!toShip)
         {
@@ -615,7 +615,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             }
             else if (!site)
-                theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
+                theft = await SpaceLootTheftAsync(session, characterId, container, cancellationToken);
         }
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
             personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: ExtendAnchoredContainerLife(container, theft)))

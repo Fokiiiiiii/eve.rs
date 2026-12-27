@@ -55,8 +55,6 @@ pub const NOT_CONTROLLED: &str = "NOT_CONTROLLED";
 pub const NO_TARGET: &str = "NO_TARGET";
 /// The reason a scoop names a squadron that is not let go in space (it has a controller, or is not in the scene).
 pub const NOT_ABANDONED: &str = "NOT_ABANDONED";
-/// The reason a scoop names a squadron that was launched from another ship.
-pub const NOT_YOURS: &str = "NOT_YOURS";
 /// The reason a scoop names a squadron beyond the recovery distance of the ship.
 pub const TOO_FAR: &str = "TOO_FAR";
 
@@ -203,11 +201,9 @@ impl Scene {
         out
     }
 
-    /// Takes back the squadrons let go in space that are within reach of the pilot's ship (the reference's `scoopAbandonedFighterFromSpace`): one with a
-    /// controller is refused, as is one launched from another ship and one beyond the recovery distance. A squadron taken back leaves the scene as a
-    /// landing does (`take_in`), and the answer says which were taken (the host moves each item).
+    /// Removes abandoned squadrons visible to the pilot and within recovery distance, regardless of the launching ship.
+    /// The host transfers inventory ownership after receiving the result.
     fn scoop_abandoned(&mut self, controller: SessionId, fighters: &[i64], now: i64) -> Vec<Out> {
-        let ship_id = self.pilots.get(&controller).map(|pilot| pilot.ship.spec.ship_id);
         let mut out = Vec::new();
         let mut results = Vec::new();
         for &fighter_id in fighters {
@@ -218,18 +214,9 @@ impl Scene {
                 results.push((fighter_id, Some(NOT_ABANDONED)));
                 continue;
             };
-            let launched_here = self
-                .pilots
-                .get(&session)
-                .and_then(|pilot| {
-                    pilot.ship.npc.as_ref()?.drone.as_ref().map(|link| link.launched_from_ship_id)
-                })
-                .is_some_and(|from| Some(from) == ship_id);
-            if ship_id.is_none() || !launched_here {
-                results.push((fighter_id, Some(NOT_YOURS)));
-                continue;
-            }
-            if self.apart(session, controller).is_none_or(|apart| apart > FIGHTER_RECOVERY_DISTANCE) {
+            if !self.can_track_ship(controller, session)
+                || self.apart(session, controller).is_none_or(|apart| apart > FIGHTER_RECOVERY_DISTANCE)
+            {
                 results.push((fighter_id, Some(TOO_FAR)));
                 continue;
             }

@@ -706,8 +706,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             throw MachoErrors.ThrowUserError(NoSimulationText);
         }
-        // only a squadron this ship let go, and that the simulation still has (it is not recorded once the host restarts: NotInSpaceText)
-        if (!_abandoned.TryGetValue(id, out var squadron) || squadron.CharacterId != characterId || squadron.ShipId != shipId)
+        if (!_abandoned.TryGetValue(id, out var squadron))
         {
             throw MachoErrors.ThrowUserError(NotInSpaceText);
         }
@@ -715,20 +714,20 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             throw MachoErrors.ThrowUserError(NoSolarSystemText);
         }
-        // the database takes the squadron in first (the room and the tube rules), then the simulation is asked; a refusal puts it back in space
-        var move = await _ships.ScoopFighterAsync(characterId, shipId, id, system, flag, call.Cancellation);
+        if (squadron.SolarSystemId != system)
+            throw MachoErrors.ThrowUserError(NotInSpaceText);
+
+        var move = await _ships.ScoopFighterAsync(characterId, shipId, id, squadron.CharacterId, system, flag, async () =>
+        {
+            var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None), id);
+            if (reason is null || reason.Length > 0)
+                throw MachoErrors.ThrowUserError(reason ?? NoSimulationText);
+        }, call.Cancellation);
         if (!move.Accepted)
         {
             if (move.Refusal == FighterMoveRefusal.BayFull && flag is CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag)
                 return PyBool.False;
             throw MachoErrors.ThrowUserError(MessageOf(move));
-        }
-        // Inventory has committed. Resolve the simulation order and any compensation even if the caller disconnects.
-        var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None), id);
-        if (reason is null || reason.Length > 0)
-        {
-            await _ships.ReleaseScoopedFighterAsync(characterId, shipId, id, system, CancellationToken.None);
-            throw MachoErrors.ThrowUserError(reason ?? NoSimulationText);
         }
         _abandoned.TryRemove(id, out _);
         var taken = move.Change!.After;

@@ -123,8 +123,11 @@ public class LootAllTests
         Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
     }
 
-    [PgFact]
-    public async Task Launching_a_hull_from_a_foreign_wreck_commits_the_suspect_flag_with_the_hull()
+    [PgTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Launching_a_hull_from_foreign_loot_commits_assembly_and_the_suspect_flag(bool jetcan, bool singleton)
     {
         await using var rig = await Rig.CreateAsync(homeSystemSecurity: 0.5);
         var f = await WithACanAsync(rig);
@@ -135,25 +138,47 @@ public class LootAllTests
         var crimewatch = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
         rig.Containers.CrimewatchStore = crimewatch;
         var active = (await rig.Items.GetAsync(f.Character.ShipId))!;
-        var hull = (await rig.Ships.GrantAsync(characterId, active.TypeId, 1, singleton: true))!.Single().After;
-        var wreck = await ForeignWreckAsync(f, 98_000_002, 0, hull.Id);
-        rig.Sim.PositionAnswers[wreck.Id] = [1000, 2000, 3000];
+        var hull = (await rig.Ships.GrantAsync(characterId, active.TypeId, 1, singleton: singleton))!.Single().After;
+        var source = jetcan ? await ForeignJetcanWithHullAsync(f, hull.Id) : await ForeignWreckAsync(f, 98_000_002, 0, hull.Id);
+        rig.Sim.PositionAnswers[source.Id] = [1000, 2000, 3000];
+        Assert.True(await rig.Containers.MayViewFromAsync(f.Session, source, default));
 
         await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Full, rig.Now);
         var blocked = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, hull.Id, default));
+            rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, source.Id, hull.Id, default));
         Assert.Equal("SafetyActivated", UserError(blocked).Name);
-        Assert.Equal(wreck.Id, (await rig.Items.GetAsync(hull.Id))!.LocationId);
+        var stored = (await rig.Items.GetAsync(hull.Id))!;
+        Assert.Equal(source.Id, stored.LocationId);
+        Assert.Equal(singleton, stored.Singleton);
         Assert.False((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
 
         await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
-        await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, hull.Id, default);
+        await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, source.Id, hull.Id, default);
 
         var launched = (await rig.Items.GetAsync(hull.Id))!;
-        Assert.Equal(wreck.LocationId, launched.LocationId);
+        Assert.Equal(source.LocationId, launched.LocationId);
         Assert.Equal(WreckOwner, launched.OwnerId);
-        Assert.Equal(wreck.Id, (await rig.SpaceItems.GetAsync(hull.Id))!.SourceContainerId);
+        Assert.True(launched.Singleton);
+        Assert.Equal(1, launched.Quantity);
+        Assert.Contains(rig.Sim.Heard.OfType<SimSpawn>(), spawn => spawn.Ship.ShipId == hull.Id);
+        Assert.Equal(source.Id, (await rig.SpaceItems.GetAsync(hull.Id))!.SourceContainerId);
         Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
+    }
+
+    private static async Task<Item> ForeignJetcanWithHullAsync(Flying flying, long hullId)
+    {
+        var rig = flying.Rig;
+        var can = (await rig.Items.GetAsync(flying.Can))!;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveToOwnerAsync(connection, transaction, can.Id, WreckOwner, can.LocationId, can.Flag);
+            await rig.Items.MoveToOwnerAsync(connection, transaction, hullId, WreckOwner, can.Id, ItemFlags.Cargo);
+            await transaction.CommitAsync();
+        }
+        var rights = (await rig.SpaceItems.GetAsync(can.Id))!;
+        await rig.SpaceItems.SaveAsync(rights with { CharacterId = WreckOwner, CorporationId = 98_000_002 });
+        return can with { OwnerId = WreckOwner };
     }
 
     [PgTheory]

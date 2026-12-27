@@ -12,7 +12,7 @@ namespace Eve.Ships;
 public sealed record ProbeLaunchState(string? Refusal, long ModuleId, int ModuleTypeId, long ChargeId, int ProbeTypeId, long Quantity, long LifetimeMs);
 
 /// <summary>The committed records from one launch, or the validation reason that kept its charges and records unchanged.</summary>
-public sealed record ProbeLaunchCommit(string? Refusal, IReadOnlyList<ScanProbeRecord> Records);
+public sealed record ProbeLaunchCommit(string? Refusal, IReadOnlyList<ScanProbeRecord> Records, ItemChanged? Charge = null);
 
 /// <summary>The probes and item stacks changed by one atomic recovery.</summary>
 public sealed record ProbeRecoveryCommit(IReadOnlyList<ScanProbeRecord> Probes, IReadOnlyList<ItemChanged> Changes);
@@ -30,11 +30,11 @@ public sealed partial class CharacterShips
     /// <summary>What a probe launch from a launcher of the ship finds: the checks come in the reference's order and the first to fail is the refusal.</summary>
     public async Task<ProbeLaunchState> ProbeLaunchStateAsync(long characterId, long shipId, long moduleId, CancellationToken cancellationToken = default)
     {
-        ProbeLaunchState Refused(string reason) => new(reason, moduleId, 0, 0, 0, 0, 0);
         if (await items.GetAsync(moduleId, cancellationToken) is not { } module || module.OwnerId != characterId || module.LocationId != shipId)
         {
-            return Refused("MODULE_NOT_FOUND");
+            return new ProbeLaunchState("MODULE_NOT_FOUND", moduleId, 0, 0, 0, 0, 0);
         }
+        ProbeLaunchState Refused(string reason) => new(reason, moduleId, module.TypeId, 0, 0, 0, 0);
         await statics.EnsureTypesAsync([module.TypeId], cancellationToken);
         if (statics.Type(module.TypeId)?.GroupId != ScanProbeLauncherGroup)
         {
@@ -161,15 +161,17 @@ public sealed partial class CharacterShips
             throw new InvalidOperationException("The scanner probe launch records do not match their transaction.");
         }
 
-        if (charge.Quantity == count)
+        var remaining = charge.Quantity - count;
+        if (remaining == 0)
             await items.DeleteAsync(connection, transaction, charge.Id, cancellationToken);
         else
-            await items.SetQuantityAsync(connection, transaction, charge.Id, charge.Quantity - count, cancellationToken);
+            await items.SetQuantityAsync(connection, transaction, charge.Id, remaining, cancellationToken);
         foreach (var record in records)
             await probeStore.SaveAsync(connection, transaction, record, cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
-        return new ProbeLaunchCommit(null, records);
+        var after = charge with { Quantity = remaining, LocationId = remaining == 0 ? JunkLocation : shipId };
+        return new ProbeLaunchCommit(null, records, new ItemChanged(after, shipId, charge.Flag, charge.Quantity));
     }
 
     /// <summary>
@@ -259,7 +261,7 @@ public sealed partial class CharacterShips
         }
         if (remaining > 0)
         {
-            var hold = contents
+            var hold = ownedContents
                 .Where(i => i.Flag == ItemFlags.Cargo && i.TypeId == probeTypeId && !i.Singleton)
                 .OrderBy(i => i.Id)
                 .FirstOrDefault();

@@ -39,10 +39,10 @@ public sealed partial class CharacterShips
         {
             return null;
         }
-        var hitPoints = type.Attributes.GetValueOrDefault(StructureHitPointsAttribute, 0);
+        var hitPoints = snapshot.World.Get(moduleId, StructureHitPointsAttribute);
         var condition = snapshot.ModuleConditions.GetValueOrDefault(moduleId, ModuleCondition.Untouched);
         var damageHp = hitPoints * condition.Damage;
-        if (hitPoints <= 0 || damageHp <= 0)
+        if (!double.IsFinite(hitPoints) || hitPoints <= 0 || damageHp <= 0)
         {
             return null;
         }
@@ -53,6 +53,34 @@ public sealed partial class CharacterShips
         var typePercent = type.Attributes.GetValueOrDefault(TypeRepairCostPercentAttribute, 100);
         var paste = Math.Max(1, (long)Math.Ceiling(damageHp * costMultiplier * typeMultiplier * (typePercent / 100)));
         return new RepairQuote(moduleId, hitPoints, damageHp, rate, paste, condition.Incapacitated);
+    }
+
+    /// <summary>Persists the heat damage reported by completed cycles as fitted module condition.</summary>
+    public async Task RecordModuleHeatDamageAsync(long characterId, long shipId, IReadOnlyDictionary<long, double> damage,
+        CancellationToken cancellationToken = default)
+    {
+        if (await LoadSelectedShipAsync(characterId, shipId, cancellationToken, settleTraining: false) is not { } snapshot)
+            return;
+
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
+        var conditions = await modules.ModuleConditionsAsync(connection, transaction, damage.Keys, cancellationToken);
+        var updated = new Dictionary<long, ModuleCondition>();
+        foreach (var fitted in snapshot.Fitted.Where(item => damage.ContainsKey(item.Id)))
+        {
+            var hitPoints = snapshot.World.Get(fitted.Id, StructureHitPointsAttribute);
+            if (!double.IsFinite(hitPoints) || hitPoints <= 0
+                || await items.LockAndGetAsync(connection, transaction, fitted.Id, cancellationToken) is not { } current
+                || current.LocationId != shipId || current.OwnerId != characterId || current.Flag != fitted.Flag)
+                continue;
+
+            var old = conditions.GetValueOrDefault(fitted.Id, ModuleCondition.Untouched);
+            var next = Math.Clamp(old.Damage + damage[fitted.Id] / hitPoints, 0, 1);
+            updated[fitted.Id] = old with { Damage = next, Incapacitated = old.Incapacitated || next >= 1 - 1e-9 / hitPoints };
+        }
+        await modules.SetModuleConditionsAsync(connection, transaction, updated, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     /// <summary>The units of nanite repair paste in the ship's cargo hold.</summary>
@@ -68,24 +96,33 @@ public sealed partial class CharacterShips
     public async Task<ShipOutcome> FinishRepairAsync(long characterId, RepairTerms repair, long nowMs, CancellationToken cancellationToken = default)
     {
         if (await LoadShipAsync(characterId, repair.ShipId, cancellationToken) is not { } snapshot
-            || snapshot.Fitted.FirstOrDefault(m => m.Id == repair.ModuleId) is not { } module
-            || statics.Type(module.TypeId) is not { } type)
+            || snapshot.Fitted.FirstOrDefault(m => m.Id == repair.ModuleId) is not { } module)
         {
             return new NothingHappened();
         }
-        var hitPoints = type.Attributes.GetValueOrDefault(StructureHitPointsAttribute, 0);
-        var condition = snapshot.ModuleConditions.GetValueOrDefault(repair.ModuleId, ModuleCondition.Untouched);
-        var currentDamage = hitPoints * condition.Damage;
-        var minutes = Math.Max(0, (nowMs - repair.StartedMs) / 60000.0);
-        var mended = Math.Min(currentDamage, minutes * repair.RateHpPerMinute);
+        var hitPoints = snapshot.World.Get(module.Id, StructureHitPointsAttribute);
+        if (!double.IsFinite(hitPoints) || hitPoints <= 0)
+            return new NothingHappened();
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
+        if (await items.LockAndGetAsync(connection, transaction, module.Id, cancellationToken) is not { } current
+            || current.LocationId != repair.ShipId || current.OwnerId != characterId || current.Flag != module.Flag)
+            return new NothingHappened();
+
+        var conditions = await modules.ModuleConditionsAsync(connection, transaction, [module.Id], cancellationToken);
+        var condition = conditions.GetValueOrDefault(module.Id, ModuleCondition.Untouched);
+        var currentDamage = condition.DamageHp(hitPoints);
+        var minutes = Math.Max(0, (nowMs - repair.StartedMs) / 60000.0);
+        var mended = Math.Min(currentDamage, minutes * repair.RateHpPerMinute);
         var stacks = new List<Item>();
         foreach (var stack in (await items.InLocationAsync(repair.ShipId, characterId, cancellationToken))
             .Where(item => item.TypeId == NaniteRepairPasteTypeId && item.Flag == CargoFlag).OrderBy(item => item.Id))
         {
-            if (await items.LockAndGetAsync(connection, transaction, stack.Id, cancellationToken) is { } locked)
+            if (await items.LockAndGetAsync(connection, transaction, stack.Id, cancellationToken) is { } locked
+                && locked.LocationId == repair.ShipId && locked.OwnerId == characterId
+                && locked.TypeId == NaniteRepairPasteTypeId && locked.Flag == CargoFlag)
             {
                 stacks.Add(locked);
             }
@@ -121,16 +158,16 @@ public sealed partial class CharacterShips
                 events.Add(new ItemChanged(stack with { Quantity = stack.Quantity - take }, stack.LocationId, stack.Flag, stack.Quantity));
             }
         }
-        await transaction.CommitAsync(cancellationToken);
-
         var left = currentDamage - mended;
-        var ratio = hitPoints > 0 ? Math.Clamp(left / hitPoints, 0, 1) : 0;
+        var ratio = Math.Clamp(left / hitPoints, 0, 1);
         var repaired = condition with
         {
             Damage = ratio,
             Incapacitated = ratio >= 1 || (condition.Incapacitated && ratio > 0),
         };
-        await modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [repair.ModuleId] = repaired }, cancellationToken);
+        await modules.SetModuleConditionsAsync(connection, transaction,
+            new Dictionary<long, ModuleCondition> { [repair.ModuleId] = repaired }, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         if (mended > 0)
         {
             events.Add(new ModuleAttributesChanged([new AttributeChanged(repair.ModuleId, DamageAttribute, currentDamage, left)]));

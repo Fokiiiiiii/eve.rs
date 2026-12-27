@@ -21,10 +21,15 @@ impl Scene {
             let repaired_stored_damage_hp =
                 previous.map_or(0.0, |old| old.repaired_stored_damage_hp.min(stored_damage_hp));
             if let Some(old) = previous {
-                // Apply only the change in stored damage; the scene may have taken more heat damage since the last snapshot.
                 let before = old.stored_damage_hp - old.repaired_stored_damage_hp;
                 let after = stored_damage_hp - repaired_stored_damage_hp;
-                module.damage_hp = (old.profile.damage_hp + (after - before)).clamp(0.0, module.structure_hp);
+                // The host saves heat damage already applied here. A repair reduces the acknowledged damage.
+                module.damage_hp = if after >= before {
+                    old.profile.damage_hp.max(after)
+                } else {
+                    old.profile.damage_hp + (after - before)
+                }
+                .clamp(0.0, module.structure_hp);
             }
             let damaged = module.damage_hp >= module.structure_hp;
             let available = module.overloadable && module.online && !damaged;

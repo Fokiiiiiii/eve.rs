@@ -48,14 +48,22 @@ public sealed partial class DogmaIMService
     public async ValueTask<PyValue> StopModuleRepair(ServiceCall call)
     {
         if (BoundContextOf(call) is null || call.Session.CharacterId is not { } character || modules is null
-            || IdOf(call.Arg(0)) is not { } moduleId
-            || await modules.EndRepairAsync(call.Session, moduleId, call.Cancellation) is not { } repair)
+            || IdOf(call.Arg(0)) is not { } moduleId)
         {
             return PyBool.False;
         }
-        var terms = new CharacterShips.RepairTerms(repair.ModuleId, repair.ShipId, repair.StartedMs, repair.RateHpPerMinute, repair.DamageHp, repair.PasteUnits);
-        var outcome = await ships.FinishRepairAsync(character, terms, nowUnixMs(), call.Cancellation);
-        TellAmmo(call.Session, character, outcome);
+
+        ShipOutcome? outcome = null;
+        var repair = await modules.EndRepairAsync(call.Session, moduleId, call.Cancellation, async (record, token) =>
+        {
+            var terms = new CharacterShips.RepairTerms(record.ModuleId, record.ShipId, record.StartedMs,
+                record.RateHpPerMinute, record.DamageHp, record.PasteUnits);
+            outcome = await ships.FinishRepairAsync(character, terms, nowUnixMs(), token);
+        });
+        if (repair is null)
+            return PyBool.False;
+        if (outcome is not null)
+            TellAmmo(call.Session, character, outcome);
         await modules.RefreshShipAsync(call.Session, call.Cancellation);
         return PyBool.True;
     }

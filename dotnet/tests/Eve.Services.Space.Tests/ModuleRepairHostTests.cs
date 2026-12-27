@@ -1,7 +1,11 @@
+using Eve.Dogma;
 using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Macho;
+using Eve.Marshal;
+using Eve.Services.Ships;
 using Eve.Ships;
+using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
 
@@ -73,6 +77,91 @@ public class ModuleRepairHostTests
         await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.EjectAsync(flying.Session, CancellationToken.None).AsTask());
 
         Assert.Equal(ship, flying.Session.GetInt("shipid"));
+    }
+
+    [Fact]
+    public async Task Reload_completes_in_charge_order_while_heat_damage_is_waiting_for_storage()
+    {
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession { SessionId = 1, CharacterId = 10 };
+        space.EnterPilotForTest(session, 10, 100, 587, 30_000_001);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        space.HeatWriter = (_, _, _) =>
+        {
+            started.TrySetResult();
+            return release.Task;
+        };
+        var order = new List<long>();
+        space.ChargeWriter = (_, _, count) =>
+        {
+            order.Add(count);
+            return Task.CompletedTask;
+        };
+        sim.AdjustAnswer = request => new SimChargeAdjusted(request.RequestId, true, 3, 80);
+
+        try
+        {
+            var damage = ShipNotifications.AttributeChange(10, 200, 3, 0, 0, 1);
+            sim.Say(new SimNotify(1, "OnModuleAttributeChanges", "clientID", MarshalCodec.Encode(Py.Tuple(new PyList([damage])))));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            sim.Say(new SimChargeSpent(1, 200, 3));
+
+            var loaded = await space.AdjustAsync(session, 200, 222, new RoundsChange.Add(80, 200), rounds =>
+            {
+                order.Add(rounds.After);
+                return Task.FromResult(rounds.After - rounds.Before);
+            }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(77, loaded);
+            Assert.Equal([3L, 80L], order);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [PgFact]
+    public async Task An_idle_overload_armed_module_repairs_the_heat_damage_reported_by_space()
+    {
+        const int thermodynamics = 28164;
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, gun) = await AmmoHostTests.ArmedInSpaceAsync(rig, loaded: true);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
+                [new Eve.Skills.CharacterSkill(thermodynamics, 1, 0)]);
+            await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(NaniteRepairPaste, character.CharacterId, character.ShipId, CharacterShips.CargoFlag, 101));
+            await transaction.CommitAsync();
+        }
+
+        var snapshot = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        var type = rig.Statics.Type(snapshot.Fitted.Single(module => module.Id == gun).TypeId)!;
+        var overload = type.EffectIds.Select(rig.Statics.Effect).Single(effect => effect is { Category: EffectDef.Overload })!.Id;
+        Assert.Equal(ModuleResult.Done, await rig.Space.OverloadAsync(session, gun, overload, true, CancellationToken.None));
+
+        const double damageHp = 1;
+        var attribute = ShipNotifications.AttributeChange(character.CharacterId, gun, 3, Py.FileTimeFromUnixMs(rig.Now), 0, damageHp);
+        rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnModuleAttributeChanges", "clientID",
+            MarshalCodec.Encode(Py.Tuple(new PyList([attribute])))));
+
+        var start = await rig.Space.StartRepairAsync(session, [gun], CancellationToken.None);
+        Assert.Equal([gun], start!.Started);
+        var quote = (await rig.Ships.QuoteRepairAsync(character.CharacterId, gun))!;
+        Assert.Equal(damageHp, quote.DamageHp, 9);
+        rig.Now += (long)Math.Ceiling(quote.DamageHp / quote.RateHpPerMinute * 60_000) + 1;
+        var previousProfiles = rig.Sim.Heard.OfType<SimSetHeatProfile>().Count();
+
+        Assert.NotNull(await rig.Space.EndRepairAsync(session, gun, CancellationToken.None));
+
+        Assert.Null(await rig.Ships.QuoteRepairAsync(character.CharacterId, gun));
+        Assert.Equal(101 - quote.PasteUnits, await rig.Ships.PasteInCargoAsync(character.CharacterId, character.ShipId));
+        Assert.Equal([damageHp, 0], rig.Sim.Heard.OfType<SimSetHeatProfile>().Skip(previousProfiles)
+            .Select(message => message.Profile.Modules.Single(module => module.ModuleId == gun).DamageHp));
     }
 
     private static async Task PutPasteAsync(Rig rig, DroneHostTests.Flying flying, long quantity)

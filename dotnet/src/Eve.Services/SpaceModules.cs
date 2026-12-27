@@ -58,8 +58,9 @@ public interface ISpaceModules
     /// </summary>
     Task<ModuleRepairStart?> StartRepairAsync(ClientSession session, IReadOnlyList<long> moduleIds, CancellationToken cancellationToken);
 
-    /// <summary>Takes a module's repair out of the ones under way (<c>StopModuleRepair</c>); null when the module is not being repaired.</summary>
-    Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken);
+    /// <summary>Finishes a module's repair in order with pending heat damage, or returns null if no repair was under way.</summary>
+    Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken,
+        Func<ModuleRepairRecord, CancellationToken, Task>? settle = null);
 }
 
 /// <summary>The seven environment fields followed by the simulation's cycle start, duration, and repeat.</summary>

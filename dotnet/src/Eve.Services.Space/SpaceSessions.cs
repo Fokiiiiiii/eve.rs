@@ -1410,6 +1410,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimNotify notify when _pilots.TryGetValue(notify.SessionId, out var pilot):
                     TrackWarpArrival(notify, pilot);
+                    RecordHeatDamage(notify, pilot);
                     RecordKillmailDamage(notify, pilot);
                     Forward(pilot.Session, notify, trackTarget: true);
                     TrackHackingReach(notify, pilot);

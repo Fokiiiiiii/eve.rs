@@ -27,12 +27,15 @@ internal sealed class FakeModules : ISpaceModules
         return Task.FromResult(RepairStart);
     }
 
-    public Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken)
+    public async Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken,
+        Func<ModuleRepairRecord, CancellationToken, Task>? settle = null)
     {
         Asked.Add($"stop repair {moduleId}");
         var record = Repair;
+        if (record is not null && settle is not null)
+            await settle(record, cancellationToken);
         Repair = null;
-        return Task.FromResult(record);
+        return record;
     }
 
     public Task<ModuleResult?> DeactivateAsync(ClientSession session, long moduleId, string effectName, CancellationToken cancellationToken)

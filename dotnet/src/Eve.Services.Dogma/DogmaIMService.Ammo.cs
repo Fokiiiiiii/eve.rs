@@ -145,8 +145,6 @@ public sealed partial class DogmaIMService
         return ids.Length == 0 ? None : new PyList(ids);
     }
 
-    private static PyValue ChargeKey(long shipId, int flag, int typeId) => Py.Tuple(InventoryWire.Id(shipId), new PyInt(flag), new PyInt(typeId));
-
     private PyValue ItemRow(Item item) => InventoryWire.PackedRow(DogmaInfo.RowOf(item, statics.Type(item.TypeId)));
 
     /// <summary>What the client is told of a change of ammunition, event by event in the order the ship worked it out.</summary>
@@ -180,21 +178,10 @@ public sealed partial class DogmaIMService
                     session.SendNotification("OnChargeBeingLoadedToModule", "charid", new PyList([.. loading.ModuleIds.Select(InventoryWire.Id)]), new PyInt(loading.ChargeTypeId), new PyInt(loading.ReloadMs));
                     break;
                 case ChargeQuantityChanged quantity:
-                    session.SendNotification(
-                        "OnModuleAttributeChanges", "clientID",
-                        new PyList([ShipNotifications.AttributeChange(characterId, ChargeKey(quantity.ShipId, quantity.Flag, quantity.TypeId), ShipSnapshot.QuantityCharge, fileTime, quantity.Old, quantity.New)]));
+                    DogmaWire.SendChargeQuantity(session, characterId, quantity, fileTime);
                     break;
                 case ChargePrimed primed:
-                    session.SendNotification(
-                        "OnGodmaPrimeItem", "clientID", InventoryWire.Id(primed.ShipId),
-                        Py.KeyVal(
-                            ("itemID", ChargeKey(primed.ShipId, primed.Flag, primed.TypeId)),
-                            ("invItem", None),
-                            ("activeEffects", new PyDict([])),
-                            ("attributes", DogmaWire.Attributes(primed.Attributes)),
-                            ("description", new PyStr("charge")),
-                            ("time", new PyLong(fileTime)),
-                            ("wallclockTime", new PyLong(fileTime))));
+                    DogmaWire.SendChargePrime(session, primed, fileTime);
                     break;
                 case ModuleAttributesChanged attributes:
                     session.SendNotification(

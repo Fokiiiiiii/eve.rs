@@ -853,6 +853,61 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task The_launcher_reports_expended_and_recovered_probes_and_can_fire_again_after_a_jump()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        var snapshot = (await rig.Ships.LoadAsync(character.CharacterId))!;
+        var flag = snapshot.Fitted.Single(module => module.Id == launcher).Flag;
+
+        void AssertCharge(Events.Event notification, long before, long after)
+        {
+            var change = Events.Items(Assert.Single(Assert.IsType<PyList>(notification.Args[0]).Items));
+            Assert.Equal([character.ShipId, flag, CoreProbe], Events.Items(change[2]).Select(Events.Number));
+            Assert.Equal(805, Events.Number(change[3]));
+            Assert.Equal(after, Events.Number(change[5]));
+            Assert.Equal(before, Events.Number(change[6]));
+        }
+
+        await rig.Space.LaunchAsync(session, launcher, 8, CancellationToken.None);
+        var launched = Placed(rig).Select(probe => probe.ProbeId).ToArray();
+        Assert.Equal(8, launched.Length);
+        Assert.Equal(0, await LoadedAsync(rig, character, launcher));
+        var spent = Events.Of(session).Where(notification => notification.Name is "OnModuleAttributeChanges" or "OnNewProbe").ToArray();
+        Assert.Equal("OnModuleAttributeChanges", spent[0].Name);
+        AssertCharge(spent[0], 8, 0);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.LaunchAsync(session, launcher, 8, CancellationToken.None));
+        Assert.Equal("NoCharges", error.Error.UserErrorMessage);
+        var payload = Assert.IsType<PyObjectEx>(error.Error.Payload);
+        var errorArgs = Events.Items(Events.Items(payload.Header)[1]);
+        var launcherName = Assert.Single(Assert.IsType<PyDict>(errorArgs[1]).Entries, entry => JsSemantics.StringValue(entry.Key) == "launcher");
+        Assert.Equal([4L, ProbeLauncher], Events.Items(launcherName.Value).Select(Events.Number));
+
+        var recovered = await RecoverThroughScanMgrAsync(rig.ProbeScans, session, launched);
+        Assert.Equal(launched, recovered.Items.Select(Events.Number));
+        Assert.Equal(8, await LoadedAsync(rig, character, launcher));
+        var restored = Events.Of(session).Where(notification =>
+            notification.Name is "OnGodmaPrimeItem" or "OnModuleAttributeChanges" or "OnRemoveProbe").ToArray();
+        Assert.Equal("OnGodmaPrimeItem", restored[0].Name);
+        Assert.Equal([character.ShipId, flag, CoreProbe], Events.Items(Field(restored[0].Args[1], "itemID")).Select(Events.Number));
+        Assert.Equal("OnModuleAttributeChanges", restored[1].Name);
+        AssertCharge(restored[1], 0, 8);
+        Assert.Equal("OnRemoveProbe", restored[2].Name);
+
+        var origin = (int)session.GetInt("solarsystemid2")!.Value;
+        const int destination = 30_000_001;
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, origin, 50_000_001, destination, 50_000_002));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(destination, rig.Space.SolarSystemOf(session));
+        Assert.Equal(8, await LoadedAsync(rig, character, launcher));
+
+        await rig.Space.LaunchAsync(session, launcher, 8, CancellationToken.None);
+        Assert.Equal(8, await rig.Probes.ActiveCountAsync(character.CharacterId, destination));
+        Assert.Equal(0, await LoadedAsync(rig, character, launcher));
+    }
+
+    [PgFact]
     public async Task Probes_that_do_not_fit_in_the_launcher_go_to_the_cargo_hold_as_a_stack()
     {
         await using var rig = await Rig.CreateAsync();

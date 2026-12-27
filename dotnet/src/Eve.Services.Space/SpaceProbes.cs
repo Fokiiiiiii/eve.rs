@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using Eve.Dogma;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Inventory;
 using Eve.Services;
+using Eve.Services.Dogma;
 using Eve.Services.Ships;
 using Eve.Services.Space.Scanning;
 using Eve.Ships;
@@ -171,6 +173,11 @@ public sealed class SpaceProbes : ISpaceProbes
                 throw Notify("You do not have enough loaded scanner probes.");
             throw RefusalOf(commitRefusal, state.ModuleTypeId);
         }
+        if (committed.Charge is { } spent && IsCurrentPilot(session, character, shipId, system))
+        {
+            ShipNotifications.SendItemChange(session, spent, RowOf);
+            TellProbeCharge(session, character, shipId, spent);
+        }
         foreach (var record in committed.Records)
         {
             PlaceBall(record);
@@ -251,7 +258,11 @@ public sealed class SpaceProbes : ISpaceProbes
                 return [];
             var recovered = await _ships.RecoverProbesAsync(character, shipId, system, probeIds, _store, cancellationToken);
             foreach (var change in recovered.Changes)
+            {
                 ShipNotifications.SendItemChange(session, change, RowOf);
+                if (change.After.Flag != ItemFlags.Cargo)
+                    TellProbeCharge(session, character, shipId, change);
+            }
             foreach (var record in recovered.Probes)
                 await TellRemovedAsync(record, CancellationToken.None);
             return recovered.Probes.Select(record => record.ProbeId).ToArray();
@@ -305,6 +316,19 @@ public sealed class SpaceProbes : ISpaceProbes
     private bool IsCurrentPilot(ClientSession session, long character, long ship, int system) =>
         session.CharacterId == character && _space.ShipIdOf(session) == ship && _space.ProbeControlSystemOf(session) == system;
 
+    private void TellProbeCharge(ClientSession session, long character, long shipId, ItemChanged change)
+    {
+        var charge = change.After;
+        var fileTime = Py.FileTimeFromUnixMs(_nowUnixMs());
+        if (change.PreviousQuantity == 0 && _statics.Type(charge.TypeId) is { } type)
+        {
+            var attributes = new Dictionary<int, double>(type.Attributes) { [ShipSnapshot.QuantityCharge] = 0 };
+            DogmaWire.SendChargePrime(session, new ChargePrimed(shipId, charge.Flag, charge.TypeId, attributes), fileTime);
+        }
+        DogmaWire.SendChargeQuantity(session, character,
+            new ChargeQuantityChanged(shipId, charge.Flag, charge.TypeId, charge.Quantity, change.PreviousQuantity), fileTime);
+    }
+
     private ItemRow RowOf(Eve.Inventory.Item item)
     {
         var type = _statics.Type(item.TypeId);
@@ -330,16 +354,13 @@ public sealed class SpaceProbes : ISpaceProbes
 
     private static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
 
-    /// <summary>
-    /// A refusal of the launch by its name (EVE.js <c>_throwProbeLaunchUserError</c>). shortcut: a launcher with no charges is named by its type id; the reference
-    /// names it by its type value, whose rendering the client does not depend on.
-    /// </summary>
+    /// <summary>Maps launch refusals to the client's user errors.</summary>
     private MachoWrappedException RefusalOf(string reason, int launcherTypeId) => reason switch
     {
         "NOT_IN_SPACE" or "MODULE_NOT_FOUND" or "SHIP_NOT_FOUND" => Refusal("DeniedShipChanged"),
         "MODULE_NOT_ONLINE" => Notify($"{_statics.Type(launcherTypeId)?.Name ?? "That module"} is offline."),
         "INVALID_LAUNCHER" => Notify("That module cannot launch scanner probes."),
-        "NO_CHARGES" => MachoErrors.ThrowUserError("NoCharges", ("launcher", new PyInt(launcherTypeId))),
+        "NO_CHARGES" => ModuleRefusals.Of(ModuleResult.Refusal("NO_AMMO", launcherTypeId), starting: true),
         "INVALID_CHARGE" => Notify("The loaded charge is not a valid scanner probe."),
         _ => Notify("That scanner probe does not fit in this probe launcher."),
     };

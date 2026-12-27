@@ -404,7 +404,8 @@ public partial class HostServerTests
         public Task<ModuleRepairStart?> StartRepairAsync(ClientSession session, IReadOnlyList<long> moduleIds, CancellationToken cancellationToken) =>
             Task.FromResult<ModuleRepairStart?>(null);
 
-        public Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken) =>
+        public Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken,
+            Func<ModuleRepairRecord, CancellationToken, Task>? settle = null) =>
             Task.FromResult<ModuleRepairRecord?>(null);
     }
 }

@@ -1,5 +1,7 @@
+using Eve.Marshal;
 using Eve.Services;
 using Eve.Ships;
+using Eve.Space;
 
 namespace Eve.Services.Space;
 
@@ -9,6 +11,34 @@ namespace Eve.Services.Space;
 /// </summary>
 public sealed partial class SpaceSessions
 {
+    internal Func<long, long, IReadOnlyDictionary<long, double>, Task>? HeatWriter { get; set; }
+
+    private void RecordHeatDamage(SimNotify notify, Pilot pilot)
+    {
+        if (notify.Name != "OnModuleAttributeChanges"
+            || MarshalCodec.Decode(notify.Args) is not PyTuple { Items: [PyList changes] })
+            return;
+
+        var damage = new Dictionary<long, double>();
+        foreach (var change in changes.Items)
+        {
+            if (change is not PyTuple { Items: [_, _, PyInt or PyLong, PyInt { Value: 3 }, _, PyReal next, PyReal previous, ..] } row
+                || !double.IsFinite(next.Value) || !double.IsFinite(previous.Value) || next.Value <= previous.Value)
+                continue;
+
+            var moduleId = row.Items[2] is PyLong item ? item.Value : ((PyInt)row.Items[2]).Value;
+            if (moduleId > 0 && moduleId != pilot.ShipId)
+                damage[moduleId] = damage.GetValueOrDefault(moduleId) + (next.Value - previous.Value);
+        }
+        if (damage.Count == 0)
+            return;
+
+        var shipId = pilot.ShipId;
+        _charges.EnqueueHeatWork(notify.SessionId, () => _charges.RetryWriteAsync(shipId,
+            () => HeatWriter?.Invoke(pilot.CharacterId, shipId, damage)
+                ?? _ships.RecordModuleHeatDamageAsync(pilot.CharacterId, shipId, damage)));
+    }
+
     public async Task<ModuleRepairStart?> StartRepairAsync(ClientSession session, IReadOnlyList<long> moduleIds, CancellationToken cancellationToken)
     {
         var id = (ulong)session.SessionId;
@@ -16,6 +46,7 @@ public sealed partial class SpaceSessions
         {
             return null;
         }
+        await _charges.FlushHeatAsync(id).WaitAsync(cancellationToken);
         var started = new List<long>();
         var missing = new List<long>();
         var failed = new List<long>();
@@ -28,8 +59,7 @@ public sealed partial class SpaceSessions
                 started.Add(moduleId);
                 continue;
             }
-            // no paste while a module is overheated, and none for a module that runs
-            if (!pilot.Overheated.IsEmpty || pilot.ActiveModules.ContainsKey(moduleId))
+            if (pilot.ActiveModules.ContainsKey(moduleId))
             {
                 failed.Add(moduleId);
                 continue;
@@ -53,10 +83,51 @@ public sealed partial class SpaceSessions
         return new ModuleRepairStart(started, missing, failed);
     }
 
-    public Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken)
+    public async Task<ModuleRepairRecord?> EndRepairAsync(ClientSession session, long moduleId, CancellationToken cancellationToken,
+        Func<ModuleRepairRecord, CancellationToken, Task>? settle = null)
     {
         RequirePublicMoveSettled(session);
-        return Task.FromResult(_pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.Repairs.TryRemove(moduleId, out var record) ? record : null);
+        var sessionId = (ulong)session.SessionId;
+        if (!_pilots.TryGetValue(sessionId, out var pilot) || !pilot.Repairs.ContainsKey(moduleId))
+            return null;
+
+        var completion = new TaskCompletionSource<ModuleRepairRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _charges.EnqueueHeatWork(sessionId, async () =>
+        {
+            try
+            {
+                if (!pilot.Repairs.TryGetValue(moduleId, out var record))
+                {
+                    completion.SetResult(null);
+                    return;
+                }
+
+                // Acknowledge the stored damage before reducing it, while later heat writes wait on this lane.
+                if (await FlownShipAsync(pilot, cancellationToken) is { } before && _sim.IsConnected)
+                    await _sim.SetHeatProfileAsync(sessionId, SimShips.HeatProfileOf(before, _statics), cancellationToken);
+                if (settle is not null)
+                    await settle(record, cancellationToken);
+                else
+                    await FinishRepairAsync(pilot, record, cancellationToken);
+                pilot.Repairs.TryRemove(moduleId, out _);
+                try
+                {
+                    if (_sim.IsConnected && await FlownShipAsync(pilot, CancellationToken.None) is { } after)
+                        await _sim.SetHeatProfileAsync(sessionId, SimShips.HeatProfileOf(after, _statics), CancellationToken.None);
+                }
+                catch (Exception error)
+                {
+                    _log?.Invoke($"the heat profile of ship {record.ShipId} could not be refreshed after repair: {error.Message}");
+                }
+
+                completion.SetResult(record);
+            }
+            catch (Exception error)
+            {
+                completion.SetException(error);
+            }
+        });
+        return await completion.Task;
     }
 
     /// <summary>
@@ -64,14 +135,18 @@ public sealed partial class SpaceSessions
     /// </summary>
     private async Task CancelRepairsAsync(Pilot pilot, CancellationToken cancellationToken)
     {
+        await _charges.FlushHeatAsync((ulong)pilot.Session.SessionId).WaitAsync(cancellationToken);
         foreach (var repair in pilot.Repairs.Keys.ToList())
         {
             if (!pilot.Repairs.TryRemove(repair, out var record))
             {
                 continue;
             }
-            await _ships.FinishRepairAsync(pilot.CharacterId, new CharacterShips.RepairTerms(
-                record.ModuleId, record.ShipId, record.StartedMs, record.RateHpPerMinute, record.DamageHp, record.PasteUnits), _nowUnixMs(), cancellationToken);
+            await FinishRepairAsync(pilot, record, cancellationToken);
         }
     }
+
+    private Task<ShipOutcome> FinishRepairAsync(Pilot pilot, ModuleRepairRecord record, CancellationToken cancellationToken) =>
+        _ships.FinishRepairAsync(pilot.CharacterId, new CharacterShips.RepairTerms(
+            record.ModuleId, record.ShipId, record.StartedMs, record.RateHpPerMinute, record.DamageHp, record.PasteUnits), _nowUnixMs(), cancellationToken);
 }

@@ -3451,8 +3451,16 @@ fn heat_profile_refresh_keeps_live_damage_and_applies_a_committed_repair() {
 
     profile.modules[0].damage_hp = 2.0;
     scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
-    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
     assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 5.0);
+
+    profile.modules[0].damage_hp = 5.0;
+    scene.set_heat_profile(SESSION, profile.clone(), NOON).unwrap();
+    assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 5.0);
+
+    profile.modules[0].damage_hp = 0.0;
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    assert_eq!(scene.pilots[&SESSION].heat.modules[&module_id].profile.damage_hp, 0.0);
 }
 
 #[test]

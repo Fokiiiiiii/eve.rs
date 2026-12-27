@@ -1,4 +1,6 @@
 using Eve.Marshal;
+using Eve.Services.Ships;
+using Eve.Ships;
 
 namespace Eve.Services.Dogma;
 
@@ -34,6 +36,29 @@ public static class DogmaWire
     /// <summary>A dictionary of attribute id to value, in the order of the ids.</summary>
     public static PyValue Attributes(IReadOnlyDictionary<int, double> attributes) =>
         new PyDict([.. attributes.OrderBy(a => a.Key).Select(a => new KeyValuePair<PyValue, PyValue>(new PyInt(a.Key), AttributeValue(a.Key, a.Value)))]);
+
+    private static PyValue ChargeKey(long shipId, int flag, int typeId) =>
+        Py.Tuple(InventoryWire.Id(shipId), new PyInt(flag), new PyInt(typeId));
+
+    /// <summary>Introduces the charge's sublocation before its first quantity update.</summary>
+    public static void SendChargePrime(ClientSession session, ChargePrimed charge, long fileTime) =>
+        session.SendNotification(
+            "OnGodmaPrimeItem", "clientID", InventoryWire.Id(charge.ShipId),
+            Py.KeyVal(
+                ("itemID", ChargeKey(charge.ShipId, charge.Flag, charge.TypeId)),
+                ("invItem", PyNone.Instance),
+                ("activeEffects", new PyDict([])),
+                ("attributes", Attributes(charge.Attributes)),
+                ("description", new PyStr("charge")),
+                ("time", new PyLong(fileTime)),
+                ("wallclockTime", new PyLong(fileTime))));
+
+    /// <summary>Updates the rounds in a fitted charge's sublocation. A zero quantity empties the slot.</summary>
+    public static void SendChargeQuantity(ClientSession session, long characterId, ChargeQuantityChanged charge, long fileTime) =>
+        session.SendNotification(
+            "OnModuleAttributeChanges", "clientID",
+            new PyList([ShipNotifications.AttributeChange(characterId, ChargeKey(charge.ShipId, charge.Flag, charge.TypeId),
+                ShipSnapshot.QuantityCharge, fileTime, charge.Old, charge.New)]));
 
     /// <summary>What dogma tells the client about one item: the item, the effects running on it, and its attributes.</summary>
     public static PyValue ItemInfo(long itemId, PyValue invItem, PyValue activeEffects, PyValue attributes, long fileTime, PyValue? itemKey = null) => Py.KeyVal(

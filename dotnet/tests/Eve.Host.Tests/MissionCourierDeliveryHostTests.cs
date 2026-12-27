@@ -6,6 +6,7 @@ using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
 using Eve.Sde;
+using Eve.Ships;
 using Eve.Universe;
 using Npgsql;
 using Xunit;
@@ -109,7 +110,7 @@ public sealed class MissionCourierDeliveryHostTests
             packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnAgentMissionChange" });
 
         await DeleteCargoAsync(items, rig, wrongLocationCargo);
-        await CreateCargoAsync(items, rig, characterId, hangarDelivery.Dropoff.Id,
+        var deliveredId = await CreateCargoAsync(items, rig, characterId, hangarDelivery.Dropoff.Id,
             (int)courier.ObjectiveTypeId.Value, courier.ObjectiveQuantity, courier.Singleton,
             hangarDeliveryTag);
         session.Set("stationid", new PyLong(hangarDelivery.Dropoff.Id));
@@ -120,15 +121,28 @@ public sealed class MissionCourierDeliveryHostTests
             (await store.ReadAsync(characterId, hangarDelivery.Agent.AgentId))!.State);
         Assert.DoesNotContain(await items.OwnedByAsync(characterId), item =>
             item.CustomInfo == hangarDeliveryTag);
-        var completedNotificationCount = sink.Packets.Count(
-            packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnAgentMissionChange" });
-        Assert.Equal(1, completedNotificationCount);
+        var notifications = sink.Packets.Select(MachoPacket.Decode).OfType<MachoPacket>()
+            .Where(packet => packet.Type == MachoMessage.Notification).ToList();
+        var completed = Assert.Single(notifications, packet => packet.Dest.BroadcastId == "OnAgentMissionChange");
+        var removal = notifications.First(packet => packet.Dest.BroadcastId == "OnItemChange");
+        Assert.True(notifications.IndexOf(removal) < notifications.IndexOf(completed));
+        Assert.Equal("clientID", removal.Dest.IdType);
+        var payload = Assert.IsType<PyTuple>(removal.Payload);
+        var bytes = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(payload.Items[0]).Items[1]);
+        var decoded = Assert.IsType<PyTuple>(MarshalCodec.Decode(bytes.Value));
+        var args = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(decoded.Items[1]).Items[1]);
+        var row = Assert.IsType<PyPackedRow>(args.Items[0]);
+        Assert.Equal(InventoryWire.Id(deliveredId), row.Values[0]);
+        Assert.Equal(InventoryWire.Id(CharacterShips.JunkLocation), row.Values[3]);
+        var previous = Assert.Single(Assert.IsType<PyDict>(args.Items[1]).Entries);
+        Assert.Equal(new PyInt(3), previous.Key);
+        Assert.Equal(InventoryWire.Id(hangarDelivery.Dropoff.Id), previous.Value);
         var wallet = new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema);
         var balanceAfterCompletion = await wallet.AccountBalanceAsync(new Eve.Wallet.WalletAccount(characterId), default);
         await docked(characterId, hangarDelivery.Dropoff.Id, CancellationToken.None);
         Assert.Equal(balanceAfterCompletion,
             await wallet.AccountBalanceAsync(new Eve.Wallet.WalletAccount(characterId), default));
-        Assert.Equal(completedNotificationCount, sink.Packets.Count(
+        Assert.Equal(1, sink.Packets.Count(
             packet => MachoPacket.Decode(packet) is { Type: MachoMessage.Notification, Dest.BroadcastId: "OnAgentMissionChange" }));
 
         await store.OfferAsync(characterId, shipDelivery.Agent.AgentId, ContentOf(shipDelivery), now,

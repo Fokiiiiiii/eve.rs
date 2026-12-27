@@ -199,8 +199,7 @@ internal sealed partial class CharacterServicesComposition
         agentMissionStatic = await MissionStaticCatalog.LoadAsync(new SdeReader(source, MissionStaticCatalog.DefaultSchema));
         agentMissionStore.Accepting = new MissionAgentGifts(items, itemTypes, agentMissionStatic.Mission, agentMissionAgentById.GetValueOrDefault,
             (characterId, systemId) => spaceSessions is not null && spaceSessions.IsPilotInSystem(characterId, (int)systemId) ? ActiveShipIdOf(characterId) : 0,
-            (characterId, item) => characterSessions.Of(characterId)?.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(item),
-                new PyDict([new KeyValuePair<PyValue, PyValue>(new PyInt(3), new PyInt(0))]), PyNone.Instance)).GrantAsync;
+            NotifyMissionItem).GrantAsync;
         StorylineOffersService = new(agentMissionStore, storylineCounters, agentMissionStatic, IsTradeMission, npcFactions);
         agentMissionAnnouncer = new AgentMissionAnnouncer(agentMissionStore, characterSessions, agentMissionStatic.IsEpicArcStep);
         var epicMissionIds = agentMissionStatic.EpicArcs.SelectMany(arc => arc.Steps.Select(step => step.MissionId)).Distinct().ToArray();
@@ -552,8 +551,8 @@ internal sealed partial class CharacterServicesComposition
             CourierDeliveryQuantityAsync,
             ActiveShipIdOf,
             (owner, tag, type, quantity, singleton, station, ct) =>
-                GrantCargoAsync(source, items, owner, tag, type, quantity, singleton, station, ct),
-            (owner, tag, type, ct) => TakeCargoAsync(source, items, owner, tag, type, ct));
+                GrantCargoAsync(source, items, owner, tag, type, quantity, singleton, station, ct, NotifyMissionItem),
+            (owner, tag, type, ct) => TakeCargoAsync(source, items, owner, tag, type, ct, NotifyMissionItem));
         missionDungeons = new MissionDungeonRuntime(
             agentMissionStore,
             agentMissionStatic,
@@ -917,13 +916,13 @@ internal sealed partial class CharacterServicesComposition
             settleWalletRewards: (connection, transaction, rewards, token) => SettleMissionWalletRewardsAsync(
                 connection, transaction, characterId, rewards, this.now(), balances, token),
             afterWalletCommit: () => AnnounceMissionBalances(balances), itemReward: itemReward,
-            afterItemCommit: (id, reward) =>
-            {
-                var type = dogma.Type(reward.TypeId);
-                characterSessions.Of(characterId)?.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(
-                    new ItemRow(id, reward.TypeId, characterId, reward.StationId, ItemFlags.Hangar, reward.Quantity,
-                        type?.GroupId ?? 0, type?.CategoryId ?? 0)), new PyDict([]), PyNone.Instance);
-            });
+            afterItemCommit: NotifyMissionItem);
+    }
+
+    private void NotifyMissionItem(ItemChanged change)
+    {
+        if (characterSessions.Of(change.After.OwnerId) is { } session)
+            ShipNotifications.SendItemChange(session, change, item => DogmaInfo.RowOf(item, dogma.Type(item.TypeId)));
     }
 
     /// <summary>Commits a decline and, for a second decline inside four hours, its direct agent and corporation losses together.</summary>
@@ -1008,7 +1007,7 @@ internal sealed partial class CharacterServicesComposition
         Func<PyValue, Task>? afterStandingCommit = null, long deliveryStationId = 0, long activeShipId = 0,
         IReadOnlyList<MissionWalletReward>? walletRewards = null,
         Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyList<MissionWalletReward>, CancellationToken, Task>? settleWalletRewards = null,
-        Action? afterWalletCommit = null, MissionItemReward? itemReward = null, Action<long, MissionItemReward>? afterItemCommit = null)
+        Action? afterWalletCommit = null, MissionItemReward? itemReward = null, Action<ItemChanged>? afterItemCommit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1047,10 +1046,10 @@ internal sealed partial class CharacterServicesComposition
         }
         if (change is null) return false;
 
-        long? rewardItemId = null;
+        ItemChanged? reward = null;
         if (itemReward is not null)
-            rewardItemId = await items.CreateAsync(connection, transaction, new NewItem(itemReward.TypeId, characterId, itemReward.StationId,
-                ItemFlags.Hangar, itemReward.Quantity), cancellationToken);
+            reward = await MissionAgentGifts.CreateAsync(items, connection, transaction,
+                new NewItem(itemReward.TypeId, characterId, itemReward.StationId, ItemFlags.Hangar, itemReward.Quantity), cancellationToken);
 
         if (walletRewards is { Count: > 0 } rewards && settleWalletRewards is not null)
             await settleWalletRewards(connection, transaction, rewards, cancellationToken);
@@ -1094,7 +1093,9 @@ internal sealed partial class CharacterServicesComposition
                 standingModifications.Add(modification);
         }
         await transaction.CommitAsync(cancellationToken);
-        if (rewardItemId is { } id && itemReward is not null) afterItemCommit?.Invoke(id, itemReward);
+        foreach (var (stack, taken) in takes)
+            afterItemCommit?.Invoke(MissionItemTaken(stack, taken));
+        if (reward is not null) afterItemCommit?.Invoke(reward);
         afterWalletCommit?.Invoke();
         foreach (var loyaltyChange in loyaltyChanges) loyalty!.AnnounceCommitted(loyaltyChange);
         if (standingModifications.Count > 0 && afterStandingCommit is not null)
@@ -1121,20 +1122,30 @@ internal sealed partial class CharacterServicesComposition
             : null;
     }
 
+    private static ItemChanged MissionItemTaken(Item stack, long taken)
+    {
+        var after = taken == stack.Quantity
+            ? stack with { LocationId = CharacterShips.JunkLocation }
+            : stack with { Quantity = stack.Quantity - taken };
+        return new ItemChanged(after, stack.LocationId, stack.Flag, stack.Quantity);
+    }
+
     private async Task GrantObjectiveItemAsync(long characterId, int typeId, long quantity, long stationId, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var held = await HeldQuantityAsync(characterId, typeId, cancellationToken);
-        if (held < quantity)
-            await items.CreateAsync(connection, transaction,
-                new Eve.Inventory.NewItem(typeId, characterId, stationId, Eve.Inventory.ItemFlags.Hangar, quantity - held), cancellationToken);
+        if (held >= quantity) return;
+        var grant = await MissionAgentGifts.CreateAsync(items, connection, transaction,
+            new NewItem(typeId, characterId, stationId, ItemFlags.Hangar, quantity - held), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        NotifyMissionItem(grant);
     }
 
     /// <summary>A courier's cargo: the quantity (singletons when the data says so) created into the hangar of the station, tagged with the mission.</summary>
     internal static async Task GrantCargoAsync(NpgsqlDataSource source, PgItemStore items,
-        long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken)
+        long characterId, string cargoTag, int typeId, long quantity, bool singleton, long stationId, CancellationToken cancellationToken,
+        Action<ItemChanged> afterItemCommit)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1149,24 +1160,27 @@ internal sealed partial class CharacterServicesComposition
             await transaction.CommitAsync(cancellationToken);
             return;
         }
-        await items.CreateAsync(connection, transaction,
-            new Eve.Inventory.NewItem(typeId, characterId, stationId, Eve.Inventory.ItemFlags.Hangar, quantity, Singleton: singleton,
+        var grant = await MissionAgentGifts.CreateAsync(items, connection, transaction,
+            new NewItem(typeId, characterId, stationId, ItemFlags.Hangar, quantity, Singleton: singleton,
                 CustomInfo: cargoTag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        afterItemCommit(grant);
     }
 
 
     internal static async Task TakeCargoAsync(NpgsqlDataSource source, PgItemStore items,
-        long characterId, string cargoTag, int typeId, CancellationToken cancellationToken)
+        long characterId, string cargoTag, int typeId, CancellationToken cancellationToken, Action<ItemChanged> afterItemCommit)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
-        foreach (var stack in await items.LockOwnedOfTypeAsync(connection, transaction, characterId, typeId, cancellationToken))
-        {
-            if (stack.CustomInfo == cargoTag) await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
-        }
+        var owned = await items.LockOwnedOfTypeAsync(connection, transaction, characterId, typeId, cancellationToken);
+        var cargo = owned.Where(stack => stack.CustomInfo == cargoTag).ToArray();
+        foreach (var stack in cargo)
+            await items.DeleteAsync(connection, transaction, stack.Id, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        foreach (var stack in cargo)
+            afterItemCommit(MissionItemTaken(stack, stack.Quantity));
     }
 
     /// <summary>The quantity of the type the pilot holds (all owned stacks).</summary>

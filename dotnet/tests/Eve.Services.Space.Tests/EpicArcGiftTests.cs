@@ -17,6 +17,7 @@ using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Services.Space.Gates;
 using Eve.Services.Space.Waves;
+using Eve.Ships;
 using Npgsql;
 using Xunit;
 
@@ -76,7 +77,7 @@ public sealed class EpicArcGiftTests
 
             var crate = Assert.Single(await arc.HeldAsync(station), item => item.TypeId == site.Crate);
             Assert.Equal((station, ItemFlags.Hangar, 1L), (crate.LocationId, crate.Flag, crate.Quantity));
-            Assert.Equal(crate.Id, Assert.Single(arc.Notices).ItemId);
+            Assert.Equal(new ItemChanged(crate, 0, 0, 0), Assert.Single(arc.Notices));
 
             var frigateId = await arc.OpenAndBoardAsync(session, station, crate.Id, site.Frigate);
             await arc.Rig.Space.UndockAsync(session, null, CancellationToken.None);
@@ -115,7 +116,7 @@ public sealed class EpicArcGiftTests
         public required string WavesSchema { get; init; }
         public required SpaceAccelerationGates Gates { get; init; }
         public MissionDungeonRuntime Runtime { get; private set; } = null!;
-        public List<ItemRow> Notices { get; } = [];
+        public List<ItemChanged> Notices { get; } = [];
 
         public static async Task<ArcRig> CreateAsync()
         {
@@ -176,7 +177,7 @@ public sealed class EpicArcGiftTests
                 RelationsSchema = schemas[5], WavesSchema = schemas[3],
             };
             arc.Missions.Accepting = new MissionAgentGifts(rig.Items, new ItemTypeCatalog(sde), catalog.Mission, agents.GetValueOrDefault,
-                (_, _) => 0, (_, row) => arc.Notices.Add(row)).GrantAsync;
+                (_, _) => 0, arc.Notices.Add).GrantAsync;
             arc.Runtime = arc.NewRuntime();
             director.MissionKeysStillNeeded = arc.Runtime.MissionKeysStillNeededAsync;
             await director.AttachAsync();

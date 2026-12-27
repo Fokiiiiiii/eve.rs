@@ -10,6 +10,7 @@ using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Corporations;
 using Eve.Services.Core;
+using Eve.Ships;
 using Eve.Wallet;
 using Npgsql;
 
@@ -201,18 +202,32 @@ public class MissionCompletionTransactionTests
         await fixture.Store.AcceptAsync(Pilot, Agent + 1, Start, "second-accept");
         var first = MissionCourierRules.CargoTag((await fixture.Store.ReadAsync(Pilot, Agent))!);
         var second = MissionCourierRules.CargoTag((await fixture.Store.ReadAsync(Pilot, Agent + 1))!);
+        var notices = new System.Collections.Concurrent.ConcurrentQueue<ItemChanged>();
         Task Grant(string tag) => CharacterServicesComposition.GrantCargoAsync(fixture.Source, fixture.Items, Pilot,
-            tag, Datacore, 2, false, station, CancellationToken.None);
+            tag, Datacore, 2, false, station, CancellationToken.None, notices.Enqueue);
 
         await Task.WhenAll(Grant(first), Grant(second), Grant(first));
-        Assert.Equal(2, (await fixture.Items.OwnedByAsync(Pilot)).Count);
+        var cargo = await fixture.Items.OwnedByAsync(Pilot);
+        Assert.Equal(2, cargo.Count);
+        Assert.Equal(cargo.OrderBy(item => item.Id), notices.Select(change => change.After).OrderBy(item => item.Id));
+        Assert.All(notices, change => Assert.Equal((0L, 0, 0L),
+            (change.PreviousLocationId, change.PreviousFlag, change.PreviousQuantity)));
+        notices.Clear();
         await fixture.Store.QuitAsync(Pilot, Agent, Start, "quit-first");
-        await CharacterServicesComposition.TakeCargoAsync(fixture.Source, fixture.Items, Pilot, first, Datacore, CancellationToken.None);
+        await CharacterServicesComposition.TakeCargoAsync(fixture.Source, fixture.Items, Pilot, first, Datacore, CancellationToken.None, notices.Enqueue);
+        var quit = Assert.Single(notices);
+        Assert.Equal(Assert.Single(cargo, item => item.CustomInfo == first).Id, quit.After.Id);
+        Assert.Equal((station, ItemFlags.Hangar, 2L, CharacterShips.JunkLocation),
+            (quit.PreviousLocationId, quit.PreviousFlag, quit.PreviousQuantity, quit.After.LocationId));
+        notices.Clear();
         Assert.Equal(second, Assert.Single(await fixture.Items.OwnedByAsync(Pilot)).CustomInfo);
         Assert.True(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
             fixture.Items, Pilot, Agent + 1, Start, "deliver", [], [(Datacore, 2, second)], CancellationToken.None,
-            deliveryStationId: station));
+            deliveryStationId: station, afterItemCommit: notices.Enqueue));
         Assert.Empty(await fixture.Items.OwnedByAsync(Pilot));
+        var delivered = Assert.Single(notices);
+        Assert.Equal(Assert.Single(cargo, item => item.CustomInfo == second).Id, delivered.After.Id);
+        Assert.Equal(CharacterShips.JunkLocation, delivered.After.LocationId);
     }
 
     [PgFact]
@@ -220,20 +235,24 @@ public class MissionCompletionTransactionTests
     {
         await using var fixture = await Fixture.CreateAsync();
         const long station = 60015249;
-        await fixture.GrantAsync(Datacore, 2);
-        var notices = new List<long>();
+        await fixture.GrantAsync(Datacore, 3);
+        var original = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
+        var notices = new List<ItemChanged>();
         Task<bool> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
             fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, Agent, Start, "claim", [],
             [(Datacore, 2, null)], CancellationToken.None, deliveryStationId: destination,
-            itemReward: new MissionItemReward(34, 3, station), afterItemCommit: (id, _) => notices.Add(id));
+            itemReward: new MissionItemReward(34, 3, station), afterItemCommit: notices.Add);
 
         Assert.False(await TurnIn(station + 1));
         Assert.Empty(notices);
         Assert.True(await TurnIn(station));
         Assert.False(await TurnIn(station));
-        var reward = Assert.Single(await fixture.Items.OwnedByAsync(Pilot));
+        var remaining = await fixture.Items.OwnedByAsync(Pilot);
+        var reward = Assert.Single(remaining, item => item.TypeId == 34);
+        Assert.Equal(original with { Quantity = 1 }, Assert.Single(remaining, item => item.Id == original.Id));
         Assert.Equal((34, 3L, station, ItemFlags.Hangar), (reward.TypeId, reward.Quantity, reward.LocationId, reward.Flag));
-        Assert.Equal(reward.Id, Assert.Single(notices));
+        Assert.Equal([new ItemChanged(original with { Quantity = 1 }, station, ItemFlags.Hangar, 3),
+            new ItemChanged(reward, 0, 0, 0)], notices);
     }
 
     [PgFact]
@@ -390,10 +409,14 @@ public class MissionCompletionTransactionTests
     {
         await using var fixture = await Fixture.CreateAsync();
         var notifications = 0;
+        await fixture.GrantAsync(Datacore, 1);
 
         await Assert.ThrowsAnyAsync<Exception>(() => CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store,
-            fixture.MissingRelations, fixture.Items, Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x6-fail", Gains, [], CancellationToken.None,
-            afterStandingCommit: _ => { notifications++; return Task.CompletedTask; }));
+            fixture.MissingRelations, fixture.Items, Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x6-fail", Gains, [(Datacore, 1, null)], CancellationToken.None,
+            afterStandingCommit: _ => { notifications++; return Task.CompletedTask; },
+            itemReward: new MissionItemReward(34, 3, 60015249), afterItemCommit: _ => notifications++));
+
+        Assert.Equal(Datacore, Assert.Single(await fixture.Items.OwnedByAsync(Pilot)).TypeId);
 
         Assert.Equal(AgentMissionState.Accepted, (await fixture.Store.ReadAsync(Pilot, Agent))!.State);
         Assert.Empty(await fixture.Store.ReadCompletedAsync(Pilot));

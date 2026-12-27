@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Eve.Agents;
 using Eve.Inventory;
-using Eve.Services;
 using Eve.Services.Core;
+using Eve.Ships;
 using Npgsql;
 
 namespace Eve.Host;
@@ -18,7 +18,7 @@ internal sealed class MissionAgentGifts(
     Func<long, MissionStatic?> missionOf,
     Func<long, AgentMissionAgentData?> agentOf,
     Func<long, long, long> shipInSystem,
-    Action<long, ItemRow> notify)
+    Action<ItemChanged> notify)
 {
     private const long CareerAgentType = 12;
     private const int BlueprintCategory = 9;
@@ -60,8 +60,17 @@ internal sealed class MissionAgentGifts(
             CustomInfo: Crates.TryGetValue(typeId, out var contents)
                 ? JsonSerializer.Serialize(new { crateLoot = contents.Select(entry => new { typeID = entry.TypeId, quantity = entry.Quantity }) })
                 : null);
+        var grant = await CreateAsync(items, connection, transaction, item, cancellationToken);
+        return () => notify(grant);
+    }
+
+    internal static async Task<ItemChanged> CreateAsync(PgItemStore items, NpgsqlConnection connection,
+        NpgsqlTransaction transaction, NewItem item, CancellationToken cancellationToken)
+    {
         var id = await items.CreateAsync(connection, transaction, item, cancellationToken);
-        var row = new ItemRow(id, type.TypeId, change.CharacterId, location, flag, copy ? -2 : item.Quantity, type.GroupId, type.CategoryId);
-        return () => notify(change.CharacterId, row);
+        var granted = new Item(id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, item.Quantity,
+            item.Singleton, item.CustomName, item.BlueprintCopy, item.BlueprintLocked, item.BlueprintRuns,
+            item.MaterialEfficiency, item.TimeEfficiency, item.CustomInfo);
+        return new ItemChanged(granted, 0, 0, 0);
     }
 }

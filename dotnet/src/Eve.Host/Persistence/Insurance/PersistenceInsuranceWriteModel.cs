@@ -201,10 +201,9 @@ sealed class PersistenceInsuranceWriteModel(
                 purchased["insuredByCharacterID"] = command.Actor.CharacterId;
             }
 
-            var dockedLocation = command.Actor.StationId > 0 ? command.Actor.StationId : command.Actor.StructureId;
             var balance = await AdjustInsuranceWalletAsync(
                 connection, transaction, account, -command.PremiumCents / 100m, "Insurance premium",
-                $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken, referenceId: -dockedLocation);
+                $"insurance:premium:{command.ShipId}:{contractId}", cancellationToken, referenceId: -command.ShipId);
             await store.ApplyChangesAsync(
                 connection, transaction, Table,
                 [new RowUpsert(shipKey, purchased.ToJsonString()), new RowUpsert(LastContractRow, Key(contractId))],

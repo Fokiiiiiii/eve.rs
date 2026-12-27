@@ -702,7 +702,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var journal = await new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")).JournalAsync(characterId);
         var premiumEntry = Assert.Single(journal, entry => entry is
             { RefTypeId: 19, Reason: "Insurance premium", ReferenceId: { } referenceId } &&
-            referenceId == -station.Id && entry.Amount == -payoutQuote.PremiumCents / 100m &&
+            referenceId == -payoutShipId && entry.Amount == -payoutQuote.PremiumCents / 100m &&
             entry.OperationKey.StartsWith($"insurance:premium:{payoutShipId}:", StringComparison.Ordinal));
         var payoutEntry = Assert.Single(journal, entry => entry is
             { RefTypeId: 19, Reason: "Insurance payout", ReferenceId: rifterTypeId } &&
@@ -717,7 +717,8 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
             new PyInt(1000), new PyInt(entryMonth.Year), new PyInt(entryMonth.Month), PyBool.False)));
         var returnedPremium = Assert.Single(returnedJournal.Items.OfType<PyObject>(), row =>
             Integer(Field(row, "transactionID")) == premiumEntry.Id);
-        Assert.Equal(-station.Id, Integer(Field(returnedPremium, "referenceID")));
+        // The client names the ship from this value: "for ship {name} (Insurance RefID:{id})".
+        Assert.Equal(-payoutShipId, Integer(Field(returnedPremium, "referenceID")));
         Assert.Equal(characterId, Integer(Field(returnedPremium, "ownerID1")));
         Assert.Equal(1_000_113L, Integer(Field(returnedPremium, "ownerID2")));
         var returnedPayout = Assert.Single(returnedJournal.Items.OfType<PyObject>(), row =>

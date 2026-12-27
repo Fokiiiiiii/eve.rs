@@ -4058,7 +4058,8 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             Assert.Equal([9942], atOrigin.ImplantTypeIds);
             var notifications = Notifications(sink);
             var walletChange = Assert.Single(notifications, notification => notification.Name == "OnAccountChange");
-            Assert.Equal<PyValue>([new PyStr("cash"), new PyInt(character), new PyReal(100_000)], walletChange.Args);
+            Assert.Equal("cash"u8.ToArray(), Assert.IsType<PyBytes>(walletChange.Args[0]).Value.ToArray());
+            Assert.Equal<PyValue>([new PyInt(character), new PyReal(100_000)], walletChange.Args.Skip(1));
             Assert.Equal(
                 ["OnAccountChange", "OnItemsChanged", "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
                     "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",

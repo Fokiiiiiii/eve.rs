@@ -164,7 +164,9 @@ public partial class HostServerTests
         const long itemId = 81_000_001;
         const long sourceId = 91_000_001;
         var space = new RecordingSpaceContainers((int)systemId, containerId);
-        var broker = new InvBrokerService(null!, null!, null!, null!, null!, () => FixedNowMs, space: space);
+        var statics = new Eve.Dogma.DogmaStatic([], [],
+            [new Eve.Dogma.TypeDef(1, 12, 2, new Dictionary<int, double>(), [], "Container")]);
+        var broker = new InvBrokerService(null!, null!, null!, null!, statics, () => FixedNowMs, space: space);
         Start(
             configure: registry => registry.Register(new IndustryInventoryChangePublisher(broker, new IndustryMonitorRpcService())),
             sessionOpened: session =>

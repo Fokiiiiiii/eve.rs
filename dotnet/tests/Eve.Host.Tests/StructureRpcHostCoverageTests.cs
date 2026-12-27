@@ -511,8 +511,9 @@ public partial class HostServerTests
         var publicInfo = await Call("GetStructureInfo", new PyInt(2003));
         var publicFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(publicInfo).Args).Entries;
         Assert.Equal(
-            new HashSet<string> { "typeID", "structureID", "upkeepState", "wars", "ownerID", "solarSystemID", "itemName", "inSpace" },
+            new HashSet<string> { "typeID", "structureID", "upkeepState", "wars", "ownerID", "solarSystemID", "itemName", "inSpace", "unanchoring" },
             publicFields.Select(entry => TextValue(entry.Key)).ToHashSet());
+        Assert.Equal(PyNone.Instance, Field(publicInfo, "unanchoring"));
         Assert.Equal(new PyList([]), await Call("GetStructureMapData", new PyInt(30000142)));
         Assert.Equal(new PyList([]), await Call("GetStructureMapData", PyNone.Instance));
 

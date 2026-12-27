@@ -4022,6 +4022,7 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             Assert.Equal("JumpCheckIntoShip", confirmation.Error.UserErrorMessage);
             Assert.Equal(1_000_000m, await BalanceAsync(rig, character));
             Assert.Equal(new PyLong(rig.Station), session.Get("stationid"));
+            Assert.DoesNotContain(Notifications(sink), notification => notification.Name == "OnAccountChange");
 
             PyValue jumpResult;
             try
@@ -4055,12 +4056,15 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
             var atOrigin = Assert.Single(persisted.Clones);
             Assert.Equal((rig.Station, "station"), (atOrigin.LocationId, atOrigin.LocationKind));
             Assert.Equal([9942], atOrigin.ImplantTypeIds);
+            var notifications = Notifications(sink);
+            var walletChange = Assert.Single(notifications, notification => notification.Name == "OnAccountChange");
+            Assert.Equal<PyValue>([new PyStr("cash"), new PyInt(character), new PyReal(100_000)], walletChange.Args);
             Assert.Equal(
-                ["OnItemsChanged", "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
+                ["OnAccountChange", "OnItemsChanged", "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
                     "OnJumpCloneCacheInvalidated", "OnStationJumpCloneCacheInvalidated", "OnShipJumpCloneCacheInvalidated",
                     "OnServerImplantsChanged", "OnModuleAttributeChanges", "OnModuleAttributeChanges", "OnServerBrainUpdated",
                     "OnJumpCloneTransitionCompleted"],
-                Notifications(sink).Select(notification => notification.Name));
+                notifications.Select(notification => notification.Name));
 
             await rig.RestartAsync();
             rig.Sessions.Enter(character, session);
@@ -4947,14 +4951,17 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         public void AdvanceTo(long unixMs) => (_clock ?? throw new InvalidOperationException("This rig uses the system clock.")).Set(unixMs);
 
         /// <summary>An anchored structure of the rig's corporation with the given services online.</summary>
-        public async Task AddStructureAsync(long structureId, params int[] onlineServices)
+        public Task AddStructureAsync(long structureId, params int[] onlineServices) =>
+            AddStructureAsync(structureId, 0, onlineServices);
+
+        public async Task AddStructureAsync(long structureId, double y, int[] onlineServices)
         {
             await _shutdown();
             await using (var connection = await Source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 var structures = new Eve.Structures.StructureStore(Source, StructuresSchema);
-                Assert.True(await structures.CreateAsync(connection, transaction, new Eve.Structures.NewStructure(structureId, 35832, 30000142, 0, 0, 0, 0,
+                Assert.True(await structures.CreateAsync(connection, transaction, new Eve.Structures.NewStructure(structureId, 35832, 30000142, 0, y, 0, 0,
                     CorporationId, 0, "Clone bay", "")));
                 var record = (await structures.GetAsync(connection, transaction, structureId, forUpdate: true))!;
                 var now = NowUnixMs;

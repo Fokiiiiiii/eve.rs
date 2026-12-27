@@ -44,7 +44,9 @@ public sealed partial class CharacterHostTests
 
             await using var rig = await CharacterHostRig.CreateAsync(simSocket: $"tcp:{endpoint}");
             const long citadelId = 1_000_000_010_001;
-            await rig.AddStructureAsync(citadelId, Eve.Structures.StructureServiceIds.Medical);
+            // Keep this docking fixture clear of the star at the system origin.
+            const double citadelY = 150_000_000_000;
+            await rig.AddStructureAsync(citadelId, y: citadelY, onlineServices: [Eve.Structures.StructureServiceIds.Medical]);
             await rig.WaitForSimulationConnectionAsync();
             var account = await rig.CreateAccountAsync();
 
@@ -75,6 +77,20 @@ public sealed partial class CharacterHostTests
                 var response = Assert.Single(sent.Skip(before), packet =>
                     PacketType(packet) is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
                 var macho = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
+                if (macho.Type == MachoMessage.ErrorResponse)
+                {
+                    var callPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(request));
+                    var call = Assert.IsType<CallRequest>(CallRequest.Decode(callPacket.Payload));
+                    var body = Assert.IsType<PyTuple>(macho.Payload).Items;
+                    var wrapped = Assert.IsType<PyTuple>(body[2]).Items;
+                    var payload = Assert.IsAssignableFrom<PyValue>(Assert.IsType<PySubStream>(wrapped[0]).Decoded);
+                    var error = new MachoError(checked((int)Assert.IsType<PyInt>(body[1]).Value), payload);
+                    var detail = payload is PyObjectEx { Header: PyTuple { Items: [_, PyTuple args, ..] } }
+                        ? string.Join(", ", args.Items.OfType<PyDict>().SelectMany(dict => dict.Entries)
+                            .Select(entry => $"{entry.Key}={entry.Value}"))
+                        : string.Empty;
+                    Assert.Fail($"{callPacket.Service ?? "<bound>"}.{call.Method}: {error.ClassName} {error.UserErrorMessage} {detail}");
+                }
                 Assert.Equal(MachoMessage.CallRsp, macho.Type);
                 var value = Assert.Single(Assert.IsType<PyTuple>(macho.Payload).Items);
                 return value is PySubStream stream ? stream.Decoded! : value;
@@ -178,10 +194,12 @@ public sealed partial class CharacterHostTests
                 ?? throw new InvalidOperationException("The SDE has no type 587.");
             var shipRadius = (await new SdeReader(rig.Source).ReadAsync("types", [587])).Single().Doc
                 .GetProperty("radius").GetDouble();
+            var citadelRadius = (await new SdeReader(rig.Source).ReadAsync("types", [35832])).Single().Doc
+                .GetProperty("radius").GetDouble();
             await new PgSpaceItemStore(rig.Source, rig.SpaceSchema).SaveAsync(new SpaceItem(
                 shipId,
                 systemId,
-                [1_000, 2_000, 3_000],
+                [0, citadelY + citadelRadius + shipRadius + 500, 0],
                 [0, 0, 1],
                 shipRadius,
                 shipType.GroupId,

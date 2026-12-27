@@ -98,15 +98,14 @@ public sealed class HomeStationHostTests
 
         var deniedHangar = BoundOid(await CallAsync(service, "GetInventory", deniedSession,
             new PyInt(InvBrokerService.ContainerHangar)));
-        var deniedTake = await Assert.ThrowsAsync<MachoWrappedException>(() => CallBoundAsync(service,
-            "MultiAdd", deniedSession, deniedHangar,
+        var deniedTake = await CallBoundAsync(service, "MultiAdd", deniedSession, deniedHangar,
             [new PyList([InventoryWire.Id(deliveredItemId)]), InventoryWire.Id(rig.LocalOfficeStation.Id)],
-            new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("flag"), new PyInt(ItemFlags.Hangar))])));
-        Assert.Equal("CustomNotify", deniedTake.Error.UserErrorMessage);
-        Assert.Equal((projectManager.CorporationId, rig.LocalOfficeStation.Id, ItemFlags.CapsuleerDeliveries),
-            ((await items.GetAsync(deliveredItemId))!.OwnerId,
-             (await items.GetAsync(deliveredItemId))!.LocationId,
-             (await items.GetAsync(deliveredItemId))!.Flag));
+            new PyDict([new KeyValuePair<PyValue, PyValue>(new PyStr("flag"), new PyInt(ItemFlags.Hangar))]));
+        Assert.Equal(PyBool.False, deniedTake);
+        var untouchedDelivery = await items.GetAsync(deliveredItemId);
+        Assert.NotNull(untouchedDelivery);
+        Assert.Equal((projectManager.CorporationId, rig.LocalOfficeStation.Id, ItemFlags.CapsuleerDeliveries, 1L),
+            (untouchedDelivery.OwnerId, untouchedDelivery.LocationId, untouchedDelivery.Flag, untouchedDelivery.Quantity));
         Assert.Empty(Notifications(deniedSink));
 
         var managerSink = new RecordingPacketSink();

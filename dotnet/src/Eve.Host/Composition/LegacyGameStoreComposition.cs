@@ -44,7 +44,18 @@ internal sealed class LegacyGameStore(PersistenceStore store, OwnerSession owner
 
     internal GameStoreCache Cache { get; } = cache;
 
-    public async ValueTask DisposeAsync()
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_disposeGate)
+        {
+            return new ValueTask(_disposeTask ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
     {
         await Cache.DisposeAsync();
         await Owner.DisposeAsync();

@@ -93,6 +93,58 @@ public sealed class CharacterPrivateStatePurgeTests
         }
     }
 
+    [PgFact]
+    public async Task Concurrent_legacy_store_disposals_wait_for_pending_writes_and_release_the_owner()
+    {
+        var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(pgUrl!));
+        var schema = "legacy_shutdown_" + Guid.NewGuid().ToString("N");
+        await using var store = new PersistenceStore(source, schema);
+        try
+        {
+            await store.EnsureSchemaAsync();
+            var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, "initial");
+            var cache = Cache(store, owner);
+            var legacy = new LegacyGameStore(store, owner, cache);
+            await cache.RecoverAsync();
+            await Seed(cache, "characterNotes", "/characters/7", JsonValue.Create("pending")!);
+
+            var flushStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishFlush = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.BeforeApplyOperationAsync = async (_, _, _, ct) =>
+            {
+                flushStarted.TrySetResult();
+                await finishFlush.Task.WaitAsync(ct);
+            };
+
+            var first = legacy.DisposeAsync().AsTask();
+            Task? second = null;
+            try
+            {
+                await flushStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                second = legacy.DisposeAsync().AsTask();
+                Assert.False(first.IsCompleted);
+                Assert.False(second.IsCompleted);
+            }
+            finally
+            {
+                finishFlush.TrySetResult();
+                await Task.WhenAll(first, second ?? Task.CompletedTask);
+            }
+
+            await legacy.DisposeAsync();
+            await using var successor = await OwnerSession.StartAsync(store, PersistenceRoles.World, "successor");
+            var notes = await store.LoadTableAsync("characterNotes");
+            Assert.Equal("pending", notes["characters"]?["7"]?.GetValue<string>());
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     private static GameStoreCache Cache(PersistenceStore store, OwnerSession owner) =>
         new(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World, FlushDelay = TimeSpan.FromHours(1) });
 

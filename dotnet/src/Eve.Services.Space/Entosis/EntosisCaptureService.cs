@@ -180,7 +180,8 @@ public sealed partial class EntosisCaptureService
                 && !links.Any(link => link.ModuleId == moduleId)
                 && !links.Any(link => link.Side == EntosisSide.Attacker && EntosisRules.IsActive(link, now));
             var advanced = EntosisRules.Advance(state with { DefenderAllianceId = reading.DefenderAllianceId }, links, now);
-            await SaveStateAsync(connection, transaction, advanced, cancellationToken);
+            if (!await SaveStateAsync(connection, transaction, advanced, cancellationToken))
+                return new SettleResult(false, "SOVEREIGNTY_HUB_DESTROYED");
             var settling = new EntosisLink(moduleId, characterId, corporationId, allianceId, side, now, now);
             await UpsertLinkAsync(connection, transaction, hubId, settling, cancellationToken);
             await DeleteStaleLinksAsync(connection, transaction, hubId, now, cancellationToken);
@@ -577,7 +578,7 @@ public sealed partial class EntosisCaptureService
             reader.IsDBNull(5) ? null : reader.GetInt64(5), phase, reader.GetInt16(7));
     }
 
-    private async Task SaveStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, EntosisCaptureState state, CancellationToken cancellationToken)
+    private async Task<bool> SaveStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, EntosisCaptureState state, CancellationToken cancellationToken)
     {
         var phase = state.Phase switch
         {
@@ -588,12 +589,12 @@ public sealed partial class EntosisCaptureService
             _ => "captured",
         };
         await using var command = Command(
-            "INSERT INTO {schema}.hubs (hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour) "
+            "INSERT INTO {schema}.hubs AS current_hub (hub_id, solar_system_id, progress, checkpoint_ms, activity_defense_multiplier, defender_alliance_id, phase, prime_hour) "
             + "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (hub_id) DO UPDATE SET progress = EXCLUDED.progress, checkpoint_ms = EXCLUDED.checkpoint_ms, "
-            + "defender_alliance_id = EXCLUDED.defender_alliance_id, phase = EXCLUDED.phase, prime_hour = EXCLUDED.prime_hour",
+            + "defender_alliance_id = EXCLUDED.defender_alliance_id, phase = EXCLUDED.phase, prime_hour = EXCLUDED.prime_hour WHERE current_hub.phase <> 'destroyed'",
             connection, transaction, state.HubId, state.SolarSystemId, state.Progress, state.CheckpointMs, state.ActivityDefenseMultiplier, state.DefenderAllianceId, phase,
             state.PrimeHour);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     private async Task<IReadOnlyList<EntosisLink>> LoadLinksAsync(

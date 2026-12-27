@@ -315,7 +315,15 @@ internal sealed partial class CharacterServicesComposition
                 entosisCaptureService = entosisCaptures;
             }
             spaceSovHubs = new Eve.Services.Space.SpaceSovHubs(sim, spaceSessions, dogma,
-                async (systemId, token) => Eve.Services.Space.SpaceSovHubs.HubOf(await sovereigntyReadModel.ReadSnapshotAsync(token), systemId),
+                async (systemId, token) =>
+                {
+                    var hub = Eve.Services.Space.SpaceSovHubs.HubOf(await sovereigntyReadModel.ReadSnapshotAsync(token), systemId);
+                    if (hub is null)
+                        return null;
+                    var system = mailCache.Read("sovereignty",
+                        $"/systems/{systemId.ToString(System.Globalization.CultureInfo.InvariantCulture)}").Data as System.Text.Json.Nodes.JsonObject;
+                    return hub with { SelfDestructAtMs = SovHubSelfDestruct.DeadlineOf(system, hub.HubId) };
+                },
                 message => Console.Error.WriteLine($"eve-host: space sovereignty hubs: {message}"), sovereigntyWriteGate);
 
             spaceSovHubs.LiveCommandNodesOf = async (systemId, token) =>

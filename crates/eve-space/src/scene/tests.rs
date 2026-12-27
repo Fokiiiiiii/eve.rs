@@ -4249,6 +4249,56 @@ fn a_structure_owner_update_changes_the_canonical_slim_item_and_notifies_observe
 }
 
 #[test]
+fn a_hub_self_destruct_deadline_is_broadcast_and_can_be_cleared() {
+    use crate::link::SlimValue;
+
+    let mut scene = scene();
+    let placement = crate::link::StructurePlacement {
+        type_id: 32_458,
+        group_id: 1_012,
+        ..structure_placement(&scene, NOON)
+    };
+    scene.place_structure(placement, NOON);
+    scene.bind(SESSION, NOON);
+    let observer_session = SESSION + 1;
+    let mut observer = spec();
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id = observer.character_id;
+    observer.modules.clear();
+    scene
+        .enter_in_space(observer_session, observer, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON)
+        .unwrap();
+    scene.bind(observer_session, NOON);
+
+    let due_filetime = 133_000_012_000_000_000;
+    for (value, expected) in [
+        (SlimValue::Int(due_filetime), crate::wire::id(due_filetime)),
+        (SlimValue::None, Value::None),
+    ] {
+        let changes = scene.set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value.clone(), NOON + SECOND);
+        for viewer in [SESSION, observer_session] {
+            assert_eq!(
+                changes.iter()
+                    .filter(|update| matches!(update, Out::Notify { session, name: "DoDestinyUpdate", .. }
+                        if *session == viewer))
+                    .flat_map(actions_of)
+                    .filter(|(name, _)| name == "OnSlimItemChange")
+                    .count(),
+                1,
+            );
+        }
+        let body = scene.structure_body(STRUCTURE).unwrap();
+        assert!(crate::slim::body_entries(&scene.system, body)
+            .iter()
+            .any(|(key, value)| *key == "selfDestructTime" && *value == expected));
+        assert!(
+            scene.set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value, NOON + 2 * SECOND).is_empty()
+        );
+    }
+}
+
+#[test]
 fn a_customs_office_is_an_orbital_of_its_planet_with_the_planet_and_level_in_its_slim_item() {
     let mut scene = scene();
     let placement = crate::link::StructurePlacement {

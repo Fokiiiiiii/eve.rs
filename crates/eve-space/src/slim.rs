@@ -9,8 +9,8 @@ use crate::world::{
     SKYHOOK_GROUP, SolarSystem, StructureStatus,
 };
 
-/// The dynamic fields the client's components read from a structure's slim item.
-const STRUCTURE_SLIM_FIELDS: [&str; 2] = ["component_activate", "component_reinforce"];
+/// Dynamic fields read by client components and celestialCheckers.IsSelfDestructing.
+const STRUCTURE_SLIM_FIELDS: [&str; 3] = ["component_activate", "component_reinforce", "selfDestructTime"];
 
 type Entries = Vec<(&'static str, Value)>;
 

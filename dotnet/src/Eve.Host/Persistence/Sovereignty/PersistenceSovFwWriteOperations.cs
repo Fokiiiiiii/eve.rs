@@ -1065,26 +1065,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
             if (Positive(Integer(system["infrastructureHubID"])) != hubId || Positive(Integer(system["allianceID"])) != allianceId)
                 return true;
 
-            system["allianceID"] = null;
-            system["corporationID"] = null;
-            system["claimStructureID"] = null;
-            system["infrastructureHubID"] = null;
-            system["claimTime"] = JsonValue.Create(0L);
-            AddSovereigntyActivity(system, solarSystemId, allianceId, null, lossFileTime);
-            system["fuelAccessGroupID"] = null;
-            PersistenceSovHubGateway.ClearState(system);
-            system["currentData"] = new JsonArray();
-            if (system["structures"] is JsonArray structures)
-            {
-                var kept = new JsonArray();
-                foreach (var node in structures)
-                {
-                    if (node is JsonObject structure && Positive(Integer(structure["itemID"] ?? structure["structureID"])) == hubId)
-                        continue;
-                    kept.Add(node?.DeepClone());
-                }
-                system["structures"] = kept;
-            }
+            ApplyHubLoss(system, solarSystemId, hubId, allianceId, lossFileTime);
             if (root["hubs"] is JsonObject hubs)
                 hubs.Remove(hubKey);
 
@@ -1099,6 +1080,44 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
         finally
         {
             writeGate.Release();
+        }
+    }
+
+    internal static void ApplyHubLoss(JsonObject system, long solarSystemId, long hubId, long allianceId, long lossFileTime,
+        bool preserveOtherClaim = false)
+    {
+        var claimId = Positive(Integer(system["claimStructureID"]));
+        if (!preserveOtherClaim || claimId == 0 || claimId == hubId)
+        {
+            system["allianceID"] = null;
+            system["corporationID"] = null;
+            system["claimStructureID"] = null;
+            system["claimTime"] = JsonValue.Create(0L);
+            AddSovereigntyActivity(system, solarSystemId, allianceId, null, lossFileTime);
+            system["currentData"] = new JsonArray();
+            if (system["devIndices"] is JsonObject indices)
+                indices["claimedForDays"] = 0;
+        }
+        else if (system["currentData"] is JsonArray claims)
+        {
+            foreach (var claim in claims.OfType<JsonObject>())
+                if (Positive(Integer(claim["infrastructureHubID"])) == hubId)
+                    claim["infrastructureHubID"] = null;
+        }
+        system["infrastructureHubID"] = null;
+        system.Remove(SovHubSelfDestruct.CountdownField);
+        system["fuelAccessGroupID"] = null;
+        PersistenceSovHubGateway.ClearState(system);
+        if (system["structures"] is JsonArray structures)
+        {
+            var kept = new JsonArray();
+            foreach (var node in structures)
+            {
+                if (node is JsonObject structure && Positive(Integer(structure["itemID"] ?? structure["structureID"])) == hubId)
+                    continue;
+                kept.Add(node?.DeepClone());
+            }
+            system["structures"] = kept;
         }
     }
 
@@ -1158,6 +1177,7 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                 system["claimStructureID"] = null;
                 system["infrastructureHubID"] = null;
                 system["claimTime"] = "0";
+                system.Remove(SovHubSelfDestruct.CountdownField);
                 system["fuelAccessGroupID"] = null;
                 PersistenceSovHubGateway.ClearState(system);
                 system["currentData"] = new JsonArray();

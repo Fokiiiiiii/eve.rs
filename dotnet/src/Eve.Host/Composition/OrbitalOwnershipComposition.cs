@@ -6,6 +6,7 @@ using Eve.GameStore;
 using Eve.Host.MercenaryDens;
 using Eve.Inventory;
 using Eve.Planets;
+using Eve.Scheduler;
 using Eve.Services;
 using Eve.Services.Planets;
 using Eve.Services.Space;
@@ -19,13 +20,13 @@ internal sealed partial class CharacterServicesComposition
 {
     private OrbitalOwnership OrbitalOwnershipProvider() =>
         new(source, corporations, items, planetMgr, structureStore, mailStore, mailStoreOwner, mailCache,
-            deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim, spaceSessions!, foundations.Events);
+            deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim, spaceSessions!, foundations.Events, foundations.Scheduler);
 }
 
 internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore corporations, PgItemStore items,
     PlanetMgrService planetMgr, StructureStore structureStore, PersistenceStore mailStore, OwnerSession mailStoreOwner,
     GameStoreCache mailCache, OrbitalStore<Skyhook>? deployedSkyhookStore, SemaphoreSlim orbitalDeploymentGate,
-    SemaphoreSlim sovereigntyWriteGate, ISimulation? sim, SpaceSessions space, EventBus events)
+    SemaphoreSlim sovereigntyWriteGate, ISimulation? sim, SpaceSessions space, EventBus events, DurableScheduler scheduler)
 {
     internal async Task TransferAsync(ClientSession session, int systemId, long itemId,
         long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
@@ -200,7 +201,8 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
     }
 
     private const string HubTransferredTopic = "sovereignty.hub.ownership-transferred";
-    private sealed record HubTransferred(int SystemId, long ItemId, long OldOwnerId, long NewOwnerId, long AllianceId);
+    private sealed record HubTransferred(int SystemId, long ItemId, long OldOwnerId, long NewOwnerId, long AllianceId,
+        bool ClearSelfDestruct = false);
 
     internal void SubscribeHubOwnership() =>
         events.Subscribe("sovereignty.hub.ownership-scene", [HubTransferredTopic], async (context, token) =>
@@ -213,12 +215,15 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
             try
             {
                 var current = mailCache.Read("sovereignty", $"/systems/{change.SystemId.ToString(CultureInfo.InvariantCulture)}").Data as JsonObject;
-                if (ReadId(current, "infrastructureHubID") != change.ItemId ||
-                    ReadId(current, "corporationID") != change.NewOwnerId || ReadId(current, "allianceID") != change.AllianceId)
+                if (ReadId(current, "infrastructureHubID") != change.ItemId)
                     return;
-                await PublishOwnerAsync(simulation, change.ItemId, new SimSlimTuple([
-                    new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.AllianceId),
-                ]), token);
+                if (ReadId(current, "corporationID") == change.NewOwnerId && ReadId(current, "allianceID") == change.AllianceId)
+                    await PublishOwnerAsync(simulation, change.ItemId, new SimSlimTuple([
+                        new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.AllianceId),
+                    ]), token);
+                if (change.ClearSelfDestruct)
+                    await SovHubSelfDestruct.PublishDeadlineAsync(simulation, change.ItemId,
+                        SovHubSelfDestruct.DeadlineOf(current, change.ItemId), token);
             }
             finally
             {
@@ -294,6 +299,10 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
         if (record is not null)
             await structureStore.TransferOwnerAsync(connection, transaction, record, newOwnerId, alliance, token);
 
+        var countdown = SovHubSelfDestruct.ReadCountdown(system);
+        var clearSelfDestruct = system.Remove(SovHubSelfDestruct.CountdownField);
+        if (countdown is not null)
+            await scheduler.CancelAsync(connection, transaction, SovHubSelfDestruct.JobKind, SovHubSelfDestruct.JobKey(countdown), token);
         system["corporationID"] = newOwnerId;
         SetOwner(structure);
         foreach (var row in claimRows)
@@ -308,7 +317,7 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
         mailStoreOwner.AssertHealthy();
         await mailStore.ApplyChangesAsync(connection, transaction, table, rows, null, mailStoreOwner.Fence, token);
         await events.PublishInTransactionAsync(connection, transaction, HubTransferredTopic,
-            new HubTransferred(systemId, itemId, oldOwnerId, newOwnerId, alliance), hubKey, token);
+            new HubTransferred(systemId, itemId, oldOwnerId, newOwnerId, alliance, clearSelfDestruct), hubKey, token);
         await transaction.CommitAsync(CancellationToken.None);
         if (hub is not null)
             mailCache.RememberCommittedGroupRows(table, [(systems, systemKey, system), (hubs, hubKey, hub)]);

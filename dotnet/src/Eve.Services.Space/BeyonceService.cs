@@ -1050,6 +1050,28 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             ? await bridges.JumpThroughAsync(call.Session, (long)bridgeShip, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
+    public Func<ClientSession, int, long, bool, CancellationToken, Task>? SetStructureSelfDestructAsync { get; set; }
+
+    [Method("CmdSelfDestructStructure")]
+    public ValueTask<PyValue> CmdSelfDestructStructure(ServiceCall call) => ChangeStructureSelfDestructAsync(call, abort: false);
+
+    [Method("CmdAbortSelfDestructStructure")]
+    public ValueTask<PyValue> CmdAbortSelfDestructStructure(ServiceCall call) => ChangeStructureSelfDestructAsync(call, abort: true);
+
+    private async ValueTask<PyValue> ChangeStructureSelfDestructAsync(ServiceCall call, bool abort)
+    {
+        if (!_binding.Owns(call) ||
+            (call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid")) is not (> 0 and <= int.MaxValue and var systemId) ||
+            !space.IsInPublicSystem(call.Session, systemId) ||
+            TransferId(call.Arg(0)) is not (> 0 and var itemId))
+            return None;
+
+        var change = SetStructureSelfDestructAsync
+            ?? throw new InvalidOperationException("Structure self-destruct is not configured.");
+        await change(call.Session, (int)systemId, itemId, abort, call.Cancellation);
+        return None;
+    }
+
     public Func<ClientSession, int, long, long, long, CancellationToken, Task>? TransferCorpAssetOwnershipAsync { get; set; }
 
     [Method("CmdTransferCorpAssetOwnership")]
@@ -1068,14 +1090,14 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             ?? throw new InvalidOperationException("Corporation asset transfer is not configured.");
         await transfer(call.Session, (int)systemId, itemId, oldOwnerId, newOwnerId, call.Cancellation);
         return None;
-
-        static long? TransferId(PyValue value) => value switch
-        {
-            PyInt small => small.Value,
-            PyLong large when large.Value >= long.MinValue && large.Value <= long.MaxValue => (long)large.Value,
-            _ => null,
-        };
     }
+
+    private static long? TransferId(PyValue value) => value switch
+    {
+        PyInt small => small.Value,
+        PyLong large when large.Value >= long.MinValue && large.Value <= long.MaxValue => (long)large.Value,
+        _ => null,
+    };
 
     /// <summary>The client abandons loot rights for one or more wrecks; their contents stay in place.</summary>
     [Method("CmdAbandonLoot")]

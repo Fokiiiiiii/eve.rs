@@ -10,6 +10,7 @@ using Eve.Marshal;
 using Eve.Planets;
 using Eve.Services.Planets;
 using Eve.Space;
+using Eve.Services.Space.Entosis;
 using Eve.Structures;
 
 namespace Eve.Services.Space.Tests;
@@ -57,7 +58,7 @@ public sealed class OrbitalOwnershipTests
         using var deploymentGate = new SemaphoreSlim(1, 1);
         using var sovereigntyGate = new SemaphoreSlim(1, 1);
         var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures,
-            persistence, owner, cache, null, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events);
+            persistence, owner, cache, null, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events, rig.Scheduler);
         transfers.SubscribeHubOwnership();
         rig.Beyonce.TransferCorpAssetOwnershipAsync = transfers.TransferAsync;
 
@@ -211,7 +212,7 @@ public sealed class OrbitalOwnershipTests
         using var deploymentGate = new SemaphoreSlim(1, 1);
         using var sovereigntyGate = new SemaphoreSlim(1, 1);
         var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures,
-            persistence, owner, cache, store, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events);
+            persistence, owner, cache, store, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events, rig.Scheduler);
         rig.Beyonce.TransferCorpAssetOwnershipAsync = transfers.TransferAsync;
 
         var session = await rig.SessionAsync(founder);
@@ -316,6 +317,265 @@ public sealed class OrbitalOwnershipTests
         async Task TransferAsync(long item, long previousOwner, long nextOwner) =>
             Assert.Same(PyNone.Instance, await rig.WireCallAsync(session, "beyonce", "CmdTransferCorpAssetOwnership",
                 [new PyLong(item), new PyLong(previousOwner), new PyLong(nextOwner)], park));
+
+        async Task ExecuteAsync(string sql)
+        {
+            await using var command = rig.Source.CreateCommand(sql);
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+    }
+
+    [Fact]
+    public void Self_destruct_recovers_hub_fuel_and_preserves_a_separate_claim()
+    {
+        const long hubId = 201;
+        const long claimId = 202;
+        const long allianceId = 99_000_001;
+        const int fuelType = 81_143;
+        var system = new JsonObject
+        {
+            ["infrastructureHubID"] = hubId,
+            ["claimStructureID"] = claimId,
+            ["allianceID"] = allianceId,
+            ["currentData"] = new JsonArray(new JsonObject { ["infrastructureHubID"] = hubId }),
+            ["structures"] = new JsonArray(new JsonObject { ["itemID"] = hubId }, new JsonObject { ["itemID"] = claimId }),
+            ["hubReagents"] = new JsonObject { ["81143"] = 50_000 },
+        };
+        var legacyHub = new JsonObject
+        {
+            ["fuelByTypeID"] = new JsonObject { ["81144"] = new JsonObject { ["amount"] = 50_000 } },
+        };
+        var generation = Guid.Parse("20000000-0000-0000-0000-000000000001");
+        var expected = DeathOutcome.StackDropCounts(fuelType, ItemFlags.Hangar, 50_000, generation.ToString("N")).Dropped;
+        Assert.Equal((fuelType, expected), Assert.Single(PersistenceSovHubGateway.RollDestructionLoot(system, legacyHub, generation)));
+
+        PersistenceSovFwWriteOperations.ApplyHubLoss(system, SystemId, hubId, allianceId, 1, preserveOtherClaim: true);
+        Assert.Null(system["infrastructureHubID"]);
+        Assert.Null(system["currentData"]![0]!["infrastructureHubID"]);
+        Assert.Null(system["hubReagents"]);
+        Assert.Equal(allianceId, system["allianceID"]!.GetValue<long>());
+        Assert.Equal(claimId, Assert.Single(Assert.IsType<JsonArray>(system["structures"]))!["itemID"]!.GetValue<long>());
+    }
+
+    [PgFact]
+    public async Task Bound_hub_self_destruct_survives_restart_and_cancel_invalidates_a_claimed_job()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..10];
+        var corporationsSchema = $"sdc_{suffix}";
+        var structuresSchema = $"sds_{suffix}";
+        var gameStoreSchema = $"sdg_{suffix}";
+        var entosisSchema = $"sde_{suffix}";
+        rig.KeepSchemas(corporationsSchema, structuresSchema, gameStoreSchema, entosisSchema);
+        await EntosisCaptureService.MigrateAsync(rig.Source, entosisSchema);
+        await CorporationStore.MigrateAsync(rig.Source, corporationsSchema);
+        await StructureStore.MigrateAsync(rig.Source, structuresSchema);
+        var structures = new StructureStore(rig.Source, structuresSchema);
+        var corporations = new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.WalletTransactions, rig.Skills,
+            () => rig.Now, corporationsSchema);
+        var director = await rig.NewCharacterAsync("Self Destruct Director");
+        var observer = await rig.NewCharacterAsync("Self Destruct Observer");
+        var ownerCorp = await FoundAsync(rig, corporations, director.CharacterId, "Self Destruct Owner", "SDOWN");
+        var foreignCorp = await FoundAsync(rig, corporations, observer.CharacterId, "Self Destruct Observer Corp", "SDOBS");
+        const long alliance = 99_000_001;
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET alliance_id = {alliance} WHERE id = {ownerCorp.Id}");
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET alliance_id = {alliance + 1} WHERE id = {foreignCorp.Id}");
+
+        const int hubType = SpaceSovHubs.TypeSovereigntyHub;
+        long hubId;
+        long lootId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            hubId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(hubType, ownerCorp.Id, SystemId, ItemFlags.InSpace, Singleton: true));
+            lootId = await rig.Items.CreateAsync(connection, transaction, new NewItem(34, ownerCorp.Id, hubId, ItemFlags.Hangar));
+            Assert.True(await structures.CreateAsync(connection, transaction,
+                new NewStructure(hubId, hubType, SystemId, 0, 0, 0, 0, ownerCorp.Id, alliance, "Self Destruct Test Hub", "")));
+            await transaction.CommitAsync();
+        }
+        await ExecuteAsync($"UPDATE {structuresSchema}.structures SET state = {(int)StructureState.ShieldVulnerable} WHERE structure_id = {hubId}");
+
+        await using var store = new PersistenceStore(rig.Source, gameStoreSchema);
+        await store.EnsureSchemaAsync();
+        await using var storeOwner = await OwnerSession.StartAsync(store, PersistenceRoles.World, $"destruct-test-{suffix}");
+        var options = new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World };
+        await using var cache = new GameStoreCache(store, storeOwner, options);
+        await cache.LoadAsync("sovereignty");
+        var systemKey = SystemId.ToString(CultureInfo.InvariantCulture);
+        var hubKey = hubId.ToString(CultureInfo.InvariantCulture);
+        Assert.True(cache.Write("sovereignty", null, new JsonObject
+        {
+            ["systems"] = new JsonObject
+            {
+                [systemKey] = new JsonObject
+                {
+                    ["infrastructureHubID"] = hubId, ["claimStructureID"] = hubId, ["solarSystemID"] = SystemId,
+                    ["allianceID"] = alliance, ["corporationID"] = ownerCorp.Id,
+                    ["currentData"] = new JsonArray(new JsonObject { ["infrastructureHubID"] = hubId }),
+                    ["hubReagents"] = new JsonObject { ["81143"] = 50_000 },
+                    ["structures"] = new JsonArray(new JsonObject
+                    {
+                        ["itemID"] = hubId, ["typeID"] = hubType, ["ownerID"] = ownerCorp.Id,
+                    }),
+                },
+            },
+            ["hubs"] = new JsonObject
+            {
+                [hubKey] = new JsonObject { ["itemID"] = hubId, ["corporationID"] = ownerCorp.Id },
+            },
+        }).Success);
+        using var gate = new SemaphoreSlim(1, 1);
+        var loot = new Eve.Host.Persistence.Structures.StructureDestructionLootAuthority(rig.Items, rig.SpaceItems, rig.Statics,
+            (_, _, _, _, _, _, _) => Task.FromResult(Eve.Services.Core.AssetSafetyActionState.ItemsEjected));
+        var entosis = new EntosisCaptureService(rig.Source, rig.Scheduler, () => rig.Now,
+            (_, _) => Task.FromResult<EntosisHubReading?>(null), schema: entosisSchema, events: rig.Events);
+        var runtime = Register(cache, rig.Scheduler, rig.Events);
+        await ExecuteAsync($"""
+            INSERT INTO {entosisSchema}.hubs (hub_id, solar_system_id, checkpoint_ms, activity_defense_multiplier,
+                defender_alliance_id, phase, reinforcement_exit_ms)
+            VALUES ({hubId}, {SystemId}, {rig.Now}, 1, {alliance}, 'reinforced', {rig.Now})
+            """);
+        await entosis.CampaignStartAsync(hubId, default);
+        Assert.NotEmpty(await entosis.LiveNodesAsync(SystemId, default));
+        var (session, park) = await EnterAsync(director, 1);
+        var (foreignSession, _) = await EnterAsync(observer, 2);
+        rig.Sim.PositionAnswers[hubId] = [0, 0, 0];
+
+        var denied = await Assert.ThrowsAsync<CorporationError>(() => runtime.ChangeAsync(foreignSession, SystemId, hubId, false, default));
+        Assert.Equal("CORPORATION_ACCESS_DENIED", denied.Code);
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET ceo_roles_suspended = true WHERE id = {ownerCorp.Id}");
+        await ExecuteAsync($"UPDATE {corporationsSchema}.members SET roles = 0 WHERE character_id = {director.CharacterId}");
+        await Assert.ThrowsAsync<CorporationError>(() => runtime.ChangeAsync(session, SystemId, hubId, false, default));
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET ceo_roles_suspended = false WHERE id = {ownerCorp.Id}");
+        await CallAsync("CmdSelfDestructStructure", hubId + 1);
+        Assert.Empty(await rig.Scheduler.ListAsync(SovHubSelfDestruct.JobKind));
+
+        await CallAsync("CmdSelfDestructStructure", hubId);
+        await CallAsync("CmdSelfDestructStructure", hubId);
+        var first = Assert.Single(await rig.Scheduler.ListAsync(SovHubSelfDestruct.JobKind));
+        Assert.Equal(rig.Now + SovHubSelfDestruct.DelayMs, first.RunAtMs);
+        Assert.Equal(first.RunAtMs, await StoredDeadlineAsync());
+        await rig.Events.PumpAsync();
+        var update = Assert.Single(rig.Sim.Heard.OfType<SimSetSlimField>(), msg => msg.ItemId == hubId);
+        Assert.Equal("selfDestructTime", update.FieldName);
+        Assert.Null(update.Recipient);
+        Assert.Equal(new SimSlimInt(Eve.Services.Py.FileTimeFromUnixMs(first.RunAtMs)), update.Value);
+
+        // A worker may have claimed the job before noticing the transactional cancellation.
+        await ExecuteAsync($"UPDATE {rig.SchedulerSchema}.jobs SET state = 'running', lease_owner = 'previous-worker', lease_until_ms = {first.RunAtMs - 1} WHERE id = {first.Id}");
+        rig.Now = first.RunAtMs - 1;
+        await CallAsync("CmdAbortSelfDestructStructure", hubId);
+        await CallAsync("CmdAbortSelfDestructStructure", hubId);
+        Assert.Null(await StoredDeadlineAsync());
+        await rig.Events.PumpAsync();
+        Assert.Single(rig.Sim.Heard.OfType<SimSetSlimField>(), msg => msg.ItemId == hubId && msg.Value is SimSlimNone);
+        await CallAsync("CmdSelfDestructStructure", hubId);
+        var second = Assert.Single(await rig.Scheduler.ListAsync(SovHubSelfDestruct.JobKind, "pending"));
+        Assert.NotEqual(first.Key, second.Key);
+
+        await using var reopened = new PersistenceStore(rig.Source, gameStoreSchema);
+        await using var restoredCache = new GameStoreCache(reopened, storeOwner, options);
+        await restoredCache.LoadAsync("sovereignty");
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema);
+        var restoredEvents = new Eve.Events.EventBus(rig.Source, restarted, null, rig.EventsSchema);
+        Register(restoredCache, restarted, restoredEvents);
+        var changes = new List<StructureStateChanged>();
+        restoredEvents.Subscribe("test.hub-destruction", [StructureTimers.StateChangedTopic], (context, _) =>
+        {
+            changes.Add(context.Event.Payload<StructureStateChanged>()!);
+            return Task.CompletedTask;
+        }, startAt: Eve.Events.StartAt.Beginning);
+        var restoreSim = new FakeSim();
+        var readModel = new PersistenceSovFwReadModel((table, token) => reopened.LoadTableAsync(table, false, token),
+            (_, _) => throw new InvalidOperationException("Hub restoration does not use character affiliation."));
+        var restore = new SpaceSovHubs(restoreSim, rig.Space, rig.Statics, async (id, token) =>
+            SpaceSovHubs.HubOf(await readModel.ReadSnapshotAsync(token), id) is { } hub
+                ? hub with { SelfDestructAtMs = await StoredDeadlineAsync() }
+                : null, ownershipGate: gate);
+        await restore.RestoreAsync(SystemId);
+        Assert.Single(restoreSim.Heard.OfType<SimPlaceStructure>(), msg => msg.StructureId == hubId);
+        Assert.Equal(new SimSlimInt(Eve.Services.Py.FileTimeFromUnixMs(second.RunAtMs)),
+            Assert.Single(restoreSim.Heard.OfType<SimSetSlimField>()).Value);
+
+        rig.Now = first.RunAtMs;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.NotNull(await rig.Items.GetAsync(hubId));
+        Assert.Equal(second.RunAtMs, await StoredDeadlineAsync());
+        await restoredEvents.PumpAsync();
+        Assert.Empty(changes);
+
+        // The countdown no longer authorizes a loss after the corporation leaves the alliance.
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET alliance_id = {alliance + 1} WHERE id = {ownerCorp.Id}");
+        rig.Now = second.RunAtMs;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.NotNull(await rig.Items.GetAsync(hubId));
+        Assert.Null(await StoredDeadlineAsync());
+        await ExecuteAsync($"UPDATE {corporationsSchema}.corporations SET alliance_id = {alliance} WHERE id = {ownerCorp.Id}");
+
+        await CallAsync("CmdSelfDestructStructure", hubId);
+        var final = Assert.Single(await restarted.ListAsync(SovHubSelfDestruct.JobKind, "pending"));
+        rig.Now = final.RunAtMs + 60_000;
+        await CallAsync("CmdAbortSelfDestructStructure", hubId);
+        Assert.Equal(final.RunAtMs, await StoredDeadlineAsync());
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.Equal(0, await restarted.RunDueAsync());
+        using var replay = System.Text.Json.JsonDocument.Parse(final.PayloadJson);
+        await restarted.ScheduleAsync(new Eve.Scheduler.JobSpec(SovHubSelfDestruct.JobKind, rig.Now)
+        {
+            Key = final.Key, Payload = replay.RootElement,
+        });
+        Assert.Equal(1, await restarted.RunDueAsync());
+        await restoredEvents.PumpAsync();
+        var destruction = Assert.Single(changes);
+        Assert.Equal("destroyed", destruction.Removal);
+        Assert.Equal(final.RunAtMs, (await structures.GetAsync(hubId))!.Snapshot.DestroyedMs);
+        Assert.Null(await rig.Items.GetAsync(hubId));
+        var containerId = destruction.UnanchorDrop!.FittingsContainerItemId;
+        Assert.Equal(containerId, (await rig.Items.GetAsync(lootId))!.LocationId);
+        var fuel = Assert.Single(await rig.Items.InContainerAsync(containerId), item => item.TypeId == 81_143);
+        var seed = replay.RootElement.GetProperty("generation").GetGuid().ToString("N");
+        Assert.Equal(DeathOutcome.StackDropCounts(81_143, ItemFlags.Hangar, 50_000, seed).Dropped, fuel.Quantity);
+        Assert.Empty(await entosis.LiveNodesAsync(SystemId, default));
+        Assert.Empty(await restarted.ListAsync(EntosisCaptureService.NodeSpawnKind));
+        var saved = await reopened.LoadTableAsync("sovereignty");
+        Assert.Null(saved["systems"]![systemKey]!["infrastructureHubID"]);
+        Assert.Empty(Assert.IsType<JsonArray>(saved["systems"]![systemKey]!["structures"]));
+        Assert.Single(Assert.IsType<JsonArray>(saved["systems"]![systemKey]!["recentActivity"]));
+        Assert.Null(saved["hubs"]?[hubKey]);
+        var placements = restoreSim.Heard.OfType<SimPlaceStructure>().Count();
+        await restore.RestoreAsync(SystemId);
+        Assert.Equal(placements, restoreSim.Heard.OfType<SimPlaceStructure>().Count());
+
+        SovHubSelfDestruct Register(GameStoreCache activeCache, Eve.Scheduler.DurableScheduler scheduler, Eve.Events.EventBus events)
+        {
+            var provider = new SovHubSelfDestruct(rig.Source, corporations, rig.Items, structures, store, storeOwner,
+                activeCache, gate, scheduler, events, rig.Sim, rig.Space, loot, entosis:
+                new EntosisCaptureService(rig.Source, scheduler, () => rig.Now,
+                    (_, _) => Task.FromResult<EntosisHubReading?>(null), schema: entosisSchema, events: events));
+            provider.Register();
+            rig.Beyonce.SetStructureSelfDestructAsync = provider.ChangeAsync;
+            return provider;
+        }
+
+        async Task<(Eve.Services.ClientSession, string)> EnterAsync(Created pilot, long sessionId)
+        {
+            var client = await rig.SessionAsync(pilot, sessionId);
+            await rig.ShipCallAsync(client, "Undock", await rig.BindShipAsync(client), new PyLong(pilot.ShipId), PyBool.False);
+            client.Set("solarsystemid", new PyInt(SystemId));
+            client.Set("solarsystemid2", new PyInt(SystemId));
+            _ = await rig.BindShipInSpaceAsync(client);
+            return (client, await rig.BindBeyonceAsync(client));
+        }
+
+        async Task CallAsync(string method, long item) =>
+            Assert.Same(PyNone.Instance, await rig.WireCallAsync(session, "beyonce", method, [new PyLong(item)], park));
+
+        async Task<long?> StoredDeadlineAsync()
+        {
+            var saved = await store.LoadTableAsync("sovereignty");
+            return SovHubSelfDestruct.DeadlineOf(saved["systems"]?[systemKey] as JsonObject, hubId);
+        }
 
         async Task ExecuteAsync(string sql)
         {

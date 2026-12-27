@@ -80,6 +80,17 @@ public sealed class StructureDestructionLootAuthority(
             : null;
     }
 
+    /// <summary>Settles hub inventory and the surviving ledger contents in the same space container.</summary>
+    public async Task<StructureUnanchorDrop?> CompleteSovereigntyHubAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, StructureRecord structure,
+        IReadOnlyList<(int TypeId, long Quantity)> recovered, CancellationToken cancellationToken)
+    {
+        await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
+        return await DropAsync(connection, transaction, structure, 0, cancellationToken, recovered) is var containerId and > 0
+            ? new StructureUnanchorDrop(0, containerId)
+            : null;
+    }
+
     /// <summary>
     /// The goods that other pilots and corporations keep at a structure that is unanchored: into asset safety as at a destruction, and into
     /// one container in space where there is no asset safety. Returns the container's id, 0 when nothing was left.
@@ -106,11 +117,11 @@ public sealed class StructureDestructionLootAuthority(
 
     /// <summary>Puts what is still at the structure, and its core when <paramref name="createCoreTypeId"/> is set, into one container in space.</summary>
     private async Task<long> DropAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureRecord structure,
-        long createCoreTypeId, CancellationToken cancellationToken)
+        long createCoreTypeId, CancellationToken cancellationToken, IReadOnlyList<(int TypeId, long Quantity)>? recovered = null)
     {
         var structureId = structure.Snapshot.StructureId;
         var loot = await LockedAtStructureAsync(connection, transaction, structureId, _ => true, cancellationToken);
-        if (loot.Count == 0 && createCoreTypeId <= 0)
+        if (loot.Count == 0 && createCoreTypeId <= 0 && recovered is not { Count: > 0 })
         {
             return 0;
         }
@@ -132,6 +143,11 @@ public sealed class StructureDestructionLootAuthority(
         foreach (var item in loot)
         {
             await items.RelocateAsync(connection, transaction, item.Id, containerId, ItemFlags.Hangar, cancellationToken, keepLock: false);
+        }
+        foreach (var (typeId, quantity) in recovered ?? [])
+        {
+            await items.CreateAsync(connection, transaction,
+                new NewItem(typeId, structure.OwnerCorporationId, containerId, ItemFlags.Hangar, Quantity: quantity), cancellationToken);
         }
         if (createCoreTypeId > 0)
         {

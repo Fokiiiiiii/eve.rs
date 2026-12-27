@@ -5,7 +5,7 @@ using Eve.Structures;
 
 namespace Eve.Services.Space;
 
-public sealed record SovHubBall(long HubId, int SolarSystemId, long? CorporationId, long? AllianceId);
+public sealed record SovHubBall(long HubId, int SolarSystemId, long? CorporationId, long? AllianceId, long? SelfDestructAtMs = null);
 
 /// <summary>
 /// sovereignty records have it: the system's infrastructure hub, when its structure row is a Sovereignty Hub. The hub is inert: nothing in the simulation
@@ -83,7 +83,13 @@ public sealed class SpaceSovHubs
                     return;
                 await _statics.EnsureTypesAsync([TypeSovereigntyHub], cancellationToken);
                 if (_statics.Type(TypeSovereigntyHub) is { } type)
+                {
                     _sim.PlaceStructure(Placement(hub, type));
+                    if (hub.SelfDestructAtMs is { } due &&
+                        !await _sim.TrySetSlimFieldAsync(hub.HubId, "selfDestructTime",
+                            new SimSlimInt(Py.FileTimeFromUnixMs(due)), cancellationToken))
+                        throw new InvalidOperationException($"Could not restore the self-destruct deadline of hub {hub.HubId}.");
+                }
                 else
                     _log?.Invoke($"sovereignty hub {hub.HubId} of system {solarSystemId} is not in the static data and is not put in space");
             }

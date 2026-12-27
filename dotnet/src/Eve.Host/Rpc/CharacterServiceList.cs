@@ -96,6 +96,14 @@ internal sealed partial class CharacterServicesComposition
             var ownership = OrbitalOwnershipProvider();
             ownership.SubscribeHubOwnership();
             beyonce.TransferCorpAssetOwnershipAsync = ownership.TransferAsync;
+            if (sim is { } simulation)
+            {
+                var selfDestruct = new SovHubSelfDestruct(source, corporations, items, structureStore,
+                    mailStore, mailStoreOwner, mailCache, sovereigntyWriteGate, foundations.Scheduler, foundations.Events,
+                    simulation, spaceSessions, CreateStructureDestructionLootAuthority(), structureTimers, entosisCaptureService);
+                selfDestruct.Register();
+                beyonce.SetStructureSelfDestructAsync = selfDestruct.ChangeAsync;
+            }
             beyonce.BookmarkTargetForCharacter = async (call, bookmarkId, cancellationToken) =>
             {
                 var bookmark = await bookmarkMgr.ResolveActiveBookmarkAsync(call, bookmarkId);

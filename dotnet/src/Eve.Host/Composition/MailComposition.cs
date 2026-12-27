@@ -419,9 +419,11 @@ internal sealed partial class CharacterServicesComposition
             async (id, token) => (await corporations.GetAsync(id, token))?.Name,
             async (id, token) => (await corporations.AllianceAsync(id, token))?.Name,
             mailbox).Subscribe(foundations.Events);
-        new Eve.Host.Persistence.Sovereignty.EntosisOwnerNotifications(
+        var sovereigntyNotifications = new Eve.Host.Persistence.Sovereignty.EntosisOwnerNotifications(
             async (allianceId, ct) => (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
-            characters, mailbox).Subscribe(foundations.Events);
+            characters, mailbox);
+        sovereigntyNotifications.Subscribe(foundations.Events);
+        sovereigntyNotifications.SubscribeSelfDestruct(foundations.Events);
         sovClaimNotifications = new Eve.Host.Persistence.Sovereignty.SovereigntyClaimNotifications(
             async (allianceId, ct) => (await corporations.AllianceMembersAsync(allianceId, ct)).Select(member => member.CorporationId).ToArray(),
             characters, mailbox);

@@ -8,6 +8,7 @@ public enum CommandNodeOutcome : byte
     Open = 0,
     AttackersWon = 1,
     DefendersWon = 2,
+    HubDestroyed = 3,
 }
 
 /// <summary>

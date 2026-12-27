@@ -256,7 +256,7 @@ public sealed partial class GameStoreCache
     public void RememberCommittedGroupRow(string table, string group, string key, JsonObject row) =>
         RememberCommittedGroupRows(table, [(group, key, row)]);
 
-    public void RememberCommittedGroupRows(string table, IReadOnlyList<(string Group, string Key, JsonObject Row)> updates)
+    public void RememberCommittedGroupRows(string table, IReadOnlyList<(string Group, string Key, JsonObject? Row)> updates)
     {
         var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
         lock (state.Gate)
@@ -266,8 +266,18 @@ public sealed partial class GameStoreCache
                     throw new InvalidOperationException($"Table {table} does not contain {group}.");
             foreach (var (group, key, row) in updates)
             {
-                state.Root[group]![key] = row.DeepClone();
-                state.Baseline[$"{group}{GameStoreTables.RowKeySeparator}{key}"] = Serialize(row);
+                var rowKey = $"{group}{GameStoreTables.RowKeySeparator}{key}";
+                var groupRows = (JsonObject)state.Root[group]!;
+                if (row is null)
+                {
+                    groupRows.Remove(key);
+                    state.Baseline.Remove(rowKey);
+                }
+                else
+                {
+                    groupRows[key] = row.DeepClone();
+                    state.Baseline[rowKey] = Serialize(row);
+                }
             }
         }
     }

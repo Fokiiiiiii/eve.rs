@@ -86,6 +86,33 @@ public sealed partial class EntosisCaptureService
         return nodes;
     }
 
+    /// <summary>Closes entosis state in the transaction that destroys a hub outside a campaign.</summary>
+    public async Task RecordExternalHubLossAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long hubId, int solarSystemId, long allianceId, long atMs, CancellationToken cancellationToken)
+    {
+        var state = await LoadStateAsync(connection, transaction, hubId, forUpdate: true, cancellationToken)
+            ?? new EntosisCaptureState(hubId, solarSystemId, 0, atMs, 1, allianceId, EntosisPhase.Idle, 0);
+        await SaveStateAsync(connection, transaction, state with
+        {
+            Phase = EntosisPhase.Destroyed, Progress = 0, CheckpointMs = atMs,
+        }, cancellationToken);
+        await using (var update = Command(
+            "UPDATE {schema}.hubs SET handover = 'destroyed', reinforcement_exit_ms = NULL WHERE hub_id = $1",
+            connection, transaction, hubId))
+        {
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+        if (await ReadCampaignAsync(connection, transaction, hubId, cancellationToken) is { Phase: "active" })
+            await EndStageAsync(connection, transaction, hubId, solarSystemId, CommandNodeOutcome.HubDestroyed, atMs, cancellationToken);
+
+        await using (var links = Command("DELETE FROM {schema}.links WHERE hub_id = $1", connection, transaction, hubId))
+        {
+            await links.ExecuteNonQueryAsync(cancellationToken);
+        }
+        foreach (var kind in new[] { CaptureDueKind, HandoverDueKind, CampaignStartKind, HubDestroyDueKind })
+            await _scheduler.CancelAsync(connection, transaction, kind, KeyOf(hubId), cancellationToken);
+    }
+
     /// <summary>The stage's start, at the reinforcement's exit (the job <see cref="CampaignStartKind"/>). A stage that exists, or a hub that is not reinforced, is left alone.</summary>
     public async Task CampaignStartAsync(long hubId, CancellationToken cancellationToken)
     {
@@ -323,7 +350,7 @@ public sealed partial class EntosisCaptureService
                 connection, transaction, hubId, until);
             await shield.ExecuteNonQueryAsync(cancellationToken);
         }
-        else
+        else if (outcome == CommandNodeOutcome.AttackersWon)
         {
             // the sovereignty records lose the hub in a job (HubDestroyDueKind), so a crash after this commit is answered by the job
             await using var destroy = Command(

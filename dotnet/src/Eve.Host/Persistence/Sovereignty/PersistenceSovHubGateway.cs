@@ -53,6 +53,33 @@ internal sealed class PersistenceSovHubGateway(
         system.Remove("workforceConfiguration");
     }
 
+    internal static IReadOnlyList<(int TypeId, long Quantity)> RollDestructionLoot(JsonObject system, JsonObject? hub, Guid generation)
+    {
+        var seed = generation.ToString("N");
+        var recovered = new List<(int TypeId, long Quantity)>();
+        var upgrades = system[Configuration] as JsonArray ?? hub?["installedUpgrades"] as JsonArray ?? [];
+        foreach (var typeId in upgrades.OfType<JsonObject>().Select(row => Integer(row["typeID"])).Distinct())
+            Recover(typeId, 1);
+
+        var ledger = system[Fuel] as JsonObject;
+        foreach (var (key, value) in ledger ?? hub?["fuelByTypeID"] as JsonObject ?? new JsonObject())
+        {
+            if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var typeId))
+                Recover(typeId, Integer(ledger is null ? (value as JsonObject)?["amount"] : value));
+        }
+
+        return recovered;
+
+        void Recover(long typeId, long quantity)
+        {
+            if (typeId is <= 0 or > int.MaxValue || quantity <= 0)
+                return;
+            var (dropped, _) = DeathOutcome.StackDropCounts(typeId, ItemFlags.Hangar, quantity, seed);
+            if (dropped > 0)
+                recovered.Add(((int)typeId, dropped));
+        }
+    }
+
     public static async Task<IReadOnlyDictionary<int, SovHubUpgradeDefinition>> LoadDefinitionsAsync(SdeReader sde)
     {
         IReadOnlyList<SdeRow> rows;

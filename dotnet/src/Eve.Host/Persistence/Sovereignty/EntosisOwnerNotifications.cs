@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using Eve.Characters;
 using Eve.Events;
+using Eve.Services;
+using static Eve.Host.Persistence.Billing.CharacterBillNotifications;
 using Eve.Host.Persistence.Mail;
 using Eve.Services.Space;
 using Eve.Services.Space.Entosis;
@@ -81,7 +83,33 @@ internal sealed class EntosisOwnerNotifications(
             }, cancellationToken);
         });
 
-    private async Task WriteAsync(long allianceId, int typeId, EventContext context, JsonObject data, CancellationToken cancellationToken)
+    public void SubscribeSelfDestruct(EventBus events) =>
+        events.Subscribe("sov.hub-self-destruct-notifications", [SovHubSelfDestruct.ChangedTopic], async (context, token) =>
+        {
+            var change = context.Event.Payload<SovHubSelfDestruct.Change>()!;
+            if (change.NotificationType is not { } typeId)
+                return;
+            var timer = change.Timer;
+            var data = new JsonObject
+            {
+                ["structureTypeID"] = SpaceSovHubs.TypeSovereigntyHub,
+                ["solarSystemID"] = timer.SystemId,
+            };
+            if (typeId is SovHubSelfDestruct.Requested or SovHubSelfDestruct.Cancelled)
+                data["charID"] = change.CharacterId;
+            if (typeId == SovHubSelfDestruct.Requested)
+            {
+                data["corpName"] = change.CorporationName;
+                data["destructTime"] = FiletimeLong(Py.FileTimeFromUnixMs(timer.DueMs));
+            }
+            // notificationFormatMapping maps 162 to SovStructureDestroyed.
+            if (typeId == SovHubSelfDestruct.Finished)
+                await WriteAsync(timer.AllianceId, StructureDestroyedTypeId, context, data, token);
+            await WriteAsync(timer.AllianceId, typeId, context, data, token, timer.CorporationId);
+        }, startAt: StartAt.Beginning);
+
+    private async Task WriteAsync(long allianceId, int typeId, EventContext context, JsonObject data,
+        CancellationToken cancellationToken, long? senderId = null)
     {
         var recipients = new SortedSet<long>();
         foreach (var corporationId in await allianceCorporations(allianceId, cancellationToken))
@@ -92,6 +120,6 @@ internal sealed class EntosisOwnerNotifications(
             }
         }
         await mailbox.WriteNotificationsAsync(
-            allianceId, typeId, SovereigntyGroupId, recipients, $"entosis:{typeId}:event:{context.Event.Id}", data, cancellationToken, context);
+            senderId ?? allianceId, typeId, SovereigntyGroupId, recipients, $"{(senderId.HasValue ? "sovereignty" : "entosis")}:{typeId}:event:{context.Event.Id}", data, cancellationToken, context);
     }
 }

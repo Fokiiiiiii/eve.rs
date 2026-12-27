@@ -138,7 +138,7 @@ public sealed partial class CorporationStore
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
         var settlement = await _wallets.DistributeAsync(connection,transaction,new Eve.Wallet.WalletAccount(corporationId,1000),
-            recipients,37,"Dividend",_now(),operationKey,$"corporation:{corporationId}",token);
+            recipients,38,"Dividend",_now(),operationKey,$"corporation:{corporationId}",token);
         if (!settlement.Replayed && _events is not null)
         {
             var pilots = await _characters.GetLiveManyAsync(connection, transaction,

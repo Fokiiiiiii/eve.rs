@@ -4810,6 +4810,16 @@ public class CorporationProtocolTests
         Assert.IsType<PyNone>(await service.CallAsync(Dividend(false,20,9002)));
         Assert.Equal(founderBefore+10m,(await rig.Wallets.GetAsync(founder))!.Isk);
         Assert.Equal(memberBefore+10m,(await rig.Wallets.GetAsync(member))!.Isk);
+
+        var outgoing = (await rig.Transactions.JournalAsync(corp.Id)).Where(row => row.Reason == "Dividend").ToArray();
+        Assert.Equal([-100m, -20m], outgoing.Select(row => row.Amount).Order());
+        Assert.All(outgoing, row => Assert.Equal((2L, 38), (row.CounterpartyId, row.RefTypeId)));
+        var incoming = (await rig.Transactions.JournalAsync(member)).Where(row => row.Reason == "Dividend").ToArray();
+        Assert.Equal(2, incoming.Length);
+        Assert.All(incoming, row =>
+        {
+            Assert.Equal((corp.Id, (long?)corp.Id, 38), (row.CounterpartyId, row.ReferenceId, row.RefTypeId));
+        });
     }
 
     [PgFact]

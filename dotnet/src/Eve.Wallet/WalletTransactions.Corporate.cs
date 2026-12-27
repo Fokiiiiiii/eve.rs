@@ -92,8 +92,9 @@ public sealed partial class WalletTransactions
         if (recipients.Count == 0) throw new ArgumentException("a distribution needs recipients",nameof(recipients));
         foreach (var recipient in recipients) Positive(recipient.Amount);
         var total = recipients.Sum(r => r.Amount);
-        var legs = new List<WalletLeg> { new(source,-total,0,refTypeId,reason) };
-        legs.AddRange(recipients.Select(r => new WalletLeg(r.Account,r.Amount,source.OwnerId,refTypeId,reason)));
+        // The client's dividend text reads "paid by {o1}" for the one row of the payer when o2 is ownerBank (2), and the payer from arg1 for a receiver.
+        var legs = new List<WalletLeg> { new(source,-total,2,refTypeId,reason) };
+        legs.AddRange(recipients.Select(r => new WalletLeg(r.Account,r.Amount,source.OwnerId,refTypeId,reason,source.OwnerId)));
         return SettleAsync(connection,transaction,legs,timeMs,operationKey,"distribution:" + reference,token);
     }
 

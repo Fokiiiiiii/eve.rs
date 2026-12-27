@@ -123,6 +123,39 @@ public class LootAllTests
         Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
     }
 
+    [PgFact]
+    public async Task Launching_a_hull_from_a_foreign_wreck_commits_the_suspect_flag_with_the_hull()
+    {
+        await using var rig = await Rig.CreateAsync(homeSystemSecurity: 0.5);
+        var f = await WithACanAsync(rig);
+        var characterId = f.Character.CharacterId;
+        var schema = $"cwl_{Guid.NewGuid():N}"[..16];
+        rig.KeepSchemas(schema);
+        await Eve.Crimewatch.PgCrimewatchStore.MigrateAsync(rig.Source, schema);
+        var crimewatch = new Eve.Crimewatch.PgCrimewatchStore(rig.Source, schema);
+        rig.Containers.CrimewatchStore = crimewatch;
+        var active = (await rig.Items.GetAsync(f.Character.ShipId))!;
+        var hull = (await rig.Ships.GrantAsync(characterId, active.TypeId, 1, singleton: true))!.Single().After;
+        var wreck = await ForeignWreckAsync(f, 98_000_002, 0, hull.Id);
+        rig.Sim.PositionAnswers[wreck.Id] = [1000, 2000, 3000];
+
+        await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Full, rig.Now);
+        var blocked = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, hull.Id, default));
+        Assert.Equal("SafetyActivated", UserError(blocked).Name);
+        Assert.Equal(wreck.Id, (await rig.Items.GetAsync(hull.Id))!.LocationId);
+        Assert.False((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
+
+        await crimewatch.SetSafetyAsync(characterId, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
+        await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, hull.Id, default);
+
+        var launched = (await rig.Items.GetAsync(hull.Id))!;
+        Assert.Equal(wreck.LocationId, launched.LocationId);
+        Assert.Equal(WreckOwner, launched.OwnerId);
+        Assert.Equal(wreck.Id, (await rig.SpaceItems.GetAsync(hull.Id))!.SourceContainerId);
+        Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
+    }
+
     [PgTheory]
     [InlineData(false)]
     [InlineData(true)]

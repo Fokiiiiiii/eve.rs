@@ -293,11 +293,24 @@ public sealed class SpaceFightersRemainderTests
             await fighters.RebuildAsync(session, pilot.CharacterId);
             var call = Call("CmdScoopAbandonedFighterFromSpace", session, new PyLong(fighterId), new PyInt(flag));
 
-            sim.FighterAnswer = (_, command, _, ids) => new CommandReply(true, 0, null)
+            using var cancellation = new CancellationTokenSource();
+            var cancelAfterMove = new ServiceCall
             {
-                Fighters = [.. ids.Select(id => new SimFighterResult(id, command == SimFighterOrders.Scoop ? "TOO_FAR" : ""))],
+                Method = call.Method,
+                Session = session,
+                Args = call.Args,
+                Cancellation = cancellation.Token,
             };
-            var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+            sim.FighterAnswer = (_, command, _, ids) =>
+            {
+                Assert.Equal(SimFighterOrders.Scoop, command);
+                cancellation.Cancel();
+                return new CommandReply(true, 0, null)
+                {
+                    Fighters = [.. ids.Select(id => new SimFighterResult(id, "TOO_FAR"))],
+                };
+            };
+            var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(cancelAfterMove).AsTask());
             Assert.Equal("That fighter is too far away to be scooped back into your ship.", refused.Error.UserErrorMessage);
             var released = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
             Assert.Equal(((long)SolarSystem, CharacterShips.InSpaceFlag), (released.LocationId, released.Flag));

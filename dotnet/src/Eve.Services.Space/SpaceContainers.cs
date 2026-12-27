@@ -1306,7 +1306,8 @@ private void OnReceived(SimMessage message)
                     {
                         if (item.Kind is SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip)
                         {
-                            if (item.Kind == SpaceItemKind.MaintenanceBayLaunchedShip &&
+                            var boardable = item.SourceContainerId > 0 || item.Kind == SpaceItemKind.MaintenanceBayLaunchedShip;
+                            if (boardable &&
                                 await _ships.CharacterAsync(stored.OwnerId) is { ShipId: var activeShipId, SolarSystemId: var activeSystem } &&
                                 activeShipId == stored.Id && activeSystem == system)
                             {
@@ -1316,7 +1317,7 @@ private void OnReceived(SimMessage message)
                             }
                             if (!await _space.PlaceLaunchedShipAsync(
                                     stored.Id, stored.OwnerId, system, type, item.Position, item.Direction, CancellationToken.None,
-                                    boardable: item.Kind == SpaceItemKind.MaintenanceBayLaunchedShip))
+                                    boardable: boardable))
                                 _placed.TryRemove(item.ItemId, out _);
                             continue;
                         }

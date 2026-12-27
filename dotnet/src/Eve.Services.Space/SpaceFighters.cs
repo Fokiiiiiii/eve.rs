@@ -723,10 +723,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 return PyBool.False;
             throw MachoErrors.ThrowUserError(MessageOf(move));
         }
-        var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], call.Cancellation), id);
+        // Inventory has committed. Resolve the simulation order and any compensation even if the caller disconnects.
+        var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None), id);
         if (reason is null || reason.Length > 0)
         {
-            await _ships.ReleaseScoopedFighterAsync(characterId, shipId, id, system, call.Cancellation);
+            await _ships.ReleaseScoopedFighterAsync(characterId, shipId, id, system, CancellationToken.None);
             throw MachoErrors.ThrowUserError(reason ?? NoSimulationText);
         }
         _abandoned.TryRemove(id, out _);

@@ -1354,6 +1354,12 @@ public class SpaceContainerTests
         await restarted.RestoreAsync((int)system);
         Assert.Equal(spawnCount + 1, rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == launched.Id));
         Assert.Equal(spaceItem.Position, (await rig.SpaceItems.GetAsync(launched.Id))!.Position);
+
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
+        var bound = await rig.BindShipInSpaceAsync(flying.Session);
+        Assert.IsType<PyTuple>(await rig.ShipCallAsync(flying.Session, "Board", bound,
+            new PyLong(launched.Id), new PyLong(flying.Character.ShipId)));
+        Assert.Equal(launched.Id, flying.Session.GetInt("shipid"));
     }
 
     [PgFact]
@@ -1733,11 +1739,9 @@ public class SpaceContainerTests
         var stack = (await rig.Items.InContainerAsync(can)).Single();
         var before = (await rig.Items.GetAsync(stack.Id))!;
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
-            await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(
                 flying.Session, can, stack.Id, CancellationToken.None));
-
-        Assert.Equal("CustomNotify", UserError(error).Name);
         Assert.Equal(before, await rig.Items.GetAsync(stack.Id));
         Assert.Null(await rig.SpaceItems.GetAsync(stack.Id));
         Assert.DoesNotContain(rig.Sim.Heard.OfType<SimSpawn>(), spawn => spawn.Ship.ShipId == stack.Id);

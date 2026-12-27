@@ -37,7 +37,7 @@ public sealed partial class SpaceContainers
         }
         if (_space.IsInAbyssalRun(session))
         {
-            throw LaunchRefuse("Ship or container launch is not available in Abyssal Deadspace.");
+            throw new InvalidOperationException("Launch from a space container requires a non-Abyssal scene.");
         }
         if (_source is null)
         {
@@ -59,7 +59,7 @@ public sealed partial class SpaceContainers
                 if (_statics.Type(current.TypeId) is not { } retryType ||
                     !await EnsureLaunchedItemPlacedAsync(current, existing, retryType, cancellationToken))
                 {
-                    throw LaunchRefuse("The item could not be placed in space. Try again.");
+                    throw Unavailable();
                 }
                 await NotifyLaunchedItemAsync(session, current, sourceId, cancellationToken);
                 return;
@@ -83,13 +83,9 @@ public sealed partial class SpaceContainers
             if (!(isShip && before.Singleton && before.Quantity == 1) &&
                 !(isContainer && before.Quantity == 1))
             {
-                throw LaunchRefuse("Only an assembled ship or one container can be launched.");
+                throw new InvalidOperationException("The item is neither an assembled ship nor a single container.");
             }
-            var sourceRights = await _spaceItems.GetAsync(sourceId, cancellationToken);
-            if (!await MayTakeFromAsync(characterId, source, cancellationToken, sourceRights))
-            {
-                throw MachoErrors.ThrowUserError("SafetyActivated");
-            }
+            var theft = await WreckTheftAsync(session, characterId, source, cancellationToken);
 
             CommandReply pose;
             try
@@ -162,8 +158,13 @@ public sealed partial class SpaceContainers
                 if (secureContainer && !locked.Singleton)
                     await _items.MakeSingletonAsync(connection, transaction, itemId, cancellationToken);
                 await _spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
+                if (theft is not null)
+                    await theft(connection, transaction, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }
+
+            if (theft is not null && SyncCrimewatchAsync is { } sync)
+                await sync(characterId, CancellationToken.None);
 
             var launched = before with
             {
@@ -172,7 +173,7 @@ public sealed partial class SpaceContainers
                 Singleton = before.Singleton || secureContainer,
             };
             if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, cancellationToken))
-                throw LaunchRefuse("The item could not be placed in space. Try again.");
+                throw Unavailable();
 
             await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken);
         }
@@ -282,7 +283,7 @@ public sealed partial class SpaceContainers
             {
                 if (!await _space.PlaceLaunchedShipAsync(item.Id, item.OwnerId, spaceItem.SolarSystemId, type,
                         spaceItem.Position, spaceItem.Direction, cancellationToken,
-                        boardable: spaceItem.Kind == SpaceItemKind.MaintenanceBayLaunchedShip))
+                        boardable: true))
                 {
                     _placed.TryRemove(item.Id, out _);
                     return false;

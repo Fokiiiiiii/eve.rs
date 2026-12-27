@@ -46,7 +46,7 @@ public sealed partial class AbyssalHostFlowTests
             {
                 laser=await rig.Items.CreateAsync(c,tx,new NewItem(458,player.Data.CreatorCharacterId,player.Data.CreatorShipId,ItemFlags.HiSlot0,1,Singleton:true));
                 droneId=await rig.Items.CreateAsync(c,tx,new NewItem(2454,player.Data.CreatorCharacterId,player.Data.CreatorShipId,CharacterShips.DroneBayFlag,1,Singleton:true));
-                fighterId=await rig.Items.CreateAsync(c,tx,new NewItem(23055,other.Data.CreatorCharacterId,other.Data.CreatorShipId,159,9));
+                fighterId=await rig.Items.CreateAsync(c,tx,new NewItem(23055,other.Data.CreatorCharacterId,other.Data.CreatorShipId,CharacterShips.FighterBayFlag,9));
                 await rig.Items.CreateAsync(c,tx,new NewItem(246,player.Data.CreatorCharacterId,player.Data.CreatorShipId,ItemFlags.HiSlot0,1,Singleton:true));
                 await new Eve.Skills.PgSkillStore(rig.Source,rig.Schemas[2]).GrantAsync(c,tx,player.Data.CreatorCharacterId,
                     skillTypes.Select(type=>new Eve.Skills.CharacterSkill(type,5,0)));
@@ -68,6 +68,15 @@ public sealed partial class AbyssalHostFlowTests
             Assert.Equal(system,redPose.Value.SolarSystemId); Assert.Equal(system,bluePose.Value.SolarSystemId);
             Assert.NotNull(redPose.Value.Position); Assert.NotNull(bluePose.Value.Position);
             Assert.True(Math.Abs(redPose.Value.Position[0]-bluePose.Value.Position[0])<5000);
+
+            var loadFighter = new ServiceCall { Method = "LoadFightersToTube", Session = blueSession, Args = [new PyLong(fighterId), new PyInt(159)] };
+            Assert.Same(PyBool.True, await fighters.LoadFightersToTubeAsync(loadFighter));
+            var loadedFighter = Assert.Single(await rig.Ships.FightersOfShipAsync(other.Data.CreatorShipId), item => item.Flag == 159);
+            Assert.Equal(6, loadedFighter.Quantity);
+            var remainingFighter = await rig.Items.GetAsync(fighterId);
+            Assert.NotNull(remainingFighter);
+            Assert.Equal((other.Data.CreatorShipId, CharacterShips.FighterBayFlag, 3L),
+                (remainingFighter.LocationId, remainingFighter.Flag, remainingFighter.Quantity));
 
             await using (var seed = rig.Source.CreateCommand($"""
                 CREATE SCHEMA {schema};
@@ -171,7 +180,7 @@ public sealed partial class AbyssalHostFlowTests
             // Move a real squadron from its tube into the native scene; V2 reports its member count.
             var launchFighter = new ServiceCall { Method = "LaunchFightersFromTubes", Session = blueSession, Args = [new PyList([new PyInt(159)])] };
             Assert.Empty(Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(launchFighter)).Entries);
-            var launchedFighter = await rig.Items.GetAsync(fighterId);
+            var launchedFighter = await rig.Items.GetAsync(loadedFighter.Id);
             Assert.NotNull(launchedFighter); Assert.Equal(CharacterShips.InSpaceFlag, launchedFighter.Flag);
             long metricsGeneration;
             await using (var findGeneration = rig.Source.CreateCommand($"SELECT generation FROM {schema}.tournament_metrics_intents WHERE match_id=$1 AND state='active'"))
@@ -181,7 +190,8 @@ public sealed partial class AbyssalHostFlowTests
             var nativeFighter = await simulation.ReadTournamentMetricsV2Async(new(SimClient.NextRequestId(), SimSceneKey.SolarSystem(system),
                 matchId, metricsGeneration, Py.FileTimeFromUnixMs(matchStart), nativeRoster));
             Assert.Equal(SimTournamentMetricsStatus.Success, nativeFighter.Status);
-            Assert.Equal(9, Assert.Single(nativeFighter.Sample!.Pilots.SelectMany(x => x.Companions), x => x.ShipId == fighterId).Members);
+            var bluePilot = Assert.Single(nativeFighter.Sample!.Pilots, pilot => pilot.Pilot.CharacterId == other.Data.CreatorCharacterId && pilot.Pilot.Team == 1);
+            Assert.Equal(6, Assert.Single(bluePilot.Companions, companion => companion.ShipId == loadedFighter.Id).Members);
             var afterFighter = Assert.IsType<PyTuple>(await Invoke("GetFancyDetails", new PyLong(matchId)));
             Assert.Equal(blueValues[2], Assert.IsType<PyReal>(Assert.IsType<PyTuple>(afterFighter.Items[1]).Items[2]).Value, 5);
             // The loaded bay drone contributes to fitting DPS and continues to count once launched.

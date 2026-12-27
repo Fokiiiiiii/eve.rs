@@ -199,7 +199,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             return (item, false);
         }
-        if (IsCorporateHangarArray(item))
+        if (IsPosStorage(item))
         {
             await RequireCorporateHangarAccessAsync(session, item, cancellationToken);
             return (item, false);
@@ -273,8 +273,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (session.CharacterId is not { } characterId) return false;
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
             return IsInRewardWreckRoom(session, scope);
-        if (IsCorporateHangarArray(container))
-            return false; // Corporate withdrawals authorize each stack's division in the inventory transaction.
+        if (IsPosStorage(container))
+            return false; // POS withdrawals check ownership and permissions inside the inventory transaction.
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
@@ -290,7 +290,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
             return IsInRewardWreckRoom(session, scope);
-        if (IsCorporateHangarArray(container))
+        if (IsPosStorage(container))
         {
             await RequireCorporateHangarAccessAsync(session, container, cancellationToken);
             return true;
@@ -465,7 +465,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
-        if (IsCorporateHangarArray(container))
+        if (IsPosStorage(container))
             return await MoveCorporateHangarAsync(session, container, characterId, shipId, toShip,
                 [itemId], destinationFlag, quantity, cancellationToken);
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
@@ -562,10 +562,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var flag = destinationFlag ?? CargoFlag;
         if (destinationId != shipId)
         {
-            if ((flag is ContainerFlag or 122 or (>= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7))
+            if ((flag is ContainerFlag or 122 or ItemFlags.Hangar or ItemFlags.HiSlot0 or (>= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7))
                 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target)
             {
-                if (IsCorporateHangarArray(target.Item))
+                if (IsPosStorage(target.Item))
                     return await MoveCorporateHangarAsync(session, target.Item, characterId, shipId, false,
                         itemIds, destinationFlag, quantity, cancellationToken) > 0;
                 if (flag is ContainerFlag or 122 && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
@@ -592,7 +592,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
-        if (IsCorporateHangarArray(container))
+        if (IsPosStorage(container))
             return await MoveCorporateHangarAsync(session, container, characterId, shipId, true,
                 itemIds, flag, quantity, cancellationToken) > 0;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)

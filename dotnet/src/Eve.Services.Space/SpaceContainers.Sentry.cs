@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Eve.Inventory;
 using Eve.Ships;
 using Eve.Space;
 using Npgsql;
@@ -90,11 +91,10 @@ public sealed partial class SpaceContainers
                     {
                         var contents = await _items.InContainerAsync(module.DeployableId, cancellationToken);
                         await _statics.EnsureTypesAsync(contents.Select(item => item.TypeId), cancellationToken);
-                        var ammo = contents.Select(item => _statics.Type(item.TypeId)).FirstOrDefault(row => row?.CategoryId == 8);
+                        var ammo = contents.Where(item => item.Flag == ItemFlags.HiSlot0 && item.OwnerId == module.OwnerId)
+                            .Select(item => _statics.Type(item.TypeId)).FirstOrDefault(row => CharacterShips.BatteryAccepts(_statics, type, row));
                         if (ammo is not null)
                             damage = multiplier * new[] { 114, 116, 117, 118 }.Sum(attribute => ammo.Attributes.GetValueOrDefault(attribute));
-                        else if (type.Attributes.ContainsKey(64))
-                            damage = 100 * multiplier;
                     }
                     if (!await _sim.QueueOneWayAsync(new SimSentryBattery(module.DeployableId, system, batteryOnline ? towerId : 0,
                         damage > 0 ? cycle : 0, damage), cancellationToken).ConfigureAwait(false))

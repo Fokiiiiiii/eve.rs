@@ -1583,6 +1583,218 @@ public class ControlTowerHostTests
         Assert.Empty(Assert.IsType<PyList>(await host.BoundCallAsync(BoundOid(await OpenArrayAsync()), "List")).Items);
     }
 
+    [Fact]
+    public void Starbase_storage_matches_pinned_charge_bays()
+    {
+        // SDE 3720952, types and typeDogma. Missile launchers specify a group without a charge size.
+        var statics = new DogmaStatic([], [], []);
+        var rail = new TypeDef(16690, 449, 23, new Dictionary<int, double> { [604] = 85, [128] = 2, [38] = 120 }, []);
+        var medium = new TypeDef(230, 85, 8, new Dictionary<int, double> { [128] = 2, [161] = 0.0125 }, []);
+        var small = new TypeDef(222, 85, 8, new Dictionary<int, double> { [128] = 1, [161] = 0.0025 }, []);
+        var artillery = new TypeDef(16631, 426, 23, new Dictionary<int, double> { [604] = 83, [128] = 2 }, []);
+        var laser = new TypeDef(17167, 430, 23, new Dictionary<int, double> { [604] = 86, [128] = 2 }, []);
+        var launcher = new TypeDef(16222, 417, 23, new Dictionary<int, double> { [604] = 384 }, []);
+        var missile = new TypeDef(210, 384, 8, new Dictionary<int, double> { [161] = 0.015 }, []);
+        foreach (var battery in new[] { rail, artillery, laser, launcher })
+        {
+            Assert.Equal(ItemFlags.HiSlot0, CharacterShips.PosStorageFlag(battery));
+            Assert.Equal(battery == laser, CharacterShips.IsPosStorageBay(battery, 0));
+        }
+        Assert.True(CharacterShips.BatteryAccepts(statics, rail, medium));
+        Assert.False(CharacterShips.BatteryAccepts(statics, rail, small));
+        Assert.False(CharacterShips.BatteryAccepts(statics, artillery, medium));
+        Assert.True(CharacterShips.BatteryAccepts(statics, artillery, medium with { TypeId = 193, GroupId = 83 }));
+        Assert.True(CharacterShips.BatteryAccepts(statics, laser, new TypeDef(247, 86, 8, new Dictionary<int, double> { [128] = 2, [161] = 1 }, [])));
+        Assert.True(CharacterShips.BatteryAccepts(statics, launcher, missile));
+        Assert.Null(CharacterShips.PosStorageFlag(rail with { Attributes = new Dictionary<int, double>() }));
+        Assert.Equal(ItemFlags.CorpSAG1, CharacterShips.PosStorageFlag(new TypeDef(16216, 413, 23, new Dictionary<int, double>(), [])));
+    }
+
+    [PgFact]
+    public async Task Starbase_battery_loads_compatible_charges_and_reads_them_after_reopening()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var battery = await CreateStarbaseStorageAsync(rig, tower, 16690, 449);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        var compatible = await CreateStorageStackAsync(rig, 230, pilot, ship, ItemFlags.Cargo, 8);
+        var wrongGroup = await CreateStorageStackAsync(rig, 193, pilot, ship, ItemFlags.Cargo, 1);
+        var wrongSize = await CreateStorageStackAsync(rig, 222, pilot, ship, ItemFlags.Cargo, 1);
+        var flag = Py.Dict(("flag", new PyInt(ItemFlags.HiSlot0)));
+        var inventory = await OpenStarbaseInventoryAsync(rig, session, battery);
+
+        foreach (var wrong in new[] { wrongGroup, wrongSize })
+        {
+            await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", inventory,
+                [new PyLong(wrong), new PyLong(ship)], flag).AsTask());
+            Assert.Equal(ship, (await rig.Items.GetAsync(wrong))!.LocationId);
+        }
+
+        Assert.Equal(compatible, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(compatible), new PyLong(ship)], flag)));
+        Assert.Equal(432d, rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery).Damage);
+        var overflow = await CreateStorageStackAsync(rig, 230, pilot, ship, ItemFlags.Cargo, 9593);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(overflow), new PyLong(ship)], flag).AsTask());
+        Assert.Equal(ship, (await rig.Items.GetAsync(overflow))!.LocationId);
+
+        inventory = await OpenStarbaseInventoryAsync(rig, session, battery);
+        var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", inventory, [], flag));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items));
+        Assert.Equal(compatible, Events.Number(row.Fields().Single(field => field.Key == "itemID").Value));
+        var reload = await CreateStorageStackAsync(rig, 230, pilot, ship, ItemFlags.Cargo, 4);
+        Assert.IsType<PyBool>(await rig.InventoryCallAsync(session, "MultiAdd", inventory,
+            [new PyList([new PyLong(reload)]), new PyLong(ship)], flag));
+        Assert.Equal(12L, (await rig.Items.InContainerAsync(battery)).Sum(item => item.Quantity));
+
+        var shipInventory = await OpenStarbaseInventoryAsync(rig, session, ship);
+        await rig.InventoryCallAsync(session, "MultiAdd", shipInventory,
+            [new PyList([new PyLong(compatible), new PyLong(reload)]), new PyLong(battery)]);
+        Assert.Empty(await rig.Items.InContainerAsync(battery));
+        Assert.Equal(0d, rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery).Damage);
+        await rig.Deployed.SetTowerStateAsync(battery, "offline");
+        await OpenStarbaseInventoryAsync(rig, session, battery);
+        session.Set("corpid", new PyLong(TestCorporation + 1));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => OpenStarbaseInventoryAsync(rig, session, battery));
+        session.Set("corpid", new PyLong(TestCorporation));
+
+        session.Set("isCEO", PyBool.False);
+        session.Set("corprole", new PyLong(0));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => OpenStarbaseInventoryAsync(rig, session, battery));
+    }
+
+    [PgFact]
+    public async Task Starbase_laser_uses_only_the_active_crystal_and_lists_reserves_separately()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var battery = await CreateStarbaseStorageAsync(rig, tower, 17167, 430);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        var reserve = await CreateStorageStackAsync(rig, 247, pilot, ship, ItemFlags.Cargo, 3);
+        var active = await CreateStorageStackAsync(rig, 254, pilot, ship, ItemFlags.Cargo, 1);
+        var inventory = await OpenStarbaseInventoryAsync(rig, session, battery);
+        var storage = Py.Dict(("flag", new PyInt(0)));
+        var slot = Py.Dict(("flag", new PyInt(ItemFlags.HiSlot0)));
+        Assert.Equal(reserve, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(reserve), new PyLong(ship)], storage)));
+        Assert.Equal(0d, rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery).Damage);
+        Assert.Equal(active, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(active), new PyLong(ship)], slot)));
+        Assert.True(rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery).Damage > 0);
+        var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", inventory, [], storage));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items));
+        Assert.Equal(reserve, Events.Number(row.Fields().Single(field => field.Key == "itemID").Value));
+    }
+
+    [PgFact]
+    public async Task Starbase_assembly_array_deposits_and_withdraws_from_a_corporate_division()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var array = await CreateStarbaseStorageAsync(rig, tower, 24658, 397);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        const int division = ItemFlags.CorpSAG2;
+        var cargo = await CreateStorageStackAsync(rig, 34, pilot, ship, ItemFlags.Cargo, 3);
+        var inventory = await OpenStarbaseInventoryAsync(rig, session, array);
+        var shipInventory = await OpenStarbaseInventoryAsync(rig, session, ship);
+        var flag = Py.Dict(("flag", new PyInt(division)));
+
+        Assert.Equal(cargo, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(cargo), new PyLong(ship)], flag)));
+        var deposited = Assert.IsType<Item>(await rig.Items.GetAsync(cargo));
+        Assert.Equal((array, TestCorporation, division), (deposited.LocationId, deposited.OwnerId, deposited.Flag));
+
+        await rig.Deployed.SetTowerStateAsync(array, "offline");
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "List", inventory, [], flag).AsTask());
+        await rig.Deployed.SetTowerStateAsync(array, "online");
+        rig.Sim.MeasureAnswer = 100_000;
+        rig.Sim.PositionAnswers[tower] = [0, 0, 0];
+        rig.Sim.PositionAnswers[ship] = [100_000, 0, 0];
+        var far = await Assert.ThrowsAsync<MachoWrappedException>(() => OpenStarbaseInventoryAsync(rig, session, array));
+        Assert.Equal("TargetTooFar", far.Error.UserErrorMessage);
+        rig.Sim.MeasureAnswer = 0;
+        session.Set("isCEO", PyBool.False);
+        session.Set("corprole", new PyLong(1L << 21));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", shipInventory,
+            [new PyLong(cargo), new PyLong(array)]).AsTask());
+        session.Set("corprole", new PyLong((1L << 21) | (1L << 14)));
+
+        Assert.Equal(cargo, Events.Number(await rig.InventoryCallAsync(session, "Add", shipInventory,
+            [new PyLong(cargo), new PyLong(array)])));
+        var withdrawn = Assert.IsType<Item>(await rig.Items.GetAsync(cargo));
+        Assert.Equal((ship, pilot, ItemFlags.Cargo), (withdrawn.LocationId, withdrawn.OwnerId, withdrawn.Flag));
+    }
+
+    [PgFact]
+    public async Task Starbase_personal_hangar_lists_and_transfers_only_the_current_pilots_items()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var (other, _) = await PilotWithItemsAsync(rig, [], LowSecSystem, account: 2, name: nameof(ItemFlags.Hangar), sessionId: 2);
+        var array = await CreateStarbaseStorageAsync(rig, tower, 33149, 1212);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        session.Set("isCEO", PyBool.False);
+        session.Set("corprole", new PyLong(0));
+        var own = await CreateStorageStackAsync(rig, 34, pilot, ship, ItemFlags.Cargo, 2);
+        // The other pilot fills a full 50,000 m³ allocation without using any of this pilot's space.
+        var foreign = await CreateStorageStackAsync(rig, 34, other.CharacterId!.Value, array, ItemFlags.Hangar, 5_000_000);
+
+        var inventory = await OpenStarbaseInventoryAsync(rig, session, array);
+        var shipInventory = await OpenStarbaseInventoryAsync(rig, session, ship);
+        var flag = Py.Dict(("flag", new PyInt(ItemFlags.Hangar)));
+        Assert.Equal(own, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
+            [new PyLong(own), new PyLong(ship)], flag)));
+        Assert.Equal(pilot, (await rig.Items.GetAsync(own))!.OwnerId);
+        var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", inventory, [], flag));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items));
+        Assert.Equal(own, Events.Number(row.Fields().Single(field => field.Key == "itemID").Value));
+
+        var otherInventory = await OpenStarbaseInventoryAsync(rig, other, array);
+        var otherRows = Assert.IsType<PyList>(await rig.InventoryCallAsync(other, "List", otherInventory, []));
+        var otherRow = Assert.IsType<PyPackedRow>(Assert.Single(otherRows.Items));
+        Assert.Equal(foreign, Events.Number(otherRow.Fields().Single(field => field.Key == "itemID").Value));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", shipInventory,
+            [new PyLong(foreign), new PyLong(array)]).AsTask());
+        Assert.Equal(array, (await rig.Items.GetAsync(foreign))!.LocationId);
+        Assert.Equal(own, Events.Number(await rig.InventoryCallAsync(session, "Add", shipInventory,
+            [new PyLong(own), new PyLong(array)])));
+        Assert.Equal(ship, (await rig.Items.GetAsync(own))!.LocationId);
+    }
+
+    private static async Task<string> OpenStarbaseInventoryAsync(Rig rig, ClientSession session, long id) =>
+        Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [new PyLong(id), new PyInt(0)]));
+
+    private static async Task<long> CreateStarbaseStorageAsync(Rig rig, long towerId, int typeId, int groupId)
+    {
+        var tower = (await rig.Deployed.GetAsync(towerId))!;
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(typeId, tower.OwnerId,
+            tower.SolarSystemId, CharacterShips.InSpaceFlag, 1, true));
+        await rig.Deployed.SaveAsync(connection, transaction, tower with
+        {
+            DeployableId = id, Kind = SpaceContainers.StarbaseModuleKind, TypeId = typeId,
+            GroupId = groupId, Name = "", ControlTowerId = towerId,
+        });
+        await rig.Deployed.SetTowerStateAsync(connection, transaction, id, "online");
+        await transaction.CommitAsync();
+        rig.Sim.MeasureAnswer = 0;
+        return id;
+    }
+
+    private static async Task<long> CreateStorageStackAsync(Rig rig, int typeId, long owner, long location, int flag, long quantity)
+    {
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(typeId, owner, location, flag, quantity));
+        await transaction.CommitAsync();
+        return id;
+    }
+
     [PgFact]
     public async Task PosMgr_saved_usage_permissions_control_POS_inventory_over_registered_host_wire()
     {

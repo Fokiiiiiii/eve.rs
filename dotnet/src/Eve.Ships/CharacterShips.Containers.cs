@@ -1,4 +1,5 @@
 using Eve.Dogma;
+using Eve.Fitting;
 using Eve.Inventory;
 using Npgsql;
 
@@ -15,6 +16,30 @@ public sealed partial class CharacterShips
     public const int CargoContainerTypeId = 23;
     public const int PosShipMaintenanceArrayGroup = 363;
     public const int PosCorporateHangarArrayGroup = 471;
+    private const int PosAssemblyArrayGroup = 397;
+    private const int PosLaboratoryGroup = 413;
+    private const int PosPersonalHangarGroup = 1212;
+    public const int PosLaserBatteryGroup = 430;
+
+    // The initial inventory flag from invControllers.py. Only lasers have a second, reserve bay.
+    public static int? PosStorageFlag(TypeDef? type) => type switch
+    {
+        { CategoryId: 23, GroupId: PosCorporateHangarArrayGroup or PosAssemblyArrayGroup or PosLaboratoryGroup } => ItemFlags.CorpSAG1,
+        { CategoryId: 23, GroupId: PosPersonalHangarGroup } => ItemFlags.Hangar,
+        { CategoryId: 23 } when AmmoRules.ChargeGroupAttributes.Any(id => type.Attributes.GetValueOrDefault(id) > 0) => ItemFlags.HiSlot0,
+        _ => null,
+    };
+
+    public static bool IsPosStorageBay(TypeDef type, int flag) => PosStorageFlag(type) switch
+    {
+        ItemFlags.CorpSAG1 => flag is >= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7,
+        ItemFlags.Hangar => flag == ItemFlags.Hangar,
+        ItemFlags.HiSlot0 => flag == ItemFlags.HiSlot0 || type.GroupId == PosLaserBatteryGroup && flag == ContainerFlag,
+        _ => false,
+    };
+
+    public static bool BatteryAccepts(DogmaStatic statics, TypeDef battery, TypeDef? charge) =>
+        charge is { CategoryId: 8 } && AmmoRules.Capacity(statics, battery, charge) > 0;
 
     /// <summary>The flag what is in a can (or a wreck) is kept under.</summary>
     public const int ContainerFlag = 0;
@@ -232,7 +257,8 @@ public sealed partial class CharacterShips
             return null;
         await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
         if (statics.Type(container.TypeId) is not { } type ||
-            !IsCargoContainerType(type) && type.GroupId is not (1246 or 1250) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup or PosCorporateHangarArrayGroup })
+            !IsCargoContainerType(type) && type.GroupId is not (1246 or 1250) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup } &&
+            PosStorageFlag(type) != ItemFlags.CorpSAG1)
             return null;
         var capacity = statics.AttributeId("capacity") is { } attribute
             ? type.Attributes.GetValueOrDefault(attribute, 0)
@@ -479,9 +505,8 @@ public sealed partial class CharacterShips
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> authorize,
         Func<int, bool> mayTakeFromDivision, CancellationToken token)
     {
-        if (quantity is <= 0 || (deposit
-            ? flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7
-            : !IsShipHoldFlag(flag)))
+        if (quantity is <= 0 || statics.Type(array.TypeId) is not { } type ||
+            (deposit ? !IsPosStorageBay(type, flag) : !IsShipHoldFlag(flag)))
             return new NothingHappened();
 
         await using var connection = await source.OpenConnectionAsync(token);
@@ -497,10 +522,12 @@ public sealed partial class CharacterShips
             locked.TypeId != array.TypeId || locked.OwnerId != array.OwnerId || locked.LocationId != array.LocationId)
             return new NothingHappened();
 
+        var storageOwner = type.GroupId == PosPersonalHangarGroup ? characterId : array.OwnerId;
         return await MoveSpaceHoldBatchAsync(connection, transaction, active, ids,
-            deposit ? shipId : array.Id, deposit ? array.OwnerId : characterId, flag, quantity,
+            deposit ? shipId : array.Id, deposit ? storageOwner : characterId, flag, quantity,
             item => deposit ? item.OwnerId == characterId && IsJettisonable(item.Flag)
-                : item.OwnerId == array.OwnerId && mayTakeFromDivision(item.Flag),
+                : item.OwnerId == storageOwner && IsPosStorageBay(type, item.Flag) &&
+                    (PosStorageFlag(type) != ItemFlags.CorpSAG1 || mayTakeFromDivision(item.Flag)),
             token, storage: deposit ? locked : null, transferContainerContents: true);
     }
 
@@ -578,12 +605,29 @@ public sealed partial class CharacterShips
         }
         // Capacity is checked once for the units that will actually move, before any stack is changed.
         var movingBatch = batch.Select(item => item with { Quantity = MovingQuantity(item) }).ToArray();
-        var full = storage is null
-            ? await RefuseWhatDoesNotFitTogetherAsync(destination, movingBatch, destinationFlag, cancellationToken)
-            : await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId,
-                statics.Type(storage.TypeId)?.Attributes.GetValueOrDefault(statics.AttributeId("capacity") ?? 38) ?? 0,
-                await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken),
-                movingBatch, destinationFlag, cancellationToken);
+        ShipRefused? full;
+        if (storage is null)
+            full = await RefuseWhatDoesNotFitTogetherAsync(destination, movingBatch, destinationFlag, cancellationToken);
+        else
+        {
+            var type = statics.Type(storage.TypeId)!;
+            // Corporate divisions share capacity. Each pilot's personal hangar and each charge bay have their own.
+            var storageFlag = PosStorageFlag(type);
+            var contents = storageFlag == ItemFlags.CorpSAG1
+                ? await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken)
+                : await items.LockInLocationFlagRangeAsync(connection, transaction, storage.Id, owner, destinationFlag, destinationFlag, cancellationToken);
+            if (storageFlag == ItemFlags.HiSlot0)
+            {
+                var active = destinationFlag == ItemFlags.HiSlot0;
+                var mixed = active && contents.Concat(movingBatch).Any(item => item.TypeId != movingBatch[0].TypeId);
+                var extraCrystal = active && type.GroupId == PosLaserBatteryGroup &&
+                    (contents.Count != 0 || movingBatch.Length != 1 || movingBatch[0].Quantity != 1);
+                if (mixed || extraCrystal || movingBatch.Any(item => !BatteryAccepts(statics, type, statics.Type(item.TypeId))))
+                    return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: movingBatch[0].TypeId, ShipTypeId: type.TypeId);
+            }
+            full = await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId, type.Attributes.GetValueOrDefault(AmmoRules.CapacityAttribute),
+                contents, movingBatch, destinationFlag, cancellationToken);
+        }
         if (full is not null)
             return full;
         var stacks = new List<ItemChanged>();

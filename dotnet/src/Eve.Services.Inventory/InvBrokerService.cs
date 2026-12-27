@@ -589,9 +589,12 @@ public sealed partial class InvBrokerService(
         {
             if (!await space.MayViewFromAsync(session, container, cancellationToken))
                 return [];
-            if (statics.Type(container.TypeId) is { CategoryId: 23, GroupId: CharacterShips.PosCorporateHangarArrayGroup })
-                return await RowsAsync(contents.Where(item => item.OwnerId == container.OwnerId &&
-                    space.MayViewCorporateHangarDivision(session, item.Flag)), cancellationToken);
+            if (statics.Type(container.TypeId) is { } type && CharacterShips.PosStorageFlag(type) is { } storageFlag)
+            {
+                var owner = storageFlag == ItemFlags.Hangar ? character : container.OwnerId;
+                return await RowsAsync(contents.Where(item => item.OwnerId == owner && CharacterShips.IsPosStorageBay(type, item.Flag) &&
+                    (storageFlag != ItemFlags.CorpSAG1 || space.MayViewCorporateHangarDivision(session, item.Flag))), cancellationToken);
+            }
             // Older tractors stored their cargo with the same flag as wreck contents.
             if (statics.Type(container.TypeId)?.GroupId == MobileTractorUnitGroup)
                 return await RowsAsync(contents.Select(item => item.Flag == CharacterShips.ContainerFlag
@@ -881,8 +884,7 @@ public sealed partial class InvBrokerService(
         }
         return await space.OpenAsync(call.Session, id, call.Cancellation) is { } container
             ? Bind(new Context(Kind.Container, container.Id, 0,
-                statics.Type(container.TypeId) is { CategoryId: 23, GroupId: CharacterShips.PosCorporateHangarArrayGroup }
-                    ? ItemFlags.CorpSAG1 : CharacterShips.ContainerFlag)
+                CharacterShips.PosStorageFlag(statics.Type(container.TypeId)) ?? CharacterShips.ContainerFlag)
             {
                 SpaceContainerAtBind = container,
             }, call.Session)
@@ -931,7 +933,8 @@ public sealed partial class InvBrokerService(
                 var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
                 contents = contents.Where(row => roots.LocationIds.Contains(row.LocationId)).ToArray();
             }
-            if (flag is null && context.SpaceContainerAtBind is { } tower && statics.Type(tower.TypeId)?.GroupId == 365 &&
+            if (flag is null && context.SpaceContainerAtBind is { } module &&
+                statics.Type(module.TypeId)?.GroupId is 365 or CharacterShips.PosLaserBatteryGroup &&
                 (call.Kwarg("flag") ?? call.Arg(0)) is { } requestedBay && IdOf(requestedBay) == CharacterShips.ContainerFlag)
                 flag = CharacterShips.ContainerFlag;
             var chosen = flag is { } f ? contents.Where(r => r.Flag == f).ToList() : [.. contents];
@@ -1535,12 +1538,20 @@ public sealed partial class InvBrokerService(
                 return KeyVal(tower.Attributes.GetValueOrDefault(bay == 122 ? 1233 : 38),
                     await ships.VolumeOfAsync(contents.Where(item => item.Flag == bay), call.Cancellation));
             }
-            if (space is not null && space.IsInSpace(call.Session) &&
-                statics.Type(container.TypeId) is
-                    { CategoryId: 23, GroupId: CharacterShips.PosShipMaintenanceArrayGroup or CharacterShips.PosCorporateHangarArrayGroup })
+            if (space is not null && space.IsInSpace(call.Session) && statics.Type(container.TypeId) is { CategoryId: 23 } type &&
+                (type.GroupId == CharacterShips.PosShipMaintenanceArrayGroup || CharacterShips.PosStorageFlag(type) is not null))
             {
                 if (!await space.MayViewFromAsync(call.Session, container, call.Cancellation))
                     return None;
+                if (CharacterShips.PosStorageFlag(type) is ItemFlags.Hangar or ItemFlags.HiSlot0)
+                {
+                    var bay = IdOf(call.Kwarg("flag") ?? call.Arg(0) ?? None) == 0 ? CharacterShips.ContainerFlag : flag ?? (int)context.FlagId;
+                    if (!CharacterShips.IsPosStorageBay(type, bay)) return KeyVal(0, 0);
+                    var owner = bay == ItemFlags.Hangar ? character : container.OwnerId;
+                    var contents = await items.InLocationAsync(container.Id, owner, call.Cancellation);
+                    return KeyVal(type.Attributes.GetValueOrDefault(38),
+                        await ships.VolumeOfAsync(contents.Where(item => item.Flag == bay), call.Cancellation));
+                }
             }
             else if (container.OwnerId != character &&
                 !await CanAccessCorporationItemAsync(call.Session, container, CorporationHangarOperation.Query, call.Cancellation))
@@ -1845,6 +1856,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 return await space.MoveAsync(call.Session, itemId, source, context.ItemId, quantity,
                     CharacterShips.FleetHangarFlag, call.Cancellation) is { } deposited ? InventoryWire.Id(deposited) : None;
             }
+            if (context.SpaceContainerAtBind is { } module && CharacterShips.PosStorageFlag(statics.Type(module.TypeId)) is not null)
+            {
+                var bay = flagValue is not null && IdOf(flagValue) == 0 ? CharacterShips.ContainerFlag : flag;
+                return await space.MoveAsync(call.Session, itemId, source, context.ItemId, quantity, bay, call.Cancellation) is { } stored
+                    ? InventoryWire.Id(stored) : None;
+            }
             if (await TryDepotMoveAsync(call, context, source, [itemId], flag, quantity, bulk: false) is { } refitted)
                 return refitted;
             if (context.Kind == Kind.Ship && flag == CharacterShips.DroneBayFlag)
@@ -2073,8 +2090,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                 ? PyBool.True : None;
         }
         if (context.Kind == Kind.Container && space?.IsInSpace(call.Session) == true &&
-            context.SpaceContainerAtBind is { } array && statics.Type(array.TypeId) is
-                { CategoryId: 23, GroupId: CharacterShips.PosCorporateHangarArrayGroup })
+            context.SpaceContainerAtBind is { } array && CharacterShips.PosStorageFlag(statics.Type(array.TypeId)) is not null)
         {
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) == true
                 ? PyBool.True : None;

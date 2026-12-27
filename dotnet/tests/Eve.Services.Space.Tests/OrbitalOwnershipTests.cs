@@ -18,7 +18,7 @@ namespace Eve.Services.Space.Tests;
 public sealed class OrbitalOwnershipTests
 {
     private const int SystemId = 30_000_021;
-    private const long PlanetId = 40_013_231;
+    private const long PlanetId = 40_001_495;
 
     [PgFact]
     public async Task Bound_sovereignty_hub_transfer_requires_current_alliance_director_and_restores_committed_owner()

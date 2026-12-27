@@ -80,17 +80,25 @@ public sealed class SpaceFightersTests
         Assert.Equal("None of the selected fighters is in space.", movement.Error.UserErrorMessage);
     }
 
-    [PgFact]
-    public async Task A_scoop_is_refused_for_the_cargo_hold_before_the_squadron_is_looked_at()
+    [Fact]
+    public async Task Fighter_scoop_routes_cargo_and_fleet_hangar_to_the_squadron_lookup()
     {
-        await using var rig = await Rig.CreateAsync();
-        var pilot = await rig.NewCharacterAsync("Fighter Pilot");
-        var session = await rig.SessionAsync(pilot);
-        var fighters = new SpaceFighters(new FakeSim(), rig.Ships, rig.Statics, _ => null);
+        var session = new ClientSession { CharacterId = 1 };
+        session.Set("shipid", new PyInt(2));
+        var sim = new FakeSim();
+        using var fighters = new SpaceFighters(sim, null!, null!, _ => null);
+        IService service = new FighterMgrService { Provider = fighters };
 
-        var cargo = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            fighters.CmdScoopAbandonedFighterFromSpaceAsync(Call("CmdScoopAbandonedFighterFromSpace", session, new PyInt(NoSquadron), new PyInt(5))).AsTask());
+        foreach (var flag in new[] { Eve.Ships.CharacterShips.CargoFlag, Eve.Ships.CharacterShips.FleetHangarFlag })
+        {
+            var result = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
+                "CmdScoopAbandonedFighterFromSpace", session, new PyInt(NoSquadron), new PyInt(flag))).AsTask());
+            Assert.Equal("That fighter is not in space.", result.Error.UserErrorMessage);
+        }
 
-        Assert.Equal("A fighter can only be scooped into the fighter bay or a launch tube.", cargo.Error.UserErrorMessage);
+        var answer = await service.CallAsync(Call("CmdScoopAbandonedFighterFromSpace", session,
+            new PyInt(NoSquadron), new PyInt(Eve.Ships.CharacterShips.DroneBayFlag)));
+        Assert.Equal(PyBool.False, answer);
+        Assert.Empty(sim.Heard);
     }
 }

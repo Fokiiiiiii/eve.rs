@@ -21,7 +21,7 @@ namespace Eve.Services.Space;
 /// The abilities of a squadron run in the simulation as effects built from its type (<see cref="FighterAbilityEffects"/>). Their charges and cooldowns are
 /// kept on the squadron's item, so they survive a restart; a squadron that is out in space when its pilot enters space again is taken up again
 /// (<see cref="RebuildAsync"/>). A squadron lost (destroyed) is removed from the database and its pilot is told. The scoop of an abandoned squadron takes
-/// it back into the bay or a tube (ADR 0015). Launch bomb is refused with its blocker.
+/// it back into a supported hold or tube (ADR 0015). Launch bomb is refused with its blocker.
 /// </summary>
 public sealed class SpaceFighters : ISpaceFighters, IDisposable
 {
@@ -29,7 +29,6 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private const long Junkyard = 6;
     private const string NoShipText = "Your ship could not be found.";
     private const string NotInSpaceText = "That fighter is not in space.";
-    private const string NotInBayOrTubeText = "A fighter can only be scooped into the fighter bay or a launch tube.";
     private const string EmptyTubeText = "That launch tube is empty.";
     private const string StillOutText = "That launch tube's squadron is still in space.";
     private const string NoSimulationText = "The space simulation is not running, so fighter squadrons cannot go out.";
@@ -692,14 +691,15 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         return PyBool.True;
     }
 
-    /// <summary>A squadron in space cannot be scooped back yet (the simulation has no scoop); a squadron out of space says so.</summary>
+    /// <summary>Recovers an abandoned squadron into the requested hold or launch tube after the simulation accepts the scoop.</summary>
     public async ValueTask<PyValue> CmdScoopAbandonedFighterFromSpaceAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
         var flag = (int)IdOf(call.Arg(1));
-        if (!IsFighterSlot(flag))
+        if (flag is not (CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag or CharacterShips.FighterBayFlag)
+            && !FighterTubes.IsTube(flag))
         {
-            throw MachoErrors.ThrowUserError(NotInBayOrTubeText);
+            return PyBool.False;
         }
         var id = IdOf(call.Arg(0));
         if (_sim is null)
@@ -719,6 +719,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var move = await _ships.ScoopFighterAsync(characterId, shipId, id, system, flag, call.Cancellation);
         if (!move.Accepted)
         {
+            if (move.Refusal == FighterMoveRefusal.BayFull && flag is CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag)
+                return PyBool.False;
             throw MachoErrors.ThrowUserError(MessageOf(move));
         }
         var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], call.Cancellation), id);
@@ -1309,9 +1311,6 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     }
 
     private static long? ShipOf(ClientSession session) => session.GetInt("shipid");
-
-    /// <summary>A fighter bay or launch tube: the bay (158) and the five tubes (159 to 163) hold squadrons.</summary>
-    private static bool IsFighterSlot(int flag) => flag == CharacterShips.FighterBayFlag || FighterTubes.IsTube(flag);
 
     /// <summary>The tube's state notice: the state name, then the times (none for a state without a timer) and no error.</summary>
     private static void NotifyTubeState(ClientSession session, int tubeFlag, string state) =>

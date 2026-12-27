@@ -276,6 +276,41 @@ public sealed class SpaceFightersRemainderTests
         Assert.Empty(Assert.IsType<PyList>(state[1]).Items);
     }
 
+    [PgFact]
+    public async Task Abandoned_fighters_scoop_into_the_selected_cargo_or_fleet_hold_after_a_simulation_retry()
+    {
+        const int orca = 28_606;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: orca);
+        var session = await rig.SessionAsync(pilot);
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        IService service = new FighterMgrService { Provider = fighters };
+
+        foreach (var flag in new[] { CharacterShips.CargoFlag, CharacterShips.FleetHangarFlag })
+        {
+            var fighterId = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 1);
+            await fighters.RebuildAsync(session, pilot.CharacterId);
+            var call = Call("CmdScoopAbandonedFighterFromSpace", session, new PyLong(fighterId), new PyInt(flag));
+
+            sim.FighterAnswer = (_, command, _, ids) => new CommandReply(true, 0, null)
+            {
+                Fighters = [.. ids.Select(id => new SimFighterResult(id, command == SimFighterOrders.Scoop ? "TOO_FAR" : ""))],
+            };
+            var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(call).AsTask());
+            Assert.Equal("That fighter is too far away to be scooped back into your ship.", refused.Error.UserErrorMessage);
+            var released = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
+            Assert.Equal(((long)SolarSystem, CharacterShips.InSpaceFlag), (released.LocationId, released.Flag));
+            Assert.DoesNotContain(Events.Of(session), notice => notice.Name == "OnItemChange");
+
+            sim.FighterAnswer = null;
+            Assert.Equal(PyBool.True, await service.CallAsync(call));
+            var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
+            Assert.Equal((pilot.ShipId, flag), (recovered.LocationId, recovered.Flag));
+            Assert.Contains(Events.Of(session), notice => notice.Name == "OnItemChange");
+        }
+    }
+
     /// <summary>The state a squadron keeps on its item: the ship it came from, and its ability slots (charges and cooldown end in Unix milliseconds).</summary>
     private static string StateOf(long ship, params (int Slot, int? Charges, long CooldownUntilMs)[] slots) => JsonSerializer.Serialize(new
     {

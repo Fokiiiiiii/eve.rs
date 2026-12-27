@@ -245,13 +245,12 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>
-    /// A squadron let go in space is scooped back into its ship: into the fighter bay (when the bay has the volume for it) or into a launch tube (as a
-    /// load does: the tube must be free and take the squadron's class). The simulation is asked afterwards; <see cref="ReleaseScoopedFighterAsync"/> puts it back
-    /// when the simulation refuses.
+    /// A squadron let go in space returns to the requested hold if there is room, or to a free launch tube that accepts its class.
+    /// <see cref="ReleaseScoopedFighterAsync"/> puts it back in space if the simulation refuses the scoop.
     /// </summary>
     public async Task<FighterMove> ScoopFighterAsync(long characterId, long shipId, long fighterId, int solarSystemId, int flag, CancellationToken cancellationToken = default)
     {
-        if (flag != FighterBayFlag && !FighterTubes.IsTube(flag))
+        if (flag is not (CargoFlag or FleetHangarFlag or FighterBayFlag) && !FighterTubes.IsTube(flag))
         {
             return new(FighterMoveRefusal.NoSuchTube);
         }
@@ -289,7 +288,7 @@ public sealed partial class CharacterShips
         }
         else
         {
-            var room = await RoomAsync(characterId, shipId, FighterBayFlag, cancellationToken);
+            var room = await RoomAsync(characterId, shipId, flag, cancellationToken);
             var free = room?.Free ?? 0;
             var required = ItemVolumes.Of(fighter, squadron.GroupId, ItemVolumeOf(squadron), squadron.PackagedVolume);
             if (required > free + RoomTolerance)

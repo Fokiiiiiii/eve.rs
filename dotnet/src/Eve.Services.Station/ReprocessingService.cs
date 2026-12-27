@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using Eve.Inventory;
 using Eve.Macho;
+using Eve.Market;
 using Eve.Marshal;
 using Eve.Relations;
 using Eve.Sde;
@@ -250,7 +251,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
             foreach (var id in requested)
                 facility.Quotes[id] = default;
             foreach (var (item, quote) in plan.Lines)
-                facility.Quotes[item.Id] = new(quote.QuantityToProcess, (decimal)quote.TotalIskCost);
+                facility.Quotes[item.Id] = new(quote.QuantityToProcess, MarketRules.ToWalletAmount(quote.TotalIskCost));
             return reply;
         }
         finally
@@ -310,7 +311,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         {
             if (!facility.Quotes.TryGetValue(item.Id, out var terms)) continue;
             quotedCost += terms.Cost;
-            currentCost += (decimal)quote.TotalIskCost;
+            currentCost += MarketRules.ToWalletAmount(quote.TotalIskCost);
         }
         if (currentCost > quotedCost)
             throw Notify("The reprocessing cost has increased. Reopen the reprocessing window to review a new quote.");
@@ -422,11 +423,11 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         {
             try
             {
-                await wallets.AdjustAsync(connection, transaction, character, -(decimal)totalCost, plan.TaxRecipient, ReprocessingTaxRefType,
+                await wallets.AdjustAsync(connection, transaction, character, -totalCost, plan.TaxRecipient, ReprocessingTaxRefType,
                     "Reprocessing tax", now, operation + ":tax", call.Cancellation, referenceId: facility.Id).ConfigureAwait(false);
                 if (facility.IsStructure)
                 {
-                    await wallets.AdjustAsync(connection, transaction, new WalletAccount(plan.TaxRecipient, IskAccount), (decimal)totalCost,
+                    await wallets.AdjustAsync(connection, transaction, new WalletAccount(plan.TaxRecipient, IskAccount), totalCost,
                         character, CorporationTransactionTaxRefType, "Reprocessing tax income", now, operation + ":owner-credit",
                         "reprocessing-owner-credit", call.Cancellation, facility.Id).ConfigureAwait(false);
                 }
@@ -501,7 +502,7 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         IReadOnlyDictionary<int, double> Efficiencies, IReadOnlyList<(Item Item, ReprocessingRules.Quote Quote)> Lines,
         IReadOnlyDictionary<long, IReadOnlyList<ReprocessingRules.Quote>> Oversized)
     {
-        public double TotalCost => Lines.Sum(l => l.Quote.TotalIskCost);
+        public decimal TotalCost => Lines.Sum(l => MarketRules.ToWalletAmount(l.Quote.TotalIskCost));
     }
 
     private async Task<Dictionary<long, Item>> LockConsumedContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

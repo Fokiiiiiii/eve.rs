@@ -30,6 +30,7 @@ internal sealed class FixedReprocessingData : IReprocessingData
     public const int Tritanium = 34;
 
     public ReprocessingTypeInfo? ExtraType { get; set; }
+    public double TritaniumPrice { get; set; } = 5.0;
 
     public Task<IReadOnlyDictionary<int, ReprocessingTypeInfo>> TypesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyDictionary<int, ReprocessingTypeInfo>>(typeIds.Where(id => id == Veldspar || id == ExtraType?.TypeId)
@@ -39,7 +40,7 @@ internal sealed class FixedReprocessingData : IReprocessingData
         Task.FromResult<IReadOnlyDictionary<int, double>>(new Dictionary<int, double>());
 
     public Task<IReadOnlyDictionary<int, double>> AdjustedPricesAsync(IReadOnlyCollection<int> typeIds, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyDictionary<int, double>>(typeIds.Where(id => id == Tritanium).ToDictionary(id => id, _ => 5.0));
+        Task.FromResult<IReadOnlyDictionary<int, double>>(typeIds.Where(id => id == Tritanium).ToDictionary(id => id, _ => TritaniumPrice));
 
     public Task<double> StationEfficiencyAsync(long stationId, CancellationToken cancellationToken) => Task.FromResult(0.5);
 }
@@ -472,6 +473,44 @@ public sealed class ReprocessingServiceTests
         var taxJournal = Assert.Single(await rig.Transactions.JournalAsync(Character), entry => entry.RefTypeId == ReprocessingService.ReprocessingTaxRefType);
         Assert.Equal(ReprocessingRig.StationOwner, taxJournal.CounterpartyId);
         Assert.Equal((long?)ReprocessingRig.Station, taxJournal.ReferenceId);
+    }
+
+    [ReprocessingPgFact]
+    public async Task Reprocessing_debits_the_sum_of_quoted_cents_for_large_batches()
+    {
+        await using var rig = await ReprocessingRig.CreateAsync();
+        const long station = ReprocessingRig.Station;
+        const decimal initial = 11_000_000_000_000m;
+        rig.Data.TritaniumPrice = 100_000.03;
+        await rig.OpenWalletAsync(Character, initial);
+        var first = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 500_000_000);
+        var second = await rig.CreateAsync(Character, station, ItemFlags.Hangar, FixedReprocessingData.Veldspar, 500_000_100);
+        var selection = Ids1(first, second);
+        IService service = rig.Service();
+        var session = Session(Character, station);
+
+        var bound = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject", Session = session,
+            Args = [new PyLong(station), Py.Tuple(new PyStr("GetQuotes"), Py.Tuple(selection, new PyInt(0)), PyNone.Instance)],
+        }));
+        var bind = Assert.IsType<PySubStream>(Assert.IsType<PySubStruct>(bound.Items[0]).Value);
+        var oid = Assert.IsType<PyStr>(Assert.IsType<PyTuple>(bind.Decoded).Items[0]).Value;
+        var quotes = Assert.IsType<PyDict>(Assert.IsType<PyList>(bound.Items[1]).Items[2]).Entries;
+        var costs = quotes.Select(row => ((PyDict)((PyObject)row.Value).Args).Entries
+            .Single(field => field.Key == new PyStr("totalISKCost")).Value).Cast<PyReal>();
+        Assert.Equal(new[] { 5_187_501_556_250d, 5_187_502_591_250.31d }, costs.Select(cost => cost.Value).Order());
+
+        await service.CallAsync(new ServiceCall
+        {
+            Method = "Reprocess", BoundObjectId = oid, Session = session,
+            Args = [selection, new PyLong(station), new PyLong(Character), new PyLong(station), new PyInt(ItemFlags.Hangar)],
+        });
+
+        const decimal total = 10_375_004_147_500.31m;
+        Assert.Equal(initial - total, await rig.IskAsync(Character));
+        var tax = Assert.Single(await rig.Transactions.JournalAsync(Character), entry => entry.RefTypeId == ReprocessingService.ReprocessingTaxRefType);
+        Assert.Equal(-total, tax.Amount);
     }
 
     [ReprocessingPgFact]

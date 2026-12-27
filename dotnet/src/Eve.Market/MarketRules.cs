@@ -48,7 +48,20 @@ public static class MarketRules
     private static int RangeOf(int level) => Skill(level) switch { 0 => -1, 1 => 0, 2 => 5, 3 => 10, 4 => 20, _ => RangeRegion };
 
     /// <summary>JavaScript Math.round, including negative half values and its non-finite fallback.</summary>
-    public static double RoundIsk(double amount) => double.IsFinite(amount) ? Math.Floor(amount * 100 + 0.5) / 100 : 0;
+    public static double RoundIsk(double amount)
+    {
+        if (!double.IsFinite(amount)) return 0;
+        var cents = amount * 100;
+        var whole = Math.Floor(cents);
+        // Adding 0.5 to an already integral cent can change it once a double is spaced one cent apart.
+        return (cents - whole >= 0.5 ? whole + 1 : whole) / 100;
+    }
+
+    /// <summary>Bring a cent-rounded quote into the wallet without losing digits to the 15-digit double-to-decimal cast.</summary>
+    public static decimal ToWalletAmount(double roundedIsk) =>
+        Math.Abs(roundedIsk) < 10_000_000_000_000d
+            ? (decimal)roundedIsk
+            : decimal.Parse(roundedIsk.ToString("F2", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 
     public static MarketContext Context(MarketSkillLevels skills, bool isStation, double factionStanding = 0,
         double corpStanding = 0, int warFaction = 0, int solarSystem = 0, int factionWarfareUpgradeLevel = 0,
@@ -108,8 +121,9 @@ public static class MarketRules
                 fee = (newAmount - RoundIsk(oldAmount.Value)) * context.BrokerCommissionRate;
             }
         }
-        var total = RoundIsk(fee + modification);
-        return new FeeInfo(total <= 100 ? 100 : total, context.BrokerCommissionRate, total <= 100);
+        // marketutil/brokerFee.py selects the minimum label before rounding the charge to wallet cents.
+        var total = fee + modification;
+        return new FeeInfo(total <= 100 ? 100 : RoundIsk(total), context.BrokerCommissionRate, total <= 100);
     }
 
     public static FeeInfo SccSurcharge(MarketContext context, double? oldAmount, double newAmount)
@@ -134,9 +148,8 @@ public static class MarketRules
                 fee = (newAmount - RoundIsk(oldAmount.Value)) * rate;
             }
         }
-        var total = RoundIsk(fee + modification);
-        var usesMinimum = total <= 25;
-        return new FeeInfo(usesMinimum ? 25 : total, rate, usesMinimum);
+        var total = fee + modification;
+        return new FeeInfo(total <= 25 ? 25 : RoundIsk(total), rate, total <= 25);
     }
 
     public static double SalesTax(MarketContext context, double grossAmount)

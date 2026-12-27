@@ -85,6 +85,47 @@ public class RulesTests
     }
 
     [Theory]
+    [InlineData(null, 5_000.00, true)]
+    [InlineData(null, 5_000.01, false)]
+    [InlineData(11_000.0, 10_000.00, true)]
+    [InlineData(11_000.0, 10_000.01, false)]
+    public void Minimum_flags_follow_the_unrounded_quote_for_placement_and_relisting(
+        double? oldValue, double newValue, bool usesMinimum)
+    {
+        var context = MarketRules.StructureContext(new MarketSkillLevels(), 2.0);
+
+        var broker = MarketRules.BrokerFee(context, oldValue, newValue);
+        var scc = MarketRules.SccSurcharge(context, oldValue, newValue);
+
+        Assert.Equal(100, broker.Amount);
+        Assert.Equal(25, scc.Amount);
+        Assert.Equal(usesMinimum, broker.UsingMinimumValue);
+        Assert.Equal(usesMinimum, scc.UsingMinimumValue);
+    }
+
+    [Fact]
+    public void Rounding_preserves_an_odd_cent_when_the_scaled_amount_is_already_integral()
+    {
+        const double amount = 45_035_996_273_704.97;
+        Assert.Equal(amount, MarketRules.RoundIsk(amount));
+        Assert.Equal(-amount, MarketRules.RoundIsk(-amount));
+    }
+
+    [Fact]
+    public void Large_market_charges_keep_the_quoted_cents_at_settlement()
+    {
+        var context = MarketRules.StructureContext(new MarketSkillLevels(Accounting: 1), 11.5);
+        const long quantity = 2_100_000_001;
+        const double value = 99_990d * quantity;
+        var placement = MarketRules.BrokerFee(context, null, value);
+        var relist = MarketRules.BrokerFee(context, value, 99_980d * quantity);
+
+        Assert.Equal(24_147_585_011_498.85m, MarketRules.ToWalletAmount(placement.Amount));
+        Assert.Equal(12_072_585_005_748.85m, MarketRules.ToWalletAmount(relist.Amount));
+        Assert.Equal(14_016_098_256_674.34m, MarketRules.ToWalletAmount(MarketRules.SalesTax(context, value)));
+    }
+
+    [Theory]
     [InlineData(500010)]
     [InlineData(500011)]
     public void Pirate_faction_sales_tax_discount_uses_the_client_factions_and_current_system(int warFaction)

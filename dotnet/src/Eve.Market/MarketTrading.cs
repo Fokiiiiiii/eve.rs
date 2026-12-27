@@ -400,11 +400,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         if (taxed)
         {
             securityTax = request.Buying
-                ? (decimal)MarketRules.RoundIsk((double)buyValue * 0.05)
+                ? MarketRules.ToWalletAmount(MarketRules.RoundIsk((double)buyValue * 0.05))
                 : SellSecurityTax(priorSellValue + (double)request.Price * request.Quantity) - SellSecurityTax(priorSellValue);
         }
-        var brokerFee = openOrderValue > 0 ? (decimal)MarketRules.BrokerFee(context, null, (double)openOrderValue).Amount : 0m;
-        var sccSurcharge = openOrderValue > 0 ? (decimal)MarketRules.SccSurcharge(context, null, (double)openOrderValue).Amount : 0m;
+        var brokerFee = openOrderValue > 0 ? MarketRules.ToWalletAmount(MarketRules.BrokerFee(context, null, (double)openOrderValue).Amount) : 0m;
+        var sccSurcharge = openOrderValue > 0 ? MarketRules.ToWalletAmount(MarketRules.SccSurcharge(context, null, (double)openOrderValue).Amount) : 0m;
         var accounts = plans.Where(p => !p.Order.IsNpc).Select(p => byId[p.Order.Id].Wallet).Append(account);
         if (brokerFee>0 && station.BrokerFeeRecipient is { } recipient)
         {
@@ -450,7 +450,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             var buyerAccount = request.Buying ? account : makerAccount;
             var destination = request.Buying ? makerStation : station; // buyer goods stay at the seller's station
             var sellerContext = request.Buying && !maker.Row.IsNpc ? await Context(c,tx,seller,makerStation,token) : context;
-            var tax = request.Buying && maker.Row.IsNpc ? 0m : (decimal)MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount);
+            var tax = request.Buying && maker.Row.IsNpc ? 0m : MarketRules.ToWalletAmount(MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount));
             var key = $"market:{Schema}:{operationKey}:fill:{index}";
             if (request.Buying)
             {
@@ -697,7 +697,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             var oldVolume=order.Row.VolumeRemaining;
             var oldValue=checked(order.Row.Price*oldVolume);
             var newValue=checked(newPrice*oldVolume);
-            var brokerFee=(decimal)MarketRules.BrokerFee(context,(double)oldValue,(double)newValue).Amount;
+            var brokerFee=MarketRules.ToWalletAmount(MarketRules.BrokerFee(context,(double)oldValue,(double)newValue).Amount);
             if (order.Row.Bid && order.Escrow != oldValue || !order.Row.Bid && order.Escrow != 0m)
                 throw new MarketError("MARKET_ESCROW_INCONSISTENT");
             var (opposing,fills)=await MatchAsync(c,tx,actor.Id,order.Row.TypeId,order.Row.Bid,newPrice,oldVolume,order.Row.Range,station,time,token);
@@ -725,7 +725,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
 
 
             var reserveDelta=order.Row.Bid ? newValue-oldValue : 0m;
-            var sccFee=(decimal)MarketRules.SccSurcharge(context,(double)oldValue,(double)newValue).Amount;
+            var sccFee=MarketRules.ToWalletAmount(MarketRules.SccSurcharge(context,(double)oldValue,(double)newValue).Amount);
             await Adjust(c,tx,order.Wallet,-reserveDelta,station.OwnerId,42,
                 reserveDelta > 0 ? "Market buy escrow increase" : "Market buy escrow refund",time,
                 $"market:{Schema}:{operationKey}:reserve",station.Id,token);
@@ -767,7 +767,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                     : context;
                 var tax=order.Row.Bid && maker.Row.IsNpc
                     ? 0m
-                    : (decimal)MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount);
+                    : MarketRules.ToWalletAmount(MarketRules.SalesTax(sellerContext,(double)plan.GrossAmount));
                 var key=$"market:{Schema}:{operationKey}:fill:{index}";
 
                 if (order.Row.Bid)

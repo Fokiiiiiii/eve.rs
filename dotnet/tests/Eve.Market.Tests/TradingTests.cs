@@ -96,23 +96,30 @@ public class TradingTests
         }
     }
 
-    [PgFact]
-    public async Task Structure_placement_and_repricing_pay_only_the_broker_fee_to_the_owners_first_division()
+    private static async Task<(long Buyer, long OwnerId, MarketLocation Location)> CreateStructureMarket(
+        TradeRig r, decimal balance, double brokerPercent)
     {
-        await using var r = await TradeRig.Create();
         var founder = await r.Actor(10_000_000m);
         var owner = await r.Corporations.CreateAsync(founder, new("Structure Test", "MKT", "", "", 0), "market-owner");
-        var buyer = await r.Actor(100_000m);
+        var buyer = await r.Actor(balance);
         var location = MarketLocation.From(r.Station) with { StationId = 9_000_000_001_001 };
-        r.Trading.StructureDirectory = new TestStructureMarket(location, owner.Id, 2);
+        r.Trading.StructureDirectory = new TestStructureMarket(location, owner.Id, brokerPercent);
         await using (var dock = r.Source.CreateCommand($"UPDATE {r.CharacterSchema}.characters SET station_id=$1 WHERE id=$2"))
         {
             dock.Parameters.AddWithValue(location.StationId);
             dock.Parameters.AddWithValue(buyer);
             await dock.ExecuteNonQueryAsync();
         }
+        return (buyer, owner.Id, location);
+    }
 
-        var destination = new WalletAccount(owner.Id);
+    [PgFact]
+    public async Task Structure_placement_and_repricing_pay_only_the_broker_fee_to_the_owners_first_division()
+    {
+        await using var r = await TradeRig.Create();
+        var (buyer, ownerId, location) = await CreateStructureMarket(r, 100_000m, 2);
+
+        var destination = new WalletAccount(ownerId);
         var startingBalance = await r.Wallets.AccountBalanceAsync(destination);
         var placed = await r.Trading.PlaceAsync(r.Buy(buyer, 500, 100, 1) with { StationId = location.StationId }, "structure-buy");
         r.Now += MarketRules.ModificationDelayMs;
@@ -120,7 +127,7 @@ public class TradingTests
 
         Assert.Contains(destination, placed.ChangedWallets);
         Assert.Contains(destination, modified.ChangedWallets);
-        var credits = (await r.Wallets.JournalAsync(owner.Id)).Where(entry => entry.RefTypeId is 46 or 149)
+        var credits = (await r.Wallets.JournalAsync(ownerId)).Where(entry => entry.RefTypeId is 46 or 149)
             .OrderBy(entry => entry.Id).ToArray();
         Assert.Collection(credits,
             entry => Assert.Equal((46, 1_000m, buyer), (entry.RefTypeId, entry.Amount, entry.CounterpartyId)),
@@ -129,6 +136,32 @@ public class TradingTests
         var buyerEntries = await r.Wallets.JournalAsync(buyer);
         Assert.Equal(-1_800m, buyerEntries.Where(entry => entry.RefTypeId == 46).Sum(entry => entry.Amount));
         Assert.Equal(2, buyerEntries.Count(entry => entry.RefTypeId == 149));
+    }
+
+    [PgFact]
+    public async Task Large_structure_fees_keep_the_same_cents_in_both_wallets_and_journals()
+    {
+        await using var r = await TradeRig.Create();
+        const decimal initial = 300_000_000_000_000m;
+        const long quantity = 2_100_000_001;
+        const decimal placement = 24_147_585_011_498.85m;
+        const decimal relist = 12_072_585_005_748.85m;
+        const decimal surcharges = 1_049_895_000_499.95m + 524_895_000_249.95m;
+        var (buyer, ownerId, location) = await CreateStructureMarket(r, initial, 11.5);
+        var destination = new WalletAccount(ownerId);
+        var startingBalance = await r.Wallets.AccountBalanceAsync(destination);
+
+        var order = r.Buy(buyer, 99_990m, quantity, 1) with { StationId = location.StationId };
+        var placed = await r.Trading.PlaceAsync(order, "large-buy");
+        r.Now += MarketRules.ModificationDelayMs;
+        await r.Trading.ModifyAsync(buyer, placed.OrderId!.Value, 99_980m, "large-relist");
+
+        var credits = (await r.Wallets.JournalAsync(ownerId)).Where(entry => entry.RefTypeId == 46).OrderBy(entry => entry.Id);
+        var debits = (await r.Wallets.JournalAsync(buyer)).Where(entry => entry.RefTypeId == 46).OrderBy(entry => entry.Id);
+        Assert.Equal(new[] { placement, relist }, credits.Select(entry => entry.Amount));
+        Assert.Equal(new[] { -placement, -relist }, debits.Select(entry => entry.Amount));
+        Assert.Equal(startingBalance + placement + relist, await r.Wallets.AccountBalanceAsync(destination));
+        Assert.Equal(initial - 99_980m * quantity - placement - relist - surcharges, (await r.WalletStore.GetAsync(buyer))!.Isk);
     }
 
     [PgFact]

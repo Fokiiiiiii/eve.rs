@@ -67,6 +67,39 @@ public sealed partial class CharacterHostTests
             dockedSession.RunAfterResponse();
             Assert.Equal(dockedShipId, dockedSession.GetInt("shipid"));
             Assert.Equal(rig.Station, dockedSession.GetInt("stationid"));
+            var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
+            async Task<PyValue> DispatchForAsync(ClientSession target, ConcurrentQueue<PyValue> sent, PyValue request)
+            {
+                var before = sent.Count;
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), target));
+                var response = Assert.Single(sent.Skip(before), packet =>
+                    PacketType(packet) is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
+                var macho = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
+                Assert.Equal(MachoMessage.CallRsp, macho.Type);
+                var value = Assert.Single(Assert.IsType<PyTuple>(macho.Payload).Items);
+                return value is PySubStream stream ? stream.Decoded! : value;
+            }
+
+            var dockedOpen = new SessionOpen((ulong)dockedSession.SessionId, (ulong)dockedSession.ClientId, (uint)account, 0, "", "EN", "US");
+            Task<PyValue> DispatchDockedAsync(PyValue request) => DispatchForAsync(dockedSession, dockedPackets, request);
+            var dockedCallId = 0;
+            async Task<string> RebindAsync(string service, PyValue parameters)
+            {
+                async Task<BoundObjectRegistration> BindAsync() => Assert.Single(BoundObjects.Registrations(
+                    await DispatchDockedAsync(Packets.Call(dockedOpen, ++dockedCallId, service, "MachoBindObject", parameters, PyNone.Instance))));
+
+                var first = await BindAsync();
+                var second = await BindAsync();
+                var release = Packets.ReleaseBoundObject(dockedOpen, first);
+                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(release)), dockedSession));
+                Assert.Null(rig.Registry.Lookup(first.Oid, dockedSession));
+                Assert.NotNull(rig.Registry.Lookup(second.Oid, dockedSession));
+                return second.Oid;
+            }
+
+            var planetOid = await RebindAsync("planetMgr", new PyLong(40_486_618));
+            var warOid = await RebindAsync("warRegistry", Py.Tuple(new PyLong(dockedSession.GetInt("corpid")!.Value), PyBool.True));
+
             var hangarList = Py.Tuple(new PyStr("List"), Py.Tuple([]), new PyDict([]));
             var hangarBinding = Assert.IsType<PyTuple>(await CallAsync(inventory, "MachoBindObject", dockedSession,
                 Py.Tuple(new PyLong(rig.Station), new PyInt(ItemFlags.Hangar)), hangarList));
@@ -95,6 +128,11 @@ public sealed partial class CharacterHostTests
                 ["OnItemsChanged", "OnMachoObjectDisconnect", "$sessionchange", "OnInvulunOnUndockingUpdated"],
                 undockPackets.Select(HostPacketName));
             Assert.Null(rig.Registry.Lookup(hangarOid, dockedSession));
+            var resources = Assert.IsType<PyDict>(await DispatchDockedAsync(Packets.BoundCall(
+                dockedOpen, ++dockedCallId, planetOid, "GetPlanetResourceInfo", Py.Tuple(), PyNone.Instance)));
+            Assert.NotEmpty(resources.Entries);
+            Assert.IsType<PyList>(await DispatchDockedAsync(Packets.BoundCall(
+                dockedOpen, ++dockedCallId, warOid, "GetNegotiations", Py.Tuple(), PyNone.Instance)));
             var boundShipInventory = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup(shipInventoryOid, dockedSession));
             var slots = Assert.IsType<PyList>(await boundShipInventory.CallAsync(new ServiceCall
             {
@@ -190,18 +228,7 @@ public sealed partial class CharacterHostTests
             var role = GameMasterRoles.Qa;
             session.Set("accountRole", new PyLong(role));
             var open = new SessionOpen((ulong)session.SessionId, (ulong)session.ClientId, (uint)account, (ulong)role, "", "EN", "US");
-            var dispatcher = new PacketDispatcher(rig.Registry, () => rig.NowUnixMs);
-            async Task<PyValue> DispatchAsync(PyValue request)
-            {
-                var before = packets.Count;
-                Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
-                var response = Assert.Single(packets.Skip(before), packet =>
-                    PacketType(packet) is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
-                var macho = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
-                Assert.Equal(MachoMessage.CallRsp, macho.Type);
-                var value = Assert.Single(Assert.IsType<PyTuple>(macho.Payload).Items);
-                return value is PySubStream stream ? stream.Decoded! : value;
-            }
+            Task<PyValue> DispatchAsync(PyValue request) => DispatchForAsync(session, packets, request);
 
             var inventoryBind = Assert.IsType<PyTuple>(await DispatchAsync(Packets.Call(open, 1, "invbroker",
                 "MachoBindObject", Py.Tuple(new PyLong(shipId)), inventoryList)));

@@ -647,8 +647,9 @@ public sealed partial class SpaceSessions
         var receipts = new List<Func<CancellationToken, ValueTask>>();
         foreach (var oid in session.BoundOids)
         {
-            // These monikers belong to the pilot or fleet across location changes.
-            if (Registry?.Lookup(oid, session) is FleetObjectService or { Name: "corpRegistry" or "skillHandler" or "agentMgr" })
+            // The client caches these monikers across moves, including by planet ID and war owner.
+            if (Registry?.Lookup(oid, session) is FleetObjectService or
+                { Name: "corpRegistry" or "skillHandler" or "agentMgr" or "planetMgr" or "warRegistry" })
                 continue;
             if (shouldDetach is not null && !shouldDetach(oid))
                 continue;

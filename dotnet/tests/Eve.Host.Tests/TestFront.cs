@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services;
 
 namespace Eve.Host.Tests;
 
@@ -106,6 +108,17 @@ internal static class Packets
         var body = new PyTuple([new PyStr(oid), new PyStr(method), args, kwargs]);
         var payload = new PyTuple([new PyTuple([new PyInt(0), new PySubStream(body)])]);
         return Packet("CallReq", [new PyInt(6), Source(open, callId), new PyTuple([new PyInt(8), PyNone.Instance, PyNone.Instance]), new PyInt(open.UserId), payload, PyNone.Instance]);
+    }
+
+    public static PyValue ReleaseBoundObject(SessionOpen open, BoundObjectRegistration binding)
+    {
+        var reference = Assert.IsType<PyLong>(binding.RefId);
+        var released = new PyList([Py.Tuple(new PyStr(binding.Oid), reference)]);
+        var body = Py.Tuple(released, new PyStr("ClientHasReleasedTheseObjects"), Py.Tuple(), Py.Dict(("machoVersion", new PyInt(1))));
+        var destination = new MachoAddress(AddressKind.Node, NodeId: new PyInt(MachoMessage.ProxyNodeId));
+        return Packet("Notification", [new PyInt(MachoMessage.Notification), Source(open, 0), destination.Encode(),
+            new PyInt(open.UserId), Py.Tuple(Py.Tuple(new PyInt(1), new PySubStream(body))), PyNone.Instance,
+            Py.Dict(("OID-", Py.Dict((binding.Oid, reference))))]);
     }
 
     public static PyValue Ping(SessionOpen open, long callId, PyValue? times = null) =>

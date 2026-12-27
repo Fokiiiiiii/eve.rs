@@ -2,16 +2,20 @@ using System.Collections.Concurrent;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Space;
+using Eve.Space;
 
 namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
-    private sealed class SharedBoundService : IService, IBoundObjectReleaseHandler
+    private sealed class SharedBoundService(string name = "sessionOwnedSvc") : IService, IBoundObjectReleaseHandler
     {
         public const string Oid = "N=ProxyNode:session-owned-test";
 
-        public string Name => "sessionOwnedSvc";
+        private long _refId;
+
+        public string Name => name;
 
         public int BoundCalls { get; private set; }
 
@@ -24,7 +28,7 @@ public partial class HostServerTests
             if (call.Method == "MachoBindObject")
             {
                 var registration = new PySubStruct(new PySubStream(
-                    new PyTuple([new PyStr(Oid), new PyLong(100)])));
+                    new PyTuple([new PyStr(Oid), new PyLong(Interlocked.Increment(ref _refId))])));
                 return ValueTask.FromResult<PyValue>(new PyTuple([registration, PyNone.Instance]));
             }
 
@@ -34,6 +38,80 @@ public partial class HostServerTests
 
         public void OnBoundObjectReleased(string oid, ClientSession? session) =>
             ReleasedBySession.Enqueue(session?.SessionId);
+    }
+
+    private sealed class BoundCallSink : IPacketSink
+    {
+        public List<PyValue> Sent { get; } = [];
+        public void Send(PyValue packet) => Sent.Add(packet);
+    }
+
+    [Theory]
+    [InlineData("planetMgr")]
+    [InlineData("warRegistry")]
+    public async Task A_cached_moniker_survives_an_older_release_and_location_cleanup_until_its_current_release(string name)
+    {
+        var service = new SharedBoundService(name);
+        var registry = new ServiceRegistry();
+        registry.Register(service);
+        var dispatcher = new PacketDispatcher(registry, () => FixedNowMs);
+        using var space = new SpaceSessions(System.Reflection.DispatchProxy.Create<ISimulation, InertWormholeSimulation>(),
+            null!, null!, null!, null!, () => FixedNowMs) { Registry = registry };
+        var sink = new BoundCallSink();
+        var open = Open(101);
+        var other = Open(102, 43);
+        var owner = new ClientSession(sink) { SessionId = 101, ClientId = (long)open.ClientId };
+        var foreign = new ClientSession(sink) { SessionId = 102, ClientId = (long)other.ClientId };
+        var callId = 0;
+
+        async Task<BoundObjectRegistration> Bind()
+        {
+            var request = Packets.Call(open, ++callId, name, "MachoBindObject", new PyLong(42), PyNone.Instance);
+            Assert.True(await dispatcher.DispatchAsync(request, owner));
+            return Assert.Single(BoundObjects.Registrations(Result(sink.Sent[^1])));
+        }
+
+        async Task Release(BoundObjectRegistration binding)
+        {
+            var notification = Packets.ReleaseBoundObject(open, binding);
+            Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(notification)), owner));
+        }
+
+        var first = await Bind();
+        var second = await Bind();
+        Assert.Equal(first.Oid, second.Oid);
+        Assert.True(Assert.IsType<PyLong>(first.RefId).Value < Assert.IsType<PyLong>(second.RefId).Value);
+
+        async Task<PyValue> Read(ClientSession session)
+        {
+            var request = Packets.BoundCall(session == owner ? open : other, ++callId, second.Oid,
+                "ReadBound", Py.Tuple(), PyNone.Instance);
+            Assert.True(await dispatcher.DispatchAsync(request, session));
+            return sink.Sent[^1];
+        }
+
+        static void AssertRefused(PyValue response)
+        {
+            var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
+            Assert.Equal(MachoMessage.ErrorResponse, packet.Type);
+            var wrapped = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(packet.Payload).Items[2]);
+            var error = Assert.IsType<PySubStream>(Assert.Single(wrapped.Items));
+            Assert.Equal("UnMachoDestination", new MachoError(MachoErrorType.WrappedException, error.Decoded!).UserErrorMessage);
+        }
+
+        await Release(first);
+        Assert.Equal(new PyInt(41), Result(await Read(owner)));
+
+        var beforeMove = sink.Sent.Count;
+        await space.ReleasePodBindingsAsync(owner, notify: true);
+        Assert.Empty(sink.Sent.Skip(beforeMove));
+        Assert.Empty(service.ReleasedBySession);
+        AssertRefused(await Read(foreign));
+        Assert.Equal(new PyInt(41), Result(await Read(owner)));
+        await Release(second);
+        AssertRefused(await Read(owner));
+        Assert.Equal(2, service.BoundCalls);
+        Assert.Equal([owner.SessionId], service.ReleasedBySession);
     }
 
     [Fact]

@@ -177,7 +177,9 @@ public sealed class StructureControlBackend
             await using var connection = await _source.OpenConnectionAsync(call.Cancellation);
             var owned = await _pilots.GetBySessionAsync(connection, null, session.SessionId, call.Cancellation);
             // the order of the reference (structureControlService.js TakeControl, BoardStructure): docked before the setting, system before the setting
-            if (owned is null && !fromSpace && (_space.IsInSpace(session) || session.GetInt("structureid") != structureId)) throw Denied("NOT_DOCKED_IN_STRUCTURE");
+            if (!fromSpace && (_space.IsInSpace(session) || session.GetInt("structureid") != structureId ||
+                session.GetInt("stationid") is not null || session.GetInt("solarsystemid") != system))
+                throw Denied("NOT_DOCKED_IN_STRUCTURE");
             if ((session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) != system) throw Denied("STRUCTURE_NOT_IN_SYSTEM");
             if (!await _hasSetting(character, structureId, DefenseCanControlStructure, call.Cancellation)) throw Denied("STRUCTURE_CONTROL_DENIED");
             if (owned is not null && owned.StructureId != structureId) throw Denied("IDENTITY_IN_USE");
@@ -229,6 +231,7 @@ public sealed class StructureControlBackend
                 if (displacedSession is not null && acquired.Displaced is { } previous)
                     RestoreSession(displacedSession, previous, system);
                 _space.ApplyStructureControlSession(session, system, structureId, current.OriginalShipId, current.OriginalLocationId, current.FromSpace);
+                await _space.BindRetainedStructureBallparkAsync(session, system, call.Cancellation);
                 await _space.RefreshShipAsync(session, call.Cancellation);
             }
             catch (Exception failure)

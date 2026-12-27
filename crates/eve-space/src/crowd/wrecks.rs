@@ -182,7 +182,36 @@ impl Scene {
             return Vec::new();
         }
         name.clone_into(&mut container.kind.name);
-        self.change_wreck(item_id, None, None, now)
+        let owner = container.owner_id;
+        let position = container.position;
+        // SetLabel updates the owner's location cache. Other viewers also resolve the label
+        // through evelocations, which Michelle only hints on ball addition.
+        let mut out: Vec<_> = self
+            .wreck_view_sessions()
+            .into_iter()
+            .filter(|session| self.sees_wreck(*session, item_id))
+            .filter(|session| self.pilots.get(session).is_none_or(|p| p.ship.spec.character_id != owner))
+            .map(|session| {
+                Self::notify(
+                    session,
+                    "OnCfgDataChanged",
+                    vec![
+                        crate::wire::text("evelocations"),
+                        crate::wire::list([
+                            id(item_id),
+                            crate::wire::text(name),
+                            id(i64::from(self.solar_system_id())),
+                            real(position.x),
+                            real(position.y),
+                            real(position.z),
+                            Value::None,
+                        ]),
+                    ],
+                )
+            })
+            .collect();
+        out.extend(self.change_wreck(item_id, None, None, now));
+        out
     }
 
     /// What is in a wreck or a can changed: its slim item is told again to whoever has it in view.

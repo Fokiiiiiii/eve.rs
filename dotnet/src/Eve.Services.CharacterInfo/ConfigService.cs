@@ -33,6 +33,9 @@ public sealed partial class ConfigService(
     private static readonly string[] LocationColumns =
         ["locationID", "locationName", "solarSystemID", "x", "y", "z", "locationNameID"];
 
+    // 0001_items.sql starts item_ids inside V24's overlapping pre-Inv64 owner/item range.
+    private const long FirstInventoryItemId = 1_990_000_000;
+    private const long LastPreInv64ItemId = 2_099_999_999;
     private const long CorporationTypeId = 2;
     private const long AllianceTypeId = 16159;
     private const long SolarSystemTypeId = 5;
@@ -189,8 +192,11 @@ public sealed partial class ConfigService(
             }
             else
             {
-                LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
-                rows.Add(Row(PyValue.Of(id), new PyStr($"Item {id}"), PyValue.Of(0L), PyValue.Of(0L), PyNone.Instance));
+                // idCheckers probes eveowners for legacy item IDs. EveOwners.groupID skips type lookup for None.
+                var itemProbe = id is >= FirstInventoryItemId and <= LastPreInv64ItemId;
+                if (!itemProbe) LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
+                rows.Add(Row(PyValue.Of(id), new PyStr($"Item {id}"), itemProbe ? PyNone.Instance : PyValue.Of(0L),
+                    PyValue.Of(0L), PyNone.Instance));
             }
         }
 
@@ -265,6 +271,7 @@ public sealed partial class ConfigService(
             ? new Dictionary<long, string>()
             : await readStructureNames(structureIds, call.Cancellation);
         var itemRows = new Dictionary<long, Item>();
+        HashSet<long>? missingItems = null;
         var dockedLocation = call.Session.DockedLocationId;
         var dockedStructure = call.Session.GetInt("structureid");
         var corporationId = call.Session.GetInt("corporationID") ?? call.Session.GetInt("corpid");
@@ -273,6 +280,9 @@ public sealed partial class ConfigService(
         {
             var candidates = await items.GetManyAsync(structureIds.Where(id =>
                 !structureNames.TryGetValue(id, out var name) || string.IsNullOrWhiteSpace(name)), call.Cancellation);
+            // A stale cargo row can outlive its item. Keep inaccessible items out of the result.
+            missingItems = structureIds.Where(id => id >= FirstInventoryItemId).ToHashSet();
+            missingItems.ExceptWith(candidates.Select(item => item.Id));
             var corporateItems = candidates.Where(item => item.OwnerId != characterId &&
                 item.OwnerId == corporationId && ItemFlags.IsCorporationHangar(item.Flag)).ToArray();
             var officeItems = readOfficeItemVisibility is not null && corporateItems.Length > 0
@@ -309,8 +319,8 @@ public sealed partial class ConfigService(
             {
                 var type = dogma!.Type(item.TypeId);
                 var owned = item.OwnerId == call.Session.CharacterId;
-                var name = item.CustomName ?? type?.Name;
-                if (string.IsNullOrWhiteSpace(name) || (!owned && type?.CategoryId != 6))
+                var name = string.IsNullOrWhiteSpace(item.CustomName) ? type?.Name : item.CustomName;
+                if (string.IsNullOrWhiteSpace(name) || (!owned && type is not ({ CategoryId: 6 } or { GroupId: 12 or 340 or 448 or 649 })))
                 {
                     LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
                     continue;
@@ -323,8 +333,15 @@ public sealed partial class ConfigService(
                 else if (locationId == dockedLocation && locationId == dockedStructure &&
                     (!owned || item.Flag == ItemFlags.Hangar))
                     rows.Add(LocationRow(id, name, localSystem is > 0 and <= int.MaxValue ? (int)localSystem.Value : null));
+                else if (owned && item.Singleton)
+                    rows.Add(LocationRow(id, name, null));
                 else
                     LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);
+            }
+            else if (missingItems?.Contains(id) == true)
+            {
+                // uix.GetItemName reads .name unconditionally and keeps the type name for an empty string.
+                rows.Add(LocationRow(id, "", null));
             }
             else
                 LogRejectedIdentifiers(call.Method, [PyValue.Of(id)]);

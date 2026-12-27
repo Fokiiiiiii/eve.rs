@@ -552,7 +552,10 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
         scene.distance_to_site_container(A, array.deployable_id, t),
         Some(5_000.0 - array.radius - scene.pilots[&A].ship.spec.radius)
     );
-    assert_eq!(scene.distance_to_site_container(A, tower_id, t), None);
+    assert_eq!(
+        scene.distance_to_site_container(A, tower_id, t),
+        Some(50_000.0 - tower(system, a, false).radius - scene.pilots[&A].ship.spec.radius)
+    );
     let mut silo = array.clone();
     silo.group_id = 404;
     silo.deployable_id += 1;

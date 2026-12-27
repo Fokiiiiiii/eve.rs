@@ -228,6 +228,15 @@ public sealed partial class SpaceSessions
         }
     }
 
+    public async Task BindRetainedStructureBallparkAsync(ClientSession session, int system, CancellationToken token)
+    {
+        // Michelle keeps the same solar-system moniker when the exterior view becomes inflight.
+        // A hangar without a park will instead request its first state through MachoBindObject.
+        if (session.BoundOids.Any(oid => IsSolarSystemBallpark(session, oid, system)) &&
+            !await BindAsync(session, token))
+            throw Notify("The controlled structure could not be loaded.");
+    }
+
     public void ApplyStructureControlSession(ClientSession session, int system, long structureId,
         long originalShipId, long? originalLocationId, bool fromSpace)
     {

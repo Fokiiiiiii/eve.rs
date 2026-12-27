@@ -6,6 +6,7 @@ using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Space;
 using Eve.Ships;
@@ -27,9 +28,15 @@ public sealed class StructureControlBackendTests
         /// <summary>Where the simulation puts a ship when it is asked (PositionOf); refused when <see cref="RefusePositions"/> (a boarded ship is not the pilot's).</summary>
         public double[] PositionAnswer { get; set; } = [0d, 0d, 0d];
         public bool RefusePositions { get; set; }
+        public Action? OnBind { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method!.Name == "get_IsConnected") return true;
+            if (method.Name == "BindAsync")
+            {
+                OnBind?.Invoke();
+                return Task.FromResult(new CommandReply(true, 1, null));
+            }
             if (method.Name == "ControlStructureAsync")
             {
                 var request = (SimControlStructure)args![0]!;
@@ -170,6 +177,74 @@ public sealed class StructureControlBackendTests
                 await command.ExecuteNonQueryAsync();
             }
             await Source.DisposeAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Registered_control_rejects_a_flying_pilot_and_reuses_the_docked_exterior_ballpark()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var registry = new ServiceRegistry();
+        f.Space.Registry = registry;
+        registry.Register(new StructureRpcService("structureControl", new StructureRpcCallbacks
+        {
+            TakeControlAsync = f.Backend.TakeControlAsync,
+            BoardStructureAsync = f.Backend.BoardStructureAsync,
+        }));
+        registry.Register(new BeyonceService(f.Space, () => 0));
+        var dispatcher = new PacketDispatcher(registry);
+        var flying = await f.FlyingSessionAsync(30);
+        var docked = await f.SessionAsync(31);
+        var packets = new List<MachoPacket>();
+        async Task Call(ClientSession session, string service, string method, params PyValue[] args)
+        {
+            var open = new SessionOpen((ulong)session.SessionId, (ulong)session.ClientId, 1, 0, "127.0.0.1", "EN", "GB");
+            var request = Packets.Call(open, 1, service, method, args);
+            Assert.True(await dispatcher.DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(request)), session));
+        }
+
+        flying.Sink = docked.Sink = new ControlPackets(packets, f.Order);
+        await Call(flying, "structureControl", "TakeControl", new PyLong(Structure));
+        Assert.Equal(MachoMessage.ErrorResponse, Assert.Single(packets).Type);
+        Assert.Null(await f.OwnerAsync());
+        Assert.Empty(f.Sim.Heard);
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            f.Backend.TakeControlAsync(f.Call(flying), Structure).AsTask());
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
+        var header = Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(error.Error.Payload).Header);
+        var values = Assert.IsType<PyDict>(Assert.IsType<PyTuple>(header.Items[1]).Items[1]);
+        var reason = Assert.Single(values.Entries, entry => JsSemantics.StringValue(entry.Key) == "notify");
+        Assert.Equal("You must be docked in this structure to take control.", JsSemantics.StringValue(reason.Value));
+
+        await Call(docked, "beyonce", "MachoBindObject", Py.Tuple(new PyInt(System), new PyInt(5)), PyNone.Instance);
+        var oid = Assert.Single(docked.BoundOids);
+        packets.Clear();
+        f.Order.Clear();
+        f.Sim.OnBind = () => f.Order.Add("bind");
+        await Call(docked, "structureControl", "TakeControl", new PyLong(Structure));
+
+        Assert.Equal(["sim:31:True", "change", "OnShipCosmeticsChanged", "bind", "reply"], f.Order);
+        Assert.Equal([MachoMessage.SessionChangeNotification, MachoMessage.Notification, MachoMessage.CallRsp],
+            packets.Select(p => p.Type));
+        Assert.Equal(Structure, docked.GetInt("shipid"));
+        Assert.Equal(Structure, docked.GetInt("structureid"));
+        Assert.Equal(System, docked.GetInt("solarsystemid"));
+        Assert.IsType<BeyonceService>(registry.Lookup(oid, docked));
+    }
+
+    private sealed class ControlPackets(List<MachoPacket> packets, List<string> order) : IPacketSink
+    {
+        public void Send(PyValue value)
+        {
+            var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(value));
+            packets.Add(packet);
+            order.Add(packet.Type switch
+            {
+                MachoMessage.SessionChangeNotification => "change",
+                MachoMessage.Notification => packet.Dest.BroadcastId!,
+                MachoMessage.CallRsp => "reply",
+                _ => "error",
+            });
         }
     }
 

@@ -379,29 +379,19 @@ impl Scene {
         self.settle_all(now);
         self.take_in_view(session);
         self.snapshot_asteroid_view(session);
-        let first = self.next_stamp(now);
-        let second = self.next_stamp(now);
+        let stamp = self.next_stamp(now);
         let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
         let wrecks = self.wrecks_in_view(session);
         let traces = self.abyssal_traces_in_view(session);
         let trace_adds: Vec<_> =
-            match traces.iter().map(|trace| payload::add_abyssal_trace(first, trace)).collect() {
+            match traces.iter().map(|trace| payload::add_abyssal_trace(stamp, trace)).collect() {
                 Ok(adds) => adds,
                 Err(_) => return Vec::new(),
             };
-        let added = if needs_initial_ballpark {
-            let Ok(ship_added) = payload::add_ships(first, &ships, now) else { return Vec::new() };
-            let mut actions = vec![ship_added];
-            actions.extend(trace_adds);
-            Some(actions)
-        } else if !trace_adds.is_empty() {
-            Some(trace_adds)
-        } else {
-            None
-        };
+        // Michelle installs SetState only at the head of a tick. It already includes the ships.
         let Ok(state) = payload::set_state_for_ego(
-            second,
+            stamp,
             &system,
             structure_id,
             &ships,
@@ -415,19 +405,17 @@ impl Scene {
             Self::notify(session, "DoDestinyUpdate", payload::destiny_update(actions, false))
         };
         let mut told = Vec::new();
-        if let Some(added) = added {
+        if needs_initial_ballpark {
             told.extend([
                 Self::notify(session, "OnSetTimeDilation", vec![int(1), int(1), int(100_000_000)]),
                 Self::notify(session, "DoSimClockRebase", vec![tuple([filetime(now), filetime(now)])]),
-                Self::notify(
-                    session,
-                    "DoDestinyUpdate",
-                    payload::destiny_update(added, needs_initial_ballpark),
-                ),
             ]);
         }
         told.push(update(vec![state]));
-        let numbers: Vec<_> = ships.iter().flat_map(|ship| Self::numbers_of(ship, second)).collect();
+        if !trace_adds.is_empty() {
+            told.push(update(trace_adds));
+        }
+        let numbers: Vec<_> = ships.iter().flat_map(|ship| Self::numbers_of(ship, stamp)).collect();
         if !numbers.is_empty() {
             told.push(update(numbers));
         }

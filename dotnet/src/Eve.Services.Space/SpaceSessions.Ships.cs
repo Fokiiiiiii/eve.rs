@@ -692,7 +692,7 @@ public sealed partial class SpaceSessions
                 if (!preparedAtUndock)
                     await prepare(system, cancellationToken).ConfigureAwait(false);
             }
-            if (ReadKillMarksAsync is { } readMarks && _pilots.TryGetValue((ulong)session.SessionId, out var active))
+            if (!IsStructureObserver(session) && ReadKillMarksAsync is { } readMarks && _pilots.TryGetValue((ulong)session.SessionId, out var active))
             {
                 var count = await readMarks(active.ShipId, cancellationToken).ConfigureAwait(false);
                 await _sim.QueueOneWayAsync(new SimSetSlimField(active.ShipId, "kills", new SimSlimInt(count)), cancellationToken);
@@ -700,6 +700,8 @@ public sealed partial class SpaceSessions
             var reply = await _sim.BindAsync((ulong)session.SessionId, cancellationToken).ConfigureAwait(false);
             if (!reply.Accepted)
                 _log?.Invoke($"ballpark bind for session {session.SessionId} was refused: {reply.Reason}");
+            else if (!IsStructureObserver(session) && _pilots.TryGetValue((ulong)session.SessionId, out var boundPilot))
+                CompleteUndockBind(boundPilot);
             return reply.Accepted;
         }
         finally

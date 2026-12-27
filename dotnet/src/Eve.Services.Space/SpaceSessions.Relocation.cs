@@ -52,6 +52,16 @@ public sealed partial class SpaceSessions
             if (!ReferenceEquals(pilot.Session, session) || session.CharacterId != pilot.CharacterId ||
                 session.GetInt("shipid") != expectedShipId || pilot.ShipId != expectedShipId || pilot.SimulationScene.InstanceId != 0)
                 return "The active pilot is not in a public space scene.";
+            // StationToSpaceTransition waits for the undocked ship model. The session inbox is serial:
+            // let the pending Michelle bind run before removing that ship or disconnecting its moniker.
+            lock (pilot)
+            {
+                if (pilot.UndockedFrom > 0 && !pilot.BallparkBound && _transitions.SessionChangeActive(id))
+                {
+                    pilot.StationAfterUndock = (solarSystemId, stationId);
+                    return "Station transfer queued until the undock ballpark is ready.";
+                }
+            }
             if (Interlocked.CompareExchange(ref pilot.PublicMoveInFlight, 1, 0) != 0)
                 return "A space relocation is still being resolved.";
             try
@@ -71,6 +81,30 @@ public sealed partial class SpaceSessions
             finally { Volatile.Write(ref pilot.PublicMoveInFlight, 0); }
         }
         finally { gate.Release(); }
+    }
+
+    private void CompleteUndockBind(Pilot pilot)
+    {
+        (int System, long Station) destination;
+        lock (pilot)
+        {
+            pilot.BallparkBound = true;
+            if (pilot.StationAfterUndock is not { } pending) return;
+            destination = pending;
+            pilot.StationAfterUndock = null;
+        }
+
+        var session = pilot.Session;
+        session.AfterResponse(() => Background(async () =>
+        {
+            if (session.IsClosed || !_pilots.TryGetValue((ulong)session.SessionId, out var current) ||
+                !ReferenceEquals(current, pilot)) return;
+            var failure = await RelocateToStationAsync(session, destination.System, destination.Station,
+                pilot.ShipId, CancellationToken.None);
+            if (failure is not null)
+                session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
+                    Py.Dict(("notify", new PyStr(failure))));
+        }));
     }
 
     public async Task<string?> RelocateAsync(

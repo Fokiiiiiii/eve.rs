@@ -130,9 +130,9 @@ impl Asteroid {
 }
 
 impl Wreck {
-    /// Whether this wreck item represents a space container. Jettisoned cargo cans and abandoned containers keep their SDE groups.
+    /// Cargo, abandoned, secure, audit log secure and freight containers retain their SDE groups.
     pub fn is_container(&self) -> bool {
-        matches!(self.group_id, CONTAINER_GROUP | ABANDONED_CONTAINER_GROUP)
+        matches!(self.group_id, CONTAINER_GROUP | ABANDONED_CONTAINER_GROUP | 340 | 448 | 649)
     }
 
     /// The ball the destiny stream describes the wreck with. A pulled wreck is a ball that follows its puller, as a pulled ship's is (`PULLED_MASS`, the

@@ -1251,7 +1251,7 @@ impl Scene {
         gap.is_finite().then_some(gap.max(0.0))
     }
 
-    /// Site containers, analysis beacons and the storage of starbase modules use their deployed balls for interaction; a control tower (365) is reached by its position.
+    /// Interactions including ship.Scoop measure the live surface of a deployed ball.
     pub(crate) fn distance_to_site_container(
         &mut self,
         session: SessionId,
@@ -1259,13 +1259,13 @@ impl Scene {
         now: i64,
     ) -> Option<f64> {
         let (position, radius) = if let Some(container) = self.deployables.get(&container_id) {
-            let starbase_module =
-                matches!(container.role, Role::ControlTower { .. }) && container.spec.group_id != 365;
-            if (!matches!(
+            if !matches!(
                 container.role,
-                Role::SiteContainer | Role::MobileUtility { .. } | Role::AnalysisBeacon { .. }
-            ) && !starbase_module)
-                || container.ends_at <= now
+                Role::SiteContainer
+                    | Role::MobileUtility { .. }
+                    | Role::AnalysisBeacon { .. }
+                    | Role::ControlTower { .. }
+            ) || container.ends_at <= now
             {
                 return None;
             }

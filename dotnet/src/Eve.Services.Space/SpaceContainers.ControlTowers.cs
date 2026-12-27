@@ -39,7 +39,7 @@ public sealed partial class SpaceContainers
         int FuelTypeId, long FuelQuantity, int CharterTypeId, long CharterQuantity,
         bool CharterRequired, bool CharterAvailable, long PeriodMs);
 
-    private sealed record MoonAnchorPoint(long MoonId, double X, double Y, double Z, double WarpX, double WarpY, double WarpZ);
+    private sealed record MoonAnchorPoint(long MoonId, double X, double Y, double Z, double Radius, double WarpX, double WarpY, double WarpZ);
     private sealed record NearestMoonPoint(MoonAnchorPoint Moon, double Distance);
 
     private const int AnchoringSkillTypeId = 11_584;
@@ -247,12 +247,12 @@ public sealed partial class SpaceContainers
             throw Refuse("The control tower requires the system's Starbase Charter in the pilot's cargo hold.");
 
         var moons = await ReadMoonAnchorPointsAsync(connection, transaction, record.SolarSystemId, cancellationToken);
-        var nearest = NearestMoon(moons, record.Position);
-        var maximumDistance = type.Attributes.GetValueOrDefault(711);
+        var live = sight.Position;
+        var nearest = NearestMoon(moons, [live.X, live.Y, live.Z], record.Radius);
+        var maximumDistance = type.Attributes.GetValueOrDefault(MoonAnchorDistanceAttribute);
         if (nearest is null)
             throw Refuse("A control tower must be anchored near a moon.");
-        // Launching places the tower DropDistance ahead of the ship, including at a ranged moon warp-in.
-        if (maximumDistance <= 0 || nearest.Distance - DropDistance > maximumDistance)
+        if (maximumDistance <= 0 || !double.IsFinite(nearest.Distance) || nearest.Distance > maximumDistance)
             throw Refuse("The control tower is too far from the nearest moon to anchor.");
         foreach (var other in await _deployed.InSystemAsync(record.SolarSystemId, cancellationToken))
         {
@@ -850,7 +850,7 @@ public sealed partial class SpaceContainers
 
     /// <summary>What the simulation said about a pilot's ship and a control tower, read before any row lock is taken. The tower's system and owners are kept, so
     /// the locked check can confirm that the row it locks is still the tower that was seen.</summary>
-    internal readonly record struct ControlTowerSight(int SolarSystemId, long OwnerId, long CorporationId, long AllianceId, double SurfaceDistance);
+    internal readonly record struct ControlTowerSight(int SolarSystemId, long OwnerId, long CorporationId, long AllianceId, double SurfaceDistance, WarpCoordinates Position);
 
     /// <summary>The cheap pilot checks: logged in with a corporation, in the tower's system and in space, the corporation the operation needs and the role it
     /// needs. Takes no row lock and makes no simulation call.</summary>
@@ -888,20 +888,23 @@ public sealed partial class SpaceContainers
         CheckPilotOnTower(session, record, requireConfigurationRole, operation);
         var characterId = session.CharacterId ?? 0;
         var shipId = session.GetInt("shipid") ?? 0;
-        if (await _space.PositionOfAsync(session, record.DeployableId, cancellationToken) is null ||
+        if (await _space.PositionOfAsync(session, record.DeployableId, cancellationToken) is not { } towerPosition ||
+            towerPosition.SolarSystemId != record.SolarSystemId ||
             await _space.PositionOfAsync(session, shipId, cancellationToken) is not { } shipPosition || shipPosition.SolarSystemId != record.SolarSystemId)
             throw Refuse("The control tower is not visible in the current space scene.");
         var shipRadius = Math.Max(0, shipPosition.Radius ?? 0);
         if (shipRadius <= 0 && await _ships.LoadAsync(characterId, cancellationToken) is { } snapshot && snapshot.Ship.Id == shipId)
             shipRadius = Math.Max(0, snapshot.World.Get(shipId, SimShips.Radius));
-        var surfaceDistance = Math.Max(0, Distance(record.Position, shipPosition.X, shipPosition.Y, shipPosition.Z) - shipRadius - Math.Max(0, record.Radius));
+        var position = operation == "anchor" && record.ActivateAtMs == NeverAnchored
+            ? new[] { towerPosition.X, towerPosition.Y, towerPosition.Z } : record.Position;
+        var surfaceDistance = Math.Max(0, Distance(position, shipPosition.X, shipPosition.Y, shipPosition.Z) - shipRadius - Math.Max(0, record.Radius));
         if (requireInteractionDistance && surfaceDistance > MaxControlTowerInteractionDistance)
             throw Refuse("The control tower is too far away to manage.");
 
         if (requireAnchoringSkill && await _ships.MissingSkillAsync(characterId,
             new Dictionary<int, double> { [182] = AnchoringSkillTypeId, [277] = 1 }, cancellationToken) is not null)
             throw Refuse("Anchoring skill I is required to anchor a control tower.");
-        return new ControlTowerSight(record.SolarSystemId, record.OwnerId, record.CorporationId, record.AllianceId, surfaceDistance);
+        return new ControlTowerSight(record.SolarSystemId, record.OwnerId, record.CorporationId, record.AllianceId, surfaceDistance, towerPosition);
     }
 
     /// <summary>The check under a tower's row lock. The locked row must still be the tower the preflight saw, the cheap pilot checks must hold, and an operation
@@ -1076,15 +1079,15 @@ public sealed partial class SpaceContainers
         }
     }
 
-    private static NearestMoonPoint? NearestMoon(IReadOnlyList<MoonAnchorPoint> moons, IReadOnlyList<double> position)
+    private static NearestMoonPoint? NearestMoon(IReadOnlyList<MoonAnchorPoint> moons, IReadOnlyList<double> position, double towerRadius = 0)
     {
         NearestMoonPoint? nearest = null;
         foreach (var moon in moons)
         {
-            var dx = position[0] - moon.WarpX;
-            var dy = position[1] - moon.WarpY;
-            var dz = position[2] - moon.WarpZ;
-            var distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            // V24 displays surface range. Also accept the legacy warp-in, including the forward drop offset.
+            var surface = Distance(position, moon.X, moon.Y, moon.Z) - moon.Radius - towerRadius;
+            var warp = Distance(position, moon.WarpX, moon.WarpY, moon.WarpZ) - DropDistance;
+            var distance = Math.Max(0, Math.Min(surface, warp));
             if (nearest is null || distance < nearest.Distance || distance == nearest.Distance && moon.MoonId < nearest.Moon.MoonId)
                 nearest = new NearestMoonPoint(moon, distance);
         }
@@ -1123,7 +1126,7 @@ public sealed partial class SpaceContainers
             var z = reader.GetDouble(4);
             // EveJS's V24 parity point for a moon uses the generic celestial warp-in formula.
             var warpRadius = radius + 5_000_000;
-            moons.Add(new MoonAnchorPoint(moonId, x, y, z,
+            moons.Add(new MoonAnchorPoint(moonId, x, y, z, radius,
                 x + warpRadius * Math.Cos(radius), y + 1.3 * radius - 7_500, z - warpRadius * Math.Sin(radius)));
         }
         return moons;

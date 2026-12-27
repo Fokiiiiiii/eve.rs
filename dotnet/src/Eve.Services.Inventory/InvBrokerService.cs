@@ -1623,7 +1623,8 @@ public sealed partial class InvBrokerService(
                     ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         }
         var isSpaceContainer = owner == character
-            && item is { TypeId: CharacterShips.CargoContainerTypeId, Flag: ItemFlags.InSpace, Singleton: true }
+            && item is { Flag: ItemFlags.InSpace, Singleton: true }
+            && type is { GroupId: 12 or 340 or 448 or 649 }
             && space?.SolarSystemOf(call.Session) is { } system && item.LocationId == system;
         if (!isShip && !isDockedContainer && !isSpaceContainer)
             return None;

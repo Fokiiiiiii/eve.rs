@@ -101,6 +101,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public IReadOnlyList<SimTetherCandidate> TetherAllowedCandidates = [];
         public bool TetherRepairing;
         public bool BallparkBound;
+        public (int System, long Station)? StationAfterUndock;
         public TetherGeometry? TetherGeometry;
         public SemaphoreSlim TetherPolicyGate { get; } = new(1, 1);
         public SemaphoreSlim LogoGate { get; } = new(1, 1);

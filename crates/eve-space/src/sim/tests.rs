@@ -3947,6 +3947,85 @@ fn maintenance_distance_measures_own_and_unpiloted_hulls() {
 }
 
 #[test]
+fn secure_container_rename_updates_the_visible_slim_and_the_next_ballpark() {
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let position = sim.scenes[&SceneKey::solar_system(SYSTEM)].pilots[&SESSION].ship.position;
+    let id = 1_990_000_123;
+    let Message::PlaceWreck(mut can) = wreck_placement(SYSTEM, id, [position.x, position.y, position.z])
+    else {
+        unreachable!()
+    };
+    can.credit.character_id = spec().character_id + 1;
+    can.group_id = 340;
+    can.kind.type_id = 11_488;
+    can.kind.name = "Giant Secure Container".into();
+    sim.handle(Message::PlaceWreck(can), NOON).unwrap();
+
+    let label = "Mining supplies";
+    let updates = sim
+        .handle(
+            Message::SetSlimField {
+                item_id: id,
+                name: "name".into(),
+                value: crate::link::SlimValue::Text(label.into()),
+                recipient: None,
+            },
+            NOON + SECOND,
+        )
+        .unwrap();
+    assert_eq!(names(&updates), ["OnCfgDataChanged", "DoDestinyUpdate"]);
+    let Message::Notify { args, .. } = &updates[0] else { unreachable!() };
+    let Value::Tuple(cache) = eve_marshal::decode_exact(args).unwrap() else { panic!("no cache update") };
+    assert_eq!(wire_text(&cache[0]).as_deref(), Some("evelocations"));
+    let Value::List(row) = &cache[1] else { panic!("no location row") };
+    assert_eq!(row.len(), 7);
+    assert_eq!(wire_integer(&row[0]), Some(id));
+    assert_eq!(wire_text(&row[1]).as_deref(), Some(label));
+    let changes = destiny_actions(&updates[1]);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].0, "OnSlimItemChange");
+    let args = &changes[0].1;
+    assert_eq!(wire_integer(&args[0]), Some(id));
+    assert_eq!(object_field(&args[1], "name").and_then(wire_text).as_deref(), Some(label));
+
+    let bound = sim.handle(Message::Bind { session_id: SESSION }, NOON + 2 * SECOND).unwrap();
+    let state = destiny_actions(&bound[2]);
+    assert_eq!(state[0].0, "SetState");
+    let Some(Value::List(slims)) = object_field(&state[0].1[0], "slims") else { panic!("no slims") };
+    let slim = slims.iter().find(|s| object_field(s, "itemID").and_then(wire_integer) == Some(id)).unwrap();
+    assert_eq!(object_field(slim, "name").and_then(wire_text).as_deref(), Some(label));
+}
+
+#[test]
+fn scoop_measure_finds_an_unanchored_control_tower_by_its_live_surface() {
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let ship = &sim.scenes[&SceneKey::solar_system(SYSTEM)].pilots[&SESSION].ship;
+    let at = ship.position;
+    let tower = crate::link::DisruptorPlacement {
+        deployable_id: 1_990_000_100,
+        solar_system_id: SYSTEM,
+        name: "Control Tower".into(),
+        type_id: 12_235,
+        group_id: 365,
+        position: [at.x + ship.spec.radius + 3_394.0, at.y, at.z],
+        radius: 3_394.0,
+        range: 0.0,
+        active: false,
+        owner_id: i64::from(ship.spec.corporation_id),
+        corporation_id: ship.spec.corporation_id,
+        alliance_id: 0,
+        ship_id: ship.spec.ship_id,
+    };
+    let command = crate::link::COMMAND_MEASURE;
+    let args = vec![tower.deployable_id as f64];
+    sim.handle(Message::PlaceControlTower(Box::new(tower)), NOON).unwrap();
+    let measured = sim.handle(Message::Command { session_id: SESSION, command, args }, NOON).unwrap();
+    assert_eq!(measured, [Message::Measured { session_id: SESSION, command, distance: Some(0.0) }]);
+}
+
+#[test]
 fn measure_reports_distance_between_the_ship_and_wreck_surfaces() {
     let mut sim = undocked();
     sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
@@ -6378,7 +6457,21 @@ fn docked_structure_control_dispatches_bind_updates_detach_and_leave() {
     assert!(!simulation.scenes[&SceneKey::solar_system(SYSTEM)].pilots.contains_key(&observer));
 
     let bound = simulation.handle(Message::Bind { session_id: observer }, NOON + 3 * SECOND).unwrap();
-    assert!(names(&bound).iter().any(|name| name == "DoDestinyUpdate"));
+    assert_eq!(&names(&bound)[..3], ["OnSetTimeDilation", "DoSimClockRebase", "DoDestinyUpdate"]);
+    let actions = destiny_actions(&bound[2]);
+    let (first, args) = &actions[0];
+    assert_eq!(first, "SetState");
+    assert_eq!(object_field(&args[0], "ego").and_then(wire_integer), Some(structure_id));
+    let Some(Value::Buffer(balls)) = object_field(&args[0], "state") else { panic!("no balls") };
+    assert!(balls.windows(8).any(|bytes| bytes == structure_id.to_le_bytes()));
+    let Some(Value::List(slims)) = object_field(&args[0], "slims") else { panic!("no slims") };
+    assert_eq!(
+        slims.iter().filter(|s| object_field(s, "itemID").and_then(wire_integer) == Some(structure_id)).count(),
+        1
+    );
+    assert!(matches!(bound.last(), Some(Message::Accepted {
+        command: crate::link::COMMAND_BIND_BALLPARK, ..
+    })));
     let snapshot =
         simulation.handle(Message::UpdateState { session_id: observer }, NOON + 3 * SECOND).unwrap();
     assert!(names(&snapshot).iter().any(|name| name == "DoDestinyUpdate"));

@@ -38,7 +38,8 @@ public partial class HostServerTests
         var character = new Character(characterId, 7, "Test Character", 1, 1, 1, 1, 1, 1373,
             ownerId, null, allianceId, stationId, stationId, systemId, 20_000_001, 10_000_001, null,
             DateTimeOffset.UnixEpoch, null, null);
-        var ownerIds = ids.Append(characterId).Append(ownerId).Append(allianceId).Append(systemId).ToArray();
+        const long itemId = 1_990_000_001;
+        var ownerIds = ids.Append(characterId).Append(ownerId).Append(allianceId).Append(systemId).Append(itemId).ToArray();
         var service = new ConfigService(
             null!, null!, stations, solarSystems,
             agentOwners: agentOwners,
@@ -104,6 +105,12 @@ public partial class HostServerTests
             "ownerID", "ownerName", "typeID", "gender", "ownerNameID");
         var ownerRows = Assert.IsType<PyTuple>(multiOwners.Items[1]).Items.Select(value => Assert.IsType<PyTuple>(value)).ToArray();
         Assert.Equal(ownerIds.Length, ownerRows.Length);
+        var itemProbe = ownerRows[^1].Items;
+        Assert.Equal(new PyInt(itemId), itemProbe[0]);
+        Assert.Equal($"Item {itemId}", WireText(itemProbe[1]));
+        Assert.Same(PyNone.Instance, itemProbe[2]);
+        Assert.Equal(new PyInt(0), itemProbe[3]);
+        Assert.Same(PyNone.Instance, itemProbe[4]);
         var characterRow = Assert.Single(ownerRows, row => row.Items[0] == new PyInt(characterId));
         Assert.Equal("Test Character", WireText(characterRow.Items[1]));
         Assert.Equal(new PyInt(1373), characterRow.Items[2]);

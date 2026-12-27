@@ -761,7 +761,7 @@ public class ControlTowerHostTests
         }
     }
 
-    private static async Task<double[]> MoonWarpPointAsync(Rig rig, ClientSession session)
+    private static async Task<double[]> MoonWarpPointAsync(Rig rig, ClientSession session, bool surface = false)
     {
         var systemId = (int)(session.GetInt("solarsystemid2") ?? 0);
         await using var connection = await rig.Source.OpenConnectionAsync();
@@ -775,6 +775,7 @@ public class ControlTowerHostTests
         var x = reader.GetDouble(2);
         var y = reader.GetDouble(3);
         var z = reader.GetDouble(4);
+        if (surface) return [x + radius, y, z];
         var warpRadius = radius + 5_000_000;
         return
         [
@@ -800,6 +801,51 @@ public class ControlTowerHostTests
         rig.Sim.DropPointAnswer = (_, distance) =>
             [anchoredRecord.Position[0] + distance, anchoredRecord.Position[1], anchoredRecord.Position[2]];
         AssertControlTowerSlimState(rig, towerId, 1, rig.Now);
+    }
+
+    [PgFact]
+    public async Task Pos_bind_anchors_at_the_live_moon_surface_and_ship_scoops_an_unanchored_tower()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);
+        await rig.Characters.SetCorporationAsync(session.CharacterId!.Value, TestCorporation);
+        rig.Sim.MeasureAnswer = 0;
+        var tower = items[0];
+        var ship = session.GetInt("shipid")!.Value;
+        Assert.Equal(tower, await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None));
+        var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "ship", "MachoBindObject",
+            [Py.Tuple(new PyInt(LowSecSystem), new PyInt(5)), PyNone.Instance]));
+        Events.Of(session);
+        Assert.IsType<PyNone>(await rig.WireCallAsync(session, "ship", "Scoop", [InventoryWire.Id(tower)],
+            Rig.OidOf(bound.Items[0])));
+        var packets = ((Sink)session.Sink!).Sent.Select(MachoPacket.Decode).OfType<MachoPacket>();
+        Assert.Equal([MachoMessage.Notification, MachoMessage.CallRsp], packets.Select(p => p.Type));
+        var change = Assert.Single(Events.Of(session));
+        Assert.Equal(("OnItemsChanged", "charid"), (change.Name, change.IdType));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(Assert.IsType<PyList>(change.Args[0]).Items));
+        Assert.Equal((tower, ship, (long)CharacterShips.CargoFlag),
+            (Events.Number(row.Values[0]), Events.Number(row.Values[3]), Events.Number(row.Values[4])));
+        Assert.Null(await rig.Deployed.GetAsync(tower));
+        Assert.Contains(new SimRemoveDeployed(tower), rig.Sim.Heard);
+
+        Assert.Equal(tower, await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None));
+        var surface = await MoonWarpPointAsync(rig, session, surface: true);
+        rig.Sim.PositionAnswers[ship] = rig.Sim.PositionAnswers[tower] = surface;
+        rig.Registry.Register(new PosMgrService(anchorControlTower: (pilot, id, xyz, token) =>
+            new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, id, xyz, token))));
+        var nested = Py.Tuple(new PyStr("AnchorStructure"),
+            Py.Tuple(InventoryWire.Id(tower), Py.Tuple(new PyInt(0), new PyInt(0), new PyInt(0))), new PyDict([]));
+        Events.Of(session);
+        var start = rig.Sim.Heard.Count;
+        var result = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "posMgr", "MachoBindObject",
+            [new PyInt(LowSecSystem), nested]));
+        Assert.IsType<PySubStruct>(result.Items[0]);
+        Assert.IsType<PyNone>(result.Items[1]);
+        Assert.Empty(Events.Of(session));
+        Assert.Equal(["posState", "posTimestamp"], rig.Sim.Heard.Skip(start).OfType<SimSetSlimField>()
+            .Where(field => field.ItemId == tower).Select(field => field.FieldName));
+        AssertControlTowerSlimState(rig, tower, 1, rig.Now);
+        Assert.Equal(rig.Now + AnchoringMs, (await rig.Deployed.GetAsync(tower))!.ActivateAtMs);
     }
 
     [PgFact]

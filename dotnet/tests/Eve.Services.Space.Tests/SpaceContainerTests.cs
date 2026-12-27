@@ -161,6 +161,65 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Secure_container_name_survives_launch_rename_and_cargo_location_lookups_on_the_wire()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var session = flying.Session;
+        var character = flying.Character;
+        rig.Registry.Register(rig.Inventory);
+        rig.Registry.Register(new Eve.Services.CharacterInfo.ConfigService(null!, null!, rig.Stations, rig.Systems,
+            items: rig.Items, dogma: rig.Statics));
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var can = await rig.Items.CreateAsync(connection, transaction,
+            new NewItem(11488, character.CharacterId, character.ShipId, CharacterShips.CargoFlag, 1, true, "Tools"));
+        await transaction.CommitAsync();
+        var gone = can + 1;
+        Events.Of(session);
+
+        async Task<PyValue[]> Locations()
+        {
+            var result = await rig.WireCallAsync(session, "config", "GetMultiLocationsEx",
+                [new PyList([InventoryWire.Id(can), InventoryWire.Id(gone)])]);
+            var rows = Events.Items(Events.Items(result)[1]);
+            Assert.Equal(2, rows.Length);
+            var missing = Events.Items(rows[1]);
+            Assert.Equal(7, missing.Length);
+            Assert.Equal(gone, Events.Number(missing[0]));
+            Assert.Equal("", JsSemantics.StringValue(missing[1]));
+            Assert.IsType<PyNone>(missing[2]);
+            Assert.IsType<PyNone>(missing[6]);
+            return Events.Items(rows[0]);
+        }
+
+        var cargo = await Locations();
+        Assert.Equal(can, Events.Number(cargo[0]));
+        Assert.Equal("Tools", JsSemantics.StringValue(cargo[1]));
+        Assert.IsType<PyNone>(cargo[2]);
+        Assert.Empty(Events.Of(session));
+        Assert.Equal(can, await rig.Containers.LaunchFromShipAsync(session, can, CancellationToken.None));
+        Assert.Equal(340, Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), m => m.WreckId == can).GroupId);
+        Events.Of(session);
+        var heard = rig.Sim.Heard.Count;
+
+        const string label = "Mining supplies";
+        Assert.IsType<PyNone>(await rig.WireCallAsync(session, "invbroker", "SetLabel",
+            [InventoryWire.Id(can), new PyStr(label)]));
+        var packets = ((Sink)session.Sink!).Sent.Select(MachoPacket.Decode).OfType<MachoPacket>().ToArray();
+        Assert.Equal([MachoMessage.Notification, MachoMessage.CallRsp], packets.Select(p => p.Type));
+        var changed = Assert.Single(Events.Of(session));
+        Assert.Equal(("OnCfgDataChanged", "charid"), (changed.Name, changed.IdType));
+        Assert.Equal("evelocations", JsSemantics.StringValue(changed.Args[0]));
+        var row = Assert.IsType<PyList>(changed.Args[1]).Items;
+        Assert.Equal(7, row.Count);
+        Assert.Equal((can, label), (Events.Number(row[0]), JsSemantics.StringValue(row[1])));
+        Assert.Equal(new SimSetSlimField(can, "name", new SimSlimText(label)),
+            Assert.Single(rig.Sim.Heard.Skip(heard).OfType<SimSetSlimField>()));
+        Assert.Equal(label, JsSemantics.StringValue((await Locations())[1]));
+    }
+
+    [PgFact]
     public async Task Renaming_a_jettisoned_can_updates_the_location_and_the_space_slim_item()
     {
         await using var rig = await Rig.CreateAsync();

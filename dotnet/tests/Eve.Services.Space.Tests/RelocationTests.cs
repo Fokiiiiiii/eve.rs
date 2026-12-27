@@ -107,6 +107,45 @@ public class RelocationTests
     }
 
     [PgFact]
+    public async Task Station_transfer_during_undock_finishes_after_the_first_ballpark_reply()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var relocation = new Eve.Host.HostGmRelocation(rig.Space, rig.Systems, rig.Stations, null!, rig.CharacterSessions);
+        rig.Registry.Register(new Eve.Services.Slash.SlashService(null!,
+            teleport: new Eve.Services.Slash.TeleportCommands(relocation), hasLegacyAccess: _ => true));
+        await rig.Space.UndockAsync(session, null, CancellationToken.None);
+        var system = session.GetInt("solarsystemid")!.Value;
+        Events.Of(session);
+
+        var answer = await rig.WireCallAsync(session, "slash", "SlashCmd", [new PyStr($"/tr me {Rig.Station}")]);
+        Assert.Equal("Station transfer queued until the undock ballpark is ready.", JsSemantics.StringValue(answer));
+        Assert.Empty(Sequence.Of(session));
+        Assert.True(rig.Space.IsInSpace(session));
+        rig.Sim.BindHandler = (id, _) =>
+        {
+            var state = Py.Tuple(new PyInt(1), Py.Tuple(new PyStr("SetState"),
+                Py.Tuple(Py.KeyVal(("ego", InventoryWire.Id(character.ShipId))))));
+            rig.Sim.Say(new SimNotify(id, "DoDestinyUpdate", "clientID", MarshalCodec.Encode(
+                Py.Tuple(new PyList([state]), PyBool.False))));
+            return Task.FromResult(new CommandReply(true, 1, null));
+        };
+        var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "beyonce", "MachoBindObject",
+            [Py.Tuple(new PyInt(system), new PyInt(5)), PyNone.Instance]));
+        await rig.Space.QuiesceAsync();
+        var packets = ((Sink)session.Sink!).Sent.Select(MachoPacket.Decode).OfType<MachoPacket>().ToArray();
+        Assert.Equal(MachoMessage.CallRsp, packets[1].Type);
+        Assert.Equal(["DoDestinyUpdate", "OnInvulnCancelled", "OnMachoObjectDisconnect", "OnItemsChanged",
+            "$sessionchange", "OnDockingFinished"], Sequence.Of(session, clear: false));
+        Assert.Equal(Rig.OidOf(bound.Items[0]), JsSemantics.StringValue(Events.Of(session)[2].Args[0]));
+        Assert.Equal(Rig.Station, session.GetInt("stationid"));
+        Assert.Null(session.GetInt("solarsystemid"));
+        Assert.Null(session.GetInt("structureid"));
+        Assert.Equal(character.ShipId, session.GetInt("shipid"));
+    }
+
+    [PgFact]
     public async Task Gm_station_move_from_space_announces_only_the_final_docked_session()
     {
         foreach (var remote in new[] { false, true })
@@ -116,6 +155,7 @@ public class RelocationTests
             var session = await rig.SessionAsync(character);
             await rig.Space.UndockAsync(session, null, CancellationToken.None);
             var origin = (int)session.GetInt("solarsystemid2")!.Value;
+            await rig.BindBeyonceAsync(session);
             var station = remote ? rig.Stations.All.First(s => s.SolarSystemId != origin) : rig.Stations.Get(Rig.Station)!;
             rig.Sim.ConditionAnswer = new SimCondition(0.1, 0.4, 0.75, 0.5);
             rig.Sim.Heard.Clear();

@@ -114,7 +114,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (itemName.Length == 0)
             itemName = $"Structure {structureId}";
 
-        var services = EffectiveServiceStates(structure, typeRow, structure["services"] as JsonObject);
+        var services = EffectiveServiceStates(structure, typeRow);
         var serviceEntries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var (key, value) in services)
         {
@@ -183,9 +183,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             : []);
 
     private IEnumerable<KeyValuePair<string, JsonNode?>> EffectiveServiceStates(
-        JsonObject structure, Eve.Sde.SdeRow? typeRow, JsonObject? stored = null)
+        JsonObject structure, Eve.Sde.SdeRow? typeRow)
     {
-        stored ??= structure["serviceStates"] as JsonObject;
+        var stored = structure["serviceStates"] as JsonObject ?? structure["services"] as JsonObject;
         if (stored is not null)
             foreach (var service in stored)
                 yield return service;
@@ -218,19 +218,22 @@ public sealed partial class PersistenceStructureDirectoryReadModel
                     System.Globalization.CultureInfo.InvariantCulture, out var serviceId) ||
                 serviceId <= 0 || serviceId > 9_007_199_254_740_991L ||
                 Integer(node, long.MinValue) != ServiceState.Online ||
-                SettingIdForService(serviceId) is not { } settingId ||
-                !TryResolveProfileSetting(
-                    structure,
-                    ownerCorporationId,
-                    access,
-                    profileState,
-                    accessGroupState,
-                    settingId,
-                    out var value))
+                SettingIdForService(serviceId) is not { } settingId)
                 continue;
-            entries.Add(new KeyValuePair<PyValue, PyValue>(
-                InventoryWire.Id(serviceId),
-                includeSettingValues && value is not null ? StructureSettingValue(value) : new PyInt(1)));
+
+            var manufacturingTax = includeSettingValues && serviceId is
+                >= StructureServiceIds.ManufacturingBasic and <= StructureServiceIds.ManufacturingSupercapital;
+            if (!TryResolveProfileSetting(structure, ownerCorporationId, access, profileState, accessGroupState,
+                    settingId, out var value, showOwnedManufacturing: manufacturingTax))
+                continue;
+
+            // The browser groups services by key and formats non-null manufacturing values as tax percentages.
+            PyValue display = new PyInt(ServiceState.Online);
+            if (includeSettingValues && value is not null)
+                display = StructureSettingValue(value);
+            else if (manufacturingTax)
+                display = PyNone.Instance;
+            entries.Add(new(InventoryWire.Id(serviceId), display));
         }
         return new PyDict(entries);
     }
@@ -803,7 +806,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         JsonObject profileState,
         JsonObject accessGroupState,
         int settingId,
-        out JsonNode? value)
+        out JsonNode? value,
+        bool showOwnedManufacturing = false)
     {
         value = null;
         if (settingId == 0)
@@ -834,9 +838,10 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         if (settings?[settingId.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not JsonArray settingGroups ||
             settingGroups.Count == 0)
         {
+            // The owner's browser can show an online plant without a tax rate. Explicit access lists still apply.
             return ownerCorporationId > 0 &&
                 access.Affiliation.Corporation == ownerCorporationId &&
-                (requestedProfileId <= 0 || Truthy(profile["isDefault"]));
+                (showOwnedManufacturing || requestedProfileId <= 0 || Truthy(profile["isDefault"]));
         }
 
         var bestRank = 0;

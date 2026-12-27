@@ -63,8 +63,11 @@ public sealed class TetherAuthorityTests
             async Task<JsonObject> Read(string table, CancellationToken token) =>
                 table == "structures" ? await store.ReadLegacyTableAsync(token)
                 : table == "sovereignty" ? sovereignty : new JsonObject();
+            const int raitaru = 35825;
+            await dogma.EnsureTypesAsync([raitaru]);
             var directory = new PersistenceStructureDirectoryReadModel(Read,
-                (_, _) => Task.FromResult(new Affiliation(corporation, null, null)), sde, null);
+                (_, _) => Task.FromResult(new Affiliation(corporation, null, null)), sde, null,
+                hasStandardHullServices: id => StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(id)) is not null);
             async Task<bool> Dock(long character, long structure, CancellationToken token)
             {
                 var access = await directory.GetDockingAccessSnapshotsAsync(character, corporation, 0, [structure], token);
@@ -82,15 +85,21 @@ public sealed class TetherAuthorityTests
                 await store.CreateAsync(connection, transaction, new NewStructure(Structure, 35832, SystemId, 0, 0, 0, 0, Owner, 0, "Tether", ""));
                 await store.SaveAsync(connection, transaction, new StructureSnapshot { StructureId = Structure, State = StructureState.ShieldVulnerable, CoreInstalled = true, Upkeep = UpkeepState.FullPower });
                 await store.SetServiceAsync(connection, transaction, Structure, StructureServiceIds.Docking, ServiceState.Online, 0);
-                await store.CreateAsync(connection, transaction, new NewStructure(Structure + 1, 35832, SystemId + 1, 0, 0, 0, 0, Owner, 0, "Other system", ""));
+                await store.CreateAsync(connection, transaction, new NewStructure(Structure + 1, raitaru, SystemId + 1, 0, 0, 0, 0, Owner, 0, "Other system", ""));
                 await store.SaveAsync(connection, transaction, new StructureSnapshot { StructureId = Structure + 1, State = StructureState.ShieldVulnerable, CoreInstalled = true, Upkeep = UpkeepState.FullPower });
-                await store.SetServiceAsync(connection, transaction, Structure + 1, StructureServiceIds.Docking, ServiceState.Online, 0);
+                await store.SetServiceAsync(connection, transaction, Structure + 1, StructureServiceIds.ManufacturingBasic, ServiceState.Online, 0);
                 await transaction.CommitAsync();
             }
             var candidate = Assert.Single(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));
             Assert.Equal((Structure, 10_000d), (candidate.StructureId, candidate.Range));
             var geometry = await authority.ReadTetherGeometryAsync(Structure, CancellationToken.None);
             Assert.Equal((45_000d, 10_000d), (geometry!.Radius, geometry.Range));
+
+            // A restored engineering complex has built-in docking and only the plant in the service table.
+            session.Set("solarsystemid2", new PyInt(SystemId + 1));
+            var plant = Assert.Single(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));
+            Assert.Equal((Structure + 1, 10_000d), (plant.StructureId, plant.Range));
+            session.Set("solarsystemid2", new PyInt(SystemId));
 
             corporation = Owner + 1;
             Assert.Empty(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));

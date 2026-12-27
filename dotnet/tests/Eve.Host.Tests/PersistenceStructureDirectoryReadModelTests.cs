@@ -264,6 +264,64 @@ public sealed class PersistenceStructureDirectoryReadModelTests
         Assert.Equal(new PyReal(7.5), Assert.Single(services.Entries).Value);
     }
 
+    [Fact]
+    public async Task Both_browser_lists_use_live_manufacturing_state_even_without_an_owner_tax_rate()
+    {
+        const long corporation = 98000001;
+        var states = new JsonObject { ["22"] = ServiceState.Online };
+        var row = new JsonObject
+        {
+            ["typeID"] = 35825,
+            ["solarSystemID"] = 30000142,
+            ["ownerCorpID"] = corporation,
+            ["profileID"] = 7,
+            ["state"] = StructureState.ShieldVulnerable,
+            ["serviceStates"] = states,
+            ["services"] = new JsonObject { ["22"] = ServiceState.Offline },
+        };
+        var structures = new JsonObject { ["1000000000001"] = row };
+        var settings = new JsonObject
+        {
+            ["19"] = new JsonArray(new JsonObject { ["groupID"] = 0, ["value"] = 0 }),
+        };
+        var profiles = new JsonObject
+        {
+            ["7"] = new JsonObject { ["corporationID"] = corporation, ["settingsBySettingID"] = settings },
+        };
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) => Task.FromResult(table switch
+            {
+                "structures" => structures,
+                "structureProfiles" => profiles,
+                _ => new JsonObject(),
+            }),
+            (_, _) => Task.FromResult(new Affiliation(corporation, null, null)), null!, null,
+            corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true),
+            readActiveStructures: _ => Task.FromResult(structures), hasStandardHullServices: id => id == 35825);
+
+        static PyValue? Manufacturing(PyDict rows) =>
+            Assert.IsType<PyDict>(Field(Assert.Single(rows.Entries).Value, "services")).Entries
+                .SingleOrDefault(entry => entry.Key == new PyInt(StructureServiceIds.ManufacturingBasic)).Value;
+
+        async Task<PyValue?> CharacterValue() =>
+            Manufacturing(await directory.GetMyCharacterStructuresAsync(90000001, 10000002, default));
+        async Task<PyValue?> CorporationValue() =>
+            Manufacturing(await directory.GetMyCorporationStructuresAsync(90000001, corporation, default));
+
+        Assert.Equal(new PyInt(ServiceState.Online), await CorporationValue());
+        Assert.Same(PyNone.Instance, await CharacterValue());
+        settings["29"] = new JsonArray(new JsonObject { ["groupID"] = 0, ["value"] = 2.5 });
+        Assert.Equal(new PyReal(2.5), await CharacterValue());
+        settings["29"] = new JsonArray(new JsonObject { ["groupID"] = 42, ["value"] = 3 });
+        Assert.Null(await CharacterValue());
+        settings.Remove("29");
+        row.Remove("services");
+        Assert.Same(PyNone.Instance, await CharacterValue());
+        states["22"] = ServiceState.Offline;
+        Assert.Null(await CharacterValue());
+        Assert.Equal(new PyInt(ServiceState.Offline), await CorporationValue());
+    }
+
     private static PyValue Field(PyValue record, string name) =>
         Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PyObject>(record).Args).Entries,
             entry => entry.Key == new PyStr(name)).Value;

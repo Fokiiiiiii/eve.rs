@@ -29,6 +29,20 @@ public sealed class TetherPolicyTests
         return (rig, character, session);
     }
 
+    private static SimNotify DestinyUpdate(ulong sessionId, string method) =>
+        new(sessionId, "DoDestinyUpdate", "clientID", MarshalCodec.Encode(Py.Tuple(
+            new PyList([Py.Tuple(new PyInt(100), Py.Tuple(new PyStr(method), Py.Tuple(new PyDict([]))))]),
+            PyBool.False)));
+
+    [Fact]
+    public void Tether_visibility_recognizes_the_marshaled_ballpark_action()
+    {
+        var update = Assert.IsType<PyTuple>(MarshalCodec.Decode(DestinyUpdate(1, "SetState").Args));
+        Assert.True(SpaceSessions.HasBallparkState(update.Items[0]));
+        var other = Assert.IsType<PyTuple>(MarshalCodec.Decode(DestinyUpdate(1, "AddBalls2").Args));
+        Assert.False(SpaceSessions.HasBallparkState(other.Items[0]));
+    }
+
     private static SimTetherPolicy LastPolicy(Rig rig, ClientSession session) =>
         rig.Sim.Heard.OfType<SimTetherPolicy>().Last(p => p.SessionId == (ulong)session.SessionId);
 
@@ -125,7 +139,7 @@ public sealed class TetherPolicyTests
         var (rig, character, session) = await EnterAsync();
         await using var dispose = rig;
         var id = (ulong)session.SessionId;
-        rig.Sim.Say(new SimNotify(id, "SetState", "clientID", MarshalCodec.Encode(Py.Tuple())));
+        rig.Sim.Say(DestinyUpdate(id, "SetState"));
         rig.Sim.Say(new SimTetherChanged(id, 0, Structure, false));
         await rig.Space.QuiesceAsync();
         rig.Sim.Say(new SimTetherChanged(id, Structure, 0, false));
@@ -189,7 +203,7 @@ public sealed class TetherPolicyTests
         var (rig, character, session) = await EnterAsync();
         await using var dispose = rig;
         var id = (ulong)session.SessionId;
-        rig.Sim.Say(new SimNotify(id, "SetState", "clientID", MarshalCodec.Encode(Py.Tuple())));
+        rig.Sim.Say(DestinyUpdate(id, "SetState"));
         Events.Of(session);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var repair = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -226,7 +240,7 @@ public sealed class TetherPolicyTests
             repairedShip = expectedShipId;
             return Task.FromResult(false);
         };
-        rig.Sim.Say(new SimNotify(id, "SetState", "clientID", MarshalCodec.Encode(Py.Tuple())));
+        rig.Sim.Say(DestinyUpdate(id, "SetState"));
         Events.Of(session);
         rig.Sim.Say(new SimTetherChanged(id, 0, Structure, true));
         await rig.Space.QuiesceAsync();
@@ -256,7 +270,7 @@ public sealed class TetherPolicyTests
         Assert.Equal(45_000, Value("targetRadius"));
         Assert.Equal(55_000, Value("linkBarrier"));
 
-        rig.Sim.Say(new SimNotify(id, "SetState", "clientID", MarshalCodec.Encode(Py.Tuple())));
+        rig.Sim.Say(DestinyUpdate(id, "SetState"));
         Assert.Equal(2, Events.Of(session).Count(e => e.Name == "OnSpecialFX"));
         rig.Sim.Say(new SimTetherChanged(id, Structure, 0, false));
         await rig.Space.QuiesceAsync();

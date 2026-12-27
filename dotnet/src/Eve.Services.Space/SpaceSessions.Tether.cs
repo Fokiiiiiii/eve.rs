@@ -1,3 +1,4 @@
+using Eve.Macho;
 using Eve.Marshal;
 using Eve.Space;
 
@@ -287,11 +288,8 @@ public sealed partial class SpaceSessions
                 SendTetherFx(session, pilot.ShipId, Interlocked.Read(ref pilot.TetherStructureId), geometry, true, pilot.TetherRepairing);
     }
 
-    private static bool HasBallparkState(PyValue value) => value switch
-    {
-        PyStr { Value: "SetState" } => true,
-        PyTuple tuple => tuple.Items.Any(HasBallparkState),
-        PyList list => list.Items.Any(HasBallparkState),
-        _ => false,
-    };
+    internal static bool HasBallparkState(PyValue value) =>
+        value is PyList actions && actions.Items.Any(action =>
+            action is PyTuple { Items: [_, PyTuple { Items: [var name, PyTuple] }] }
+            && JsSemantics.StringValue(name) == "SetState");
 }

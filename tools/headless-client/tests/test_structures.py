@@ -794,8 +794,8 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
                 if reason != "TargetTooFar" or time.time() > deadline:
                     pytest.fail(f"the control tower scoop was refused: {reason}: {describe(failure.payload)}")
                 timed_events(client, 2.0)
-        changes = timed_events(client, 15.0, until=lambda events: _named(events, "OnItemChange") != [])
-        assert _named(changes, "OnItemChange"), "scooping the hull sent no item-change notification"
+        changes = timed_events(client, 15.0, until=lambda events: _named(events, "OnItemsChanged") != [])
+        assert _named(changes, "OnItemsChanged"), "scooping the hull sent no item-change notification"
         scooped = dbseed.sql(
             f"select owner_id, location_id, flag from {dbseed.schema('INVENTORY')}.items where id = {tower}"
         )

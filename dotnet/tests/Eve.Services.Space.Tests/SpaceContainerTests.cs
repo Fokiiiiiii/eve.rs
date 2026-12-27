@@ -1358,8 +1358,13 @@ public class SpaceContainerTests
 
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var bound = await rig.BindShipInSpaceAsync(flying.Session);
+        var sessionId = (ulong)flying.Session.SessionId;
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive(sessionId));
+        Assert.Same(PyNone.Instance, await rig.ShipCallAsync(flying.Session, "Eject", bound));
+        var capsuleId = flying.Session.GetInt("shipid")!.Value;
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive(sessionId));
         Assert.IsType<PyTuple>(await rig.ShipCallAsync(flying.Session, "Board", bound,
-            new PyLong(launched.Id), new PyLong(flying.Character.ShipId)));
+            new PyLong(launched.Id), new PyLong(capsuleId)));
         Assert.Equal(launched.Id, flying.Session.GetInt("shipid"));
     }
 

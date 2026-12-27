@@ -306,6 +306,61 @@ fn abyssal_jettison_fences_db_scope_against_a_group_gate_move_and_ship_swap() {
 }
 
 #[test]
+fn abyssal_entry_accepts_warp_dropout_but_not_active_warp() {
+    let mut sim = sim();
+    let origin = SceneKey::solar_system(SYSTEM);
+    let room = SceneKey { location_id: SYSTEM, instance_id: 892, room_index: 1 };
+    let ship_id = 8_920_001;
+    ensure_abyssal(&mut sim, room, NOON, 75_000.0, 0.0);
+    sim.handle(abyssal_enter(SESSION, origin, ship_id, [0.0; 3]), NOON).unwrap();
+    let warp = Message::Command { session_id: SESSION, command: 8, args: vec![STATION as f64, 0.0] };
+    let accepted = sim.handle(warp, NOON).unwrap();
+    assert!(accepted.iter().any(|msg| matches!(msg, Message::Accepted { command: 8, .. })));
+
+    let transfer = |request_id, source, destination| Message::MoveAbyssalParticipant {
+        request_id,
+        ship_id,
+        source,
+        destination,
+        preserve_source_pose: false,
+        session_handoff: true,
+        position: [0.0; 3],
+        direction: [0.0, 0.0, 1.0],
+    };
+    let refused = sim.handle(transfer(1, origin, room), NOON).unwrap();
+    assert!(matches!(refused.last(), Some(Message::MoveAbyssalParticipantReply { outcome: Err(reason), .. })
+        if reason == "ABYSSAL_PARTICIPANT_IN_TRANSITION"));
+    assert_eq!(sim.sessions[&SESSION], origin);
+
+    let now = (1..=300)
+        .map(|seconds| NOON + seconds * SECOND)
+        .find(|&at| sim.poll(at).contains(&Message::WarpExited { session_id: SESSION }))
+        .expect("the ship should leave warp");
+    let pose = Message::GetAbyssalParticipantPose { request_id: 2, scene: origin, ship_id };
+    let reply = sim.handle(pose, now).unwrap();
+    assert!(matches!(&reply[0], Message::GetAbyssalParticipantPoseReply {
+        deployment: Some(snapshot), outcome: Ok(_), ..
+    } if !snapshot.warping));
+    assert!(sim.scenes[&origin].pilots[&SESSION].flight.as_ref().unwrap().is_coasting());
+    assert_eq!(sim.scenes[&origin].pilots[&SESSION].warp_target, Some(STATION));
+
+    let entered = sim.handle(transfer(3, origin, room), now).unwrap();
+    assert_eq!(
+        entered.first(),
+        Some(&Message::MoveAbyssalParticipantReply { request_id: 3, outcome: Ok(()) })
+    );
+    assert_eq!(sim.sessions[&SESSION], room);
+    assert!(sim.scenes[&room].pilots[&SESSION].flight.is_none());
+    assert_eq!(sim.scenes[&room].pilots[&SESSION].warp_target, None);
+    let returned = sim.handle(transfer(4, room, origin), now).unwrap();
+    assert!(matches!(returned.first(), Some(Message::MoveAbyssalParticipantReply { outcome: Ok(()), .. })));
+    assert_eq!(sim.sessions[&SESSION], origin);
+    let removed = sim.handle(cleanup(room, &[], &[]), now).unwrap();
+    assert!(matches!(removed.last(), Some(Message::RemoveAbyssalSceneReply { outcome: Ok(()), .. })));
+    assert!(!sim.scenes.contains_key(&room));
+}
+
+#[test]
 fn abyssal_gameplay_warp_and_cloak_guards_do_not_block_manager_room_transitions() {
     let mut sim = sim();
     let first = SceneKey { location_id: SYSTEM, instance_id: 889, room_index: 1 };

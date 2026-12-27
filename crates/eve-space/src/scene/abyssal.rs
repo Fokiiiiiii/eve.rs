@@ -397,11 +397,13 @@ impl Scene {
         if destination.pilots.contains_key(&session) {
             return Err("ABYSSAL_PARTICIPANT_ALREADY_IN_DESTINATION".to_string());
         }
-        if self
-            .pilots
-            .get(&session)
-            .is_some_and(|pilot| pilot.docking.is_some() || pilot.flight.is_some() || pilot.jump.is_some())
-        {
+        // Deployment allows entry as soon as warp drops, while the ship is still coasting.
+        let entering = self.abyssal.is_none() && destination.abyssal.is_some();
+        if self.pilots.get(&session).is_some_and(|pilot| {
+            pilot.docking.is_some()
+                || pilot.jump.is_some()
+                || pilot.flight.as_ref().is_some_and(|flight| !entering || flight.is_in_warp_mode())
+        }) {
             return Err("ABYSSAL_PARTICIPANT_IN_TRANSITION".to_string());
         }
 
@@ -437,6 +439,7 @@ impl Scene {
         pilot.settled_at = now;
         pilot.docking = None;
         pilot.flight = None;
+        pilot.warp_target = None;
         pilot.jump = None;
         pilot.tether = Default::default();
         pilot.jumped_in = true;

@@ -830,6 +830,49 @@ public sealed partial class AbyssalHostFlowTests
     }
 
     [PgFact]
+    public async Task Location_entry_retry_settles_first_placement_deaths_and_removes_the_room()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun(enter: false);
+        var session = await rig.ConnectPublic(run);
+        rig.Simulator.MoveRefusals = 1;
+        await rig.Service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "AbyssalEntranceGateActivation", Args = [new PyLong(run.Data.TraceItemId)],
+        });
+        await rig.Drain();
+        var pending = Assert.Single(await rig.Foundations.Events.StatusAsync(), s => s.Name == "abyssal.client.location-entered");
+        Assert.Contains("ABYSSAL_PARTICIPANT_IN_TRANSITION", pending.LastError);
+        Assert.NotNull(pending.RetryAtMs);
+        var npcId = rig.Simulator.Spawns.First().Ship.ShipId;
+        var cache = rig.Simulator.Caches.First();
+
+        rig.Now = pending.RetryAtMs.Value;
+        await rig.Drain();
+        Assert.Contains("OnAbyssalLocationEntered", rig.ClientNotifications);
+        await rig.Transaction(async (c, tx) =>
+            await rig.Runtime.NpcDestroyedAsync(c, tx, new AbyssalNpcDestroyedRequest(run.InstanceId, 1, npcId)));
+        Assert.Contains(npcId, (await rig.State(run.InstanceId)).Rooms[0].DestroyedNpcIds);
+        var destroyed = new AbyssalCacheDestroyedEvent(cache.Scene.InstanceId, cache.ContentId, cache.Scene.RoomIndex,
+            cache.Entity.ShipId, cache.Entity.TypeId, cache.Position, cache.Direction);
+        await rig.Publish(AbyssalCacheSettlementProcessor.DestroyedTopic, destroyed, "first-placement");
+        await rig.Publish(AbyssalCacheSettlementProcessor.DestroyedTopic, destroyed, "destruction-replay");
+        await rig.Drain();
+        var wreck = Assert.Single(rig.Simulator.Wrecks);
+        Assert.Equal(cache.Entity.ShipId, wreck.LauncherId);
+
+        await rig.Disconnect(session);
+        rig.Sessions.Leave(run.Data.CreatorCharacterId, session);
+        await rig.Recover(run.InstanceId);
+        await rig.Drain();
+        Assert.NotNull((await rig.State(run.InstanceId)).TerminalCleanupCompletedAtMs);
+        Assert.Empty(rig.Simulator.LiveScenes);
+        Assert.Null(await rig.Items.GetAsync(wreck.WreckId));
+        Assert.Empty(await rig.Foundations.Events.DeadLettersAsync());
+        Assert.All(await rig.Foundations.Events.StatusAsync(), status => Assert.Equal(0, status.Failures));
+    }
+
+    [PgFact]
     public async Task Restart_after_the_final_gate_completes_the_pending_return_without_a_resident()
     {
         await using var rig = await Rig.Create();

@@ -440,11 +440,16 @@ public sealed partial class StructureStore
             """), cancellationToken, structureId, doc.ToJsonString(), ownerCorporationId) == 1;
     }
 
-    public async Task TransferOrbitalOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        StructureRecord record, long planetId, long newOwnerId, long allianceId, CancellationToken cancellationToken)
+    public Task TransferOrbitalOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        StructureRecord record, long planetId, long newOwnerId, long allianceId, CancellationToken cancellationToken) =>
+        TransferOwnerAsync(connection, transaction, record, newOwnerId, allianceId, cancellationToken, planetId);
+
+    public async Task TransferOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        StructureRecord record, long newOwnerId, long allianceId, CancellationToken cancellationToken, long? planetId = null)
     {
         var doc = (JsonObject)record.Doc.DeepClone();
-        doc["planetID"] = planetId;
+        if (planetId.HasValue)
+            doc["planetID"] = planetId.Value;
         foreach (var field in new[] { "ownerID", "ownerCorpID", "ownerCorporationID", "corporationID" })
             if (doc.ContainsKey(field))
                 doc[field] = newOwnerId;

@@ -316,7 +316,7 @@ internal sealed partial class CharacterServicesComposition
             }
             spaceSovHubs = new Eve.Services.Space.SpaceSovHubs(sim, spaceSessions, dogma,
                 async (systemId, token) => Eve.Services.Space.SpaceSovHubs.HubOf(await sovereigntyReadModel.ReadSnapshotAsync(token), systemId),
-                message => Console.Error.WriteLine($"eve-host: space sovereignty hubs: {message}"));
+                message => Console.Error.WriteLine($"eve-host: space sovereignty hubs: {message}"), sovereigntyWriteGate);
 
             spaceSovHubs.LiveCommandNodesOf = async (systemId, token) =>
                 entosisCaptureService is null ? [] : (await entosisCaptureService.LiveNodesAsync(systemId, token)).Select(node => node.NodeId).ToList();

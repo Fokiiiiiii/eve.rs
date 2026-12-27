@@ -30,14 +30,17 @@ public sealed class SpaceSovHubs
     private readonly DogmaStatic _statics;
     private readonly Func<int, CancellationToken, Task<SovHubBall?>> _readHub;
     private readonly Action<string>? _log;
+    private readonly SemaphoreSlim? _ownershipGate;
 
     /// <param name="readHub">The hub of a system as the sovereignty records have it (null for none): the host reads them with <see cref="HubOf"/>.</param>
-    public SpaceSovHubs(ISimulation sim, SpaceSessions space, DogmaStatic statics, Func<int, CancellationToken, Task<SovHubBall?>> readHub, Action<string>? log = null)
+    public SpaceSovHubs(ISimulation sim, SpaceSessions space, DogmaStatic statics, Func<int, CancellationToken, Task<SovHubBall?>> readHub,
+        Action<string>? log = null, SemaphoreSlim? ownershipGate = null)
     {
         _sim = sim;
         _statics = statics;
         _readHub = readHub;
         _log = log;
+        _ownershipGate = ownershipGate;
         space.SystemEntered += system => space.Background(() => RestoreAsync(system));
     }
 
@@ -72,13 +75,22 @@ public sealed class SpaceSovHubs
         }
         try
         {
-            if (await _readHub(solarSystemId, cancellationToken) is not { } hub)
-                return;
-            await _statics.EnsureTypesAsync([TypeSovereigntyHub], cancellationToken);
-            if (_statics.Type(TypeSovereigntyHub) is { } type)
-                _sim.PlaceStructure(Placement(hub, type));
-            else
-                _log?.Invoke($"sovereignty hub {hub.HubId} of system {solarSystemId} is not in the static data and is not put in space");
+            if (_ownershipGate is not null)
+                await _ownershipGate.WaitAsync(cancellationToken);
+            try
+            {
+                if (await _readHub(solarSystemId, cancellationToken) is not { } hub)
+                    return;
+                await _statics.EnsureTypesAsync([TypeSovereigntyHub], cancellationToken);
+                if (_statics.Type(TypeSovereigntyHub) is { } type)
+                    _sim.PlaceStructure(Placement(hub, type));
+                else
+                    _log?.Invoke($"sovereignty hub {hub.HubId} of system {solarSystemId} is not in the static data and is not put in space");
+            }
+            finally
+            {
+                _ownershipGate?.Release();
+            }
         }
         catch (Exception error)
         {

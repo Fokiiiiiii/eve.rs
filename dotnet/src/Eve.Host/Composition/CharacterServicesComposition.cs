@@ -330,7 +330,7 @@ internal sealed partial class CharacterServicesComposition
     private StructureSettingsService structureSettingsService = default!;
     private SovDevelopmentIndex developmentIndex = default!;
     private PersistenceSovFwReadModel sovereigntyReadModel = default!;
-    private SemaphoreSlim sovereigntyWriteGate = default!;
+    private readonly SemaphoreSlim sovereigntyWriteGate = new(1, 1);
     private PersistenceSovFwWriteOperations sovWriteOperations = default!;
     private PersistenceSkyhookActivationWriter skyhookActivationWriter = default!;
     private SkyhookResourceService skyhookResourceService = default!;

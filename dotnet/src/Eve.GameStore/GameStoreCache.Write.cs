@@ -253,15 +253,22 @@ public sealed partial class GameStoreCache
     /// Reflects a group row already committed through the store in a caller-owned transaction.
     /// The caller must serialize writes to the table and flush earlier writes before that transaction.
     /// </summary>
-    public void RememberCommittedGroupRow(string table, string group, string key, JsonObject row)
+    public void RememberCommittedGroupRow(string table, string group, string key, JsonObject row) =>
+        RememberCommittedGroupRows(table, [(group, key, row)]);
+
+    public void RememberCommittedGroupRows(string table, IReadOnlyList<(string Group, string Key, JsonObject Row)> updates)
     {
         var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
         lock (state.Gate)
         {
-            if (state.Root[group] is not JsonObject rows)
-                throw new InvalidOperationException($"Table {table} does not contain {group}.");
-            rows[key] = row.DeepClone();
-            state.Baseline[$"{group}{GameStoreTables.RowKeySeparator}{key}"] = Serialize(row);
+            foreach (var (group, _, _) in updates)
+                if (state.Root[group] is not JsonObject)
+                    throw new InvalidOperationException($"Table {table} does not contain {group}.");
+            foreach (var (group, key, row) in updates)
+            {
+                state.Root[group]![key] = row.DeepClone();
+                state.Baseline[$"{group}{GameStoreTables.RowKeySeparator}{key}"] = Serialize(row);
+            }
         }
     }
 

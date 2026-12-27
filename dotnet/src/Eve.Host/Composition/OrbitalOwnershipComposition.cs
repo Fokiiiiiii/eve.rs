@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Corporations;
+using Eve.Events;
 using Eve.GameStore;
 using Eve.Host.MercenaryDens;
 using Eve.Inventory;
 using Eve.Planets;
 using Eve.Services;
 using Eve.Services.Planets;
+using Eve.Services.Space;
 using Eve.Space;
 using Eve.Structures;
 using Npgsql;
@@ -17,13 +19,13 @@ internal sealed partial class CharacterServicesComposition
 {
     private OrbitalOwnership OrbitalOwnershipProvider() =>
         new(source, corporations, items, planetMgr, structureStore, mailStore, mailStoreOwner, mailCache,
-            deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim);
+            deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim, spaceSessions!, foundations.Events);
 }
 
 internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore corporations, PgItemStore items,
     PlanetMgrService planetMgr, StructureStore structureStore, PersistenceStore mailStore, OwnerSession mailStoreOwner,
     GameStoreCache mailCache, OrbitalStore<Skyhook>? deployedSkyhookStore, SemaphoreSlim orbitalDeploymentGate,
-    SemaphoreSlim sovereigntyWriteGate, ISimulation? sim)
+    SemaphoreSlim sovereigntyWriteGate, ISimulation? sim, SpaceSessions space, EventBus events)
 {
     internal async Task TransferAsync(ClientSession session, int systemId, long itemId,
         long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
@@ -48,6 +50,14 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
             try
             {
                 await mailCache.FlushTableAndWaitAsync(table, cancellationToken);
+                var systemKey = systemId.ToString(CultureInfo.InvariantCulture);
+                if (ReadId(mailCache.Read(table, $"/systems/{systemKey}").Data as JsonObject, "infrastructureHubID") == itemId)
+                {
+                    await TransferHubAsync(session, actor, systemId, systemKey, itemId, key,
+                        oldOwnerId, newOwnerId, cancellationToken);
+                    return;
+                }
+
                 if (deployedSkyhookStore is { } active && active.Get(itemId) is not null)
                 {
                     if (await active.ChangeLockedAsync(itemId, async (connection, transaction, current) =>
@@ -180,23 +190,167 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
             return true;
         }
 
-        static long ReadId(JsonObject? row, string field) =>
-            long.TryParse(row?[field]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
-
         static bool HasOwner(JsonObject row, long owner) =>
             ReadId(row, "corporationID") is var corporation && (corporation == owner || corporation == 0 && ReadId(row, "ownerCorpID") == owner)
             && (ReadId(row, "ownerCorpID") is 0 || ReadId(row, "ownerCorpID") == owner)
             && (ReadId(row, "ownerID") is 0 || ReadId(row, "ownerID") == owner);
 
-        static bool IsSet(JsonNode? value) => value?.ToString() is not (null or "false" or "False" or "0");
-
         static bool IsLive(JsonObject row) =>
             ReadId(row, "typeID") == SkyhookRules.TypeId && !IsSet(row["destroyed"]);
+    }
 
-        static async Task PublishOwnerAsync(ISimulation simulation, long id, SimSlimTuple ownership)
+    private const string HubTransferredTopic = "sovereignty.hub.ownership-transferred";
+    private sealed record HubTransferred(int SystemId, long ItemId, long OldOwnerId, long NewOwnerId, long AllianceId);
+
+    internal void SubscribeHubOwnership() =>
+        events.Subscribe("sovereignty.hub.ownership-scene", [HubTransferredTopic], async (context, token) =>
         {
-            if (!await simulation.TrySetSlimFieldAsync(id, "ownerID", ownership, CancellationToken.None))
-                throw new InvalidOperationException($"The orbital ownership update could not be sent to the simulation for {id}.");
+            if (sim is not { } simulation)
+                return;
+            var change = context.Event.Payload<HubTransferred>()
+                ?? throw new InvalidOperationException("Missing sovereignty hub ownership event payload.");
+            await sovereigntyWriteGate.WaitAsync(token);
+            try
+            {
+                var current = mailCache.Read("sovereignty", $"/systems/{change.SystemId.ToString(CultureInfo.InvariantCulture)}").Data as JsonObject;
+                if (ReadId(current, "infrastructureHubID") != change.ItemId ||
+                    ReadId(current, "corporationID") != change.NewOwnerId || ReadId(current, "allianceID") != change.AllianceId)
+                    return;
+                await PublishOwnerAsync(simulation, change.ItemId, new SimSlimTuple([
+                    new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.NewOwnerId), new SimSlimInt(change.AllianceId),
+                ]), token);
+            }
+            finally
+            {
+                sovereigntyWriteGate.Release();
+            }
+        }, startAt: StartAt.Beginning);
+
+    private async Task TransferHubAsync(ClientSession session, long actor, int systemId, string systemKey,
+        long itemId, string hubKey, long oldOwnerId, long newOwnerId, CancellationToken token)
+    {
+        // OfferTransferSovStructureOwnership uses IsWithinConfigRange and appConst.maxConfigureDistance.
+        const double configureDistance = 5_000;
+        if (await space.SurfaceDistanceToItemAsync(session, itemId, token) is not { } distance ||
+            !double.IsFinite(distance) || distance >= configureDistance || !space.IsInPublicSystem(session, systemId))
+            return;
+
+        const string table = "sovereignty";
+        const string systems = "systems";
+        const string hubs = "hubs";
+        var systemRowKey = $"{systems}{GameStoreTables.RowKeySeparator}{systemKey}";
+        var hubRowKey = $"{hubs}{GameStoreTables.RowKeySeparator}{hubKey}";
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+
+        var first = await corporations.GetForUpdateAsync(connection, transaction, Math.Min(oldOwnerId, newOwnerId), token);
+        var second = await corporations.GetForUpdateAsync(connection, transaction, Math.Max(oldOwnerId, newOwnerId), token);
+        if (first is not { IsNpc: false, Deleted: false, AllianceId: > 0 and var alliance } ||
+            second is not { IsNpc: false, Deleted: false } || second.AllianceId != alliance)
+            return;
+        var oldOwner = first.Id == oldOwnerId ? first : second;
+        if (!await corporations.HasLockedRoleAsync(connection, transaction, oldOwner, actor, CorporationRoles.Director, token))
+            return;
+
+        var system = await LockRowAsync(systemRowKey);
+        if (system is null || ReadId(system, "infrastructureHubID") != itemId ||
+            ReadId(system, "allianceID") != alliance || ReadId(system, "corporationID") != oldOwnerId ||
+            !Matches(system, "solarSystemID", systemId) || IsSet(system["destroyed"]))
+            return;
+
+        var structure = (system["structures"] as JsonArray ?? []).OfType<JsonObject>()
+            .SingleOrDefault(row => ItemIdOf(row) == itemId);
+        var hub = await LockRowAsync(hubRowKey);
+        if (structure is null || ReadId(structure, "typeID") != SpaceSovHubs.TypeSovereigntyHub ||
+            !MatchesCurrentOwner(structure) || hub is not null &&
+            (!MatchesCurrentOwner(hub) || !Matches(hub, "typeID", SpaceSovHubs.TypeSovereigntyHub) ||
+                (ItemIdOf(hub) is not 0 && ItemIdOf(hub) != itemId)))
+            return;
+
+        // The claim projection uses ownerID for the alliance, while structures use it for the corporation.
+        var claimRows = (system["currentData"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(row => ReadId(row, "infrastructureHubID") is var hubId &&
+                (hubId == itemId || hubId == 0 && ReadId(row, "corporationID") == oldOwnerId))
+            .ToArray();
+        if (claimRows.Any(row => !Matches(row, "corporationID", oldOwnerId) ||
+            !Matches(row, "ownerID", alliance) || !Matches(row, "allianceID", alliance) ||
+            !Matches(row, "solarSystemID", systemId)))
+            return;
+
+        var record = await structureStore.GetAsync(connection, transaction, itemId, true, token);
+        if (record is not null && (record.TypeId != SpaceSovHubs.TypeSovereigntyHub || record.SolarSystemId != systemId ||
+            record.OwnerCorporationId != oldOwnerId || record.AllianceId != alliance ||
+            record.Snapshot.DestroyedMs != 0 || record.Snapshot.State == StructureState.Unanchored))
+            return;
+
+        // Legacy sovereignty hubs can be restored directly from the system record without an inventory row.
+        var item = await items.LockAndGetAsync(connection, transaction, itemId, token);
+        if (item is not null && (item.TypeId != SpaceSovHubs.TypeSovereigntyHub || item.LocationId != systemId ||
+            item.Flag != ItemFlags.InSpace || item.OwnerId != oldOwnerId))
+            return;
+
+        if (item is not null)
+            await items.MoveToOwnerAsync(connection, transaction, itemId, newOwnerId, item.LocationId, item.Flag, token);
+        if (record is not null)
+            await structureStore.TransferOwnerAsync(connection, transaction, record, newOwnerId, alliance, token);
+
+        system["corporationID"] = newOwnerId;
+        SetOwner(structure);
+        foreach (var row in claimRows)
+            row["corporationID"] = newOwnerId;
+
+        var rows = new List<RowUpsert> { new(systemRowKey, system.ToJsonString()) };
+        if (hub is not null)
+        {
+            SetOwner(hub);
+            rows.Add(new(hubRowKey, hub.ToJsonString()));
         }
+        mailStoreOwner.AssertHealthy();
+        await mailStore.ApplyChangesAsync(connection, transaction, table, rows, null, mailStoreOwner.Fence, token);
+        await events.PublishInTransactionAsync(connection, transaction, HubTransferredTopic,
+            new HubTransferred(systemId, itemId, oldOwnerId, newOwnerId, alliance), hubKey, token);
+        await transaction.CommitAsync(CancellationToken.None);
+        if (hub is not null)
+            mailCache.RememberCommittedGroupRows(table, [(systems, systemKey, system), (hubs, hubKey, hub)]);
+        else
+            mailCache.RememberCommittedGroupRow(table, systems, systemKey, system);
+        events.Wake();
+
+        async Task<JsonObject?> LockRowAsync(string rowKey) =>
+            await mailStore.ReadRowAsync(connection, transaction, table, rowKey, token, forUpdate: true) is { } json
+                ? JsonNode.Parse(json) as JsonObject ?? throw new InvalidOperationException("The sovereignty row is not an object.")
+                : null;
+
+        bool MatchesCurrentOwner(JsonObject row) =>
+            Matches(row, "corporationID", oldOwnerId) && Matches(row, "ownerCorpID", oldOwnerId) &&
+            Matches(row, "ownerCorporationID", oldOwnerId) && Matches(row, "ownerID", oldOwnerId) &&
+            Matches(row, "allianceID", alliance) && Matches(row, "solarSystemID", systemId) &&
+            !IsSet(row["destroyed"]);
+
+        void SetOwner(JsonObject row)
+        {
+            row["corporationID"] = newOwnerId;
+            foreach (var field in new[] { "ownerID", "ownerCorpID", "ownerCorporationID" })
+                if (row.ContainsKey(field))
+                    row[field] = newOwnerId;
+        }
+    }
+
+    private static long ItemIdOf(JsonObject row) => ReadId(row, "itemID") is > 0 and var itemId
+        ? itemId : ReadId(row, "structureID");
+
+    private static bool Matches(JsonObject row, string field, long expected) =>
+        ReadId(row, field) is var value && (value == 0 || value == expected);
+
+    private static long ReadId(JsonObject? row, string field) =>
+        long.TryParse(row?[field]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
+
+    private static bool IsSet(JsonNode? value) => value?.ToString() is not (null or "false" or "False" or "0");
+
+    private static async Task PublishOwnerAsync(ISimulation simulation, long id, SimSlimTuple ownership,
+        CancellationToken token = default)
+    {
+        if (!await simulation.TrySetSlimFieldAsync(id, "ownerID", ownership, token))
+            throw new InvalidOperationException($"The structure ownership update could not be sent to the simulation for {id}.");
     }
 }

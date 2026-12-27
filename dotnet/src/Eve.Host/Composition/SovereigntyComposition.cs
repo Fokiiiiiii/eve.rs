@@ -236,8 +236,6 @@ internal sealed partial class CharacterServicesComposition
 
     private Task SovereigntyWriteOperations()
     {
-        sovereigntyWriteGate = new SemaphoreSlim(1, 1);
-
         sovWriteOperations = new PersistenceSovFwWriteOperations(
             table => mailCache.Read(table).Data as JsonObject ?? new JsonObject(),
             (table, path, data) => mailCache.Write(table, path, data),

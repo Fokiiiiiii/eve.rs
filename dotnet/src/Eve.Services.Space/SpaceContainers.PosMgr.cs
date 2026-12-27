@@ -226,7 +226,7 @@ public sealed partial class SpaceContainers
         foreach (var key in DeployFlagNames)
         {
             var raw = DictValue(deployInput, key);
-            if (!TryInteger(raw, out var value) || value is < 0 or > 2) throw SettingsInvalid();
+            if (!TryInteger(raw, out var value) || !IsValidStarbasePermission(value)) throw SettingsInvalid();
             deploy[key] = (int)value;
         }
         var usageInput = ReadUsageRows(call.Arg(2));
@@ -240,7 +240,7 @@ public sealed partial class SpaceContainers
             foreach (var row in usageInput)
             {
                 if (row.StructureId != record.DeployableId && !moduleIds.Contains(row.StructureId) ||
-                    !seen.Add(row.StructureId) || row.ViewPut is < 0 or > 3 || row.ViewPutTake is < 0 or > 3 || row.Use is < 0 or > 3)
+                    !seen.Add(row.StructureId))
                     throw SettingsInvalid();
             }
             return configuration with { DeployFlags = deploy,
@@ -1200,7 +1200,7 @@ public sealed partial class SpaceContainers
     {
         Version = 1,
         DeployFlags = DeployFlagNames.ToDictionary(key => key,
-            key => ValidDeployPermission(source.DeployFlags.GetValueOrDefault(key)),
+            key => ValidPermission(source.DeployFlags.GetValueOrDefault(key)),
             StringComparer.Ordinal),
         UsageFlags = [.. source.UsageFlags.Where(row => row.StructureId > 0)
             .Select(row => row with { ViewPut = ValidPermission(row.ViewPut), ViewPutTake = ValidPermission(row.ViewPutTake), Use = ValidPermission(row.Use) })
@@ -1223,15 +1223,17 @@ public sealed partial class SpaceContainers
             var rowFields = ObjectFields(rawRow);
             var values = Sequence(Find(rowFields, "line"));
             if (values.Count == 0) values = Sequence(rawRow);
-            PyValue? Column(string name, int fallback) =>
-                header.Select((column, index) => (column, index)).FirstOrDefault(pair => pair.column == name) is var found && found.index < values.Count
-                    ? values[found.index] : values.Count > fallback ? values[fallback] : null;
+            PyValue? Column(string name, int fallback)
+            {
+                var index = Array.IndexOf(header, name);
+                if (index < 0) index = fallback;
+                return index < values.Count ? values[index] : null;
+            }
             if (!TryInteger(Column("structureID", 0), out var id) || id <= 0 ||
                 !TryInteger(Column("viewput", 1), out var viewPut) ||
                 !TryInteger(Column("viewputtake", 2), out var viewPutTake) || !TryInteger(Column("use", 3), out var use))
                 throw SettingsInvalid();
-            // a count outside the int range is refused as the settings are, before any cast
-            if (viewPut is < int.MinValue or > int.MaxValue || viewPutTake is < int.MinValue or > int.MaxValue || use is < int.MinValue or > int.MaxValue)
+            if (!IsValidStarbasePermission(viewPut) || !IsValidStarbasePermission(viewPutTake) || !IsValidStarbasePermission(use))
                 throw SettingsInvalid();
             result.Add(new TowerUsage(id, (int)viewPut, (int)viewPutTake, (int)use));
         }
@@ -1243,9 +1245,11 @@ public sealed partial class SpaceContainers
                 var values = Sequence(Find(ObjectFields(rawRow), "line"));
                 if (values.Count == 0) values = Sequence(rawRow);
                 if (values.Count != 4 || !TryInteger(values[0], out var id) || id <= 0 ||
-                    !TryInteger(values[1], out var a) || !TryInteger(values[2], out var b) || !TryInteger(values[3], out var c))
+                    !TryInteger(values[1], out var a) || !IsValidStarbasePermission(a) ||
+                    !TryInteger(values[2], out var b) || !IsValidStarbasePermission(b) ||
+                    !TryInteger(values[3], out var c) || !IsValidStarbasePermission(c))
                     throw SettingsInvalid();
-                result.Add(new TowerUsage(id, checked((int)a), checked((int)b), checked((int)c)));
+                result.Add(new TowerUsage(id, (int)a, (int)b, (int)c));
             }
         }
         return result;
@@ -1314,8 +1318,8 @@ public sealed partial class SpaceContainers
     private static long ReadPositiveId(PyValue? value) => TryInteger(value, out var id) && id > 0 ? id : 0;
     private static PyValue NumberOrNone(double? value) => value is { } number ? new PyReal(number) : PyNone.Instance;
     private static PyValue WireId(long value) => value <= int.MaxValue ? new PyInt((int)value) : new PyLong(value);
-    private static int ValidPermission(int value) => value is >= 0 and <= 3 ? value : 0;
-    private static int ValidDeployPermission(int value) => value is >= 0 and <= 2 ? value : 0;
+    private static bool IsValidStarbasePermission(long value) => value is >= 0 and <= 3;
+    private static int ValidPermission(int value) => IsValidStarbasePermission(value) ? value : 0;
 
     private static MachoWrappedException SettingsInvalid() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("The starbase settings contain an invalid value.")));

@@ -9,6 +9,57 @@ public class ModuleOrderTests
     private const long System = 30100032;
     private const long Module = 9988400002220, Target = 9988400002215;
 
+    [Fact]
+    public async Task Battery_lifecycle_effects_bypass_firing_dispatch()
+    {
+        var session = new ClientSession { CharacterId = 20 };
+        session.Set("solarsystemid", new PyInt(System));
+        var modules = new FakeModules();
+        var targeting = new UncontrolledBattery();
+        var service = new DogmaIMService(new Eve.Dogma.DogmaStatic([], [], []), null!, () => 0,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: targeting, modules: modules);
+        var bind = Assert.IsType<PyTuple>(await service.MachoBindObject(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [Py.Tuple(new PyLong(System), new PyInt(5)), PyNone.Instance],
+            Session = session,
+        }));
+        var oid = Assert.IsType<string>(BoundObjects.ExtractName(bind.Items[0]));
+        async Task<PyValue> Call(string method, params PyValue[] args) => await ((IService)service).CallAsync(new ServiceCall
+        {
+            Method = method, Args = args, Session = session, BoundObjectId = oid,
+        });
+
+        Assert.Equal(new PyInt(1), await Call("Activate", new PyLong(Module), new PyInt(901)));
+        Assert.Equal(new PyInt(1), await Call("Deactivate", new PyLong(Module), new PyInt(901)));
+        Assert.Equal(new PyInt(1), await Call("Activate", new PyLong(Module), new PyInt(1023)));
+        Assert.Equal([$"activate {Module} 901 0 1", $"deactivate {Module} 901", $"activate {Module} 1023 0 1"], modules.Asked);
+        Assert.Empty(targeting.Effects);
+
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            Call("Activate", new PyLong(Module), new PyStr("projectileFire"), new PyLong(Target)));
+        var (name, values) = UserError(error);
+        Assert.Equal("CustomNotify", name);
+        Assert.Equal(new PyStr("You must assume control of this starbase battery before operating it."), values["notify"]);
+        Assert.Equal("projectileFire", Assert.Single(targeting.Effects));
+        Assert.Equal(3, modules.Asked.Count);
+    }
+
+    private sealed class UncontrolledBattery : ISpaceTargeting
+    {
+        public List<string> Effects { get; } = [];
+
+        public Task<TargetingResult?> OrderAsync(ClientSession session, TargetingOrder order, IReadOnlyList<long> targets,
+            CancellationToken cancellationToken) => Task.FromResult<TargetingResult?>(null);
+
+        public Task<TargetingResult?> BatteryFireAsync(ClientSession session, long batteryId, bool on, string effectName, long target,
+            CancellationToken cancellationToken)
+        {
+            Effects.Add(effectName);
+            return Task.FromResult<TargetingResult?>(TargetingResult.Refusal("NO_CONTROL_GRANT"));
+        }
+    }
+
     private static async Task<(Rig Rig, ClientSession Session, string Oid)> InSpaceAsync(
         SkillBoosterActivationHandler? activateBooster = null)
     {

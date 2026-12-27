@@ -497,6 +497,161 @@ public class ControlTowerHostTests
         Assert.Equal((fixture.Battery, true), (fired.BatteryId, fired.On));
     }
 
+    [PgTheory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Battery_lifecycle_uses_saved_tower_permissions_and_firing_requires_control(int permission)
+    {
+        const int smallRailgunBattery = 16690;
+        const long alliance = 99000001;
+        const long fuelTechnician = 1L << 58;
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower, smallRailgunBattery], LowSecSystem);
+        var (tower, battery) = (items[0], items[1]);
+        var ship = session.GetInt("shipid")!.Value;
+        session.Set("allianceid", new PyLong(alliance));
+        session.Set("solarsystemid", new PyInt(LowSecSystem));
+        await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None);
+        await AnchorAtMoonAsync(rig, session, tower);
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Deployed.SetTowerStateAsync(tower, SpaceContainers.TowerOnline);
+        var towerRecord = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+
+        await rig.Containers.LaunchFromShipAsync(session, battery, CancellationToken.None);
+        var position = new[] { towerRecord.Position[0] + 10_000, towerRecord.Position[1], towerRecord.Position[2] };
+        rig.Sim.PositionAnswers[battery] = position;
+        rig.Sim.PositionAnswers[ship] = position;
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, at, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, at, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        var dogma = new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: rig.Space, modules: rig.Space);
+        await using var host = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now, dogma);
+        var towerId = new PyLong(tower);
+        var batteryId = new PyLong(battery);
+        var onlineEffect = new PyInt(901);
+        var unanchorEffect = new PyInt(1023);
+        var anchorPosition = new PyTuple(position.Select(value => (PyValue)new PyReal(value)).ToArray());
+
+        PyDict DeployFlags(int unanchor) => Py.Dict(("anchor", new PyInt(permission)), ("unanchor", new PyInt(unanchor)),
+            ("online", new PyInt(permission)), ("offline", new PyInt(permission)));
+        PyValue UsageFlags(int use) => Py.Rowset(["structureID", "viewput", "viewputtake", "use"],
+            [Py.List(towerId, new PyInt(permission), new PyInt(permission), new PyInt(use))]);
+
+        Assert.IsType<PyNone>(await host.CallAsync("SetStarbasePermissions", towerId, DeployFlags(permission), UsageFlags(permission)));
+        var saved = await ReadConfigurationAsync(rig, tower);
+        var permissions = Assert.IsType<PyTuple>(await host.CallAsync("GetStarbasePermissions", towerId));
+        var deploy = Assert.IsType<PyDict>(permissions.Items[0]);
+        foreach (var key in new[] { "anchor", "unanchor", "online", "offline" })
+            Assert.Equal(new PyInt(permission), Field(deploy, key));
+        var rowset = Assert.IsType<PyDict>(Assert.IsType<PyObject>(permissions.Items[1]).Args);
+        var row = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyList>(Field(rowset, "lines")).Items));
+        Assert.Equal(new[] { tower, (long)permission, permission, permission }, row.Items.Select(Events.Number));
+
+        foreach (var (flags, usage) in new[] { (DeployFlags(4), UsageFlags(permission)), (DeployFlags(permission), UsageFlags(4)) })
+        {
+            var invalid = await Assert.ThrowsAsync<MachoWrappedException>(() => host.CallAsync("SetStarbasePermissions", towerId, flags, usage));
+            Assert.Equal("CustomNotify", invalid.Error.UserErrorMessage);
+            Assert.Contains("The starbase settings contain an invalid value.", Texts(invalid.Error.Payload));
+        }
+        Assert.Equal(saved, await ReadConfigurationAsync(rig, tower));
+
+        var bound = Assert.IsType<PyTuple>(await host.CallServiceAsync("dogmaIM", "MachoBindObject",
+            Py.Tuple(new PyLong(LowSecSystem), new PyInt(5)), PyNone.Instance));
+        var oid = BoundOid(bound.Items[0]);
+        host.Session.Set("isCEO", PyBool.False);
+        host.Session.Set("corprole", new PyLong(0));
+        if (permission is 0 or 3)
+            await AssertAccessDeniedAsync(() => host.CallAsync("AnchorStructure", batteryId, anchorPosition));
+        host.Session.Set("isCEO", permission == 0 ? PyBool.True : PyBool.False);
+        host.Session.Set("corprole", new PyLong(permission == 3 ? fuelTechnician : 0));
+        if (permission == 2)
+            host.Session.Set("corpid", new PyLong(TestCorporation + 1));
+
+        Assert.IsType<PyNone>(await host.CallAsync("AnchorStructure", batteryId, anchorPosition));
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(SpaceContainers.TowerOffline, await rig.Deployed.TowerStateAsync(battery));
+
+        if (permission == 3)
+        {
+            host.Session.Set("corprole", new PyLong(0));
+            await AssertAccessDeniedAsync(() => host.BoundCallAsync(oid, "Activate", batteryId, onlineEffect));
+
+            host.Session.Set("corprole", new PyLong(fuelTechnician));
+            host.Session.Set("corpid", new PyLong(TestCorporation + 1));
+            await AssertAccessDeniedAsync(() => host.BoundCallAsync(oid, "Activate", batteryId, onlineEffect));
+            host.Session.Set("corpid", new PyLong(TestCorporation));
+
+            rig.Sim.PositionAnswers[ship] = [position[0] + 100_000, position[1], position[2]];
+            var far = await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(oid, "Activate", batteryId, onlineEffect));
+            Assert.Contains("too far away", Texts(far.Error.Payload));
+            rig.Sim.PositionAnswers[ship] = position;
+            Assert.Equal(SpaceContainers.TowerOffline, await rig.Deployed.TowerStateAsync(battery));
+        }
+
+        Assert.Equal(new PyInt(1), await host.BoundCallAsync(oid, "Activate", batteryId, onlineEffect));
+        var onlineJob = await rig.Scheduler.FindAsync(SpaceContainers.StarbaseModuleOnlineJob, $"module:{battery}");
+        Assert.NotNull(onlineJob);
+        rig.Now = onlineJob.RunAtMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(SpaceContainers.TowerOnline, await rig.Deployed.TowerStateAsync(battery));
+
+        var effect = await rig.Statics.OffensiveEffectNameAsync(smallRailgunBattery);
+        Assert.NotNull(effect);
+        var firing = await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(oid, "Activate",
+            batteryId, new PyStr(effect), towerId, new PyInt(1)));
+        Assert.Equal("CustomNotify", firing.Error.UserErrorMessage);
+        Assert.Contains("You must assume control of this starbase battery before operating it.", Texts(firing.Error.Payload));
+        Assert.Empty(rig.Sim.Heard.OfType<SimBatteryFire>());
+        Assert.Null(await HeldByAsync(rig, battery));
+
+        if (permission == 3)
+        {
+            host.Session.Set("corprole", new PyLong(0));
+            await AssertAccessDeniedAsync(() => host.BoundCallAsync(oid, "Deactivate", batteryId, onlineEffect));
+            Assert.Equal(SpaceContainers.TowerOnline, await rig.Deployed.TowerStateAsync(battery));
+            host.Session.Set("corprole", new PyLong(fuelTechnician));
+        }
+        Assert.Equal(new PyInt(1), await host.BoundCallAsync(oid, "Deactivate", batteryId, onlineEffect));
+        Assert.Equal(SpaceContainers.TowerOffline, await rig.Deployed.TowerStateAsync(battery));
+        if (permission == 3)
+        {
+            host.Session.Set("corprole", new PyLong(0));
+            await AssertAccessDeniedAsync(() => host.BoundCallAsync(oid, "Activate", batteryId, unanchorEffect));
+            host.Session.Set("corprole", new PyLong(fuelTechnician));
+        }
+
+        var startedAt = rig.Now;
+        Assert.Equal(new PyInt(1), await host.BoundCallAsync(oid, "Activate", batteryId, unanchorEffect));
+        Assert.Equal(SpaceContainers.TowerUnanchoring, await rig.Deployed.TowerStateAsync(battery));
+        var unanchorJob = await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerUnanchorJob, $"module:{battery}");
+        Assert.NotNull(unanchorJob);
+        Assert.Equal(startedAt + 5_000, unanchorJob.RunAtMs);
+        AssertControlTowerSlimState(rig, battery, 0, startedAt);
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(SpaceContainers.TowerUnanchoring, await rig.Deployed.TowerStateAsync(battery));
+
+        rig.Now = unanchorJob.RunAtMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(battery));
+        var unanchored = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(battery));
+        Assert.Equal(0, unanchored.ControlTowerId);
+        Assert.Equal(SpaceContainers.NeverAnchored, unanchored.ActivateAtMs);
+        AssertControlTowerSlimState(rig, battery, 0, null);
+        Assert.IsType<PyNone>(await host.CallAsync("AnchorStructure", batteryId, anchorPosition));
+        Assert.Equal(SpaceContainers.TowerAnchoring, await rig.Deployed.TowerStateAsync(battery));
+
+        static async Task AssertAccessDeniedAsync(Func<Task<PyValue>> call)
+        {
+            var denied = await Assert.ThrowsAsync<MachoWrappedException>(call);
+            Assert.Equal("CrpAccessDenied", denied.Error.UserErrorMessage);
+        }
+    }
+
     /// <summary>The pilot holding a POS battery's control grant, read from PostgreSQL.</summary>
     private static async Task<long?> HeldByAsync(Rig rig, long battery)
     {

@@ -29,7 +29,7 @@ public sealed partial class SpaceContainers
     /// <summary>The durable job that completes an associated POS module's onlining transition.</summary>
     public const string StarbaseModuleOnlineJob = "space.starbase_module.online";
 
-    /// <summary>The durable job that completes a control tower's unanchoring (keyed <c>tower:{id}</c>).</summary>
+    /// <summary>Completes a control tower or starbase module's unanchoring, keyed by <c>tower:{id}</c> or <c>module:{id}</c>.</summary>
     public const string ControlTowerUnanchorJob = "space.control_tower.unanchor";
     public const string ControlTowerEligibilityChangedTopic = "space.control_tower.eligibility_changed";
     public const string ControlTowerFuelInventoryChangedTopic = "space.control_tower.fuel_inventory_changed";
@@ -89,7 +89,7 @@ public sealed partial class SpaceContainers
     /// <summary>The module and start time of an associated POS module's onlining transition.</summary>
     public sealed record StarbaseModuleOnlineDue(long DeployableId, long StartedAtMs);
 
-    /// <summary>The payload of the unanchor job: the tower that leaves space.</summary>
+    /// <summary>The structure whose unanchoring delay has elapsed.</summary>
     public sealed record ControlTowerUnanchorDue(long DeployableId);
 
     /// <summary>
@@ -927,8 +927,7 @@ public sealed partial class SpaceContainers
             var permission = Normalize(configuration).DeployFlags.GetValueOrDefault(operation);
             var allianceId = session.GetInt("allianceid") ?? session.GetInt("allianceID") ?? 0;
             var sameAlliance = record.AllianceId > 0 && allianceId == record.AllianceId;
-            var permitted = permission == 1 && sameCorporation || permission == 2 && (sameCorporation || sameAlliance);
-            if (!permitted)
+            if (!HasPosUsagePermission(permission, sameCorporation, sameAlliance, session.GetInt("corprole") ?? 0))
                 throw MachoErrors.ThrowUserError("CrpAccessDenied", ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         }
     }
@@ -1131,15 +1130,20 @@ public sealed partial class SpaceContainers
     }
 
     /// <summary>
-    /// posMgr.UnanchorStructure: the launching corporation asks for a control tower to be unanchored. It must be anchored and offline, in the pilot's system; the
-    /// unanchoring runs for the SDE's delay (the unanchor job) and burns no fuel meanwhile. Asking again while it runs is accepted.
+    /// Starts the SDE unanchoring delay for an offline control tower or associated starbase module.
     /// </summary>
     public async Task UnanchorControlTowerAsync(ClientSession session, long towerId, CancellationToken cancellationToken = default)
     {
         if (_deployed is null || _scheduler is null || _source is null)
             throw Refuse("Control tower unanchoring is not available on this server.");
         // the pilot checks and the simulation's position come before any row lock
-        if (await _deployed.GetAsync(towerId, cancellationToken) is not { Kind: ControlTowerKind } preview)
+        var preview = await _deployed.GetAsync(towerId, cancellationToken);
+        if (preview is { Kind: StarbaseModuleKind })
+        {
+            await UnanchorStarbaseModuleAsync(session, preview, cancellationToken);
+            return;
+        }
+        if (preview is not { Kind: ControlTowerKind })
             throw Refuse("That control tower is not in space.");
         var unlockedState = await _deployed.TowerStateAsync(towerId, cancellationToken);
         var sight = await PreflightControlTowerAccessAsync(session, preview, requireAnchoringSkill: false, cancellationToken,
@@ -1163,19 +1167,61 @@ public sealed partial class SpaceContainers
         }
         if (state != TowerOffline)
             throw Refuse("The control tower must be offline before it can be unanchored.");
+        await BeginUnanchoringAsync(connection, transaction, record, $"tower:{towerId}", cancellationToken);
+    }
+
+    private async Task UnanchorStarbaseModuleAsync(ClientSession session, DeployedRecord modulePreview, CancellationToken cancellationToken)
+    {
+        if (_deployed is null || _source is null || modulePreview.ControlTowerId <= 0 ||
+            await _deployed.GetAsync(modulePreview.ControlTowerId, cancellationToken) is not { Kind: ControlTowerKind } towerPreview)
+            throw Refuse("That starbase structure is not associated with an available control tower.");
+
+        var sight = await PreflightControlTowerAccessAsync(session, towerPreview, requireAnchoringSkill: false, cancellationToken,
+            requireConfigurationRole: false, operation: "unanchor");
+        if (await _space.PositionOfAsync(session, modulePreview.DeployableId, cancellationToken) is not { } position ||
+            position.SolarSystemId != towerPreview.SolarSystemId)
+            throw Refuse("The starbase structure is not visible in the current space scene.");
+
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await _deployed.LockAndGetAsync(connection, transaction, towerPreview.DeployableId, cancellationToken) is not { Kind: ControlTowerKind } tower ||
+            await _deployed.LockAndGetAsync(connection, transaction, modulePreview.DeployableId, cancellationToken) is not { Kind: StarbaseModuleKind } module ||
+            module.ControlTowerId != tower.DeployableId || module.OwnerId != tower.OwnerId || module.CorporationId != tower.CorporationId ||
+            module.SolarSystemId != tower.SolarSystemId)
+            throw Refuse("That starbase structure is not associated with an available control tower.");
+
+        await RequireTowerAccessUnderLockAsync(session, tower, sight, requireConfigurationRole: false, operation: "unanchor",
+            connection, transaction, cancellationToken);
+        var state = await _deployed.TowerStateAsync(connection, transaction, module.DeployableId, cancellationToken);
+        if (state == TowerUnanchoring)
+            return;
+        if (state != TowerOffline || module.ActivateAtMs == NeverAnchored || module.ActivateAtMs > _nowUnixMs())
+            throw Refuse("The starbase structure must be fully anchored and offline before it can be unanchored.");
+
+        var hadController = await _deployed.BatteryControllerAsync(connection, transaction, module.DeployableId, cancellationToken) is not null;
+        if (hadController)
+            await _deployed.ClearBatteryControlAsync(connection, transaction, module.DeployableId, cancellationToken);
+        await BeginUnanchoringAsync(connection, transaction, module, $"module:{module.DeployableId}", cancellationToken);
+        if (hadController)
+            await ClearBatteryHolderAsync(module.DeployableId, cancellationToken);
+    }
+
+    private async Task BeginUnanchoringAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, DeployedRecord record,
+        string key, CancellationToken cancellationToken)
+    {
         await _statics.EnsureTypesAsync([record.TypeId], cancellationToken);
         var type = _statics.Type(record.TypeId)
-            ?? throw new InvalidOperationException($"SDE type {record.TypeId} for control tower {towerId} is missing.");
+            ?? throw new InvalidOperationException($"SDE type {record.TypeId} for starbase structure {record.DeployableId} is missing.");
         var startedAtMs = _nowUnixMs();
-        await _deployed.SetTowerStateAsync(connection, transaction, towerId, TowerUnanchoring, startedAtMs, cancellationToken);
-        await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(ControlTowerUnanchorJob, startedAtMs + ControlTowerFuelRules.UnanchoringDelayMs(type))
+        await _deployed!.SetTowerStateAsync(connection, transaction, record.DeployableId, TowerUnanchoring, startedAtMs, cancellationToken);
+        await _scheduler!.ScheduleAsync(connection, transaction, new JobSpec(ControlTowerUnanchorJob, startedAtMs + ControlTowerFuelRules.UnanchoringDelayMs(type))
         {
-            Key = $"tower:{towerId}",
-            Payload = new ControlTowerUnanchorDue(towerId),
+            Key = key,
+            Payload = new ControlTowerUnanchorDue(record.DeployableId),
             OnDuplicate = OnDuplicate.Replace,
         }, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        SetControlTowerSlimState(towerId, StructureUnanchored, startedAtMs);
+        SetControlTowerSlimState(record.DeployableId, StructureUnanchored, startedAtMs);
         _scheduler.Wake();
     }
 
@@ -1190,11 +1236,15 @@ public sealed partial class SpaceContainers
         NpgsqlTransaction? transaction, Eve.Events.EventBus? events, CancellationToken cancellationToken = default,
         Action<Func<Task>>? afterCommit = null)
     {
-        if (_deployed is null || await _deployed.GetAsync(towerId, cancellationToken) is not { Kind: ControlTowerKind } record
-            || await _deployed.TowerStateAsync(towerId, cancellationToken) != TowerUnanchoring)
+        if (_deployed is null || await _deployed.GetAsync(towerId, cancellationToken) is not { } record)
+            return;
+        if (record.Kind == StarbaseModuleKind)
         {
+            await CompleteStarbaseModuleUnanchorAsync(towerId, connection, transaction, cancellationToken, afterCommit);
             return;
         }
+        if (record.Kind != ControlTowerKind || await _deployed.TowerStateAsync(towerId, cancellationToken) != TowerUnanchoring)
+            return;
         // a missing item (a manual removal) has nothing to drop; otherwise the item stays where the tower was
         if (await _items.GetAsync(towerId, cancellationToken) is not null)
         {
@@ -1211,6 +1261,42 @@ public sealed partial class SpaceContainers
             await tellSimulation();
         else
             afterCommit(tellSimulation);
+    }
+
+    private async Task CompleteStarbaseModuleUnanchorAsync(long moduleId, NpgsqlConnection? connection, NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken, Action<Func<Task>>? afterCommit)
+    {
+        if (connection is null || transaction is null)
+        {
+            await using var ownConnection = await _source!.OpenConnectionAsync(cancellationToken);
+            await using var ownTransaction = await ownConnection.BeginTransactionAsync(cancellationToken);
+            Func<Task>? publish = null;
+            await CompleteStarbaseModuleUnanchorAsync(moduleId, ownConnection, ownTransaction, cancellationToken, callback => publish = callback);
+            await ownTransaction.CommitAsync(cancellationToken);
+            if (publish is not null)
+                await publish();
+            return;
+        }
+
+        if (await _deployed!.LockAndGetAsync(connection, transaction, moduleId, cancellationToken) is not { Kind: StarbaseModuleKind } module ||
+            await _deployed.TowerStateAsync(connection, transaction, moduleId, cancellationToken) != TowerUnanchoring)
+            return;
+
+        await _deployed.SaveAsync(connection, transaction, module with { ControlTowerId = 0, ActivateAtMs = NeverAnchored }, cancellationToken);
+        await _deployed.SetTowerStateAsync(connection, transaction, moduleId, TowerUnanchored, cancellationToken);
+
+        Task Publish()
+        {
+            _sim.SetDisruptorActive(moduleId, false);
+            _sim.SetSlimField(moduleId, "controlTowerID", new SimSlimNone());
+            SetControlTowerSlimState(moduleId, StructureUnanchored, null);
+            return Task.CompletedTask;
+        }
+
+        if (afterCommit is null)
+            await Publish();
+        else
+            afterCommit(Publish);
     }
 
     /// <summary>

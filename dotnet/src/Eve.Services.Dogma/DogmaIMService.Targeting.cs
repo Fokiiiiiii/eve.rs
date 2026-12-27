@@ -154,12 +154,13 @@ public sealed partial class DogmaIMService
     };
 
     /// <summary>
-    /// A POS battery's fire, when the item is a player-controlled battery: the reference's DogmaLM takes it, not the ship's modules. False means the item
-    /// is not a battery and the module path handles it; a refusal is raised as the client's error.
+    /// Handles the fire effect of a player-controlled battery. Structure lifecycle effects go through the module path for tower authorization.
     /// </summary>
     private async ValueTask<bool> BatteryFireOrderAsync(ServiceCall call, long batteryId, string effect, bool on, long target)
     {
-        if (BoundContextOf(call) is null || space is null || batteryId <= 0)
+        if (BoundContextOf(call) is null || space is null || batteryId <= 0 || effect is "901" or "1023" ||
+            string.Equals(effect, "onlineForStructures", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(effect, "anchorLiftForStructures", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

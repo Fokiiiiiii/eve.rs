@@ -190,7 +190,8 @@ public sealed partial class SpaceSessions
             && await towerOperation(session, moduleId, true, cancellationToken).ConfigureAwait(false) is { } towerResult)
             return towerResult;
         // the client's "Unanchor Structure" (menusvc.UnanchorStructure) is this effect, not a posMgr call
-        if (effectName is "1023" or "anchorLiftForStructures" && ControlTowerUnanchor is { } unanchorTower)
+        if ((effectName == "1023" || string.Equals(effectName, "anchorLiftForStructures", StringComparison.OrdinalIgnoreCase)) &&
+            ControlTowerUnanchor is { } unanchorTower)
         {
             await unanchorTower(session, moduleId, cancellationToken).ConfigureAwait(false);
             return ModuleResult.Done;

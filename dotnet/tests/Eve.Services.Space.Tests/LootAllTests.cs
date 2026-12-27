@@ -165,6 +165,33 @@ public class LootAllTests
         Assert.True((await crimewatch.StateOfAsync(characterId)).IsSuspect(rig.Now));
     }
 
+    [PgFact]
+    public async Task Launching_from_a_packaged_wreck_stack_keeps_the_request_id_and_leaves_the_remainder()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var f = await WithACanAsync(rig);
+        var active = (await rig.Items.GetAsync(f.Character.ShipId))!;
+        var stack = (await rig.Ships.GrantAsync(f.Character.CharacterId, active.TypeId, 3, singleton: false))!.Single().After;
+        var wreck = await ForeignWreckAsync(f, 98_000_002, 0, stack.Id);
+        var rights = (await rig.SpaceItems.GetAsync(wreck.Id))!;
+        await rig.SpaceItems.SaveAsync(rights with { CharacterId = 0, CorporationId = 0 });
+        rig.Sim.PositionAnswers[wreck.Id] = [1000, 2000, 3000];
+
+        await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, stack.Id, default);
+        await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(f.Session, wreck.Id, stack.Id, default);
+
+        var launched = (await rig.Items.GetAsync(stack.Id))!;
+        Assert.Equal(wreck.LocationId, launched.LocationId);
+        Assert.True(launched.Singleton);
+        Assert.Equal(1L, launched.Quantity);
+        Assert.Equal(wreck.Id, (await rig.SpaceItems.GetAsync(stack.Id))!.SourceContainerId);
+        var remainder = Assert.Single(await rig.Items.InContainerAsync(wreck.Id));
+        Assert.NotEqual(stack.Id, remainder.Id);
+        Assert.False(remainder.Singleton);
+        Assert.Equal((active.TypeId, WreckOwner, 2L), (remainder.TypeId, remainder.OwnerId, remainder.Quantity));
+        Assert.Single(rig.Sim.Heard.OfType<SimSpawn>(), spawn => spawn.Ship.ShipId == stack.Id);
+    }
+
     private static async Task<Item> ForeignJetcanWithHullAsync(Flying flying, long hullId)
     {
         var rig = flying.Rig;

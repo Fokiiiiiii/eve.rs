@@ -86,7 +86,8 @@ public sealed partial class SpaceContainers
             // The client also offers Launch Ship for a packaged non-modular hull in a wreck or hangar container.
             var canAssemble = isShip && type.GroupId != Eve.Fitting.StrategicCruisers.GroupId &&
                 (sourceType.GroupId == WreckGroup || source.TypeId == LaunchHangarContainerTypeId);
-            if (before.Quantity != 1 || !(isShip && (before.Singleton || canAssemble) || isContainer))
+            var splitHull = canAssemble && !before.Singleton && before.Quantity > 1;
+            if ((!splitHull && before.Quantity != 1) || !(isShip && (before.Singleton || canAssemble) || isContainer))
                 throw new InvalidOperationException("The item is not eligible to launch from this container.");
             var theft = await SpaceLootTheftAsync(session, characterId, source, cancellationToken);
 
@@ -141,6 +142,7 @@ public sealed partial class SpaceContainers
             {
                 throw MachoErrors.ThrowUserError("ShipInWarp");
             }
+            Item? remainder = null;
             await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
             await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
             {
@@ -153,12 +155,16 @@ public sealed partial class SpaceContainers
                 await _items.LockContainerAsync(connection, transaction, sourceId, cancellationToken);
                 var locked = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
                 if (locked is null || locked.LocationId != sourceId || locked.OwnerId != before.OwnerId ||
-                    locked.TypeId != before.TypeId || locked.Quantity != 1 || locked.Flag != before.Flag ||
+                    locked.TypeId != before.TypeId || locked.Quantity != before.Quantity || locked.Flag != before.Flag ||
                     locked.Singleton != before.Singleton ||
                     await _items.IsInCustodyAsync(connection, transaction, locked, cancellationToken))
                 {
                     throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 }
+                // Keep the requested ID on the launched hull so replay cannot launch a second hull.
+                if (splitHull)
+                    remainder = await _items.MoveStackAsync(connection, transaction, locked, locked.Quantity - 1,
+                        locked.OwnerId, sourceId, locked.Flag, cancellationToken);
                 await _items.MoveAsync(connection, transaction, itemId, systemId, CharacterShips.InSpaceFlag, cancellationToken);
                 if (assemble && !locked.Singleton)
                     await _items.MakeSingletonAsync(connection, transaction, itemId, cancellationToken);
@@ -168,6 +174,9 @@ public sealed partial class SpaceContainers
                 await transaction.CommitAsync(cancellationToken);
             }
 
+            if (remainder is not null)
+                ShipNotifications.SendItemChange(session, new ItemChanged(remainder, 0, remainder.Flag, 0), RowOf);
+
             if (theft is not null && SyncCrimewatchAsync is { } sync)
                 await sync(characterId, CancellationToken.None);
 
@@ -176,11 +185,12 @@ public sealed partial class SpaceContainers
                 LocationId = systemId,
                 Flag = CharacterShips.InSpaceFlag,
                 Singleton = before.Singleton || assemble,
+                Quantity = 1,
             };
             if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, cancellationToken))
                 throw Unavailable();
 
-            await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken, before.Flag);
+            await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken, before.Flag, before.Quantity);
         }
         finally
         {
@@ -256,11 +266,12 @@ public sealed partial class SpaceContainers
         Item launched,
         long sourceId,
         CancellationToken cancellationToken,
-        int previousFlag = 0)
+        int previousFlag = 0,
+        long? previousQuantity = null)
     {
         ShipNotifications.SendItemChange(
             session,
-            new ItemChanged(launched, sourceId, previousFlag, launched.Quantity),
+            new ItemChanged(launched, sourceId, previousFlag, previousQuantity ?? launched.Quantity),
             RowOf);
         if (await _items.GetAsync(sourceId, cancellationToken) is not { } source)
             return;

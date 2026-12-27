@@ -44,16 +44,20 @@ public sealed partial class CharacterShips
             snapshot.Ship.Id != expectedShipId || snapshot.Ship.Flag != InSpaceFlag || snapshot.Ship.LocationId != solarSystemId)
             return new NothingHappened();
 
+        var starbase = expectedDeployedKind is "control_tower" or "starbase_module";
+        var deployedRecord = starbase && deployed is not null
+            ? await deployed.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
+            : null;
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.LocationId != solarSystemId || item.Flag != InSpaceFlag || !item.Singleton || item.Quantity != 1)
             return new NothingHappened();
         var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken);
-        if (spaceItem is null || spaceItem.SolarSystemId != solarSystemId)
+        if (spaceItem is null ? !starbase : spaceItem.SolarSystemId != solarSystemId)
             return new NothingHappened();
-        DeployedRecord? deployedRecord = null;
         if (expectedDeployedKind is { } kind)
         {
-            deployedRecord = deployed is null ? null : await deployed.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
+            if (!starbase && deployed is not null)
+                deployedRecord = await deployed.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
             if (deployedRecord is null || deployedRecord.Kind != kind || deployedRecord.SolarSystemId != solarSystemId || deployedRecord.ExpiresAtMs <= 0)
                 return new NothingHappened();
         }
@@ -61,6 +65,12 @@ public sealed partial class CharacterShips
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = statics.Type(item.TypeId)
             ?? throw new InvalidOperationException($"SDE type {item.TypeId} for space item {itemId} is missing.");
+        if (starbase && (deployedRecord is null || deployedRecord.TypeId != item.TypeId || deployedRecord.GroupId != type.GroupId ||
+            deployedRecord.OwnerId != item.OwnerId || (item.OwnerId != characterId &&
+                (item.OwnerId != snapshot.Character.CorporationId || item.OwnerId != deployedRecord.CorporationId)) ||
+            deployedRecord.ActivateAtMs != long.MaxValue || deployedRecord.ControlTowerId != 0 ||
+            await deployed!.TowerStateAsync(connection, transaction, itemId, cancellationToken) != "unanchored"))
+            return new NothingHappened();
         if (ejectContentsTo is { } mobileDepot &&
             (expectedDeployedKind is not ("mobile_depot" or "mobile_tractor_unit") || item.OwnerId != characterId || mobileDepot.CharacterId != characterId ||
              deployedRecord is null || deployedRecord.OwnerId != characterId || deployedRecord.ExpiresAtMs <= mobileDepot.NowUnixMs ||
@@ -86,7 +96,7 @@ public sealed partial class CharacterShips
                 new NewItem(ejection.TypeId, characterId, solarSystemId, InSpaceFlag, 1, Singleton: true), cancellationToken);
             ejectedContainer = new Item(containerId, ejection.TypeId, characterId, solarSystemId, InSpaceFlag, 1, true, null);
             ejectedSpaceItem = new SpaceItem(
-                containerId, solarSystemId, spaceItem.Position, spaceItem.Direction, ejection.Radius, ejection.GroupId,
+                containerId, solarSystemId, spaceItem!.Position, spaceItem.Direction, ejection.Radius, ejection.GroupId,
                 expectedShipId, ejection.CharacterId, ejection.CorporationId, ejection.AllianceId, ejection.WarFactionId,
                 ejection.ExpiresAtMs);
             await spaceItems.SaveAsync(connection, transaction, ejectedSpaceItem, cancellationToken);
@@ -110,7 +120,7 @@ public sealed partial class CharacterShips
         }
 
         await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, snapshot.Ship.Id, destinationFlag, cancellationToken);
-        if (!await spaceItems.RemoveAsync(connection, transaction, item.Id, cancellationToken))
+        if (spaceItem is not null && !await spaceItems.RemoveAsync(connection, transaction, item.Id, cancellationToken))
             return new NothingHappened();
         if (expectedDeployedKind is not null && !await deployed!.RemoveAsync(connection, transaction, item.Id, cancellationToken))
             return new NothingHappened();

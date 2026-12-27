@@ -284,6 +284,10 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         Role::AnalysisBeacon { .. } => (Kind::Container, LegacyMode::Stop),
     };
     let category = category_of(deployable);
+    let starbase_free = match deployable.role {
+        Role::ControlTower { active } => Some(!active),
+        _ => None,
+    };
     let ball = BallEntity {
         item_id: IdRef::Valid(deployable.id),
         kind,
@@ -293,7 +297,9 @@ fn release_actions(stamp: u32, deployable: &Deployable) -> Result<Vec<Value>, ev
         position: deployable.position,
         target_point: Some(deployable.position),
         mass: Some(1.0),
-        destiny_force_interactive: (deployable.role == Role::AccelerationGate).then_some(true),
+        is_free: starbase_free,
+        destiny_force_interactive: starbase_free
+            .or_else(|| (deployable.role == Role::AccelerationGate).then_some(true)),
         corporation_id: IdRef::Valid(i64::from(deployable.corporation_id)),
         alliance_id: IdRef::Valid(i64::from(deployable.alliance_id)),
         mode_owner: IdRef::Valid(deployable.ship_id),
@@ -898,18 +904,45 @@ impl Scene {
         self.insert_deployable(deployable, now)
     }
 
-    /// A player control tower the host keeps a record of is put in space where it lies, anchored or not (protocol 73). Given once; its end is the host's.
+    /// Places or updates a starbase ball. The host owns its position and anchoring state.
     pub(crate) fn place_control_tower(
         &mut self,
         placement: crate::link::DisruptorPlacement,
         now: i64,
     ) -> Vec<Out> {
-        if self.deployables.contains_key(&placement.deployable_id) {
-            return Vec::new();
-        }
         let [x, y, z] = placement.position;
+        let position = Vec3::new(x, y, z);
+        let deployable_id = placement.deployable_id;
+        if let Some(ball) = self.deployables.get_mut(&deployable_id) {
+            let Role::ControlTower { active } = &mut ball.role else { return Vec::new() };
+            let moved = ball.position != position;
+            let changed = *active != placement.active;
+            if !moved && !changed {
+                return Vec::new();
+            }
+            *active = placement.active;
+            ball.position = position;
+            let watchers = ball.watchers.clone();
+            let stamp = self.next_stamp(now);
+            let mut actions = Vec::new();
+            if moved {
+                actions.push(payload::action(
+                    stamp,
+                    "SetBallPosition",
+                    [id(deployable_id), real(x), real(y), real(z)],
+                ));
+            }
+            if changed {
+                let free = i64::from(!placement.active);
+                actions.extend([
+                    payload::action(stamp, "SetBallFree", [id(deployable_id), int(free)]),
+                    payload::action(stamp, "SetBallInteractive", [id(deployable_id), int(free)]),
+                ]);
+            }
+            return watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())).collect();
+        }
         let deployable = Deployable {
-            id: placement.deployable_id,
+            id: deployable_id,
             spec: Spec {
                 charge_type_id: placement.type_id,
                 group_id: placement.group_id,
@@ -917,7 +950,7 @@ impl Scene {
                 radius: placement.radius,
             },
             role: Role::ControlTower { active: placement.active },
-            position: Vec3::new(x, y, z),
+            position,
             ends_at: i64::MAX,
             launcher: 0,
             ship_id: placement.ship_id,

@@ -422,7 +422,8 @@ public sealed partial class SpaceContainers
 
         foreach (var tower in await _deployed!.InSystemAsync(system, cancellationToken))
         {
-            if (tower.Kind == ControlTowerKind && MetersBetween(tower.Position, position) - radius < ObservatoryControlTowerSpacingMeters)
+            if (tower.Kind == ControlTowerKind && tower.ActivateAtMs != NeverAnchored &&
+                MetersBetween(tower.Position, position) - radius < ObservatoryControlTowerSpacingMeters)
             {
                 return true;
             }

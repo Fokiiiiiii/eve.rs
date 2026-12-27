@@ -642,6 +642,7 @@ public class ControlTowerHostTests
         Assert.Equal(0, unanchored.ControlTowerId);
         Assert.Equal(SpaceContainers.NeverAnchored, unanchored.ActivateAtMs);
         AssertControlTowerSlimState(rig, battery, 0, null);
+        Assert.Contains(rig.Sim.Heard.OfType<SimPlaceControlTower>(), ball => ball.DeployableId == battery && !ball.Active);
         Assert.IsType<PyNone>(await host.CallAsync("AnchorStructure", batteryId, anchorPosition));
         Assert.Equal(SpaceContainers.TowerAnchoring, await rig.Deployed.TowerStateAsync(battery));
 
@@ -791,7 +792,9 @@ public class ControlTowerHostTests
         await rig.Deployed.SaveAsync(record with { Position = warpPoint });
         rig.Sim.PositionAnswers[towerId] = warpPoint;
         rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = warpPoint;
+        var previousMessages = rig.Sim.Heard.Count;
         await rig.Containers.AnchorControlTowerAsync(session, towerId, [0, 0, 0], CancellationToken.None);
+        Assert.DoesNotContain(rig.Sim.Heard.Skip(previousMessages).OfType<SimRemoveDeployed>(), message => message.DeployableId == towerId);
         var anchoredRecord = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(towerId));
         rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = anchoredRecord.Position;
         rig.Sim.DropPointAnswer = (_, distance) =>
@@ -962,7 +965,7 @@ public class ControlTowerHostTests
         var deployFlags = Py.Dict(("anchor", new PyInt(1)), ("unanchor", new PyInt(1)),
             ("online", new PyInt(1)), ("offline", new PyInt(0)));
         var usageFlags = Py.Rowset(["structureID", "viewput", "viewputtake", "use"],
-            [Py.List(new PyLong(tower), new PyInt(1), new PyInt(2), new PyInt(3))]);
+            [Py.List(new PyLong(tower), new PyInt(2), new PyInt(3), new PyInt(3))]);
         await Call("SetStarbasePermissions", new PyLong(tower), deployFlags, usageFlags);
         var permissions = Assert.IsType<PyTuple>(await Call("GetStarbasePermissions", new PyLong(tower)));
         var savedDeployFlags = Assert.IsType<PyDict>(permissions.Items[0]);
@@ -973,7 +976,16 @@ public class ControlTowerHostTests
             Assert.IsType<PyList>(Field(rowsetFields, "header")).Items.Select(JsSemantics.StringValue));
         var permissionRows = Assert.IsType<PyList>(Field(rowsetFields, "lines"));
         var permissionRow = Assert.IsType<PyList>(Assert.Single(permissionRows.Items));
-        Assert.Equal(new long[] { tower, 1, 2, 3 }, permissionRow.Items.Select(Events.Number));
+        Assert.Equal(new PyToken("util.Row"), Field(rowsetFields, "RowClass"));
+        Assert.Equal(new long[] { tower, 2, 3, 3 }, permissionRow.Items.Select(Events.Number));
+
+        var editedUsage = Py.Rowset(["structureID", "viewput", "viewputtake", "use"],
+            [Py.List(permissionRow.Items[0], new PyInt(1), new PyInt(2), permissionRow.Items[3])]);
+        await Call("SetStarbasePermissions", new PyLong(tower), savedDeployFlags, editedUsage);
+        var reopened = Assert.IsType<PyTuple>(await Call("GetStarbasePermissions", new PyLong(tower)));
+        var reopenedFields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(reopened.Items[1]).Args);
+        var reopenedRow = Assert.IsType<PyList>(Assert.Single(Assert.IsType<PyList>(Field(reopenedFields, "lines")).Items));
+        Assert.Equal(new long[] { tower, 1, 2, 3 }, reopenedRow.Items.Select(Events.Number));
 
         var priorConfig = await ReadConfigurationAsync(rig, tower);
         var invalidProvisionError = await Assert.ThrowsAsync<MachoWrappedException>(() => Call(
@@ -2094,6 +2106,55 @@ public class ControlTowerHostTests
     };
 
     [PgFact]
+    public async Task Ship_scoop_moves_a_tower_and_module_only_after_their_unanchor_jobs_finish()
+    {
+        const int smallRailgunBattery = 16690;
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower, smallRailgunBattery], LowSecSystem);
+        var characterId = session.CharacterId!.Value;
+        var shipId = session.GetInt("shipid")!.Value;
+        await rig.Characters.SetCorporationAsync(characterId, TestCorporation);
+        var (tower, module) = (items[0], items[1]);
+        var ship = await rig.BindShipInSpaceAsync(session);
+        rig.Sim.MeasureAnswer = 0;
+
+        await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None);
+        await AnchorAtMoonAsync(rig, session, tower);
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+
+        await rig.Containers.LaunchFromShipAsync(session, module, CancellationToken.None);
+        var position = (await rig.Deployed.GetAsync(tower))!.Position.ToArray();
+        position[0] += 10_000;
+        rig.Sim.PositionAnswers[shipId] = position;
+        rig.Sim.PositionAnswers[module] = position;
+        await rig.Containers.AnchorControlTowerAsync(session, module, position, CancellationToken.None);
+        rig.Now = (await rig.Deployed.GetAsync(module))!.ActivateAtMs;
+        await rig.Scheduler.RunDueAsync();
+
+        foreach (var id in new[] { module, tower })
+        {
+            rig.Sim.PositionAnswers[shipId] = (await rig.Deployed.GetAsync(id))!.Position;
+            await rig.Containers.UnanchorControlTowerAsync(session, id);
+            await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Scoop", ship, new PyLong(id)));
+            var job = await rig.Scheduler.FindAsync(SpaceContainers.ControlTowerUnanchorJob, $"{(id == tower ? "tower" : "module")}:{id}");
+            Assert.NotNull(job);
+            rig.Now = job.RunAtMs;
+            await rig.Scheduler.RunDueAsync();
+
+            Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(id));
+            Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveDeployed>(), message => message.DeployableId == id);
+            Assert.False(rig.Sim.Heard.OfType<SimPlaceControlTower>().Last(ball => ball.DeployableId == id).Active);
+            await rig.ShipCallAsync(session, "Scoop", ship, new PyLong(id));
+            var item = Assert.IsType<Item>(await rig.Items.GetAsync(id));
+            Assert.Equal((characterId, shipId, CharacterShips.CargoFlag), (item.OwnerId, item.LocationId, item.Flag));
+            Assert.Null(await rig.Deployed.GetAsync(id));
+            Assert.Single(rig.Sim.Heard.OfType<SimRemoveDeployed>(), message => message.DeployableId == id);
+            await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Scoop", ship, new PyLong(id)));
+        }
+    }
+
+    [PgFact]
     public async Task A_dropped_control_tower_stays_unanchored_until_the_pilot_requests_anchor()
     {
         await using var rig = await Rig.CreateAsync();
@@ -2159,14 +2220,12 @@ public class ControlTowerHostTests
         Assert.DoesNotContain(rig.Sim.Heard, m => m is SimRemoveDeployed);
         rig.Now += HourMs;
         await rig.Scheduler.RunDueAsync();
-        Assert.Contains(rig.Sim.Heard, m => m is SimRemoveDeployed removed && removed.DeployableId == tower);
-        Assert.Null(await rig.Deployed.GetAsync(tower));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveDeployed>(), message => message.DeployableId == tower);
+        Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(tower));
+        Assert.Equal(CharacterShips.InSpaceFlag, (await rig.Items.GetAsync(tower))!.Flag);
+        Assert.Contains(rig.Sim.Heard.OfType<SimPlaceControlTower>(), ball => ball.DeployableId == tower && !ball.Active);
 
-        // the item is not deleted: it is dropped where the tower was, as an unanchor drop (the structure rule), marked for its corporation
-        Assert.Equal(StructureUnanchorDrop.HullMarker(tower), (await rig.Items.GetAsync(tower))!.CustomInfo);
-        Assert.Contains(rig.Sim.Heard, m => m is SimPlaceWreck wreck && wreck.WreckId == tower);
-
-        // with the tower gone, the observatory drops
+        // A fully unanchored tower no longer prevents an observatory deployment.
         Assert.Equal(observatory, await rig.Containers.LaunchFromShipAsync(session, observatory, CancellationToken.None));
     }
 
@@ -2182,7 +2241,7 @@ public class ControlTowerHostTests
 
         rig.Now += 1_000;
         await rig.Containers.RestoreDeployedAsync(system);
-        Assert.False(Assert.Single(rig.Sim.Heard.OfType<SimPlaceControlTower>()).Active);
+        Assert.True(Assert.Single(rig.Sim.Heard.OfType<SimPlaceControlTower>()).Active);
         AssertControlTowerSlimState(rig, items[0], 1, rig.Now - 1_000);
 
         rig.Sim.Heard.Clear();
@@ -3493,27 +3552,27 @@ public class ControlTowerHostTests
         await rig.Containers.UnanchorControlTowerAsync(session, tower);
         await rig.Containers.CompleteControlTowerUnanchorAsync(tower, CancellationToken.None);
 
-        Assert.Null(await rig.Deployed.GetAsync(tower));
+        Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(tower));
         var orphan = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(battery));
         Assert.Equal("offline", await rig.Deployed.TowerStateAsync(battery));
         Assert.Equal(tower, orphan.ControlTowerId);
     }
 
     [PgFact]
-    public async Task Completing_an_unanchor_deletes_the_tower_force_field_rows_with_the_tower_row()
+    public async Task Completing_an_unanchor_removes_the_force_field_but_keeps_the_tower_in_space()
     {
         await using var rig = await Rig.CreateAsync();
         var (session, tower) = await OnlineTowerAsync(rig);
         Assert.Single(await ForceFieldItemsAsync(rig));
 
-        // the tower is offline while its field is still in space: the unanchor must take the field with the tower row
+        // The unanchored tower remains in space, but its offline force field must be removed.
         await rig.Deployed.SetTowerStateAsync(tower, "offline");
         await rig.Containers.UnanchorControlTowerAsync(session, tower);
         Assert.Equal("unanchoring", await rig.Deployed.TowerStateAsync(tower));
 
         await rig.Containers.CompleteControlTowerUnanchorAsync(tower, CancellationToken.None);
 
-        Assert.Null(await rig.Deployed.GetAsync(tower));
+        Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(tower));
         Assert.Empty(await ForceFieldItemsAsync(rig));
     }
 

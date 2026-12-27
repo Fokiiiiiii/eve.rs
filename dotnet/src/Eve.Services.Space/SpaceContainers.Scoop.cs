@@ -36,8 +36,24 @@ public sealed partial class SpaceContainers
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId)
             ?? throw new InvalidOperationException($"SDE type {item.TypeId} for scoop target {itemId} is missing.");
+        if (item.LocationId != systemId || item.Flag != CharacterShips.InSpaceFlag)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+
+        if (type.CategoryId == StarbaseCategoryId && _deployed is not null &&
+            await _deployed.GetAsync(itemId, cancellationToken) is { Kind: ControlTowerKind or StarbaseModuleKind } starbase)
+        {
+            await MeasureForScoopAsync(session, itemId, item.TypeId, cancellationToken);
+            var scooped = await _ships.ScoopSpaceItemToShipHoldAsync(
+                characterId, shipId, systemId, itemId, destinationFlag, _spaceItems, _deployed, starbase.Kind,
+                cancellationToken: cancellationToken);
+            if (scooped is ShipChanged)
+                _sim.RemoveDeployed(itemId);
+            await CompleteScoopAsync(session, characterId, scooped, itemId, itemsChanged: true);
+            return;
+        }
+
         var spaceItem = await _spaceItems.GetAsync(itemId, cancellationToken);
-        if (spaceItem is null || spaceItem.SolarSystemId != systemId || item.LocationId != systemId || item.Flag != CharacterShips.InSpaceFlag)
+        if (spaceItem is null || spaceItem.SolarSystemId != systemId)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
         var mobileDepot = _statics.GroupName(type.GroupId).Equals("Mobile Depot", StringComparison.OrdinalIgnoreCase);
@@ -49,14 +65,12 @@ public sealed partial class SpaceContainers
 
         var isFittings = StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo);
         var isHull = StructureUnanchorDrop.IsHullArtifact(item.CustomInfo) && _statics.CategoryName(type.CategoryId) is "Structure" or "Starbase";
-        var isStarbaseStructure = type.CategoryId == StarbaseCategoryId && type.GroupId != ControlTowerGroup
-            && type.EffectIds.Contains(AnchorDropForStructuresEffectId);
         var isCargoContainer = IsScoopableCargoContainer(type);
         var isCorpse = _statics.GroupName(type.GroupId).Equals("Biomass", StringComparison.OrdinalIgnoreCase);
-        if (!isFittings && !isHull && !isStarbaseStructure && !isCargoContainer && !isCorpse)
+        if (!isFittings && !isHull && !isCargoContainer && !isCorpse)
             throw UnableToScoop();
 
-        if (isFittings || isHull || isStarbaseStructure)
+        if (isFittings || isHull)
         {
             var starbaseHull = !isFittings && _statics.CategoryName(type.CategoryId) == "Starbase";
             var pilot = await _ships.CharacterAsync(characterId, cancellationToken);

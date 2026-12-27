@@ -2,6 +2,12 @@
 
 Date: 2026-11-13
 
+## V24.01 starbase anchoring and access follow-up
+
+- `menucheckers/celestialCheckers.py:1263,1825,1925` exposes scoop for an anchorable, free POS ball. `playerOwned.py:117-145` derives the timer label separately from the slim item. The host keeps the same ball through the transition and enables pickup only after the durable unanchor job. Restoring the scene uses the same rule. EveJS sets the free and interactive flags from the anchor state in `inventorySpaceEntity.js:540-568,629-650`.
+- `moonmining.py:468-493` includes same-owner POS modules visible in the ballpark, including unanchored modules. The Access tab is separate. It indexes the returned rowset by `structureID`, edits `viewput`, `viewputtake` and `use`, and sends the original rowset back (`moonmining.py:704-742,2412-2414`). Both servers return list-backed rows. A repeated client `ShowAccess` call can replace the submitted rowset while its displayed controls retain the prior rows. The observed stale submission has yet to be reproduced.
+- `posAnchorSvc.py:56-74,187-197` cancels selection on ball removal and requires the tower item during submission. The host now moves the existing ball when anchoring begins, matching the in-place move in EveJS `controlTowerRuntime.js:1386-1398`. The original exception was reported at an embedded source line. The decompiled line numbers differ.
+
 ## Scope and initial registration
 
 At the worktree baseline (`HEAD`), `PosMgrService` only registered `AnchorStructure`, `UnanchorStructure`, and `GetControlTowers` (`dotnet/src/Eve.Services.Core/PosMgrService.cs`, baseline lines 23-95). `CoreServices` already registers the service (`CoreServices.cs:67`); the gaps were the client POS settings/production calls and planet orbital calls. No `posMgr` implementation exists in `Eve.Structures`; that project owns Upwell structures. `crates/eve-space` contains a control-tower simulation role, not the V24 POS RPC owner.

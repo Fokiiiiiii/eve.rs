@@ -531,6 +531,18 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
     let (a, system) = (scene.pilots[&A].ship.position, scene.solar_system_id());
     scene.place_control_tower(tower(system, a, false), t);
     let tower_id = 990_000_000_300;
+    let ball_flags = |scene: &Scene, item_id| {
+        let update = release_actions(0, &scene.deployables[&item_id]).unwrap();
+        let [Value::Tuple(action)] = update.as_slice() else { panic!("{update:?}") };
+        let [_, Value::Tuple(call)] = action.as_slice() else { panic!("{action:?}") };
+        let [_, Value::Tuple(args)] = call.as_slice() else { panic!("{call:?}") };
+        let [Value::Tuple(added)] = args.as_slice() else { panic!("{args:?}") };
+        let [Value::Buffer(buffer), _] = added.as_slice() else { panic!("{added:?}") };
+        // State header, ID, mode, radius, position, then flags.
+        buffer[5 + 8 + 1 + 4 + 24]
+    };
+    let free_flags = eve_destiny::ball::flag::IS_FREE | eve_destiny::ball::flag::IS_INTERACTIVE;
+    assert_eq!(ball_flags(&scene, tower_id) & free_flags, free_flags);
     let mut array = tower(system, a, true);
     array.group_id = 363;
     array.deployable_id += 1;
@@ -555,13 +567,25 @@ fn a_control_tower_is_in_space_unanchored_until_the_host_anchors_it_and_stops_no
         Some(Out::Position { session: A, command: 23, position, direction: None, radius: Some(radius) })
             if *position == tower_position && *radius == 3_394.0
     ));
-    scene.place_control_tower(tower(system, a, true), t);
-    let role = |scene: &Scene| scene.deployables[&tower_id].role.clone();
-    assert_eq!(role(&scene), Role::ControlTower { active: false }, "given once: the first placement stands");
+    let mut anchored = tower(system, a, true);
+    anchored.position[0] += 1_000.0;
+    let moved = format!("{:?}", scene.place_control_tower(anchored.clone(), t));
+    assert!(moved.contains("SetBallPosition") && moved.contains("SetBallFree"), "{moved}");
+    assert!(!moved.contains("RemoveBalls") && !moved.contains("AddBalls2"), "{moved}");
+    assert_eq!(scene.deployables[&tower_id].position.x, anchored.position[0]);
+    assert_eq!(scene.deployables[&tower_id].role, Role::ControlTower { active: true });
+    assert_eq!(ball_flags(&scene, tower_id) & free_flags, 0);
     assert_eq!(category_of(&scene.deployables[&tower_id]), 23, "the control tower ball is categoryStarbase");
+    assert!(scene.place_control_tower(anchored.clone(), t).is_empty());
 
-    scene.set_disruptor_active(990_000_000_300, true);
-    assert_eq!(role(&scene), Role::ControlTower { active: true });
+    for mut unit in [anchored, array, silo] {
+        unit.active = false;
+        let updates = format!("{:?}", scene.place_control_tower(unit.clone(), t));
+        assert!(updates.contains("SetBallFree") && updates.contains("SetBallInteractive"), "{updates}");
+        assert!(!updates.contains("RemoveBalls") && !updates.contains("AddBalls2"), "{updates}");
+        assert_eq!(scene.deployables[&unit.deployable_id].role, Role::ControlTower { active: false });
+        assert_eq!(ball_flags(&scene, unit.deployable_id) & free_flags, free_flags);
+    }
     let lit = scene.activate(A, module(MODULE, field(21_094), 20_000.0), t);
     assert!(accepted(&lit), "a control tower stops no field: {lit:?}");
 }

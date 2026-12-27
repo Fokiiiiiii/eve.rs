@@ -137,7 +137,7 @@ public sealed partial class SpaceContainers
                 {
                     // POS structures share the persistent ball and state presentation; their association remains in the deployed row.
                     if (!await _sim.QueueOneWayAsync(new SimPlaceControlTower(
-                        record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius, record.ActivateAtMs <= now,
+                        record.DeployableId, record.SolarSystemId, record.Name, record.TypeId, record.GroupId, record.Position, record.Radius, record.ActivateAtMs != NeverAnchored,
                         record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId)))
                         return;
                     await PlaceStarbaseHealthAsync(record, CancellationToken.None);

@@ -279,10 +279,7 @@ public sealed partial class SpaceContainers
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
 
-        // The legacy server moves the POS ball to the selected moon point as anchoring begins. Removing and placing the same ID preserves the sim's existing scene owner.
-        _sim.RemoveDeployed(towerId);
-        _sim.PlaceControlTower(new SimPlaceControlTower(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId,
-            record.GroupId, anchorPosition, record.Radius, false, record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId));
+        PlaceStarbaseBall(record with { Position = anchorPosition }, anchored: true);
         await PlaceStarbaseHealthAsync(record with { Position = anchorPosition }, cancellationToken);
         SetControlTowerSlimState(towerId, StructureAnchored, startedAtMs);
     }
@@ -388,9 +385,7 @@ public sealed partial class SpaceContainers
         await transaction.CommitAsync(cancellationToken);
         _scheduler.Wake();
 
-        _sim.RemoveDeployed(moduleId);
-        _sim.PlaceControlTower(new SimPlaceControlTower(module.DeployableId, module.SolarSystemId, module.Name, module.TypeId,
-            module.GroupId, position, module.Radius, false, module.OwnerId, module.CorporationId, module.AllianceId, module.ShipId));
+        PlaceStarbaseBall(module with { Position = position }, anchored: true);
         await PlaceStarbaseHealthAsync(module with { Position = position }, cancellationToken);
         _sim.SetSlimField(moduleId, "controlTowerID", new SimSlimInt(associatedTower.DeployableId));
         SetControlTowerSlimState(moduleId, StructureAnchored, startedAtMs);
@@ -1019,6 +1014,10 @@ public sealed partial class SpaceContainers
         return Math.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 
+    private void PlaceStarbaseBall(DeployedRecord record, bool anchored) =>
+        _sim.PlaceControlTower(new SimPlaceControlTower(record.DeployableId, record.SolarSystemId, record.Name, record.TypeId,
+            record.GroupId, record.Position, record.Radius, anchored, record.OwnerId, record.CorporationId, record.AllianceId, record.ShipId));
+
     private void SetControlTowerSlimState(long towerId, int state, long? startedAtMs)
     {
         _sim.SetSlimField(towerId, "posState", new SimSlimInt(state));
@@ -1225,10 +1224,7 @@ public sealed partial class SpaceContainers
         _scheduler.Wake();
     }
 
-    /// <summary>
-    /// The end of a control tower's unanchoring (the unanchor job): it leaves space, its record is forgotten, and its item stays, dropped where the tower was
-    /// (the unanchor drop rule: a marked item in space, scoopable by its corporation). A tower that is no longer unanchoring is left alone.
-    /// </summary>
+    /// <summary>Finishes the shared unanchoring transition. A surviving starbase item keeps its ball and becomes free in space.</summary>
     public Task CompleteControlTowerUnanchorAsync(long towerId, CancellationToken cancellationToken = default) =>
         CompleteControlTowerUnanchorAsync(towerId, null, null, null, cancellationToken);
 
@@ -1236,61 +1232,67 @@ public sealed partial class SpaceContainers
         NpgsqlTransaction? transaction, Eve.Events.EventBus? events, CancellationToken cancellationToken = default,
         Action<Func<Task>>? afterCommit = null)
     {
-        if (_deployed is null || await _deployed.GetAsync(towerId, cancellationToken) is not { } record)
+        if (_deployed is null || _source is null)
             return;
-        if (record.Kind == StarbaseModuleKind)
-        {
-            await CompleteStarbaseModuleUnanchorAsync(towerId, connection, transaction, cancellationToken, afterCommit);
-            return;
-        }
-        if (record.Kind != ControlTowerKind || await _deployed.TowerStateAsync(towerId, cancellationToken) != TowerUnanchoring)
-            return;
-        // a missing item (a manual removal) has nothing to drop; otherwise the item stays where the tower was
-        if (await _items.GetAsync(towerId, cancellationToken) is not null)
-        {
-            await _ships.SetCustomInfoAsync(towerId, StructureUnanchorDrop.HullMarker(towerId), cancellationToken);
-            await _spaceItems.SaveAsync(new SpaceItem(
-                towerId, record.SolarSystemId, record.Position, [1.0, 0.0, 0.0], record.Radius, record.GroupId, record.ShipId,
-                record.OwnerId, record.CorporationId, record.AllianceId, 0, NeverExpires), cancellationToken);
-            await PlaceUnanchorDropAsync(towerId, StructureUnanchorDrop.HullMarker(towerId), cancellationToken);
-        }
-        var (released, removedField) = await RemoveTowerRecordAsync(connection, transaction, events, record, cancellationToken);
-        // the simulation hears of the removal only after the commit, so a removal the database refuses leaves the tower in the scene
-        Func<Task> tellSimulation = () => TellSimulationOfRemovalAsync(towerId, released, removedField);
-        if (afterCommit is null)
-            await tellSimulation();
-        else
-            afterCommit(tellSimulation);
-    }
-
-    private async Task CompleteStarbaseModuleUnanchorAsync(long moduleId, NpgsqlConnection? connection, NpgsqlTransaction? transaction,
-        CancellationToken cancellationToken, Action<Func<Task>>? afterCommit)
-    {
         if (connection is null || transaction is null)
         {
-            await using var ownConnection = await _source!.OpenConnectionAsync(cancellationToken);
+            await using var ownConnection = await _source.OpenConnectionAsync(cancellationToken);
             await using var ownTransaction = await ownConnection.BeginTransactionAsync(cancellationToken);
             Func<Task>? publish = null;
-            await CompleteStarbaseModuleUnanchorAsync(moduleId, ownConnection, ownTransaction, cancellationToken, callback => publish = callback);
+            await CompleteControlTowerUnanchorAsync(towerId, ownConnection, ownTransaction, events, cancellationToken, callback => publish = callback);
             await ownTransaction.CommitAsync(cancellationToken);
             if (publish is not null)
                 await publish();
             return;
         }
 
-        if (await _deployed!.LockAndGetAsync(connection, transaction, moduleId, cancellationToken) is not { Kind: StarbaseModuleKind } module ||
-            await _deployed.TowerStateAsync(connection, transaction, moduleId, cancellationToken) != TowerUnanchoring)
+        if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not
+                { Kind: ControlTowerKind or StarbaseModuleKind } record ||
+            await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken) != TowerUnanchoring)
             return;
 
-        await _deployed.SaveAsync(connection, transaction, module with { ControlTowerId = 0, ActivateAtMs = NeverAnchored }, cancellationToken);
-        await _deployed.SetTowerStateAsync(connection, transaction, moduleId, TowerUnanchored, cancellationToken);
+        var unanchored = record with { ControlTowerId = 0, ActivateAtMs = NeverAnchored };
+        var hasItem = await _items.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not null;
 
-        Task Publish()
+        SpaceItem? removedField = null;
+        if (record.Kind == ControlTowerKind)
         {
-            _sim.SetDisruptorActive(moduleId, false);
-            _sim.SetSlimField(moduleId, "controlTowerID", new SimSlimNone());
-            SetControlTowerSlimState(moduleId, StructureUnanchored, null);
-            return Task.CompletedTask;
+            await _deployed.ReleaseBatteryControlsOfTowerAsync(connection, transaction, towerId, cancellationToken);
+            await OfflineStarbaseModulesAsync(connection, transaction, towerId, cancellationToken);
+            removedField = await RemoveForceFieldInTransactionAsync(connection, transaction, towerId, cancellationToken);
+            if (record.CorporationId > 0 && events is not null)
+                await events.PublishInTransactionAsync(connection, transaction, ControlTowerEligibilityChangedTopic,
+                    new ControlTowerEligibilityChanged(record.CorporationId), $"tower:{towerId}", cancellationToken);
+        }
+
+        if (hasItem)
+        {
+            await _deployed.SaveAsync(connection, transaction, unanchored, cancellationToken);
+            await _deployed.SetTowerStateAsync(connection, transaction, towerId, TowerUnanchored, cancellationToken);
+        }
+        else
+        {
+            await _deployed.RemoveAsync(connection, transaction, towerId, cancellationToken);
+        }
+
+        async Task Publish()
+        {
+            if (hasItem)
+            {
+                PlaceStarbaseBall(unanchored, anchored: false);
+                if (record.Kind == StarbaseModuleKind)
+                    _sim.SetSlimField(towerId, "controlTowerID", new SimSlimNone());
+                SetControlTowerSlimState(towerId, StructureUnanchored, null);
+            }
+            else
+            {
+                _sim.RemoveDeployed(towerId);
+            }
+
+            if (removedField is not null)
+                await RemoveUnanchoredForceFieldAsync(towerId, removedField);
+            if (record.Kind == ControlTowerKind)
+                await OfflineBatteriesAsync(towerId).ConfigureAwait(false);
         }
 
         if (afterCommit is null)
@@ -1329,13 +1331,16 @@ public sealed partial class SpaceContainers
     {
         _sim.RemoveDeployed(towerId);
         if (removedField is not null)
-        {
-            var answer = await _sim.RemoveForceFieldAsync(new SimRemoveForceField(towerId, removedField.SolarSystemId), CancellationToken.None).ConfigureAwait(false);
-            if (answer.Reason.Length > 0 && answer.Reason != ForceFieldNotInSpace)
-                _log?.Invoke($"control tower {towerId} unanchored: the simulation did not remove its force field: {answer.Reason}");
-        }
+            await RemoveUnanchoredForceFieldAsync(towerId, removedField);
         await OfflineBatteriesAsync(towerId).ConfigureAwait(false);
         if (released.Count > 0)
             _log?.Invoke($"control tower {towerId} unanchored: released {released.Count} battery grant(s)");
+    }
+
+    private async Task RemoveUnanchoredForceFieldAsync(long towerId, SpaceItem field)
+    {
+        var answer = await _sim.RemoveForceFieldAsync(new SimRemoveForceField(towerId, field.SolarSystemId), CancellationToken.None).ConfigureAwait(false);
+        if (answer.Reason.Length > 0 && answer.Reason != ForceFieldNotInSpace)
+            _log?.Invoke($"control tower {towerId}: the simulation did not remove its force field: {answer.Reason}");
     }
 }

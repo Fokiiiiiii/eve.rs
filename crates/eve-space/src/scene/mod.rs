@@ -761,6 +761,8 @@ pub(crate) enum Objective {
 pub(crate) struct Pilot {
     pub(crate) objective: Option<Objective>,
     pub(crate) drones_aggressive: bool,
+    /// Last Host snapshot for this pilot's HUD. Michelle replaces it on every SetState.
+    pub(crate) dbuffs: Vec<payload::DisplayBuff>,
     pub(crate) ship: Ship,
     /// The moment the ship's position and velocity are those of.
     settled_at: i64,
@@ -832,6 +834,7 @@ impl Pilot {
     pub(crate) fn new(ship: Ship, modules: Modules, entered: u64, now: i64, protected_until: i64) -> Self {
         Self {
             ship,
+            dbuffs: Vec::new(),
             objective: None,
             settled_at: now,
             docking: None,

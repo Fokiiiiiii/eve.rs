@@ -5280,6 +5280,51 @@ fn combat_logoff_cancels_a_reserved_jump_before_the_hull_changes_sessions() {
 }
 
 #[test]
+fn the_last_pilot_can_return_in_a_new_session_and_scoop_a_drone_left_at_a_gate() {
+    use crate::scene::tests::{ARRIVAL_GATE, NEAR_GATE};
+    let mut sim = gated_sim();
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let drone = 9_988_400_003_716;
+    launch_nearby_drone(&mut sim, drone);
+    sim.handle(jump_command(NEAR_GATE, ARRIVAL_GATE), NOON).unwrap();
+    let gone = sim.poll(NOON + 4 * SECOND);
+    let mut position = gone
+        .iter()
+        .find_map(|message| match message {
+            Message::DroneReleased { session_id: SESSION, drone_id, position } if *drone_id == drone => {
+                Some(*position)
+            }
+            _ => None,
+        })
+        .expect("the last pilot releases the drone before the origin can unload");
+    assert!(gone.iter().any(|m| matches!(m, Message::Jumped { session_id: SESSION, .. })));
+    sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON + 5 * SECOND).unwrap();
+
+    let session = SESSION + 1;
+    let Message::Enter(mut pilot) = enter(session, 0, SYSTEM) else { unreachable!() };
+    pilot.how = How::InSpace;
+    position[0] += 1_819.0 + pilot.ship.radius + spec().radius;
+    pilot.position = Some(position);
+    pilot.direction = Some([1.0, 0.0, 0.0]);
+    let now = NOON + 6 * SECOND;
+    sim.handle(Message::Enter(pilot), now).unwrap();
+    sim.handle(Message::Bind { session_id: session }, now).unwrap();
+    for (command, target_id) in [(9, 0), (10, spec().ship_id), (11, 1)] {
+        let order = Message::DroneCommand {
+            session_id: session,
+            command,
+            target_id,
+            drone_ids: vec![drone],
+            control_range: 20_000.0,
+        };
+        let reply = sim.handle(order, now).unwrap();
+        assert!(reply.iter().any(|m| matches!(m, Message::DroneResults { results, .. }
+            if results == &[(drone, String::new())])), "{reply:?}");
+    }
+    assert!(sim.scenes[&SceneKey::solar_system(SYSTEM)].session_of(drone).is_none());
+}
+
+#[test]
 fn a_jump_takes_the_ship_to_the_scene_of_the_other_system_when_it_is_due() {
     use crate::scene::tests::{ARRIVAL_GATE, NEAR_GATE, OTHER_SYSTEM};
     let mut sim = gated_sim();

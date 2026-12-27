@@ -341,7 +341,11 @@ impl Scene {
             &system,
             payload::EgoShipState { ship_id: ship.spec.ship_id, cloak_mode: ego_cloak_mode },
             &ships,
-            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
+            payload::StateObjects {
+                wrecks: &wrecks,
+                asteroids: &self.asteroids_in_view(session),
+                dbuffs: &pilot.dbuffs,
+            },
             &self.structure_health,
             now,
         ) else {
@@ -395,7 +399,11 @@ impl Scene {
             &system,
             structure_id,
             &ships,
-            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
+            payload::StateObjects {
+                wrecks: &wrecks,
+                asteroids: &self.asteroids_in_view(session),
+                dbuffs: &[],
+            },
             &self.structure_health,
             now,
         ) else {
@@ -439,7 +447,11 @@ impl Scene {
             &system,
             structure_id,
             &ships,
-            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
+            payload::StateObjects {
+                wrecks: &wrecks,
+                asteroids: &self.asteroids_in_view(session),
+                dbuffs: &[],
+            },
             &self.structure_health,
             now,
         ) {
@@ -483,7 +495,11 @@ impl Scene {
             &system,
             pilot.ship.spec.ship_id,
             &ships,
-            payload::StateObjects { wrecks: &wrecks, asteroids: &self.asteroids_in_view(session) },
+            payload::StateObjects {
+                wrecks: &wrecks,
+                asteroids: &self.asteroids_in_view(session),
+                dbuffs: &pilot.dbuffs,
+            },
             &self.structure_health,
             now,
         ) {

@@ -19,7 +19,11 @@ impl Scene {
         {
             let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
             let ship = &mut pilot.ship;
-            let Some(direction) = motion::unit(ship.direction) else { return Vec::new() };
+            // A stopped ship restored without a facing still completes the paid cycle.
+            let direction = motion::unit(ship.direction)
+                .or_else(|| motion::unit(ship.velocity))
+                .unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+            ship.direction = direction;
             ship.position = Vec3::new(
                 ship.position.x + direction.x * distance_meters,
                 ship.position.y + direction.y * distance_meters,
@@ -27,7 +31,41 @@ impl Scene {
             );
         }
         self.resolve_collisions(now, Some(session), None);
-        self.update_state(session, now)
+        let stamp = self.next_stamp(now);
+        let mut out = self.tell_micro_jump(session, stamp);
+        out.extend(self.update_state(session, now));
+        out
+    }
+
+    fn tell_micro_jump(&self, session: SessionId, stamp: u32) -> Vec<Out> {
+        let ship = &self.pilots[&session].ship;
+        let p = ship.position;
+        let jump = payload::action(
+            stamp,
+            "OnSpecialFX",
+            [
+                id(ship.spec.ship_id),
+                Value::None,
+                Value::None,
+                Value::None,
+                Value::None,
+                text("effects.MicroJumpDriveJump"),
+                int(0),
+                int(1),
+                int(0),
+                int(-1),
+                Value::None,
+                Value::None,
+                int(0),
+                Value::None,
+            ],
+        );
+        let position = payload::action(
+            stamp,
+            "SetBallPosition",
+            [id(ship.spec.ship_id), real(p.x), real(p.y), real(p.z)],
+        );
+        self.tell_all(session, vec![jump, position])
     }
 
     fn mobile_jump_allowed(&self, session: SessionId, unit: i64, now: i64) -> bool {
@@ -142,32 +180,7 @@ impl Scene {
             p.y += heading.y * metres;
             p.z += heading.z * metres;
             pilot.warp_blocked_until = pilot.warp_blocked_until.max(until);
-            let jump = payload::action(
-                stamp,
-                "OnSpecialFX",
-                [
-                    id(pilot.ship.spec.ship_id),
-                    Value::None,
-                    Value::None,
-                    Value::None,
-                    Value::None,
-                    text("effects.MicroJumpDriveJump"),
-                    int(0),
-                    int(1),
-                    int(0),
-                    int(-1),
-                    Value::None,
-                    Value::None,
-                    int(0),
-                    Value::None,
-                ],
-            );
-            let position = payload::action(
-                stamp,
-                "SetBallPosition",
-                [id(pilot.ship.spec.ship_id), real(p.x), real(p.y), real(p.z)],
-            );
-            out.extend(self.tell_all(other, vec![jump, position]));
+            out.extend(self.tell_micro_jump(other, stamp));
         }
         for other in moved {
             out.extend(self.update_state(other, now));

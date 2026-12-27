@@ -28,7 +28,7 @@ public interface ISpaceDrones
     /// <summary>Reconnects the selected nearby abandoned drones owned by the character.</summary>
     Task<PyValue> ReconnectAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken);
 
-    /// <summary>Takes abandoned drones into the bay (<c>ship.ScoopDrone</c>); returns the drones that could not be scooped.</summary>
+    /// <summary>Takes nearby controlled or abandoned drones into the bay (<c>ship.ScoopDrone</c>); returns the drones that could not be scooped.</summary>
     Task<PyValue> ScoopAsync(ClientSession session, IReadOnlyList<long> droneIds, CancellationToken cancellationToken);
 }
 
@@ -98,13 +98,14 @@ public sealed class SpaceDrones : ISpaceDrones, ISpaceDroneBays, IDisposable
         return weapons;
     }
 
-    private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId)
+    private sealed class PendingScoop(Launched drone, ClientSession pilot, long characterId, long shipId, int solarSystemId, bool abandoned = false)
     {
         public Launched Drone { get; } = drone;
         public ClientSession Pilot { get; } = pilot;
         public long CharacterId { get; } = characterId;
         public long ShipId { get; } = shipId;
         public int SolarSystemId { get; } = solarSystemId;
+        public bool Abandoned { get; } = abandoned;
         public TaskCompletionSource<DroneScoop> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -779,12 +780,14 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             var controller = (ulong)session.SessionId;
             foreach (var id in droneIds.Distinct())
             {
-                if (_launched.ContainsKey(id))
+                var abandoned = !_launched.TryGetValue(id, out var drone);
+                if (drone is not null && (drone.Controller != controller || drone.ShipId != shipId
+                    || drone.CharacterId != characterId || _letGo.ContainsKey(id)))
                 {
-                    refused.Add(new(InventoryWire.Id(id), Refusal("That drone cannot currently be scooped into the drone bay.")));
+                    refused.Add(new(InventoryWire.Id(id), Refusal(Describe("NOT_CONTROLLED", SimDroneCommands.Scoop))));
                     continue;
                 }
-                if (!_abandoned.TryGetValue(id, out var drone) || drone.SolarSystemId != system)
+                if ((abandoned && !_abandoned.TryGetValue(id, out drone)) || drone is null || drone.SolarSystemId != system)
                 {
                     refused.Add(new(InventoryWire.Id(id), Refusal("That drone is not in local space.")));
                     continue;
@@ -801,7 +804,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                         continue;
                 }
 
-                var pending = new PendingScoop(drone, session, characterId, shipId, system);
+                var pending = new PendingScoop(drone, session, characterId, shipId, system, abandoned);
                 if (!_pendingScoops.TryAdd(id, pending))
                 {
                     refused.Add(new(InventoryWire.Id(id), Refusal("That drone is already being scooped.")));
@@ -906,7 +909,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             {
                 case SimDroneScooped scooped when _pendingScoops.TryGetValue(scooped.DroneId, out var pending)
                     && (ulong)pending.Pilot.SessionId == scooped.SessionId:
-                    QueueScoop(pending, scooped.Condition, abandoned: true);
+                    QueueScoop(pending, scooped.Condition, abandoned: pending.Abandoned);
                     break;
                 case SimDroneScooped scooped when _launched.TryGetValue(scooped.DroneId, out var taken) && taken.Controller == scooped.SessionId:
                     QueueScoop(new PendingScoop(taken, taken.Pilot, taken.CharacterId, taken.ShipId, taken.SolarSystemId), scooped.Condition, abandoned: false);

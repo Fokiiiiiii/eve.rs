@@ -1759,8 +1759,14 @@ impl Sim {
         match scene.arrive(traveller, now) {
             Ok(told) => {
                 self.sessions.insert(session, scene_key);
-                let mut messages =
-                    vec![Message::Jumped { session_id: session, from_system, from_gate, to_system, to_gate }];
+                // The origin can unload before its next drone tick. Release only after a successful arrival.
+                let mut messages = Vec::new();
+                if from_system != to_system
+                    && let Some(origin) = self.scenes.get_mut(&SceneKey::solar_system(from_system))
+                {
+                    messages.extend(Self::messages(origin.release_drones(session, None, now)));
+                }
+                messages.push(Message::Jumped { session_id: session, from_system, from_gate, to_system, to_gate });
                 messages.extend(Self::messages(told));
                 messages
             }

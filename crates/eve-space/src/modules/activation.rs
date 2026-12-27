@@ -1,6 +1,6 @@
 use super::*;
 use crate::missile_entity::AUTO_TARGET_ID;
-use crate::wire::{filetime, id, int, list, real, tuple};
+use crate::wire::{filetime, id, int, real, tuple};
 
 fn crystal_damage_at_precision(damage: f64) -> f64 {
     let scaled = damage * 1_000_000_000_000.0;
@@ -970,7 +970,7 @@ impl Scene {
         entries: Vec<crate::link::BuffEntry>,
         now: i64,
     ) -> Vec<Out> {
-        let Some(pilot) = self.pilots.get(&session) else {
+        let Some(pilot) = self.pilots.get_mut(&session) else {
             eprintln!("eve-sim: refused buff state session={session} ship={ship_id} reason=no_pilot");
             return Vec::new();
         };
@@ -982,16 +982,17 @@ impl Scene {
             return Vec::new();
         }
         eprintln!("eve-sim: accepted buff state session={session} ship={ship_id} entries={}", entries.len());
+        pilot.dbuffs = entries
+            .into_iter()
+            .map(|entry| payload::DisplayBuff {
+                collection_id: entry.collection_id,
+                value: entry.value,
+                expires_at: now.saturating_add((entry.remaining_ms * (TICKS_PER_SECOND / 1000) as f64).round() as i64),
+            })
+            .collect();
+        let state = payload::dbuff_state(&pilot.dbuffs, now);
         let stamp = self.next_stamp(now);
-        // a remaining time in milliseconds is a span of ticks (a tick is 100 ns, as the FILETIME is)
-        let entries = entries.into_iter().map(|entry| {
-            let expires_at = now + (entry.remaining_ms * (TICKS_PER_SECOND as f64 / 1000.0)).round() as i64;
-            tuple([int(i64::from(entry.collection_id)), tuple([real(entry.value), filetime(expires_at)])])
-        });
-        vec![Scene::update(
-            session,
-            vec![payload::action(stamp, "OnDbuffUpdated", [id(ship_id), list(entries)])],
-        )]
+        vec![Scene::update(session, vec![payload::action(stamp, "OnDbuffUpdated", [id(ship_id), state])])]
     }
 
     /// The running effect of a module of this session, if it runs.

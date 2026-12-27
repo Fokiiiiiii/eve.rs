@@ -1089,6 +1089,12 @@ fn a_kept_drone_scene_resumes_after_six_hours_without_moving_the_drone_or_duplic
     let reconnected = scene.drone_command(PLAYER + 10, &[DRONE_SHIP], DroneCommand::Reconnect, returned_at);
     assert_eq!(result_of(&reconnected), [(DRONE_SHIP, None)]);
     assert_eq!(scene.controller_of_drone(drone_session), Some(PLAYER + 10));
+
+    let scooped = scene.drone_command(PLAYER + 10, &[DRONE_SHIP], DroneCommand::Scoop, returned_at);
+    assert_eq!(result_of(&scooped), [(DRONE_SHIP, None)]);
+    assert!(scene.scoop_pending_for(drone_session, PLAYER + 10));
+    scene.finish_scoop(PLAYER + 10, drone_session, true, returned_at);
+    assert!(scene.session_of(DRONE_SHIP).is_none());
 }
 
 #[test]

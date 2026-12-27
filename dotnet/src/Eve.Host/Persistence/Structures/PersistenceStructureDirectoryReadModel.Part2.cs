@@ -95,7 +95,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
     private PyValue StructureInfoPayload(
         long structureId,
         JsonObject structure,
-        Eve.Sde.SdeRow? typeRow,
+        (Eve.Sde.SdeRow? Row, long CategoryId) type,
         PyDict? accessibleServices = null,
         StructureFuelStatus? fuel = null,
         IEnumerable<long>? headquartersWars = null)
@@ -105,6 +105,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
         var allianceId = Positive(Integer(structure["allianceID"]));
         var typeId = Positive(Integer(structure["typeID"]));
         var systemId = Positive(Integer(structure["solarSystemID"]));
+        var typeRow = type.Row;
         var profileId = Positive(Integer(structure["profileID"], 1));
         if (profileId == 0)
             profileId = 1;
@@ -143,7 +144,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ("allianceID", allianceId > 0 ? InventoryWire.Id(allianceId) : PyNone.Instance),
             ("typeID", InventoryWire.Id(typeId)),
             ("groupID", InventoryWire.Id(SdeInteger(typeRow, "groupID"))),
-            ("categoryID", InventoryWire.Id(SdeInteger(typeRow, "categoryID"))),
+            ("categoryID", InventoryWire.Id(type.CategoryId)),
             ("position", Py.KeyVal(
                 ("x", new PyReal(JsonDouble(position?["x"]))),
                 ("y", new PyReal(JsonDouble(position?["y"]))),

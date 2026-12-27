@@ -354,16 +354,20 @@ impl Scene {
         controller: SessionId,
         drone_session: SessionId,
     ) -> Option<&'static str> {
-        if !self.pilots.contains_key(&controller) || self.is_fighter(drone_session) {
-            return Some("NOT_CONTROLLED");
-        }
-        let abandoned = self
+        let Some(pilot) = self.pilots.get(&controller) else { return Some("NOT_CONTROLLED") };
+        let eligible = self
             .pilots
             .get(&drone_session)
             .and_then(|drone| drone.ship.npc.as_ref())
             .and_then(|npc| npc.drone.as_ref())
-            .is_some_and(|link| link.controller == 0);
-        if !abandoned {
+            .is_some_and(|link| {
+                link.kind == CompanionKind::Drone
+                    && (link.controller == 0
+                        || (link.controller == controller
+                            && link.controller_ship_id == pilot.ship.spec.ship_id
+                            && link.owner_character_id == pilot.ship.spec.character_id))
+            });
+        if !eligible {
             return Some("NOT_CONTROLLED");
         }
         self.apart(controller, drone_session)

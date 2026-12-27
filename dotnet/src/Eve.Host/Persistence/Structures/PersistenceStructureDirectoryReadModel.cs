@@ -214,7 +214,7 @@ public async ValueTask<Eve.Services.Core.PersistedStructureInfo?> GetStructureIn
         if (structures[key] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
 
-        var typeRows = await ReadStructureTypeRowsAsync([structure], cancellationToken);
+        var typeRows = await ReadStructureTypesAsync([structure], cancellationToken);
         var wars = await ReadHeadquartersWarsAsync([structureId], cancellationToken);
         return new Eve.Services.Core.PersistedStructureInfo(
             structureId,
@@ -238,7 +238,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
         .Where(entry => entry.Row is not null && IsPersistentlyDeployedStructure(entry.Row, entry.Id))
         .Select(entry => (entry.Id, Row: entry.Row!))
         .ToArray();
-    var typeRows = await ReadStructureTypeRowsAsync(rows.Select(entry => entry.Row), cancellationToken);
+    var typeRows = await ReadStructureTypesAsync(rows.Select(entry => entry.Row), cancellationToken);
     var wars = await ReadHeadquartersWarsAsync(rows.Select(entry => entry.Id), cancellationToken);
     var result = new Dictionary<long, Eve.Services.Core.PersistedStructureInfo>();
     foreach (var (id, row) in rows)
@@ -265,7 +265,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
         if (structures[key] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
             return null;
 
-        var typeRows = await ReadStructureTypeRowsAsync([structure], cancellationToken);
+        var typeRows = await ReadStructureTypesAsync([structure], cancellationToken);
         var typeRow = typeRows.GetValueOrDefault(Positive(Integer(structure["typeID"])));
         var wars = await ReadHeadquartersWarsAsync([structureId], cancellationToken);
         var info = StructureInfoPayload(structureId, structure, typeRow, headquartersWars: wars?[structureId]);
@@ -285,7 +285,7 @@ public async ValueTask<IReadOnlyDictionary<long, Eve.Services.Core.PersistedStru
                     (characterId, affiliation),
                     profiles,
                     accessGroups,
-                    typeRow);
+                    typeRow.Row);
                 info = StructureInfoPayload(structureId, structure, typeRow, services, headquartersWars: wars?[structureId]);
             }
             else
@@ -484,7 +484,7 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
             .Select(entry => (Id: long.Parse(entry.Key, System.Globalization.CultureInfo.InvariantCulture), Row: (JsonObject)entry.Value!))
             .OrderBy(entry => entry.Id)
             .ToArray();
-        var typeRows = await ReadStructureTypeRowsAsync(rows.Select(entry => entry.Row), cancellationToken);
+        var typeRows = await ReadStructureTypesAsync(rows.Select(entry => entry.Row), cancellationToken);
         var fuel = readFuelStatus is not null && rows.Length > 0
             ? await readFuelStatus(rows.ToDictionary(entry => entry.Id, entry => checked((int)Integer(entry.Row["typeID"]))), cancellationToken)
             : null;
@@ -504,6 +504,19 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         if (readHeadquartersWars is null) return null;
         var ids = structureIds.ToArray();
         return ids.Length == 0 ? Enumerable.Empty<long>().ToLookup(id => id) : await readHeadquartersWars(ids, cancellationToken);
+    }
+
+    private async ValueTask<IReadOnlyDictionary<long, (Eve.Sde.SdeRow? Row, long CategoryId)>> ReadStructureTypesAsync(
+        IEnumerable<JsonObject> structures, CancellationToken cancellationToken)
+    {
+        var types = await ReadStructureTypeRowsAsync(structures, cancellationToken);
+        var groupIds = types.Values.Select(row => SdeInteger(row, "groupID")).Where(id => id > 0).Distinct().ToArray();
+        var categories = groupIds.Length == 0
+            ? new Dictionary<long, long>()
+            : (await sde.ReadAsync("groups", groupIds, cancellationToken))
+                .ToDictionary(group => group.Key, group => SdeInteger(group, "categoryID"));
+        return types.ToDictionary(pair => pair.Key, pair =>
+            ((Eve.Sde.SdeRow?)pair.Value, categories.GetValueOrDefault(SdeInteger(pair.Value, "groupID"), SdeInteger(pair.Value, "categoryID"))));
     }
 
     private async ValueTask<IReadOnlyDictionary<long, Eve.Sde.SdeRow>> ReadStructureTypeRowsAsync(

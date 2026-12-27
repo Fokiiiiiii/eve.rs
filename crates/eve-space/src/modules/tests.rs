@@ -2778,6 +2778,26 @@ fn an_uninterrupted_mjd_jumps_at_spool_end_and_starts_cooldown() {
 }
 
 #[test]
+fn a_stationary_mjd_without_a_saved_heading_jumps_once_and_tells_the_grid() {
+    let (mut scene, t) = crowd();
+    scene.pilots.get_mut(&A).unwrap().ship.direction = eve_destiny::Vec3::ZERO;
+    let before = scene.pilots[&A].ship.position;
+    let started = scene.activate(A, micro_jump_drive(), t);
+    assert!(started.iter().any(|out| matches!(out, Out::Accepted { .. })));
+    scene.poll(t + 11 * SECOND);
+    assert_eq!(scene.pilots[&A].ship.position, before);
+    let completed = scene.poll(t + 12 * SECOND);
+    let ship = &scene.pilots[&A].ship;
+    assert!((ship.position.x - before.x - 100_000.0).abs() < 0.001);
+    assert_eq!(ship.velocity, eve_destiny::Vec3::ZERO);
+    for viewer in [A, B] {
+        let position = destiny_arguments(&completed, viewer, "SetBallPosition").unwrap();
+        assert_eq!(position, [id(ship.spec.ship_id), real(ship.position.x), real(ship.position.y), real(ship.position.z)]);
+    }
+    assert!(destiny_arguments(&scene.poll(t + 13 * SECOND), A, "SetBallPosition").is_none());
+}
+
+#[test]
 fn a_scram_at_mjd_spool_end_aborts_and_cooldown_expires() {
     let (mut scene, t) = reaching(3_000.0);
     let repeated = Effect { repeat: 2, ..micro_jump_drive() };
@@ -4743,8 +4763,7 @@ fn burst_asks(out: &[Out]) -> Vec<(u64, Vec<i64>)> {
         .collect()
 }
 
-/// The arguments of the `OnDbuffUpdated` the pilot is told (the ship, then the list of buffs), if one is told.
-fn dbuff_arguments(out: &[Out], session: SessionId) -> Option<Vec<Value>> {
+fn destiny_arguments(out: &[Out], session: SessionId, action: &str) -> Option<Vec<Value>> {
     out.iter().find_map(|o| match o {
         Out::Notify { session: s, name: "DoDestinyUpdate", args, .. } if *s == session => {
             let Some(Value::List(actions)) = args.first() else { return None };
@@ -4752,7 +4771,7 @@ fn dbuff_arguments(out: &[Out], session: SessionId) -> Option<Vec<Value>> {
                 let Value::Tuple(pair) = a else { return None };
                 let Value::Tuple(inner) = &pair[1] else { return None };
                 let (Value::Str(name), Value::Tuple(arguments)) = (&inner[0], &inner[1]) else { return None };
-                (name == "OnDbuffUpdated").then(|| arguments.clone())
+                (name == action).then(|| arguments.clone())
             })
         }
         _ => None,
@@ -4840,12 +4859,30 @@ fn a_refused_command_burst_cycle_ends_the_burst_with_its_work_refused() {
 }
 
 #[test]
+fn a_ballpark_refresh_keeps_only_the_egos_unexpired_burst_without_restarting_its_timer() {
+    let (mut scene, t) = crowd();
+    let ship = scene.pilots[&A].ship.spec.ship_id;
+    let entries = vec![crate::link::BuffEntry { collection_id: 10, value: -8.0, remaining_ms: 60_000.0 }];
+    let sent = scene.set_buffs(A, ship, entries, t);
+    let update = destiny_arguments(&sent, A, "OnDbuffUpdated").unwrap();
+    let refresh = |scene: &mut Scene, session, at| {
+        let state = destiny_arguments(&scene.update_state(session, at), session, "SetState").unwrap();
+        let [Value::Object { args, .. }] = state.as_slice() else { panic!("missing state") };
+        let Value::Dict(fields) = &**args else { panic!("missing fields") };
+        fields.iter().find(|(key, _)| *key == word("dbuffState")).unwrap().1.clone()
+    };
+    assert_eq!(refresh(&mut scene, A, t + SECOND), update[1]);
+    assert_eq!(refresh(&mut scene, B, t + SECOND), Value::List(vec![]));
+    assert_eq!(refresh(&mut scene, A, t + 60 * SECOND), Value::List(vec![]));
+}
+
+#[test]
 fn a_ships_buffs_are_told_to_its_pilot_as_on_dbuff_updated_with_the_time_left() {
     let (mut scene, t) = crowd();
     let ship = scene.pilots[&A].ship.spec.ship_id;
     let entries = vec![crate::link::BuffEntry { collection_id: 10, value: -10.0, remaining_ms: 60_000.0 }];
     let told = scene.set_buffs(A, ship, entries, t);
-    let arguments = dbuff_arguments(&told, A).expect("the pilot is told its buffs");
+    let arguments = destiny_arguments(&told, A, "OnDbuffUpdated").expect("the pilot is told its buffs");
     assert_eq!(arguments[0], crate::wire::id(ship));
     assert_eq!(
         arguments[1],

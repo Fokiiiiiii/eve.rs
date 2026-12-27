@@ -264,6 +264,38 @@ public sealed class PersistenceStructureDirectoryReadModelTests
         Assert.Equal(new PyReal(7.5), Assert.Single(services.Entries).Value);
     }
 
+    [PgFact]
+    public async Task A_low_power_raitaru_has_its_sde_category_and_browser_services_in_the_directory()
+    {
+        await using var source = Npgsql.NpgsqlDataSource.Create(
+            Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        const long corporation = 98000001;
+        var structures = new JsonObject
+        {
+            ["1000000000001"] = new JsonObject
+            {
+                ["typeID"] = 35825, ["solarSystemID"] = 30000142, ["ownerCorpID"] = corporation,
+                ["profileID"] = 6, ["upkeepState"] = 2, ["state"] = StructureState.ShieldVulnerable,
+                ["serviceStates"] = new JsonObject { ["3"] = 1, ["1"] = 1, ["2"] = 1, ["8"] = 1, ["9"] = 1 },
+            },
+        };
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) => Task.FromResult(table == "structures" ? structures : new JsonObject()),
+            (_, _) => Task.FromResult(new Affiliation(corporation, null, null)), new SdeReader(source), null,
+            corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true));
+
+        var rows = await directory.GetMyCorporationStructuresAsync(90000001, corporation, default);
+        var row = Assert.Single(rows.Entries).Value;
+        Assert.Equal(new PyInt(35825), Field(row, "typeID"));
+        Assert.Equal(new PyInt(65), Field(row, "categoryID"));
+        Assert.Equal(new PyInt(6), Field(row, "profileID"));
+        Assert.Equal(new PyInt(2), Field(row, "upkeepState"));
+        Assert.Same(PyNone.Instance, Field(row, "fuelExpires"));
+        var services = Assert.IsType<PyDict>(Field(row, "services"));
+        foreach (var id in new[] { 1, 2, 3, 8, 9 })
+            Assert.Contains(services.Entries, entry => entry.Key == new PyInt(id) && entry.Value == new PyInt(1));
+    }
+
     [Fact]
     public async Task Both_browser_lists_use_live_manufacturing_state_even_without_an_owner_tax_rate()
     {

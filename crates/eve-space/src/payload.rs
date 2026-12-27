@@ -396,13 +396,27 @@ pub fn set_state(
         system,
         ego.spec.ship_id,
         ships,
-        StateObjects { wrecks, asteroids: &[] },
+        StateObjects { wrecks, asteroids: &[], dbuffs: &[] },
         &std::collections::BTreeMap::new(),
         now,
     )
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct DisplayBuff {
+    pub collection_id: i32,
+    pub value: f64,
+    pub expires_at: i64,
+}
+
+pub(crate) fn dbuff_state(buffs: &[DisplayBuff], now: i64) -> Value {
+    list(buffs.iter().filter(|buff| buff.expires_at > now).map(|buff| {
+        tuple([int(i64::from(buff.collection_id)), tuple([real(buff.value), filetime(buff.expires_at)])])
+    }))
+}
+
 pub(crate) struct StateObjects<'a> {
+    pub dbuffs: &'a [DisplayBuff],
     pub wrecks: &'a [&'a Wreck],
     pub asteroids: &'a [&'a crate::wreck::Asteroid],
 }
@@ -440,7 +454,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     system: &SolarSystem,
     ego: EgoShipState,
     ships: &[&Ship],
-    StateObjects { wrecks, asteroids }: StateObjects<'_>,
+    StateObjects { wrecks, asteroids, dbuffs }: StateObjects<'_>,
     structure_health: &std::collections::BTreeMap<i64, crate::health::StructureHealth>,
     now: i64,
 ) -> Result<Value, BallError> {
@@ -486,7 +500,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
         ("industryLevel", int(0)),
         ("researchLevel", int(0)),
         ("damageState", Value::Dict(damage)),
-        ("dbuffState", list([])),
+        ("dbuffState", dbuff_state(dbuffs, now)),
         ("aggressors", Value::Dict(Vec::new())),
         ("droneState", drone_state()),
         ("slims", list(slims)),

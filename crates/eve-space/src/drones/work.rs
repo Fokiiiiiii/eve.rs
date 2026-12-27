@@ -73,6 +73,14 @@ impl Scene {
         }
     }
 
+    // Orbiting at full speed can keep the drone outside mining range indefinitely.
+    pub(super) fn approach_asteroid(&mut self, session: SessionId, target: i64, now: i64) -> Vec<Out> {
+        let mut out = self.follow(session, target, 0.0, now);
+        self.set_activity(session, APPROACHING);
+        out.extend(self.told_state(session));
+        out
+    }
+
     fn start_work_timer(&mut self, session: SessionId, now: i64) {
         let ai = self.drones.get_mut(&session).expect("working drone");
         let duration = (ai.work.cycle_ms * (crate::scene::TICKS_PER_SECOND / 1000) as f64).ceil() as i64;
@@ -158,7 +166,8 @@ impl Scene {
         else {
             return Vec::new();
         };
-        let (controller, orbit_distance) = (link.controller, link.orbit_distance);
+        let (controller, orbit_distance, cruise) =
+            (link.controller, link.orbit_distance, link.cruise_fraction);
         let (phase, range, control_range) = (ai.work_phase, orbit_distance.max(0.0), ai.work_control_range);
         if command == 8 && !self.wrecks.contains_key(&target) {
             return self.salvage_next_or_return(session, controller, now);
@@ -177,14 +186,20 @@ impl Scene {
                     return self.go_home(session, IDLE, now);
                 };
                 if distance > range {
+                    if command == 7 {
+                        return Vec::new();
+                    }
                     let mut out = self.circle(session, target, range, 1.0, now);
                     self.set_activity(session, APPROACHING);
                     out.extend(self.told_state(session));
                     return out;
                 }
                 self.start_work_timer(session, now);
+                let mut out =
+                    if command == 7 { self.circle(session, target, range, cruise, now) } else { Vec::new() };
                 self.set_activity(session, if command == 7 { MINING } else { SALVAGING });
-                return self.told_state(session);
+                out.extend(self.told_state(session));
+                return out;
             }
             DroneWorkPhase::Cycling => {
                 if now < self.drones[&session].work_ready_at {
@@ -214,7 +229,7 @@ impl Scene {
                 if command == 7 {
                     self.drones.get_mut(&session).expect("working drone").work_phase =
                         DroneWorkPhase::Returning;
-                    return self.go_home(session, DEPARTING, now);
+                    return self.approach_controller(session, now);
                 }
             }
             DroneWorkPhase::Returning => {
@@ -266,17 +281,14 @@ impl Scene {
         else {
             return Vec::new();
         };
-        let (operation, movement_range) = {
-            let Some(ai) = self.drones.get(&session) else { return Vec::new() };
-            let operation = match ai.task {
-                Task::MineRepeatedly { target } if target == target_id => 7,
-                Task::Salvage { target: Some(target) } if target == target_id => 8,
-                _ => return Vec::new(),
-            };
-            if !ai.awaiting_work || ai.work_cycle_id != cycle_id {
-                return Vec::new();
-            }
-            (operation, ai.movement_range)
+        let Some(ai) = self.drones.get(&session) else { return Vec::new() };
+        if !ai.awaiting_work || ai.work_cycle_id != cycle_id {
+            return Vec::new();
+        }
+        let operation = match ai.task {
+            Task::MineRepeatedly { target } if target == target_id => 7,
+            Task::Salvage { target: Some(target) } if target == target_id => 8,
+            _ => return Vec::new(),
         };
         if accepted && units_remaining < 0 {
             if let Some(ai) = self.drones.get_mut(&session) {
@@ -322,9 +334,7 @@ impl Scene {
                 ai.work_phase = DroneWorkPhase::ToTarget;
                 ai.work_ready_at = 0;
             }
-            out.extend(self.circle(session, target_id, movement_range, 1.0, now));
-            self.set_activity(session, APPROACHING);
-            out.extend(self.told_state(session));
+            out.extend(self.approach_asteroid(session, target_id, now));
             return out;
         }
         if complete || self.wreck(target_id).is_none_or(|wreck| wreck.group_id != crate::wreck::WRECK_GROUP) {

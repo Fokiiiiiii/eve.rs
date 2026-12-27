@@ -1,4 +1,5 @@
 use super::*;
+use eve_destiny::math::finite_or;
 
 impl Scene {
     /// A drone comes into space beside the ship of `controller`: it is told as the reference tells it (the controller's update adds the ball and says the drone is
@@ -49,7 +50,9 @@ impl Scene {
             let ship = &self.pilots.get(&controller).ok_or("NO_CONTROLLER")?.ship;
             (ship.spec.ship_id, ship.spec.character_id, ship.position, ship.direction, ship.spec.radius)
         };
-        let orbit_distance = orbit_distance.clamp(500.0, 5_000.0);
+        // The launch profile also feeds SetSpeedFraction directly, outside the ball encoder.
+        let cruise_fraction = finite_or(cruise_fraction, 0.0).clamp(0.0, 1.0);
+        let orbit_distance = finite_or(orbit_distance, 0.0).clamp(500.0, 5_000.0);
         let ahead = controller_radius.max(1.0) + LAUNCH_OFFSET;
         let sideways = (index % 5) as f64 * 30.0 * if index.is_multiple_of(2) { 1.0 } else { -1.0 };
         let side = perpendicular(direction);
@@ -304,10 +307,8 @@ impl Scene {
         out
     }
 
-    /// A drone out of reach stops what it is doing and heads straight for its controller at full speed, to be scooped once it is in reach.
-    /// It does not circle the controller as a drone going home does: a fast drone circling at its orbit distance settles wider
-    /// than the reach it is scooped at, and is never taken in.
-    fn go_to_bay(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+    /// Fly straight in for delivery or recovery. A full-speed orbit can settle outside scoop range.
+    pub(super) fn approach_controller(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let Some(controller_ship) = self
             .pilots
             .get(&session)
@@ -495,7 +496,7 @@ impl Scene {
                     if self.apart(session, controller).is_some_and(|gap| gap <= SCOOP_DISTANCE) {
                         out.extend(self.go_home(session, DEPARTING, now));
                     } else {
-                        out.extend(self.go_to_bay(session, now));
+                        out.extend(self.approach_controller(session, now));
                     }
                 }
                 DroneCommand::Reconnect => {
@@ -573,13 +574,6 @@ impl Scene {
                         results.push((drone_id, Some("NOT_MINING_DRONE")));
                         continue;
                     }
-                    let range = self.pilots[&session]
-                        .ship
-                        .npc
-                        .as_ref()
-                        .and_then(|npc| npc.drone.as_ref())
-                        .map(|link| link.orbit_distance)
-                        .unwrap_or(0.0);
                     if let Some(ai) = self.drones.get_mut(&session) {
                         ai.task = Task::MineRepeatedly { target };
                         ai.follow = None;
@@ -590,9 +584,7 @@ impl Scene {
                         ai.auto_salvage = false;
                         ai.work_phase = DroneWorkPhase::ToTarget;
                     }
-                    out.extend(self.circle(session, target, range, 1.0, now));
-                    self.set_activity(session, APPROACHING);
-                    out.extend(self.told_state(session));
+                    out.extend(self.approach_asteroid(session, target, now));
                 }
                 DroneCommand::Salvage { target } => {
                     let auto_salvage = target.is_none();

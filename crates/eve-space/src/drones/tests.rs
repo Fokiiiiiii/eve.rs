@@ -1556,6 +1556,72 @@ fn a_mining_drone_emits_one_host_cycle_after_its_timed_pass_and_return() {
 }
 
 #[test]
+fn repeated_mining_reaches_the_rock_and_delivers_again_after_returning_and_retargeting() {
+    let (mut scene, drone, _) = work_drone();
+    let ship = &mut scene.pilots.get_mut(&PLAYER).unwrap().ship;
+    ship.velocity = Vec3::ZERO;
+    ship.course = Course::Stop;
+    let origin = ship.position;
+    let first = 90_005;
+    let second = 90_006;
+    for (target, offset) in [(first, 8_000.0), (second, -8_000.0)] {
+        let position = Vec3::new(origin.x + offset, origin.y, origin.z);
+        scene.place_asteroid(ore_asteroid(target, position, 100), LATER);
+    }
+    // The first pass starts in range. The next pass must fly back from the controller.
+    scene.pilots.get_mut(&drone).unwrap().ship.position = scene.asteroids[&first].position;
+    let mut now = LATER;
+    let mut previous = None;
+    for (target, remaining) in [(first, 90), (first, 80), (second, 90)] {
+        if previous != Some(target) {
+            scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::MineRepeatedly { target }, now);
+        }
+        let mut delivery = None;
+        for _ in 0..480 {
+            now += SECOND / 4;
+            let told = scene.poll(now);
+            for args in actions_named(&told, "SetSpeedFraction") {
+                assert!(matches!(args[1], Value::Real(speed) if speed.is_finite()));
+            }
+            let ball = scene.pilots[&drone].ship.ball();
+            for v in [ball.position, ball.velocity, ball.direction] {
+                assert!(v.x.is_finite() && v.y.is_finite() && v.z.is_finite(), "{v:?}");
+            }
+            assert!(ball.speed_fraction.is_finite() && ball.max_velocity.is_finite());
+            for event in told {
+                if let Out::DroneWorkCycle { drone_id: DRONE_SHIP, target_id, cycle_id, .. } = event {
+                    assert_eq!(target_id, target);
+                    assert!(scene.apart(drone, PLAYER).unwrap() <= SCOOP_DISTANCE);
+                    assert!(delivery.replace(cycle_id).is_none());
+                }
+            }
+            if delivery.is_some() {
+                break;
+            }
+        }
+        let cycle_id = delivery.unwrap_or_else(|| {
+            let phase = scene.drones[&drone].work_phase;
+            let distance = scene.distance_to_asteroid(drone, target, now);
+            panic!("no delivery for {target} after {previous:?}: {phase:?}, distance {distance:?}")
+        });
+        scene.drone_work_result(
+            PLAYER,
+            DRONE_SHIP,
+            DroneWorkAnswer {
+                target_id: target,
+                cycle_id,
+                accepted: true,
+                units_remaining: remaining,
+                depleted_units: 10,
+                complete: false,
+            },
+            now,
+        );
+        previous = Some(target);
+    }
+}
+
+#[test]
 fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     let (mut scene, drone, _) = work_drone();
     let target = 90_004;

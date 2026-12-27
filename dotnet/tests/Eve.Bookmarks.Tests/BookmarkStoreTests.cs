@@ -77,7 +77,10 @@ public sealed class BookmarkStoreTests
         var error = await Assert.ThrowsAsync<BookmarkError>(() =>
             rig.Store.SetKnownFolderActiveAsync(CharacterId, extra.Folder.FolderId, true));
         Assert.Equal("TooManyActiveFolders", error.Code);
-        Assert.Equal(BookmarkRules.MaxActivePersonalFolders, (await rig.Store.ActiveAsync(CharacterId)).Folders.Count);
+        var folders = (await rig.Store.ActiveAsync(CharacterId)).Folders;
+        Assert.Equal(BookmarkRules.MaxActivePersonalFolders, folders.Count(view => view.IsActive));
+        Assert.True(Assert.Single(folders, view => view.Folder.FolderId == first).IsActive);
+        Assert.False(Assert.Single(folders, view => view.Folder.FolderId == extra.Folder.FolderId).IsActive);
     }
 
     [PgFact]

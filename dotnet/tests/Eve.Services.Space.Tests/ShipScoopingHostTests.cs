@@ -124,7 +124,7 @@ public sealed class ShipScoopingHostTests
             child = await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(34, owner, container, CharacterShips.ContainerFlag, 5, Singleton: false));
             await rig.Items.SetSecurePasswordAsync(connection, transaction,
-                container, 1, new byte[48], passwordRevision, true, default);
+                container, 1, new byte[48], passwordRevision, audit: false, token: default);
             await transaction.CommitAsync();
         }
         Assert.True(await rig.Items.SetCustomNameAsync(container, "Field supplies"));

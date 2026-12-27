@@ -1660,7 +1660,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Without_the_simulation_an_undock_is_refused_with_a_message_and_nothing_moves()
+    public async Task Without_the_simulation_an_undock_fails_internally_and_nothing_moves()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
@@ -1668,8 +1668,8 @@ public class SpaceServiceTests
         var oid = await rig.BindShipAsync(session);
         Events.Of(session);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False));
-        Assert.True(error.Error.IsUserError);
+        var error = await Assert.ThrowsAsync<SimUnavailableException>(() => rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False));
+        Assert.Equal("The simulation link is unavailable.", error.Message);
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
         Assert.Empty(Events.Of(session));
@@ -1686,7 +1686,8 @@ public class SpaceServiceTests
         var oid = await rig.BindShipAsync(session);
         Events.Of(session);
 
-        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.ShipCallAsync(session, "Undock", oid, new PyLong(character.ShipId), PyBool.False));
+        Assert.Equal("The simulation refused the undock after the ship move was committed.", error.Message);
 
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
@@ -2942,7 +2943,7 @@ public class SpaceServiceTests
     }
 
     [PgFact]
-    public async Task Without_the_simulation_a_module_order_is_a_message_the_client_shows()
+    public async Task Without_the_simulation_a_module_order_propagates_the_link_failure()
     {
         var (rig, character, session) = await DockedAsync();
         await using var _ = rig;
@@ -2950,9 +2951,10 @@ public class SpaceServiceTests
         await InSpaceAsync(rig, session);
         rig.Sim.IsConnected = false;
         rig.Sim.ActivateUnavailable = true;
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await rig.Space.ActivateAsync(session, afterburner, "moduleBonusAfterburner", 0, 1000, CancellationToken.None));
-        var arguments = ((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", ((PyStr)arguments[0]).Value);
+        Events.Of(session);
+        var error = await Assert.ThrowsAsync<SimUnavailableException>(async () => await rig.Space.ActivateAsync(session, afterburner, "moduleBonusAfterburner", 0, 1000, CancellationToken.None));
+        Assert.Equal("the link to the simulation broke", error.Message);
+        Assert.Empty(Events.Of(session));
     }
 
     [PgFact]
@@ -5035,8 +5037,9 @@ public class SpaceServiceTests
 
         await space.OnCharacterLeavingAsync(previousSession, previous.CharacterId, CancellationToken.None);
         Assert.True(await rig.SpaceItems.RemoveAsync(previous.ShipId, CancellationToken.None));
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await space.OnCharacterEnteredAsync(previousSession, previous.CharacterId, CancellationToken.None));
+        Assert.Equal("Space login cannot restore a ship without a valid persisted pose.", error.Message);
         Assert.False(space.IsInSpace(previousSession));
         await space.OnCharacterLeavingAsync(enteringSession, entering.CharacterId, CancellationToken.None);
     }

@@ -124,9 +124,10 @@ public sealed class VoidSpaceTests
         }));
         var encounter = catalog.Load(42);
         Assert.Equal((81, 2, 710, 37), (encounter.Dungeon, encounter.Maximum, encounter.Nebula, encounter.List));
-        Assert.Throws<MachoWrappedException>(() => catalog.Load(43));
-        var missing = Assert.Throws<MachoWrappedException>(() => new VoidSpaceCatalog(default).Load(42));
-        Assert.Equal("CustomNotify", missing.Error.UserErrorMessage);
+        var unknown = Assert.Throws<InvalidOperationException>(() => catalog.Load(43));
+        Assert.Equal("The Void Space encounter data is missing.", unknown.Message);
+        var missing = Assert.Throws<InvalidOperationException>(() => new VoidSpaceCatalog(default).Load(42));
+        Assert.Equal("The Void Space encounter data is missing.", missing.Message);
         var room = encounter.Room;
         Assert.Equal(71, room.Id);
         Assert.Equal(new AbyssalPosition(10, 1, -4), room.Objects.Single(o => o.TypeId == VoidSpaceCatalog.ExitGate).Offset);

@@ -14,7 +14,8 @@ public sealed class AirGraphTests
         var keys = json.RootElement.GetProperty("encounters").EnumerateObject().Select(e => int.Parse(e.Name)).ToArray();
         Assert.NotEmpty(keys);
         const int qaFilament = 62448; // CCP's own test filament: its room has no exit gate
-        Assert.Throws<Eve.Services.MachoWrappedException>(() => catalog.Load(qaFilament));
+        var missing = Assert.Throws<InvalidOperationException>(() => catalog.Load(qaFilament));
+        Assert.Equal("The Void Space encounter data is missing.", missing.Message);
         Assert.All(keys.Where(key => key != qaFilament), key => Assert.NotEmpty(catalog.Load(key).Room.Objects));
     }
 

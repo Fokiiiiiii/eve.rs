@@ -85,7 +85,7 @@ public sealed class EpicArcGiftTests
 
             Assert.True((await arc.Missions.ReadAsync(character, agentId))!.ObjectiveCompleted, $"the objective of {missionId}");
             await arc.Rig.Space.DockAsync(session, station, CancellationToken.None);
-            Assert.True(await arc.Runtime.OnMissionTurnInAsync(character, agentId), $"the turn-in of {missionId}");
+            Assert.True((await arc.Runtime.OnMissionTurnInAsync(character, agentId)).HasValue, $"the turn-in of {missionId}");
             Assert.Equal(frigateId, session.GetInt("shipid"));
         }
 

@@ -768,16 +768,13 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
             f"where kind = 'space.control_tower.unanchor' and key = 'tower:{tower}' and state = 'pending'"
         )
         deadline = time.time() + 90
-        while time.time() < deadline and dbseed.sql(
-            f"select count(*) from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}"
-        ) != "0":
+        tower_state = f"select tower_state from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}"
+        while time.time() < deadline and dbseed.sql(tower_state) != "unanchored":
             timed_events(client, 2.0)
-        assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}") == "0"
-        assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.space_items where item_id = {tower}") == "1"
-        item = dbseed.sql(
-            f"select owner_id, location_id, flag, custom_info from {dbseed.schema('INVENTORY')}.items where id = {tower}"
-        )
-        assert item == f"{corporation}|{LEGAL_SYSTEM}|0|evejs:structure-unanchor:hull:{tower}", item
+        # The tower keeps its record and its ball, and is free in space until it is scooped.
+        assert dbseed.sql(tower_state) == "unanchored"
+        item = dbseed.sql(f"select owner_id, location_id, flag from {dbseed.schema('INVENTORY')}.items where id = {tower}")
+        assert item == f"{corporation}|{LEGAL_SYSTEM}|0", item
 
         # Make the return warp possible even if the stopped ship is still beside the hull.
         client.call_bound(ballpark[0], "CmdWarpToStuff", "position", (x + 2 * WARP_OFF, y, z), minRange=0)
@@ -797,10 +794,10 @@ def test_a_corporation_unanchors_and_scoops_its_control_tower():
                 if reason != "TargetTooFar" or time.time() > deadline:
                     pytest.fail(f"the control tower scoop was refused: {reason}: {describe(failure.payload)}")
                 timed_events(client, 2.0)
-        changes = timed_events(client, 15.0, until=lambda events: _named(events, "OnItemChange") != [])
-        assert _named(changes, "OnItemChange"), "scooping the hull sent no item-change notification"
+        changes = timed_events(client, 15.0, until=lambda events: _named(events, "OnItemsChanged") != [])
+        assert _named(changes, "OnItemsChanged"), "scooping the hull sent no item-change notification"
         scooped = dbseed.sql(
             f"select owner_id, location_id, flag from {dbseed.schema('INVENTORY')}.items where id = {tower}"
         )
         assert scooped == f"{character}|{ship_id}|{CARGO_FLAG}", scooped
-        assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.space_items where item_id = {tower}") == "0"
+        assert dbseed.sql(f"select count(*) from {dbseed.schema('SPACE')}.deployed where deployable_id = {tower}") == "0"

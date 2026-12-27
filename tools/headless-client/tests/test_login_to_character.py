@@ -1098,6 +1098,13 @@ def _client_charisma_events(described, character_id):
         if (len(result) >= 6 and result[0] == "OnModuleAttributeChange" and result[1] == character_id
                 and result[3] == 164):
             result[5] = 19
+        # The recording has no nanite repair rate and cost (1267, 1277); the client needs them when their skills change.
+        for index, event in enumerate(result):
+            row = event.get("$tuple") if isinstance(event, dict) else None
+            if row and len(row) >= 6 and row[0] == "OnModuleAttributeChange" and row[3] == 1959:
+                result[index:index] = [
+                    {"$tuple": [*row[:3], attribute, row[4], value, *row[6:]]} for attribute, value in ((1267, 10.0), (1277, 0.5))]
+                break
         return result
     if isinstance(described, dict):
         return {key: _client_charisma_events(value, character_id) for key, value in described.items()}

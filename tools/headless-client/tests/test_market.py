@@ -389,7 +389,7 @@ def test_a_seller_and_a_buyer_trade_through_the_market():
         assert sold and sum(_field(row, "quantity") for row in sold) == 15, sold
         assert _field(next(row for row in _own_orders(seller) if _field(row, "orderID") == ask_id), "volRemaining") == 25
 
-        # Reconcile the trade, NPC broker minimum and Accounting-adjusted sales tax; no separate high-sec fee is charged.
+        # Reconcile the trade, NPC broker minimum, Accounting-adjusted sales tax and the 5% SafeSec tax on the whole timed order (40 at 50 ISK).
         seller_journal = _journal_since(seller.session.session_init.get("charid"), seller_journal_at)
         buyer_journal = _journal_since(buyer.session.session_init.get("charid"), buyer_journal_at)
         assert [amount for ref, amount in seller_journal if ref == 2] == [750.0], seller_journal
@@ -400,7 +400,8 @@ def test_a_seller_and_a_buyer_trade_through_the_market():
         expected_tax = round(750 * 0.075 * (1 - 0.11 * accounting_level), 2)
         assert [amount for ref, amount in seller_journal if ref == 54] == [-expected_tax], seller_journal
         assert [amount for ref, amount in seller_journal if ref == 46] == [-100.0], seller_journal
-        assert {ref for ref, _ in seller_journal} == {2, 46, 54}, seller_journal
+        assert [amount for ref, amount in seller_journal if ref == 194] == [-100.0], seller_journal
+        assert {ref for ref, _ in seller_journal} == {2, 46, 54, 194}, seller_journal
         assert buyer_journal == [(2, -750.0)], buyer_journal
         assert dbseed.isk_of(seller.session.session_init.get("charid")) - seller_isk == sum(amount for _, amount in seller_journal)
         assert dbseed.isk_of(buyer.session.session_init.get("charid")) - buyer_isk == sum(amount for _, amount in buyer_journal)

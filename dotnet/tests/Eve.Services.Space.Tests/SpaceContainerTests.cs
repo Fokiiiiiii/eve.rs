@@ -1399,10 +1399,10 @@ public class SpaceContainerTests
         var ship = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("ship"));
         Assert.True(ship.HasMethod("LaunchFromContainer"));
         rig.Sim.SpawnUnavailable = true;
-        var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await rig.ShipCallAsync(session, "LaunchFromContainer", bound,
                 new PyLong(carrier.Id), new PyLong(launched.Id)));
-        Assert.Equal("CustomNotify", UserError(refused).Name);
+        Assert.Equal("The space container operation lacks simulation or storage state.", unavailable.Message);
         Assert.Equal(((long)systemId, Eve.Ships.CharacterShips.InSpaceFlag),
             ((await rig.Items.GetAsync(launched.Id))!.LocationId, (await rig.Items.GetAsync(launched.Id))!.Flag));
         Assert.Equal(Eve.Ships.SpaceItemKind.MaintenanceBayLaunchedShip,
@@ -1789,9 +1789,10 @@ public class SpaceContainerTests
         rig.Sim.PositionAnswers[can] = [1000, 2000, 3000];
         rig.Sim.SpawnUnavailable = true;
 
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await rig.Containers.LaunchShipOrContainerFromWreckOrContainerAsync(
                 flying.Session, can, launched.Id, CancellationToken.None));
+        Assert.Equal("The space container operation lacks simulation or storage state.", unavailable.Message);
         Assert.Equal(system, (await rig.Items.GetAsync(launched.Id))!.LocationId);
         Assert.Equal(can, (await rig.SpaceItems.GetAsync(launched.Id))!.SourceContainerId);
         Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnItemChange");

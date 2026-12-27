@@ -272,8 +272,9 @@ public sealed class StructureControlTests
         Assert.Null(await rig.Items.GetAsync(ship));
 
         rig.Sim.RespawnAnswer = "CAPSULE_RESPAWN_REFUSED";
-        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        var respawnError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             rig.Space.SetStructureObserverAsync(session, system, 0, 0, false, controlLeaseGeneration: 1).AsTask());
+        Assert.Equal("The simulation refused the replacement capsule: CAPSULE_RESPAWN_REFUSED.", respawnError.Message);
         Assert.True(rig.Space.IsStructureObserver(session));
         Assert.Equal(Structure, session.GetInt("shipid"));
         Assert.True(rig.Sim.Heard.OfType<SimControlStructure>().Last().Active);
@@ -315,7 +316,8 @@ public sealed class StructureControlTests
         await rig.Space.QuiesceAsync();
         Assert.NotNull(await rig.Items.GetAsync(ship));
         Assert.Equal(ship, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
-        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.SetStructureObserverAsync(session, system, 0, 0, false, controlLeaseGeneration: 1).AsTask());
+        var persistenceError = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Space.SetStructureObserverAsync(session, system, 0, 0, false, controlLeaseGeneration: 1).AsTask());
+        Assert.Equal("The replacement capsule was not persisted.", persistenceError.Message);
         Assert.True(rig.Space.IsStructureObserver(session));
         await using (var allow = new Npgsql.NpgsqlCommand($"ALTER TABLE \"{rig.InventorySchema}\".items DROP CONSTRAINT reject_control_capsule", connection))
             await allow.ExecuteNonQueryAsync();

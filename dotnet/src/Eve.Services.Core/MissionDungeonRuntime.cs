@@ -127,7 +127,7 @@ public interface IMissionDungeonHost
         IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume,
         long loyaltyPoints, long issuerCorporationId, CancellationToken cancellationToken,
         long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null,
-        MissionItemReward? itemReward = null);
+        IReadOnlyList<MissionItemReward>? itemRewards = null);
 
     /// <summary>
 
@@ -433,35 +433,34 @@ public sealed class MissionDungeonRuntime(
         return null;
     }
 
+    public Task<AgentMissionRewards> QuoteOfferAsync(long characterId, long agentId, AgentMissionContent content,
+        CancellationToken cancellationToken) =>
+        ApproximateMissionRewardRules.QuoteOfferAsync(catalog, content, agentPlaceOf(agentId), characterId,
+            negotiationLevelOf, divisionConnectionsLevelOf, systemSecurityOf, fixedLoyaltyPoints,
+            missionRewardConfiguration, cancellationToken);
+
     private async Task<long?> CompleteWithRewardAsync(long owner, AgentMissionRecord record, string rewardKey, string reference, CancellationToken cancellationToken,
         IReadOnlyList<(int TypeId, long Quantity, string? Tag)>? consume = null, long deliveryStationId = 0)
     {
         var mission = catalog.Mission(record.Content.MissionId)!;
         var place = agentPlaceOf(record.AgentId);
         var level = catalog.Level(record.Content.MissionId).Level;
-        var rewardLevel = level;
-        if (place is not null && place.AgentLevel is >= 1 and <= 5)
-            rewardLevel = (int)place.AgentLevel.Value;
-        var rewardSettings = missionRewardConfiguration ?? ApproximateMissionRewardConfiguration.Default;
-        var basic = mission.Reward is null && level is { } tagged ? rewardSettings.BasicMissionRewardFor(tagged) : null;
-        MissionRewardQuote ResolveReward(int negotiationLevel) => ApproximateMissionRewardRules.Resolve(
-            mission.Reward, place?.AgentTypeId ?? 0, place?.MissionKind ?? "", rewardLevel, record.Content.Important,
-            negotiationLevel, basic, rewardSettings);
-        var rewardWithoutNegotiation = ResolveReward(0);
-        var negotiationLevel = place is not null && rewardWithoutNegotiation.RequiresNegotiation && negotiationLevelOf is { } readNegotiation
-            ? await readNegotiation(owner, cancellationToken)
-            : 0;
-        var rewardQuote = negotiationLevel == 0 ? rewardWithoutNegotiation : ResolveReward(negotiationLevel);
+        var settings = missionRewardConfiguration ?? ApproximateMissionRewardConfiguration.Default;
+        var basic = mission.Reward is null && level is { } tagged ? settings.BasicMissionRewardFor(tagged) : null;
+        var rewards = record.Content.Rewards ?? await store.FreezeRewardsAsync(record,
+            await QuoteOfferAsync(owner, record.AgentId, record.Content, cancellationToken), cancellationToken);
+        if (rewards is null) return null;
+
         var completedAt = now();
-        var paysBonus = record.AcceptedAt.HasValue &&
-            rewardQuote.BonusRemaining(record.AcceptedAt, completedAt) is { } remaining && remaining > TimeSpan.Zero;
+        var paysBonus = MissionRewardQuote.FromSnapshot(rewards).BonusRemaining(record.AcceptedAt, completedAt)
+            is not { } remaining || record.AcceptedAt.HasValue && remaining > TimeSpan.Zero;
         var walletRewards = new List<MissionWalletReward>(2);
-        if (place is not null && rewardQuote.RewardTypeId == IskTypeId && rewardQuote.RewardQuantity > 0)
-            walletRewards.Add(new(rewardQuote.RewardQuantity, place.CorporationId,
+        if (place is not null && rewards.RewardTypeId == IskTypeId && rewards.RewardQuantity > 0)
+            walletRewards.Add(new(rewards.RewardQuantity, place.CorporationId,
                 AgentMissionRewardRefType, $"Agent mission reward: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}"));
-        if (place is not null && paysBonus && rewardQuote.BonusRewardTypeId == IskTypeId && rewardQuote.BonusRewardQuantity > 0)
-            walletRewards.Add(new(rewardQuote.BonusRewardQuantity, place.CorporationId,
+        if (place is not null && paysBonus && rewards.BonusRewardTypeId == IskTypeId && rewards.BonusRewardQuantity > 0)
+            walletRewards.Add(new(rewards.BonusRewardQuantity, place.CorporationId,
                 AgentMissionBonusRefType, $"Agent mission time bonus: {mission.NameEn}",
                 $"agent-mission:{owner}:{record.Content.MissionId}:{rewardKey}:bonus"));
 
@@ -470,23 +469,19 @@ public sealed class MissionDungeonRuntime(
         var gains = AgentMissionStandingRules.CompletionGainsFor(mission, record.AgentId, place?.CorporationId, basic,
             level, AgentMissionStandingRules.OrdinaryFaction(place?.AgentTypeId ?? 0, record.Content.Important, place?.FactionId), socialLevel);
         var issuerCorporationId = place?.CorporationId ?? 0;
-        var lp = issuerCorporationId > 0 ? fixedLoyaltyPoints?.GetValueOrDefault(record.Content.MissionId) ?? 0 : 0;
-        if (lp == 0 && place is not null && !record.Content.Important && issuerCorporationId > 0)
-        {
-            var missionLevel = catalog.Level(record.Content.MissionId).Level;
-            if (missionLevel is null && place.AgentLevel is >= 1 and <= 5) missionLevel = (int)place.AgentLevel.Value;
-            var security = systemSecurityOf?.Invoke(checked((int)place.SolarSystemId));
-            if (missionLevel is { } loyaltyLevel && security is { } systemSecurity)
-                lp = ApproximateMissionRewardRules.LoyaltyPoints(record.Content.MissionTypeLabel, loyaltyLevel, systemSecurity,
-                    divisionConnectionsLevelOf is null ? 0 : await divisionConnectionsLevelOf(owner, record.Content.MissionTypeLabel, cancellationToken), rewardSettings);
-        }
         var activeShipId = deliveryStationId > 0 ? host.ActiveShipIdOf(owner) : 0;
         var rewardStation = deliveryStationId > 0 ? deliveryStationId : place?.BaseStationId;
-        var itemReward = rewardQuote.Terms.ItemTypeId is { } itemType && rewardStation is > 0
-            ? new MissionItemReward(itemType, rewardQuote.Terms.RewardQuantity, rewardStation.Value)
-            : null;
-        return await host.CompleteMissionAsync(owner, record.AgentId, completedAt, reference, gains, consume ?? [], lp, issuerCorporationId,
-            cancellationToken, deliveryStationId, activeShipId, walletRewards, itemReward);
+        var itemRewards = new List<MissionItemReward>(2);
+        AddItemReward(rewards.RewardTypeId, rewards.RewardQuantity);
+        if (paysBonus) AddItemReward(rewards.BonusRewardTypeId, rewards.BonusRewardQuantity);
+        return await host.CompleteMissionAsync(owner, record.AgentId, completedAt, reference, gains, consume ?? [],
+            rewards.LoyaltyPoints, issuerCorporationId, cancellationToken, deliveryStationId, activeShipId, walletRewards, itemRewards);
+
+        void AddItemReward(long? typeId, decimal quantity)
+        {
+            if (typeId is > 0 and <= int.MaxValue and not IskTypeId && quantity > 0 && rewardStation is > 0)
+                itemRewards.Add(new((int)typeId.Value, (long)quantity, rewardStation.Value));
+        }
     }
 
     private static async Task<AgentMissionChange?> TransitionAsync(Func<Task<AgentMissionChange?>> transition)

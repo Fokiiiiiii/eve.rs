@@ -79,7 +79,7 @@ public sealed class JumpCloneServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_higher_fee_requires_a_new_quote_even_after_destination_confirmation(bool confirmed)
+    public async Task A_jump_requires_a_new_quote_for_an_increase_and_preserves_the_confirmed_fee_after_a_decrease(bool confirmed)
     {
         var store = new SettlingStore();
         var space = new CloneSpace();
@@ -99,11 +99,11 @@ public sealed class JumpCloneServiceTests
         space.Fee -= 0.02m;
         await service.CloneJump(jump);
         Assert.True(store.JumpCommitted);
-        Assert.Equal(1249.99m, store.Fee);
+        Assert.Equal(1250m, store.Fee);
     }
 
     [Fact]
-    public async Task An_upwell_install_cannot_charge_more_than_the_fee_quoted_to_the_session()
+    public async Task An_upwell_install_charges_the_confirmed_fee_after_a_decrease()
     {
         var store = new SettlingStore();
         var space = new CloneSpace();
@@ -125,7 +125,7 @@ public sealed class JumpCloneServiceTests
         session.Set("structureid", new PyLong(700));
         space.Fee = 1400;
         Assert.Same(PyNone.Instance, await service.InstallCloneInStructure(call));
-        Assert.Equal(new JumpCloneInstall(700, "structure", 1400, 99), store.Install);
+        Assert.Equal(new JumpCloneInstall(700, "structure", 1500, 99), store.Install);
     }
 
     [Theory]

@@ -50,6 +50,7 @@ public class MissionDungeonRuntimeTests
         }
 
         public List<(long Character, long Faction, double Delta)> Standings { get; } = [];
+        public List<(long Character, MissionItemReward Reward)> ItemRewards { get; } = [];
 
         /// <summary>The store the completion is made in (the production host makes it in the same transaction as the standings).</summary>
         public AgentMissionStore? Store { get; set; }
@@ -95,7 +96,7 @@ public class MissionDungeonRuntimeTests
         public async Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
-            IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
+            IReadOnlyList<MissionWalletReward>? walletRewards = null, IReadOnlyList<MissionItemReward>? itemRewards = null)
         {
             if (Store is null) return null;
             if (consume.Any(need => Held.GetValueOrDefault(need.TypeId) < need.Quantity)) return null;
@@ -114,6 +115,7 @@ public class MissionDungeonRuntimeTests
             }
             foreach (var reward in walletRewards ?? [])
                 Credits.Add((characterId, reward.Amount, reward.CounterpartyId, reward.RefTypeId, reward.OperationKey));
+            foreach (var reward in itemRewards ?? []) ItemRewards.Add((characterId, reward));
             foreach (var gain in standings) Standings.Add((characterId, gain.EntityId, gain.Amount));
             return loyaltyPoints;
         }
@@ -555,6 +557,45 @@ public class MissionDungeonRuntimeTests
 
     private static Station Dest(long id, int system) => new(id, 1531, "Dest", 1000002, "", null, "", 0, 0, system, "", 0, "", 0, "", 0.5, 0, 0);
 
+    [AgentsPgFact]
+    public async Task A_timed_item_bonus_is_shown_and_granted_only_on_time()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9401, JsonDocument.Parse(CourierMission).RootElement.Clone())], []);
+        var now = Start;
+        var place = new MissionAgentPlace(System, Corporation, AgentStation);
+        var runtime = new MissionDungeonRuntime(store, catalog, host, _ => place, () => now,
+            (_, _, _, _) => Dest(DestinationStation, (int)System));
+        var rewards = new AgentMissionRewards(29, 100000m, 34, 3m, 60, 0);
+        var content = new AgentMissionContent(9401, 1239, "Courier Step", "courier", false, Rewards: rewards);
+
+        foreach (var (pilot, elapsedMinutes) in new[] { (Pilot, 59), (Pilot + 1, 60) })
+        {
+            now = Start;
+            await store.OfferAsync(pilot, Agent, content, now, "offer:item-bonus");
+            var offer = (await store.ReadAsync(pilot, Agent))!;
+            var objective = MissionViews.Objective(new(catalog.Mission(9401)!, offer, null));
+            var bonus = Assert.IsType<Eve.Marshal.PyTuple>(Assert.Single(Assert.IsType<Eve.Marshal.PyList>(
+                objective.Entries.Single(entry => entry.Key == new Eve.Marshal.PyStr("bonusRewards")).Value).Items));
+            Assert.Equal(new Eve.Marshal.PyInt(34), bonus.Items[1]);
+            Assert.Equal(new Eve.Marshal.PyInt(3), bonus.Items[2]);
+
+            await store.AcceptAsync(pilot, Agent, now, "accept:item-bonus");
+            await runtime.OnAcceptedAsync(pilot, Agent);
+            now = Start.AddMinutes(elapsedMinutes);
+            var accepted = (await store.ReadAsync(pilot, Agent))!;
+            Assert.NotNull(await runtime.TryDeliverCourierAsync(accepted, DestinationStation, CancellationToken.None));
+        }
+
+        Assert.Equal((Pilot, new MissionItemReward(34, 3, DestinationStation)), Assert.Single(host.ItemRewards));
+    }
+
     private static MissionDungeonRuntime CourierRuntime(AgentMissionStore store, FakeHost host, Station? destination,
         Func<DateTimeOffset>? now = null) => new(store,
         MissionStaticCatalog.FromRows(3405148, [new SdeRow(9401, JsonDocument.Parse(CourierMission).RootElement.Clone())], []),
@@ -601,6 +642,44 @@ public class MissionDungeonRuntimeTests
         Assert.Equal(AgentMissionState.Completed, (await store.ReadAsync(Pilot, Agent))!.State);
         Assert.Equal((Pilot, Datacore, 2L), Assert.Single(host.Consumed));
         Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
+    }
+
+    [AgentsPgFact]
+    public async Task A_courier_pays_the_stored_offer_after_reward_skills_change()
+    {
+        var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9403, JsonDocument.Parse(EstimatedCourierMission).RootElement.Clone())], []);
+        var place = new MissionAgentPlace(System, Corporation, AgentStation, AgentLevel: 1,
+            AgentTypeId: AgentMissionKindRules.TypeBasicAgent, MissionKind: "courier");
+        var skill = 2;
+        var runtime = new MissionDungeonRuntime(store, catalog, host, _ => place, () => Start,
+            (_, _, _, _) => Dest(DestinationStation, (int)System),
+            divisionConnectionsLevelOf: (_, _, _) => Task.FromResult(skill),
+            systemSecurityOf: _ => 0.5m, negotiationLevelOf: (_, _) => Task.FromResult(skill));
+        var content = new AgentMissionContent(9403, 1240, "Courier Step", "courier", false);
+        var quote = await runtime.QuoteOfferAsync(Pilot, Agent, content, CancellationToken.None);
+        await store.OfferAsync(Pilot, Agent, content with { Rewards = quote }, Start, "offer:frozen-courier");
+        Assert.Equal(15180m, quote.RewardQuantity);
+        Assert.Equal(18700m, quote.BonusRewardQuantity);
+        Assert.True(quote.LoyaltyPoints > 0);
+        Assert.Equal(quote, (await store.ReadAsync(Pilot, Agent))!.Content.Rewards);
+
+        skill = 5;
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:frozen-courier");
+        await runtime.OnAcceptedAsync(Pilot, Agent);
+        var accepted = (await store.ReadAsync(Pilot, Agent))!;
+        Assert.Equal(quote, accepted.Content.Rewards);
+        var paidLp = await runtime.TryDeliverCourierAsync(accepted, DestinationStation, CancellationToken.None);
+
+        Assert.Equal(quote.LoyaltyPoints, paidLp);
+        Assert.Equal(new[] { quote.RewardQuantity, quote.BonusRewardQuantity }, host.Credits.Select(credit => credit.Amount));
+        Assert.Equal(quote, (await store.ReadAsync(Pilot, Agent))!.Content.Rewards);
     }
 
     [AgentsPgFact]

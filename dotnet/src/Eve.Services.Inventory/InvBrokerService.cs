@@ -1337,7 +1337,15 @@ public sealed partial class InvBrokerService(
             var owned = await VisibleOwnedItemsAsync(call.Session, character, call.Cancellation);
             var roots = await GlobalAssetRootsAsync(owned, call.Cancellation);
             var assets = await RowsAsync(owned.Where(item => roots.ItemIds.Contains(item.Id)), call.Cancellation);
-            return new PyList([.. assets.Select(row => InventoryWire.PackedRow(row))]);
+            // Asset search resolves hangar items and one level of cargo containers. A ship's contents leave stationID unset.
+            var searchableContainers = assets
+                .Where(row => roots.LocationIds.Contains(row.LocationId) &&
+                    row.Flag is ItemFlags.Hangar or ItemFlags.AssetSafety &&
+                    (row.GroupId is 12 or 340 or 448 or 649 || row.TypeId == 60))
+                .Select(row => row.ItemId).ToHashSet();
+            return new PyList([.. assets.Where(row => searchableContainers.Contains(row.LocationId) ||
+                    (roots.LocationIds.Contains(row.LocationId) && row.Flag is ItemFlags.Hangar or ItemFlags.AssetSafety))
+                .Select(row => InventoryWire.PackedRow(row))]);
         }
 
         var pending = new Queue<ItemRow>(await ContentsAsync(context, call.Session, call.Cancellation));

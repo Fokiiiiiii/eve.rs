@@ -17,7 +17,7 @@ public sealed record MissionStaticReward(
 
     public TimeSpan? BonusRemaining(DateTimeOffset? acceptedAt, DateTimeOffset now)
     {
-        if (BonusRewardTypeId != MissionDungeonRuntime.IskTypeId || BonusRewardQuantity <= 0 || BonusIntervalMinutes is not > 0)
+        if (BonusRewardTypeId is not (> 0 and <= int.MaxValue) || BonusRewardQuantity <= 0 || BonusIntervalMinutes is not > 0)
             return null;
         var duration = TimeSpan.FromMinutes(BonusIntervalMinutes.Value);
         return acceptedAt.HasValue ? (acceptedAt.Value + duration - now) : duration;

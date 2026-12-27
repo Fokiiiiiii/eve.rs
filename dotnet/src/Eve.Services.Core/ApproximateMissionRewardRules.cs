@@ -1,3 +1,5 @@
+using Eve.Agents;
+
 namespace Eve.Services.Core;
 
 /// <summary>Configurable approximations for missing mission LP bases and basic mission fallback rewards.</summary>
@@ -11,6 +13,11 @@ public sealed record MissionRewardQuote(
     decimal BonusRewardQuantity,
     bool IsEstimated)
 {
+    public static MissionRewardQuote FromSnapshot(AgentMissionRewards rewards) =>
+        new(new MissionStaticReward(rewards.RewardTypeId, (long)rewards.RewardQuantity,
+                rewards.BonusRewardTypeId, (long)rewards.BonusRewardQuantity, rewards.BonusIntervalMinutes),
+            rewards.RewardQuantity, rewards.BonusRewardQuantity, false);
+
     public long RewardTypeId => Terms.RewardTypeId ?? MissionDungeonRuntime.IskTypeId;
 
     public long? BonusRewardTypeId => Terms.BonusRewardTypeId;
@@ -122,6 +129,45 @@ public static class ApproximateMissionRewardRules
             ? NegotiatedIskReward(terms.BonusRewardQuantity, negotiationLevel)
             : terms.BonusRewardQuantity;
         return new MissionRewardQuote(terms, rewardQuantity, bonusRewardQuantity, isEstimated);
+    }
+
+    public static async Task<AgentMissionRewards> QuoteOfferAsync(
+        MissionStaticCatalog catalog, AgentMissionContent content, MissionAgentPlace? place, long characterId,
+        Func<long, CancellationToken, Task<int>>? negotiationLevelOf,
+        Func<long, string, CancellationToken, Task<int>>? divisionConnectionsLevelOf,
+        Func<int, decimal?>? systemSecurityOf, IReadOnlyDictionary<long, long>? fixedLoyaltyPoints,
+        ApproximateMissionRewardConfiguration? configuration, CancellationToken cancellationToken)
+    {
+        var settings = configuration ?? ApproximateMissionRewardConfiguration.Default;
+        var official = catalog.Mission(content.MissionId)?.Reward;
+        var taggedLevel = catalog.Level(content.MissionId).Level;
+        int? agentLevel = place?.AgentLevel is >= 1 and <= 5 and { } rank ? (int)rank : null;
+        var fallback = official is null && taggedLevel is { } tagged ? settings.BasicMissionRewardFor(tagged) : null;
+        var kind = content.MissionTypeLabel;
+        var quote = Resolve(official, place?.AgentTypeId ?? 0, kind, agentLevel ?? taggedLevel,
+            content.Important, 0, fallback, settings);
+        var negotiation = place is not null && quote.RequiresNegotiation && negotiationLevelOf is not null
+            ? await negotiationLevelOf(characterId, cancellationToken) : 0;
+        var normal = quote.RewardTypeId == MissionDungeonRuntime.IskTypeId
+            ? NegotiatedIskReward(quote.RewardQuantity, negotiation) : quote.RewardQuantity;
+        var bonus = quote.BonusRewardTypeId == MissionDungeonRuntime.IskTypeId
+            ? NegotiatedIskReward(quote.BonusRewardQuantity, negotiation) : quote.BonusRewardQuantity;
+
+        long lp = 0;
+        if (place is { CorporationId: > 0 })
+        {
+            if (fixedLoyaltyPoints?.TryGetValue(content.MissionId, out var fixedLp) == true)
+                lp = fixedLp;
+            else if (!content.Important && (taggedLevel ?? agentLevel) is { } level &&
+                systemSecurityOf?.Invoke(checked((int)place.SolarSystemId)) is { } security)
+            {
+                var connections = divisionConnectionsLevelOf is null ? 0
+                    : await divisionConnectionsLevelOf(characterId, kind, cancellationToken);
+                lp = LoyaltyPoints(kind, level, security, connections, settings);
+            }
+        }
+
+        return new(quote.RewardTypeId, normal, quote.BonusRewardTypeId, bonus, quote.Terms.BonusIntervalMinutes, lp);
     }
 
     public static int DivisionConnectionsSkillTypeId(string kind) => kind switch

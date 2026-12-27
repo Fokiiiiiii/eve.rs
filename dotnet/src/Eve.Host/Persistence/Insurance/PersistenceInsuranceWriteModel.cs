@@ -190,6 +190,7 @@ sealed class PersistenceInsuranceWriteModel(
                 ["ownerID"] = ownerId,
                 ["ownerKind"] = ownerKind == Eve.Services.Core.InsuranceOwnerKind.Corporation ? "corporation" : "character",
                 ["fraction"] = quote.FractionPercent / 100d,
+                ["payoutCents"] = quote.PayoutCents,
                 ["startDate"] = command.StartDateFileTime,
                 ["endDate"] = command.EndDateFileTime,
                 ["status"] = "active",
@@ -354,18 +355,21 @@ sealed class PersistenceInsuranceWriteModel(
             var typeId = ship?.TypeId ?? (request.ShipTypeId > 0 ? request.ShipTypeId : contract?.TypeId ?? 0);
             if (typeId <= 0)
                 return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
-            var prices = await readModel.GetInsurancePricesCentsAsync([typeId], cancellationToken);
-            if (!prices.TryGetValue(typeId, out var fullPayoutCents) || fullPayoutCents <= 0)
-                return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
-
             if (contract is not null && ship is not null &&
                 (ship.OwnerId != contract.OwnerId ||
                  !CorrectHangar(contract.OwnerKind == Eve.Services.Core.InsuranceOwnerKind.Corporation, ship.Flag)))
                 contract = null;
-            var payoutCents = Eve.Services.Core.InsuranceQuotes.PayoutForLoss(
-                fullPayoutCents, contract, request.LossDateFileTime, request.IsConcordDestruction);
             var defaultPayout = contract is null || request.IsConcordDestruction ||
                 !ActiveAt(contract, request.LossDateFileTime);
+            var payoutCents = defaultPayout ? 0 : Number(contractRow?["payoutCents"]);
+            if (payoutCents <= 0)
+            {
+                var prices = await readModel.GetInsurancePricesCentsAsync([typeId], cancellationToken);
+                if (!prices.TryGetValue(typeId, out var fullPayoutCents) || fullPayoutCents <= 0)
+                    return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
+                payoutCents = Eve.Services.Core.InsuranceQuotes.PayoutForLoss(
+                    fullPayoutCents, contract, request.LossDateFileTime, request.IsConcordDestruction);
+            }
             var ownerId = ship?.OwnerId ?? (defaultPayout ? null : contract?.OwnerId) ??
                 (request.FinalOwnerId > 0 ? request.FinalOwnerId : request.FinalOwnerCorporationId);
             var notificationCharacterId = request.FinalOwnerId > 0 ? request.FinalOwnerId :

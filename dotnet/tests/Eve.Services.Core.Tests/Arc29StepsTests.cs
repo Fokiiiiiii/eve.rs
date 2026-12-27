@@ -76,7 +76,7 @@ public class Arc29StepsTests
         public async Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
-            IReadOnlyList<MissionWalletReward>? walletRewards = null, MissionItemReward? itemReward = null)
+            IReadOnlyList<MissionWalletReward>? walletRewards = null, IReadOnlyList<MissionItemReward>? itemRewards = null)
         {
             if (consume.Count != 0 || Store is null ||
                 await Store.CompleteAsync(characterId, agentId, now, reference, cancellationToken) is null) return null;

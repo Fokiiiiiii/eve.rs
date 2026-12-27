@@ -172,13 +172,18 @@ public static class MissionViews
                 ? Py.Number((double)rewardQuote.RewardQuantity)
                 : new PyInt(rewardQuote.Terms.RewardQuantity), PyNone.Instance]));
         var bonuses = new List<PyValue>();
-        if (rewardQuote.BonusRemaining(view.Record.AcceptedAt,
-                view.Record.CompletedAt ?? view.RewardAsOf ?? DateTimeOffset.UtcNow) is { } remaining)
+        if (rewardQuote.BonusRewardTypeId is > 0 and <= int.MaxValue and { } bonusType &&
+            rewardQuote.BonusRewardQuantity > 0)
         {
-            bonuses.Add(new PyTuple([new PyLong(Math.Max(0, remaining.Ticks)),
-                new PyInt(MissionDungeonRuntime.IskTypeId),
-                Py.Number((double)rewardQuote.BonusRewardQuantity), PyNone.Instance,
-                new PyInt(rewardQuote.Terms.BonusIntervalMinutes!.Value)]));
+            var bonusQuantity = bonusType == MissionDungeonRuntime.IskTypeId
+                ? Py.Number((double)rewardQuote.BonusRewardQuantity)
+                : new PyInt(rewardQuote.Terms.BonusRewardQuantity);
+            if (rewardQuote.BonusRemaining(view.Record.AcceptedAt,
+                    view.Record.CompletedAt ?? view.RewardAsOf ?? DateTimeOffset.UtcNow) is { } remaining)
+                bonuses.Add(new PyTuple([new PyLong(Math.Max(0, remaining.Ticks)), new PyInt(bonusType),
+                    bonusQuantity, PyNone.Instance, new PyInt(rewardQuote.Terms.BonusIntervalMinutes!.Value)]));
+            else
+                rewards.Add(new PyTuple([new PyInt(bonusType), bonusQuantity, PyNone.Instance]));
         }
         return new PyDict(
         [
@@ -326,6 +331,11 @@ public static class MissionViews
         return new PyDict(fields);
     }
 
-    private static MissionRewardQuote RewardFor(HeldMissionView view) => view.RewardQuote ??
-        ApproximateMissionRewardRules.Resolve(view.Mission.Reward, 0, "", null, false, view.NegotiationLevel);
+    private static MissionRewardQuote RewardFor(HeldMissionView view)
+    {
+        if (view.Record.Content.Rewards is { } rewards)
+            return MissionRewardQuote.FromSnapshot(rewards);
+        return view.RewardQuote ??
+            ApproximateMissionRewardRules.Resolve(view.Mission.Reward, 0, "", null, false, view.NegotiationLevel);
+    }
 }

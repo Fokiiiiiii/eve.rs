@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Eve.Data;
 using Eve.Events;
 using Eve.Scheduler;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Eve.Agents;
 
@@ -19,7 +21,12 @@ public enum AgentMissionState
 
 /// <summary>What a mission is, as the offer names it. The title is the text the client shows when there is no name id.</summary>
 public sealed record AgentMissionContent(
-    long MissionId, long NameId, string Title, string MissionTypeLabel, bool Important, long? ExpirationMinutes = null);
+    long MissionId, long NameId, string Title, string MissionTypeLabel, bool Important, long? ExpirationMinutes = null,
+    AgentMissionRewards? Rewards = null);
+
+public sealed record AgentMissionRewards(
+    long RewardTypeId, decimal RewardQuantity, long? BonusRewardTypeId, decimal BonusRewardQuantity,
+    long? BonusIntervalMinutes, long LoyaltyPoints);
 
 /// <summary>The durable deadline for one offered or accepted mission.</summary>
 public sealed record AgentMissionExpiry(long CharacterId, long AgentId, long ExpiresAtMs);
@@ -232,6 +239,27 @@ public sealed class AgentMissionStore
                 new() { Value = record.Content.MissionId }, new() { Value = record.AcceptedAt!.Value } },
         };
         await command.ExecuteNonQueryAsync(token);
+    }
+
+    /// <summary>Stores the first quote for a held mission created before rewards were saved with the offer.</summary>
+    public async Task<AgentMissionRewards?> FreezeRewardsAsync(
+        AgentMissionRecord record, AgentMissionRewards rewards, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand($"""
+            UPDATE {_schema}.missions
+            SET reward_snapshot = COALESCE(reward_snapshot, $5)
+            WHERE character_id = $1 AND agent_id = $2 AND mission_id = $3
+                AND offered_at IS NOT DISTINCT FROM $4 AND state IN (1, 2, 4)
+            RETURNING reward_snapshot
+            """);
+        command.Parameters.Add(new() { Value = record.CharacterId });
+        command.Parameters.Add(new() { Value = record.AgentId });
+        command.Parameters.Add(new() { Value = record.Content.MissionId });
+        command.Parameters.Add(new() { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = (object?)record.OfferedAt ?? DBNull.Value });
+        command.Parameters.Add(new() { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = JsonSerializer.Serialize(rewards) });
+        return await command.ExecuteScalarAsync(cancellationToken) is string json
+            ? JsonSerializer.Deserialize<AgentMissionRewards>(json)
+            : null;
     }
 
     /// <summary>Offers the given mission content to the character through this agent.</summary>
@@ -705,15 +733,16 @@ public sealed class AgentMissionStore
         await using (var write = new NpgsqlCommand(
             $"""
             INSERT INTO {_schema}.missions (character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important,
-                offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+                offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id, reward_snapshot)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
             ON CONFLICT (character_id, agent_id) DO UPDATE SET state = EXCLUDED.state, mission_id = EXCLUDED.mission_id,
                 name_id = EXCLUDED.name_id, title = EXCLUDED.title, mission_type_label = EXCLUDED.mission_type_label,
                 important = EXCLUDED.important, offered_at = EXCLUDED.offered_at, expires_at = EXCLUDED.expires_at,
                 accepted_at = EXCLUDED.accepted_at, completed_at = EXCLUDED.completed_at, decline_until = EXCLUDED.decline_until,
                 quit_at = EXCLUDED.quit_at, objective_completed = EXCLUDED.objective_completed,
                 expiration_minutes = EXCLUDED.expiration_minutes, legacy_cargo_tag = EXCLUDED.legacy_cargo_tag,
-                dungeon_instance_id = EXCLUDED.dungeon_instance_id, chosen_successor_id = EXCLUDED.chosen_successor_id
+                dungeon_instance_id = EXCLUDED.dungeon_instance_id, chosen_successor_id = EXCLUDED.chosen_successor_id,
+                reward_snapshot = EXCLUDED.reward_snapshot
             """,
             connection, transaction)
         {
@@ -733,6 +762,8 @@ public sealed class AgentMissionStore
                 new() { Value = (object?)updated.Content.ExpirationMinutes ?? DBNull.Value },
                 new() { Value = updated.LegacyCargoTag }, new() { Value = (object?)updated.DungeonInstanceId ?? DBNull.Value },
                 new() { Value = (object?)updated.ChosenSuccessorId ?? DBNull.Value },
+                new() { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = updated.Content.Rewards is { } rewards
+                    ? JsonSerializer.Serialize(rewards) : DBNull.Value },
             },
         })
         {
@@ -825,14 +856,15 @@ public sealed class AgentMissionStore
     public void Announce(AgentMissionChange change) => Committed?.Invoke(change);
 
     private const string Columns =
-        "character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important, offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id";
+        "character_id, agent_id, state, mission_id, name_id, title, mission_type_label, important, offered_at, expires_at, accepted_at, completed_at, decline_until, quit_at, objective_completed, expiration_minutes, legacy_cargo_tag, dungeon_instance_id, chosen_successor_id, reward_snapshot";
 
     private static AgentMissionRecord ReadRecord(NpgsqlDataReader reader) => new(
         reader.GetInt64(0),
         reader.GetInt64(1),
         (AgentMissionState)reader.GetInt16(2),
         new AgentMissionContent(reader.GetInt64(3), reader.GetInt64(4), reader.GetString(5), reader.GetString(6), reader.GetBoolean(7),
-            reader.IsDBNull(15) ? null : reader.GetInt64(15)),
+            reader.IsDBNull(15) ? null : reader.GetInt64(15),
+            reader.IsDBNull(19) ? null : JsonSerializer.Deserialize<AgentMissionRewards>(reader.GetString(19))),
         reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
         reader.IsDBNull(9) ? null : reader.GetFieldValue<DateTimeOffset>(9),
         reader.IsDBNull(10) ? null : reader.GetFieldValue<DateTimeOffset>(10),

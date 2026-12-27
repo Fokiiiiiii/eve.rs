@@ -803,11 +803,13 @@ public class InvBrokerTests
     }
 
     [PgFact]
-    public async Task Global_assets_bind_lists_personal_station_assets_and_nested_container_items()
+    public async Task Global_asset_search_only_returns_items_the_client_can_locate()
     {
         await using var rig = await Rig.CreateAsync();
         var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.Station, singleton: true);
-        var cargo = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: 5, quantity: 10);
+        await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: ItemFlags.Cargo, quantity: 10);
+        var container = await rig.AddAsync(23, Rig.Character, Rig.Station, singleton: true);
+        var cargo = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, flag: ItemFlags.Cargo, quantity: 10);
         var secondShip = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.OtherStation, singleton: true);
         await rig.AddAsync(Rig.Tritanium, Rig.Corporation, ship);
         await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Character);
@@ -842,7 +844,7 @@ public class InvBrokerTests
             };
             ActivitySource.AddActivityListener(listener);
             var all = Rows(await rig.CallAsync(session, "ListIncludingContainers", oid));
-            Assert.Equal(new[] { ship, cargo, secondShip }, all.Select(PackedItemId));
+            Assert.Equal(new[] { ship, container, cargo, secondShip }, all.Select(PackedItemId));
             Assert.Equal(2, commands); // the items, and which of their places need a password
         }
         Assert.Equal(2, Assert.IsType<PyTuple>(await rig.CallAsync(session, "GetAssetWorth", oid)).Items.Count);
@@ -857,7 +859,7 @@ public class InvBrokerTests
         await using var rig = await Rig.CreateAsync(
             dockableAssetLocation: (id, _) => ValueTask.FromResult<DockableAssetLocation?>(
                 id == structureId ? new DockableAssetLocation(structureId, solarSystemId, 35832) : null));
-        var container = await rig.AddAsync(Rig.Cockroach, Rig.Character, structureId, flag: 5, singleton: true);
+        var container = await rig.AddAsync(23, Rig.Character, structureId, singleton: true);
         var nestedItem = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, flag: 5, quantity: 10);
         var session = Rig.Session();
 

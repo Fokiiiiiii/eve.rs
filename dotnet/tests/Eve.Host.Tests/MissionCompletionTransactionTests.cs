@@ -276,7 +276,7 @@ public class MissionCompletionTransactionTests
         Task<long?> TurnIn(long destination) => CharacterServicesComposition.CompleteInTransactionAsync(
             fixture.Source, fixture.Store, fixture.Relations, fixture.Items, Pilot, Agent, Start, "claim", [],
             [(Datacore, 2, null)], CancellationToken.None, deliveryStationId: destination,
-            itemReward: new MissionItemReward(34, 3, station), afterItemCommit: notices.Add);
+            itemRewards: [new MissionItemReward(34, 3, station)], afterItemCommit: notices.Add);
 
         Assert.Null(await TurnIn(station + 1));
         Assert.Empty(notices);
@@ -464,7 +464,7 @@ public class MissionCompletionTransactionTests
         await Assert.ThrowsAnyAsync<Exception>(() => CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store,
             fixture.MissingRelations, fixture.Items, Pilot, Agent, Start + TimeSpan.FromHours(1), "complete:x6-fail", Gains, [(Datacore, 1, null)], CancellationToken.None,
             afterStandingCommit: _ => { notifications++; return Task.CompletedTask; },
-            itemReward: new MissionItemReward(34, 3, 60015249), afterItemCommit: _ => notifications++));
+            itemRewards: [new MissionItemReward(34, 3, 60015249)], afterItemCommit: _ => notifications++));
 
         Assert.Equal(Datacore, Assert.Single(await fixture.Items.OwnedByAsync(Pilot)).TypeId);
 

@@ -524,6 +524,9 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         };
         if (!double.IsFinite(approved) || approved < (double)fee)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The clone jump fee has changed. Start the jump again to review the current fee.")));
+        if (_installQuotes.TryGetValue(call.Session, out var quote) && quote.CharacterId == characterId &&
+            quote.LocationId == current && quote.OwnerCorporationId == ownerCorporationId && (double)quote.Fee == approved)
+            fee = quote.Fee;
         var originLocationKind = IsStationDock(call.Session) ? "station" : "structure";
         using var locationChange = call.Session.BeginLocationChange();
         if (target.LocationKind == "ship")
@@ -618,7 +621,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
                 quote.LocationId != location || quote.OwnerCorporationId != bay.OwnerCorporationId || quote.Fee < bay.Fee)
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify",
                     new PyStr("The clone installation fee must be confirmed. Start the installation again to review the current fee.")));
-            install = new JumpCloneInstall(location, "structure", bay.Fee, bay.OwnerCorporationId);
+            install = new JumpCloneInstall(location, "structure", quote.Fee, bay.OwnerCorporationId);
         }
         try
         {

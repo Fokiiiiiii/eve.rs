@@ -109,6 +109,60 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         _ => throw new Xunit.Sdk.XunitException($"Unexpected insurance price type: {amount.GetType().Name}"),
     };
 
+    private sealed class MutableInsurancePrices : IInsuranceReadModel
+    {
+        public long FullPayoutCents { get; set; }
+
+        public ValueTask<IReadOnlyDictionary<long, long>> GetInsurancePricesCentsAsync(
+            IReadOnlyCollection<long> typeIds, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<IReadOnlyDictionary<long, long>>(typeIds.ToDictionary(id => id, _ => FullPayoutCents));
+
+        public ValueTask<IReadOnlyList<InsuranceContractSnapshot>> GetContractsAsync(
+            long ownerId, InsuranceOwnerKind ownerKind, long atFileTime, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public ValueTask<InsuranceContractSnapshot?> GetContractForShipAsync(long shipId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    [PgFact]
+    public async Task A_purchased_policy_pays_the_agreed_payout_after_the_hull_price_changes()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+        await store.EnsureSchemaAsync();
+        await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, _prefix);
+        var inventorySchema = Schema("EVE_INVENTORY_SCHEMA");
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        var items = new PgItemStore(source, inventorySchema);
+        var wallets = new PgWalletStore(source, walletSchema);
+        var prices = new MutableInsurancePrices { FullPayoutCents = 100_000 };
+        var writer = new PersistenceInsuranceWriteModel(source, items, store, owner.Fence,
+            new WalletTransactions(source, walletSchema), prices, (_, _, _, _, _, _) => Task.CompletedTask, () => 1);
+        await writer.MigrateLegacyRowsAsync();
+        long ship;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallets.OpenAsync(connection, transaction, 400, 10_000, 0);
+            ship = await items.CreateAsync(connection, transaction, new NewItem(587, 400, 500, ItemFlags.Hangar, 1, true));
+            await transaction.CommitAsync();
+        }
+
+        var quote = InsuranceQuotes.ForFullPayoutValue(prices.FullPayoutCents).Single(tier => tier.FractionPercent == 80);
+        var purchase = await writer.InsureShipAsync(new(new(400, 0, 0, 500, 0, 0), ship,
+            quote.PremiumCents, false, false, 1, 100), CancellationToken.None);
+        Assert.Equal(InsuranceMutationStatus.Applied, purchase.Status);
+
+        prices.FullPayoutCents = 200_000;
+        var loss = new InsuranceLossSettlementRequest(20, ship, 50, false, 400, 0, 587);
+        var settled = await writer.SettleShipLossAsync(loss, CancellationToken.None);
+        Assert.Equal((InsuranceMutationStatus.Applied, quote.PayoutCents), (settled.Status, settled.AmountCents));
+        Assert.Equal(10_000m + (quote.PayoutCents - quote.PremiumCents) / 100m, (await wallets.GetAsync(400))!.Isk);
+    }
+
     [PgFact]
     public async Task Two_escrow_transfers_void_both_legacy_policies_and_preserve_prior_settlements()
     {

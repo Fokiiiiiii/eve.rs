@@ -34,6 +34,23 @@ public sealed class ApproximateMissionRewardRulesTests
     }
 
     [Fact]
+    public async Task A_level_two_courier_offer_uses_negotiation_for_isk_and_security_and_connections_for_lp()
+    {
+        using var data = System.Text.Json.JsonDocument.Parse("""{"_key":2654,"courierMission":{"objectiveTypeID":2608,"objectiveQuantity":4}}""");
+        var catalog = MissionStaticCatalog.FromRows(3720952, [new Eve.Sde.SdeRow(2654, data.RootElement)], []);
+        var content = new Eve.Agents.AgentMissionContent(2654, 0, "", "courier", false);
+        var agent = new MissionAgentPlace(30_000_001, 1_000_001, AgentLevel: 2,
+            AgentTypeId: AgentMissionKindRules.TypeBasicAgent, MissionKind: "courier");
+
+        var quote = await ApproximateMissionRewardRules.QuoteOfferAsync(catalog, content, agent, 1,
+            (_, _) => Task.FromResult(3), (_, _, _) => Task.FromResult(2), _ => 0.5m, null, null, CancellationToken.None);
+
+        Assert.Equal(34_500m, quote.RewardQuantity);
+        Assert.Equal(42_550m, quote.BonusRewardQuantity);
+        Assert.Equal(169L, quote.LoyaltyPoints);
+    }
+
+    [Fact]
     public void An_authored_mission_reward_wins_over_the_estimate_and_uses_negotiation_once()
     {
         var official = new MissionStaticReward(29, 100_000, 29, 200_000, 60);

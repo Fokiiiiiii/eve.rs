@@ -337,8 +337,8 @@ public sealed class FittingMgrServicesTests : IAsyncLifetime
         var foreign = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             service.CallAsync(Call("DeleteFitting", session, new PyInt(Character), new PyLong(fittingId + 1))).AsTask());
 
-        Assert.Equal("CustomNotify", missing.Error.UserErrorMessage);
-        Assert.Equal("CustomNotify", foreign.Error.UserErrorMessage);
+        Assert.Equal("FittingDoesNotExist", missing.Error.UserErrorMessage);
+        Assert.Equal("FittingDoesNotExist", foreign.Error.UserErrorMessage);
         Assert.Equal(packetCount, sink.Packets.Count);
         Assert.Single(Assert.IsType<PyDict>(await service.CallAsync(Call("GetFittings", session, new PyInt(Character)))).Entries);
     }

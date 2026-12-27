@@ -680,11 +680,13 @@ public sealed partial class CharacterHostTests
         Assert.Single(outcomes, outcome => outcome.Value is not null);
         var refused = Assert.Single(outcomes, outcome => outcome.Error is not null).Error!;
         Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
-        var notifyText = refused.Error.Payload is PyObjectEx
+        var notifyValue = refused.Error.Payload is PyObjectEx
         {
             Header: PyTuple { Items: [_, PyTuple { Items: [_, PyDict arguments] }, ..] },
-        } ? arguments.Entries.FirstOrDefault(entry => entry.Key is PyStr { Value: "notify" }).Value as PyStr : null;
-        Assert.Equal("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError", notifyText?.Value);
+        } ? arguments.Entries.FirstOrDefault(entry => entry.Key is PyStr { Value: "notify" }).Value : null;
+        var label = Assert.IsType<PyTuple>(notifyValue);
+        Assert.Equal(new PyInt(101), label.Items[0]);
+        Assert.Equal(new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError"), label.Items[1]);
         Assert.Equal(1_100_000m, await BalanceAsync(rig, character));
         Assert.Contains((await rig.Characters.GetAsync(character))!.StationId, destinations.Select(destination => destination.Id));
         Assert.Equal(2, (await new PgJumpCloneStore(rig.Source, rig.CharactersSchema).ReadAsync(character)).Clones.Count);

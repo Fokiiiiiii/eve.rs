@@ -245,7 +245,8 @@ public class ControlTowerHostTests
 
         // A battery is refused until it is online; a silo is never a battery, whatever its state.
         var offline = await Assert.ThrowsAsync<MachoWrappedException>(() => host.CallAsync("AssumeStructureControl", new PyLong(battery)));
-        Assert.Equal("CustomNotify", offline.Error.UserErrorMessage);
+        Assert.Equal(MachoErrors.UserError("StructureNotControllableUntilOnline",
+            ("item", Py.Tuple(new PyInt(4), new PyInt(batteryTypeId)))).Payload, offline.Error.Payload);
         Assert.Null(await HeldByAsync(rig, battery));
         await rig.Deployed.SetTowerStateAsync(battery, "online");
         await rig.Deployed.SetTowerStateAsync(silo, "online");
@@ -262,7 +263,8 @@ public class ControlTowerHostTests
 
         // A second pilot cannot take a battery another pilot holds, and relinquishing a grant it does not hold changes nothing.
         var taken = await Assert.ThrowsAsync<MachoWrappedException>(() => otherHost.CallAsync("AssumeStructureControl", new PyLong(battery)));
-        Assert.Equal("CustomNotify", taken.Error.UserErrorMessage);
+        Assert.Equal(MachoErrors.UserError("StructureControlled",
+            ("item", Py.Tuple(new PyInt(4), new PyInt(batteryTypeId)))).Payload, taken.Error.Payload);
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));
         Assert.IsType<PyNone>(await otherHost.CallAsync("RelinquishStructureControl", new PyLong(battery)));
         Assert.Equal(session.CharacterId, await HeldByAsync(rig, battery));

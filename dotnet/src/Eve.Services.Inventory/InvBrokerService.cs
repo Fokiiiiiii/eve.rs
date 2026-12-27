@@ -2145,7 +2145,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) switch
             {
                 true => PyBool.True,
-                false => throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("None of the selected items could be moved."))),
+                false => PyBool.False,
                 null => None,
             };
         }
@@ -2274,9 +2274,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
                     throw ShipErrors.Of(refused, statics);
             }
         }
-        return moved
-            ? PyBool.True
-            : throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("None of the selected items could be moved.")));
+        return moved ? PyBool.True : PyBool.False;
     }
 
     [Method("AssembleCargoContainer")]

@@ -393,6 +393,23 @@ public sealed class CrateServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_crate_consumption_uses_the_generic_failure_path_without_notifications(bool bulk)
+    {
+        var backend = new FakeBackend { FailOpen = true };
+        var service = new CrateService(backend);
+        var call = bulk ? Call("ClaimLootFromCrateStack", new PyInt(100), new PyInt(2)) : Call("OpenCrate", new PyInt(100));
+        var sink = new RecordingSink();
+        call.Session.Sink = sink;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CallAsync(call).AsTask());
+
+        Assert.Equal(1, backend.OpenCount);
+        Assert.Empty(sink.Packets);
+    }
+
     private static ServiceCall Call(string method, params PyValue[] args) => new()
     {
         Method = method,
@@ -408,6 +425,7 @@ public sealed class CrateServiceTests
             100, 5000, 42, 60000001, 4, 40, false, 1194, 18, "Reward Crate", Metadata);
 
         public CrateItem? PendingReward { get; init; }
+        public bool FailOpen { get; init; }
         public int OpenCount { get; private set; }
         public int LastCrateCount { get; private set; }
         public long LastGrantLocationId { get; private set; }
@@ -433,6 +451,7 @@ public sealed class CrateServiceTests
             CrateSpecialLoot? grantPerCrate, CancellationToken cancellationToken)
         {
             OpenCount++;
+            if (FailOpen) return Task.FromResult<CrateOpenResult?>(null);
             LastSpecialLoot = grantPerCrate;
             LastCrateCount = crateCount;
             LastGrantLocationId = grantLocationId;

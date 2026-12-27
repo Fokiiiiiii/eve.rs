@@ -4,16 +4,14 @@ using Eve.Marshal;
 namespace Eve.Services.Dogma;
 
 /// <summary>
-/// The refusals of a module order, as the reference shows them: a simulation refusal (its reason) becomes the user error or the notice the client shows. One table for the
-/// activation, deactivation and overload orders (<see cref="DogmaIMService"/> asks it; the wording is the reference's, <c>moduleOperation.js</c>
-/// <c>_throwModuleActivationUserError</c>).
+/// Maps module order refusals to RPC errors used by <see cref="DogmaIMService"/>.
 /// </summary>
 public static class ModuleRefusals
 {
     /// <summary>The client's UserError kind for a type (eveexceptions/const.py: UE_TYPEID = 4).</summary>
     private const int TypeReference = 4;
 
-    /// <summary>The error the reference raises for a module order the simulation refused (its wording).</summary>
+    /// <summary>Uses the ordinary RPC failure path when an activation cannot run on this server.</summary>
     public static MachoWrappedException Of(ModuleResult refusal, bool starting)
     {
         static MachoWrappedException Notify(string text) => MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr(text)));
@@ -69,7 +67,7 @@ public static class ModuleRefusals
             // module id, which the refusal does not carry yet; until then the pilot is told in words of ours
             "MODULE_REACTIVATING" => Notify($"{name} cannot be reactivated yet."),
             "CLOAK_WARP_BLOCKED" => Notify("You cannot activate that cloaking device while warping."),
-            "MODULE_CLOAKED" => Notify("You cannot activate modules while cloaked."),
+            "MODULE_CLOAKED" => MachoErrors.ThrowUserError("DeniedActivateCloaked"),
             // a module under nanite repair does not run, and no module is overheated while one is repaired (the wording is ours: the client has no text for it)
             "MODULE_REPAIRING" => Notify($"{name} cannot be activated while it is being repaired."),
             "REPAIR_IN_PROGRESS" => Notify("You cannot overheat a module while a module is being repaired."),
@@ -94,17 +92,16 @@ public static class ModuleRefusals
             "NO_FUEL" => Notify("You do not have enough fuel to activate that module."),
             // the host refused the fuel for a reason that is not the lack of it: the module cannot be run
             "FUEL_REFUSED" => Notify($"{name} cannot be activated."),
-            "UNSUPPORTED_EFFECT" or "EFFECT_NOT_IMPLEMENTED" => Notify($"{name} cannot be activated."),
-            // a module whose type the static data does not publish (the Standup oscillator 47068) and a structure module of a fit it may not take (REFUSED)
-            "MODULE_NOT_PUBLISHED" or "REFUSED" or "UNSUPPORTED_MODULE" => Notify($"{name} cannot be activated."),
+            "UNSUPPORTED_EFFECT" or "EFFECT_NOT_IMPLEMENTED" or "MODULE_NOT_PUBLISHED" or "UNSUPPORTED_MODULE" =>
+                throw new InvalidOperationException($"Unsupported module activation: {refusal.Reason}."),
+            "REFUSED" => Notify($"{name} cannot be activated."),
             // The entosis link works on a sovereignty hub only.
             "ENTOSIS_TARGET_NOT_SOV_HUB" => Notify($"{name} can only act on a sovereignty hub."),
             "ALLIANCE_MEMBERSHIP_REQUIRED" => Notify($"{name} can only be used by a member of an alliance."),
             // a module of a group of which one runs at a time (the reactive armor hardeners) while another of its group runs
             "MAX_GROUP_ACTIVE" => Notify($"{name} cannot run while another module of its group is active."),
-            // a launcher whose kind is not run yet names its reason (MissileEffect.RefusedLauncherGroups):
-            // shown as the same refusal
-            _ when refusal.Reason?.EndsWith("_NOT_IMPLEMENTED", StringComparison.Ordinal) == true => Notify($"{name} cannot be activated."),
+            _ when refusal.Reason?.EndsWith("_NOT_IMPLEMENTED", StringComparison.Ordinal) == true =>
+                throw new InvalidOperationException($"Unsupported module activation: {refusal.Reason}."),
             _ => Notify($"Failed to activate {name}: {refusal.Reason ?? "unknown error"}."),
         };
     }

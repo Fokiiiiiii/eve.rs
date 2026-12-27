@@ -1614,12 +1614,10 @@ public class InvBrokerTests
         // the cargo hold named by the flag (the loot window's) and ids as a tuple are the same
         Assert.Equal(PyBool.True, await CallWith(oid, "MultiAdd", 5, new PyTuple([new PyInt(5)]), new PyInt(9)));
         Assert.Equal(2, space.Asked.Count);
-        // nothing could be moved: the message the client shows
+        // The client ignores the moniker return when no items move.
         space.Answer = false;
-        var failure = await Assert.ThrowsAsync<MachoWrappedException>(async () => await Call(oid, "MultiAdd", new PyList([new PyInt(5)]), new PyInt(9)));
-        var args = ((PyTuple)((PyTuple)((PyObjectEx)failure.Error.Payload).Header).Items[1]).Items;
-        Assert.Equal("CustomNotify", JsSemantics.StringValue(args[0]));
-        Assert.Equal("None of the selected items could be moved.", JsSemantics.StringValue(((PyDict)args[1]).Entries.Single(e => JsSemantics.StringValue(e.Key) == "notify").Value));
+        Assert.Equal(PyBool.False, await Call(oid, "MultiAdd", new PyList([new PyInt(5)]), new PyInt(9)));
+        Assert.Equal(3, space.Asked.Count);
         // not the sort of move this is: nothing, and the space is not asked
         space.Answer = null;
         Assert.Equal(PyNone.Instance, await Call(oid, "MultiAdd", new PyList([new PyInt(5)]), new PyInt(9)));

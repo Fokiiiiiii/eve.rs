@@ -330,7 +330,9 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     {
         var limit = LimitOf(scope);
         var ids = await store.SaveManyAsync(scope, owner, drafts, (int)limit, Filetime());
-        return ids ?? throw Refusal("OWNER_MAX_FITTINGS", limit);
+        return ids ?? throw MachoErrors.ThrowUserError("OwnerMaxFittings",
+            ("owner", Py.Tuple(new PyInt(2), new PyLong(owner))),
+            ("maxFittings", new PyInt(limit)));
     }
 
     /// <summary>
@@ -379,7 +381,6 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
     public static MachoWrappedException Refusal(string code, long value = 0, string? typeName = null) => code switch
     {
         "FITTING_NAME_REQUIRED" => MachoErrors.ThrowUserError("FittingNeedsToHaveAName"),
-        "OWNER_MAX_FITTINGS" => MachoErrors.ThrowUserError(Community, ("notify", new PyStr($"That fitting collection is full ({value} max)."))),
         "FITTING_INVALID_TEXT" => MachoErrors.ThrowUserError("InvalidFittingInvalidCharacter"),
         "FITTING_INVALID_TYPE_ID" => MachoErrors.ThrowUserError("InvalidFittingDataTypeID", ("typeID", new PyInt(value)), ("typeName", new PyInt(value))),
         "FITTING_INVALID_SHIP_TYPE" => MachoErrors.ThrowUserError("InvalidFittingDataShipNotShip",
@@ -395,7 +396,7 @@ public sealed class FittingMgrCalls(PgSavedFittingStore store, IFittingHost host
         "OWNER_SCOPE_DENIED" => MachoErrors.ThrowUserError(Community, ("notify", new PyStr("You do not have access to that fitting collection."))),
         "FITTING_MANAGER_ROLE_REQUIRED" => MachoErrors.ThrowUserError(Community, ("notify", new PyStr("You need the corporation Fitting Manager role to change shared fittings."))),
         "ALLIANCE_EXECUTOR_CORP_REQUIRED" => MachoErrors.ThrowUserError(Community, ("notify", new PyStr("Only the alliance executor corporation can change alliance fittings."))),
-        "FITTING_NOT_FOUND" => MachoErrors.ThrowUserError(Community, ("notify", new PyStr("That fitting no longer exists."))),
+        "FITTING_NOT_FOUND" => MachoErrors.ThrowUserError("FittingDoesNotExist"),
         _ => MachoErrors.ThrowUserError(Community, ("notify", new PyStr("Fitting operation failed."))),
     };
 }

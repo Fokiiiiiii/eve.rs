@@ -187,7 +187,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
 
     private async ValueTask<PyValue> ApplySkinToShipAsync(ServiceCall call)
     {
-        if (_store is null || _items is null) Notify("SKIN application is unavailable.");
+        if (_store is null || _items is null) throw new InvalidOperationException("SKIN application has no persistence provider.");
         var shipId = Long(call.Arg(0));
         var skinId = Math.Max(0L, Long(call.Arg(1)));
         var characterId = call.Session.CharacterId ?? 0;
@@ -233,7 +233,7 @@ public sealed class ShipCosmeticsMgrRpcService : IService
         if (characterId <= 0) Notify("You need an active character to activate a SKIN license.");
         if (itemIds.Count == 0) return PyNone.Instance;
         if (_store is null || _items is null || _source is null || _catalog is null)
-            Notify("SKIN license activation is unavailable.");
+            throw new InvalidOperationException("SKIN license activation has missing providers.");
         var plan = new List<(Item Item, SkinLicenseDefinition License)>();
         var skinsPlanned = new HashSet<int>();
         foreach (var itemId in itemIds)

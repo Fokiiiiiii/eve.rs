@@ -426,7 +426,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
                 (stock.LocationId==station.Id || stockOffice is not null);
             if (stock is null || stock.TypeId != request.TypeId || (!personalStock && !corpStock) || stock.Quantity < request.Quantity)
                 throw new MarketError("MARKET_ITEM_CUSTODY_INVALID");
-            if (stock.Singleton) throw new MarketError("MARKET_ITEM_ASSEMBLED");
+            if (stock.Singleton) throw new MarketError("MARKET_ITEM_ASSEMBLED", ("item", stock.TypeId));
         }
         if ((request.Buying || taxed) && locked[account] < buyValue + brokerFee + sccSurcharge + securityTax)
             throw new InsufficientFundsException(account.OwnerId);

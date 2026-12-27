@@ -504,7 +504,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             var level = await Store().SkillLevelAsync(characterId, CloneJumpRules.SynchronizingSkillId, call.Cancellation);
             cooldownHours = CloneJumpRules.CooldownHours(level);
             if (CloneJumpRules.CooldownActive(snapshot.TimeLastJumpFileTime, cooldownHours, now))
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError")));
+                throw CloneJumpCooldown();
         }
         if (target.LocationKind == "structure")
         {
@@ -669,6 +669,10 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
         })));
     }
 
+    private static MachoWrappedException CloneJumpCooldown() =>
+        MachoErrors.ThrowUserError("CustomNotify", ("notify", Py.Tuple(new PyInt(101),
+            new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError"))));
+
     private async ValueTask ThrowCloneJumpRefusal(string refusal, long characterId, decimal fee, CancellationToken cancellationToken)
     {
         switch (refusal)
@@ -678,7 +682,7 @@ public sealed partial class JumpCloneService(Func<long> nowUnixMs, IJumpCloneSto
             case "INSUFFICIENT_FUNDS":
                 throw await NotEnoughMoney(characterId, fee, cancellationToken);
             case "COOLDOWN_ACTIVE":
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("UI/CharacterSheet/CharacterSheetWindow/JumpCloneScroll/JumpCooldownError")));
+                throw CloneJumpCooldown();
             default:
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Jump clone not found")));
         }

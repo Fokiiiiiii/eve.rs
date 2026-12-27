@@ -176,14 +176,14 @@ internal sealed class StructureJumpBridgeTravel(
 
         var travel = await directory.GetJumpBridgeTravelStateAsync(call, structureId, call.Cancellation);
         if (travel is null)
-            throw Notify("That jump bridge is not linked to a reciprocal destination.");
+            throw MachoErrors.ThrowUserError("NoLinkToDestination");
         var currentSystem = space.SolarSystemOf(call.Session);
         if (currentSystem != travel.SolarSystemId)
             throw Notify("You are not in the same solar system as that jump bridge.");
         await using var connection = await database.OpenConnectionAsync(call.Cancellation);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
         if (!travel.SourceServiceOnline)
-            throw Notify("That jump bridge service is offline.");
+            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
         var locked = new Dictionary<long, StructureRecord>();
         foreach (var id in new[] { structureId, travel.DestinationStructureId }.Where(id => id > 0).Order())
         {
@@ -196,23 +196,23 @@ internal sealed class StructureJumpBridgeTravel(
         var sourceRecord = locked[structureId];
         if (sourceRecord.SolarSystemId != travel.SolarSystemId ||
             !await StructureServiceOnlineAsync(connection, transaction, structureId, call.Cancellation))
-            throw Notify("That jump bridge service is offline.");
+            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
         if (await HasProximityConflictAsync(connection, transaction, sourceRecord, call.Cancellation))
-            throw Notify("That jump bridge service is offline.");
+            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
         if (!travel.CharacterHasAccess)
             throw MachoErrors.ThrowUserError("ActivateJumpBridgeDenied");
         if (travel.DestinationStructureId <= 0)
-            throw Notify("That jump bridge is not linked to a reciprocal destination.");
+            throw MachoErrors.ThrowUserError("NoLinkToDestination");
 
         var destination = locked[travel.DestinationStructureId];
         if (StructureStore.JumpBridgeDestination(sourceRecord.Doc) != destination.SolarSystemId ||
             StructureStore.JumpBridgeDestination(destination.Doc) != sourceRecord.SolarSystemId)
-            throw Notify("That jump bridge is not linked to a reciprocal destination.");
+            throw MachoErrors.ThrowUserError("NoLinkToDestination");
         if (destination.SolarSystemId != travel.DestinationSolarSystemId || !travel.DestinationServiceOnline ||
             !await StructureServiceOnlineAsync(connection, transaction, destination.Snapshot.StructureId, call.Cancellation))
-            throw Notify("The destination jump bridge service is offline.");
+            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
         if (await HasProximityConflictAsync(connection, transaction, destination, call.Cancellation))
-            throw Notify("The destination jump bridge service is offline.");
+            throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
 
         var sourcePosition = await space.PositionOfAsync(call.Session, sourceRecord.Snapshot.StructureId, call.Cancellation);
         var shipPosition = await space.PositionOfAsync(call.Session, shipId, call.Cancellation);
@@ -233,7 +233,7 @@ internal sealed class StructureJumpBridgeTravel(
         if (shipMass is not { } mass || !double.IsFinite(mass) || mass <= 0)
             throw Notify("You need an active ship to use a jump bridge.");
         if (mass > MaximumShipMassKg)
-            throw Notify("Your ship is too massive to use an Ansiblex jump bridge.");
+            throw MachoErrors.ThrowUserError("CannotUseJumpGateShipTooHeavy");
 
         var ozoneRequired = Math.Max(50L, checked((long)Math.Ceiling(mass * (distanceLy ?? 0) * 0.000003 + 50)));
         var fuel = (await items.LockContainerAsync(connection, transaction, structureId, call.Cancellation))

@@ -214,12 +214,12 @@ public partial class HostServerTests
         var apply = await NsHostRpcErrorAsync(
             front, open, 6, "shipCosmeticsMgr", "ApplySkinToShip",
             new PyTuple([new PyInt(44), new PyInt(7001)]));
-        Assert.Contains("SKIN application is unavailable.", apply);
+        Assert.Contains(MachoErrors.RuntimeErrorClass, apply);
 
         var activate = await NsHostRpcErrorAsync(
             front, open, 7, "shipCosmeticsMgr", "ActivateSkinLicense",
             new PyTuple([new PyList([new PyInt(8001)])]));
-        Assert.Contains("SKIN license activation is unavailable.", activate);
+        Assert.Contains(MachoErrors.RuntimeErrorClass, activate);
     }
 
     [Fact]

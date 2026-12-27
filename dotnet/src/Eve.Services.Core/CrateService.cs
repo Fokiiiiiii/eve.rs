@@ -119,7 +119,7 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         var opened = await backend!.OpenAsync(
             crate.ItemId, characterId, 1, crate.LocationId, crate.FlagId,
             grantLocationId, direct ? crate.FlagId : PendingLootFlag, loot, null, call.Cancellation);
-        if (opened is null) Notify("The crate could not be consumed.");
+        if (opened is null) throw new InvalidOperationException("Crate consumption failed.");
         SendInventoryChange(call.Session, opened!.CrateChange);
 
         if (backend is not IPersistentCrateClaims) RememberSpecialLoot(crate, characterId);
@@ -150,7 +150,7 @@ public sealed class CrateService(ICrateServiceBackend? backend = null) : IServic
         var opened = await backend!.OpenAsync(
             crate.ItemId, CharacterId(call), count, crate.LocationId, crate.FlagId,
             crate.LocationId, crate.FlagId, loot, SpecialLoot(crate), call.Cancellation);
-        if (opened is null) Notify("The crate stack could not be consumed.");
+        if (opened is null) throw new InvalidOperationException("Crate stack consumption failed.");
         SendInventoryChange(call.Session, opened!.CrateChange);
         foreach (var item in opened.Items)
         {

@@ -4293,11 +4293,10 @@ public class SpaceServiceTests
         Assert.Equal("TargetingAttemptCancelled", (await Asked("STARGATE_DESTINATION_MISMATCH")).Error.UserErrorMessage);
         Assert.Equal("DeniedShipChanged", (await Asked("NO_SHIP_IN_SPACE")).Error.UserErrorMessage);
         Assert.Equal("DeniedShipChanged", (await Asked("WRONG_SOLAR_SYSTEM")).Error.UserErrorMessage);
-        var far = await Asked("TOO_FAR_FROM_STARGATE");
-        Assert.Equal(("CustomInfo", "101:UI/Menusvc/MenuHints/NotWithingMaxJumpDist"), (far.Error.UserErrorMessage, Info(far)));
+        Assert.Equal("NotCloseEnoughToJump", (await Asked("TOO_FAR_FROM_STARGATE")).Error.UserErrorMessage);
         Assert.Equal("101:UI/GateIcons/GateClosed", Info(await Asked("STARGATE_NOT_ACTIVE")));
         Assert.Equal("Stargate jump already in progress.", Info(await Asked("STARGATE_JUMP_IN_PROGRESS")));
-        Assert.Equal("The stargate jump could not be completed.", Info(await Asked("IN_WARP")));
+        Assert.Equal("ShipInWarp", (await Asked("IN_WARP")).Error.UserErrorMessage);
         // a ship that is not the one flown is refused before the simulation hears of it
         var before = rig.Sim.Heard.Count;
         Assert.Equal("DeniedShipChanged", (await Asked("STARGATE_NOT_FOUND", character.ShipId + 1)).Error.UserErrorMessage);

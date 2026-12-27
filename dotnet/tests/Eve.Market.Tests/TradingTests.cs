@@ -194,6 +194,7 @@ public class TradingTests
         }
         var error=await Assert.ThrowsAsync<MarketError>(() => r.Trading.PlaceAsync(r.Sell(seller,item,10,1,90),"assembled-ask"));
         Assert.Equal("MARKET_ITEM_ASSEMBLED",error.Code);
+        Assert.Equal(("item", (object)34), Assert.Single(error.Arguments));
     }
 
     [PgFact]

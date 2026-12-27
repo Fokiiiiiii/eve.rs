@@ -258,7 +258,7 @@ public sealed partial class TradeMgrService(CharacterSessions sessions, TradeAut
                 return PyBool.True;
             case TradeOfferOutcome.Refused:
                 await AnnounceAsync(outcome.Change, call.Cancellation, announceOffer: true).ConfigureAwait(false);
-                throw Notify(outcome.Reason ?? "Trade completion failed.");
+                throw MachoErrors.ThrowUserError("ItemExchangeFailed");
             default:
                 UntrackClose(view.TradeId);
                 await AnnounceCompletedAsync(outcome, call.Cancellation).ConfigureAwait(false);

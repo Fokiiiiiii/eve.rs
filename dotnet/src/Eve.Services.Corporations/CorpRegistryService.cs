@@ -1944,7 +1944,7 @@ private static int MemberFieldInteger(PyValue value)
           catch (Exception error) when (error is Eve.Wallet.MoneyLimitException or
               Eve.Wallet.WalletNotFoundException or Eve.Wallet.WalletOperationConflictException)
           {
-              throw MachoErrors.ThrowUserError("CustomInfo", ("info", new PyStr("The dividend payment could not be completed.")));
+              throw new InvalidOperationException("Corporation dividend settlement failed.", error);
           }
           return PyNone.Instance;
       }

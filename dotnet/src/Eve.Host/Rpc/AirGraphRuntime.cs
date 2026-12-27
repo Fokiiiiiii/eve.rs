@@ -45,8 +45,6 @@ internal sealed partial class CharacterServicesComposition
             public Action? Closed { get; set; }
         }
 
-        public bool ChatEnabled { get; set; }
-
         public bool TryStageCommand(ClientSession session, long character, string body, Action<string> answer)
         {
             if (!body.Trim().Equals("!airskip", StringComparison.OrdinalIgnoreCase) ||
@@ -319,15 +317,7 @@ internal sealed partial class CharacterServicesComposition
                     }
                     return 3;
                 }
-                var gap = interpreter.StageGap();
-                if (gap is not null && binding.SkippableScene != state.Scene)
-                {
-                    var hint = ChatEnabled ? " Type !airskip in chat to skip this lesson without its rewards."
-                        : " Chat is disabled. Use Skip Tutorial to leave the introduction.";
-                    session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
-                        Py.Dict(("notify", new PyStr(gap + hint))));
-                }
-                binding.SkippableScene = gap is null ? null : state.Scene;
+                binding.SkippableScene = interpreter.StageGap() is null ? null : state.Scene;
                 Publish(binding, state, interpreter.Signals, attach && !fresh);
                 if (state.Status != 1)
                 {

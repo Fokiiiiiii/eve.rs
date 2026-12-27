@@ -274,10 +274,8 @@ public class SuperWeaponHostTests
         var flying = await DroneHostTests.FlyingWithADroneAsync(rig, minerTypeId: JudgmentDoomsday);
         var route = new SuperWeaponService(rig.Space);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             route.ActivatePointTargetedAsync(flying.Session, flying.Module, 999_999_999, Point(0.6, 0, 0.8), CancellationToken.None).AsTask());
-
-        Assert.Equal("module cannot be activated.", NotifyText(error));
         Assert.Empty(rig.Sim.Heard.OfType<SimActivate>());
     }
 

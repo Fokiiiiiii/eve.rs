@@ -168,10 +168,6 @@ public class ModuleOrderTests
         Assert.Equal("You need an active target to activate that module.", await Said("TARGET_REQUIRED"));
         Assert.Equal("1MN Civilian Afterburner is offline.", await Said("MODULE_NOT_ONLINE"));
         Assert.Equal("You do not have enough capacitor to activate that module.", await Said("NOT_ENOUGH_CAPACITOR"));
-        Assert.Equal("1MN Civilian Afterburner cannot be activated.", await Said("UNSUPPORTED_EFFECT"));
-        // an effect whose body is pending is shown as the same refusal, not as the generic failure
-        Assert.Equal("1MN Civilian Afterburner cannot be activated.", await Said("EFFECT_NOT_IMPLEMENTED"));
-        // a launcher whose group is not run yet names its reason; the client shows the same refusal
         // a cloak the ship cannot take is the client's own UserError, as the client raises it itself (FakeCloaking.PreStartChecks)
         Assert.Equal("CantCloakTooShipUnsuitable", (await RefusedAsync(rig, session, oid, ModuleResult.Refusal("CLOAK_SHIP_UNSUITABLE", 21857, "1MN Civilian Afterburner"))).Name);
         Assert.Equal("CantCloak", (await RefusedAsync(rig, session, oid, ModuleResult.Refusal("CLOAK_DISALLOWED", 21857, "1MN Civilian Afterburner"))).Name);
@@ -183,8 +179,6 @@ public class ModuleOrderTests
         Assert.Equal("An active industrial core is required to activate that module.", await Said("ACTIVE_INDUSTRIAL_CORE_REQUIRED"));
         Assert.Equal("You cannot activate a cloaking device while a module that cannot be deactivated early is still running.", await Said("CLOAK_MODULE_ACTIVE"));
         Assert.Equal("1MN Civilian Afterburner cannot be reactivated yet.", await Said("MODULE_REACTIVATING"));
-        Assert.Equal("1MN Civilian Afterburner cannot be activated.", await Said("DEFENDER_LAUNCHER_NOT_IMPLEMENTED"));
-        Assert.Equal("1MN Civilian Afterburner cannot be activated.", await Said("BOMB_LAUNCHER_NOT_IMPLEMENTED"));
         // the reference's wording (moduleOperation.js): the microwarpdrive is held by a scrambler, and a module too damaged to start says so
         Assert.Equal("That module cannot be activated while you are warp scrambled.", await Said("MICROWARPDRIVE_BLOCKED"));
         Assert.Equal("1MN Civilian Afterburner is too damaged to activate.", await Said("MODULE_INCAPACITATED"));
@@ -197,6 +191,27 @@ public class ModuleOrderTests
         {
             Assert.Equal("DeniedShipChanged", (await RefusedAsync(rig, session, oid, ModuleResult.Refusal(reason))).Name);
         }
+    }
+
+    [Theory]
+    [InlineData("UNSUPPORTED_EFFECT")]
+    [InlineData("EFFECT_NOT_IMPLEMENTED")]
+    [InlineData("MODULE_NOT_PUBLISHED")]
+    [InlineData("UNSUPPORTED_MODULE")]
+    [InlineData("DEFENDER_LAUNCHER_NOT_IMPLEMENTED")]
+    [InlineData("BOMB_LAUNCHER_NOT_IMPLEMENTED")]
+    public void Unsupported_activation_uses_the_generic_rpc_failure_path(string reason)
+    {
+        Assert.Throws<InvalidOperationException>(() => ModuleRefusals.Of(ModuleResult.Refusal(reason), starting: true));
+    }
+
+    [Fact]
+    public void Activating_a_module_while_cloaked_uses_the_clients_activation_error()
+    {
+        var (name, values) = UserError(ModuleRefusals.Of(ModuleResult.Refusal("MODULE_CLOAKED"), starting: true));
+
+        Assert.Equal("DeniedActivateCloaked", name);
+        Assert.Empty(values);
     }
 
     [PgFact]

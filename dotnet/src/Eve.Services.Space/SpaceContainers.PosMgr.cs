@@ -348,9 +348,11 @@ public sealed partial class SpaceContainers
             await RequireTowerAccessUnderLockAsync(call.Session, battery, sight, requireConfigurationRole: false, operation: null,
                 connection, transaction, call.Cancellation).ConfigureAwait(false);
             var state = await _deployed.TowerStateAsync(connection, transaction, moduleId, call.Cancellation).ConfigureAwait(false);
-            if (state is not (TowerOnline or TowerOnlining)) throw BatteryNotOnline();
+            if (state is not (TowerOnline or TowerOnlining)) throw MachoErrors.ThrowUserError("StructureNotControllableUntilOnline",
+                ("item", Py.Tuple(new PyInt(4), new PyInt(battery.TypeId))));
             var holder = await _deployed.BatteryControllerAsync(connection, transaction, moduleId, call.Cancellation).ConfigureAwait(false);
-            if (holder is { } other && other != characterId) throw BatteryControlledByAnotherPilot();
+            if (holder is { } other && other != characterId) throw MachoErrors.ThrowUserError("StructureControlled",
+                ("item", Py.Tuple(new PyInt(4), new PyInt(battery.TypeId))));
             if (holder is null)
                 await _deployed.GrantBatteryControlAsync(connection, transaction, moduleId, characterId, _nowUnixMs(), call.Cancellation).ConfigureAwait(false);
             await transaction.CommitAsync(call.Cancellation).ConfigureAwait(false);
@@ -402,10 +404,6 @@ public sealed partial class SpaceContainers
 
     private static MachoWrappedException BatteryNotControllable() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Only a POS battery can be placed under a pilot's control.")));
-    private static MachoWrappedException BatteryNotOnline() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("A POS battery can only be controlled while it is online.")));
-    private static MachoWrappedException BatteryControlledByAnotherPilot() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("Another pilot already controls this POS battery.")));
 
     private async Task<PyValue> LinkResourcesAsync(ServiceCall call)
     {

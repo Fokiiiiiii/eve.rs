@@ -167,6 +167,11 @@ public sealed partial class WarRegistryService(
         return (Payload(war), AlliesPayload(war), war.DeclaredById, war.AgainstId, [.. war.Allies.Select(ally => ally.AllyId)]);
     }
 
+    internal static PyValue DeclarationPayload(long warId, long declaredById, long againstId, long warHqId,
+        long declaredAt, long startedAt, long billId) =>
+        Payload(new WarsInfoMgrService.WarRecord(warId, declaredById, againstId, declaredAt, startedAt,
+            null, null, null, billId, false, false, null, warHqId, warHqId, 0, 0, 0, [], false));
+
     internal static PyValue Payload(WarsInfoMgrService.WarRecord war) => Py.KeyVal(
         ("warID", InventoryWire.Id(war.WarId)),
         ("declaredByID", InventoryWire.Id(war.DeclaredById)),
@@ -183,8 +188,10 @@ public sealed partial class WarRegistryService(
         ("fightingLegalNotified", new PyInt(war.FightingLegalNotified ? 1 : 0)),
         ("openForAllies", new PyInt(war.OpenForAllies ? 1 : 0)),
         ("createdFromWarID", OptionalId(war.CreatedFromWarId)),
-        ("reasonEnded", OptionalId(war.ReasonEnded)),
-        ("reasonStarted", OptionalId(war.ReasonStarted)),
+        ("canBeRetracted", new PyInt(war.TimeFinished is null && war.Retracted is null ? 1 : 0)),
+        ("noOfAllies", new PyInt(war.Allies.Count)),
+        ("reasonEnded", new PyInt(war.ReasonEnded)),
+        ("reasonStarted", new PyInt(war.ReasonStarted)),
         ("reward", Py.Number(war.Reward)),
         ("allies", AlliesPayload(war)));
 

@@ -628,7 +628,25 @@ public sealed class StructureCompositionTests : IAsyncLifetime
             Assert.Equal(0L, (long)(await relation.ExecuteScalarAsync())!);
             await using (var makeTargetEligible = source.CreateCommand($"INSERT INTO {Schema("EVE_STRUCTURES_SCHEMA")}.structures(structure_id,type_id,solar_system_id,owner_corporation_id,state,destroyed_ms) VALUES (2001,35832,30000142,{target},110,0)"))
                 await makeTargetEligible.ExecuteNonQueryAsync();
-            var declaration = await registry.CallAsync(Call(session,"DeclareWarAgainst",3,new PyInt(target),new PyInt(StructureId)));
+            await using (var emptyWallet = source.CreateCommand($"""
+                INSERT INTO {Schema("EVE_WALLET_SCHEMA")}.balances(owner_id,account_key,isk,plex)
+                VALUES ({Corporation},1000,0,0)
+                ON CONFLICT (owner_id,account_key) DO UPDATE SET isk=0
+                """))
+                await emptyWallet.ExecuteNonQueryAsync();
+            var insufficient = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await registry.CallAsync(Call(session, "DeclareWarAgainst", 3, new PyInt(target), new PyInt(StructureId))));
+            Assert.Equal("NotEnoughMoneyCorp", insufficient.Error.UserErrorMessage);
+            Assert.Equal(0L, (long)(await bill.ExecuteScalarAsync())!);
+            Assert.Equal(0L, (long)(await relation.ExecuteScalarAsync())!);
+
+            await using (var fund = source.CreateCommand($"""
+                INSERT INTO {Schema("EVE_WALLET_SCHEMA")}.balances(owner_id,account_key,isk,plex)
+                VALUES ({Corporation},1000,500000005,0)
+                ON CONFLICT (owner_id,account_key) DO UPDATE SET isk=excluded.isk
+                """))
+                await fund.ExecuteNonQueryAsync();
+            var declaration = await registry.CallAsync(Call(session,"DeclareWarAgainst",4,new PyInt(target),new PyInt(StructureId)));
             static PyValue Field(PyValue row, string name) =>
                 Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args).Entries.Single(entry => entry.Key == new PyStr(name)).Value;
             var warId = Assert.IsType<PyInt>(Field(declaration, "warID")).Value;

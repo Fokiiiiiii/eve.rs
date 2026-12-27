@@ -713,54 +713,56 @@ private static double RelationshipValue(PyValue value)
         var operationKey = callId > 0
             ? $"alliance-war:{allianceId}:{actor}:{call.Session.SessionId}:{callId}"
             : Guid.NewGuid().ToString("N");
-        var result = await store.CreateAllianceWarDeclarationAsync(
-            allianceId,actor,againstId,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,
-            operationKey,
-            async (connection,transaction,billId,token) =>
-            {
-                var target = await store.GetForUpdateAsync(connection,transaction,againstId,token);
-                if (target?.AllianceId is not null)
-                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Wars involving an alliance member must be declared by and against the alliance.")));
-                if (readWarEligibility is null) throw new CorporationError("WAR_DECLARATION_UNAVAILABLE");
-                var eligibility = await readWarEligibility([allianceId,againstId],token);
-                if (!eligibility.GetValueOrDefault(allianceId) || !eligibility.GetValueOrDefault(againstId))
-                    throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Both sides must be eligible for war.")));
-                await WarRegistryService.ValidateDeclarationAsync(relations, store.WarNegotiations, connection,
-                    transaction, allianceId, againstId, declaredAt, token);
-                var attributes = new
+        (long WarId, long BillId, long DueFiletime, bool Replayed) result;
+        try
+        {
+            result = await store.CreateAllianceWarDeclarationAsync(
+                allianceId,actor,againstId,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,
+                operationKey,
+                async (connection,transaction,billId,token) =>
                 {
-                    declaredByCharacterID=actor,
-                    timeDeclared=declaredAt.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    timeStarted=startedAt.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    timeFinished=(string?)null,
-                    retracted=(string?)null,
-                    retractedBy=(long?)null,
-                    billID=billId,
-                    mutual=0,
-                    fightingLegalNotified=0,
-                    openForAllies=0,
-                    createdFromWarID=(long?)null,
-                    warHQID=warHqId,
-                    warHQ=warHqId,
-                    reasonEnded=0,
-                    reasonStarted=0,
-                    reward=0
-                };
-                var change = await relations.SetAsync(connection,transaction,"war",allianceId,againstId,1.0,
-                    "declared",attributes,cancellationToken:token);
-                if (change is not null) return change.RelationId;
-                return (await relations.GetAsync("war",allianceId,againstId,connection,transaction,token,forUpdate:true))?.Id ?? 0;
-            },call.Cancellation);
+                    var target = await store.GetForUpdateAsync(connection,transaction,againstId,token);
+                    if (target?.AllianceId is not null)
+                        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Wars involving an alliance member must be declared by and against the alliance.")));
+                    if (readWarEligibility is null) throw new CorporationError("WAR_DECLARATION_UNAVAILABLE");
+                    var eligibility = await readWarEligibility([allianceId,againstId],token);
+                    if (!eligibility.GetValueOrDefault(allianceId) || !eligibility.GetValueOrDefault(againstId))
+                        throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Both sides must be eligible for war.")));
+                    await WarRegistryService.ValidateDeclarationAsync(relations, store.WarNegotiations, connection,
+                        transaction, allianceId, againstId, declaredAt, token);
+                    var attributes = new
+                    {
+                        declaredByCharacterID=actor,
+                        timeDeclared=declaredAt.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        timeStarted=startedAt.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        timeFinished=(string?)null,
+                        retracted=(string?)null,
+                        retractedBy=(long?)null,
+                        billID=billId,
+                        mutual=0,
+                        fightingLegalNotified=0,
+                        openForAllies=0,
+                        createdFromWarID=(long?)null,
+                        warHQID=warHqId,
+                        warHQ=warHqId,
+                        reasonEnded=0,
+                        reasonStarted=0,
+                        reward=0
+                    };
+                    var change = await relations.SetAsync(connection,transaction,"war",allianceId,againstId,1.0,
+                        "declared",attributes,cancellationToken:token);
+                    if (change is not null) return change.RelationId;
+                    return (await relations.GetAsync("war",allianceId,againstId,connection,transaction,token,forUpdate:true))?.Id ?? 0;
+                },call.Cancellation);
+        }
+        catch (Eve.Wallet.InsufficientFundsException error)
+        {
+            throw CorporationWire.WarDeclarationFundsError(await store.GetAsync(error.OwnerId, call.Cancellation), error);
+        }
         declaredAt = result.DueFiletime - 6_048_000_000_000L;
         startedAt = declaredAt + 864_000_000_000L;
-        var warRecord = Py.KeyVal(
-            ("warID",CorporationWire.Id(result.WarId)),("declaredByID",CorporationWire.Id(allianceId)),
-            ("againstID",CorporationWire.Id(againstId)),
-            ("warHQID",CorporationWire.Id(warHqId)),("warHQ",CorporationWire.Id(warHqId)),("timeDeclared",new PyLong(declaredAt)),
-            ("timeStarted",new PyLong(startedAt)),("timeFinished",PyNone.Instance),("retracted",PyNone.Instance),
-            ("retractedBy",PyNone.Instance),("billID",CorporationWire.Id(result.BillId)),
-            ("mutual",new PyInt(0)),("fightingLegalNotified",new PyInt(0)),("openForAllies",new PyInt(0)),
-            ("allies",new PyDict([])),("createdFromWarID",PyNone.Instance),("reward",Py.Number(0)));
+        var warRecord = WarRegistryService.DeclarationPayload(result.WarId, allianceId, againstId,
+            warHqId, declaredAt, startedAt, result.BillId);
         if (!result.Replayed) CorporationNotificationAdapter.WarChanged(characterSessions,call,allianceId,againstId,warRecord);
         return warRecord;
     }
@@ -2240,7 +2242,7 @@ public sealed class AllianceWarInheritanceWorker(
                     (connection, transaction, billId, cancellationToken) =>
                         CreateInheritedRelationAsync(connection, transaction, job, sourceWar,
                             declaredById, againstId, warHqId, inheritedFinish, billId, operationKey, cancellationToken),
-                    token);
+                    token, chargeDeclarationFee: false);
                 var attrs = BuildInheritedAttributes(job, sourceWar, declaredById, againstId,
                     warHqId, inheritedFinish, result.BillId);
                 CorporationNotificationAdapter.WarChangedBackground(
@@ -2473,34 +2475,18 @@ public sealed class AllianceWarInheritanceWorker(
         return attrs;
     }
 
-    private static Eve.Marshal.PyValue WireWar(
-        long warId, long declaredById, long againstId,
-        System.Text.Json.Nodes.JsonObject attrs)
+    private static PyValue WireWar(long warId, long declaredById, long againstId, System.Text.Json.Nodes.JsonObject attrs)
     {
-        Eve.Marshal.PyValue Id(long? value) => value is { } id ? new Eve.Marshal.PyInt(id) : Eve.Marshal.PyNone.Instance;
-        Eve.Marshal.PyValue Time(string key)
-        {
-            var value = NullableLong(attrs, key);
-            return value is { } filetime ? new Eve.Marshal.PyLong(filetime) : Eve.Marshal.PyNone.Instance;
-        }
-        return Py.KeyVal(
-            ("warID", new Eve.Marshal.PyInt(warId)),
-            ("declaredByID", new Eve.Marshal.PyInt(declaredById)),
-            ("againstID", new Eve.Marshal.PyInt(againstId)),
-            ("warHQID", Id(NullableLong(attrs, "warHQID"))),
-            ("warHQ", Id(NullableLong(attrs, "warHQID") ?? NullableLong(attrs, "warHQ"))),
-            ("timeDeclared", new Eve.Marshal.PyLong(Long(attrs, "timeDeclared"))),
-            ("timeStarted", new Eve.Marshal.PyLong(Long(attrs, "timeStarted"))),
-            ("timeFinished", Time("timeFinished")),
-            ("retracted", Time("retracted")),
-            ("retractedBy", Id(NullableLong(attrs, "retractedBy"))),
-            ("billID", Id(NullableLong(attrs, "billID"))),
-            ("mutual", new Eve.Marshal.PyInt(Bool(attrs, "mutual") ? 1 : 0)),
-            ("fightingLegalNotified", new Eve.Marshal.PyInt(Bool(attrs, "fightingLegalNotified") ? 1 : 0)),
-            ("openForAllies", new Eve.Marshal.PyInt(Bool(attrs, "openForAllies") ? 1 : 0)),
-            ("allies", new Eve.Marshal.PyDict([])),
-            ("createdFromWarID", Id(NullableLong(attrs, "createdFromWarID"))),
-            ("reward", Py.Number(Double(attrs, "reward"))));
+        var allies = ReadWarAllies(System.Text.Json.JsonSerializer.SerializeToElement(attrs));
+        return WarRegistryService.Payload(new WarsInfoMgrService.WarRecord(
+            warId, declaredById, againstId, Long(attrs, "timeDeclared"), Long(attrs, "timeStarted"),
+            NullableLong(attrs, "timeFinished"), NullableLong(attrs, "retracted"), NullableLong(attrs, "retractedBy"),
+            NullableLong(attrs, "billID"), Bool(attrs, "mutual"), Bool(attrs, "openForAllies"),
+            NullableLong(attrs, "createdFromWarID"), NullableLong(attrs, "warHQID"), NullableLong(attrs, "warHQ"),
+            (int)Long(attrs, "reasonEnded"), (int)Long(attrs, "reasonStarted"), Double(attrs, "reward"),
+            [.. allies.Select(ally => new WarsInfoMgrService.AllyInfo(
+                ally.AllianceId, ally.TimeStartedFiletime, ally.TimeFinishedFiletime))],
+            Bool(attrs, "fightingLegalNotified")));
     }
 
     private static AllianceWarAlly? ReadAllianceAlly(System.Text.Json.JsonElement attrs, long allianceId)

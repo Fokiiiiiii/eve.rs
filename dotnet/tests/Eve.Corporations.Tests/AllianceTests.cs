@@ -2178,6 +2178,8 @@ public class AllianceTests
             var (leaver, leaverCorp) = await Founder(rig, "War Leaver", "INHLE");
             var (_, targetCorp) = await Founder(rig, "War Target", "INHTG");
             var alliance = await rig.Store.CreateAllianceAsync(executor, Request, "alliance-war-inheritance");
+            await rig.Transactions.TransferAndCommitAsync(new WalletAccount(executor), new WalletAccount(executorCorp.Id),
+                500_000_000m, 10, "War declaration funding", rig.Now, "alliance-war-inheritance-funding", "test");
             var application = await rig.Store.ApplyToAllianceAsync(leaver, alliance.Id, "Join for war");
             var accepted = await AcceptAllianceApplicationAsync(rig.Store, executor, application);
             rig.Now = accepted.DueMs!.Value;
@@ -2230,6 +2232,7 @@ public class AllianceTests
             Assert.Equal(4, inheritedBill.BillTypeId);
             Assert.Equal(500_000_000m, inheritedBill.AmountIsk);
             Assert.Equal(sourceBill.DueFiletime, inheritedBill.DueFiletime);
+            Assert.DoesNotContain(await rig.Transactions.JournalAsync(leaverCorp.Id), fee => fee.RefTypeId == 49);
             Assert.Equal(["OnWarChanged"], sink.Packets.Select(NotificationName));
 
             await using (var connection = await rig.Source.OpenConnectionAsync())
@@ -2323,6 +2326,8 @@ public class AllianceTests
             var (executor, executorCorp) = await Founder(rig, "Closing War Executor", "CLSWAR");
             var (_, targetCorp) = await Founder(rig, "Closing War Target", "CLSTGT");
             var alliance = await rig.Store.CreateAllianceAsync(executor, Request, "alliance-closure-war");
+            await rig.Transactions.TransferAndCommitAsync(new WalletAccount(executor), new WalletAccount(executorCorp.Id),
+                500_000_000m, 10, "War declaration funding", rig.Now, "alliance-closure-war-funding", "test");
             rig.Store.AllianceAffiliationWriter = static (_, _, _, _, _) => Task.CompletedTask;
 
             var sessions = new Eve.Services.CharacterSessions();
@@ -2420,7 +2425,7 @@ public class AllianceTests
             {
                 await rig.Transactions.TransferAsync(connection, transaction,
                     new Eve.Wallet.WalletAccount(actor,1000), new Eve.Wallet.WalletAccount(executorCorp.Id,1000),
-                    600_000_000m, 17, "Test corporation funding", rig.Now,
+                    1_100_000_000m, 17, "Test corporation funding", rig.Now,
                     $"alliance-war-funding:{actor}", "test_wallet_transfer");
                 await transaction.CommitAsync();
             }
@@ -2489,7 +2494,10 @@ public class AllianceTests
             session.RunAfterResponse();
             Assert.Empty(sink.Packets);
 
+            var executorWallet = new WalletAccount(executorCorp.Id);
+            var beforeDeclaration = await rig.Transactions.AccountBalanceAsync(executorWallet);
             var declaration = Assert.IsType<Eve.Marshal.PyObject>(await service.CallAsync(DeclareCall(targetCorp.Id)));
+            Assert.Equal(beforeDeclaration - 500_000_000m, await rig.Transactions.AccountBalanceAsync(executorWallet));
             Assert.Empty(sink.Packets);
             session.RunAfterResponse();
             Assert.Equal("OnWarChanged", NotificationName(Assert.Single(sink.Packets)));
@@ -2521,6 +2529,9 @@ public class AllianceTests
             session.RunAfterResponse();
             Assert.Single(sink.Packets);
             Assert.Single(await rig.Store.AllianceBillsAsync(alliance.Id));
+            Assert.Equal(beforeDeclaration - 500_000_000m, await rig.Transactions.AccountBalanceAsync(executorWallet));
+            var fee = Assert.Single(await rig.Transactions.JournalAsync(executorCorp.Id), entry => entry.RefTypeId == 49);
+            Assert.Equal((1000, -500_000_000m, (long?)targetCorp.Id), (fee.AccountKey, fee.Amount, fee.ReferenceId));
 
             var balance = await service.CallAsync(new Eve.Services.ServiceCall
             {

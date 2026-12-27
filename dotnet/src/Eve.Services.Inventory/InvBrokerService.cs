@@ -495,6 +495,7 @@ public sealed partial class InvBrokerService(
         return await RowsAsync(delivered.Where(item => item.Flag == ItemFlags.CapsuleerDeliveries), cancellationToken);
     }
 
+    private const int MobileDepotGroup = 1246;
     private const int MobileTractorUnitGroup = 1250;
 
     /// <summary>What is in the bound inventory: the hangar's ships, a ship's fitted modules and cargo, or what a can or a wreck holds.</summary>
@@ -595,8 +596,8 @@ public sealed partial class InvBrokerService(
                 return await RowsAsync(contents.Where(item => item.OwnerId == owner && CharacterShips.IsPosStorageBay(type, item.Flag) &&
                     (storageFlag != ItemFlags.CorpSAG1 || space.MayViewCorporateHangarDivision(session, item.Flag))), cancellationToken);
             }
-            // Older tractors stored their cargo with the same flag as wreck contents.
-            if (statics.Type(container.TypeId)?.GroupId == MobileTractorUnitGroup)
+            // Existing mobile storage may still contain items with the old container flag.
+            if (statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or MobileTractorUnitGroup)
                 return await RowsAsync(contents.Select(item => item.Flag == CharacterShips.ContainerFlag
                     ? item with { Flag = CharacterShips.CargoFlag } : item), cancellationToken);
             return await RowsAsync(contents, cancellationToken);

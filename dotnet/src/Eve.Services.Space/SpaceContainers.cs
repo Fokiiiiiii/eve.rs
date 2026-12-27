@@ -496,7 +496,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
         var wasEmpty = !customs && !maintenanceArray && (await _items.InContainerAsync(containerId, cancellationToken)).Count == 0;
         var containerGroup = _statics.Type(container.TypeId)?.GroupId;
-        var targetFlag = toShip ? destinationFlag ?? CargoFlag : containerGroup == TractorGroup ? CargoFlag : CharacterShips.ContainerFlag;
+        var targetFlag = toShip ? destinationFlag ?? CargoFlag
+            : containerGroup is MobileDepotGroup or TractorGroup ? CargoFlag : ContainerFlag;
         switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
             personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft,
             authorizeMaintenanceArray: maintenanceArray ? (locked, connection, transaction, token) =>
@@ -508,7 +509,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 if (theft is not null && SyncCrimewatchAsync is { } sync)
                     await sync(characterId, CancellationToken.None);
                 if (customs || maintenanceArray || containerGroup is MobileDepotGroup or TractorGroup)
-                    SendContainerItemChanges(session, stacks, containerGroup == TractorGroup ? container.Id : null);
+                    SendContainerItemChanges(session, stacks, containerGroup is MobileDepotGroup or TractorGroup ? container.Id : null);
                 else
                 {
                     await TellMoveAsync(session, shipId, container, toShip, site, wasEmpty, stacks, targetFlag, cancellationToken);
@@ -621,7 +622,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                     await sync(characterId, CancellationToken.None);
                 var containerGroup = _statics.Type(container.TypeId)?.GroupId;
                 if (customs || containerGroup is MobileDepotGroup or TractorGroup)
-                    SendContainerItemChanges(session, stacks, containerGroup == TractorGroup ? container.Id : null);
+                    SendContainerItemChanges(session, stacks, containerGroup is MobileDepotGroup or TractorGroup ? container.Id : null);
                 else
                 {
                     await TellMoveAllAsync(session, shipId, container, site, stacks, flag, cancellationToken);
@@ -666,12 +667,15 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         }
     }
 
-    private void SendContainerItemChanges(ClientSession session, IReadOnlyList<ItemChanged> stacks, long? tractorId = null)
+    private void SendContainerItemChanges(ClientSession session, IReadOnlyList<ItemChanged> stacks, long? mobileStorageId = null)
     {
         foreach (var stack in stacks)
         {
-            var change = stack.PreviousLocationId == tractorId && stack.PreviousFlag == CharacterShips.ContainerFlag
-                ? stack with { PreviousFlag = CargoFlag } : stack;
+            var change = stack;
+            if (stack.PreviousLocationId == mobileStorageId && stack.PreviousFlag == ContainerFlag)
+                change = change with { PreviousFlag = CargoFlag };
+            if (stack.After.LocationId == mobileStorageId && stack.After.Flag == ContainerFlag)
+                change = change with { After = stack.After with { Flag = CargoFlag } };
             ShipNotifications.SendItemChange(session, change, RowOf);
         }
     }

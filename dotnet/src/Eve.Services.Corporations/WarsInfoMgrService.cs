@@ -232,34 +232,7 @@ public sealed partial class WarsInfoMgrService
         war.DeclaredById == id || war.AgainstId == id ||
         war.Allies.Any(ally => ally.AllyId == id && ally.TimeStarted <= now && (ally.TimeFinished is null || ally.TimeFinished > now));
 
-    private static Eve.Marshal.PyValue Payload(WarRecord war)
-    {
-        var allies = new Eve.Marshal.PyDict([.. war.Allies.Select(ally =>
-            new KeyValuePair<Eve.Marshal.PyValue, Eve.Marshal.PyValue>(
-                Number(ally.AllyId),
-                Eve.Services.Py.KeyVal(
-                    ("allyID", Number(ally.AllyId)),
-                    ("timeStarted", Eve.Services.Py.FileTimeLong(ally.TimeStarted)),
-                    ("timeFinished", Time(ally.TimeFinished)))))]);
-
-        return Eve.Services.Py.KeyVal(
-            ("warID", Number(war.WarId)),
-            ("declaredByID", Number(war.DeclaredById)),
-            ("againstID", Number(war.AgainstId)),
-            ("warHQID", OptionalNumber(war.WarHqId)),
-            ("warHQ", OptionalNumber(war.WarHqId)),
-            ("timeDeclared", Eve.Services.Py.FileTimeLong(war.TimeDeclared)),
-            ("timeStarted", Eve.Services.Py.FileTimeLong(war.TimeStarted)),
-            ("timeFinished", Time(war.TimeFinished)),
-            ("retracted", Time(war.Retracted)),
-            ("retractedBy", OptionalNumber(war.RetractedBy)),
-            ("billID", OptionalNumber(war.BillId)),
-            ("mutual", new Eve.Marshal.PyInt(war.Mutual ? 1 : 0)),
-            ("openForAllies", new Eve.Marshal.PyInt(war.OpenForAllies ? 1 : 0)),
-            ("createdFromWarID", OptionalNumber(war.CreatedFromWarId)),
-            ("reward", Eve.Services.Py.Number(war.Reward)),
-            ("allies", allies));
-    }
+    private static PyValue Payload(WarRecord war) => WarRegistryService.Payload(war);
 
     private static Eve.Marshal.PyValue CharacterSelectionPayload(WarRecord war, long characterId)
     {

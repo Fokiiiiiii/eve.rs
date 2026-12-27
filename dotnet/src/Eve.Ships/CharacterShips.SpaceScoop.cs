@@ -103,7 +103,8 @@ public sealed partial class CharacterShips
             foreach (var child in contents)
             {
                 await items.MoveToOwnerAsync(connection, transaction, child.Id, child.OwnerId, containerId, ContainerFlag, cancellationToken);
-                ejectedContents.Add(new ItemMoved(child with { LocationId = containerId, Flag = ContainerFlag }, itemId, child.Flag));
+                var previousFlag = child.Flag == ContainerFlag ? CargoFlag : child.Flag;
+                ejectedContents.Add(new ItemMoved(child with { LocationId = containerId, Flag = ContainerFlag }, itemId, previousFlag));
             }
         }
         else

@@ -204,20 +204,27 @@ public class ProbeScanMathTests
         [.. Assert.IsType<Eve.Marshal.PyTuple>(value).Items.Select(item => Assert.IsType<Eve.Marshal.PyReal>(item).Value)];
 
     [Fact]
-    public async Task The_signal_tracker_tells_the_client_a_hint_inside_the_deviation_and_never_the_signatures_own_place()
+    public async Task The_signal_tracker_exposes_a_stable_hint_and_keeps_unscanned_signature_details_hidden()
     {
         double[] first = [1.5e11, -2.0e10, 3.5e11], second = [-4.0e11, 1.0e9, 7.0e10];
         var scans = new Eve.Services.Space.SpaceProbeScans(null!, null!, null!, null!, null!, null!, () => 0,
             new FixedSites(
-                new ScanTargetSite(7001, 19728, 502, 3, first, 0, true, Code: "ABC-123"),
+                new ScanTargetSite(7001, 19728, 502, 3, first, 0, true, Code: "ABC-123",
+                    DungeonId: 5164, ArchetypeId: 3),
                 new ScanTargetSite(7002, 19728, 502, 3, second, 0, true, Code: "XYZ-987")));
 
         var state = await scans.ReadSignalTrackerSignaturesAsync(30_000_142, CancellationToken.None);
         var again = await scans.ReadSignalTrackerSignaturesAsync(30_000_142, CancellationToken.None);
 
-        double[] Told(Eve.Marshal.PyDict dict, long id) =>
-            Vector(((Eve.Marshal.PyDict)((Eve.Marshal.PyObject)dict.Entries.Single(entry => ((Eve.Marshal.PyLong)entry.Key).Value == id).Value).Args)
-                .Entries.Single(field => ((Eve.Marshal.PyStr)field.Key).Value == "position").Value);
+        Eve.Marshal.PyValue Field(Eve.Marshal.PyDict dict, long id, string name) =>
+            ((Eve.Marshal.PyDict)((Eve.Marshal.PyObject)dict.Entries.Single(
+                entry => entry.Key == new Eve.Marshal.PyLong(id)).Value).Args)
+                .Entries.Single(field => field.Key == new Eve.Marshal.PyStr(name)).Value;
+        double[] Told(Eve.Marshal.PyDict dict, long id) => Vector(Field(dict, id, "position"));
+
+        Assert.Equal(new Eve.Marshal.PyStr("ABC-123"), Field(state, 7001, "targetID"));
+        Assert.Same(Eve.Marshal.PyNone.Instance, Field(state, 7001, "dungeonID"));
+        Assert.Same(Eve.Marshal.PyNone.Instance, Field(state, 7001, "archetypeID"));
         foreach (var (id, place) in new[] { (7001L, first), (7002L, second) })
         {
             var hint = Told(state, id);

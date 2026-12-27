@@ -443,9 +443,12 @@ public sealed partial class CharacterShips
             return nestingRefusal;
         var splits = quantity is { } some && !item.Singleton && some < item.Quantity;
         var moving = splits ? quantity!.Value : item.Quantity;
-        var destinationFlag = toShip ? requestedFlag ?? CargoFlag
-            : statics.Type(container.TypeId) is { GroupId: 448 }
-                ? await items.AuditDepositFlagAsync(connection, transaction, container.Id, cancellationToken) : ContainerFlag;
+        var destinationFlag = toShip ? requestedFlag ?? CargoFlag : statics.Type(container.TypeId)?.GroupId switch
+        {
+            448 => await items.AuditDepositFlagAsync(connection, transaction, container.Id, cancellationToken),
+            1246 or 1250 => CargoFlag,
+            _ => ContainerFlag
+        };
         if (toShip && !IsShipHoldFlag(destinationFlag))
             return new NothingHappened();
         if (toShip && statics.Type(item.TypeId) is { } type

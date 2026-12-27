@@ -1209,10 +1209,10 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         long corporationId,long declaredByCharacterId,long againstId,long? warHqId,long declaredAtFiletime,
         long startedAtFiletime,long dueFiletime,int billTypeId,decimal amount,long creditorId,string operationKey,
         Func<NpgsqlConnection,NpgsqlTransaction,long,CancellationToken,Task<long>> createWar,
-        CancellationToken token = default)
+        CancellationToken token = default, bool chargeDeclarationFee = true)
     {
         var result = await CreateWarDeclarationWithOutcomeAsync(corporationId,declaredByCharacterId,againstId,warHqId,
-            declaredAtFiletime,startedAtFiletime,dueFiletime,billTypeId,amount,creditorId,operationKey,createWar,token);
+            declaredAtFiletime,startedAtFiletime,dueFiletime,billTypeId,amount,creditorId,operationKey,createWar,token,chargeDeclarationFee);
         return (result.WarId,result.BillId);
     }
 
@@ -1220,11 +1220,11 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     private static bool MatchesWarDeclarationFingerprint(string stored, string current, decimal amount, Func<decimal, string> fingerprint) =>
         stored == current || (amount == WarDeclarationFeeIsk && stored == fingerprint(100_000_000m));
 
-    public Task<(long WarId,long BillId,long DueFiletime,bool Replayed)> CreateWarDeclarationWithOutcomeAsync(
+    public async Task<(long WarId,long BillId,long DueFiletime,bool Replayed)> CreateWarDeclarationWithOutcomeAsync(
         long corporationId,long declaredByCharacterId,long againstId,long? warHqId,long declaredAtFiletime,
         long startedAtFiletime,long dueFiletime,int billTypeId,decimal amount,long creditorId,string operationKey,
         Func<NpgsqlConnection,NpgsqlTransaction,long,CancellationToken,Task<long>> createWar,
-        CancellationToken token = default)
+        CancellationToken token = default, bool chargeDeclarationFee = true)
     {
         if (corporationId <= 0 || declaredByCharacterId <= 0 || againstId <= 0 || againstId == corporationId ||
             declaredAtFiletime <= 0 || startedAtFiletime <= declaredAtFiletime || dueFiletime <= declaredAtFiletime ||
@@ -1236,7 +1236,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             corporationId,declaredByCharacterId,againstId,warHqId,billTypeId,amount,creditorId
         });
         var fingerprint = Fingerprint(amount);
-        return WriteAsync(async (connection,tx) =>
+        var (result, settlement) = await WriteAsync(async (connection,tx) =>
         {
             await using var corporation = Command(connection,tx,$"SELECT is_npc,deleted FROM {_schema}.corporations WHERE id=$1 FOR UPDATE",corporationId);
             await using (var reader = await corporation.ExecuteReaderAsync(token))
@@ -1253,7 +1253,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     var priorWarId = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
                     if (priorWarId <= 0 || !MatchesWarDeclarationFingerprint(reader.GetString(2), fingerprint, amount, Fingerprint))
                         throw new CorporationError("CORPORATION_WAR_OPERATION_CONFLICT");
-                    return (priorWarId,priorBillId,reader.GetInt64(3),true);
+                    return ((priorWarId, priorBillId, reader.GetInt64(3), true), (Eve.Wallet.WalletSettlement?)null);
                 }
             }
             await using var insert = Command(connection,tx,$"""
@@ -1267,13 +1267,19 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             var warId = await createWar(connection,tx,billId,token);
             if (warId <= 0)
                 throw new CorporationError("CORPORATION_WAR_DECLARATION_FAILED");
+            var fee = chargeDeclarationFee
+                ? await ChargeWarDeclarationFeeAsync(connection, tx, corporationId, againstId, creditorId,
+                    amount, declaredAtFiletime, billId, token)
+                : null;
             await using var link = Command(connection,tx,$"UPDATE {_schema}.corporation_bills SET war_id=$2 WHERE bill_id=$1",billId,warId);
             if (await link.ExecuteNonQueryAsync(token) != 1)
                 throw new CorporationError("CORPORATION_WAR_DECLARATION_LINK_FAILED");
             if (WarBillDueWriter is { } scheduleWarBill)
                 await scheduleWarBill(connection, tx, billId, dueFiletime, token);
-            return (warId,billId,dueFiletime,false);
+            return ((warId, billId, dueFiletime, false), fee);
         },token);
+        _wallets.AnnounceSettlements(settlement);
+        return result;
     }
 
     public async Task<IReadOnlyList<CorporationBill>> CorporationBillsAsync(long corporationId,CancellationToken token = default)
@@ -1790,7 +1796,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             ? _wallets.AccountBalanceAsync(new Eve.Wallet.WalletAccount(corporationId,accountKey),token)
             : Task.FromResult<decimal?>(null);
 
-    public Task<(long WarId,long BillId,long DueFiletime,bool Replayed)> CreateAllianceWarDeclarationAsync(
+    public async Task<(long WarId,long BillId,long DueFiletime,bool Replayed)> CreateAllianceWarDeclarationAsync(
         long allianceId,long declaredByCharacterId,long againstId,long? warHqId,long declaredAtFiletime,
         long startedAtFiletime,long dueFiletime,int billTypeId,decimal amount,long creditorId,string operationKey,
         Func<NpgsqlConnection,NpgsqlTransaction,long,CancellationToken,Task<long>> createWar,
@@ -1806,7 +1812,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             allianceId,declaredByCharacterId,againstId,warHqId,billTypeId,amount,creditorId
         });
         var fingerprint = Fingerprint(amount);
-        return WriteAsync(async (connection,tx) =>
+        var (result, settlement) = await WriteAsync(async (connection,tx) =>
         {
             var alliance = await AllianceAsync(connection,tx,allianceId,true,token);
             if (alliance is not { Deleted:false })
@@ -1829,7 +1835,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     var priorWarId = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
                     if (priorWarId <= 0 || !MatchesWarDeclarationFingerprint(reader.GetString(2), fingerprint, amount, Fingerprint))
                         throw new CorporationError("ALLIANCE_WAR_OPERATION_CONFLICT");
-                    return (priorWarId,priorBillId,reader.GetInt64(3),true);
+                    return ((priorWarId, priorBillId, reader.GetInt64(3), true), (Eve.Wallet.WalletSettlement?)null);
                 }
             }
             await using var insert = Command(connection,tx,$"""
@@ -1842,14 +1848,18 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             var billId = Convert.ToInt64(await insert.ExecuteScalarAsync(token));
             var warId = await createWar(connection,tx,billId,token);
             if (warId <= 0) throw new CorporationError("ALLIANCE_WAR_DECLARATION_FAILED");
+            var fee = await ChargeWarDeclarationFeeAsync(connection, tx, corporation.Id, againstId, creditorId,
+                amount, declaredAtFiletime, billId, token);
             await using var link = Command(connection,tx,
                 $"UPDATE {_schema}.alliance_bills SET war_id=$2 WHERE bill_id=$1",billId,warId);
             if (await link.ExecuteNonQueryAsync(token) != 1)
                 throw new CorporationError("ALLIANCE_WAR_DECLARATION_LINK_FAILED");
             if (WarBillDueWriter is { } scheduleWarBill)
                 await scheduleWarBill(connection, tx, billId, dueFiletime, token);
-            return (warId,billId,dueFiletime,false);
+            return ((warId, billId, dueFiletime, false), fee);
         },token);
+        _wallets.AnnounceSettlements(settlement);
+        return result;
     }
 
     public Task<(long WarId, long BillId, bool Replayed)> CreateInheritedAllianceWarAsync(
@@ -2010,6 +2020,14 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     private const int AllianceMaintenanceBillTypeId = 5;
     private const int WarDeclarationBillTypeId = 4;
     private const int WarFeeJournalRefType = 49;
+
+    private Task<Eve.Wallet.WalletSettlement> ChargeWarDeclarationFeeAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long payerId, long defenderId,
+        long creditorId, decimal amount, long declaredAtFiletime, long billId, CancellationToken token) =>
+        _wallets.AdjustAsync(connection, transaction, new Eve.Wallet.WalletAccount(payerId), -amount,
+            creditorId, WarFeeJournalRefType, "War declaration fee",
+            declaredAtFiletime / 10_000L - EveFiletimeEpochOffsetMs, $"war-declaration-fee:{billId}",
+            "war_declaration", token, referenceId: defenderId);
     private const long AllianceMaintenanceFeePerCorporation = 2_000_000L;
     private const long AllianceMaintenancePeriodFiletime = 30L * 24 * 60 * 60 * 10_000_000;
     private const long EveFiletimeEpochOffsetMs = 11_644_473_600_000L;

@@ -67,9 +67,21 @@ public static class CorporationWire
             (app.ValueKind == System.Text.Json.JsonValueKind.False || app.ValueKind == System.Text.Json.JsonValueKind.Number && app.GetInt32() == 0) ? 0 : 1)),
     ];
 
-    internal static PyValue Division(Corporation c,int index) =>
+    internal static PyValue Division(Corporation c,int index,string? defaultName = null) =>
         c.Settings.TryGetProperty("divisionNames",out var names) && names.TryGetProperty(index.ToString(),out var name)
-            ? new PyStr(name.GetString() ?? "") : new PyStr(index <= 7 ? $"Division {index}" : $"Wallet Division {index-7}");
+            ? new PyStr(name.GetString() ?? "") : new PyStr(defaultName ?? (index <= 7 ? $"Division {index}" : $"Wallet Division {index-7}"));
+
+    internal static MachoWrappedException WarDeclarationFundsError(
+        Corporation? payer, Eve.Wallet.InsufficientFundsException error)
+    {
+        var division = payer is not null && Division(payer, 8, "Master Wallet") is PyStr { Value.Length: > 0 } name
+            ? name : new PyStr("Master Wallet");
+        return MachoErrors.ThrowUserError("NotEnoughMoneyCorp",
+            ("owner", new PyStr(payer?.Name ?? error.OwnerId.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            ("division", division),
+            ("amount", Py.Number((double)CorporationStore.WarDeclarationFeeIsk)),
+            ("balance", Py.Number((double)(error.AvailableBalance ?? 0m))));
+    }
 
     internal static PyValue ShareCount(decimal shares) => shares <= long.MaxValue
         ? new PyInt((long)shares) : new PyBigInteger(new System.Numerics.BigInteger(shares));

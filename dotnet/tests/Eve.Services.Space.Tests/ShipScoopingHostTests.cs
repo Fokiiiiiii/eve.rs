@@ -138,22 +138,27 @@ public sealed class ShipScoopingHostTests
         Assert.Equal("OnItemsChanged", Assert.Single(Events.Of(session)).Name);
     }
 
-    [PgFact]
-    public async Task ScoopToMobileDepotHold_ejects_contents_to_a_persisted_space_can_before_notifying_the_scooped_depot()
+    [PgTheory]
+    [InlineData("Mobile Depot", "mobile_depot", "Scoop", CharacterShips.CargoFlag)]
+    [InlineData("Mobile Depot", "mobile_depot", "ScoopToMobileDepotHold", 176)]
+    [InlineData("Mobile Tractor Unit", "mobile_tractor_unit", "Scoop", CharacterShips.CargoFlag)]
+    public async Task Mobile_storage_lists_legacy_and_new_cargo_then_ejects_both_on_scoop(
+        string group, string kind, string method, int holdFlag)
     {
         await using var rig = await Rig.CreateAsync();
         rig.UseShipInventoryService();
-        var depotType = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"]))
-            .First(type => type.Name == "Mobile Depot");
+        var depotType = (await rig.Statics.TypesInGroupsAsync([group])).First(type => type.Name == group);
         var (session, bound, systemId, characterId, shipId) = await MakeSpacePilotAsync(rig, shipTypeId: 77114);
         var depotId = await MakeSpaceContainerItemAsync(rig, characterId, shipId, systemId, depotType.TypeId, null);
-        const int oldContentFlag = 5;
         long contentId;
+        long newContentId;
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             contentId = await rig.Items.CreateAsync(connection, transaction,
-                new NewItem(34, characterId, depotId, oldContentFlag, 3, Singleton: false));
+                new NewItem(34, characterId, depotId, CharacterShips.ContainerFlag, 3, Singleton: false));
+            newContentId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(35, characterId, shipId, CharacterShips.CargoFlag, 2, Singleton: false));
             var depotSpace = (await rig.SpaceItems.GetAsync(connection, transaction, depotId))!;
             var character = await rig.Characters.GetAsync(characterId) ?? throw new InvalidOperationException("Test pilot is missing.");
             await rig.SpaceItems.SaveAsync(connection, transaction, depotSpace with
@@ -163,14 +168,29 @@ public sealed class ShipScoopingHostTests
                 AllianceId = character.AllianceId ?? 0,
             });
             await rig.Deployed.SaveAsync(connection, transaction, new DeployedRecord(
-                depotId, "mobile_depot", systemId, "Mobile Depot", depotType.TypeId, depotType.GroupId,
+                depotId, kind, systemId, group, depotType.TypeId, depotType.GroupId,
                 [0, 0, 0], 50, characterId, checked((int)character.CorporationId), checked((int)(character.AllianceId ?? 0)),
                 shipId, rig.Now + 86_400_000));
             await transaction.CommitAsync();
         }
+        async Task<string> OpenInventory() => Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null,
+            [new PyLong(depotId), new PyInt(0)]));
+        var cargo = Eve.Services.Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
+        var inv = await OpenInventory();
+        Assert.Equal(newContentId, Events.Number(await rig.InventoryCallAsync(session, "Add", inv,
+            [new PyLong(newContentId), new PyLong(shipId)], cargo)));
+        Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(newContentId))!.Flag);
+        var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", await OpenInventory(), [], cargo));
+        Assert.Equal(new[] { contentId, newContentId }.Order(),
+            rows.Items.Select(row => Events.Number(Assert.IsType<PyPackedRow>(row).Values[0])).Order());
+        Assert.All(rows.Items.Cast<PyPackedRow>(), row =>
+        {
+            Assert.Equal(depotId, Events.Number(row.Values[3]));
+            Assert.Equal((long)CharacterShips.CargoFlag, Events.Number(row.Values[4]));
+        });
         Events.Of(session);
 
-        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "ScoopToMobileDepotHold", new PyLong(depotId)));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, method, new PyLong(depotId)));
 
         var ejected = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId != depotId);
         var can = (await rig.Items.GetAsync(ejected.WreckId))!;
@@ -181,14 +201,15 @@ public sealed class ShipScoopingHostTests
             (can.OwnerId, can.LocationId, can.Flag, can.Quantity));
         Assert.Equal((can.Id, CharacterShips.ContainerFlag, characterId, 3L),
             (content.LocationId, content.Flag, content.OwnerId, content.Quantity));
-        Assert.Equal((characterId, shipId, 176), (depot.OwnerId, depot.LocationId, depot.Flag));
+        Assert.Equal(can.Id, (await rig.Items.GetAsync(newContentId))!.LocationId);
+        Assert.Equal((characterId, shipId, holdFlag), (depot.OwnerId, depot.LocationId, depot.Flag));
         Assert.Equal((systemId, shipId, rig.Now + 7_200_000),
             (canSpace.SolarSystemId, canSpace.LauncherId, canSpace.ExpiresAtMs));
         Assert.Null(await rig.SpaceItems.GetAsync(depotId));
         Assert.Null(await rig.Deployed.GetAsync(depotId));
 
         var notifications = Events.Of(session);
-        Assert.Equal(["OnItemsChanged", "OnItemsChanged", "OnItemsChanged"], notifications.Select(e => e.Name));
+        Assert.Equal(["OnItemsChanged", "OnItemsChanged", "OnItemsChanged", "OnItemsChanged"], notifications.Select(e => e.Name));
         Assert.Contains(rig.Sim.Heard.OfType<SimRemoveDeployed>(), removal => removal.DeployableId == depotId);
         Assert.Equal(ejected.Position, canSpace.Position);
         Assert.Equal(ejected.Direction, canSpace.Direction);

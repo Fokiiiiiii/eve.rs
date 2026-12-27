@@ -163,10 +163,13 @@ public sealed class WarsInfoMgrServiceTests
     {
         await using var corporationRig = await Rig.CreateAsync();
         await using var relationRig = await WarRig.CreateAsync();
-        var founder = await corporationRig.CharacterAsync("War Persistence Founder");
+        var founder = await corporationRig.CharacterAsync("War Persistence Founder", 200_000_000m);
         var defender = await corporationRig.CharacterAsync("War Persistence Defender");
         var corporation = await corporationRig.Store.CreateAsync(founder,new("War Persistence Works","WPR","","",0.05m),"corp-war-persistence");
         var target = await corporationRig.Store.CreateAsync(defender,new("War Persistence Target","WPT","","",0.05m),"corp-war-persistence-target");
+        await corporationRig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corporation.Id), 100_000_000m, 10, "War fee funding",
+            corporationRig.Now, "war-persistence-funding", "test");
         var declaredAt = Assert.IsType<PyLong>(CorporationWire.Time(corporationRig.Now)).Value;
         var startedAt = declaredAt+864_000_000_000L;
         var created = await corporationRig.Store.CreateWarDeclarationAsync(
@@ -4922,7 +4925,7 @@ public class CorporationProtocolTests
     public async Task Corporation_war_replay_keeps_original_times_and_does_not_renotify()
     {
         await using var rig = await Rig.CreateAsync();
-        var founder = await rig.CharacterAsync("Replay War Founder");
+        var founder = await rig.CharacterAsync("Replay War Founder", 600_000_000m);
         var defender = await rig.CharacterAsync("Replay War Defender");
         var corp = await rig.Store.CreateAsync(founder,new("Replay War Works","RWRK","","",0.05m),"replay-war");
         var target = await rig.Store.CreateAsync(defender,new("Replay Target","RTGT","","",0.05m),"replay-war-target");
@@ -4947,6 +4950,16 @@ public class CorporationProtocolTests
         {
             Session=session,Method="DeclareWarAgainst",Args=[new PyInt(target.Id),new PyInt(60000001)],CallId=new PyInt(9911)
         };
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(DeclareCall()).AsTask());
+        Assert.Equal("NotEnoughMoneyCorp", denied.Error.UserErrorMessage);
+        Assert.Empty(await rig.Store.CorporationBillsAsync(corp.Id));
+        Assert.DoesNotContain(await rig.Transactions.JournalAsync(corp.Id), entry => entry.RefTypeId == 49);
+        session.RunAfterResponse();
+        Assert.Empty(sink.Packets);
+
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corp.Id), 500_000_005m, 10, "War fee funding", rig.Now,
+            "replay-war-funding", "test");
         var first = Assert.IsType<PyObject>(await service.CallAsync(DeclareCall()));
         session.RunAfterResponse();
         Assert.Single(sink.Packets);
@@ -4956,15 +4969,25 @@ public class CorporationProtocolTests
         Assert.Equal(Field(first,"timeDeclared"),Field(replay,"timeDeclared"));
         Assert.Equal(Field(first,"timeStarted"),Field(replay,"timeStarted"));
         Assert.Single(sink.Packets);
-        Assert.Equal(1,created);
-        Assert.Single(await rig.Store.CorporationBillsAsync(corp.Id));
+        Assert.Equal(2, created); // The first attempt reached the relation writer before its transaction rolled back.
+        var bill = Assert.Single(await rig.Store.CorporationBillsAsync(corp.Id));
+        Assert.False(bill.Paid);
+        Assert.Equal(Field(first, "billID"), Py.Number(bill.BillId));
+        Assert.Equal(5m, await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(corp.Id)));
+        var fee = Assert.Single(await rig.Transactions.JournalAsync(corp.Id), entry => entry.RefTypeId == 49);
+        Assert.Equal((1000, -500_000_000m, 5m, (long?)target.Id),
+            (fee.AccountKey, fee.Amount, fee.Balance, fee.ReferenceId));
+        Assert.Equal(new PyInt(1), Field(first, "canBeRetracted"));
+        Assert.Equal(new PyInt(0), Field(first, "reasonEnded"));
+        Assert.Equal(new PyInt(0), Field(first, "reasonStarted"));
+        Assert.Equal(new PyInt(0), Field(first, "noOfAllies"));
     }
 
     [PgFact]
     public async Task Corp_registry_declare_war_persists_a_bill_and_replays_by_call_id()
     {
         await using var rig = await Rig.CreateAsync();
-        var founder = await rig.CharacterAsync("War Founder");
+        var founder = await rig.CharacterAsync("War Founder", 200_000_000m);
         var defender = await rig.CharacterAsync("War Defender");
         var corp = await rig.Store.CreateAsync(founder,new("War Works","WAR","","",0.05m),"corp-war");
         var target = await rig.Store.CreateAsync(defender,new("Defender Works","DEF","","",0.05m),"corp-war-target");
@@ -5026,6 +5049,9 @@ public class CorporationProtocolTests
         Assert.Equal(1000125,received.CreditorId);
 
         var declaredAt = 1_337_000_000_000_000_000L;
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corp.Id), 100_000_000m, 10, "War fee funding", rig.Now,
+            "war-declare-pg-funding", "test");
         var requestKey = "war-declare-pg-retry";
         var first = await rig.Store.CreateWarDeclarationAsync(corp.Id,founder,target.Id,60000001,declaredAt,
             declaredAt+864_000_000_000L,declaredAt+6_048_000_000_000L,4,100_000_000m,1000125,requestKey,
@@ -5094,9 +5120,12 @@ public class CorporationProtocolTests
     {
         await using var rig = await Rig.CreateAsync();
         await rig.SeedNpcCorporationAsync(1000125);
-        var founder = await rig.CharacterAsync("War Bill Founder",200_000_000m);
+        var founder = await rig.CharacterAsync("War Bill Founder",300_000_000m);
         var corp = await rig.Store.CreateAsync(founder,new("War Bill Works","WBILL","","",0.05m),"corp-war-bill");
         var nowFiletime = Assert.IsType<PyLong>(CorporationWire.Time(rig.Now)).Value;
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corp.Id), 100_000_000m, 10, "War fee funding", rig.Now,
+            "war-bill-declaration-funding", "test");
         var declaration = await rig.Store.CreateWarDeclarationAsync(corp.Id,founder,98000002,null,nowFiletime,
             nowFiletime+864_000_000_000L,nowFiletime+6_048_000_000_000L,4,100_000_000m,1000125,"war-bill-payment",
             static (_,_,_,_) => Task.FromResult(9001L));
@@ -5133,19 +5162,24 @@ public class CorporationProtocolTests
         Assert.Empty(await rig.Store.CorporationBillsAsync(corp.Id));
         Assert.Equal(0m,await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(corp.Id,1000)));
         Assert.Equal(100_000_000m,await rig.Transactions.AccountBalanceAsync(new Eve.Wallet.WalletAccount(1000125,1000)));
-        var warFee = Assert.Single(await rig.Transactions.JournalAsync(corp.Id), entry => entry.RefTypeId == 49);
-        Assert.Equal(1_000_125L, warFee.CounterpartyId);
-        Assert.Equal((long?)98_000_002L, warFee.ReferenceId);
+        var warFees = (await rig.Transactions.JournalAsync(corp.Id)).Where(entry => entry.RefTypeId == 49).ToArray();
+        Assert.Equal(2, warFees.Length);
+        Assert.All(warFees, fee =>
+        {
+            Assert.Equal(1_000_125L, fee.CounterpartyId);
+            Assert.Equal((long?)98_000_002L, fee.ReferenceId);
+        });
 
         await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(1000125),
-            new Eve.Wallet.WalletAccount(corp.Id, 1000), 1_000_000m, 10, "War bill funding", rig.Now,
+            new Eve.Wallet.WalletAccount(corp.Id, 1000), 2_000_000m, 10, "War bill funding", rig.Now,
             "war-bill-background-funding", "test");
         var automaticBill = await rig.Store.CreateWarDeclarationAsync(corp.Id, founder, 98_000_003, null, nowFiletime,
             nowFiletime + 864_000_000_000L, nowFiletime + 6_048_000_000_000L, 4, 1_000_000m, 1000125,
             "war-bill-background-payment", static (_, _, _, _) => Task.FromResult(9002L));
         Assert.True(await rig.Store.PayCorporationWarBillAsync(automaticBill.BillId, corp.Id, 1000, rig.Now));
-        var automaticFee = Assert.Single(await rig.Transactions.JournalAsync(corp.Id),
-            entry => entry.RefTypeId == 49 && entry.ReferenceId == 98_000_003);
-        Assert.Equal(1_000_125L, automaticFee.CounterpartyId);
+        var automaticFees = (await rig.Transactions.JournalAsync(corp.Id))
+            .Where(entry => entry.RefTypeId == 49 && entry.ReferenceId == 98_000_003).ToArray();
+        Assert.Equal(2, automaticFees.Length);
+        Assert.All(automaticFees, fee => Assert.Equal(1_000_125L, fee.CounterpartyId));
     }
 }

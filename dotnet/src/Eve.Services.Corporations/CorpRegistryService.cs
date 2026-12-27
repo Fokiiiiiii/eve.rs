@@ -2099,24 +2099,24 @@ private static int MemberFieldInteger(PyValue value)
           var operationKey = callId > 0
               ? $"corporation-war:{corporation.Id}:{actor}:{call.Session.SessionId}:{callId}"
               : Guid.NewGuid().ToString("N");
-          var result = await declareWar(new CorpWarDeclarationRequest(
-              corporation.Id,actor,againstId.Value,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,operationKey),
-              call.Cancellation);
+          CorpWarDeclarationResult result;
+          try
+          {
+              result = await declareWar(new CorpWarDeclarationRequest(
+                  corporation.Id,actor,againstId.Value,warHqId,declaredAt,startedAt,dueAt,4,CorporationStore.WarDeclarationFeeIsk,1_000_125,operationKey),
+                  call.Cancellation);
+          }
+          catch (Eve.Wallet.InsufficientFundsException error)
+          {
+              throw CorporationWire.WarDeclarationFundsError(corporation, error);
+          }
           if (result.DueFiletime > 0)
           {
               declaredAt = result.DueFiletime - 6_048_000_000_000L;
               startedAt = declaredAt + 864_000_000_000L;
           }
-          var warRecord = Py.KeyVal(
-              ("warID",CorporationMaskValue(result.WarId)),("declaredByID",new PyInt(corporation.Id)),
-              ("againstID",new PyInt(againstId.Value)),
-              ("warHQID",warHqId is { } hq ? CorporationMaskValue(hq) : PyNone.Instance),
-              ("warHQ",warHqId is { } headquarters ? CorporationMaskValue(headquarters) : PyNone.Instance),
-              ("timeDeclared",new PyLong(declaredAt)),("timeStarted",new PyLong(startedAt)),
-              ("timeFinished",PyNone.Instance),("retracted",PyNone.Instance),("retractedBy",PyNone.Instance),
-              ("billID",CorporationMaskValue(result.BillId)),("mutual",new PyInt(0)),
-              ("fightingLegalNotified",new PyInt(0)),("openForAllies",new PyInt(0)),
-              ("allies",new PyDict([])),("createdFromWarID",PyNone.Instance),("reward",Py.Number(0)));
+          var warRecord = WarRegistryService.DeclarationPayload(result.WarId, corporation.Id, againstId.Value,
+              hqId, declaredAt, startedAt, result.BillId);
           if (!result.Replayed) CorporationNotificationAdapter.WarChanged(characterSessions,call,corporation.Id,againstId.Value,warRecord);
           return warRecord;
       }

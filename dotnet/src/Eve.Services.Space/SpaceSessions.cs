@@ -1678,7 +1678,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
-                    Interlocked.Exchange(ref failedPilot.PendingGateJump, null);
+                    if (Interlocked.Exchange(ref failedPilot.PendingGateJump, null)?.Toll is { } toll)
+                        Background(() => RefundTollAsync(toll, CancellationToken.None));
                     _log?.Invoke($"the simulation refused arrival of session {failedJump.SessionId}: {failedJump.Reason}");
                     break;
                 case SimRefused { Command: SimCommands.ConduitJump, Reason: "DESTINATION_UNAVAILABLE" } failedConduit
@@ -1945,20 +1946,29 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             }
             Background(async () =>
             {
-                var home = _stations.Get(pilot.Session.GetInt("stationid2") ?? pilot.UndockedFrom);
-                if (home?.SolarSystemId != pilot.SolarSystemId)
-                    home = _stations.All.FirstOrDefault(station => station.SolarSystemId == pilot.SolarSystemId) ?? home;
-                if (home is null && await _ships.LoadAsync(pilot.CharacterId, CancellationToken.None) is { } snapshot)
-                    home = _stations.Get(snapshot.Character.StationId) ?? _stations.Get(snapshot.Character.HomeStationId);
-                if (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) || !ReferenceEquals(current, pilot))
-                    return;
-                if (home is null)
+                try
                 {
-                    pilot.Session.Close();
-                    return;
+                    var home = _stations.Get(pilot.Session.GetInt("stationid2") ?? pilot.UndockedFrom);
+                    if (home?.SolarSystemId != pilot.SolarSystemId)
+                        home = _stations.All.FirstOrDefault(station => station.SolarSystemId == pilot.SolarSystemId) ?? home;
+                    if (home is null && await _ships.LoadAsync(pilot.CharacterId, CancellationToken.None) is { } snapshot)
+                        home = _stations.Get(snapshot.Character.StationId) ?? _stations.Get(snapshot.Character.HomeStationId);
+                    if (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) || !ReferenceEquals(current, pilot))
+                        return;
+                    if (home is null)
+                    {
+                        pilot.Session.Close();
+                        return;
+                    }
+                    _log?.Invoke($"the simulation was lost: docking character {pilot.CharacterId} at station {home.Id}");
+                    await FinishDockingAsync(pilot, home.Id, null, (home.SolarSystemId, home.ConstellationId, home.RegionId));
                 }
-                _log?.Invoke($"the simulation was lost: docking character {pilot.CharacterId} at station {home.Id}");
-                await FinishDockingAsync(pilot, home.Id, null, (home.SolarSystemId, home.ConstellationId, home.RegionId));
+                finally
+                {
+                    if (Volatile.Read(ref pilot.PendingGateJump) is not null &&
+                        _pilots.TryGetValue((ulong)pilot.Session.SessionId, out var remaining) && ReferenceEquals(remaining, pilot))
+                        pilot.Session.Close();
+                }
             });
         }
     }

@@ -202,7 +202,7 @@ internal sealed partial class CharacterServicesComposition
     private MilestoneMgrService? milestoneMgr;
     private MilestoneMgrService MilestoneManager => milestoneMgr ??= new MilestoneMgrService(
         new Eve.Characters.LoginMilestoneStore(source, characterSchema, economyWallets),
-        foundations.LocalTimers, now, () => Environment.TickCount64);
+        foundations.LocalTimers, now, milestoneElapsedMs ?? (() => Environment.TickCount64));
 
     /// <summary>The achievement tracker of each character (the characters schema).</summary>
     private Eve.Services.Skills.SkillBoosterLapse boosterLapse = default!;

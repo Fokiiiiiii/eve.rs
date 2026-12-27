@@ -236,7 +236,8 @@ internal static class HostComposition
                 receiveIndustryCostIndexCache: cache => industryCostIndexCache = cache,
                 receiveModGame: game => modGame = game,
                 raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts,
-                receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos, catalogs: settings.Catalogs);
+                receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos, catalogs: settings.Catalogs,
+                milestoneElapsedMs: clockOverride);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);

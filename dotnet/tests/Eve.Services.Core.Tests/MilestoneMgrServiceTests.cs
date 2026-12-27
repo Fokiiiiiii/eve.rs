@@ -130,6 +130,34 @@ public sealed class MilestoneMgrServiceTests
     }
 
     [Fact]
+    public async Task Disconnect_saves_only_the_time_since_the_periodic_checkpoint_in_addition_to_the_saved_total()
+    {
+        var store = new Store();
+        long elapsed = 0;
+        var waits = Channel.CreateUnbounded<TaskCompletionSource>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timers = ControlledTimers(waits);
+        var service = new MilestoneMgrService(store, timers, () => 0, () => elapsed);
+        var session = new ClientSession { UserId = Account, CharacterId = Pilot };
+        await LogOn(service, session);
+        _ = await store.Writes.Reader.ReadAsync(timeout.Token);
+
+        elapsed = 60_000;
+        (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
+        Assert.Equal(new LoginMilestoneStore.Progress(60_000, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
+        var nextCheckpoint = await waits.Reader.ReadAsync(timeout.Token);
+
+        elapsed += 12_345;
+        await service.OnSessionDisconnectedAsync(session);
+        await service.OnCharacterLeavingAsync(session, Pilot, default);
+        nextCheckpoint.TrySetResult();
+
+        Assert.Equal(new LoginMilestoneStore.Progress(72_345, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
+        Assert.False(store.Writes.Reader.TryRead(out _));
+        Assert.Equal(0, timers.Count);
+    }
+
+    [Fact]
     public async Task Failed_logoff_write_retries_offline_using_the_original_cutoff()
     {
         var store = new Store();

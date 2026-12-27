@@ -3947,8 +3947,8 @@ public class SpaceServiceTests
     private const long NextGate = 50016839;
     private const int NextSystem = 30100034;
 
-    private static Task<PyValue> JumpAsync(Rig rig, ClientSession session, string oid, long ship) =>
-        rig.BeyonceCallAsync(session, "CmdStargateJump", oid, new PyInt((int)Gate), new PyInt((int)NextGate), new PyLong(ship));
+    private static Task<PyValue> JumpAsync(Rig rig, ClientSession session, string oid, long ship, long gate = Gate, long destinationGate = NextGate) =>
+        rig.BeyonceCallAsync(session, "CmdStargateJump", oid, new PyInt((int)gate), new PyInt((int)destinationGate), new PyLong(ship));
 
     private static void AssertJumpReturnsNone(PyValue value) => Assert.Equal(PyNone.Instance, value);
 
@@ -3980,10 +3980,24 @@ public class SpaceServiceTests
         Assert.Equal(180, Id(queue.Args[4]));
         Assert.True(rig.Space.IsInSpace(session), "the ship has not left yet");
 
-        // asking again does not queue the pilot twice
-        await JumpAsync(rig, session, oid, character.ShipId);
-        var again = Events.Of(session).Single(e => e.Name == "OnJumpQueueUpdate");
+        var pending = await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId));
+        Assert.Equal("CustomInfo", pending.Error.UserErrorMessage);
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.Jump);
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnJumpQueueUpdate");
+
+        var from = (int)session.GetInt("solarsystemid2")!.Value;
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(NextSystem, session.GetInt("solarsystemid2"));
+        Events.Of(session);
+
+        oid = await rig.BindBeyonceAsync(session);
+        rig.Sim.JumpAnswer = new CommandReply(true, 0, null, null, from, Gate);
+        AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId, NextGate, Gate));
+        var again = Assert.Single(Events.Of(session), e => e.Name == "OnJumpQueueUpdate");
+        Assert.Equal(from, Id(again.Args[0]));
         Assert.Equal([character.CharacterId], ((PyTuple)again.Args[2]).Items.Select(Id));
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.Jump));
     }
 
     [PgFact]
@@ -4082,7 +4096,7 @@ public class SpaceServiceTests
         var toll = new Eve.Universe.AlignmentToll(0.015, 1.1, -100_000, 10_000, 0.0, [500011, 500010]);
         rig.Space.GateRules = new Eve.Services.Space.Gates.GateRules(
             new Dictionary<long, int>(), new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<long, long>(),
-            new Dictionary<long, int> { [Gate] = 77918 }, new Dictionary<int, Eve.Universe.AlignmentToll> { [77918] = toll });
+            new Dictionary<long, int> { [Gate] = 77918, [NextGate] = 77918 }, new Dictionary<int, Eve.Universe.AlignmentToll> { [77918] = toll });
         var charges = new List<(long Character, decimal Amount, string Key)>();
         var refunds = new List<(long Character, decimal Amount, string Key)>();
         var payable = true;
@@ -4105,19 +4119,30 @@ public class SpaceServiceTests
         Assert.StartsWith("gate-toll:", charges[0].Key);
         Assert.Contains(rig.Sim.Heard, m => m is SimCommand { Code: SimCommands.Jump });
 
-        // a jump the simulation refuses gets the toll back under its refund key
+        var from = (int)session.GetInt("solarsystemid2")!.Value;
+        rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(NextSystem, session.GetInt("solarsystemid2"));
+        Assert.Empty(refunds);
+        oid = await rig.BindBeyonceAsync(session);
+
+        // A jump the simulation refuses gets the toll back under its refund key.
         charges.Clear();
         rig.Sim.JumpAnswer = new CommandReply(false, 0, "TOO_FAR_FROM_STARGATE");
-        await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId));
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId, NextGate, Gate));
+        Assert.Equal("CustomInfo", refused.Error.UserErrorMessage);
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.Jump));
         Assert.Single(charges);
         Assert.Single(refunds);
         Assert.Equal((character.CharacterId, 10_000m, charges[0].Key + ":refund"), refunds[0]);
     }
 
     [PgTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Restart_refunds_a_gate_toll_once_only_when_arrival_did_not_commit(bool arrived)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task Restart_refunds_a_gate_toll_once_only_when_arrival_did_not_commit(bool arrived, bool refused, bool simulationLost)
     {
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
@@ -4146,13 +4171,37 @@ public class SpaceServiceTests
             Assert.Equal(NextSystem, (await rig.Items.GetAsync(character.ShipId))!.LocationId);
         }
 
+        if (refused)
+        {
+            var failure = new SimRefused((ulong)session.SessionId, SimCommands.Jump, "DESTINATION_UNAVAILABLE");
+            rig.Sim.Say(failure);
+            rig.Sim.Say(failure);
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(before, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
+            Assert.False(session.IsClosed);
+            Assert.Equal(from, session.GetInt("solarsystemid2"));
+
+            AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));
+            rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(NextSystem, session.GetInt("solarsystemid2"));
+        }
+
+        if (simulationLost)
+        {
+            rig.Sim.Lose();
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(Rig.Station, session.GetInt("stationid"));
+            Assert.False(rig.Space.IsInSpace(session));
+        }
+
         await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema);
         Eve.Host.CharacterServicesComposition.WireGateTolls(rig.Space, rig.Source, rig.WalletTransactions, restarted);
         rig.Now += 120_000;
         await restarted.RunDueAsync();
         await restarted.RunDueAsync();
-        Assert.Equal(arrived ? before - 10_000m : before, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
-        if (!arrived)
+        Assert.Equal(arrived || refused ? before - 10_000m : before, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
+        if (!arrived && !refused)
         {
             rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
             await rig.Space.QuiesceAsync();
@@ -4779,6 +4828,30 @@ public class SpaceServiceTests
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
         Assert.False(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
+    public async Task Simulation_loss_closes_a_pilots_session_when_a_pending_gate_jump_cannot_be_recovered_by_docking()
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var lifetime = rig;
+        await InSpaceAsync(rig, session);
+        var oid = await rig.BindBeyonceAsync(session);
+        AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));
+
+        // The ship was already moved in storage, so the docking transition refuses it.
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveAsync(connection, transaction, character.ShipId, Rig.Station, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+        }
+
+        rig.Sim.Lose();
+        await rig.Space.QuiesceAsync();
+
+        Assert.True(session.IsClosed);
     }
 
     [PgFact]

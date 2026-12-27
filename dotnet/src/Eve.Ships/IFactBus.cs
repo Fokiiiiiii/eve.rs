@@ -8,7 +8,7 @@ namespace Eve.Ships;
 /// </summary>
 public interface IFactBus
 {
-    Task PublishInTransactionAsync(
+    Task<long> PublishInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string topic, object payload, string key, CancellationToken cancellationToken = default);
 
     void Wake();

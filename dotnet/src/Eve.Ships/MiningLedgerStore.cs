@@ -7,7 +7,7 @@ namespace Eve.Ships;
 
 /// <summary>
 /// The mining ledger's table (migration 0003, in the space schema): one entry per granted cycle, and the observers' names. The writer
-/// (<see cref="RecordAsync"/>) runs in the subscriber's transaction, so the entry and the subscriber's cursor commit together. The reader is the rowset read
+/// (<see cref="RecordAsync"/>) uses the grant's transaction and event id, so subscriber replay is idempotent. The reader is the rowset read
 /// side (<c>MiningLedgerQueries</c>). <see cref="ImportAsync"/> copies the rows the game store held before the table existed (EVE.js's shape): run at start-up,
 /// it adds only the entries that are not there. Times are FILETIMEs, as the reference keeps them.
 /// </summary>
@@ -16,8 +16,8 @@ public static partial class MiningLedgerStore
     /// <summary>EVE.js keeps 90 days of entries; older ones are pruned.</summary>
     public const long RetentionFileTimeTicks = 90L * 24 * 60 * 60 * 1000 * 10_000;
 
-    /// <summary>miningCharacterLedgerDelayMs (the EVE.js default, 10 minutes): a pilot's own entry is shown this long after its cycle.</summary>
-    public const long CharacterDelayFileTimeTicks = 600_000L * 10_000;
+    /// <summary>Visibility delay for observers and legacy imports without an explicit timestamp.</summary>
+    private const long LegacyDelayFileTimeTicks = 600_000L * 10_000;
 
     private const long TicksPerMs = 10_000;
     private const long UnixEpochFileTime = 116_444_736_000_000_000L;
@@ -38,9 +38,10 @@ public static partial class MiningLedgerStore
         long eventDateFileTime, CancellationToken cancellationToken = default)
     {
         var entry = new Entry(entryId, "character", ore.CharacterId, ore.CharacterId, ore.CorporationId, ore.SolarSystemId, eventDateFileTime,
-            eventDateFileTime + CharacterDelayFileTimeTicks, ore.OreTypeId, ore.Quantity, ore.QuantityWasted, ore.QuantityCritical, ore.ShipTypeId,
+            eventDateFileTime, ore.OreTypeId, ore.Quantity, ore.QuantityWasted, ore.QuantityCritical, ore.ShipTypeId,
             ore.MinerTypeId, 0, ore.YieldKind);
-        await InsertAsync(connection, transaction, schema, entry, cancellationToken);
+        if (!await InsertAsync(connection, transaction, schema, entry, cancellationToken))
+            return;
         await using var prune = new NpgsqlCommand($"DELETE FROM {Table(schema, "mining_ledger_entries")} WHERE event_date < $1", connection, transaction);
         prune.Parameters.AddWithValue(eventDateFileTime - RetentionFileTimeTicks);
         await prune.ExecuteNonQueryAsync(cancellationToken);
@@ -60,7 +61,7 @@ public static partial class MiningLedgerStore
             throw new InvalidDataException("moon mining observer metadata is incomplete");
         }
 
-        var visibleAfter = eventDateFileTime + CharacterDelayFileTimeTicks;
+        var visibleAfter = eventDateFileTime + LegacyDelayFileTimeTicks;
         await using (var observer = new NpgsqlCommand(
             $"""
             INSERT INTO {Table(schema, "mining_ledger_observers")}
@@ -170,7 +171,7 @@ public static partial class MiningLedgerStore
             return null;
         }
         var visibleField = kind == "character" ? "characterVisibleAfter" : "observerVisibleAfter";
-        var visibleAfter = Integer(row[visibleField]) is > 0 and var visible ? visible : eventDate + CharacterDelayFileTimeTicks;
+        var visibleAfter = Integer(row[visibleField]) is > 0 and var visible ? visible : eventDate + LegacyDelayFileTimeTicks;
         var corporation = row["corporationID"] is { } recorded ? Integer(recorded) : fallbackCorporationId;
         var character = Integer(row["characterID"]);
         return new Entry(

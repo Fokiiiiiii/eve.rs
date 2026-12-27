@@ -14,7 +14,6 @@ namespace Eve.Host.Tests;
 public sealed class MiningLedgerTests
 {
     private const long ClockMs = 1_800_000_000_000;
-    private const long TenMinutesMs = 600_000;
 
     private static OreMinedEvent Fact(long characterId, long quantity) => new(
         characterId, 98000001, 30000142, 9000001, 11019, 9000002, 3651, MiningSource.Module, 1230, "ore", quantity, 2, 0);
@@ -42,7 +41,7 @@ public sealed class MiningLedgerTests
     }
 
     [Fact]
-    public async Task A_granted_cycle_is_one_row_a_replay_writes_nothing_more_and_the_pilot_sees_it_after_the_delay()
+    public async Task A_replayed_ore_event_is_visible_once_from_its_event_date()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL");
         Assert.False(string.IsNullOrWhiteSpace(connectionString));
@@ -74,10 +73,10 @@ public sealed class MiningLedgerTests
             Assert.Equal(1, await CountAsync(source, $"{spaceSchema}.mining_ledger_entries"));
             var reads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(source, new Dictionary<string, string> { [MiningLedgerQueries.SpaceSchema] = spaceSchema }));
             var eventDate = MiningLedgerStore.FileTimeOf(clock);
-            var notYet = await reads.RowsAsync(MiningLedgerQueries.Character, [1001L, eventDate, eventDate - MiningLedgerStore.RetentionFileTimeTicks]);
+            var notYet = await reads.RowsAsync(MiningLedgerQueries.Character, [1001L, eventDate - 1, eventDate - MiningLedgerStore.RetentionFileTimeTicks]);
             Assert.Empty(notYet.Rows);
             var shown = await reads.RowsAsync(MiningLedgerQueries.Character,
-                [1001L, eventDate + TenMinutesMs * 10_000, eventDate - MiningLedgerStore.RetentionFileTimeTicks]);
+                [1001L, eventDate, eventDate - MiningLedgerStore.RetentionFileTimeTicks]);
             var row = Assert.Single(shown.Rows);
             object? Value(string name) => row[shown.Columns.ToList().FindIndex(c => c.Name == name)];
             Assert.Equal(100L, Value("quantity"));

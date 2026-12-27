@@ -15,7 +15,7 @@ namespace Eve.Ships.Tests;
 /// <summary>The rig's event bus as the fact bus of the cycles.</summary>
 internal sealed class BusFacts(EventBus bus) : Eve.Ships.IFactBus
 {
-    public Task PublishInTransactionAsync(
+    public Task<long> PublishInTransactionAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string topic, object payload, string key, CancellationToken cancellationToken = default) =>
         bus.PublishAsync(connection, transaction, topic, payload, key, cancellationToken);
 

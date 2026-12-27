@@ -1,3 +1,4 @@
+using Eve.Services.Core;
 using Eve.Ships;
 using Eve.Macho;
 using Eve.Marshal;
@@ -124,6 +125,43 @@ public class WorkCycleHostTests
         Assert.Equal(4L, recorded?.CycleId);
         Assert.True(recorded?.Accepted);
         Assert.Equal(result.DeliveredUnits, recorded?.DeliveredUnits);
+    }
+
+    [PgFact]
+    public async Task Character_logs_include_depleted_and_hold_limited_deliveries_before_the_event_pump_and_only_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, rock) = await MiningPilotAsync(rig, asteroidQuantity: 23);
+        var ore = await TypeIdAsync(rig, "Veldspar");
+        await LeaveHoldUnitsAsync(rig, flying, 182, ore, 100);
+        var next = await rig.Ships.CreateAsteroidAsync(ore, flying.System, 0, 1000, [0d, 0d, 0d], [0d, 0d, 1d], 10d, rig.SpaceItems);
+        var recorder = new Eve.Host.MiningLedgerRecorder(rig.SpaceSchema);
+        rig.Events.Subscribe("mining.ledger", [OreMinedEvent.Topic], recorder.RecordAsync);
+        await rig.Events.PumpAsync();
+        var reads = MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(rig.Source,
+            new Dictionary<string, string> { [MiningLedgerQueries.SpaceSchema] = rig.SpaceSchema }));
+        var service = new CharacterMiningLedgerService(reads, () => MiningLedgerStore.FileTimeOf(rig.Now));
+
+        async Task<long[]> QuantitiesAsync()
+        {
+            var result = await service.CallAsync(new ServiceCall { Method = "GetCharacterLogs", Args = [], Session = flying.Session });
+            return Assert.IsType<PyList>(result).Items.Select(row =>
+                Number(Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args), "quantity")).ToArray();
+        }
+
+        StartModule(rig, flying);
+        var last = await SettleAsync(rig, ModuleCycle(flying, flying.Module, rock, 1, wasteProbability: 0, critProbability: 0));
+        Assert.Equal((0L, 23L), (last.UnitsRemaining, last.DeliveredUnits));
+        Assert.Equal(new long[] { 23 }, await QuantitiesAsync());
+
+        StartModule(rig, flying);
+        var cycle = ModuleCycle(flying, flying.Module, next.Item.Id, 2, wasteProbability: 0, critProbability: 0);
+        var clamped = await SettleAsync(rig, cycle);
+        Assert.Equal((923L, 77L), (clamped.UnitsRemaining, clamped.DeliveredUnits));
+        Assert.Equal(new long[] { 77, 23 }, await QuantitiesAsync());
+        Assert.Equal(77L, (await SettleAsync(rig, cycle)).DeliveredUnits);
+        await rig.Events.PumpAsync();
+        Assert.Equal(new long[] { 77, 23 }, await QuantitiesAsync());
     }
 
     [PgFact]

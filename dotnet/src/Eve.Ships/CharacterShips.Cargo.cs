@@ -21,8 +21,7 @@ public sealed record MiningCrystalChange(Item Crystal, bool BurnedOut, double Pr
 public sealed record MiningNumbers(double YieldM3, double WasteVolumeMultiplier, double WasteProbability, double CritProbability, double CritQuantityMultiplier);
 
 /// <summary>
-/// The fact of a granted mining cycle (topic <see cref="Topic"/>), written in the grant's transaction: the mining ledger and the other readers of mining
-/// take it from the event bus. <c>Quantity</c> is what went to the hold, <c>QuantityWasted</c> what the rock lost and nobody kept, and <c>QuantityCritical</c>
+/// The fact of a granted mining cycle (topic <see cref="Topic"/>), written with the cargo and the pilot's ledger entry. <c>Quantity</c> is what went to the hold, <c>QuantityWasted</c> what the rock lost and nobody kept, and <c>QuantityCritical</c>
 /// the critical bonus (as EVE.js records them). <c>MinerTypeId</c> is the module's type (0 for a drone).
 /// </summary>
 public sealed record OreMinedEvent(
@@ -549,7 +548,6 @@ private sealed record ShipHoldRule(
         var reason = crystalChange is { BurnedOut: true } ? "CRYSTAL_BURNED_OUT" : "";
         await ledger.RecordAsync(connection, transaction,
             new WorkCycleRecord(minerId, cycleId, true, reason, remaining, delivered, remaining == 0, mined.DepletedQuantity), cancellationToken);
-        // the fact of the grant is written with it (the mining ledger and every other reader take it from the bus), so a rolled-back grant announces nothing
         if (mined.TransferredQuantity > 0 || mined.WastedQuantity > 0)
         {
             var yieldKind = gas ? "gas" : MiningTargets.IsIce(statics, type) ? "ice" : "ore";
@@ -558,12 +556,16 @@ private sealed record ShipHoldRule(
             {
                 throw new InvalidDataException($"moon asteroid {asteroidId} has incomplete observer metadata");
             }
-            await events.PublishInTransactionAsync(connection, transaction, OreMinedEvent.Topic, new OreMinedEvent(
+            var ore = new OreMinedEvent(
                 characterId, corporationId, solarSystemId, shipId, snapshot.Ship.TypeId, minerId, kind == MiningSource.Module ? miner.TypeId : 0, kind,
-                yieldTypeId, yieldKind, mined.TransferredQuantity, mined.WastedQuantity, mined.CriticalQuantity,
+                yieldTypeId, yieldKind, delivered, mined.WastedQuantity, mined.CriticalQuantity,
                 moonField?.MoonExtractionId ?? 0, moonField?.MoonStructureId ?? 0, moonField?.MoonId ?? 0, moonField?.MoonOwnerCorporationId ?? 0,
-                asteroidId, remaining),
+                asteroidId, remaining);
+            var eventId = await events.PublishInTransactionAsync(connection, transaction, OreMinedEvent.Topic, ore,
                 $"char:{characterId}", cancellationToken);
+            var minedAt = nowUnixMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            await MiningLedgerStore.RecordAsync(connection, transaction, spaceItems.Schema, eventId, ore,
+                MiningLedgerStore.FileTimeOf(minedAt), cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
         events.Wake();

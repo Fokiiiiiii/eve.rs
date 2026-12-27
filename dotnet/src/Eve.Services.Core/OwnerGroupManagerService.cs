@@ -14,7 +14,7 @@ namespace Eve.Services.Core;
 public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Func<long, ValueTask<MemberKind?>> kindOf, CharacterSessions? sessions,
     SharedFolderNotifier? folders = null, Func<long, CancellationToken, ValueTask<string?>>? playerCorporationName = null)
 {
-    public Func<ClientSession, long, CancellationToken, Task>? AccessListDeleted { get; init; }
+    public Func<ClientSession, long, CancellationToken, Task>? AccessListChanged { get; init; }
 
     private const int MaxBulkIds = 500;
     private const int MaxManagedGroups = 1_000;
@@ -75,8 +75,6 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     {
         var groupId = Integral(call.Arg(0)) ?? 0;
         Broadcast(call, (await store.DeleteAsync(Who(call), groupId, call.Cancellation)).Changes);
-        if (AccessListDeleted is { } accessListDeleted)
-            await accessListDeleted(call.Session, groupId, call.Cancellation);
         await AccessChanged(call, groupId);
         if (folders is not null)
             await folders.ForgetGroupAsync(groupId, call.Cancellation);
@@ -115,7 +113,8 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
         }
         var mutation = await store.AddMembersAsync(who, groupId, entries, call.Cancellation);
         Broadcast(call, mutation.Changes);
-        await AccessChanged(call, groupId);
+        if (mutation.Changes.Count > 0)
+            await AccessChanged(call, groupId);
         return Failures(failures.Concat(mutation.Result));
     }
 
@@ -126,7 +125,8 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
         var groupId = Integral(call.Arg(0)) ?? 0;
         var mutation = await store.DeleteMembersAsync(Who(call), groupId, MemberIdsOf(call.Arg(1), MaxGroupEntries), call.Cancellation);
         Broadcast(call, mutation.Changes);
-        await AccessChanged(call, groupId);
+        if (mutation.Changes.Count > 0)
+            await AccessChanged(call, groupId);
         return Failures(mutation.Result);
     }
 
@@ -141,7 +141,8 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
             return Failures(memberIds.Select(id => new MemberFailure(id, "NotAllowed")));
         var mutation = await store.ChangeMembershipTypesAsync(who, groupId, memberIds, type, call.Cancellation);
         Broadcast(call, mutation.Changes);
-        await AccessChanged(call, groupId);
+        if (mutation.Changes.Count > 0)
+            await AccessChanged(call, groupId);
         return Failures(mutation.Result);
     }
 
@@ -149,9 +150,11 @@ public sealed partial class OwnerGroupManagerService(AccessGroupStore store, Fun
     public async ValueTask<PyValue> GetGroupLogs(ServiceCall call) =>
         new PyList([.. (await store.LogsAsync(Who(call), Integral(call.Arg(0)) ?? 0, call.Cancellation)).Select(LogPayload)]);
 
-    /// <summary>After the response, the shared folders that use the group tell their connected characters what the change did to them.</summary>
+    /// <summary>Refresh docking access and shared folders that depend on the committed group change.</summary>
     private async Task AccessChanged(ServiceCall call, long groupId)
     {
+        if (AccessListChanged is { } changed)
+            await changed(call.Session, groupId, call.Cancellation);
         if (folders is not null && await folders.PlanAccessChangesAsync(groupId, call.Cancellation) is { } send)
             call.Session.AfterResponse(send);
     }

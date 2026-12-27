@@ -132,6 +132,7 @@ public partial class HostServerTests
             ownerFront, ownerOpen, 8, "calendarMgr", "UpdateEventParticipants",
             new PyLong(eventId), new PyTuple([new PyLong(addedInviteeId)]),
             new PyList([new PyLong(removedInviteeId)])));
+        await AssertCalendarParticipantInvalidationAsync(inviteeFront, eventId, ownerId);
         await AssertCalendarNotificationAsync(removedFront, "OnRemoveCalendarEvent");
         await AssertCalendarNotificationAsync(addedFront, "OnNewCalendarEvent");
 

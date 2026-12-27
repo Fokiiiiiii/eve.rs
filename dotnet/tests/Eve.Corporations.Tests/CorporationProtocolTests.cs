@@ -2057,11 +2057,21 @@ public class CorporationProtocolTests
         var ids = (await rig.Store.MedalsReceivedAsync(recipient)).Select(r => r.Medal.Id).ToArray();
         Assert.Equal(501, ids.Distinct().Count());
         var service = new CorporationService(rig.Store, rig.Characters);
-        var owner = new ClientSession { CharacterId = recipient };
+        var sink = new PacketSink();
+        var owner = new ClientSession(sink) { CharacterId = recipient };
         async Task SetAll(IEnumerable<long> medals, int status) => await service.SetMedalStatus(Call(owner, "SetMedalStatus",
             new PyDict(medals.Select(id => new KeyValuePair<PyValue, PyValue>(new PyLong(id), new PyInt(status))).ToArray())));
         await SetAll(ids, 2);
+        Assert.Empty(sink.Packets);
+        owner.RunAfterResponse();
+        var changed = Assert.Single(sink.Packets);
+        Assert.Equal("OnMedalStatusChanged", NotificationName(changed));
+        Assert.Empty(NotificationArgs(changed));
+        sink.Packets.Clear();
+        await SetAll(ids, 2);
         await Assert.ThrowsAsync<CorporationError>(() => SetAll(ids.Append(long.MaxValue), 3));
+        owner.RunAfterResponse();
+        Assert.Empty(sink.Packets);
         async Task AssertStatuses(int expected)
         {
             var awards = await rig.Store.MedalsReceivedAsync(recipient);
@@ -2328,8 +2338,25 @@ public class CorporationProtocolTests
             new PyInt(1)));
         Assert.Equal(CorporationRoles.Accountant,memberSession.GetInt("rolesAtAll") ?? 0);
         founderSession.RunAfterResponse();
+        founderSink.Packets.Clear();
+        memberSink.Packets.Clear();
         await registry.DeleteTitle(Call(founderSession,"DeleteTitle",new PyInt(1)));
+        Assert.Equal(0,(await rig.Store.MemberAsync(member))!.TitleMask);
+        Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnCorporationMemberChanged");
         founderSession.RunAfterResponse();
+        foreach (var sink in new[] { founderSink, memberSink })
+        {
+            var reset = Assert.Single(sink.Packets,p => NotificationName(p) == "OnTitleChanged");
+            var fields = Assert.IsType<PyDict>(NotificationArgs(reset)[2]).Entries;
+            var name = Assert.Single(fields,pair => Eve.Macho.JsSemantics.StringValue(pair.Key) == "titleName");
+            Assert.Equal("",Eve.Macho.JsSemantics.StringValue(Assert.IsType<PyList>(name.Value).Items[1]));
+            var changed = Assert.Single(sink.Packets,p => NotificationName(p) == "OnCorporationMemberChanged");
+            var args = NotificationArgs(changed);
+            Assert.Equal(new PyInt(member),args[1]);
+            var mask = Assert.Single(Assert.IsType<PyDict>(args[2]).Entries);
+            Assert.Equal("titleMask",Eve.Macho.JsSemantics.StringValue(mask.Key));
+            Assert.Equal(new PyValue[] { new PyInt(1),new PyInt(0) },Assert.IsType<PyList>(mask.Value).Items);
+        }
         Assert.Equal(0,memberSession.GetInt("rolesAtAll") ?? -1);
 
         founderSink.Packets.Clear();

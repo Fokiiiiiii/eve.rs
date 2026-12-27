@@ -74,7 +74,8 @@ public static class StructureNotifications
             if (unanchoringChanged && structure is { Snapshot.DestroyedMs: 0 })
                 RefreshLocation(sessions, structure);
             var stateChanged = change.State > 0 && change.PreviousState != change.State;
-            var directoryChanged = stateChanged || unanchoringChanged || change.PreviousUpkeep != change.Upkeep || change.Removal is not null;
+            var directoryChanged = stateChanged || unanchoringChanged || change.DirectoryTimingChanged ||
+                change.PreviousUpkeep != change.Upkeep || change.Removal is not null;
             IReadOnlyList<long> homePilots = [];
             if (change.Removal is not null && characters is not null)
             {

@@ -6742,6 +6742,43 @@ public class SpaceServiceTests
         }
     }
 
+    [Fact]
+    public void Saved_fleet_setup_refreshes_changed_units_options_and_motd_for_all_members_once()
+    {
+        var leader = new ClientSession(new Sink()) { CharacterId = 1 };
+        var member = new ClientSession(new Sink()) { CharacterId = 2 };
+        var service = new FleetObjectService(null!, () => 0, id => id == 2 ? member : null);
+        var before = new FleetSnapshot(10, 201,
+            [new FleetMemberSnapshot(1, -1, -1, FleetStore.Leader, FleetStore.CreatorJob),
+             new FleetMemberSnapshot(2, 101, 202, FleetStore.Member, 0)],
+            [new FleetWingSnapshot(101, "Previous", [new(201, ""), new(202, "Old")]),
+             new FleetWingSnapshot(102, "", [])], []);
+        var after = before with
+        {
+            Wings = [new FleetWingSnapshot(101, "Current", [new(202, "New")]),
+                     new FleetWingSnapshot(103, "Reserve", [new(203, "Support")])],
+            IsFreeMove = true, AutoJoinSquadId = 203, Motd = "Regroup"
+        };
+
+        service.NotifySetupChanges(before, after, leader);
+        service.NotifySetupChanges(after, after, leader);
+        foreach (var session in new[] { leader, member })
+        {
+            var notices = Events.Of(session);
+            Assert.Equal(["OnFleetWingDeleted", "OnFleetWingNameChanged", "OnFleetSquadDeleted",
+                "OnFleetSquadNameChanged", "OnFleetWingAdded", "OnFleetSquadAdded", "OnFleetOptionsChanged",
+                "OnFleetMotdChanged"], notices.Select(entry => entry.Name));
+            Assert.All(notices, entry => Assert.Equal("fleetid", entry.IdType));
+            Assert.Equal(102, Events.Number(notices[0].Args[0]));
+            Assert.Equal("Current", JsSemantics.StringValue(notices[1].Args[1]));
+            Assert.Equal(201, Events.Number(notices[2].Args[0]));
+            Assert.Equal("New", JsSemantics.StringValue(notices[3].Args[1]));
+            Assert.Equal([103L, 203L], notices[5].Args.Select(Events.Number));
+            Assert.Equal("Regroup", JsSemantics.StringValue(notices[7].Args[0]));
+            Assert.Equal(PyBool.True, notices[7].Args[1]);
+        }
+    }
+
     [PgFact]
     public async Task Fleet_store_applies_saved_character_setup_atomically()
     {

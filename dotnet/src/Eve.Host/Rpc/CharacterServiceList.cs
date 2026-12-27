@@ -83,7 +83,7 @@ internal sealed partial class CharacterServicesComposition
         var ownerGroupManager = new Eve.Services.Core.OwnerGroupManagerService(accessGroups, OwnerKind, characterSessions, sharedNotifier,
             async (id, token) => await corporations.GetAsync(id, token) is { IsNpc: false, Deleted: false } corporation ? corporation.Name : null)
         {
-            AccessListDeleted = structureProfilesRpcBackend.AccessListDeletedAsync,
+            AccessListChanged = structureProfilesRpcBackend.AccessListChangedAsync,
         };
         services = [.. services, new Eve.Services.Core.OwnerGroupRefusals(ownerGroupManager)];
         var bookmarkMgr = new Eve.Services.Core.AccessGroupBookmarkMgrService(bookmarks, StaticBookmarkTarget, MemberLists, characterSessions, sharedNotifier);

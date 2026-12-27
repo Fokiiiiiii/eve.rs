@@ -72,7 +72,7 @@ public sealed class StructureNotificationsTests
     private static List<string> Notices(Sink sink) => ClientNotices(sink).Select(notice => notice.Name).ToList();
 
     [PgFact]
-    public async Task Rename_and_decommission_refresh_structure_caches_after_commit()
+    public async Task Structure_directory_refreshes_after_committed_name_timer_and_service_changes()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var suffix = Guid.NewGuid().ToString("N")[..12];
@@ -117,6 +117,7 @@ public sealed class StructureNotificationsTests
             ceo.Set("isCEO", PyBool.True);
             Pilot(2, OtherCorporation, Tanoo, viewer).Set("structureid", new PyLong(Structure));
             Pilot(3, OtherCorporation, Tanoo + 1, remote);
+            StructureCynoBeaconNotifications.Subscribe(events, store, sessions);
             StructureNotifications.Subscribe(events, store, sessions, (_, _) => ValueTask.FromResult<PyValue?>(null));
             await events.PumpAsync();
 
@@ -177,6 +178,49 @@ public sealed class StructureNotificationsTests
             AssertNotices(Enumerable.Repeat(new[] { location, reload }, 3).SelectMany(notices => notices), ClientNotices(owner));
             AssertNotices(Enumerable.Repeat(location, 3), ClientNotices(viewer));
             AssertNotices(Enumerable.Repeat(location, 3), ClientNotices(remote));
+
+            owner.Sent.Clear();
+            viewer.Sent.Clear();
+            remote.Sent.Clear();
+            var timing = new ServiceCall { Method = "UpdateReinforceTimesFromClient", Args = [], Session = ceo };
+            var original = (await store.GetAsync(Structure))!.Snapshot;
+            var hour = (original.ReinforceHour + 1) % 24;
+            await authority.UpdateReinforceTimesAsync(timing, [Structure], original.ReinforceWeekday, hour);
+            Assert.Empty(owner.Sent);
+            await events.PumpAsync();
+            AssertNotices([reload], ClientNotices(owner));
+            Assert.Equal(hour, (await store.GetAsync(Structure))!.Snapshot.PendingHour);
+            await authority.UpdateReinforceTimesAsync(timing, [Structure], original.ReinforceWeekday, hour);
+            await events.PumpAsync();
+            AssertNotices([reload], ClientNotices(owner));
+            await authority.UpdateReinforceTimesAsync(timing, [Structure], original.ReinforceWeekday, original.ReinforceHour);
+            await events.PumpAsync();
+            AssertNotices([reload, reload], ClientNotices(owner));
+            Assert.Empty(viewer.Sent);
+            Assert.Empty(remote.Sent);
+
+            owner.Sent.Clear();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await timers.SetServiceAsync(connection, transaction, Structure, StructureServiceIds.Market, true);
+                await transaction.CommitAsync();
+            }
+            await events.PumpAsync();
+            Assert.Contains(ClientNotices(owner), notice => notice.Name == "OnCorporationStructuresUpdated");
+            Assert.Equal(["OnStructureServiceChanged"], Notices(viewer));
+            owner.Sent.Clear();
+            viewer.Sent.Clear();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await timers.SetServiceAsync(connection, transaction, Structure, StructureServiceIds.JumpClone, true);
+                await transaction.CommitAsync();
+            }
+            await events.PumpAsync();
+            Assert.Single(ClientNotices(owner), notice => notice.Name == "OnCorporationStructuresUpdated");
+            Assert.Equal(["OnStructureServiceChanged"], Notices(viewer));
+            Assert.Empty(remote.Sent);
         }
         finally
         {

@@ -26,6 +26,7 @@ public static class CorporationShareNotifications
             var corporation = await store.GetAsync(change.ShareholderId, token);
             if (corporation is { IsNpc: false, Deleted: false })
             {
+                const long readers = CorporationRoles.Director | CorporationRoles.Accountant | CorporationRoles.JuniorAccountant;
                 foreach (var session in sessions.OfCorporation(corporation.Id))
                 {
                     if (session.CharacterId is not { } actor ||
@@ -33,7 +34,7 @@ public static class CorporationShareNotifications
                         await store.MemberAsync(actor, token) is not { } member || member.CorporationId != corporation.Id) continue;
                     if (corporation.CeoId == actor && !corporation.CeoRolesSuspended ||
                         (CorporationRoles.Session(corporation, member, character.StationId,
-                            await store.TitlesAsync(corporation.Id, token)).AtAll & CorporationRoles.Director) != 0)
+                            await store.TitlesAsync(corporation.Id, token)).AtAll & readers) != 0)
                         targets.Add(session);
                 }
             }

@@ -154,7 +154,8 @@ public sealed partial class CorporationService(
         if (characterId <= 0 || await characters.GetAsync(characterId, call.Cancellation) is null)
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var rawStatuses = call.Arg(0);
-        await store.SetMedalStatusesAsync(characterId, MedalStatusEntries(rawStatuses), call.Cancellation);
+        if (await store.SetMedalStatusesAsync(characterId, MedalStatusEntries(rawStatuses), call.Cancellation))
+            call.Session.AfterResponse(() => call.Session.SendNotification("OnMedalStatusChanged", "clientID"));
         return PyNone.Instance;
     }
 

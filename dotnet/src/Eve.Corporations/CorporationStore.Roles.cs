@@ -52,11 +52,13 @@ public sealed partial class CorporationStore
             return 0;
         },token);
 
-    public Task DeleteTitleAsync(long actor,long corporation,int titleId,CancellationToken token = default) =>
-        WriteAsync(async (connection,tx) =>
+    public Task<(CorporationTitle? Previous,IReadOnlyList<Member> Affected)> DeleteTitleAsync(
+        long actor,long corporation,int titleId,CancellationToken token = default) =>
+        WriteAsync<(CorporationTitle?,IReadOnlyList<Member>)>(async (connection,tx) =>
         {
             await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
             if (titleId is < 1 or > 32768 || (titleId & (titleId-1)) != 0) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var previous = (await TitlesAsync(connection,tx,corporation,token)).FirstOrDefault(title => title.Id == titleId);
             await using (var clear = Command(connection,tx,$"""
                 INSERT INTO {_schema}.titles(corporation_id,id,name)
                 VALUES($1,$2,'')
@@ -64,14 +66,17 @@ public sealed partial class CorporationStore
                     roles_hq=0,grantable_hq=0,roles_base=0,grantable_base=0,roles_other=0,grantable_other=0
                 """,corporation,titleId))
                 await clear.ExecuteNonQueryAsync(token);
-            await using (var members = Command(connection,tx,$"""
+            await using var members = Command(connection,tx,$"""
                 UPDATE {_schema}.members
                 SET title_mask=title_mask & ~$2,
                     role_stasis_ms=GREATEST(COALESCE(role_stasis_ms,0),$3)
                 WHERE corporation_id=$1 AND (title_mask & $2)<>0
-                """,corporation,titleId,checked(_now()+86400000)))
-                await members.ExecuteNonQueryAsync(token);
-            return 0;
+                RETURNING {MemberColumns}
+                """,corporation,titleId,checked(_now()+86400000));
+            var affected = new List<Member>();
+            await using var reader = await members.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) affected.Add(ReadMember(reader));
+            return (previous,affected);
         },token);
 
     public async Task<Member> UpdateMemberAsync(long actor,Member desired,CancellationToken token = default) =>

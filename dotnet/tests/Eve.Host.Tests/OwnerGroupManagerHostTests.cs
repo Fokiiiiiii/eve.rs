@@ -82,7 +82,7 @@ public partial class HostServerTests
                 registry.Register(new OwnerGroupRefusals(new OwnerGroupManagerService(groups,
                     _ => ValueTask.FromResult<MemberKind?>(MemberKind.Character), sessions)
                 {
-                    AccessListDeleted = profileBackend.AccessListDeletedAsync,
+                    AccessListChanged = profileBackend.AccessListChangedAsync,
                 }));
                 registry.Register(new StructureRpcService("structureProfiles", new StructureRpcCallbacks
                 {
@@ -92,6 +92,10 @@ public partial class HostServerTests
                     {
                         await profileBackend.SaveProfileSettingsAsync(corporation, profile, settings, call.Cancellation);
                     },
+                    SetDefaultProfileAsync = (call, corporation, profile) =>
+                        profileBackend.SetDefaultProfileAsync(corporation, profile, call.Cancellation),
+                    DeleteProfileAsync = (call, corporation, profile) =>
+                        profileBackend.DeleteProfileAsync(corporation, profile, call.Cancellation),
                     ChangeProfilesAsync = (call, corporation, ids, profile) =>
                         profileBackend.ChangeProfilesAsync(corporation, ids, profile, call.Cancellation),
                 }));
@@ -137,6 +141,13 @@ public partial class HostServerTests
             Assert.IsType<PyNone>(await Call("structureProfiles", "ChangeProfiles",
                 new PyList([InventoryWire.Id(structureId), InventoryWire.Id(structureId + 1)]), profileId));
             Assert.False(await Allowed(guest, guestCorp));
+            void AssertLocalRefresh()
+            {
+                Assert.Single(local, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnDockingAccessChangedForCurrentSolarSystem");
+                Assert.Empty(remote);
+                local.Clear();
+            }
+            AssertLocalRefresh();
 
             Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "AddMembers", groupId,
                 new PyDict([new(InventoryWire.Id(guest), new PyInt((int)MembershipType.Member))]))).Items);
@@ -145,6 +156,10 @@ public partial class HostServerTests
                 guest, (int)MembershipType.Member);
             Assert.True(await Allowed(guest, guestCorp));
             Assert.False(await Allowed(stranger, guestCorp));
+            AssertLocalRefresh();
+            Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "UpdateMembershipTypes", groupId,
+                new PyList([InventoryWire.Id(guest)]), new PyInt((int)MembershipType.Member))).Items);
+            Assert.Empty(local);
 
             Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", profileId, new PyList([])));
             Assert.False(await Allowed(guest, guestCorp));
@@ -165,16 +180,20 @@ public partial class HostServerTests
             });
             Assert.Empty(remote);
 
+            local.Clear();
             Assert.Equal(WireInteger(groupId), (await directory.CharacterOfficeRentAsync(guest, structureId, default)).GroupId);
             Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "DeleteMembers", groupId,
                 new PyList([InventoryWire.Id(guest)]))).Items);
             Assert.False(await Allowed(guest, guestCorp));
             Assert.Null((await directory.CharacterOfficeRentAsync(guest, structureId, default)).GroupId);
+            AssertLocalRefresh();
             Assert.Empty(Assert.IsType<PyList>(await Call("ownerGroupManager", "AddMembers", groupId,
                 new PyDict([new(InventoryWire.Id(guest), new PyInt((int)MembershipType.Member))]))).Items);
             Assert.True(await Allowed(guest, guestCorp));
 
-            local.Clear();
+            AssertLocalRefresh();
+            var fallback = await Call("structureProfiles", "CreateProfile", new PyStr("Default access"), new PyStr(""));
+            Assert.IsType<PyNone>(await Call("structureProfiles", "SaveProfileSettings", fallback, settings));
             Assert.IsType<PyNone>(await Call("ownerGroupManager", "Delete", groupId));
 
             Assert.False(await Allowed(guest, guestCorp));
@@ -183,6 +202,15 @@ public partial class HostServerTests
             Assert.Contains(local, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnOwnerGroupsUpdated");
             Assert.Single(local, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnDockingAccessChangedForCurrentSolarSystem");
             Assert.Empty(remote);
+            local.Clear();
+
+            Assert.IsType<PyNone>(await Call("structureProfiles", "SetDefaultProfile", fallback));
+            Assert.Single(remote, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnDockingAccessChangedForCurrentSolarSystem");
+            Assert.Empty(local);
+            remote.Clear();
+            Assert.IsType<PyNone>(await Call("structureProfiles", "DeleteProfile", fallback));
+            Assert.Single(remote, packet => MachoPacket.Decode(packet)?.Dest.BroadcastId == "OnDockingAccessChangedForCurrentSolarSystem");
+            Assert.Empty(local);
         }
         finally
         {

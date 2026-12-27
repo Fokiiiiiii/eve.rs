@@ -834,7 +834,42 @@ public sealed partial class FleetObjectService
         if (loadFleetSetup is null)
             throw new InvalidOperationException("Fleet setup loading requires the Host characterSettings callback.");
         await loadFleetSetup(fleetId, characterId, setupName, call.Session, call.Cancellation);
+        if (await store.SnapshotAsync(fleetId, CancellationToken.None) is { } after)
+            NotifySetupChanges(snapshot, after, call.Session);
         return None;
+    }
+
+    internal void NotifySetupChanges(FleetSnapshot before, FleetSnapshot after, ClientSession issuer)
+    {
+        // Each topology handler reads GetWings, including the names of newly created units.
+        foreach (var removed in before.Wings.ExceptBy(after.Wings.Select(wing => wing.WingId), wing => wing.WingId))
+            NotifyFleetMembers(after, issuer, "OnFleetWingDeleted", new PyLong(removed.WingId));
+
+        foreach (var wing in after.Wings)
+        {
+            var previous = before.Wings.FirstOrDefault(old => old.WingId == wing.WingId);
+            if (previous is null)
+                NotifyFleetMembers(after, issuer, "OnFleetWingAdded", new PyLong(wing.WingId));
+            else if (previous.Name != wing.Name)
+                NotifyFleetMembers(after, issuer, "OnFleetWingNameChanged", new PyLong(wing.WingId), new PyWString(wing.Name));
+
+            var oldSquads = previous?.Squads ?? [];
+            foreach (var removed in oldSquads.ExceptBy(wing.Squads.Select(squad => squad.SquadId), squad => squad.SquadId))
+                NotifyFleetMembers(after, issuer, "OnFleetSquadDeleted", new PyLong(removed.SquadId));
+            foreach (var squad in wing.Squads)
+            {
+                var prior = oldSquads.FirstOrDefault(old => old.SquadId == squad.SquadId);
+                if (prior is null)
+                    NotifyFleetMembers(after, issuer, "OnFleetSquadAdded", new PyLong(wing.WingId), new PyLong(squad.SquadId));
+                else if (prior.Name != squad.Name)
+                    NotifyFleetMembers(after, issuer, "OnFleetSquadNameChanged", new PyLong(squad.SquadId), new PyWString(squad.Name));
+            }
+        }
+
+        if (before.AutoJoinSquadId != after.AutoJoinSquadId || before.IsFreeMove != after.IsFreeMove)
+            NotifyFleetOptionsChanged(after.FleetId, before, after, issuer);
+        if (before.Motd != after.Motd)
+            NotifyFleetMembers(after, issuer, "OnFleetMotdChanged", new PyWString(after.Motd), PyBool.True);
     }
 
     [Method("SetTakesFleetWarp")]

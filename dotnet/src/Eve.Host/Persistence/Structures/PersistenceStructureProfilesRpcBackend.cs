@@ -156,17 +156,12 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         profile["updatedAt"] = Now();
         await WriteRootAsync(root, cancellationToken).ConfigureAwait(false);
         NotifyProfileSettingsChanged(corporationId, [profileId]);
-        if (dockingChanged && readProfileSystemsAsync is not null)
-        {
-            var systems = (await readProfileSystemsAsync(corporationId, profileId, isDefault, cancellationToken)
-                .ConfigureAwait(false)).ToHashSet();
-            if (systems.Count > 0)
-                NotifyDockingSystems(systems);
-        }
+        if (dockingChanged)
+            await NotifyProfileDockingAsync(corporationId, profileId, isDefault);
         return isDefault;
     }
 
-    public async Task AccessListDeletedAsync(ClientSession actor, long groupId, CancellationToken cancellationToken)
+    public async Task AccessListChangedAsync(ClientSession actor, long groupId, CancellationToken cancellationToken)
     {
         if (readProfileSystemsAsync is null)
             return;
@@ -175,11 +170,12 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             return;
 
         var systems = new HashSet<int>();
+        var dockingKey = PersistenceStructureDirectoryReadModel.DockAccessSettingId.ToString(CultureInfo.InvariantCulture);
         foreach (var (key, entry) in profiles)
         {
             if (entry is not JsonObject profile || profile["settingsBySettingID"] is not JsonObject settings ||
-                !settings.Select(pair => pair.Value).OfType<JsonArray>()
-                    .Any(rows => rows.OfType<JsonObject>().Any(row => Integer(row["groupID"]) == groupId)))
+                settings[dockingKey] is not JsonArray rows ||
+                !rows.OfType<JsonObject>().Any(row => Integer(row["groupID"]) == groupId))
                 continue;
             var corporationId = Integer(profile["corporationID"]);
             var profileId = ProfileId(profile, key);
@@ -189,6 +185,14 @@ public sealed class PersistenceStructureProfilesRpcBackend(
 
         if (systems.Count > 0)
             actor.AfterResponse(() => NotifyDockingSystems(systems));
+    }
+
+    private async Task NotifyProfileDockingAsync(long corporationId, long profileId, bool includeDefault)
+    {
+        if (readProfileSystemsAsync is null) return;
+        var systems = await readProfileSystemsAsync(corporationId, profileId, includeDefault, CancellationToken.None);
+        if (systems.Count > 0)
+            NotifyDockingSystems(systems.ToHashSet());
     }
 
     private void NotifyDockingSystems(IReadOnlySet<int> systems)
@@ -208,12 +212,16 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         var root = await ReadRootAsync(cancellationToken).ConfigureAwait(false);
         if (FindProfile(root, corporationId, profileId) is not { } target)
             return;
+        var wasDefault = Truthy(target["isDefault"]);
         foreach (var profile in ListProfiles(root, corporationId))
             profile["isDefault"] = false;
         target["isDefault"] = true;
         target["updatedAt"] = Now();
         await WriteRootAsync(root, cancellationToken).ConfigureAwait(false);
         NotifyProfileSettingsChanged(corporationId, ProfileIds(root, corporationId).Append(profileId));
+        // Only unassigned structures (profile ID zero) follow a change of default.
+        if (!wasDefault)
+            await NotifyProfileDockingAsync(corporationId, 0, true);
     }
 
     public async ValueTask ChangeProfilesAsync(
@@ -237,6 +245,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
 
         var structures = await readTable("structures", cancellationToken).ConfigureAwait(false);
         var moved = new List<long>();
+        var systems = new HashSet<int>();
         foreach (var structureId in structureIds.Where(id => id > 0).Distinct())
         {
             if (structures[structureId.ToString(CultureInfo.InvariantCulture)] is not JsonObject structure ||
@@ -244,6 +253,9 @@ public sealed class PersistenceStructureProfilesRpcBackend(
                 Integer(structure["ownerCorpID"] ?? structure["ownerID"]) != corporationId)
                 continue;
             moved.Add(structureId);
+            var system = Integer(structure["solarSystemID"]);
+            if (Integer(structure["profileID"]) != profileId && system is > 0 and <= int.MaxValue)
+                systems.Add((int)system);
         }
         if (moved.Count > 0)
         {
@@ -251,6 +263,8 @@ public sealed class PersistenceStructureProfilesRpcBackend(
             var set = setStructureProfileAsync ?? throw new InvalidOperationException("structure profiles are not wired to the structure store");
             await set(moved, profileId, cancellationToken).ConfigureAwait(false);
             NotifyCorporationStructuresUpdated(corporationId);
+            if (systems.Count > 0)
+                NotifyDockingSystems(systems);
         }
     }
 
@@ -278,6 +292,7 @@ public sealed class PersistenceStructureProfilesRpcBackend(
         }
         await WriteRootAsync(root, cancellationToken).ConfigureAwait(false);
         NotifyProfileSettingsChanged(corporationId, ProfileIds(root, corporationId).Append(profileId));
+        await NotifyProfileDockingAsync(corporationId, profileId, wasDefault);
     }
 
     public async ValueTask<long?> DuplicateProfileAsync(

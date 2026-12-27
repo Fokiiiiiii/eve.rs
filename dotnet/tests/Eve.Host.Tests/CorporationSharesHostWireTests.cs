@@ -119,6 +119,21 @@ public sealed class CorporationSharesHostWireTests
             Assert.IsType<PyNone>(first[0]);
             Assert.Equal(Number(first[1]), Number(second[0]));
             Assert.Contains(Number(second[1]), new long[] { 11, 22 });
+
+            var reader = Assert.IsType<Member>(await store.MemberAsync(member));
+            foreach (var role in new[] { CorporationRoles.Accountant, CorporationRoles.JuniorAccountant })
+            {
+                reader = await store.UpdateMemberAsync(ceo, reader with { Masks = new RoleMasks(role) });
+                var quantity = role == CorporationRoles.Accountant ? 30L : 40L;
+                await store.SetVoteShareholderAsync(issuer.Id, owner.Id, quantity);
+                Assert.Empty(Notifications(memberSink));
+                await bus.PumpAsync();
+                var notice = Assert.Single(Notifications(memberSink));
+                Assert.Equal(owner.Id, Number(notice[0]));
+                Assert.Equal(issuer.Id, Number(notice[1]));
+                Assert.Equal(quantity, Number(Pair(Assert.IsType<PyDict>(notice[2]), "shares")[1]));
+                memberSink.Packets.Clear();
+            }
         }
         finally
         {

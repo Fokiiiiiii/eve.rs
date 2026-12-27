@@ -38,7 +38,10 @@ public sealed record CalendarParticipantUpdate(
     CalendarParticipantUpdateResult Result,
     CalendarEvent? Event,
     IReadOnlyCollection<long> AddedCharacterIds,
-    IReadOnlyCollection<long> RemovedCharacterIds);
+    IReadOnlyCollection<long> RemovedCharacterIds)
+{
+    public IReadOnlyCollection<long> RetainedCharacterIds { get; init; } = [];
+}
 
 public sealed record CalendarResponseUpdate(bool Updated, CalendarEvent? Event);
 
@@ -357,7 +360,10 @@ public sealed class CalendarStore : ICalendarStore
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return new(CalendarParticipantUpdateResult.Updated, eventSnapshot, newlyAdded, actuallyRemoved);
+        return new(CalendarParticipantUpdateResult.Updated, eventSnapshot, newlyAdded, actuallyRemoved)
+        {
+            RetainedCharacterIds = activeInvitees.Except(actuallyRemoved).ToArray(),
+        };
     }
 
     public async Task<CalendarResponseUpdate> SendResponseAsync(

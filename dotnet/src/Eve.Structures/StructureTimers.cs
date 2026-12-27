@@ -15,7 +15,7 @@ public sealed record StructureTimerInfo(long StartedMs, long EndsMs, long Paused
 
 /// <summary>The payload of <see cref="StructureTimers.StateChangedTopic"/>. <c>PreviousState</c>/<c>PreviousUpkeep</c>: what the structure was before the change. <c>Repaired</c>: a repair countdown completed, the simulation must make the layers whole. <c>Removal</c>: "unanchored" or "destroyed" when the structure is gone.</summary>
 public sealed record StructureStateChanged(long StructureId, int SolarSystemId, int State, int Upkeep, StructureTimerInfo Timer, bool Repaired, string? Removal, int PreviousState = 0, int PreviousUpkeep = 0, StructureUnanchorDrop? UnanchorDrop = null, long UnanchorEndsMs = 0, long PreviousUnanchorEndsMs = 0,
-    long OwnerCorporationId = 0, int TypeId = 0);
+    long OwnerCorporationId = 0, int TypeId = 0, bool DirectoryTimingChanged = false);
 
 /// <summary>The payload of <c>structure.anchored</c> (<c>StructureAnchorAuthority.AnchoredTopic</c>): an Upwell structure was anchored from an item of the pilot's ship.</summary>
 public sealed record StructureAnchored(long StructureId, int SolarSystemId, int TypeId, long OwnerCorporationId);
@@ -144,7 +144,7 @@ public sealed class StructureTimers
                 new StructureStateChanged(structureId, record.SolarSystemId, next.State, next.Upkeep, new StructureTimerInfo(next.StateStartedMs, next.StateEndsMs, next.TimerPausedMs),
                     transition.Repaired, transition.Removal switch { StructureRemoval.Unanchored => "unanchored", StructureRemoval.Destroyed => "destroyed", _ => null },
                     record.Snapshot.State, record.Snapshot.Upkeep, unanchorDrop, next.UnanchorEndsMs, record.Snapshot.UnanchorEndsMs,
-                    record.OwnerCorporationId, record.TypeId),
+                    record.OwnerCorporationId, record.TypeId, DirectoryTimingChanged(record.Snapshot, next)),
                 $"structure:{structureId}", cancellationToken);
         }
         foreach (var serviceId in offlinedServiceIds)
@@ -216,6 +216,12 @@ public sealed class StructureTimers
                         ? new StructureTransition(snapshot, false, "INVALID_TIMER")
                         : new StructureTransition(snapshot with { AbandonAtMs = now + remainingMs }, true), cancellationToken);
 
+    private static bool DirectoryTimingChanged(StructureSnapshot before, StructureSnapshot after) =>
+        before.StateEndsMs != after.StateEndsMs ||
+        before.ReinforceWeekday != after.ReinforceWeekday || before.ReinforceHour != after.ReinforceHour ||
+        before.PendingWeekday != after.PendingWeekday || before.PendingHour != after.PendingHour ||
+        before.PendingEffectiveMs != after.PendingEffectiveMs;
+
     private async Task<StructureTransition?> AdminChangeAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -241,7 +247,8 @@ public sealed class StructureTimers
                 new StructureStateChanged(structureId, record.SolarSystemId, next.State, next.Upkeep,
                     new StructureTimerInfo(next.StateStartedMs, next.StateEndsMs, next.TimerPausedMs), false, null,
                     record.Snapshot.State, record.Snapshot.Upkeep,
-                    UnanchorEndsMs: next.UnanchorEndsMs, PreviousUnanchorEndsMs: record.Snapshot.UnanchorEndsMs),
+                    UnanchorEndsMs: next.UnanchorEndsMs, PreviousUnanchorEndsMs: record.Snapshot.UnanchorEndsMs,
+                    DirectoryTimingChanged: DirectoryTimingChanged(record.Snapshot, next)),
                 $"structure:{structureId}", cancellationToken);
         }
         await ScheduleAsync(connection, transaction, transition.Next, rules, cancellationToken);

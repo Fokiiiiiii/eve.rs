@@ -38,19 +38,19 @@ public sealed partial class CorporationStore
         }, token);
     }
 
-    public async Task SetMedalStatusesAsync(long characterId, IReadOnlyList<(long MedalId, long Status)> statuses,
+    public async Task<bool> SetMedalStatusesAsync(long characterId, IReadOnlyList<(long MedalId, long Status)> statuses,
         CancellationToken token = default)
     {
         if (characterId <= 0 || statuses.Any(status => status.MedalId <= 0 || status.Status is < 1 or > 3))
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        if (statuses.Count == 0) return;
+        if (statuses.Count == 0) return false;
         var changes = new Dictionary<long, long>();
         foreach (var (medalId, status) in statuses)
             if (changes.GetValueOrDefault(medalId) != 1)
                 changes[medalId] = status;
         var ids = changes.Keys.ToArray();
         var values = ids.Select(id => (int)changes[id]).ToArray();
-        await WriteAsync(async (connection, tx) =>
+        return await WriteAsync(async (connection, tx) =>
         {
             // Deleted awards still establish ownership for retries, but their status is final.
             await using var command = Command(connection, tx, $"""
@@ -58,13 +58,17 @@ public sealed partial class CorporationStore
                 updated AS (
                     UPDATE {_schema}.medal_awards a SET status = r.status FROM requested r
                     WHERE a.character_id = $1 AND a.medal_id = r.medal_id AND a.status <> 1 AND a.status <> r.status
+                    RETURNING a.medal_id
                 )
                 SELECT EXISTS(SELECT 1 FROM requested r WHERE NOT EXISTS (
-                    SELECT 1 FROM {_schema}.medal_awards a WHERE a.character_id = $1 AND a.medal_id = r.medal_id))
+                    SELECT 1 FROM {_schema}.medal_awards a WHERE a.character_id = $1 AND a.medal_id = r.medal_id)),
+                    EXISTS(SELECT 1 FROM updated)
                 """, characterId, ids, values);
-            if ((bool)(await command.ExecuteScalarAsync(token))!)
+            await using var reader = await command.ExecuteReaderAsync(token);
+            await reader.ReadAsync(token);
+            if (reader.GetBoolean(0))
                 throw new CorporationError("CORPORATION_ACCESS_DENIED");
-            return true;
+            return reader.GetBoolean(1);
         }, token);
     }
 

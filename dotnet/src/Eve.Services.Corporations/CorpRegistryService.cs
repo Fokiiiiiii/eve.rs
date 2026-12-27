@@ -1434,13 +1434,16 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var titleId = Number(call.Arg(0));
         if (titleId is < 1 or > 32768) throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        var before = (await store.TitlesAsync(corp.Id,call.Cancellation)).FirstOrDefault(t => t.Id == (int)titleId);
-        await store.DeleteTitleAsync(actor,corp.Id,(int)titleId,call.Cancellation);
-        if (before is not null)
+        var (before,affected) = await store.DeleteTitleAsync(actor,corp.Id,(int)titleId,call.Cancellation);
+        var cleared = new CorporationTitle((int)titleId,"",new RoleMasks());
+        if (before != cleared)
+            CorporationNotificationAdapter.TitleChanged(characterSessions,call,corp.Id,before,cleared);
+        foreach (var member in affected)
         {
-            CorporationNotificationAdapter.TitleChanged(characterSessions,call,corp.Id,before,null);
-            await RefreshCorporationRoleSessionsAsync(corp.Id,call);
+            var previous = member with { TitleMask = member.TitleMask | (int)titleId };
+            CorporationNotificationAdapter.MemberChanged(characterSessions,call,corp.Id,member.CharacterId,previous,member);
         }
+        await RefreshRoleSessionsAsync(affected.Select(member => member.CharacterId),call);
         return PyNone.Instance;
     }
 

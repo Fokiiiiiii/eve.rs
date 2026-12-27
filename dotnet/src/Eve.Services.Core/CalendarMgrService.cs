@@ -222,6 +222,8 @@ public sealed partial class CalendarMgrService
         AnnounceCspaWalletBalance(CalendarWire.CharacterId(call), chargedBalance);
         if (update.Event is { } updated)
         {
+            if (update.AddedCharacterIds.Count > 0 || update.RemovedCharacterIds.Count > 0)
+                InvalidateResponses(updated, update.RetainedCharacterIds);
             await NotifyNewAsync(updated, call, characterIds: update.AddedCharacterIds);
             await NotifyRemoveAsync(updated, false, call, update.RemovedCharacterIds);
         }
@@ -381,9 +383,17 @@ public sealed partial class CalendarMgrService
         {
             viewers = await ListViewerCharacterIdsAsync(calendarEvent, call.Cancellation);
         }
+        InvalidateResponses(calendarEvent, viewers.Where(id => id != responderId));
+    }
+
+    private void InvalidateResponses(CalendarEvent calendarEvent, IEnumerable<long> viewers)
+    {
+        if (_sessions is null) return;
+        var eventId = new PyLong(calendarEvent.EventId);
+        var ownerId = new PyLong(calendarEvent.OwnerId);
         foreach (var id in viewers.Distinct())
         {
-            if (id != responderId && _sessions.Of(id) is { ClientId: > 0 } viewer)
+            if (_sessions.Of(id) is { ClientId: > 0 } viewer)
                 viewer.Send(ClientCallRequest.Build(viewer.ClientId, viewer.UserId ?? 0, "objectCaching", "InvalidateCachedMethodCall",
                     [new PyStr("calendarMgr"), new PyStr("GetResponsesToEvent"), eventId, ownerId], ClientCallRequest.NextCallId()));
         }

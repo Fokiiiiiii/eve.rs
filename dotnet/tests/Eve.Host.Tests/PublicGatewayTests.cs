@@ -1050,6 +1050,25 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
+    public async Task Map_tags_with_the_current_cached_version_need_no_cdn_checkpoint()
+    {
+        const string requestType = "eve_public.space.api.cdn.GetUpdateRequest";
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[requestType];
+        var version = new ProtoWriter();
+        version.Uint(1, 1);
+        version.String(5, SdeBuildPin.Standard.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var response = await handler(new GatewayRequest([], requestType, Message(1, version.ToArray()), null), CancellationToken.None);
+
+        Assert.Equal(200u, response.StatusCode);
+        var envelope = GatewayEnvelope.EncodeResponse([], response.StatusCode, response.StatusMessage,
+            response.ResponseTypeName, response.Payload, DateTimeOffset.UnixEpoch);
+        Assert.DoesNotContain(ProtoReader.Fields(envelope), field => field.Number == 5);
+
+        var coldCache = await handler(new GatewayRequest([], requestType, Varint(2, 1), null), CancellationToken.None);
+        Assert.Equal(503u, coldCache.StatusCode);
+    }
+
+    [Fact]
     public async Task Map_tag_checkpoint_keeps_the_client_build_and_empty_universe()
     {
         const string requestType = "eve_public.space.api.cdn.GetUpdateRequest";

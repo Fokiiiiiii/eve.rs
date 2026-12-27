@@ -142,7 +142,7 @@ internal static class ClientReadGateway
 
 /// <summary>
 /// EveJS v0.12.9's mapTagsAuthority is explicitly bootstrapped empty because no public SDE map-tag source exists. The
-/// client still needs its semantic-version checkpoint and a real, CRC-checked FlatBuffer containing three empty vectors.
+/// client needs a semantic-version checkpoint and a CRC-checked FlatBuffer containing three empty vectors on a cache miss.
 /// </summary>
 internal static class MapTagsGateway
 {
@@ -150,13 +150,36 @@ internal static class MapTagsGateway
 
     public static IReadOnlyDictionary<string, GatewayHandler> Handlers(long clientBuild)
     {
-        var handler = Asset.Checkpoint("eve_public.space.api.cdn.GetUpdateResponse",
-            buildTag: clientBuild.ToString(CultureInfo.InvariantCulture));
+        var buildTag = clientBuild.ToString(CultureInfo.InvariantCulture);
+        var checkpoint = Asset.Checkpoint("eve_public.space.api.cdn.GetUpdateResponse", buildTag: buildTag);
+        var buildTagBytes = System.Text.Encoding.UTF8.GetBytes(buildTag);
+
+        Task<GatewayAnswer> GetUpdate(GatewayRequest request, CancellationToken cancellationToken)
+        {
+            var specifiedVersion = ProtoReader.Fields(request.Payload)
+                .LastOrDefault(field => field is { Number: 1, WireType: 2 } or { Number: 2, WireType: 0 });
+            if (specifiedVersion.Number == 1)
+            {
+                var version = ProtoReader.Fields(specifiedVersion.Bytes);
+                var build = version.Where(field => field is { Number: 5, WireType: 2 }).ToArray();
+                if (version.LastOrDefault(field => field is { Number: 1, WireType: 0 }).Scalar == 1 &&
+                    version.LastOrDefault(field => field is { Number: 2, WireType: 0 }).Scalar == 0 &&
+                    version.LastOrDefault(field => field is { Number: 3, WireType: 0 }).Scalar == 0 &&
+                    !version.Any(field => field is { Number: 4, WireType: 2 }) &&
+                    build.Length == 1 && build[0].Bytes.Span.SequenceEqual(buildTagBytes))
+                {
+                    // A 200 without an Any tells the client to keep its cached map tags.
+                    return Task.FromResult(new GatewayAnswer(200, "", "", []));
+                }
+            }
+
+            return checkpoint(request, cancellationToken);
+        }
 
         return new Dictionary<string, GatewayHandler>(StringComparer.Ordinal)
         {
-            ["eve_public.space.api.cdn.GetUpdateRequest"] = handler,
-            ["eve_public.space.api.cdn.requests_pb2.GetUpdateRequest"] = handler,
+            ["eve_public.space.api.cdn.GetUpdateRequest"] = GetUpdate,
+            ["eve_public.space.api.cdn.requests_pb2.GetUpdateRequest"] = GetUpdate,
         };
     }
 

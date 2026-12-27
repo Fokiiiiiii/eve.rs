@@ -74,7 +74,8 @@ public sealed partial class CharacterHostTests
             new PyDict([new(new PyLong(medalId), new PyInt(2))]));
         Assert.Equal(MachoMessage.CallRsp, MedalPacketType(privacyUpdate));
         Assert.Same(PyNone.Instance, MedalResponse(privacyUpdate));
-        Assert.DoesNotContain(firstSink.Sent, packet => MedalPacketType(packet) == MachoMessage.Notification);
+        Assert.Equal(["OnMedalStatusChanged"], firstSink.Sent
+            .Where(packet => MedalPacketType(packet) == MachoMessage.Notification).Select(MedalNotificationName));
         Assert.DoesNotContain(secondSink.Sent, packet => MedalPacketType(packet) == MachoMessage.Notification);
 
         var firstReceived = await DispatchMedalAsync(dispatcher, firstSession, "corporationSvc", "GetMedalsReceived");

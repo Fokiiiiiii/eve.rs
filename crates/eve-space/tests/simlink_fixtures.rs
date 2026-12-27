@@ -1542,6 +1542,37 @@ fn message_of(case: &Value) -> Message {
             charge_gj: case["chargeGJ"].as_f64(),
             drone_weapons: case["droneWeapons"].as_array().into_iter().flatten().map(weapon_of).collect(),
         },
+        "HeatProfile" => {
+            let triple = |key: &str| std::array::from_fn(|i| case[key][i].as_f64().unwrap());
+            Message::HeatProfile {
+                session_id: session_id(),
+                profile: HeatProfile {
+                    generation_multiplier: case["generation"].as_f64().unwrap(),
+                    damage_multiplier: case["damage"].as_f64().unwrap(),
+                    thermodynamics_level: number("thermodynamics") as u8,
+                    capacity: triple("capacity"),
+                    initial_rack_heat: triple("initial"),
+                    dissipation_rate: triple("dissipation"),
+                    attenuation: triple("attenuation"),
+                    modules: case["modules"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|module| HeatModuleProfile {
+                            module_id: wide(module, "id"),
+                            flag: module["flag"].as_i64().unwrap() as i32,
+                            structure_hp: module["hp"].as_f64().unwrap(),
+                            damage_hp: module["damage"].as_f64().unwrap(),
+                            heat_damage_hp: module["heatDamage"].as_f64().unwrap(),
+                            heat_absorption_rate: module["heatAbsorption"].as_f64().unwrap(),
+                            overload_effect_id: module["overloadEffectId"].as_i64().unwrap() as i32,
+                            heat_immune: module["immune"].as_bool().unwrap(),
+                            online: module["online"].as_bool().unwrap(),
+                        })
+                        .collect(),
+                },
+            }
+        }
         "Notify" => Message::Notify {
             session_id: session_id(),
             name: text(case, "notification"),
@@ -2764,7 +2795,7 @@ fn a_heat_profile_roundtrips_through_the_link() {
             damage_hp: 2.0,
             heat_damage_hp: 6.6,
             heat_absorption_rate: 0.01,
-            overloadable: true,
+            overload_effect_id: 3175,
             heat_immune: false,
             online: true,
         }],

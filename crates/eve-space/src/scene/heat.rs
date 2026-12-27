@@ -6,7 +6,7 @@ impl Scene {
         session: SessionId,
         mut profile: HeatProfile,
         now: i64,
-    ) -> Result<(), HeatError> {
+    ) -> Result<Vec<Out>, HeatError> {
         let pilot = self.pilots.get_mut(&session).ok_or(HeatError::UnknownPilot)?;
         validate_heat_profile(&pilot.ship.spec, &profile)?;
         if pilot.heat.profile.is_none() {
@@ -31,30 +31,44 @@ impl Scene {
                 }
                 .clamp(0.0, module.structure_hp);
             }
-            let damaged = module.damage_hp >= module.structure_hp;
-            let available = module.overloadable && module.online && !damaged;
-            let mut runtime = HeatModuleRuntime {
+            let keep_overheat = module.overload_effect_id > 0
+                && module.online
+                && module.damage_hp < module.structure_hp
+                && previous.is_some_and(|old| {
+                    old.profile.overload_effect_id == module.overload_effect_id
+                        && module.damage_hp >= old.profile.damage_hp
+                });
+            let runtime = HeatModuleRuntime {
                 profile: module,
                 stored_damage_hp,
                 repaired_stored_damage_hp,
-                overloaded: previous.is_some_and(|old| old.overloaded) && available,
-                pending_overload: previous.and_then(|old| old.pending_overload),
+                overload_started_at: previous
+                    .filter(|_| keep_overheat)
+                    .and_then(|old| old.overload_started_at),
+                pending_overload: previous.filter(|_| keep_overheat).and_then(|old| old.pending_overload),
                 cycle_start: previous.and_then(|old| old.cycle_start),
                 next_cycle_at: previous.and_then(|old| old.next_cycle_at),
                 completed_cycles: previous.map_or(0, |old| old.completed_cycles),
                 was_running: previous.is_some_and(|old| old.was_running),
             };
-            if !available {
-                runtime.pending_overload = None;
-            }
             modules.insert(module_id, runtime);
+        }
+
+        let mut out = Vec::new();
+        for (module_id, old) in &mut pilot.heat.modules {
+            if modules.get(module_id).is_none_or(|new| {
+                old.overload_started_at != new.overload_started_at
+                    || old.pending_overload != new.pending_overload
+            }) {
+                out.extend(old.clear_overheat(session, &pilot.ship.spec, now));
+            }
         }
 
         pilot.heat.profile = Some(profile);
         pilot.heat.modules = modules;
         pilot.heat.updated_at.get_or_insert(now);
         pilot.heat.force_notify |= pilot.heat.levels != pilot.heat.notified_levels;
-        Ok(())
+        Ok(out)
     }
 
     /// Request module overheat. A running module applies the change at its next cycle boundary;
@@ -64,27 +78,41 @@ impl Scene {
         session: SessionId,
         module_id: i64,
         active: bool,
-    ) -> Result<(), HeatError> {
+        now: i64,
+    ) -> Result<Vec<Out>, HeatError> {
         let pilot = self.pilots.get_mut(&session).ok_or(HeatError::UnknownPilot)?;
         let profile = pilot.heat.profile.as_ref().ok_or(HeatError::ProfileNotConfigured)?;
         let runtime = pilot.heat.modules.get_mut(&module_id).ok_or(HeatError::UnknownModule)?;
         if active && profile.thermodynamics_level == 0 {
             return Err(HeatError::ThermodynamicsRequired);
         }
-        if active && !runtime.profile.overloadable {
+        if runtime.profile.overload_effect_id == 0 {
             return Err(HeatError::ModuleNotOverloadable);
         }
         if active && runtime.profile.damage_hp >= runtime.profile.structure_hp {
-            return Err(HeatError::ModuleBurnedOut);
+            return Ok(vec![runtime.set_overload(session, &pilot.ship.spec, now, true, false)]);
         }
         if active && !runtime.profile.online {
             return Err(HeatError::ModuleOffline);
         }
 
         let cycling = pilot.modules.running_effects().any(|(effect, _)| effect.module_id == module_id);
-        runtime.request_overheat(active, cycling);
         pilot.heat.force_notify = true;
-        Ok(())
+        if cycling && runtime.overloaded() != active {
+            runtime.pending_overload = Some(active);
+            return Ok(Vec::new());
+        }
+
+        // Acknowledgement also clears Godma's pending flag for a repeated or reversed order.
+        let mut out = Vec::new();
+        if !active && runtime.pending_overload == Some(true) {
+            out.push(runtime.set_overload(session, &pilot.ship.spec, now, true, false));
+        } else if active && runtime.pending_overload == Some(false) {
+            out.push(runtime.set_overload(session, &pilot.ship.spec, now, false, true));
+        }
+        runtime.pending_overload = None;
+        out.push(runtime.set_overload(session, &pilot.ship.spec, now, active, active));
+        Ok(out)
     }
 
     /// Request overheat for all overloadable modules in one rack.
@@ -93,7 +121,8 @@ impl Scene {
         session: SessionId,
         rack: HeatRack,
         active: bool,
-    ) -> Result<Vec<i64>, HeatError> {
+        now: i64,
+    ) -> Result<(Vec<i64>, Vec<Out>), HeatError> {
         let pilot = self.pilots.get(&session).ok_or(HeatError::UnknownPilot)?;
         if pilot.heat.profile.is_none() {
             return Err(HeatError::ProfileNotConfigured);
@@ -104,21 +133,37 @@ impl Scene {
             .iter()
             .filter_map(|(module_id, module)| {
                 let in_rack = heat_rack_slot(module.profile.flag).is_some_and(|(which, _)| which == rack);
-                let wanted = if active {
-                    module.profile.overloadable
-                        && module.profile.online
-                        && module.profile.damage_hp < module.profile.structure_hp
-                } else {
-                    module.overloaded || module.pending_overload == Some(true)
-                };
-                (in_rack && wanted).then_some(*module_id)
+                let eligible = module.profile.overload_effect_id > 0 && module.profile.online;
+                (in_rack && eligible).then_some(*module_id)
             })
             .collect();
 
+        let mut out = Vec::new();
         for module_id in &module_ids {
-            self.set_module_overheat(session, *module_id, active)?;
+            out.extend(self.set_module_overheat(session, *module_id, active, now)?);
         }
-        Ok(module_ids)
+        Ok((module_ids, out))
+    }
+
+    pub(crate) fn offline_overheat(&mut self, session: SessionId, module_id: i64, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let Some(module) = pilot.heat.modules.get_mut(&module_id) else { return Vec::new() };
+        module.profile.online = false;
+        module.clear_overheat(session, &pilot.ship.spec, now).into_iter().collect()
+    }
+
+    pub(crate) fn replay_overheat(&self, session: SessionId, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
+        pilot
+            .heat
+            .modules
+            .values()
+            .filter_map(|module| {
+                module
+                    .overload_started_at
+                    .map(|started| module.overload_told(session, &pilot.ship.spec, now, true, true, started))
+            })
+            .collect()
     }
 
     /// The current rack heat, in Dogma heat units (normally 0 through 100).
@@ -136,6 +181,7 @@ impl Scene {
             let mut one = prepare_pilot_heat(pilot, session, now);
             settlement.attempts.append(&mut one.attempts);
             settlement.notifications.append(&mut one.notifications);
+            settlement.effects.append(&mut one.effects);
         }
         settlement
     }
@@ -179,8 +225,11 @@ impl Scene {
                 target.profile.damage_hp = next;
                 if burned_out {
                     target.profile.online = false;
-                    target.overloaded = false;
-                    target.pending_overload = None;
+                    settlement.effects.extend(target.clear_overheat(
+                        attempt.session,
+                        &pilot.ship.spec,
+                        attempt.at,
+                    ));
                     burned.insert((attempt.session, module_id));
                 }
                 let line = crate::modules::attribute_change(
@@ -207,6 +256,7 @@ impl Scene {
             }
         }
 
+        told.append(&mut settlement.effects);
         for (session, module_id) in burned {
             told.extend(self.stop_module(session, module_id, now));
         }
@@ -219,7 +269,7 @@ impl Scene {
             .flat_map(|pilot| {
                 pilot.modules.running_effects().filter_map(move |(effect, cycle_start)| {
                     let module = pilot.heat.modules.get(&effect.module_id)?;
-                    if !module.overloaded && module.pending_overload.is_none() {
+                    if !module.overloaded() && module.pending_overload.is_none() {
                         return None;
                     }
                     heat_duration_ticks(effect.duration_ms)
@@ -232,19 +282,66 @@ impl Scene {
 }
 
 impl HeatModuleRuntime {
-    pub(super) fn request_overheat(&mut self, active: bool, cycling: bool) {
-        if cycling {
-            self.pending_overload = (self.overloaded != active).then_some(active);
-        } else {
-            self.overloaded = active;
-            self.pending_overload = None;
-        }
+    pub(super) fn overloaded(&self) -> bool {
+        self.overload_started_at.is_some()
     }
 
-    pub(super) fn settle_cycle_boundary(&mut self) {
-        if let Some(active) = self.pending_overload.take() {
-            self.overloaded = active;
-        }
+    fn set_overload(
+        &mut self,
+        session: SessionId,
+        ship: &ShipSpec,
+        now: i64,
+        start: bool,
+        active: bool,
+    ) -> Out {
+        let started = self.overload_started_at.unwrap_or(now);
+        self.overload_started_at = active.then_some(started);
+        self.overload_told(session, ship, now, start, active, started)
+    }
+
+    fn overload_told(
+        &self,
+        session: SessionId,
+        ship: &ShipSpec,
+        now: i64,
+        start: bool,
+        active: bool,
+        started: i64,
+    ) -> Out {
+        let effect_id = self.profile.overload_effect_id;
+        Scene::ship_effect_told(
+            session,
+            self.profile.module_id,
+            effect_id,
+            now,
+            start,
+            active,
+            tuple([
+                id(self.profile.module_id),
+                id(ship.character_id),
+                id(ship.ship_id),
+                Value::None,
+                Value::None,
+                tuple([]),
+                int(i64::from(effect_id)),
+                Value::None,
+            ]),
+            started,
+            int(-1),
+            int(-1),
+            Value::None,
+        )
+    }
+
+    fn settle_cycle_boundary(&mut self, session: SessionId, ship: &ShipSpec, now: i64) -> Option<Out> {
+        let active = self.pending_overload.take()?;
+        Some(self.set_overload(session, ship, now, active, active))
+    }
+
+    pub(crate) fn clear_overheat(&mut self, session: SessionId, ship: &ShipSpec, now: i64) -> Option<Out> {
+        let pending_start = self.pending_overload.take() == Some(true);
+        (self.overloaded() || pending_start)
+            .then(|| self.set_overload(session, ship, now, pending_start, false))
     }
 }
 
@@ -396,15 +493,14 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
             runtime.cycle_start = None;
             runtime.next_cycle_at = None;
             runtime.completed_cycles = 0;
-            runtime.settle_cycle_boundary();
+            settlement.effects.extend(runtime.settle_cycle_boundary(session, &pilot.ship.spec, now));
         }
     }
 
     for (module_id, cycle) in &active {
         let Some(runtime) = pilot.heat.modules.get_mut(module_id) else { continue };
         if !runtime.profile.online || runtime.profile.damage_hp >= runtime.profile.structure_hp {
-            runtime.overloaded = false;
-            runtime.pending_overload = None;
+            settlement.effects.extend(runtime.clear_overheat(session, &pilot.ship.spec, now));
             continue;
         }
         let start = cycle.cycle_start;
@@ -437,8 +533,8 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
         advance_rack_heat(&mut pilot.heat, &cycling, at);
         let source_snapshot = pilot.heat.modules.get(&source_module_id).cloned();
         if let Some(source) = source_snapshot
-            && source.overloaded
-            && source.profile.overloadable
+            && source.overloaded()
+            && source.profile.overload_effect_id > 0
             && source.profile.heat_damage_hp > 0.0
             && source.profile.damage_hp < source.profile.structure_hp
             && let Some((rack, source_slot)) = heat_rack_slot(source.profile.flag)
@@ -487,7 +583,7 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
             runtime.completed_cycles = runtime.completed_cycles.saturating_add(1);
             runtime.cycle_start = Some(at);
             runtime.next_cycle_at = at.checked_add(active[&source_module_id].duration_ticks);
-            runtime.settle_cycle_boundary();
+            settlement.effects.extend(runtime.settle_cycle_boundary(session, &pilot.ship.spec, at));
             if active[&source_module_id].repeat > 0
                 && runtime.completed_cycles >= active[&source_module_id].repeat
             {
@@ -523,7 +619,7 @@ pub(super) fn advance_rack_heat(state: &mut HeatState, cycling: &BTreeSet<i64>, 
     let mut incoming = [0.0; 3];
     for module_id in cycling {
         let Some(module) = state.modules.get(module_id) else { continue };
-        if !module.overloaded
+        if !module.overloaded()
             || !module.profile.online
             || module.profile.damage_hp >= module.profile.structure_hp
         {

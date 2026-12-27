@@ -1193,23 +1193,28 @@ fn a_ship_that_docks_leaves_the_station_with_no_rack_heat() {
     // EVE.js resets the rack heat when the ship is healed on a dock (resetEntityRackHeat); here the ship is taken off the scene and the one
     // that undocks has none. Nothing of the heat is kept by the host.
     let mut scene = near_the_station();
+    let profile = heat_profile_for_spec(1);
+    let module_id = profile.modules[0].module_id;
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+    scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
     scene.pilots.get_mut(&SESSION).unwrap().heat.levels = [40.0, 10.0, 5.0];
     scene.command(SESSION, Command::Dock { station_id: STATION }, NOON);
     assert_eq!(
         scene.poll(NOON + seconds(4)),
         [Out::Accepted { session: SESSION, command: DOCKING_READY_COMMAND, at: STATION }]
     );
-    assert!(matches!(
-        scene
-            .command(
-                SESSION,
-                Command::DockingDecision { station_id: STATION, allowed: true },
-                NOON + seconds(4),
-            )
-            .first(),
-        Some(Out::Docked { .. })
-    ));
+    let told = scene.command(
+        SESSION,
+        Command::DockingDecision { station_id: STATION, allowed: true },
+        NOON + seconds(4),
+    );
+    assert!(
+        matches!(told.first(), Some(Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. })
+        if args[1] == int(3175) && args[4] == int(0))
+    );
+    assert!(matches!(told.get(1), Some(Out::Docked { .. })));
     scene.undock(SESSION, spec(), STATION, NOON + seconds(10)).unwrap();
+    assert!(scene.replay_overheat(SESSION, NOON + seconds(10)).is_empty());
     assert_eq!(scene.pilots[&SESSION].heat.levels, [0.0, 0.0, 0.0]);
 }
 
@@ -2774,12 +2779,16 @@ fn the_ship_leaves_four_seconds_after_the_command_and_not_before() {
     let mut profile = heat_profile_for_spec(1);
     profile.initial_rack_heat[HeatRack::Medium.index()] = 42.0;
     scene.set_heat_profile(SESSION, profile, NOON).unwrap();
-    scene.set_module_overheat(SESSION, module_id, true).unwrap();
+    scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
 
     scene.command(SESSION, jump(NEAR_GATE, 0), NOON);
     assert!(scene.due_jumps(NOON + seconds(3)).0.is_empty());
     assert!(scene.due_jumps(NOON + seconds(4) - 1).0.is_empty());
-    let (gone, _) = scene.due_jumps(NOON + seconds(4));
+    let (gone, told) = scene.due_jumps(NOON + seconds(4));
+    assert!(told.iter().any(|out| matches!(
+        out, Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. }
+            if args[1] == int(3175) && args[4] == int(0)
+    )));
     assert_eq!(gone.len(), 1);
     let traveller = &gone[0];
     assert_eq!(
@@ -2793,7 +2802,7 @@ fn the_ship_leaves_four_seconds_after_the_command_and_not_before() {
         (SESSION, 30_000_001, NEAR_GATE, OTHER_SYSTEM, ARRIVAL_GATE)
     );
     let heat_module = &traveller.pilot.heat.modules[&module_id];
-    assert!(!heat_module.overloaded);
+    assert!(!heat_module.overloaded());
     assert_eq!(heat_module.pending_overload, None);
     assert_eq!(traveller.pilot.heat.levels[HeatRack::Medium.index()], 42.0);
     assert!(scene.is_empty(), "it is no longer here");
@@ -3302,7 +3311,7 @@ fn heat_profile_for_spec(thermodynamics_level: u8) -> HeatProfile {
             damage_hp: 0.0,
             heat_damage_hp: 4.0,
             heat_absorption_rate: 0.01,
-            overloadable: true,
+            overload_effect_id: 3175,
             heat_immune: false,
             online: true,
         }],
@@ -3355,31 +3364,91 @@ fn heat_damage_clamps_to_module_structure_and_reports_burnout_at_the_boundary() 
 
 #[test]
 fn overheat_requests_apply_at_cycle_boundaries_and_idle_modules_can_be_primed() {
-    let mut runtime = HeatModuleRuntime {
-        profile: heat_profile_for_spec(1).modules.remove(0),
-        stored_damage_hp: 0.0,
-        repaired_stored_damage_hp: 0.0,
-        overloaded: false,
-        pending_overload: None,
-        was_running: true,
-        cycle_start: Some(NOON),
-        next_cycle_at: Some(NOON + TICKS_PER_SECOND),
-        completed_cycles: 0,
+    fn transitions(out: &[Out]) -> Vec<(Value, Value, Value, Value)> {
+        out.iter()
+            .filter_map(|message| match message {
+                Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. }
+                    if args[1] == int(3175) =>
+                {
+                    Some((args[2].clone(), args[3].clone(), args[4].clone(), args[6].clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    let mut scene = scene();
+    let profile = heat_profile_for_spec(1);
+    let module_id = profile.modules[0].module_id;
+    scene.set_heat_profile(SESSION, profile, NOON).unwrap();
+
+    let start = scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
+    assert_eq!(transitions(&start), vec![(filetime(NOON), int(1), int(1), filetime(NOON))]);
+    let ship = spec();
+    let Out::Notify { id_type, args, .. } = &start[0] else { panic!("missing overload notification") };
+    assert_eq!(*id_type, "clientID");
+    assert_eq!(
+        args.as_ref(),
+        [
+            id(module_id),
+            int(3175),
+            filetime(NOON),
+            int(1),
+            int(1),
+            tuple([
+                id(module_id),
+                id(ship.character_id),
+                id(ship.ship_id),
+                Value::None,
+                Value::None,
+                tuple([]),
+                int(3175),
+                Value::None
+            ]),
+            filetime(NOON),
+            int(-1),
+            int(-1),
+            Value::None,
+        ]
+    );
+    assert_eq!(
+        transitions(&scene.replay_overheat(SESSION, NOON + 1)),
+        vec![(filetime(NOON + 1), int(1), int(1), filetime(NOON))]
+    );
+    let stop = scene.set_module_overheat(SESSION, module_id, false, NOON).unwrap();
+    assert_eq!(transitions(&stop), vec![(filetime(NOON), int(0), int(0), filetime(NOON))]);
+
+    let effect = crate::modules::Effect {
+        rules: Default::default(),
+        burns_fuel: false,
+        module_id,
+        module_type: 21_857,
+        effect_id: 1,
+        fx: "effects.Test".to_string(),
+        duration_ms: 1_000.0,
+        capacitor_need: 0.0,
+        fallback_capacitor_need: 0.0,
+        repeat: 3,
+        target_id: 0,
+        turret: None,
+        action: None,
+        on: None,
+        off: None,
+        on_changes: Vec::new(),
+        off_changes: Vec::new(),
     };
-    runtime.request_overheat(true, true);
-    assert!(!runtime.overloaded);
-    assert_eq!(runtime.pending_overload, Some(true));
-    runtime.settle_cycle_boundary();
-    assert!(runtime.overloaded);
+    assert!(scene.activate(SESSION, effect, NOON).iter().any(|out| matches!(out, Out::Accepted { .. })));
 
-    runtime.request_overheat(false, true);
-    assert!(runtime.overloaded);
-    runtime.settle_cycle_boundary();
-    assert!(!runtime.overloaded);
+    let first = NOON + TICKS_PER_SECOND;
+    assert!(scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap().is_empty());
+    assert!(transitions(&scene.poll(first - 1)).is_empty());
+    assert_eq!(transitions(&scene.poll(first)), vec![(filetime(first), int(1), int(1), filetime(first))]);
 
-    runtime.request_overheat(true, false);
-    assert!(runtime.overloaded);
-    assert_eq!(runtime.pending_overload, None);
+    let second = first + TICKS_PER_SECOND;
+    assert!(scene.set_module_overheat(SESSION, module_id, false, first).unwrap().is_empty());
+    assert!(transitions(&scene.poll(second - 1)).is_empty());
+    assert_eq!(transitions(&scene.poll(second)), vec![(filetime(second), int(0), int(0), filetime(first))]);
+    assert!(transitions(&scene.poll(second + TICKS_PER_SECOND)).is_empty());
 }
 
 #[test]
@@ -3393,14 +3462,17 @@ fn scene_requires_thermodynamics_and_supports_idle_module_preheat() {
     initial.initial_rack_heat[HeatRack::Medium.index()] = 37.25;
     scene.set_heat_profile(SESSION, initial, NOON).unwrap();
     assert_eq!(scene.rack_heat_level(SESSION, HeatRack::Medium), Some(37.25));
-    assert_eq!(scene.set_module_overheat(SESSION, module_id, true), Err(HeatError::ThermodynamicsRequired));
+    assert!(matches!(
+        scene.set_module_overheat(SESSION, module_id, true, NOON),
+        Err(HeatError::ThermodynamicsRequired)
+    ));
 
     scene.set_heat_profile(SESSION, heat_profile_for_spec(1), NOON).unwrap();
     assert_eq!(scene.rack_heat_level(SESSION, HeatRack::Medium), Some(37.25));
-    assert_eq!(scene.set_module_overheat(SESSION, module_id, true), Ok(()));
-    assert!(scene.pilots[&SESSION].heat.modules[&module_id].overloaded);
-    assert_eq!(scene.set_rack_overheat(SESSION, HeatRack::Medium, false).unwrap(), vec![module_id]);
-    assert!(!scene.pilots[&SESSION].heat.modules[&module_id].overloaded);
+    assert_eq!(scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap().len(), 1);
+    assert!(scene.pilots[&SESSION].heat.modules[&module_id].overloaded());
+    assert_eq!(scene.set_rack_overheat(SESSION, HeatRack::Medium, false, NOON).unwrap().0, vec![module_id]);
+    assert!(!scene.pilots[&SESSION].heat.modules[&module_id].overloaded());
 }
 
 #[test]
@@ -3413,14 +3485,14 @@ fn jumping_clears_overheat_requests_without_cooling_the_rack_instantly() {
     let mut profile = heat_profile_for_spec(1);
     profile.initial_rack_heat[HeatRack::Medium.index()] = 42.0;
     scene.set_heat_profile(SESSION, profile, NOON).unwrap();
-    scene.set_module_overheat(SESSION, module_id, true).unwrap();
+    scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
     let pilot = scene.pilots.get_mut(&SESSION).unwrap();
     pilot.heat.modules.get_mut(&module_id).unwrap().pending_overload = Some(false);
 
-    pilot.clear_overheat_for_jump();
+    assert_eq!(pilot.clear_overheat(SESSION, NOON).len(), 1);
 
     let module = &pilot.heat.modules[&module_id];
-    assert!(!module.overloaded);
+    assert!(!module.overloaded());
     assert_eq!(module.pending_overload, None);
     assert_eq!(pilot.heat.levels[HeatRack::Medium.index()], 42.0);
 }
@@ -3476,7 +3548,7 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
     profile.modules[0].heat_damage_hp = 0.75;
     scene.set_heat_profile(SESSION, profile, NOON).unwrap();
     scene.pilots.get_mut(&SESSION).unwrap().heat.levels[HeatRack::Medium.index()] = 100.0;
-    scene.set_module_overheat(SESSION, module_id, true).unwrap();
+    scene.set_module_overheat(SESSION, module_id, true, NOON).unwrap();
 
     let effect = crate::modules::Effect {
         rules: Default::default(),
@@ -3507,10 +3579,14 @@ fn an_overheated_cycle_damages_and_burns_a_fitted_module_in_its_rack() {
     let told = scene.poll(NOON + TICKS_PER_SECOND);
     assert!(told.iter().any(|out| matches!(out, Out::Notify { name: "OnModuleAttributeChanges", .. })));
     assert!(told.iter().any(|out| matches!(out, Out::ModuleEnded { session: SESSION, module_id: ended, .. } if *ended == module_id)));
+    assert!(told.iter().any(|out| matches!(
+        out, Out::Notify { session: SESSION, name: "OnGodmaShipEffect", args, .. }
+            if args[1] == int(3175) && args[4] == int(0)
+    )));
     let damaged = &scene.pilots[&SESSION].heat.modules[&module_id].profile;
     assert_eq!(damaged.damage_hp, damaged.structure_hp);
     assert!(!damaged.online);
-    assert!(!scene.pilots[&SESSION].heat.modules[&module_id].overloaded);
+    assert!(!scene.pilots[&SESSION].heat.modules[&module_id].overloaded());
 }
 
 /// Moves every ship of the scene by one offset, out past the station's surface, so that none is within a smartbomb's restriction of it

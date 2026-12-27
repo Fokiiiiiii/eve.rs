@@ -92,21 +92,50 @@ impl Scene {
             int(i64::from(effect.effect_id)),
             Value::None,
         ]);
+        Self::ship_effect_told(
+            session,
+            effect.module_id,
+            effect.effect_id,
+            when,
+            on,
+            on,
+            environment,
+            started,
+            if cloak { int(-1) } else { real(effect.duration_ms) },
+            // An effect that ends for want of rounds says so (and says it repeats).
+            if on && !cloak { int(i64::from(effect.repeat)) } else { Value::Bool(error.is_some()) },
+            error.unwrap_or(Value::None),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)] // The arguments are the fields of the Godma notification.
+    pub(crate) fn ship_effect_told(
+        session: SessionId,
+        module_id: i64,
+        effect_id: i32,
+        when: i64,
+        start: bool,
+        active: bool,
+        environment: Value,
+        started: i64,
+        duration: Value,
+        repeat: Value,
+        error: Value,
+    ) -> Out {
         Self::dogma_notify(
             session,
             "OnGodmaShipEffect",
             vec![
-                id(effect.module_id),
-                int(i64::from(effect.effect_id)),
+                id(module_id),
+                int(i64::from(effect_id)),
                 filetime(when),
-                int(i64::from(on)),
-                int(i64::from(on)),
+                int(i64::from(start)),
+                int(i64::from(active)),
                 environment,
                 filetime(started),
-                if cloak { int(-1) } else { real(effect.duration_ms) },
-                // an effect that ends for want of rounds says so (and says it repeats)
-                if on && !cloak { int(i64::from(effect.repeat)) } else { Value::Bool(error.is_some()) },
-                error.unwrap_or(Value::None),
+                duration,
+                repeat,
+                error,
             ],
         )
     }

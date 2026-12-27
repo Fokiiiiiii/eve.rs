@@ -291,10 +291,10 @@ pub(super) fn read_heat_profile(reader: &mut Reader) -> Result<HeatProfile, Deco
         let damage_hp = reader.f64()?;
         let heat_damage_hp = reader.f64()?;
         let heat_absorption_rate = reader.f64()?;
-        let overloadable = reader.u8()?;
+        let overload_effect_id = reader.i32()?;
         let heat_immune = reader.u8()?;
         let online = reader.u8()?;
-        if overloadable > 1 || heat_immune > 1 || online > 1 {
+        if overload_effect_id < 0 || heat_immune > 1 || online > 1 {
             return Err(DecodeError::BadValue("heat module flag"));
         }
         modules.push(HeatModuleProfile {
@@ -304,7 +304,7 @@ pub(super) fn read_heat_profile(reader: &mut Reader) -> Result<HeatProfile, Deco
             damage_hp,
             heat_damage_hp,
             heat_absorption_rate,
-            overloadable: overloadable == 1,
+            overload_effect_id,
             heat_immune: heat_immune == 1,
             online: online == 1,
         });

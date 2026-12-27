@@ -76,7 +76,8 @@ impl Scene {
         if self.pilots.get(&session).is_some_and(|pilot| !pilot.npc_ewar_due.is_empty()) {
             out.extend(self.stop_all_modules(session, now));
         }
-        let Some(pilot) = self.pilots.remove(&session) else { return Vec::new() };
+        let Some(mut pilot) = self.pilots.remove(&session) else { return Vec::new() };
+        out.extend(pilot.clear_overheat(session, now));
         self.tournament.destroyed(
             crate::scene::tournament::TournamentPilot {
                 character_id: pilot.ship.spec.character_id,

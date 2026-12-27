@@ -714,6 +714,24 @@ impl Scene {
                 changes = pilot.incoming.worked(&base, &spec.attribute_stacks).apply_to(&mut spec, in_warp);
             }
         }
+        let mut told = if spec.ship_id != pilot.ship.spec.ship_id {
+            let out = pilot.clear_overheat(session, now);
+            pilot.heat = HeatState::default();
+            out
+        } else {
+            let mut out = Vec::new();
+            pilot.heat.modules.retain(|module_id, module| {
+                let fitted = spec
+                    .modules
+                    .iter()
+                    .any(|fitted| fitted.item_id == *module_id && fitted.flag == module.profile.flag);
+                if !fitted {
+                    out.extend(module.clear_overheat(session, &pilot.ship.spec, now));
+                }
+                fitted
+            });
+            out
+        };
         let old = std::mem::replace(&mut pilot.ship.spec, spec);
         // a switch is from the stance the ship had: the host sends the new one, the simulation knows the old one
         if pilot.ship.spec.stance != old.stance
@@ -783,7 +801,7 @@ impl Scene {
         if ship != old.ship_id {
             self.pilots.invalidate_ship_ids();
         }
-        let mut told: Vec<Out> = Self::health_told(session, owner, ship, now, &changes).into_iter().collect();
+        told.extend(Self::health_told(session, owner, ship, now, &changes));
         for weapon in drone_weapons {
             // Hull weapons use the drone item ID. Preserve the AI task and its next shot time.
             if let Some(drone) = self.session_of(weapon.module_id)

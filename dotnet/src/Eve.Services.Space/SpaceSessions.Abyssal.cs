@@ -1153,9 +1153,26 @@ public sealed partial class SpaceSessions
         CancellationToken cancellationToken)
     {
         if (contentId is not null && !Guid.TryParse(contentId, out _)) throw new ArgumentException("An Abyssal content id must be a UUID.", nameof(contentId));
-        var request = new SimRebindAbyssalSession(NextSpawnRequest(), (ulong)pilot.Session.SessionId, pilot.ShipId, scene);
-        var error = await _sim.RebindAbyssalSessionAsync(request, cancellationToken).ConfigureAwait(false);
-        if (error is not null) return error;
+        var sessionId = (ulong)pilot.Session.SessionId;
+        var request = new SimRebindAbyssalSession(NextSpawnRequest(), sessionId, pilot.ShipId, scene);
+        // The scene replays active overload effects before acknowledging the new session.
+        var registered = _pilots.TryAdd(sessionId, pilot);
+        var rebound = false;
+        try
+        {
+            var error = await _sim.RebindAbyssalSessionAsync(request, cancellationToken).ConfigureAwait(false);
+            if (error is not null) return error;
+            rebound = true;
+        }
+        finally
+        {
+            if (registered && !rebound) _pilots.TryRemove(new KeyValuePair<ulong, Pilot>(sessionId, pilot));
+        }
+        foreach (var (moduleId, effectId) in pilot.EffectCycles.Keys)
+        {
+            if (_statics.Effect(effectId)?.Category == EffectDef.Overload)
+                pilot.Overheated[moduleId] = 0;
+        }
         pilot.SimulationScene = scene;
         pilot.SolarSystemId = scene.LocationId;
         pilot.AbyssalContentId = contentId;

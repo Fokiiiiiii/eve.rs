@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Eve.Dogma;
 using Eve.Scheduler;
 using Eve.Fitting;
 using Eve.Macho;
@@ -60,7 +61,8 @@ public sealed partial class DogmaIMService
             return;
 
         bool Busy(long moduleId) => _reloads.ContainsKey(moduleId)
-            || modules?.ActiveEffects(session, shipId)?.Contains(moduleId) == true;
+            || modules?.ActiveEffects(session, shipId)?[moduleId]
+                .Any(effect => statics.Effect(effect.EffectId)?.Category != EffectDef.Overload) == true;
 
         var outcome = await ships.ClearFittedChargesAsync(owner, shipId, flag, Busy, token);
         if (outcome is ShipRefused)

@@ -741,7 +741,7 @@ private static void WriteStructureDamageCorrelation(
         foreach (var m in p.Modules)
         {
             w.I64(m.ModuleId); w.I32(m.Flag); w.F64(m.StructureHp); w.F64(m.DamageHp); w.F64(m.HeatDamageHp); w.F64(m.HeatAbsorptionRate);
-            w.U8(m.Overloadable ? (byte)1 : (byte)0); w.U8(m.HeatImmune ? (byte)1 : (byte)0); w.U8(m.Online ? (byte)1 : (byte)0);
+            w.I32(m.OverloadEffectId); w.U8(m.HeatImmune ? (byte)1 : (byte)0); w.U8(m.Online ? (byte)1 : (byte)0);
         }
     }
 

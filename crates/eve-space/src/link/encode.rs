@@ -50,11 +50,8 @@ pub(super) fn put_heat_profile(out: &mut Vec<u8>, profile: &HeatProfile) {
         {
             out.extend_from_slice(&value.to_le_bytes());
         }
-        out.extend_from_slice(&[
-            u8::from(module.overloadable),
-            u8::from(module.heat_immune),
-            u8::from(module.online),
-        ]);
+        out.extend_from_slice(&module.overload_effect_id.to_le_bytes());
+        out.extend_from_slice(&[u8::from(module.heat_immune), u8::from(module.online)]);
     }
 }
 

@@ -154,7 +154,7 @@ impl super::Scene {
                     item_id: m.item_id,
                     type_id: m.type_id,
                     flag: m.flag,
-                    overloaded: pilot.heat.modules.get(&m.item_id).map(|h| h.overloaded),
+                    overloaded: pilot.heat.modules.get(&m.item_id).map(|h| h.overloaded()),
                 })
                 .collect();
             let running = pilot

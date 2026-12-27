@@ -148,6 +148,7 @@ impl Scene {
             out.extend(self.stop_all_modules(session, now));
         }
         let mut pilot = self.pilots.remove(&session)?;
+        out.extend(pilot.clear_overheat(session, now));
         self.tournament.departed(
             super::tournament::TournamentPilot {
                 character_id: pilot.ship.spec.character_id,
@@ -372,7 +373,8 @@ impl Scene {
 
         let mut out = self.clear_tether_policy(session, now);
         out.extend(self.end_projections(session, now));
-        if let Some(pilot) = self.pilots.remove(&session) {
+        if let Some(mut pilot) = self.pilots.remove(&session) {
+            out.extend(pilot.clear_overheat(session, now));
             self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
             out.push(Out::Docked { session, station_id, condition: Self::condition_of(&pilot, now) });
             out.extend(self.drop_targeting(pilot.ship.spec.ship_id, &pilot.targeting, None, now));

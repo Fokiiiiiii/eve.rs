@@ -269,7 +269,7 @@ public sealed record SimSensors(double Gravimetric, double Ladar, double Magneto
 public sealed record SimEnter(ulong SessionId, SimSceneKey Scene, EnterHow How, long StationId, SimShip Ship, IReadOnlyList<double>? Position = null, IReadOnlyList<double>? Direction = null) : SimMessage;
 
 public sealed record SimHeatModule(
-    long ModuleId, int Flag, double StructureHp, double DamageHp, double HeatDamageHp, double HeatAbsorptionRate, bool Overloadable, bool HeatImmune, bool Online);
+    long ModuleId, int Flag, double StructureHp, double DamageHp, double HeatDamageHp, double HeatAbsorptionRate, int OverloadEffectId, bool HeatImmune, bool Online);
 
 public sealed record SimHeatProfile(
     double GenerationMultiplier, double DamageMultiplier, int ThermodynamicsLevel,

@@ -295,9 +295,11 @@ impl Scene {
         let (before, after) = pilot.modules.capacitor.as_mut().map_or((0.0, 0.0), |cap| cap.refill(now));
         let recharged = after > before + 1e-6;
         let mut heat_changes = Vec::new();
+        let mut stopped = Vec::new();
         for (module_id, runtime) in &mut pilot.heat.modules {
             let previous = runtime.profile.damage_hp;
             if previous > 0.0 {
+                stopped.extend(runtime.clear_overheat(session, &pilot.ship.spec, now));
                 runtime.profile.damage_hp = 0.0;
                 runtime.repaired_stored_damage_hp = runtime.stored_damage_hp;
                 pilot.modules.repair_burnt_out(*module_id);
@@ -316,6 +318,7 @@ impl Scene {
         let mut out: Vec<_> = Self::health_told(session, owner, ship_id, now, &mended.attribute_changes())
             .into_iter()
             .collect();
+        out.extend(stopped);
         if recharged {
             out.push(Self::charge_told(session, owner, ship_id, now, after, before));
         }

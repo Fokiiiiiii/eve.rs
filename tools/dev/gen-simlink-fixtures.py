@@ -13,7 +13,7 @@ OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.
 PROTOCOL_VERSION = 129
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
-         "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
+         "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
          "Jumping": 15, "Jumped": 16, "Targets": 17, "TargetRefused": 18, "Activate": 19, "Condition": 20,
          "Destroyed": 21, "Spawn": 22, "SpawnReply": 23, "Destroy": 24, "Respawn": 25, "PlaceWreck": 26, "ChargeSpent": 27,
          "PlaceContainer": 28, "ContainerPlaced": 29, "ChangeWreck": 30, "RemoveWreck": 31, "Measured": 32,
@@ -706,6 +706,15 @@ def build(m):
         charge = struct.pack("<Bd", 1, m["chargeGJ"]) if "chargeGJ" in m else bytes([0])
         return frame(k, u64(m["sessionId"]) + ship(m["ship"]) + charge
                      + struct.pack("<I", len(weapons)) + b"".join(map(weapon, weapons)))
+    if k == "HeatProfile":
+        modules = m["modules"]
+        profile = struct.pack("<ddi12di", m["generation"], m["damage"], m["thermodynamics"],
+                              *m["capacity"], *m["initial"], *m["dissipation"], *m["attenuation"], len(modules))
+        for module in modules:
+            profile += struct.pack("<qi4di??", int(module["id"]), module["flag"], module["hp"], module["damage"],
+                                   module["heatDamage"], module["heatAbsorption"], module["overloadEffectId"],
+                                   module["immune"], module["online"])
+        return frame(k, u64(m["sessionId"]) + profile)
     if k == "Notify":
         return frame(k, u64(m["sessionId"]) + s(m["notification"]) + s(m["idType"]) + b(bytes.fromhex(m["args"])))
     if k == "Docked":
@@ -1243,6 +1252,13 @@ valid = [
      "ship": dict(IBIS, stance={"oldStance": 1, "switchedAt": "134000000000000000", "stance": 3})},
 {"name": "new ship whose drones deal no damage (a P.A.N.I.C. grant)", "kind": "ShipSpec", "sessionId": "1790646377000015",
  "ship": dict(IBIS, droneDamageMultiplier=0.0)},
+    {"name": "heat profile with overload effect IDs", "kind": "HeatProfile", "sessionId": "42",
+     "generation": 0.75, "damage": 0.85, "thermodynamics": 3,
+     "capacity": [100, 90, 80], "initial": [1, 2, 3], "dissipation": [0.01, 0.02, 0.03], "attenuation": [0.7, 0.71, 0.72],
+     "modules": [{"id": "123", "flag": 19, "hp": 40, "damage": 2, "heatDamage": 6.6, "heatAbsorption": 0.01,
+                  "overloadEffectId": 3175, "immune": False, "online": True},
+                 {"id": "124", "flag": 11, "hp": 20, "damage": 0, "heatDamage": 0, "heatAbsorption": 0,
+                  "overloadEffectId": 0, "immune": True, "online": False}]},
     {"name": "notification", "kind": "Notify", "sessionId": "1790646377000015", "notification": "OnSetTimeDilation",
      "idType": "clientID", "args": "7e0000000004010100"},
     {"name": "target lock failed service notification", "kind": "ServiceNotify", "sessionId": "1790646377000015",

@@ -5198,7 +5198,7 @@ fn a_heat_profile_link_message_installs_dogma_module_data_for_scene_overload() {
                 damage_hp: 0.0,
                 heat_damage_hp: 6.0,
                 heat_absorption_rate: 0.01,
-                overloadable: true,
+                overload_effect_id: 3175,
                 heat_immune: false,
                 online: true,
             })
@@ -5206,21 +5206,18 @@ fn a_heat_profile_link_message_installs_dogma_module_data_for_scene_overload() {
     };
     let module_id = profile.modules[0].module_id;
     simulation.handle(Message::HeatProfile { session_id: SESSION, profile: profile.clone() }, NOON).unwrap();
-    assert!(
-        simulation
-            .handle(Message::ModuleOverheat { session_id: SESSION, module_id, active: true }, NOON)
-            .unwrap()
-            .is_empty()
-    );
+    let started = simulation
+        .handle(Message::ModuleOverheat { session_id: SESSION, module_id, active: true }, NOON)
+        .unwrap();
+    assert_eq!(names(&started), ["OnGodmaShipEffect"]);
 
     profile.modules[0].damage_hp = profile.modules[0].structure_hp;
-    simulation.handle(Message::HeatProfile { session_id: SESSION, profile }, NOON).unwrap();
-    assert!(
-        simulation
-            .handle(Message::ModuleOverheat { session_id: SESSION, module_id, active: true }, NOON)
-            .unwrap()
-            .is_empty()
-    );
+    let stopped = simulation.handle(Message::HeatProfile { session_id: SESSION, profile }, NOON).unwrap();
+    assert_eq!(names(&stopped), ["OnGodmaShipEffect"]);
+    let rejected_start = simulation
+        .handle(Message::ModuleOverheat { session_id: SESSION, module_id, active: true }, NOON)
+        .unwrap();
+    assert_eq!(names(&rejected_start), ["OnGodmaShipEffect"]);
 }
 
 #[test]

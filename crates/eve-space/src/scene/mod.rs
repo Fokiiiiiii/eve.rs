@@ -681,8 +681,8 @@ pub struct HeatModuleProfile {
     pub heat_damage_hp: f64,
     /// The source module's rack heat rate (heatAbsorbtionRateModifier).
     pub heat_absorption_rate: f64,
-    /// True when its type has an overload effect (Dogma effect category 5).
-    pub overloadable: bool,
+    /// Dogma overload effect ID, or zero if the module cannot overload.
+    pub overload_effect_id: i32,
     /// Mining modules are excluded from heat damage by the reference.
     pub heat_immune: bool,
     /// Whether the module is online and may be overloaded.
@@ -734,7 +734,6 @@ pub enum HeatError {
     UnknownModule,
     ModuleNotOverloadable,
     ModuleOffline,
-    ModuleBurnedOut,
     ThermodynamicsRequired,
 }
 
@@ -879,13 +878,13 @@ impl Pilot {
         }
     }
 
-    /// Jumping clears a primed or active overheat request while rack heat continues to cool.
-    fn clear_overheat_for_jump(&mut self) {
-        for module in self.heat.modules.values_mut() {
-            module.overloaded = false;
-            module.pending_overload = None;
-        }
+    pub(crate) fn clear_overheat(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         self.heat.force_notify = true;
+        self.heat
+            .modules
+            .values_mut()
+            .filter_map(|module| module.clear_overheat(session, &self.ship.spec, now))
+            .collect()
     }
 
     pub(crate) fn effective_cloak(&self) -> crate::visibility::CloakState {
@@ -1516,7 +1515,7 @@ struct HeatModuleRuntime {
     stored_damage_hp: f64,
     // Stored damage already cleared in the scene but still present in the host snapshot.
     repaired_stored_damage_hp: f64,
-    overloaded: bool,
+    overload_started_at: Option<i64>,
     pending_overload: Option<bool>,
     was_running: bool,
     cycle_start: Option<i64>,
@@ -1528,6 +1527,7 @@ struct HeatModuleRuntime {
 struct HeatSettlement {
     attempts: Vec<HeatDamageAttempt>,
     notifications: Vec<(SessionId, Vec<Value>)>,
+    effects: Vec<Out>,
 }
 
 #[derive(Debug)]

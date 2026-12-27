@@ -1065,7 +1065,9 @@ impl Sim {
         self.sessions.remove(&old_session);
         self.widowed.remove(&old_session);
         self.sessions.insert(new_session, scene_key);
-        vec![reply(Ok(()))]
+        let mut messages = Self::messages(scene.replay_overheat(new_session, now));
+        messages.push(reply(Ok(())));
+        messages
     }
 
     pub(super) fn enter_public_participant(

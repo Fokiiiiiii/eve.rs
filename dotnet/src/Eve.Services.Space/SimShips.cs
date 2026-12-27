@@ -79,7 +79,7 @@ internal static class SimShips
         var modules = snapshot.Fitted.Where(module => Slots.FamilyOfFlag(module.Flag) is SlotFamily.High or SlotFamily.Medium or SlotFamily.Low).Select(module => {
             var type = statics.Type(module.TypeId);
             var state = snapshot.World.Item(module.Id)?.State;
-            var overloadable = type?.EffectIds.Select(statics.Effect).Any(effect => effect?.Category == EffectDef.Overload) == true;
+            var overloadEffectId = type?.EffectIds.Select(statics.Effect).FirstOrDefault(effect => effect?.Category == EffectDef.Overload)?.Id ?? 0;
             var heatImmune = type?.EffectIds.Select(statics.Effect).Any(effect =>
                 effect?.Name.Contains("mining", StringComparison.OrdinalIgnoreCase) == true ||
                 effect?.Name.Contains("harvest", StringComparison.OrdinalIgnoreCase) == true) == true;
@@ -89,12 +89,12 @@ internal static class SimShips
             }
             var hitPoints = ModuleAttribute(HitPoints);
             return new SimHeatModule(module.Id, module.Flag, hitPoints, snapshot.ConditionOf(module.Id).DamageHp(hitPoints), ModuleAttribute(HeatDamage),
-                ModuleAttribute(HeatAbsorptionRate), overloadable, heatImmune, state is { } online && online >= ItemState.Online);
+                ModuleAttribute(HeatAbsorptionRate), overloadEffectId, heatImmune, state is { } online && online >= ItemState.Online);
         }).ToArray();
         return new SimHeatProfile(
             ShipAttribute(HeatGenerationMultiplier, 1), 1.0, thermodynamics,
             [ShipAttribute(HeatCapacityHi, 100), ShipAttribute(HeatCapacityMed, 100), ShipAttribute(HeatCapacityLow, 100)],
-            [snapshot.World.Get(snapshot.Ship.Id, 1176), snapshot.World.Get(snapshot.Ship.Id, 1177), snapshot.World.Get(snapshot.Ship.Id, 1175)],
+            [snapshot.World.Get(snapshot.Ship.Id, 1175), snapshot.World.Get(snapshot.Ship.Id, 1176), snapshot.World.Get(snapshot.Ship.Id, 1177)],
             [ShipAttribute(HeatDissipationHi, 0.01), ShipAttribute(HeatDissipationMed, 0.01), ShipAttribute(HeatDissipationLow, 0.01)],
             [ShipAttribute(HeatAttenuationHi, 1), ShipAttribute(HeatAttenuationMed, 1), ShipAttribute(HeatAttenuationLow, 1)],
             modules);

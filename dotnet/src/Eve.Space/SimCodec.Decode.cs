@@ -1143,8 +1143,12 @@ public static partial class SimCodec
         if (count is < 0 or > 256 || thermodynamics is < 0 or > 5) throw new SimLinkException(SimLinkError.BadValue, "bad heat profile");
         var modules = new SimHeatModule[count];
         for (var i = 0; i < count; i++)
-            modules[i] = new SimHeatModule(r.I64(), r.I32(), r.F64(), r.F64(), r.F64(), r.F64(),
-                ReadHeatBool(ref r), ReadHeatBool(ref r), ReadHeatBool(ref r));
+        {
+            var module = new SimHeatModule(r.I64(), r.I32(), r.F64(), r.F64(), r.F64(), r.F64(),
+                r.I32(), ReadHeatBool(ref r), ReadHeatBool(ref r));
+            if (module.OverloadEffectId < 0) throw new SimLinkException(SimLinkError.BadValue, "bad overload effect id");
+            modules[i] = module;
+        }
         return new SimHeatProfile(generation, damage, thermodynamics, capacity, initial, dissipation, attenuation, modules);
     }
 

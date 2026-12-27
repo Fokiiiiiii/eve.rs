@@ -94,6 +94,11 @@ public sealed partial class SpaceSessions
                 missing.Add(moduleId);
                 continue;
             }
+            if (pilot.Overheated.ContainsKey(moduleId))
+            {
+                await _sim.SetModuleOverheatAsync((ulong)pilot.Session.SessionId, moduleId, false, cancellationToken);
+                pilot.Overheated.TryRemove(moduleId, out _);
+            }
             reserved += quote.PasteUnits;
             pilot.Repairs[moduleId] = new ModuleRepairRecord(moduleId, pilot.ShipId, startedMs, quote.RateHpPerMinute,
                 quote.DamageHp, quote.PasteUnits, quote.PastePerHp);

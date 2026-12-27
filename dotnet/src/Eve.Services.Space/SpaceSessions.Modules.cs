@@ -24,7 +24,7 @@ public sealed partial class SpaceSessions
             ? pilot.EffectCycles.ToLookup(entry => entry.Key.ModuleId, entry => entry.Value)
             : null;
 
-    private static void TrackModuleEffect(Pilot pilot, IReadOnlyList<PyValue> args)
+    private void TrackModuleEffect(Pilot pilot, IReadOnlyList<PyValue> args)
     {
         if (args.Count < 9 || args[5] is not PyTuple { Items.Count: >= 7 } environment
             || ReadEffectInteger(environment.Items[2]) != pilot.ShipId)
@@ -37,6 +37,8 @@ public sealed partial class SpaceSessions
         if (ReadEffectInteger(args[4]) == 0)
         {
             pilot.EffectCycles.TryRemove((moduleId, effectId), out _);
+            if (pilot.Overheated.ContainsKey(moduleId) && _statics.Effect(effectId)?.Category == EffectDef.Overload)
+                pilot.Overheated.TryRemove(moduleId, out _);
             return;
         }
 

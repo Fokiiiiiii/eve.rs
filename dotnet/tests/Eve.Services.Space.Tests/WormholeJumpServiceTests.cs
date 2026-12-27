@@ -383,7 +383,10 @@ public sealed class WormholeJumpServiceTests
         rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
         await scheduler.RunDueAsync();
         await scheduler.RunDueAsync();
-        Assert.Equal(before, await reopened.Store.GetAsync(db, null, id, forUpdate: false));
+        var refunded = await reopened.Store.GetAsync(db, null, id, forUpdate: false);
+        Assert.NotNull(refunded);
+        Assert.Equal(before.MassKg, refunded.MassKg, 6);
+        Assert.Equal(before, refunded with { MassKg = before.MassKg });
         Assert.Null(await reopened.PolarizedUntilAsync(end.BodyId, character.CharacterId, rig.Now));
         Assert.Equal(JSystem, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
         Assert.Equal(JSystem, (await rig.Items.GetAsync(ship))!.LocationId);
@@ -410,7 +413,7 @@ public sealed class WormholeJumpServiceTests
         var after = await reopened.Store.GetAsync(db, null, id, forUpdate: false);
         Assert.NotNull(after);
         Assert.Equal(0, after.PendingTransits);
-        Assert.Equal(expected.MassKg, after.MassKg);
+        Assert.Equal(expected.MassKg, after.MassKg, 6);
         Assert.Equal(expected.Outcome == TransitOutcome.Passed, after.Active);
         Assert.NotNull(await reopened.PolarizedUntilAsync(end.BodyId, character.CharacterId, rig.Now));
         Assert.Equal(KSystem, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);

@@ -28,6 +28,10 @@ public sealed partial class CharacterHostTests
             Assert.Equal(1, await command.ExecuteNonQueryAsync());
         }
 
+        await new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema).TransferAndCommitAsync(
+            new Eve.Wallet.WalletAccount(chief), new Eve.Wallet.WalletAccount(900001001),
+            15_000_000m, 10, "Deposit", rig.NowUnixMs, "medal-privacy-funding", "test");
+
         var chiefSink = new RecordingPacketSink();
         var firstSink = new RecordingPacketSink();
         var secondSink = new RecordingPacketSink();
@@ -41,7 +45,7 @@ public sealed partial class CharacterHostTests
 
         var created = await DispatchMedalAsync(dispatcher, chiefSession, "corporationSvc", "CreateMedal",
             new PyWString("Service medal"), new PyWString("Visibility regression"),
-            new PyList([Py.Tuple(new PyInt(1), new PyWString("medal.host"), new PyInt(7))]));
+            new PyList([Py.Tuple(new PyInt(1), new PyWString("medal.host"), new PyInt(7))]), PyBool.True);
         var medalId = MedalNumber(MedalResponse(created));
         Assert.True(medalId > 0);
         chiefSink.Sent.Clear();
@@ -49,7 +53,7 @@ public sealed partial class CharacterHostTests
         secondSink.Sent.Clear();
 
         var awarded = await DispatchMedalAsync(dispatcher, chiefSession, "corporationSvc", "GiveMedalToCharacters",
-            new PyInt(medalId), new PyList([new PyLong(firstRecipient), new PyLong(secondRecipient)]), new PyWString("Award"));
+            new PyInt(medalId), new PyList([new PyLong(firstRecipient), new PyLong(secondRecipient)]), new PyWString("Award"), PyBool.True);
         Assert.Same(PyNone.Instance, MedalResponse(awarded));
         Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], firstSink.Sent.Select(MedalNotificationName));
         Assert.Equal(["OnMedalIssued", "OnCorporationMedalAdded"], secondSink.Sent.Select(MedalNotificationName));

@@ -2168,6 +2168,9 @@ public class CorporationProtocolTests
         var member = await rig.CharacterAsync("Medal Member");
         var outsider = await rig.CharacterAsync("Medal Outsider");
         var corp = await rig.Store.CreateAsync(founder, new("Medal Works", "MEDAL", "", "", 0.05m), "medals");
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corp.Id), 25_000_000m, 10, "Deposit", rig.Now,
+            "medal-protocol-funding", "test");
         var application = await rig.Store.ApplyAsync(member, corp.Id, "");
         await rig.Store.RespondAsync(founder, application, 6, "", "");
         await rig.Store.RespondAsync(member, application, 2, "", "");
@@ -2189,11 +2192,11 @@ public class CorporationProtocolTests
         await Assert.ThrowsAsync<CorporationError>(async () => await MemberRpc("CreateMedal",
             new PyWString("Denied"), new PyWString("Forged role"), graphics));
         var founderMedalId = Assert.IsType<PyInt>(await FounderRpc("CreateMedal",
-            new PyWString("Founder"), new PyWString("For service"), graphics)).Value;
+            new PyWString("Founder"), new PyWString("For service"), graphics, PyBool.True)).Value;
         var privateFounderMedal = new PyDict([new(new PyInt(founderMedalId), new PyInt(2))]);
         await Assert.ThrowsAsync<CorporationError>(async () => await FounderRpc("SetMedalStatus", privateFounderMedal));
         Assert.IsType<PyNone>(await FounderRpc("GiveMedalToCharacters", new PyInt(founderMedalId),
-            new PyInt(founder), new PyWString("Founder award")));
+            new PyInt(founder), new PyWString("Founder award"), PyBool.True));
         Assert.IsType<PyNone>(await FounderRpc("SetMedalStatus", privateFounderMedal));
         var outsiderSession = new ClientSession { CharacterId = outsider };
         ValueTask<PyValue> OutsiderRpc(string method, params PyValue[] args) =>
@@ -2224,7 +2227,7 @@ public class CorporationProtocolTests
                 new PyInt(index), new PyWString("emblem.42"), new PyInt(7))).ToArray())));
         Assert.Equal("MEDAL_GRAPHICS_LIMIT_EXCEEDED", graphicsError.Code);
         var medalId = Assert.IsType<PyInt>(await MemberRpc("CreateMedal",
-            new PyWString("Service"), new PyWString("For service"), graphics)).Value;
+            new PyWString("Service"), new PyWString("For service"), graphics, PyBool.True)).Value;
         var oversizedRecipients = new PyList(Enumerable.Repeat((PyValue)new PyInt(founder), 501).ToArray());
         var recipientLimitError = await Assert.ThrowsAsync<CorporationError>(async () =>
             await MemberRpc("GiveMedalToCharacters", new PyInt(medalId), oversizedRecipients, new PyWString("Bulk")));
@@ -2258,31 +2261,26 @@ public class CorporationProtocolTests
         await Assert.ThrowsAsync<CorporationError>(async () => await MemberRpc("GiveMedalToCharacters",
             new PyInt(medalId), new PyList([new PyInt(founder), new PyInt(outsider)]), new PyWString("Partial award")));
         Assert.IsType<PyNone>(await MemberRpc("GiveMedalToCharacters",
-            new PyInt(medalId), new PyList([new PyInt(founder)]), new PyWString("Service award")));
+            new PyInt(medalId), new PyList([new PyInt(founder)]), new PyWString("Service award"), PyBool.True));
         Assert.IsType<PyNone>(await MemberRpc("GiveMedalToCharacters",
-            new PyInt(medalId), new PyList([new PyInt(founder)]), new PyWString("Repeat award")));
+            new PyInt(medalId), new PyList([new PyInt(founder)]), new PyWString("Repeat award"), PyBool.True));
         Assert.IsType<PyNone>(await FounderRpc("SetMedalStatus", status));
 
         var recipientRows = Lines(await MemberRpc("GetRecipientsOfMedal", new PyInt(medalId)));
         Assert.Empty(recipientRows);
         var recipientRowsAsRecipient = Lines(await FounderRpc("GetRecipientsOfMedal", new PyInt(medalId)));
-        Assert.Equal(2, recipientRowsAsRecipient.Count);
+        Assert.Single(recipientRowsAsRecipient);
         var firstRecipient = Assert.IsType<PyList>(recipientRowsAsRecipient[0]);
         Assert.Equal(new PyInt(founder), firstRecipient.Items[1]);
         Assert.Equal(new PyInt(member), firstRecipient.Items[2]);
         Assert.Equal(new PyWString("Service award"), firstRecipient.Items[3]);
         Assert.IsType<PyLong>(firstRecipient.Items[4]);
-        var secondRecipient = Assert.IsType<PyList>(recipientRowsAsRecipient[1]);
-        Assert.Equal(new PyWString("Repeat award"), secondRecipient.Items[3]);
-
         var received = Assert.IsType<PyTuple>(await FounderRpc("GetMedalsReceived"));
         var receivedRows = Lines(received.Items[0]).Select(value => Assert.IsType<PyList>(value))
             .Where(row => Assert.IsType<PyInt>(row.Items[0]).Value == medalId).ToArray();
-        Assert.Equal(2, receivedRows.Length);
-        Assert.Equal(new PyWString("Service award"), receivedRows[0].Items[4]);
-        Assert.Equal(new PyWString("Repeat award"), receivedRows[1].Items[4]);
-        Assert.Equal(new PyInt(2), receivedRows[0].Items[3]);
-        Assert.Equal(new PyInt(2), receivedRows[1].Items[3]);
+        var receivedRow = Assert.Single(receivedRows);
+        Assert.Equal(new PyWString("Service award"), receivedRow.Items[4]);
+        Assert.Equal(new PyInt(2), receivedRow.Items[3]);
         Assert.Equal(2, Assert.IsType<PyObjectEx>(received.Items[1]).List.Count);
         var crossCharacterReceived = Assert.IsType<PyTuple>(await MemberRpc("GetMedalsReceived", new PyInt(founder)));
         Assert.Empty(Lines(crossCharacterReceived.Items[0]));
@@ -2292,7 +2290,7 @@ public class CorporationProtocolTests
         Assert.Equal(new PyInt(medalId), Field(detail, "medalID"));
         Assert.Equal(new PyInt(corp.Id), Field(detail, "ownerID"));
         Assert.Equal(new PyInt(member), Field(detail, "creatorID"));
-        Assert.Equal(new PyInt(2), Field(detail, "numberOfRecipients"));
+        Assert.Equal(new PyInt(1), Field(detail, "numberOfRecipients"));
         Assert.Single(Assert.IsType<PyObjectEx>(Field(details, "graphics")).List);
         Assert.Empty(Assert.IsType<PyList>(Field(await MemberRpc("GetMedalDetails", new PyInt(long.MaxValue)), "info")).Items);
     }
@@ -2319,6 +2317,9 @@ public class CorporationProtocolTests
         var founder = await rig.CharacterAsync("Notice Founder");
         var member = await rig.CharacterAsync("Notice Member");
         var corp = await rig.Store.CreateAsync(founder,new("Notice Works","NOTICE","","",0.05m),"notice-corp");
+        await rig.Transactions.TransferAndCommitAsync(new Eve.Wallet.WalletAccount(founder),
+            new Eve.Wallet.WalletAccount(corp.Id), 15_000_000m, 10, "Deposit", rig.Now,
+            "notice-medal-funding", "test");
 
         var sessions = new CharacterSessions();
         var founderSink = new PacketSink();
@@ -2439,9 +2440,9 @@ public class CorporationProtocolTests
         founderSink.Packets.Clear();
         memberSink.Packets.Clear();
         var medalId = Assert.IsType<PyInt>(await medals.CreateMedal(Call(founderSession,"CreateMedal",
-            new PyWString("Notice"),new PyWString("Award"),new PyList([])))).Value;
+            new PyWString("Notice"),new PyWString("Award"),new PyList([]),PyBool.True))).Value;
         await medals.GiveMedalToCharacters(Call(founderSession,"GiveMedalToCharacters",new PyInt(medalId),
-            new PyList([new PyInt(member)]),new PyWString("Awarded")));
+            new PyList([new PyInt(member)]),new PyWString("Awarded"),PyBool.True));
         Assert.DoesNotContain(memberSink.Packets,p => NotificationName(p) == "OnMedalIssued");
         founderSession.RunAfterResponse();
         Assert.DoesNotContain(founderSink.Packets,p => NotificationName(p) == "OnMedalIssued");

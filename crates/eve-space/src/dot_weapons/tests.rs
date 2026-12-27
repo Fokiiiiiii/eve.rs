@@ -486,6 +486,43 @@ fn a_hit_tells_the_ship_its_applications_as_a_set_and_the_first_tick_makes_one_w
 }
 
 #[test]
+fn a_slow_tick_keeps_damage_state_bytes_and_recipient_order() {
+    let (mut scene, t) = crowd();
+    let started = t + 10 * SECOND;
+    let at = started + SECOND;
+    let ship = scene.pilots[&B].ship.spec.ship_id;
+    let damage = tick_damage(&SMALL, total_hp_of_b(&scene));
+    let mut expected_health = scene.pilots[&B].ship.health.clone();
+    expected_health.apply_unresisted(at, [damage, 0.0, 0.0, 0.0]).unwrap();
+    scene.apply_dot(ship, SMALL, shooter_a(&scene), started);
+
+    let out = scene.advance_dots(at);
+    let health = &scene.pilots[&B].ship.health;
+    assert_eq!(health.condition_at(at), expected_health.condition_at(at));
+    assert_eq!(remaining_of_b(&scene), [SMALL.duration_ms - TICK_MS]);
+    let expected = payload::action(
+        crate::scene::stamp_at(at),
+        "OnDamageStateChange",
+        [id(ship), payload::damage_state(&expected_health.state_at(at), at)],
+    );
+    let expected =
+        eve_marshal::encode(&Value::Tuple(payload::destiny_update([expected], false))).unwrap();
+    let updates: Vec<_> = out
+        .into_iter()
+        .filter(|event| !actions_named(std::slice::from_ref(event), "OnDamageStateChange").is_empty())
+        .collect();
+    let [Out::Notify { session: A, name: "DoDestinyUpdate", id_type: "clientID", args: observer },
+        Out::Notify { session: B, name: "DoDestinyUpdate", id_type: "clientID", args: victim }] =
+        updates.as_slice()
+    else {
+        panic!("unexpected damage updates: {updates:?}");
+    };
+    for args in [observer, victim] {
+        assert_eq!(args.clone().into_bytes().as_ref(), expected.as_slice());
+    }
+}
+
+#[test]
 fn the_ship_is_told_an_empty_set_when_its_last_application_ends() {
     let (mut scene, t) = crowd();
     let b_ship = scene.pilots[&B].ship.spec.ship_id;

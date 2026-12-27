@@ -240,7 +240,7 @@ impl Scene {
             "OnDamageStateChange",
             [id(subject.id), payload::damage_state(&subject.state, now)],
         );
-        recipients.into_iter().map(|s| Self::update(s, vec![action.clone()])).collect()
+        Self::broadcast_update(recipients, vec![action])
     }
 
     /// The client clears explicit cancels locally; only server-driven cancellation needs this service notification.

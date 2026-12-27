@@ -93,7 +93,19 @@ public sealed partial class AbyssalHostFlowTests
             var store = new Eve.Host.Persistence.PersistenceTournamentMatches(rig.Source, arenas, rig.Items, deployed,
                 rig.Foundations.Events, simulation, rig.Sde, schema, rig.Foundations.Scheduler, rig.Sessions, space: rig.Space);
             var outbound = new TourneyRefTravelRequest(TourneyRefTravelOperation.TeleportToArena,target,"N=1:travel",session);
-            session.RememberBoundObject("N=1:travel");
+            var registry = new ServiceRegistry();
+            rig.Space.Registry = registry;
+            var beyonce = new BeyonceService(rig.Space, () => rig.Now);
+            var bindParameters = Py.Tuple(new PyInt(original.Value.SolarSystemId), new PyInt(5));
+            var bind = Assert.IsType<PyTuple>(await beyonce.MachoBindObject(new ServiceCall
+            {
+                Session = session, Method = "MachoBindObject", Args = [bindParameters, PyNone.Instance],
+                Cancellation = CancellationToken.None,
+            }));
+            Assert.True(BoundObjects.TryRegistration(Assert.IsType<PySubStruct>(bind.Items[0]), out var ballpark));
+            registry.RegisterBoundObjectForSession(ballpark.Oid, beyonce, session, ballpark.RefId);
+            registry.RegisterBoundObjectParams(ballpark.Oid, bindParameters);
+            Assert.Same(beyonce, registry.Lookup(ballpark.Oid, session));
             var statics = await DogmaStatic.LoadAsync(rig.Sde);
             using var containers = new SpaceContainers((ISimulation)rig.Simulator, rig.Ships, rig.Items, rig.SpaceItems,
                 new PgWorkCycleLedger(rig.Source, rig.Schemas[4]), new EventBusFacts(rig.Foundations.Events), statics, rig.Space, () => rig.Now);
@@ -118,12 +130,14 @@ public sealed partial class AbyssalHostFlowTests
                 """)) await failSave.ExecuteNonQueryAsync();
             await Assert.ThrowsAnyAsync<Exception>(async () => await store.RefTravelAsync(outbound,CancellationToken.None));
             Assert.Equal(0, destinationEntries);
+            Assert.Same(beyonce, registry.Lookup(ballpark.Oid, session));
             await using (var restoreSave = rig.Source.CreateCommand($"DROP TRIGGER reject_condition_save ON {rig.Schemas[3]}.ship_condition_revision"))
                 await restoreSave.ExecuteNonQueryAsync();
             rig.Now += 31000;
             try { await store.RefTravelAsync(outbound,CancellationToken.None); }
             catch (Exception error) { throw new InvalidOperationException($"Outbound retry failed: {string.Join(" | ", rig.Problems)}", error); }
-            Assert.DoesNotContain("N=1:travel",session.BoundOids);
+            Assert.DoesNotContain(ballpark.Oid, session.BoundOids);
+            Assert.Null(registry.Lookup(ballpark.Oid, session));
             Assert.Equal(target,rig.Space.SolarSystemOf(session));
             Assert.Equal(1, destinationEntries);
             var afterMove = (await simulation.CommandAsync((ulong)session.SessionId, SimCommands.GetCondition, [], CancellationToken.None)).Condition!;

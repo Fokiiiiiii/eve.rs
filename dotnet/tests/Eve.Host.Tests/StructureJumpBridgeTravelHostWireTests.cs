@@ -290,7 +290,8 @@ public partial class HostServerTests
         public StructureTravelRpcService CreateProductionService() =>
             CharacterServicesComposition.CreateStructureJumpBridgeTravelService(
                 Rig.Source, Structures, Rig.Items, _dogma, Directory,
-                Rig.Space, _systems, Wallets, Rig.Foundations.Events, () => Rig.Now);
+                Rig.Space, _systems, Wallets, Rig.Foundations.Events, () => Rig.Now,
+                Rig.Foundations.Scheduler);
 
         public void OpenSession(ClientSession session)
         {
@@ -413,6 +414,7 @@ public partial class HostServerTests
                 persistedShip?.LocationId == fixture.DestinationSystemId;
         });
 
+        Assert.Empty(await fixture.Rig.Foundations.Scheduler.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
         fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.DestinationSystemId,
             1, fixture.OriginSystemId, 2));
         await WaitUntilAsync(() => Task.FromResult(fixture.Rig.Space.SolarSystemOf(session) == fixture.OriginSystemId));
@@ -514,6 +516,67 @@ public partial class HostServerTests
         Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
         Assert.Single(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
+    }
+
+    [PgFact]
+    public async Task Interrupted_Ansiblex_jump_refunds_fuel_and_the_original_wallet_division_once()
+    {
+        await using var fixture = await JumpBridgeFixture.CreateAsync();
+        Start(configure: registry => registry.Register(fixture.CreateProductionService()),
+            sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+
+        await CallJumpSuccessAsync(front, open, 1, allowNotifications: true);
+        Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
+        var paid = Assert.Single(await fixture.CorporationJournalAsync()).Amount;
+        Assert.True(paid > 0m);
+
+        fixture.Rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await fixture.Rig.Foundations.Scheduler.RunDueAsync();
+        await fixture.Rig.Foundations.Scheduler.RunDueAsync();
+        Assert.Empty(await fixture.Rig.Foundations.Scheduler.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+        Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
+        Assert.Equal(0m, await fixture.CorporationDivisionBalanceAsync());
+        Assert.Single(await fixture.CharacterJournalAsync(), entry =>
+            entry.RefTypeId == 140 && entry.Amount == paid && entry.ReferenceId == JumpBridgeSource);
+        Assert.Single(await fixture.CorporationJournalAsync(), entry =>
+            entry.RefTypeId == 140 && entry.Amount == -paid && entry.ReferenceId == JumpBridgeSource);
+
+        var session = fixture.Session(0);
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.OriginSystemId,
+            JumpBridgeSource, fixture.DestinationSystemId, JumpBridgeDestination));
+        await fixture.Rig.Space.QuiesceAsync();
+        Assert.Equal(fixture.OriginSystemId, (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))!.SolarSystemId);
+    }
+
+    [PgFact]
+    public async Task Ansiblex_refund_keeps_the_payment_pending_when_the_original_division_has_spent_it()
+    {
+        await using var fixture = await JumpBridgeFixture.CreateAsync();
+        Start(configure: registry => registry.Register(fixture.CreateProductionService()),
+            sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+
+        await CallJumpSuccessAsync(front, open, 1, allowNotifications: true);
+        var paid = await fixture.CorporationDivisionBalanceAsync();
+        Assert.True(paid > 0m);
+        await using var connection = await fixture.Rig.Source.OpenConnectionAsync();
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await fixture.Wallets.AdjustAsync(connection, transaction, new WalletAccount(fixture.CharacterCorporationId, 1_001),
+                -paid, 0, 0, "Spend test toll", fixture.Rig.Now, "test-spend-toll", "test");
+            await transaction.CommitAsync();
+        }
+
+        var fuelAfterPayment = await fixture.FuelAfterAsync();
+        fixture.Rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await fixture.Rig.Foundations.Scheduler.RunDueAsync();
+        var pending = Assert.Single(await fixture.Rig.Foundations.Scheduler.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
+        Assert.Contains("insufficient funds", pending.LastError ?? "");
+        Assert.Equal(0m, await fixture.CorporationDivisionBalanceAsync());
+        Assert.Equal(100_000m - paid, await fixture.CharacterBalanceAsync());
+        Assert.Equal(fuelAfterPayment, await fixture.FuelAfterAsync());
     }
 
     private async Task<Send> CallJumpFailureAsync(TestFront front, SessionOpen open, uint callId)

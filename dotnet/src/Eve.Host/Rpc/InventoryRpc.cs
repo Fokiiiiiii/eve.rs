@@ -72,7 +72,8 @@ internal sealed partial class CharacterServicesComposition
             authorizedInputLocation: HostInventoryServiceFactory.IndustryMonitorLocationOf(
                 items, itemTypes, corporations, corporationOfficeStore));
         characterEntryHooks.Add(industryMonitor);
-        var crates = new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings);
+        var crates = new PersistenceCrateServiceBackend(source, items, itemTypes, skills, skillCatalog, mailCache, savedFittings,
+            ships, stations, structureStore, characters);
         characterEntryHooks.Add(crates);
         var structureInventory = new StructureCoreInventoryAuthority(source, structureStore, items, ships, dogma, structureTimers,
             foundations.Scheduler, foundations.Events, HostInventoryServiceFactory.HangarAccessOf(corporations),

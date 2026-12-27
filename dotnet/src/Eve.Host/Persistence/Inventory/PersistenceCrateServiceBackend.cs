@@ -9,6 +9,10 @@ using Eve.Services;
 using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Skills;
+using Eve.Characters;
+using Eve.Ships;
+using Eve.Structures;
+using Eve.Universe;
 using Npgsql;
 
 namespace Eve.Host;
@@ -20,7 +24,11 @@ public sealed class PersistenceCrateServiceBackend(
     PgSkillStore? skills = null,
     SkillCatalog? skillCatalog = null,
     GameStoreCache? gameStoreCache = null,
-    Eve.Fitting.PgSavedFittingStore? savedFittings = null) : ICrateServiceBackend, IPersistentCrateClaims, ICharacterEntryHook
+    Eve.Fitting.PgSavedFittingStore? savedFittings = null,
+    CharacterShips? ships = null,
+    StationCatalog? stations = null,
+    StructureStore? structures = null,
+    PgCharacterStore? characters = null) : ICrateServiceBackend, IPersistentCrateClaims, ICharacterEntryHook
 {
     private const string FittingsTable = "savedFittings";
     private const int CharacterFittingLimit = 500;
@@ -48,6 +56,7 @@ public sealed class PersistenceCrateServiceBackend(
         if (crateCount <= 0) return null;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await CharacterShips.LockAsync(connection, transaction, characterId, cancellationToken);
         var crate = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (crate is null || crate.OwnerId != characterId ||
             crate.LocationId != destinationId || crate.Flag != destinationFlagId)
@@ -56,6 +65,15 @@ public sealed class PersistenceCrateServiceBackend(
         if (crateType?.GroupId is not (1194 or 1818) ||
             (crate.Singleton ? 1 : crate.Quantity) < crateCount)
             return null;
+
+        if (grantLocationId > 0)
+        {
+            var rewardItems = loot.Select(entry =>
+                new Item(0, entry.TypeId, characterId, destinationId, destinationFlagId, entry.Quantity, entry.Singleton, null));
+            if (!await CanDeliverAsync(connection, transaction, characterId, destinationId, destinationFlagId, rewardItems,
+                crate with { Quantity = crateCount }, cancellationToken))
+                return null;
+        }
 
         List<CrateSkillClaim>? claims = null;
         if (grantPerCrate is { FittingIds.Count: > 0 })
@@ -142,10 +160,15 @@ public sealed class PersistenceCrateServiceBackend(
 
     public async Task<CrateClaimResult?> ClaimLootAsync(
         long itemId, long characterId, long pendingLocationId, long destinationId, int destinationFlagId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        await ClaimItemAsync(itemId, characterId, pendingLocationId, destinationId, destinationFlagId, false, cancellationToken);
+
+    private async Task<CrateClaimResult?> ClaimItemAsync(long itemId, long characterId, long pendingLocationId,
+        long destinationId, int destinationFlagId, bool recovering, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await CharacterShips.LockAsync(connection, transaction, characterId, cancellationToken);
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.OwnerId != characterId || item.LocationId != pendingLocationId || item.Flag != 0)
             return null;
@@ -156,10 +179,40 @@ public sealed class PersistenceCrateServiceBackend(
         var reward = await items.TakeCrateRewardAsync(connection, transaction, characterId, 0, "item", itemId, 0, cancellationToken);
         if (reward is not null && (reward.DestinationId != destinationId || reward.DestinationFlag != destinationFlagId))
             return null;
+        if (!await CanDeliverAsync(connection, transaction, characterId, destinationId, destinationFlagId, [item], null, cancellationToken))
+        {
+            if (!recovering || characters is null ||
+                await characters.GetAsync(characterId, cancellationToken) is not { } character ||
+                stations?.Get(character.HomeStationId) is null)
+                return null;
+            destinationId = character.HomeStationId;
+            destinationFlagId = ItemFlags.Hangar;
+        }
         await items.MoveAsync(connection, transaction, itemId, destinationId, destinationFlagId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         var after = item with { LocationId = destinationId, Flag = destinationFlagId };
         return new CrateClaimResult(ToCrateItem(after, type), item.LocationId, item.Flag, item.Quantity);
+    }
+
+    private async Task<bool> CanDeliverAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long locationId, int flag, IEnumerable<Item> rewards, Item? consumedCrate, CancellationToken token)
+    {
+        if (flag == ItemFlags.Hangar)
+        {
+            if (stations is null || stations.Get(locationId) is not null)
+                return true;
+            return structures is not null &&
+                await structures.GetAsync(connection, transaction, locationId, true, token) is { Snapshot.DestroyedMs: 0 };
+        }
+
+        if (ships is null ||
+            await items.LockAndGetAsync(connection, transaction, locationId, token) is not { LocationId: > 0 and not CharacterShips.JunkLocation } ship ||
+            ship.OwnerId != characterId ||
+            await ships.RoomAsync(characterId, locationId, flag, token, settleTraining: false) is not { Capacity: > 0 } room)
+            return false;
+        var released = consumedCrate is null ? 0 : await ships.VolumeOfAsync([consumedCrate], token);
+        var required = await ships.VolumeOfAsync(rewards, token);
+        return room.Used - released + required <= room.Capacity + 1e-7;
     }
 
     public async Task<CrateSkillClaim?> ClaimPendingSkillAsync(
@@ -200,7 +253,8 @@ public sealed class PersistenceCrateServiceBackend(
             {
                 case "item":
                     if (await items.GetAsync(reward.RewardId, cancellationToken) is { LocationId: < 0 } item)
-                        await ClaimLootAsync(item.Id, characterId, item.LocationId, reward.DestinationId, reward.DestinationFlag, cancellationToken);
+                        await ClaimItemAsync(item.Id, characterId, item.LocationId, reward.DestinationId, reward.DestinationFlag,
+                            true, cancellationToken);
                     break;
                 case "skill":
                     if (await ClaimPendingSkillAsync(characterId, reward.CrateId, checked((int)reward.RewardId),

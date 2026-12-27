@@ -102,25 +102,29 @@ public sealed class MilestoneMgrServiceTests
     {
         var store = new Store();
         long now = 0;
+        long elapsed = 0;
         var waits = Channel.CreateUnbounded<TaskCompletionSource>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using (var timers = ControlledTimers(waits))
         {
-            var service = new MilestoneMgrService(store, timers, () => now);
+            var service = new MilestoneMgrService(store, timers, () => now, () => elapsed);
             await LogOn(service, new ClientSession { UserId = Account, CharacterId = Pilot });
             _ = await store.Writes.Reader.ReadAsync(timeout.Token);
-            now = 60_000;
+            now = LoginMilestoneStore.DurationMs;
+            elapsed = 60_000;
             (await waits.Reader.ReadAsync(timeout.Token)).SetResult();
-            Assert.Equal(new LoginMilestoneStore.Progress(now, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
+            Assert.Equal(new LoginMilestoneStore.Progress(elapsed, false, false), await store.Writes.Reader.ReadAsync(timeout.Token));
             _ = await waits.Reader.ReadAsync(timeout.Token);
         }
 
         now += LoginMilestoneStore.DurationMs;
         using var restartedTimers = new LocalTimers();
-        var restarted = new MilestoneMgrService(store, restartedTimers, () => now);
+        elapsed = 0;
+        var restarted = new MilestoneMgrService(store, restartedTimers, () => now, () => elapsed);
         var next = new ClientSession { UserId = Account, CharacterId = Pilot };
         await LogOn(restarted, next);
-        now += 500;
+        now -= 60_000;
+        elapsed += 500;
         await restarted.OnSessionDisconnectedAsync(next);
         Assert.Equal(new LoginMilestoneStore.Progress(60_500, false, false), store.Saved);
     }

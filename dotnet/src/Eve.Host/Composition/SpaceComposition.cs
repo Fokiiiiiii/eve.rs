@@ -917,15 +917,18 @@ internal sealed partial class CharacterServicesComposition
         };
         scheduler.Register(kind, async (job, token) =>
         {
-            var refund = job.Payload<GateTollRefund>() ?? throw new InvalidDataException("Missing gate toll payment.");
+            var refund = job.Payload<GateTollRefund>();
+            if (refund is not { CharacterId: > 0, Amount: > 0 } || job.Key is not { } key)
+                throw new InvalidDataException("Invalid gate toll payment.");
             var settlement = await wallets.AdjustWithReceiptAsync(job.Connection, job.Transaction, refund.CharacterId,
-                refund.Amount, 0, reference, "Gate toll refund", job.NowMs, job.Key!, token);
-            if (!settlement.Replayed)
-                job.AfterCommit(_ =>
-                {
+                refund.Amount, 0, reference, "Gate toll refund", job.NowMs, key, token);
+            job.AfterCommit(_ =>
+            {
+                if (!settlement.Replayed)
                     wallets.AnnounceCommitted(new(refund.CharacterId, 1000, settlement.Balance));
-                    return Task.CompletedTask;
-                });
+                space.ExpireJumpReservation(refund.CharacterId, key);
+                return Task.CompletedTask;
+            });
         });
     }
 

@@ -1,3 +1,4 @@
+using Eve.Inventory;
 using Npgsql;
 
 namespace Eve.Ships;
@@ -47,19 +48,31 @@ public sealed partial class CharacterShips
         return true;
     }
 
-    /// <summary>Returns fuel to a ship after a reserved activation is refused, restoring the type's normal fuel bay or cargo location.</summary>
+    internal async Task<bool> ReserveBridgeActivationFuelAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long shipId, int fuelTypeId, long quantity, CancellationToken token) =>
+        await items.LockAndGetAsync(connection, transaction, shipId, token) is { LocationId: > 0 and not JunkLocation } ship &&
+        ship.OwnerId == characterId &&
+        await TakeFuelAsync(connection, transaction, characterId, shipId, fuelTypeId, quantity, token) == 0;
+
+    /// <summary>Returns fuel to the original ship or to the owner's home hangar.</summary>
     internal async Task<ItemChanged?> RefundFuelAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long characterId, long shipId, int fuelTypeId, long quantity, CancellationToken cancellationToken)
     {
-        if (quantity <= 0 || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship ||
-            ship.OwnerId != characterId)
+        if (quantity <= 0)
             return null;
+        var ship = await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken);
+        var toShip = ship is { LocationId: > 0 and not JunkLocation } && ship.OwnerId == characterId;
+        var location = toShip ? ship!.Id :
+            (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken))?.HomeStationId ?? 0;
+        if (location <= 0)
+            throw new InvalidOperationException($"No home station for jump fuel owner {characterId}.");
         await statics.EnsureTypesAsync([fuelTypeId], cancellationToken);
         var group = statics.Type(fuelTypeId) is { } fuel ? statics.GroupName(fuel.GroupId) : "";
-        var flag = FuelBayGroups.Contains(group, StringComparer.OrdinalIgnoreCase) ? FuelBayFlag : CargoFlag;
+        var flag = !toShip ? ItemFlags.Hangar :
+            FuelBayGroups.Contains(group, StringComparer.OrdinalIgnoreCase) ? FuelBayFlag : CargoFlag;
         var id = await items.CreateAsync(connection, transaction,
-            new Eve.Inventory.NewItem(fuelTypeId, characterId, shipId, flag, quantity, Singleton: false), cancellationToken);
-        return new ItemChanged(new Eve.Inventory.Item(id, fuelTypeId, characterId, shipId, flag, quantity, false, null),
+            new Eve.Inventory.NewItem(fuelTypeId, characterId, location, flag, quantity, Singleton: false), cancellationToken);
+        return new ItemChanged(new Eve.Inventory.Item(id, fuelTypeId, characterId, location, flag, quantity, false, null),
             JunkLocation, flag, 0);
     }
 
@@ -114,6 +127,10 @@ public sealed partial class CharacterShips
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         foreach (var id in new[] { spool.FuelOwnerId, spool.CharacterId }.Distinct().Order())
             await LockAsync(connection, transaction, id, cancellationToken);
+        if (spool.FuelQuantity > 0 &&
+            (await items.LockAndGetAsync(connection, transaction, spool.FuelShipId, cancellationToken) is not { LocationId: > 0 and not JunkLocation } fuelShip ||
+             fuelShip.OwnerId != spool.FuelOwnerId))
+            return false;
         if (await TakeFuelAsync(connection, transaction, spool.FuelOwnerId, spool.FuelShipId, spool.FuelTypeId,
             spool.FuelQuantity, cancellationToken, changes) > 0)
             return false;
@@ -126,7 +143,7 @@ public sealed partial class CharacterShips
     /// <summary>
     /// Cancels a jump spool that will not complete: the fuel it took goes back into the ship's fuel bay, and the fatigue state the jump replaced is restored,
     /// in one transaction. Returns the restored timers, or null when the character has no matching spool.
-    /// The fuel is not refunded when the ship no longer exists.
+    /// Fuel is returned to the owner's home hangar if the original ship is no longer theirs.
     /// </summary>
     public async Task<JumpFatigueState?> CancelJumpAsync(PgJumpFatigueStore fatigue, PgJumpSpoolStore spools,
         JumpSpool spool, CancellationToken cancellationToken = default, List<ItemChanged>? changes = null)

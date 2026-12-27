@@ -11,12 +11,14 @@ namespace Eve.Services.Core;
 /// A new host resumes the last saved total without counting time spent offline.
 /// </summary>
 [Service("milestoneMgr")]
-public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, LocalTimers timers, Func<long> nowMs) : ICharacterEntryHook
+public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, LocalTimers timers, Func<long> nowMs,
+    Func<long>? elapsedMs = null) : ICharacterEntryHook
 {
     public const int MilestoneId = 1;
     public const int RewardIsk = 500_000;
 
     private const long CheckpointMs = 60_000;
+    private long ElapsedNow() => (elapsedMs ?? nowMs)();
 
     private readonly SemaphoreSlim[] _gates = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private readonly ConcurrentDictionary<long, Interval> _intervals = new();
@@ -49,9 +51,9 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
             {
                 var stored = await store.ReadAsync(account, call.Cancellation);
                 if (!stored.Claimed && !stored.Achieved && stored.OnlineMs >= LoginMilestoneStore.DurationMs)
-                    _intervals[account] = interval = new Interval(call.Session, stored.OnlineMs, nowMs());
+                    _intervals[account] = interval = new Interval(call.Session, stored.OnlineMs, ElapsedNow());
             }
-            if (interval is not null && interval.TotalAt(nowMs()) >= LoginMilestoneStore.DurationMs)
+            if (interval is not null && interval.TotalAt(ElapsedNow()) >= LoginMilestoneStore.DurationMs)
                 await SaveAsync(account, interval, call.Cancellation);
             await store.ClaimAsync(account, character, MilestoneId, RewardIsk, nowMs(), call.Cancellation);
         });
@@ -70,7 +72,7 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
     {
         if (session.UserId is not { } account)
             return Task.CompletedTask;
-        var ended = nowMs();
+        var ended = ElapsedNow();
         return WithAccountAsync(account, async () =>
         {
             if (!_intervals.TryGetValue(account, out var interval) || !ReferenceEquals(interval.Session, session))
@@ -96,7 +98,7 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
             if (!progress.Claimed) NotifyAchieved(session);
             return;
         }
-        var started = nowMs();
+        var started = ElapsedNow();
         var total = _intervals.TryGetValue(accountId, out var previous)
             ? Math.Max(progress.OnlineMs, previous.TotalAt(started)) : progress.OnlineMs;
         var remaining = LoginMilestoneStore.DurationMs - total;
@@ -107,31 +109,32 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
             await SaveAsync(accountId, current, cancellationToken);
             return;
         }
-        await store.WriteAsync(accountId, progress with { OnlineMs = total }, started, cancellationToken);
-        started = nowMs();
+        await store.WriteAsync(accountId, progress with { OnlineMs = total }, nowMs(), cancellationToken);
+        started = ElapsedNow();
         var running = new Interval(session, total, started);
         _intervals[accountId] = running;
         Schedule(accountId, running, TimeSpan.FromMilliseconds(Math.Min(remaining, CheckpointMs)));
-        session.SendNotification("OnMilestoneTimerStarted", "clientID", new PyLong(Py.FileTimeFromUnixMs(started + remaining)));
+        session.SendNotification("OnMilestoneTimerStarted", "clientID", new PyLong(Py.FileTimeFromUnixMs(nowMs() + remaining)));
     }
 
     private void Schedule(long accountId, Interval interval, TimeSpan delay) =>
         timers.Set(TimerKey(accountId), delay, () => WithAccountAsync(accountId, async () =>
         {
-            if (_intervals.TryGetValue(accountId, out var current) && ReferenceEquals(current, interval))
+            if (_intervals.TryGetValue(accountId, out var current) && ReferenceEquals(current, interval) &&
+                interval.Session is not { IsClosed: true })
                 await SaveAsync(accountId, interval, CancellationToken.None);
         }));
 
     private async Task SaveAsync(long accountId, Interval interval, CancellationToken cancellationToken)
     {
-        var now = nowMs();
+        var now = ElapsedNow();
         var total = interval.TotalAt(now);
         var achieved = total >= LoginMilestoneStore.DurationMs;
         if (interval.Session is not null && interval.OnlineMs != total)
             _intervals[accountId] = interval = new Interval(interval.Session, total, now);
         try
         {
-            await store.WriteAsync(accountId, new(total, achieved, false), interval.StartedMs, cancellationToken);
+            await store.WriteAsync(accountId, new(total, achieved, false), nowMs(), cancellationToken);
         }
         catch
         {
@@ -140,7 +143,7 @@ public sealed partial class MilestoneMgrService(ILoginMilestoneStore store, Loca
         }
         if (interval.Session is not null && !achieved)
         {
-            var remaining = LoginMilestoneStore.DurationMs - interval.TotalAt(nowMs());
+            var remaining = LoginMilestoneStore.DurationMs - interval.TotalAt(ElapsedNow());
             Schedule(accountId, interval, TimeSpan.FromMilliseconds(Math.Min(remaining, CheckpointMs)));
             return;
         }

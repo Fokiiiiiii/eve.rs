@@ -400,6 +400,11 @@ public sealed partial class SpaceSessions
 
     // ── jumping ──────────────────────────────────────────────────────────────
 
+    private sealed record GateJump(long FromGate)
+    {
+        public (long CharacterId, string Key, decimal Amount)? Toll { get; set; }
+    }
+
     /// <summary>
     /// <c>CmdStargateJump(fromGate, toGate, shipID)</c>: the ship goes into the gate. The client is told the jump-out effect (the simulation's update),
     /// the queue of the system it goes to, and answers with the bound object and the time it can be used from again; the ship is in the other
@@ -440,38 +445,60 @@ public sealed partial class SpaceSessions
                 throw JumpRefused("SCENE_NOT_FOUND");
             }
         }
-        // the toll is paid before the simulation hears the jump; a jump that does not happen gets it back
-        var toll = await ChargeTollAsync(session, pilot, gateId, cancellationToken);
-        if (toll is { } payment)
-            Interlocked.CompareExchange(ref pilot.GateTollKey, payment.Key, null);
+        var pending = new GateJump(gateId);
+        if (Interlocked.CompareExchange(ref pilot.PendingGateJump, pending, null) is not null)
+            throw JumpRefused("STARGATE_JUMP_IN_PROGRESS");
+
+        try
+        {
+            pending.Toll = await ChargeTollAsync(session, pilot, gateId, cancellationToken);
+        }
+        catch
+        {
+            Interlocked.CompareExchange(ref pilot.PendingGateJump, null, pending);
+            throw;
+        }
+
         CommandReply reply;
         try
         {
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.Jump, [gateId, toGateId], cancellationToken);
         }
-        catch (Exception error)
+        catch (SimUnavailableException error)
         {
-            if (toll is { } rejected)
-                Interlocked.CompareExchange(ref pilot.GateTollKey, null, rejected.Key);
-            if (error is not SimUnavailableException) throw;
-            await RefundTollAsync(toll, CancellationToken.None);
+            // A lost reply does not establish whether the simulation accepted the jump.
+            session.Close();
             _log?.Invoke($"jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
+        catch
+        {
+            session.Close();
+            throw;
+        }
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
-            if (toll is { } rejected)
-                Interlocked.CompareExchange(ref pilot.GateTollKey, null, rejected.Key);
-            await RefundTollAsync(toll, CancellationToken.None);
+            Interlocked.CompareExchange(ref pilot.PendingGateJump, null, pending);
+            await RefundTollAsync(pending.Toll, CancellationToken.None);
             _log?.Invoke($"jump of session {session.SessionId} through {gateId} refused: {reply.Reason}");
             throw JumpRefused(reply.Reason);
         }
-
-        pilot.InspectContrabandOnJumpArrival = true;
         _warping.TryRemove((ulong)session.SessionId, out _);
         await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId), new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
+    }
+
+    public void ExpireJumpReservation(long characterId, string refundKey)
+    {
+        foreach (var pilot in _pilots.Values)
+        {
+            if (pilot.CharacterId != characterId)
+                continue;
+            if (Volatile.Read(ref pilot.PendingStructureJump)?.RefundKey == refundKey ||
+                (Volatile.Read(ref pilot.PendingGateJump)?.Toll is { } toll && toll.Key + ":refund" == refundKey))
+                pilot.Session.Close();
+        }
     }
 
     /// <summary>
@@ -566,17 +593,24 @@ public sealed partial class SpaceSessions
     private async Task FinishJumpAsync(Pilot pilot, SimJumped jumped, SpaceMove? committedMove = null)
     {
         var session = pilot.Session;
-        var inspectContraband = pilot.InspectContrabandOnJumpArrival;
-        var tollKey = Interlocked.Exchange(ref pilot.GateTollKey, null);
-        pilot.InspectContrabandOnJumpArrival = false;
+        var gateJump = Volatile.Read(ref pilot.PendingGateJump);
+        var inspectContraband = gateJump?.FromGate == jumped.FromGate;
+        var tollKey = inspectContraband ? gateJump?.Toll?.Key : null;
+        var structureJump = Volatile.Read(ref pilot.PendingStructureJump);
         try
         {
+            if (structureJump?.SourceId == jumped.FromGate && !await structureJump.Ready.Task)
+                return;
+
             await SettleWormholeArrivalAsync(pilot, jumped);
             var arrivedAt = _nowUnixMs();
             async Task<bool> SettleGateAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token)
             {
                 if (jumped.FromGate != 0 && tollKey is { } key && SettleGateToll is { } settle &&
                     !await settle(connection, transaction, key, token))
+                    return false;
+                if (structureJump?.SourceId == jumped.FromGate && structureJump.Complete is { } complete &&
+                    !await complete(connection, transaction, token))
                     return false;
                 if (TimedActions is { } scheduler)
                     await Gates.EmanationLocks.RecordJumpAsync(scheduler, connection, transaction, pilot.CharacterId,
@@ -587,6 +621,8 @@ public sealed partial class SpaceSessions
             var transition = await _transitions.ExecuteAsync(
                 token =>
                 {
+                    if (!_pilots.TryGetValue(jumped.SessionId, out var current) || !ReferenceEquals(current, pilot))
+                        return Task.FromResult(SpaceTransition.Refused("STALE_JUMP_ARRIVAL"));
                     if (committedMove is not null)
                         return Task.FromResult(SpaceTransition.Done(committedMove));
                     var place = _systems.Get(jumped.ToSystem);
@@ -663,7 +699,11 @@ public sealed partial class SpaceSessions
                 CancellationToken.None,
                 (ulong)session.SessionId);
             if (transition.Moved is null)
+            {
                 _log?.Invoke($"jump of character {pilot.CharacterId} to system {jumped.ToSystem} failed: {transition.Refusal}");
+                if (transition.Refusal != "STALE_JUMP_ARRIVAL")
+                    session.Close();
+            }
             else
             {
                         await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
@@ -676,6 +716,7 @@ public sealed partial class SpaceSessions
         catch (Exception error)
         {
             _log?.Invoke($"jump of character {pilot.CharacterId} to system {jumped.ToSystem} failed: {error}");
+            session.Close();
         }
     }
 

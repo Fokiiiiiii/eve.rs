@@ -54,15 +54,25 @@ public sealed class EmanationLocks
             await scheduler.CancelAsync(connection, transaction, ExpiryKind, Key(characterId), token);
     }
 
-    public async Task RestoreAsync(DurableScheduler scheduler, long characterId, int system, CancellationToken token)
+    public async Task RestoreAsync(DurableScheduler scheduler, long characterId, int system, CancellationToken token, Action<string>? log = null)
     {
         if (!RestrictedSystems.Contains(system)) return;
         var job = await scheduler.FindAsync(ExpiryKind, Key(characterId), token);
-        if (job is not null && JsonSerializer.Deserialize<Expiry>(job.PayloadJson, JsonSerializerOptions.Web) is { } due &&
-            due.CharacterId == characterId && due.GateLock.SolarSystemId == system && due.GateLock.ExpiresMs > scheduler.Now)
-            _locks[characterId] = due.GateLock;
-        else
-            _locks.TryRemove(characterId, out _);
+        try
+        {
+            if (job is not null &&
+                JsonSerializer.Deserialize<Expiry>(job.PayloadJson, JsonSerializerOptions.Web) is { GateLock: { GateId: > 0 } gateLock } due &&
+                due.CharacterId == characterId && gateLock.SolarSystemId == system && gateLock.ExpiresMs > scheduler.Now)
+            {
+                _locks[characterId] = gateLock;
+                return;
+            }
+        }
+        catch (JsonException error)
+        {
+            log?.Invoke($"Emanation expiry job {job?.Id} could not be read: {error.Message}");
+        }
+        _locks.TryRemove(characterId, out _);
     }
 
     /// <summary>Records an entry into a restricted system through <paramref name="gateId"/> (the arrival gate). Other systems have no lock.</summary>

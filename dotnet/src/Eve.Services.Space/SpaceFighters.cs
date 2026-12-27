@@ -65,7 +65,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         public long ShipId { get; set; } = shipId;
         public int? TubeFlag { get; set; } = tubeFlag;
         public long Start { get; set; }
-        public long End { get; set; } = long.MaxValue;
+        public long End { get; set; }
+        public long Timestamp { get; set; }
+        public TimeSpan Duration { get; set; }
+
+        public TimeSpan Remaining(TimeProvider time) => Duration - time.GetElapsedTime(Timestamp);
     }
 
     private readonly object _refuelGate = new();
@@ -142,7 +146,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 {
                     if (_refuels.TryGetValue(item.Id, out var window) && window.ShipId == shipId && window.TubeFlag == item.Flag
                         && window.Start > 0 && ShipOf(call.Session) == shipId
-                        && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < window.End)
+                        && window.Remaining(_timeProvider) > TimeSpan.Zero)
                         NotifyRefuel(call.Session, item.Flag, window);
                 }
             });
@@ -754,7 +758,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         lock (_refuelGate)
         {
             RestoreRefuel(session, inTube);
-            if (_refuels.TryGetValue(inTube.Id, out var refuel) && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < refuel.End)
+            if (_refuels.TryGetValue(inTube.Id, out var refuel) && (refuel.Start == 0 || refuel.Remaining(_timeProvider) > TimeSpan.Zero))
                 return "That squadron is still refuelling.";
         }
         if (_solarSystemOf(session) is not { } system)
@@ -1099,7 +1103,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         lock (_refuelGate)
         {
             RestoreRefuel(session, squadron);
-            if (_refuels.TryGetValue(squadron.Id, out var window) && window.Start > 0 && _timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < window.End)
+            if (_refuels.TryGetValue(squadron.Id, out var window) && window.Start > 0 && window.Remaining(_timeProvider) > TimeSpan.Zero)
             {
                 window.ShipId = shipId;
                 window.TubeFlag = tubeFlag;
@@ -1117,10 +1121,18 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     private void RestoreRefuel(ClientSession session, Item squadron)
     {
         if (_refuels.ContainsKey(squadron.Id) ||
-            FighterFlightState.Read(squadron.CustomInfo) is not { RefuelStartedMs: > 0 } state ||
-            state.RefuelUntilMs <= _timeProvider.GetUtcNow().ToUnixTimeMilliseconds())
+            FighterFlightState.Read(squadron.CustomInfo) is not { RefuelStartedMs: > 0 } state)
             return;
-        var window = new Refuel(squadron.LocationId, squadron.Flag) { Start = state.RefuelStartedMs, End = state.RefuelUntilMs };
+        var remaining = state.RefuelUntilMs - Math.Max(state.RefuelStartedMs, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        if (remaining <= 0)
+            return;
+        var window = new Refuel(squadron.LocationId, squadron.Flag)
+        {
+            Start = state.RefuelStartedMs,
+            End = state.RefuelUntilMs,
+            Timestamp = _timeProvider.GetTimestamp(),
+            Duration = TimeSpan.FromMilliseconds(remaining),
+        };
         _refuels.Add(squadron.Id, window);
         Background(() => FinishRefuelAsync(squadron.Id, squadron.OwnerId, session, window), $"fighter {squadron.Id} refuelling");
     }
@@ -1148,6 +1160,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     private async Task LandAndRefuelAsync(Launched squadron, int remainingMembers, Refuel window, long duration)
     {
         var start = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var timestamp = _timeProvider.GetTimestamp();
         var move = await _ships.TakeFighterIntoTubeAsync(squadron.CharacterId, squadron.ShipId, squadron.FighterId, squadron.TubeFlag,
             squadron.SolarSystemId, remainingMembers: remainingMembers, refuelStartedMs: start, refuelUntilMs: start + duration);
         if (!move.Accepted)
@@ -1163,6 +1176,8 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             {
                 window.Start = start;
                 window.End = window.Start + duration;
+                window.Timestamp = timestamp;
+                window.Duration = TimeSpan.FromMilliseconds(duration);
             }
             var pilot = squadron.Pilot;
             NotifyTubeState(pilot, squadron.TubeFlag, "LANDING");
@@ -1178,7 +1193,11 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
 
     private async Task FinishRefuelAsync(long fighterId, long characterId, ClientSession original, Refuel window)
     {
-        await WaitForDeadlineAsync(window.End);
+        TimeSpan remaining;
+        while ((remaining = window.Remaining(_timeProvider)) > TimeSpan.Zero)
+            await Task.Delay(remaining, _timeProvider, _timerToken);
+        _timerToken.ThrowIfCancellationRequested();
+        await _ships.ClearFighterRefuelAsync(characterId, fighterId, window.Start, window.End);
         lock (_refuelGate)
         {
             if (_refuels.GetValueOrDefault(fighterId) != window) return;

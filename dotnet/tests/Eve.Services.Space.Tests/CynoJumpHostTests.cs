@@ -1,3 +1,4 @@
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Ships;
@@ -237,8 +238,10 @@ public class CynoJumpHostTests
         Assert.DoesNotContain(Events.Of(session), timer => timer.Name == "OnJumpTimersUpdated");
     }
 
-    [PgFact]
-    public async Task A_spool_in_progress_is_kept_and_a_restart_refunds_its_fuel_and_restores_the_fatigue()
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_spool_in_progress_is_kept_and_a_restart_refunds_its_fuel_and_restores_the_fatigue(bool shipMissing)
     {
         await using var rig = await Rig.CreateAsync();
         var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
@@ -254,9 +257,23 @@ public class CynoJumpHostTests
         Assert.Equal(JumpFatigueState.None, pending.Prior);
         Assert.Equal(47_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
 
-        // the host restarts before the ship leaves: the spool is refunded and the fatigue it replaced is back
-        await Drive(rig).CancelInterruptedAsync();
-        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        var owner = (await rig.Characters.GetAsync(character.CharacterId))!;
+        if (shipMissing)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await rig.Items.DeleteAsync(connection, transaction, ship);
+            await transaction.CommitAsync();
+        }
+        await Task.WhenAll(Drive(rig).CancelInterruptedAsync(), Drive(rig).CancelInterruptedAsync());
+
+        if (shipMissing)
+        {
+            Assert.Equal(3_000, (await rig.Items.InLocationAsync(owner.HomeStationId, character.CharacterId))
+                .Where(item => item.TypeId == Helium && item.Flag == ItemFlags.Hangar).Sum(item => item.Quantity));
+        }
+        else
+            Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
         Assert.Equal(JumpFatigueState.None, await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(character.CharacterId));
         Assert.Empty(await spools.ListAsync());
     }

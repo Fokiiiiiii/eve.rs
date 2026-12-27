@@ -380,6 +380,12 @@ public sealed partial class CharacterShips
     public Task SetSquadronSlotsAsync(long characterId, long fighterId, Dictionary<string, FighterSlotState> slots) =>
         UpdateFighterFlightAsync(characterId, fighterId, (_, state) => state with { Slots = slots });
 
+    internal Task ClearFighterRefuelAsync(long characterId, long fighterId, long started, long deadline) =>
+        UpdateFighterFlightAsync(characterId, fighterId, (_, state) =>
+            state.RefuelStartedMs == started && state.RefuelUntilMs == deadline
+                ? state with { RefuelStartedMs = 0, RefuelUntilMs = 0 }
+                : state);
+
     private async Task UpdateFighterFlightAsync(long characterId, long fighterId, Func<Item, FighterFlightState, FighterFlightState> update)
     {
         await using var connection = await source.OpenConnectionAsync();

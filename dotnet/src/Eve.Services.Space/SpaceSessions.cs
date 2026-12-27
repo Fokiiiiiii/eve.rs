@@ -89,9 +89,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public Action? PendingGateArrival;
         public long GateRestrictionDungeon;
         public int PreparedNaturalBeltsSystem;
-        public bool InspectContrabandOnJumpArrival;
-        public string? GateTollKey;
-        public long PendingStructureJump;
+        public GateJump? PendingGateJump;
+        public StructureJumpReservation? PendingStructureJump;
         public bool CynoJumpPending;
         public (PgJumpSpoolStore Store, JumpSpool Spool)? DriveJump;
         public ConduitArrival? ConduitArrival;
@@ -844,6 +843,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return (null, character.SolarSystemId, character.ConstellationId, character.RegionId);
             if (PlaceOfStation(character.StationId) is { } station)
                 return (character.StationId, station.SolarSystemId, station.ConstellationId, station.RegionId);
+            if (PlaceOfStation(character.HomeStationId) is { } home)
+                return (character.HomeStationId, home.SolarSystemId, home.ConstellationId, home.RegionId);
         }
         return (character.StructureId ?? character.StationId, character.SolarSystemId, character.ConstellationId, character.RegionId);
     }
@@ -857,7 +858,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
         var character = snapshot.Character;
         if (TimedActions is { } scheduler)
-            await _emanationLocks.RestoreAsync(scheduler, characterId, character.SolarSystemId, cancellationToken);
+            await _emanationLocks.RestoreAsync(scheduler, characterId, character.SolarSystemId, cancellationToken, _log);
         var ship = snapshot.Ship;
         var type = _statics.Type(ship.TypeId);
         List<(string Name, PyValue Value)> attributes =
@@ -1671,11 +1672,13 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     _warping[inWarp.SessionId] = 0;
                     TellShipInWarp(warping.Session);
                     break;
+                case SimRefused { Command: SimCommands.StructureJump, Reason: "DESTINATION_UNAVAILABLE" } failedStructureJump
+                    when _pilots.TryGetValue(failedStructureJump.SessionId, out var structurePilot):
+                    Interlocked.Exchange(ref structurePilot.PendingStructureJump, null);
+                    break;
                 case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
-                    Interlocked.Exchange(ref failedPilot.PendingStructureJump, 0);
-                    Interlocked.Exchange(ref failedPilot.GateTollKey, null);
-                    failedPilot.InspectContrabandOnJumpArrival = false;
+                    Interlocked.Exchange(ref failedPilot.PendingGateJump, null);
                     _log?.Invoke($"the simulation refused arrival of session {failedJump.SessionId}: {failedJump.Reason}");
                     break;
                 case SimRefused { Command: SimCommands.ConduitJump, Reason: "DESTINATION_UNAVAILABLE" } failedConduit
@@ -1946,7 +1949,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 if (home?.SolarSystemId != pilot.SolarSystemId)
                     home = _stations.All.FirstOrDefault(station => station.SolarSystemId == pilot.SolarSystemId) ?? home;
                 if (home is null && await _ships.LoadAsync(pilot.CharacterId, CancellationToken.None) is { } snapshot)
-                    home = _stations.Get(snapshot.Character.StationId);
+                    home = _stations.Get(snapshot.Character.StationId) ?? _stations.Get(snapshot.Character.HomeStationId);
                 if (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) || !ReferenceEquals(current, pilot))
                     return;
                 if (home is null)

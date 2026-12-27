@@ -34,7 +34,10 @@ public sealed class SpaceFightersRemainderTests
 
     private sealed class FighterClock(Rig rig) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(rig.Now);
+        public long WallOffset { get; set; }
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeMilliseconds(rig.Now + WallOffset);
+        public override long TimestampFrequency => 1_000;
+        public override long GetTimestamp() => rig.Now;
     }
 
     /// <summary>A squadron item of the pilot, out in the solar system (as a launch leaves it).</summary>
@@ -363,6 +366,7 @@ public sealed class SpaceFightersRemainderTests
         var replay = Assert.Single(Events.Of(current), e => IsTubeStatus(e, "REFUELLING"));
         Assert.Equal(original.Args[2], replay.Args[2]);
         Assert.Equal(original.Args[3], replay.Args[3]);
+        clock.WallOffset = -60_000;
         rig.Now += 4_000;
         Assert.Empty(Assert.IsType<PyDict>(await restarted.LaunchFightersFromTubesAsync(launch)).Entries);
     }

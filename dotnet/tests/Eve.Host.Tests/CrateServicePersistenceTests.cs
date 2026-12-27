@@ -91,9 +91,11 @@ public sealed class CrateServicePersistenceTests
             }
 
             Assert.Equal(1, (await items.GetAsync(crateId))!.Quantity);
-            var claimed = await backend.ClaimLootAsync(
-                reward.ItemId, characterId, -9000000000001, destinationId, destinationFlag, CancellationToken.None);
-            Assert.NotNull(claimed);
+            Assert.Null(await backend.ClaimLootAsync(
+                reward.ItemId, characterId, -9000000000001, destinationId + 1, destinationFlag, CancellationToken.None));
+            var claims = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ => backend.ClaimLootAsync(
+                reward.ItemId, characterId, -9000000000001, destinationId, destinationFlag, CancellationToken.None)));
+            Assert.Single(claims, claim => claim is not null);
             Assert.Equal(destinationId, (await items.GetAsync(reward.ItemId))!.LocationId);
             Assert.Equal(destinationFlag, (await items.GetAsync(reward.ItemId))!.Flag);
         }

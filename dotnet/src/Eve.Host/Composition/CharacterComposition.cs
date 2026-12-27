@@ -201,7 +201,8 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>The login milestone: its progress in the characters schema, its timer in this process. One instance serves the entry hook and the service.</summary>
     private MilestoneMgrService? milestoneMgr;
     private MilestoneMgrService MilestoneManager => milestoneMgr ??= new MilestoneMgrService(
-        new Eve.Characters.LoginMilestoneStore(source, characterSchema, economyWallets), foundations.LocalTimers, now);
+        new Eve.Characters.LoginMilestoneStore(source, characterSchema, economyWallets),
+        foundations.LocalTimers, now, () => Environment.TickCount64);
 
     /// <summary>The achievement tracker of each character (the characters schema).</summary>
     private Eve.Services.Skills.SkillBoosterLapse boosterLapse = default!;

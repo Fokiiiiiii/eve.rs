@@ -4051,6 +4051,25 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task An_unreadable_emanation_expiry_does_not_block_character_selection()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        const int restrictedSystem = 30_100_000;
+        await rig.Scheduler.ScheduleAsync(new Eve.Scheduler.JobSpec("space.emanation.expire", rig.Now + 60_000)
+        {
+            Key = $"emanation:{pilot.CharacterId}",
+            Payload = new { CharacterId = pilot.CharacterId, GateLock = "invalid" },
+        });
+
+        var locks = new Gates.EmanationLocks();
+        var diagnostics = new List<string>();
+        await locks.RestoreAsync(rig.Scheduler, pilot.CharacterId, restrictedSystem, CancellationToken.None, diagnostics.Add);
+        Assert.Null(locks.Active(pilot.CharacterId, restrictedSystem, rig.Now));
+        Assert.Contains("could not be read", Assert.Single(diagnostics));
+    }
+
+    [PgFact]
     public async Task A_gate_toll_is_charged_once_when_the_jump_is_taken_and_refused_when_the_wallet_cannot_pay_or_the_simulation_refuses()
     {
         using var timers = CooldownElapsedTimers();
@@ -4133,6 +4152,12 @@ public class SpaceServiceTests
         await restarted.RunDueAsync();
         await restarted.RunDueAsync();
         Assert.Equal(arrived ? before - 10_000m : before, (await rig.Wallets.GetAsync(character.CharacterId))!.Isk);
+        if (!arrived)
+        {
+            rig.Sim.Say(new SimJumped((ulong)session.SessionId, from, Gate, NextSystem, NextGate));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(from, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+        }
     }
 
     [PgFact]
@@ -4754,6 +4779,28 @@ public class SpaceServiceTests
         var ship = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
         Assert.False(rig.Space.IsInSpace(session));
+    }
+
+    [PgFact]
+    public async Task Space_recovery_uses_the_home_station_when_the_last_station_is_gone()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var lifetime = rig;
+        await InSpaceAsync(rig, session);
+        var owner = (await rig.Characters.GetAsync(character.CharacterId))!;
+        Assert.True(owner.HomeStationId > 0);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStationAsync(connection, transaction, character.CharacterId, 999);
+            await transaction.CommitAsync();
+        }
+
+        Assert.True(await rig.Ships.RecoverFromSpaceAsync(character.CharacterId,
+            id => id == owner.HomeStationId ? (owner.SolarSystemId, owner.ConstellationId, owner.RegionId) : null));
+        Assert.Equal(owner.HomeStationId, (await rig.Characters.GetAsync(character.CharacterId))!.StationId);
+        var ship = (await rig.Items.GetAsync(character.ShipId))!;
+        Assert.Equal((owner.HomeStationId, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
     }
 
     [PgFact]

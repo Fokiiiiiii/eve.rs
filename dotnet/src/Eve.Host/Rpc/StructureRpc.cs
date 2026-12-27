@@ -51,12 +51,22 @@ internal sealed partial class CharacterServicesComposition
         SolarSystemCatalog systems,
         WalletTransactions wallets,
         Eve.Events.EventBus events,
-        Func<long> now) =>
-        new(
-            "structureJumpBridgeMgr",
-            new StructureJumpBridgeTravel(database, structures, items, dogma, directory, space, systems, wallets, events, now).TravelAsync,
+        Func<long> now,
+        Eve.Scheduler.DurableScheduler scheduler,
+        Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null)
+    {
+        var travel = new StructureJumpBridgeTravel(database, structures, items, dogma, directory, space, systems,
+            wallets, events, now, scheduler, fuelReturnStation);
+        travel.RegisterRecovery();
+        return new("structureJumpBridgeMgr", travel.TravelAsync,
             jumpBridgeDestination: directory.GetJbStructureDestinationAsync,
             linkedStructure: directory.GetLinkedStructureAsync);
+    }
+
+    private async Task<long?> AnsiblexFuelReturnStationAsync(long corporationId, CancellationToken token) =>
+        await corporations.GetAsync(corporationId, token) is { } corporation
+            ? stations.Get(corporation.StationId)?.Id
+            : null;
 
     private ValueTask JettisonStructureFuelAsync(ServiceCall call, long structureId, IReadOnlyList<long> itemIds)
     {
@@ -88,7 +98,7 @@ internal sealed partial class CharacterServicesComposition
                 ReadAutoMoonMiningCycleOutputAsync),
             CreateStructureJumpBridgeTravelService(source, structureStore, items, dogma,
                 structureDirectoryReadModel, spaceSessions, solarSystems, economyWallets,
-                foundations.Events, now),
+                foundations.Events, now, foundations.Scheduler, AnsiblexFuelReturnStationAsync),
             new Eve.Services.Core.StructureRpcService("structureCargoDelivery", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureCompressionMgr", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureControl", structureRpcCallbacks),

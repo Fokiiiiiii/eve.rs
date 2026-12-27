@@ -749,13 +749,24 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return false;
         }
-        await RecoverDronesAsync(connection, transaction, characterId, character.SolarSystemId, ship.Id, cancellationToken);
-        await items.MoveAsync(connection, transaction, ship.Id, character.StationId, ItemFlags.Hangar, cancellationToken);
-        if (placeOf?.Invoke(character.StationId) is { } place &&
-            place != (character.SolarSystemId, character.ConstellationId, character.RegionId))
+        var stationId = character.StationId;
+        var destination = placeOf?.Invoke(stationId);
+        if (placeOf is not null && destination is null)
         {
-            await characters.SetLocationAsync(connection, transaction, characterId, place.SolarSystemId, place.ConstellationId, place.RegionId, cancellationToken);
+            stationId = character.HomeStationId;
+            destination = placeOf(stationId);
+            if (destination is null)
+                return false;
         }
+        if (stationId <= 0)
+            return false;
+
+        await RecoverDronesAsync(connection, transaction, characterId, character.SolarSystemId, ship.Id, cancellationToken);
+        await items.MoveAsync(connection, transaction, ship.Id, stationId, ItemFlags.Hangar, cancellationToken);
+        if (stationId != character.StationId)
+            await characters.SetStationAsync(connection, transaction, characterId, stationId, cancellationToken);
+        if (destination is { } place && place != (character.SolarSystemId, character.ConstellationId, character.RegionId))
+            await characters.SetLocationAsync(connection, transaction, characterId, place.SolarSystemId, place.ConstellationId, place.RegionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }

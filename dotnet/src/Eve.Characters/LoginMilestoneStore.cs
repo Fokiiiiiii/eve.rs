@@ -39,10 +39,13 @@ public sealed class LoginMilestoneStore(NpgsqlDataSource source, string schema, 
             INSERT INTO {schema}.login_milestones (account_id, online_ms, achieved, claimed, updated_ms)
             VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (account_id) DO UPDATE SET
-                online_ms = EXCLUDED.online_ms,
+                online_ms = GREATEST(login_milestones.online_ms, EXCLUDED.online_ms),
                 achieved = login_milestones.achieved OR EXCLUDED.achieved,
                 claimed = login_milestones.claimed OR EXCLUDED.claimed,
                 updated_ms = EXCLUDED.updated_ms
+            WHERE login_milestones.online_ms < EXCLUDED.online_ms
+                OR (EXCLUDED.achieved AND NOT login_milestones.achieved)
+                OR (EXCLUDED.claimed AND NOT login_milestones.claimed)
             """);
         command.Parameters.Add(new NpgsqlParameter { Value = accountId });
         command.Parameters.Add(new NpgsqlParameter { Value = Math.Clamp(progress.OnlineMs, 0, DurationMs) });

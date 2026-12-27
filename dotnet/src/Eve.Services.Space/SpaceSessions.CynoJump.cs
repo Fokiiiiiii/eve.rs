@@ -8,6 +8,11 @@ namespace Eve.Services.Space;
 
 public sealed partial class SpaceSessions
 {
+    private sealed record StructureJumpReservation(long SourceId, string? RefundKey,
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete)
+    {
+        public TaskCompletionSource<bool> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
     /// <summary>
     /// Runs the accepted Ansiblex jump through the scene's ordinary jump-out and arrival path.
     /// The caller has checked persisted link, access, fuel, fee, mass and range policy.
@@ -19,7 +24,9 @@ public sealed partial class SpaceSessions
         long destinationStructureId,
         string? boundObjectId,
         CancellationToken cancellationToken,
-        Func<CancellationToken, ValueTask>? settle = null)
+        Func<CancellationToken, ValueTask>? reserve = null,
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? complete = null,
+        string? refundKey = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -31,34 +38,51 @@ public sealed partial class SpaceSessions
             throw MovementRefused(policy, "jump");
 
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
+        var reservation = new StructureJumpReservation(structureId, refundKey, complete);
+        if (Interlocked.CompareExchange(ref pilot.PendingStructureJump, reservation, null) is not null)
+            throw JumpRefused("STARGATE_JUMP_IN_PROGRESS");
+
         CommandReply reply;
-        var tracked = Interlocked.CompareExchange(ref pilot.PendingStructureJump, structureId, 0) == 0;
-        var accepted = false;
         try
         {
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.StructureJump,
                 [structureId, destinationSystem, destinationStructureId], cancellationToken);
-            accepted = reply.Accepted && reply.DestinationSystem.HasValue;
         }
         catch (SimUnavailableException error)
         {
+            reservation.Ready.TrySetResult(false);
+            session.Close();
             _log?.Invoke($"Ansiblex jump of session {session.SessionId} through {structureId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
-        finally
+        catch
         {
-            if (tracked && !accepted)
-                Interlocked.CompareExchange(ref pilot.PendingStructureJump, 0, structureId);
+            reservation.Ready.TrySetResult(false);
+            session.Close();
+            throw;
         }
+
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)
         {
+            reservation.Ready.TrySetResult(false);
+            Interlocked.CompareExchange(ref pilot.PendingStructureJump, null, reservation);
             _log?.Invoke($"Ansiblex jump of session {session.SessionId} through {structureId} refused: {reply.Reason}");
             throw StructureBridgeRefusal(reply.Reason);
         }
 
-        if (settle is not null)
-            await settle(cancellationToken);
-        await CancelShipSelfDestructAsync(pilot.ShipId, cancellationToken);
+        try
+        {
+            if (reserve is not null)
+                await reserve(CancellationToken.None);
+            reservation.Ready.TrySetResult(true);
+        }
+        catch
+        {
+            reservation.Ready.TrySetResult(false);
+            session.Close();
+            throw;
+        }
+        await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId),
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
@@ -66,7 +90,7 @@ public sealed partial class SpaceSessions
 
     public bool IsStructureJumpPending(ClientSession session, long structureId) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
-        Interlocked.Read(ref pilot.PendingStructureJump) == structureId;
+        Volatile.Read(ref pilot.PendingStructureJump)?.SourceId == structureId;
 
     private static MachoWrappedException StructureBridgeRefusal(string? reason) => reason switch
     {
@@ -158,15 +182,13 @@ public sealed partial class SpaceSessions
         }
         catch (SimUnavailableException error)
         {
-            pilot.CynoJumpPending = false;
-            pilot.DriveJump = null;
+            session.Close();
             _log?.Invoke($"bridge jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         catch
         {
-            pilot.CynoJumpPending = false;
-            pilot.DriveJump = null;
+            session.Close();
             throw;
         }
         if (reply.Accepted) onAccepted?.Invoke();
@@ -400,15 +422,13 @@ public sealed partial class SpaceSessions
         }
         catch (SimUnavailableException error)
         {
-            pilot.CynoJumpPending = false;
-            pilot.DriveJump = null;
+            session.Close();
             _log?.Invoke($"cynosural jump of session {session.SessionId}: {error.Message}");
             throw JumpRefused("SCENE_NOT_FOUND");
         }
         catch
         {
-            pilot.CynoJumpPending = false;
-            pilot.DriveJump = null;
+            session.Close();
             throw;
         }
         if (!reply.Accepted || reply.DestinationSystem is not { } destination)

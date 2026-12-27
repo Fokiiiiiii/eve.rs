@@ -5,6 +5,7 @@ using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Scheduler;
 using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Ships;
@@ -27,7 +28,9 @@ internal sealed class StructureJumpBridgeTravel(
     SolarSystemCatalog systems,
     WalletTransactions wallets,
     EventBus events,
-    Func<long> now)
+    Func<long> now,
+    DurableScheduler scheduler,
+    Func<long, CancellationToken, Task<long?>>? fuelReturnStation)
 {
     private sealed record AcceptedJump(long SourceStructureId, PyValue Result);
 
@@ -50,6 +53,80 @@ internal sealed class StructureJumpBridgeTravel(
     private const double MaximumShipMassKg = 1_480_000_000;
     private const decimal MaximumIskPerLiquidOzone = 2_000;
     private const string FeeReason = "Ansiblex jump bridge activation";
+    private const int CorporationWalletKey = 1_001;
+    internal const string RefundJobKind = "space.ansiblex.refund";
+
+    private sealed record ReservedFuel(long ItemId, long OwnerId, long Quantity);
+    private sealed record Reservation(long StructureId, long CharacterId, long CorporationId, decimal Fee, ReservedFuel[] Fuel);
+
+    public void RegisterRecovery() => scheduler.Register(RefundJobKind, RefundAsync);
+
+    private async Task RefundAsync(JobContext job, CancellationToken token)
+    {
+        var reservation = job.Payload<Reservation>() ?? throw new InvalidDataException("Missing Ansiblex payment.");
+        if (job.Key is not { } refundKey ||
+            reservation.StructureId <= 0 || reservation.CharacterId <= 0 || reservation.CorporationId <= 0 ||
+            reservation.Fee < 0 || reservation.Fuel is not { Length: > 0 } ||
+            reservation.Fuel.Any(fuel => fuel.ItemId <= 0 || fuel.OwnerId <= 0 || fuel.Quantity <= 0))
+            throw new InvalidDataException("Invalid Ansiblex payment.");
+
+        var structure = await structures.GetAsync(job.Connection, job.Transaction, reservation.StructureId, true, token);
+        var returnToBay = structure is { Snapshot.DestroyedMs: 0 } && structure.OwnerCorporationId == reservation.CorporationId;
+        var changes = new List<ItemChanged>();
+        foreach (var fuel in reservation.Fuel)
+        {
+            if (!returnToBay)
+            {
+                var station = fuelReturnStation is null ? null : await fuelReturnStation(fuel.OwnerId, token);
+                if (station is not > 0)
+                    throw new InvalidOperationException($"No delivery station for Ansiblex fuel owner {fuel.OwnerId}.");
+                await items.CreateAsync(job.Connection, job.Transaction,
+                    new NewItem(LiquidOzoneTypeId, fuel.OwnerId, station.Value, ItemFlags.CorpDeliveries, fuel.Quantity), token);
+                continue;
+            }
+
+            var stack = await items.LockAndGetAsync(job.Connection, job.Transaction, fuel.ItemId, token);
+            if (stack is { Singleton: false, TypeId: LiquidOzoneTypeId, Flag: StructureFuelBayFlag } &&
+                stack.LocationId == reservation.StructureId && stack.OwnerId == fuel.OwnerId)
+            {
+                var after = stack with { Quantity = checked(stack.Quantity + fuel.Quantity) };
+                await items.SetQuantityAsync(job.Connection, job.Transaction, stack.Id, after.Quantity, token);
+                changes.Add(new ItemChanged(after, stack.LocationId, stack.Flag, stack.Quantity));
+            }
+            else
+            {
+                var id = await items.CreateAsync(job.Connection, job.Transaction,
+                    new NewItem(LiquidOzoneTypeId, fuel.OwnerId, reservation.StructureId, StructureFuelBayFlag, fuel.Quantity), token);
+                changes.Add(new ItemChanged(new Item(id, LiquidOzoneTypeId, fuel.OwnerId, reservation.StructureId,
+                    StructureFuelBayFlag, fuel.Quantity, false, null), CharacterShips.JunkLocation, StructureFuelBayFlag, 0));
+            }
+        }
+
+        var settlement = reservation.Fee > 0
+            ? await wallets.TransferAsync(job.Connection, job.Transaction,
+                new WalletAccount(reservation.CorporationId, CorporationWalletKey), new WalletAccount(reservation.CharacterId),
+                reservation.Fee, JournalRefType, "Ansiblex jump bridge refund", job.NowMs,
+                refundKey,
+                $"structure:{reservation.StructureId}", token, referenceId: reservation.StructureId)
+            : null;
+        if (changes.Count > 0)
+            await events.PublishInTransactionAsync(job.Connection, job.Transaction, StructureFuelBayNotifications.Topic,
+                new StructureFuelBayItemsChanged(reservation.StructureId, changes), $"structure:{reservation.StructureId}", token);
+        job.AfterCommit(_ =>
+        {
+            Announce(settlement);
+            events.Wake();
+            space?.ExpireJumpReservation(reservation.CharacterId, refundKey);
+            return Task.CompletedTask;
+        });
+    }
+
+    private void Announce(WalletSettlement? settlement)
+    {
+        if (settlement is not null)
+            foreach (var entry in settlement.Entries)
+                wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
+    }
 
     internal static bool IsWithinRange(double? distanceLy) => distanceLy is >= 0 and <= MaximumRangeLy + 0.000001;
 
@@ -170,23 +247,25 @@ internal sealed class StructureJumpBridgeTravel(
 
         var rate = Math.Clamp(travel.IskPerLiquidOzone, 0m, MaximumIskPerLiquidOzone);
         var fee = decimal.Round(ozoneRequired * rate, 2, MidpointRounding.AwayFromZero);
-        IReadOnlyDictionary<WalletAccount, decimal> balances = new Dictionary<WalletAccount, decimal>();
         var characterWallet = new WalletAccount(characterId);
         // EVEJS credits a corporation wallet division (CORPORATION_WALLET_KEY_START), not the
         // corporation's master wallet account.
-        var corporationWallet = new WalletAccount(travel.OwnerCorporationId, 1_001);
+        var corporationWallet = new WalletAccount(sourceRecord.OwnerCorporationId, CorporationWalletKey);
         if (fee > 0)
         {
-            balances = await wallets.LockBalancesAsync(connection, transaction, [characterWallet, corporationWallet], call.Cancellation);
+            var balances = await wallets.LockBalancesAsync(connection, transaction, [characterWallet, corporationWallet], call.Cancellation);
             if (!balances.TryGetValue(characterWallet, out var balance) || balance < fee)
                 throw MachoErrors.ThrowUserError("NotEnoughMoney",
                     ("balance", new PyReal((double)(balances.GetValueOrDefault(characterWallet)))),
                     ("amount", new PyReal((double)fee)));
         }
 
-        async ValueTask Settle(CancellationToken cancellationToken)
+        var key = $"ansiblex:{Guid.NewGuid():N}";
+        var refundKey = key + ":refund";
+        async ValueTask Reserve(CancellationToken cancellationToken)
         {
             var remaining = ozoneRequired;
+            var reservedFuel = new List<ReservedFuel>();
             var changes = new List<ItemChanged>();
             var remainingByType = new Dictionary<int, long>();
             foreach (var item in fuel)
@@ -207,6 +286,7 @@ internal sealed class StructureJumpBridgeTravel(
                         await items.SetQuantityAsync(connection, transaction, item.Id, after.Quantity, cancellationToken);
                     }
                     changes.Add(new ItemChanged(after, structureId, item.Flag, item.Quantity));
+                    reservedFuel.Add(new ReservedFuel(item.Id, item.OwnerId, taken));
                     remaining -= taken;
                 }
                 var left = quantity - taken;
@@ -225,18 +305,23 @@ internal sealed class StructureJumpBridgeTravel(
             if (fee > 0)
             {
                 settlement = await wallets.TransferAsync(connection, transaction, characterWallet, corporationWallet, fee,
-                    JournalRefType, FeeReason, now(), $"ansiblex:{Guid.NewGuid():N}", $"structure:{structureId}", cancellationToken,
+                    JournalRefType, FeeReason, now(), key, $"structure:{structureId}", cancellationToken,
                     referenceId: structureId);
             }
+            await scheduler.ScheduleAsync(connection, transaction,
+                new JobSpec(RefundJobKind, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
+                {
+                    Key = refundKey,
+                    Payload = new Reservation(structureId, characterId, corporationWallet.OwnerId, fee, reservedFuel.ToArray()),
+                }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            if (settlement is not null)
-                foreach (var entry in settlement.Entries)
-                    wallets.AnnounceCommitted(new WalletBalanceChange(entry.OwnerId, entry.AccountKey, entry.Balance));
+            Announce(settlement);
             events.Wake();
         }
 
         var result = await space.StructureJumpAsync(call.Session, structureId, destination.SolarSystemId,
-            destination.Snapshot.StructureId, null, call.Cancellation, Settle);
+            destination.Snapshot.StructureId, null, call.Cancellation, Reserve,
+            (db, tx, token) => scheduler.CancelAsync(db, tx, RefundJobKind, refundKey, token), refundKey);
         sessionJump.Accepted = new AcceptedJump(structureId, result);
         return result;
     }

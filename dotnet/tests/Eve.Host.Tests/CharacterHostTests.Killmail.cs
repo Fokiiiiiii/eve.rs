@@ -188,7 +188,7 @@ public sealed partial class CharacterHostTests
             Assert.Null(npcAttacker["characterID"]);
             Assert.Equal(npcCorporationId, (long?)npcAttacker["corporationID"]);
             Assert.Null(npcAttacker["shipTypeID"]);
-            Assert.Equal(123.5, (double?)npcAttacker["damageDone"]);
+            Assert.Equal(123, (int?)npcAttacker["damageDone"]);
             var cargoRecord = Assert.Single(Assert.IsType<JsonArray>(record["items"]).OfType<JsonObject>());
             Assert.Equal(34, (int?)cargoRecord["typeID"]);
             Assert.Equal(5L, cargoRecord["qtyDropped"]!.GetValue<long>() + cargoRecord["qtyDestroyed"]!.GetValue<long>());

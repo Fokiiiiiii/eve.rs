@@ -284,6 +284,6 @@ public sealed partial class CharacterShips
             return new ItemChanged(grown, stack.LocationId, stack.Flag, stack.Quantity);
         }
         var id = await items.CreateAsync(connection, transaction, new NewItem(typeId, characterId, shipId, flag, quantity), cancellationToken);
-        return new ItemChanged(new Item(id, typeId, characterId, shipId, flag, quantity, false, null), 0, 0, quantity);
+        return new ItemChanged(new Item(id, typeId, characterId, shipId, flag, quantity, false, null), 0, 0, flag == ItemFlags.Cargo ? quantity : 0);
     }
 }

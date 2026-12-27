@@ -44,6 +44,8 @@ public interface ISpaceContainers
     Task<bool> MayViewFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) =>
         MayTakeFromAsync(session, container, cancellationToken);
 
+    bool MayViewCorporateHangarDivision(ClientSession session, int flag) => false;
+
     /// <summary>Whether the pilot may take the contents under the space container's loot rights.</summary>
     Task<bool> MayTakeFromAsync(ClientSession session, Item container, CancellationToken cancellationToken) => Task.FromResult(false);
 

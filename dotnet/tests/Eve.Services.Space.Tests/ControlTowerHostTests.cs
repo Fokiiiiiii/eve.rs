@@ -135,9 +135,12 @@ public class ControlTowerHostTests
             }
         }
 
-        public async Task<PyValue> BoundCallAsync(string oid, string method, params PyValue[] args)
+        public Task<PyValue> BoundCallAsync(string oid, string method, params PyValue[] args) =>
+            BoundCallWithKwargsAsync(oid, method, PyNone.Instance, args);
+
+        public async Task<PyValue> BoundCallWithKwargsAsync(string oid, string method, PyValue kwargs, params PyValue[] args)
         {
-            var body = MarshalCodec.Encode(Py.Tuple(new PyStr(oid), new PyStr(method), new PyTuple(args), PyNone.Instance));
+            var body = MarshalCodec.Encode(Py.Tuple(new PyStr(oid), new PyStr(method), new PyTuple(args), kwargs));
             var source = Py.Tuple(new PyInt(2), new PyLong((long)Open.ClientId), new PyInt(checked((int)++_callId)), PyNone.Instance);
             var destination = Py.Tuple(new PyInt(8), PyNone.Instance, PyNone.Instance);
             var payload = Py.Tuple(Py.Tuple(new PyInt(0), new PySubStream(body)));
@@ -1485,6 +1488,99 @@ public class ControlTowerHostTests
         host.Session.Set("corpid", new PyLong(TestCorporation + 1));
         await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(inventory, "List"));
         Assert.Equal(array, (await rig.Items.GetAsync(storedShip))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Corporate_hangar_array_transfers_a_division_stack_and_rechecks_access()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const int arrayType = 17621;
+        const int division = ItemFlags.CorpSAG2;
+        var (session, ids) = await PilotWithItemsAsync(rig, [ControlTower, arrayType], LowSecSystem);
+        var (tower, array) = (ids[0], ids[1]);
+        var ship = session.GetInt("shipid")!.Value;
+        var pilot = session.CharacterId!.Value;
+        Assert.Equal(tower, await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None));
+        await AnchorAtMoonAsync(rig, session, tower);
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Deployed.SetTowerStateAsync(tower, "online");
+
+        var posMgr = new PosMgrService(
+            anchorControlTower: (client, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(client, itemId, position, token)));
+        await using var host = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now, rig.Inventory);
+        Task<PyValue> OpenArrayAsync() =>
+            host.CallServiceAsync("invbroker", "GetInventoryFromId", new PyLong(array), new PyInt(0));
+
+        Assert.Equal(array, await rig.Containers.LaunchFromShipAsync(session, array, CancellationToken.None));
+        await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
+        var towerPosition = (await rig.Deployed.GetAsync(tower))!.Position;
+        var position = new[] { towerPosition[0] + 10_000, towerPosition[1], towerPosition[2] };
+        rig.Sim.PositionAnswers[tower] = towerPosition.ToArray();
+        rig.Sim.PositionAnswers[array] = position;
+        rig.Sim.PositionAnswers[ship] = position;
+        await host.CallAsync("AnchorStructure", new PyLong(array), new PyTuple(position.Select(value => (PyValue)new PyReal(value)).ToArray()));
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal("offline", await rig.Deployed.TowerStateAsync(array));
+        await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
+        await rig.Deployed.SetTowerStateAsync(array, "online");
+        rig.Sim.MeasureAnswer = 0;
+
+        long cargo;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            cargo = await rig.Items.CreateAsync(connection, transaction, new NewItem(34, pilot, ship, ItemFlags.Cargo, 3));
+            await transaction.CommitAsync();
+        }
+
+        var inventory = BoundOid(await OpenArrayAsync());
+        var shipInventory = BoundOid(await host.CallServiceAsync("invbroker", "GetInventoryFromId", new PyLong(ship)));
+        Assert.Empty(Assert.IsType<PyList>(await host.BoundCallAsync(inventory, "List")).Items);
+        host.Notifications.Clear();
+        Assert.Equal(cargo, Events.Number(await host.BoundCallWithKwargsAsync(inventory, "Add",
+            Py.Dict(("flag", new PyInt(division))), new PyLong(cargo), new PyLong(ship))));
+        Assert.Equal("OnItemChange", Assert.Single(host.Notifications).Dest.BroadcastId);
+        var deposited = Assert.IsType<Item>(await rig.Items.GetAsync(cargo));
+        Assert.Equal((array, TestCorporation, division, 3L),
+            (deposited.LocationId, deposited.OwnerId, deposited.Flag, deposited.Quantity));
+
+        inventory = BoundOid(await OpenArrayAsync());
+        var rows = Assert.IsType<PyList>(await host.BoundCallWithKwargsAsync(inventory, "List", Py.Dict(("flag", new PyInt(division)))));
+        var row = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items));
+        Assert.Equal(cargo, Events.Number(row.Fields().Single(field => field.Key == "itemID").Value));
+
+        host.Session.Set("corpid", new PyLong(TestCorporation + 1));
+        await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(inventory, "List"));
+        host.Session.Set("corpid", new PyLong(TestCorporation));
+        host.Session.Set("isCEO", PyBool.False);
+        host.Session.Set("corprole", new PyLong(0));
+        await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
+        host.Session.Set("corprole", new PyLong(1L << 21)); // Division two Query without Take.
+        Assert.Single(Assert.IsType<PyList>(await host.BoundCallAsync(BoundOid(await OpenArrayAsync()), "List")).Items);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(shipInventory, "Add", new PyLong(cargo), new PyLong(array)));
+        host.Session.Set("corprole", new PyLong(1));
+
+        rig.Sim.MeasureAnswer = 100_000;
+        rig.Sim.PositionAnswers[ship] = [position[0] + 100_000, position[1], position[2]];
+        var tooFar = await Assert.ThrowsAsync<MachoWrappedException>(OpenArrayAsync);
+        Assert.Equal("TargetTooFar", tooFar.Error.UserErrorMessage);
+        rig.Sim.MeasureAnswer = 0;
+        rig.Sim.PositionAnswers[ship] = position;
+        await rig.Deployed.SetTowerStateAsync(array, "offline");
+        await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(inventory, "List"));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(shipInventory, "Add", new PyLong(cargo), new PyLong(array)));
+        await rig.Deployed.SetTowerStateAsync(array, "online");
+
+        host.Notifications.Clear();
+        Assert.Equal(cargo, Events.Number(await host.BoundCallAsync(shipInventory, "Add", new PyLong(cargo), new PyLong(array))));
+        Assert.Equal("OnItemChange", Assert.Single(host.Notifications).Dest.BroadcastId);
+        var withdrawn = Assert.IsType<Item>(await rig.Items.GetAsync(cargo));
+        Assert.Equal((ship, pilot, ItemFlags.Cargo, 3L),
+            (withdrawn.LocationId, withdrawn.OwnerId, withdrawn.Flag, withdrawn.Quantity));
+        Assert.Empty(Assert.IsType<PyList>(await host.BoundCallAsync(BoundOid(await OpenArrayAsync()), "List")).Items);
     }
 
     [PgFact]

@@ -14,6 +14,7 @@ public sealed partial class CharacterShips
     /// <summary>The type of the can cargo is jettisoned into (<c>Cargo Container</c>).</summary>
     public const int CargoContainerTypeId = 23;
     public const int PosShipMaintenanceArrayGroup = 363;
+    public const int PosCorporateHangarArrayGroup = 471;
 
     /// <summary>The flag what is in a can (or a wreck) is kept under.</summary>
     public const int ContainerFlag = 0;
@@ -231,7 +232,7 @@ public sealed partial class CharacterShips
             return null;
         await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
         if (statics.Type(container.TypeId) is not { } type ||
-            !IsCargoContainerType(type) && type.GroupId is not (1246 or 1250) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup })
+            !IsCargoContainerType(type) && type.GroupId is not (1246 or 1250) && type is not { CategoryId: 23, GroupId: PosShipMaintenanceArrayGroup or PosCorporateHangarArrayGroup })
             return null;
         var capacity = statics.AttributeId("capacity") is { } attribute
             ? type.Attributes.GetValueOrDefault(attribute, 0)
@@ -473,6 +474,36 @@ public sealed partial class CharacterShips
                 await items.MoveToOwnerAsync(connection, transaction, child.Id, ownerId, child.LocationId, child.Flag, cancellationToken);
     }
 
+    public async Task<ShipOutcome> MoveCorporateHangarStacksAsync(
+        long characterId, long shipId, Item array, bool deposit, IReadOnlyList<long> ids, long? quantity, int flag,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> authorize,
+        Func<int, bool> mayTakeFromDivision, CancellationToken token)
+    {
+        if (quantity is <= 0 || (deposit
+            ? flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7
+            : !IsShipHoldFlag(flag)))
+            return new NothingHappened();
+
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await LockAsync(connection, transaction, characterId, token);
+        if (await LoadAsync(characterId, token) is not { } active || active.Ship.Id != shipId ||
+            active.Ship.Flag != InSpaceFlag || active.Ship.LocationId != array.LocationId)
+            return new NothingHappened();
+
+        // Starbase state transitions lock the tower and module before changing the inventory item.
+        await authorize(connection, transaction, token);
+        if (await items.LockAndGetAsync(connection, transaction, array.Id, token) is not { Flag: InSpaceFlag } locked ||
+            locked.TypeId != array.TypeId || locked.OwnerId != array.OwnerId || locked.LocationId != array.LocationId)
+            return new NothingHappened();
+
+        return await MoveSpaceHoldBatchAsync(connection, transaction, active, ids,
+            deposit ? shipId : array.Id, deposit ? array.OwnerId : characterId, flag, quantity,
+            item => deposit ? item.OwnerId == characterId && IsJettisonable(item.Flag)
+                : item.OwnerId == array.OwnerId && mayTakeFromDivision(item.Flag),
+            token, storage: deposit ? locked : null, transferContainerContents: true);
+    }
+
     /// <summary>
     /// "Loot All": everything of <paramref name="itemIds"/> that is in a can or a wreck beside the ship goes into the hold of the ship the character flies, as stacks whole (they are the
     /// character's from then on). It is all or nothing for room: what the batch takes in all is checked against what is left of the hold, and when it does not fit nothing moves
@@ -514,9 +545,11 @@ public sealed partial class CharacterShips
         NpgsqlConnection connection, NpgsqlTransaction transaction, ShipSnapshot destination,
         IReadOnlyList<long> itemIds, long fromId, long owner, int destinationFlag, long? quantity, Func<Item, bool> mayMove,
         CancellationToken cancellationToken,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool fromWreck = false)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool fromWreck = false,
+        Item? storage = null, bool transferContainerContents = false)
     {
         var ship = destination.Ship;
+        var destinationId = storage?.Id ?? ship.Id;
         var batch = new List<Item>();
         foreach (var id in itemIds.Distinct())
         {
@@ -530,6 +563,12 @@ public sealed partial class CharacterShips
         long MovingQuantity(Item item) => item.Singleton ? item.Quantity : quantity ?? item.Quantity;
         foreach (var item in batch)
         {
+            if (storage is not null)
+            {
+                if (await ContainerNestingRefusalAsync([item.TypeId], storage.TypeId, cancellationToken) is { } nesting)
+                    return nesting;
+                continue;
+            }
             if (statics.Type(item.TypeId) is not { } type && destinationFlag != CargoFlag)
                 return new ShipRefused(ShipRefusal.NotAllowedInHold, ModuleTypeId: item.TypeId, ShipTypeId: ship.TypeId);
             if (statics.Type(item.TypeId) is { } itemType
@@ -539,7 +578,13 @@ public sealed partial class CharacterShips
         }
         // Capacity is checked once for the units that will actually move, before any stack is changed.
         var movingBatch = batch.Select(item => item with { Quantity = MovingQuantity(item) }).ToArray();
-        if (await RefuseWhatDoesNotFitTogetherAsync(destination, movingBatch, destinationFlag, cancellationToken) is { } full)
+        var full = storage is null
+            ? await RefuseWhatDoesNotFitTogetherAsync(destination, movingBatch, destinationFlag, cancellationToken)
+            : await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId,
+                statics.Type(storage.TypeId)?.Attributes.GetValueOrDefault(statics.AttributeId("capacity") ?? 38) ?? 0,
+                await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken),
+                movingBatch, destinationFlag, cancellationToken);
+        if (full is not null)
             return full;
         var stacks = new List<ItemChanged>();
         long? firstMovedId = null;
@@ -549,7 +594,7 @@ public sealed partial class CharacterShips
             Item moved;
             if (!item.Singleton && amount < item.Quantity)
             {
-                moved = await items.MoveStackAsync(connection, transaction, item, amount, owner, ship.Id, destinationFlag, cancellationToken);
+                moved = await items.MoveStackAsync(connection, transaction, item, amount, owner, destinationId, destinationFlag, cancellationToken);
                 stacks.Add(new ItemChanged(item with { Quantity = item.Quantity - amount }, item.LocationId, item.Flag, item.Quantity));
                 stacks.Add(new ItemChanged(moved, 0, moved.Flag, 0));
             }
@@ -558,8 +603,12 @@ public sealed partial class CharacterShips
                 if (fromWreck && IsAssembledCargoContainer(item))
                     await items.MoveWreckContainerToOwnerAsync(connection, transaction, item, owner, ship.Id, destinationFlag, cancellationToken);
                 else
-                    await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, ship.Id, destinationFlag, cancellationToken);
-                moved = item with { OwnerId = owner, LocationId = ship.Id, Flag = destinationFlag };
+                {
+                    if (transferContainerContents && item.OwnerId != owner && item.Singleton)
+                        await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
+                    await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
+                }
+                moved = item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag };
                 stacks.Add(new ItemChanged(moved, item.LocationId, item.Flag, item.Quantity, item.OwnerId));
             }
             firstMovedId ??= moved.Id;

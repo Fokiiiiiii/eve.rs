@@ -199,6 +199,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 throw MachoErrors.ThrowUserError("STARBASE_PRODUCTION_ACCESS_DENIED");
             return (item, false);
         }
+        if (IsCorporateHangarArray(item))
+        {
+            await RequireCorporateHangarAccessAsync(session, item, cancellationToken);
+            return (item, false);
+        }
         var groupName = _statics.GroupName(type.GroupId);
         if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
             type.GroupId is not 340 and not 448 and not 649 and not MissionContainerGroup &&
@@ -268,6 +273,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (session.CharacterId is not { } characterId) return false;
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
             return IsInRewardWreckRoom(session, scope);
+        if (IsCorporateHangarArray(container))
+            return false; // Corporate withdrawals authorize each stack's division in the inventory transaction.
         if (IsPosProductionInventory(container))
             return await ValidatePosProductionInventoryAsync(session, container, "viewputtake", cancellationToken);
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
@@ -283,6 +290,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         if (container.RunSpaceProvenance is { Role: RunSpaceItemRole.RewardWreck, Scope: var scope })
             return IsInRewardWreckRoom(session, scope);
+        if (IsCorporateHangarArray(container))
+        {
+            await RequireCorporateHangarAccessAsync(session, container, cancellationToken);
+            return true;
+        }
         if (IsPosShipMaintenanceArray(container))
             return await CheckPosShipMaintenanceInventoryAsync(session, container, cancellationToken);
         if (IsPosProductionInventory(container))
@@ -453,6 +465,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
+        if (IsCorporateHangarArray(container))
+            return await MoveCorporateHangarAsync(session, container, characterId, shipId, toShip,
+                [itemId], destinationFlag, quantity, cancellationToken);
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
             return (await MoveControlTowerBayAsync(session, container, [itemId], shipId, toShip, destinationFlag, quantity, cancellationToken))[0];
         var maintenanceArray = IsPosShipMaintenanceArray(container);
@@ -547,9 +562,15 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var flag = destinationFlag ?? CargoFlag;
         if (destinationId != shipId)
         {
-            if (flag is ContainerFlag or 122 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target
-                && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
-                return (await MoveControlTowerBayAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
+            if ((flag is ContainerFlag or 122 or (>= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7))
+                && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target)
+            {
+                if (IsCorporateHangarArray(target.Item))
+                    return await MoveCorporateHangarAsync(session, target.Item, characterId, shipId, false,
+                        itemIds, destinationFlag, quantity, cancellationToken) > 0;
+                if (flag is ContainerFlag or 122 && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
+                    return (await MoveControlTowerBayAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
+            }
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, destinationId, true,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         }
@@ -571,6 +592,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
+        if (IsCorporateHangarArray(container))
+            return await MoveCorporateHangarAsync(session, container, characterId, shipId, true,
+                itemIds, flag, quantity, cancellationToken) > 0;
         if (_statics.Type(container.TypeId)?.GroupId == ControlTowerGroup)
             return (await MoveControlTowerBayAsync(session, container, itemIds, shipId, true, flag, quantity, cancellationToken)).Count > 0;
         if (IsPosShipMaintenanceArray(container))

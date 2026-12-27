@@ -7,6 +7,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Services;
+using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Space;
 using Npgsql;
@@ -956,6 +957,86 @@ public sealed partial class SpaceContainers
             ? new[] { cargoGroup, cargoGroup2 }.Where(group => group > 0)
             : new double[] { 427, 429, 428, 422, 18 };
         return allowed.Contains(materialType.GroupId);
+    }
+
+    private bool IsCorporateHangarArray(Item item) =>
+        _statics.Type(item.TypeId) is { CategoryId: StarbaseCategoryId, GroupId: CharacterShips.PosCorporateHangarArrayGroup };
+
+    public bool MayViewCorporateHangarDivision(ClientSession session, int flag) =>
+        HasCorporateHangarDivisionRole(session, flag, take: false);
+
+    private static bool HasCorporateHangarDivisionRole(ClientSession session, int flag, bool take)
+    {
+        if (flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7)
+            return false;
+        var roles = session.GetInt("corprole") ?? 0;
+        var otherRoles = session.GetInt("rolesAtOther") ?? roles;
+        return (roles & DirectorRole) != 0 || session.Get("isCEO") is PyBool { Value: true } ||
+            (otherRoles & (1L << ((take ? 13 : 20) + flag - ItemFlags.CorpSAG1))) != 0;
+    }
+
+    private async Task RequireCorporateHangarAccessAsync(ClientSession session, Item item, CancellationToken token,
+        NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, int? depositFlag = null)
+    {
+        var corporation = session.GetInt("corpid") ?? session.GetInt("corporationid");
+        if (_deployed is not { } deployed || session.CharacterId is not > 0 || session.GetInt("shipid") is not { } ship ||
+            corporation is not > 0 || item.OwnerId != corporation || item.Flag != CharacterShips.InSpaceFlag ||
+            _space.SolarSystemOf(session) is not { } system || item.LocationId != system ||
+            !_space.IsInSpace(session) ||
+            (depositFlag is { } division && !MayViewCorporateHangarDivision(session, division)) ||
+            !Enumerable.Range(ItemFlags.CorpSAG1, ItemFlags.CorpSAG7 - ItemFlags.CorpSAG1 + 1)
+                .Any(flag => MayViewCorporateHangarDivision(session, flag)) ||
+            await deployed.GetAsync(item.Id, token) is not { ControlTowerId: > 0 } preview)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        if (_space.IsWarping(session))
+            throw MachoErrors.ThrowUserError("ShipInWarp");
+
+        var tower = connection is not null && transaction is not null
+            ? await deployed.LockAndGetAsync(connection, transaction, preview.ControlTowerId, token)
+            : await deployed.GetAsync(preview.ControlTowerId, token);
+        var module = connection is not null && transaction is not null
+            ? await deployed.LockAndGetAsync(connection, transaction, item.Id, token)
+            : preview;
+        var now = _nowUnixMs();
+        if (tower is not { Kind: ControlTowerKind, GroupId: ControlTowerGroup } ||
+            tower.SolarSystemId != system || tower.OwnerId != corporation || tower.CorporationId != corporation ||
+            tower.ActivateAtMs > now ||
+            module is not { Kind: StarbaseModuleKind, GroupId: CharacterShips.PosCorporateHangarArrayGroup } ||
+            module.SolarSystemId != system || module.OwnerId != corporation || module.CorporationId != corporation ||
+            module.TypeId != item.TypeId || module.ControlTowerId != tower.DeployableId || module.ActivateAtMs > now ||
+            await StateOfAsync(tower.DeployableId) != TowerOnline || await StateOfAsync(item.Id) != TowerOnline)
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+
+        if (transaction is null)
+        {
+            var attribute = _statics.AttributeId("maxOperationalDistance") ?? 715;
+            var range = _statics.Type(item.TypeId)!.Attributes.GetValueOrDefault(attribute, OpenRange);
+            if (await MeasureContainerAsync(session, [item.Id], token) > range &&
+                !await IsWithinMaintenanceTowerShieldAsync(session, ship, tower, system, token))
+                throw MachoErrors.ThrowUserError("TargetTooFar");
+        }
+
+        Task<string?> StateOfAsync(long id) => connection is null
+            ? deployed.TowerStateAsync(id, token)
+            : deployed.TowerStateAsync(connection, transaction, id, token);
+    }
+
+    private async Task<long> MoveCorporateHangarAsync(ClientSession session, Item array, long pilot, long ship, bool toShip,
+        IReadOnlyList<long> ids, int? flag, long? quantity, CancellationToken token)
+    {
+        var destination = flag ?? (toShip ? CargoFlag : ItemFlags.CorpSAG1);
+        switch (await _ships.MoveCorporateHangarStacksAsync(pilot, ship, array, !toShip, ids, quantity, destination,
+            (connection, transaction, ct) => RequireCorporateHangarAccessAsync(session, array, ct, connection, transaction, toShip ? null : destination),
+            division => HasCorporateHangarDivisionRole(session, division, take: true), token))
+        {
+            case ShipChanged { Stacks: { } changes } moved:
+                SendContainerItemChanges(session, changes);
+                return moved.ItemId;
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, _statics);
+            default:
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        }
     }
 
     private bool IsPosProductionInventory(Item item) =>

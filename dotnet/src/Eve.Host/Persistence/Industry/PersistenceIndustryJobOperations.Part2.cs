@@ -585,8 +585,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
                 var level = job.ActivityId == MaterialResearchActivity
                     ? blueprint.MaterialEfficiency
                     : blueprint.TimeEfficiency / IR.StepTimeEfficiency;
-                var ratio = IR.ResearchJobSeconds(recipe.TimeSeconds, level, job.Runs) / recipe.TimeSeconds;
-                return await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint) * IR.CostPercentage * ratio;
+                return IR.ResearchJobCost(await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint),
+                    recipe.TimeSeconds, level, job.Runs);
             case CopyingActivity:
                 return await Value(job.BlueprintTypeId, ManufacturingActivity, recipe.Blueprint) * IR.CostPercentage * job.LicensedRuns * job.Runs;
             case InventionActivity:

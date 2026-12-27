@@ -214,18 +214,18 @@ public sealed class ContractExpiryJobs(
                 referenceId: contractId));
             if (salesTaxFromSale > 0)
                 settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
-                    -salesTaxFromSale, 0, ContractSalesTaxRef, "Contract auction sales tax", nowMs,
+                    -salesTaxFromSale, bidderId, ContractSalesTaxRef, "Contract auction sales tax", nowMs,
                     $"contract:{contractId}:auction:sales-tax", $"contract:{contractId}", cancellationToken,
-                    referenceId: contractId));
-            if (salesTaxFromDeposit > 0)
-                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
-                    -salesTaxFromDeposit, 0, ContractDepositSalesTaxRef, "Contract auction deposit used for sales tax", nowMs,
-                    $"contract:{contractId}:auction:deposit-sales-tax", $"contract:{contractId}", cancellationToken,
                     referenceId: contractId));
             if (deposit > 0)
                 settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
-                    deposit, 0, ContractDepositRefundRef, "Contract auction deposit returned", nowMs,
+                    deposit, bidderId, ContractDepositRefundRef, "Contract auction deposit returned", nowMs,
                     $"contract:{contractId}:auction:deposit-return", $"contract:{contractId}", cancellationToken,
+                    referenceId: contractId));
+            if (salesTaxFromDeposit > 0)
+                settlements.Add(await wallets.AdjustAsync(connection, transaction, new WalletAccount(issuerOwner, issuerWalletKey),
+                    -salesTaxFromDeposit, bidderId, ContractDepositSalesTaxRef, "Contract auction deposit used for sales tax", nowMs,
+                    $"contract:{contractId}:auction:deposit-sales-tax", $"contract:{contractId}", cancellationToken,
                     referenceId: contractId));
         }
         else

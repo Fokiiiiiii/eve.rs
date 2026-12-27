@@ -648,7 +648,8 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var journal = await new WalletTransactions(source, Schema("EVE_WALLET_SCHEMA")).JournalAsync(characterId);
         var premiumEntry = Assert.Single(journal, entry => entry is
             { RefTypeId: 19, Reason: "Insurance premium", ReferenceId: { } referenceId } &&
-            referenceId == -payoutShipId && entry.Amount == -payoutQuote.PremiumCents / 100m);
+            referenceId == -station.Id && entry.Amount == -payoutQuote.PremiumCents / 100m &&
+            entry.OperationKey.StartsWith($"insurance:premium:{payoutShipId}:", StringComparison.Ordinal));
         var payoutEntry = Assert.Single(journal, entry => entry is
             { RefTypeId: 19, Reason: "Insurance payout", ReferenceId: rifterTypeId } &&
             entry.Amount == payoutQuote.PayoutCents / 100m);
@@ -661,11 +662,16 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         var returnedJournal = Assert.IsType<PyList>(await account.CallAsync(Call(session, "GetTransactions", 28,
             new PyInt(1000), new PyInt(entryMonth.Year), new PyInt(entryMonth.Month), PyBool.False)));
         var returnedPremium = Assert.Single(returnedJournal.Items.OfType<PyObject>(), row =>
-            Integer(Field(row, "referenceID")) == -payoutShipId);
+            Integer(Field(row, "transactionID")) == premiumEntry.Id);
+        Assert.Equal(-station.Id, Integer(Field(returnedPremium, "referenceID")));
+        Assert.Equal(characterId, Integer(Field(returnedPremium, "ownerID1")));
+        Assert.Equal(1_000_113L, Integer(Field(returnedPremium, "ownerID2")));
         var returnedPayout = Assert.Single(returnedJournal.Items.OfType<PyObject>(), row =>
             Integer(Field(row, "referenceID")) == rifterTypeId && Field(row, "description") is PyStr { Value: "Insurance payout" });
         Assert.Equal(19, Integer(Field(returnedPremium, "entryTypeID")));
         Assert.Equal(19, Integer(Field(returnedPayout, "entryTypeID")));
+        Assert.Equal(1_000_113L, Integer(Field(returnedPayout, "ownerID1")));
+        Assert.Equal(characterId, Integer(Field(returnedPayout, "ownerID2")));
         Assert.Equal("Insurance premium", Assert.IsType<PyStr>(Field(returnedPremium, "description")).Value);
         Assert.Equal(payoutEntry.ReferenceId, Integer(Field(returnedPayout, "referenceID")));
 

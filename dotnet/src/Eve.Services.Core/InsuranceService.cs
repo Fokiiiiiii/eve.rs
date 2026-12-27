@@ -60,8 +60,17 @@ public sealed record InsuranceQuote(int FractionPercent, long PremiumCents, long
 
             return FractionPercents.Select(fractionPercent => new InsuranceQuote(
                 fractionPercent,
-                RoundCents((decimal)fullPayoutValueCents * (fractionPercent - 40) / 200m),
+                PremiumCents(fullPayoutValueCents, fractionPercent),
                 RoundCents((decimal)fullPayoutValueCents * fractionPercent / 100m))).ToArray();
+        }
+
+        private static long PremiumCents(long fullPayoutValueCents, int percent)
+        {
+            // insuranceConst.py submits the unrounded ISK product, including the binary fraction subtraction.
+            var premium = fullPayoutValueCents / 100d * ((percent / 100d - 0.4) * 0.5);
+            if (!Py.TryDecimal(premium, out var isk))
+                throw new OverflowException();
+            return RoundCents(isk * 100m);
         }
 
         public static InsuranceQuote? ForPremium(long fullPayoutValueCents, long premiumCents)
@@ -660,8 +669,7 @@ private readonly IInsuranceWriteModel? _writeModel;
                 case PyLong integer:
                     isk = integer.Value;
                     break;
-                case PyReal real when double.IsFinite(real.Value):
-                    isk = (decimal)real.Value;
+                case PyReal real when Py.TryDecimal(real.Value, out isk):
                     break;
                 default:
                     return false;

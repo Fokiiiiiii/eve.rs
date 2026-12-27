@@ -101,11 +101,14 @@ public static class Customs
     public static (decimal Import, decimal Export, decimal OwnerImport, decimal OwnerExport) RoundTaxes(
         (double Import, double Export) total, (double Import, double Export) owner)
     {
-        var bill = Math.Round((decimal)total.Import + (decimal)total.Export, 2);
-        var import = Math.Round((decimal)total.Import, 2);
+        static decimal Amount(double value) => value < 10_000_000_000_000d ? (decimal)value
+            : decimal.Parse(value.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+
+        var bill = Math.Round(Amount(total.Import) + Amount(total.Export), 2);
+        var import = Math.Round(Amount(total.Import), 2);
         var export = bill - import;
-        var ownerBill = Math.Clamp(Math.Round((decimal)owner.Import + (decimal)owner.Export, 2), 0m, bill);
-        var ownerImport = Math.Clamp(Math.Round((decimal)owner.Import, 2),
+        var ownerBill = Math.Clamp(Math.Round(Amount(owner.Import) + Amount(owner.Export), 2), 0m, bill);
+        var ownerImport = Math.Clamp(Math.Round(Amount(owner.Import), 2),
             Math.Max(0m, ownerBill - export), Math.Min(import, ownerBill));
         return (import, export, ownerImport, ownerBill - ownerImport);
     }

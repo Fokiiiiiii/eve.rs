@@ -173,6 +173,16 @@ public class CustomsTests
     }
 
     [Fact]
+    public void Large_customs_bills_keep_cents_and_allocate_the_combined_rounding_once()
+    {
+        var tax = Customs.RoundTaxes((10_000_000_000_000.03, 0.125), (10_000_000_000_000.01, 0.125));
+
+        Assert.Equal(10_000_000_000_000.03m, tax.Import);
+        Assert.Equal(10_000_000_000_000.16m, tax.Import + tax.Export);
+        Assert.Equal(10_000_000_000_000.14m, tax.OwnerImport + tax.OwnerExport);
+    }
+
+    [Fact]
     public void Combined_tax_rounding_preserves_the_displayed_total_and_owner_share()
     {
         var tax = Customs.RoundTaxes((0.375, 0.375), (0.125, 0.125));

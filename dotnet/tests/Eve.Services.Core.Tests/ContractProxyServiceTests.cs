@@ -394,6 +394,18 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
+    public void Contract_money_fields_keep_cents_above_ten_trillion()
+    {
+        var terms = ContractCreationInfo.Parse(Py.Dict(
+            ("price", new PyReal(10_000_000_000_000.03)),
+            ("reward", new PyReal(10_000_000_000_000.07)),
+            ("collateral", new PyReal(10_000_000_000_000.11))));
+
+        Assert.Equal((10_000_000_000_000.03m, 10_000_000_000_000.07m, 10_000_000_000_000.11m),
+            (terms.Price, terms.Reward, terms.Collateral));
+    }
+
+    [Fact]
     public async Task Create_contract_uses_session_corporation_when_current_organization_excludes_it()
     {
         var writer = new RecordingWriteModel();

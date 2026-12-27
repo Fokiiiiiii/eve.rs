@@ -230,7 +230,7 @@ public sealed partial class HostServerTests
             Assert.Equal(200000m, await wallets.AccountBalanceAsync(new WalletAccount(issuerId), CancellationToken.None));
             Assert.Equal(0m, (await readModel.GetMyContractEscrowAsync(winnerId, 0, default)).IskEscrow);
             await using (var sellerJournal = source.CreateCommand($"""
-                SELECT ref_type_id, amount FROM {walletSchema}.journal
+                SELECT ref_type_id, amount, counterparty_id, reason FROM {walletSchema}.journal
                 WHERE owner_id = $1 AND reference_id = $2 AND ref_type_id IN (67, 73, 82)
                 ORDER BY id
                 """))
@@ -240,7 +240,11 @@ public sealed partial class HostServerTests
                 var entries = new List<(int RefType, decimal Amount)>();
                 await using var reader = await sellerJournal.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
+                {
+                    Assert.Equal(winnerId, reader.GetInt64(2));
+                    Assert.False(string.IsNullOrWhiteSpace(reader.GetString(3)));
                     entries.Add((reader.GetInt32(0), reader.GetDecimal(1)));
+                }
                 Assert.Equal(new[] { (67, 20000m), (73, -10000m), (82, 100000m) }, entries);
             }
             await using (var sellerClaim = source.CreateCommand(

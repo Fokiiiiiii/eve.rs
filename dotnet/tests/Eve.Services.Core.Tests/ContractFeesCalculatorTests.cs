@@ -59,6 +59,15 @@ public sealed class ContractFeesCalculatorTests
         Assert.Equal(10_000L, fees.Deposit);
     }
 
+    [Theory]
+    [InlineData(2_500_499, 11_001)]
+    [InlineData(2_501_250, 11_006)]
+    public void Broker_fee_truncates_before_duration_and_rounds_the_confirmation_to_whole_isk(int price, int expected)
+    {
+        var fees = ContractFeesCalculator.Calculate(1, 0, price, 0m, 4320, 0, 0, 1m);
+        Assert.Equal((decimal)expected, fees.BrokerFee);
+    }
+
     [Fact]
     public void Three_day_listing_applies_duration_once_to_the_charge()
     {

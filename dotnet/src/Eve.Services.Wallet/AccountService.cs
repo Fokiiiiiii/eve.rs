@@ -153,6 +153,7 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
             [17] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
             // "Insurance paid by {o1} to {o2} ..."
             [19] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
+            [LpStorePurchases.PaymentToLpStoreRefType] = JournalOwnerOrderRule.CounterpartyFirstWhenReferenced,
             // "Fee for corporation registration paid by {o1}"
             [39] = JournalOwnerOrderRule.CounterpartyFirstOnCredit,
             // "Market escrow authorized by: {o1} if arg1 == -1, otherwise {o2}"

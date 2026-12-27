@@ -50,6 +50,51 @@ public sealed class SovHubGatewayTests
         Assert.Equal(7_974ul, Field(Field(notice, 4).Bytes, 3).Scalar);
     }
 
+    [Fact]
+    public async Task Fuel_settlement_is_independent_of_checkpoint_frequency_and_stops_at_exhaustion()
+    {
+        const int fuel = 81_143, otherFuel = 81_144, type = 81615, dependent = 81619;
+        const long start = 1_800_000_000_000;
+        var definitions = new Dictionary<int, SovHubUpgradeDefinition>
+        {
+            [type] = new(type, 0, 0, fuel, 3, 2, "", 100, 0),
+            [dependent] = new(dependent, 550, 0, otherFuel, 5, 0, "", 0, 0),
+        };
+        var system = new JsonObject
+        {
+            ["hubReagents"] = new JsonObject { ["81143"] = 7, ["81144"] = 20 },
+            ["hubReagentsUpdatedMs"] = start,
+            ["hubUpgradeConfiguration"] = new JsonArray(
+                new JsonObject { ["typeID"] = type, ["online"] = true },
+                new JsonObject { ["typeID"] = dependent, ["online"] = true }),
+        };
+        SovHubView Settle(JsonObject row, long at) =>
+            PersistenceSovHubGateway.SettleFuel(1, 2, row, definitions, 500, 0, 0, at);
+
+        var once = Settle((JsonObject)system.DeepClone(), start + 7_200_000);
+        var initial = Settle(system, start);
+        Assert.Equal(5u, initial.Fuel[fuel]);
+        var handlers = new SovHubGateway(definitions, (_, _) =>
+            Task.FromResult(new SovHubResult(200, State: initial))).Handlers();
+        var response = await Send(handlers, "fuel.api.Get", 3, Identifier(1, 1));
+        var entry = Assert.Single(ProtoReader.Fields(response.Payload), field =>
+            field.Number == 1 && Field(Field(field.Bytes, 1).Bytes, 1).Scalar == fuel);
+        Assert.Equal(3ul, Field(entry.Bytes, 3).Scalar);
+
+        for (var i = 1; i <= 59; i++)
+        {
+            Settle(system, start + i * 60_000);
+            system = JsonNode.Parse(system.ToJsonString())!.AsObject();
+        }
+        Assert.Equal(2u, Settle(system, start + 3_600_000).Fuel[fuel]);
+        var stepped = Settle(system, start + 7_200_000);
+        Assert.Equal(0u, stepped.Fuel.GetValueOrDefault(fuel));
+        Assert.Equal(12u, stepped.Fuel[otherFuel]);
+        Assert.Equal(once.Fuel.OrderBy(pair => pair.Key), stepped.Fuel.OrderBy(pair => pair.Key));
+        Assert.Equal(once.Upgrades, stepped.Upgrades);
+        Assert.DoesNotContain(stepped.Upgrades, upgrade => upgrade.PowerState == 2);
+    }
+
     [PgFact]
     public async Task Hub_gateway_installs_reorders_and_deposits_from_the_ship_then_reads_committed_state()
     {
@@ -61,7 +106,8 @@ public sealed class SovHubGatewayTests
         const long alliance = 98_000_002, peerHub = 10_200_005;
         const int peerSystem = (int)system + 1;
         const int firstType = 81_615, secondType = 81_619, fuelType = 81_143;
-        const long skyhook = 10_200_003, denId = 10_200_004, now = 1_800_000_000_000;
+        const long skyhook = 10_200_003, denId = 10_200_004;
+        long now = 1_800_000_000_000;
 
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
         try
@@ -230,9 +276,19 @@ public sealed class SovHubGatewayTests
             await CheckResources(reads, peerHub, 1_000, 0);
             Assert.Empty(Hubs(reopened).OnlineUpgrades((int)system));
 
+            Assert.Equal(200u, (await Send(reads, "upgrade.api.ProcessConfiguration", character,
+                Join(Configuration(firstType, true), Configuration(secondType, true), Identifier(3, hub)))).StatusCode);
+            now += 900_000;
+            Assert.Equal(200u, (await Send(reads, "fuel.api.Add", character,
+                Join(Identifier(1, fuel), Varint(2, 1), Identifier(3, hub)))).StatusCode);
+            now += 900_000;
             await using var restarted = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
             await restarted.LoadAsync("sovereignty");
             var restartedReads = Gateway(restarted).Handlers();
+            var afterRestart = await Send(restartedReads, "fuel.api.Get", character, Identifier(1, hub));
+            var fuelRow = Field(afterRestart.Payload, 1).Bytes;
+            Assert.Equal(5ul, Field(fuelRow, 2).Scalar);
+            Assert.Equal(2ul, Field(fuelRow, 3).Scalar);
             await CheckResources(restartedReads, hub, 7_860, 8_860);
             await CheckResources(restartedReads, peerHub, 1_000, 0);
             Assert.True(restarted.Write("sovereignty", $"/systems/{system}/infrastructureHubID", JsonValue.Create(0L)).Success);

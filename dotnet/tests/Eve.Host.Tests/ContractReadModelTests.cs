@@ -1406,7 +1406,7 @@ public sealed class ContractReadModelTests
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 foreach (var owner in new long[] { 100, 300 }) await wallets.EnsureAsync(connection, transaction, owner);
-                await using var seed = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=5000 WHERE owner_id=100 AND account_key=1000", connection, transaction);
+                await using var seed = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=50 WHERE owner_id=100 AND account_key=1000", connection, transaction);
                 await seed.ExecuteNonQueryAsync();
                 await using var bidderSeed = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=5000 WHERE owner_id=300 AND account_key=1000", connection, transaction);
                 await bidderSeed.ExecuteNonQueryAsync();
@@ -1442,14 +1442,14 @@ public sealed class ContractReadModelTests
             var delivered = await itemStore.GetAsync(created.EscrowItemIds.Single(), CancellationToken.None);
             Assert.NotNull(delivered);
             Assert.Equal((300L, 600L, ItemFlags.Hangar), (delivered.OwnerId, delivered.LocationId, delivered.Flag));
-            Assert.Equal(4950m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(0m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal(4000m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
             var issuerClaims = await Task.WhenAll(
                 claimWriter.FinishAuctionAsync(created.ContractId, 100, 200, true, false, CancellationToken.None).AsTask(),
                 claimWriter.FinishAuctionAsync(created.ContractId, 100, 200, true, false, CancellationToken.None).AsTask());
             Assert.All(issuerClaims, claim => Assert.True(claim));
             Assert.True(await claimWriter.FinishAuctionAsync(created.ContractId, 300, 301, false, false, CancellationToken.None));
-            Assert.Equal(4950m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(0m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
             Assert.Equal(4000m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
             await using (var taxEntries = source.CreateCommand($"""
                 SELECT ref_type_id, amount FROM {walletSchema}.journal

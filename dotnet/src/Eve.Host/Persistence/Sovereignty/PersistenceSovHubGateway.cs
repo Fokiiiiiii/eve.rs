@@ -33,6 +33,8 @@ internal sealed class PersistenceSovHubGateway(
     private const string Configuration = "hubUpgradeConfiguration";
     private const string Fuel = "hubReagents";
     private const string FuelUpdated = "hubReagentsUpdatedMs";
+    private const string FuelRemainders = "hubReagentRemainders";
+    private const string StartupPaid = "hubStartupPaid";
     private const string UpgradesUpdated = "hubUpgradesUpdatedMs";
     private const string Installer = "installerID";
     private const int Cargo = 5, ColonyResources = 185;
@@ -44,6 +46,8 @@ internal sealed class PersistenceSovHubGateway(
         system.Remove(UpgradesUpdated);
         system.Remove(Fuel);
         system.Remove(FuelUpdated);
+        system.Remove(FuelRemainders);
+        system.Remove(StartupPaid);
         system.Remove("workforceConfiguration");
     }
 
@@ -116,8 +120,11 @@ internal sealed class PersistenceSovHubGateway(
         if (definitions.Count == 0 && request.Action is SovHubAction.Configure or SovHubAction.ReadUpgrades)
             return new(503, "sovereignty upgrade definitions are not loaded");
 
+        var at = now();
+        // Cache reads are private snapshots. Settle the old configuration before adding fuel or changing rates.
+        var current = ReadView(request.HubId, systemId, system, at);
         if (!write)
-            return new(200, State: ReadView(request.HubId, systemId, system));
+            return new(200, State: current);
 
         var hasSource = request.Action == SovHubAction.AddFuel || request.NewItems.Length != 0;
         var ship = hasSource ? await shipWithinRange(request.CharacterId, systemId, request.HubId, token) : 0;
@@ -131,7 +138,9 @@ internal sealed class PersistenceSovHubGateway(
             return error;
 
         var key = Key(systemId);
-        var view = ReadView(request.HubId, systemId, system);
+        if (request.Action == SovHubAction.Configure)
+            system[UpgradesUpdated] = at;
+        var view = ReadView(request.HubId, systemId, system, at);
         owner.AssertHealthy();
         await store.ApplyChangesAsync(connection, transaction, Table,
             [new RowUpsert($"{Systems}{GameStoreTables.RowKeySeparator}{key}", system.ToJsonString())], null, owner.Fence, token);
@@ -293,7 +302,6 @@ internal sealed class PersistenceSovHubGateway(
         foreach (var debit in debits)
             changes.Add(await ConsumeAsync(connection, transaction, debit, 1, token));
         system[Configuration] = saved;
-        system[UpgradesUpdated] = now();
         return null;
     }
 
@@ -320,7 +328,6 @@ internal sealed class PersistenceSovHubGateway(
             return new(400, "fuel balance does not fit the client quantity");
         changes.Add(await ConsumeAsync(connection, transaction, item, request.FuelAmount, token));
         ledger[key] = balance;
-        system[FuelUpdated] = now();
         return null;
     }
 
@@ -345,18 +352,11 @@ internal sealed class PersistenceSovHubGateway(
         return new(after, item.LocationId, item.Flag, item.Quantity);
     }
 
-    private SovHubView ReadView(long hub, long systemId, JsonObject system)
+    internal SovHubView ReadView(long hub, long systemId, JsonObject system, long? at = null)
     {
-        var fuel = new Dictionary<int, uint>();
-        if (system[Fuel] is JsonObject ledger)
-            foreach (var (key, node) in ledger)
-                if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var type) &&
-                    Integer(node) is > 0 and <= uint.MaxValue and var amount)
-                    fuel.Add(type, (uint)amount);
         var localPower = (ulong)SovUpgradeBudget.FallbackStarPower;
         var localWorkforce = (ulong)PersistenceSovFwReadModel.ActiveSkyhookWorkforce(
             cache.Read(Table, "/skyhooks").Data as JsonObject, systemId, denWorkforceOf?.Invoke(systemId));
-        var power = localPower;
         var workforce = localWorkforce;
         if (Integer(system["allianceID"]) > 0 && system["workforceConfiguration"] is JsonObject)
         {
@@ -367,39 +367,119 @@ internal sealed class PersistenceSovHubGateway(
                 foreach (var imported in transfer.Sources.Values)
                     workforce += imported;
         }
-        var allocatedPower = 0ul;
-        var allocatedWorkforce = 0ul;
-        var availableFuel = new Dictionary<int, uint>(fuel);
-        var upgrades = new List<SovHubUpgradeView>();
-        foreach (var row in Installed(system))
+        return SettleFuel(hub, systemId, system, definitions, localPower, localWorkforce, workforce, at ?? now());
+    }
+
+    internal static SovHubView SettleFuel(long hub, long systemId, JsonObject system,
+        IReadOnlyDictionary<int, SovHubUpgradeDefinition> definitions, ulong localPower, ulong localWorkforce,
+        ulong availableWorkforce, long at)
+    {
+        const long hour = 3_600_000;
+        var ledger = system[Fuel] as JsonObject ?? new JsonObject();
+        var remainders = system[FuelRemainders] as JsonObject ?? new JsonObject();
+        var fuel = new Dictionary<int, uint>();
+        foreach (var (key, node) in ledger)
+            if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var type) &&
+                Integer(node) is > 0 and <= uint.MaxValue and var amount)
+                fuel.Add(type, (uint)amount);
+
+        var last = Math.Max(Integer(system[FuelUpdated]), Integer(system[UpgradesUpdated]));
+        at = Math.Max(at, last);
+        var elapsed = last > 0 ? at - last : 0;
+        var installed = (system[Configuration] as JsonArray ?? []).OfType<JsonObject>().ToArray();
+        var paid = (system[StartupPaid] as JsonArray ?? []).Select(Integer).ToHashSet();
+        paid.IntersectWith(installed.Where(IsOnline).Select(row => Integer(row["typeID"])));
+        while (true)
         {
-            if (!definitions.TryGetValue((int)Integer(row["typeID"]), out var definition))
-                continue;
-            var state = SovUpgradeBudget.PowerStateOffline;
-            if (IsOnline(row))
+            var power = localPower;
+            var workforce = availableWorkforce;
+            var allocatedPower = 0ul;
+            var allocatedWorkforce = 0ul;
+            var upgrades = new List<SovHubUpgradeView>();
+            var rates = new Dictionary<int, long>();
+            var reserved = new Dictionary<int, uint>();
+            foreach (var row in installed)
             {
-                var amount = availableFuel.GetValueOrDefault(definition.FuelTypeId);
-                var required = (ulong)definition.StartupFuel + (definition.HourlyFuel == 0 ? 0ul : 1ul);
+                if (!definitions.TryGetValue((int)Integer(row["typeID"]), out var definition))
+                    continue;
+                var state = SovUpgradeBudget.PowerStateOffline;
+                if (!IsOnline(row))
+                {
+                    upgrades.Add(new(definition, state));
+                    continue;
+                }
                 if (allocatedPower + definition.Power > power || allocatedWorkforce + definition.Workforce > workforce)
                     state = SovUpgradeBudget.PowerStateLow;
-                else if (required > amount)
-                    state = 4; // POWER_STATE_PENDING in upgrade_pb2.
                 else
                 {
-                    state = SovUpgradeBudget.PowerStateOnline;
-                    allocatedPower += definition.Power;
-                    allocatedWorkforce += definition.Workforce;
-                    power += definition.ProducedPower;
-                    workforce += definition.ProducedWorkforce;
-                    if (required != 0)
-                        availableFuel[definition.FuelTypeId] = amount - (uint)required;
+                    var type = definition.FuelTypeId;
+                    var amount = fuel.GetValueOrDefault(type);
+                    var startup = paid.Contains(definition.TypeId) ? 0u : definition.StartupFuel;
+                    var required = (ulong)startup + reserved.GetValueOrDefault(type) + (definition.HourlyFuel > 0 ? 1ul : 0ul);
+                    if (required > amount)
+                        state = 4; // POWER_STATE_PENDING
+                    else
+                    {
+                        if (startup > 0)
+                        {
+                            fuel[type] = amount - startup;
+                            paid.Add(definition.TypeId);
+                        }
+                        if (definition.HourlyFuel > 0)
+                        {
+                            reserved[type] = reserved.GetValueOrDefault(type) + 1;
+                            rates[type] = checked(rates.GetValueOrDefault(type) + definition.HourlyFuel);
+                        }
+                        state = SovUpgradeBudget.PowerStateOnline;
+                        allocatedPower += definition.Power;
+                        allocatedWorkforce += definition.Workforce;
+                        power += definition.ProducedPower;
+                        workforce += definition.ProducedWorkforce;
+                    }
+                }
+                upgrades.Add(new(definition, state));
+            }
+
+            if (elapsed == 0 || rates.Count == 0)
+            {
+                foreach (var (type, amount) in fuel)
+                    ledger[Key(type)] = amount;
+                if (ledger.Count != 0 && system[Fuel] is null) system[Fuel] = ledger;
+                if (remainders.Count != 0 && system[FuelRemainders] is null) system[FuelRemainders] = remainders;
+                if (paid.Count == 0) system.Remove(StartupPaid);
+                else system[StartupPaid] = new JsonArray(paid.Order().Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
+                system[FuelUpdated] = at;
+                return new(hub, systemId, Integer(system["corporationID"]), Integer(system["allianceID"]),
+                    upgrades, Integer(system[UpgradesUpdated]), fuel, at,
+                    localPower, localWorkforce, power, workforce, allocatedPower, allocatedWorkforce);
+            }
+
+            // Each running upgrade needs one unit. Reallocate power and workforce at the first loss of supply.
+            // Keep the numerator in unit-milliseconds so checkpoints never discard part of a unit.
+            var step = elapsed;
+            foreach (var (type, rate) in rates)
+            {
+                var untilShort = (fuel[type] - reserved[type] + 1L) * hour - Integer(remainders[Key(type)]);
+                step = Math.Min(step, (untilShort + rate - 1) / rate);
+            }
+            foreach (var (type, rate) in rates)
+            {
+                var key = Key(type);
+                var burned = checked(Integer(remainders[key]) + rate * step);
+                if (burned / hour >= fuel[type])
+                {
+                    fuel.Remove(type);
+                    ledger.Remove(key);
+                    remainders.Remove(key);
+                }
+                else
+                {
+                    fuel[type] -= (uint)(burned / hour);
+                    remainders[key] = burned % hour;
                 }
             }
-            upgrades.Add(new(definition, state));
+            elapsed -= step;
         }
-        return new(hub, systemId, Integer(system["corporationID"]), Integer(system["allianceID"]),
-            upgrades, Integer(system[UpgradesUpdated]), fuel, Integer(system[FuelUpdated]),
-            localPower, localWorkforce, power, workforce, allocatedPower, allocatedWorkforce);
     }
 
     private static IEnumerable<JsonObject> Installed(JsonObject system) =>

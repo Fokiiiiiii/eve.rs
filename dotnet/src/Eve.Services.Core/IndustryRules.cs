@@ -182,6 +182,10 @@ public static class IndustryRules
         return total;
     }
 
+    // ResearchMaterial and ResearchTime multiply before dividing. A precomputed ratio can move a half-ISK tie.
+    public static double ResearchJobCost(double blueprintValue, double activityTimeSeconds, int startLevel, int runs) =>
+        blueprintValue * CostPercentage * ResearchJobSeconds(activityTimeSeconds, startLevel, runs) / activityTimeSeconds;
+
     /// <summary>The number of ME (or TE) levels a blueprint can still research.</summary>
     public static int ResearchRunsLeft(int efficiency, int maximum, int step) => Math.Max(0, (maximum - efficiency) / step);
 

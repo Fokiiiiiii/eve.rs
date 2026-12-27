@@ -41,8 +41,9 @@ public static class ContractFeesCalculator
 
         var brokerRate = (0.004m - brokerRelationsLevel * 0.0002m) * brokerFeeAdjustment * multiplier;
         var maxBrokerFee = BrokerMaximum * (1m - brokerRelationsLevel * 0.05m);
-        var brokerFee = TruncateWholeIsk(Math.Min(Math.Max(baseValue * brokerRate, BrokerMinimum), maxBrokerFee)) *
-            (1m + additionalDays * 0.05m);
+        var brokerBase = TruncateWholeIsk(Math.Min(Math.Max(baseValue * brokerRate, BrokerMinimum), maxBrokerFee));
+        // The creation confirmation formats this charge with FmtISK(..., 0) after applying the duration.
+        var brokerFee = decimal.Round(brokerBase * (1m + additionalDays * 0.05m), 0, MidpointRounding.AwayFromZero);
 
         var deposit = 0L;
         if (availability == 0)

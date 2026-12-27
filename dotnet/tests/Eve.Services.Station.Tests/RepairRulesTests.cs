@@ -6,6 +6,13 @@ namespace Eve.Services.Station.Tests;
 public sealed class RepairRulesTests
 {
     [Fact]
+    public void Partial_repair_keeps_the_quoted_cents_above_ten_trillion()
+    {
+        var steps = RepairRules.Plan([new RepairRules.Target(1, false, 2, 10_000_000_000_000d)], 10_000_000_000_000.03);
+        Assert.Equal(10_000_000_000_000.03m, RepairRules.Charge(steps));
+    }
+
+    [Fact]
     public void Structure_repair_quote_includes_tax_and_splits_it_to_cents()
     {
         Assert.Equal(0.115, RepairRules.UnitCostWithStructureTax(0.1, 0.15), 6);

@@ -384,9 +384,17 @@ public sealed class IndustryJobPersistenceTests
         var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
         await rig.Give(owner, Material, 86);
         var jobId = await rig.Install(owner, blueprint, IndustryRules.Manufacturing);
+        var paid = await rig.Balance(owner);
 
         await rig.Cancel(owner, jobId);
+        await rig.Cancel(owner, jobId);
 
+        Assert.Equal(paid, await rig.Balance(owner));
+        var entry = Assert.Single(await rig.JournalAsync(owner), row => row.ReferenceId == jobId);
+        Assert.Equal(-(decimal)(await rig.JobRow(jobId)).Cost, entry.Amount);
+        Assert.Equal(56, entry.RefTypeId);
+        Assert.Equal(owner, entry.CounterpartyId);
+        Assert.Equal("Industry job installation", entry.Reason);
         Assert.False((await rig.Blueprint(blueprint)).BlueprintLocked);
         await rig.DeleteItem(blueprint);
 

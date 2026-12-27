@@ -361,10 +361,7 @@ public sealed partial class ContractProxyService(
             amount = longInteger.Value;
             return amount > 0;
         }
-        if (value is PyReal real && double.IsFinite(real.Value) &&
-            decimal.TryParse(real.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
-                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
-                out amount))
+        if (value is PyReal real && Py.TryDecimal(real.Value, out amount))
             return amount > 0;
 
         amount = 0;
@@ -886,7 +883,7 @@ public sealed partial class ContractProxyService(
         null or PyNone => null,
         PyInt integer => integer.Value,
         PyLong integer => integer.Value,
-        PyReal real when double.IsFinite(real.Value) => (decimal)real.Value,
+        PyReal real when Py.TryDecimal(real.Value, out var amount) => amount,
         _ => null,
     };
 

@@ -24,6 +24,11 @@ internal sealed partial class CharacterServicesComposition
                 foreach (var change in changes)
                     ShipNotifications.SendItemChange(session, change, item => StructureFuelBayNotifications.RowOf(item, dogma));
             }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
+        if (definitions.Count != 0)
+        {
+            sovWriteOperations.HubGateway = persistence;
+            sovereigntyReadModel.HubGateway = persistence;
+        }
         if (mercenaryDens is { } dens)
         {
             dens.WorkforceChanged = systemId =>

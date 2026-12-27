@@ -210,6 +210,29 @@ public sealed class InsuranceServiceTests
             InsuranceQuotes.PayoutForLoss(fullPayoutValueCents, activeBasic, lossDate, true));
     }
 
+    [Theory]
+    [InlineData(50, 200_000_000_000_000L)]
+    [InlineData(60, 400_000_000_000_001L)]
+    [InlineData(70, 600_000_000_000_001L)]
+    [InlineData(80, 800_000_000_000_002L)]
+    [InlineData(90, 1_000_000_000_000_003L)]
+    [InlineData(100, 1_200_000_000_000_003L)]
+    public async Task InsureShip_matches_the_client_premium_and_payout_by_tier(int percent, long expectedPremium)
+    {
+        const long full = 4_000_000_000_000_010;
+        var writer = new FakeInsuranceWriteModel();
+        IService service = Create(new FakeInsuranceReadModel(), writer);
+        var session = Session(("charid", new PyInt(100)), ("stationid", new PyInt(300)));
+        var premium = full / 100d * ((percent / 100d - 0.4) * 0.5);
+
+        await service.CallAsync(Call(session, "InsureShip", new PyInt(500), new PyReal(premium), PyBool.False));
+
+        Assert.Equal(expectedPremium, writer.Purchase!.PremiumCents);
+        var quote = Assert.IsType<InsuranceQuote>(InsuranceQuotes.ForPremium(full, expectedPremium));
+        Assert.Equal(percent, quote.FractionPercent);
+        Assert.Equal(full / 100 * percent + percent / 10, quote.PayoutCents);
+    }
+
     [Fact]
     public async Task InsureShip_forwards_the_wire_amount_owner_kind_and_replace_flag()
     {

@@ -189,6 +189,10 @@ public sealed class WalletAuditHostRpcTests
                 [new PyInt(1000), PyNone.Instance, PyNone.Instance, PyBool.False]));
             var purchase = Assert.Single(journal.Items);
             Assert.Equal(new PyInt(LpStorePurchases.PaymentToLpStoreRefType), Field(purchase, "entryTypeID"));
+            Assert.Equal(new PyLong(StoreCorporationId), Field(purchase, "ownerID1"));
+            Assert.Equal(new PyLong(CharacterId), Field(purchase, "ownerID2"));
+            Assert.Equal(new PyLong(OfferId), Field(purchase, "referenceID"));
+            Assert.Equal(new PyStr("LP store purchase"), Field(purchase, "description"));
             Assert.Equal(new PyReal(-125), Field(purchase, "amount"));
             Assert.Equal(new PyReal(875), Field(purchase, "balance"));
 

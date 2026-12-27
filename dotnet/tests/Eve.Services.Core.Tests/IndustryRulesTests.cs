@@ -123,6 +123,14 @@ public sealed class IndustryRulesTests
     }
 
     [Fact]
+    public void Research_multiplies_by_the_sum_of_run_times_before_dividing()
+    {
+        var cost = IndustryRules.ResearchJobCost(15_225, 105, 2, 6);
+        Assert.Equal(130_514.5, cost);
+        Assert.Equal(13_052, IndustryRules.CostParts(cost, 0, 0.1, false, IndustryRules.ResearchMaterial).Tax);
+    }
+
+    [Fact]
     public void Research_time_steps_through_the_level_ladder_and_caps_at_the_last_level()
     {
         Assert.Equal(238, Math.Round(IndustryRules.ResearchJobSeconds(100, 0, 2)));

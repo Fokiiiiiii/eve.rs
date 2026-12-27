@@ -307,7 +307,7 @@ public sealed class CorporationOfficeStore
         var nextAmountIsk = RenewalRentSource is null ? bill.AmountIsk
             : (await RenewalRentSource(bill.StationId, corporationId, rentGroup as long?, cancellationToken)) ?? bill.AmountIsk;
         await settle(connection, transaction, bill);
-        var nextDueAtMs = checked(Math.Max(nowMs, bill.DueAtMs) + RentalCycleMs);
+        var nextDueAtMs = checked(bill.DueAtMs + RentalCycleMs);
         await using (var updateOffice = Command(connection, transaction, $"""
             UPDATE {_schema}.office_rentals SET expires_at_ms=$2
             WHERE office_id=$1 AND corporation_id=$3 AND active
@@ -324,7 +324,7 @@ public sealed class CorporationOfficeStore
             INSERT INTO {_schema}.office_rent_bills
                 (office_id,corporation_id,station_id,amount_isk,issued_at_ms,due_at_ms,status,operation_key,creditor_id)
             VALUES ($1,$2,$3,$4,$5,$6,0,$7,$8)
-            """, bill.OfficeId, corporationId, bill.StationId, nextAmountIsk, nowMs, nextDueAtMs,
+            """, bill.OfficeId, corporationId, bill.StationId, nextAmountIsk, Math.Min(nowMs, bill.DueAtMs), nextDueAtMs,
             $"office-rent:{bill.OfficeId}:renewal:{bill.BillId}", bill.CreditorId))
             await nextBill.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

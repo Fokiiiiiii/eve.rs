@@ -184,7 +184,7 @@ public sealed class LpStorePurchases
                 {
                     var settlement = await _wallets.AdjustAsync(connection, transaction, account, -iskCost,
                         offer.CorporationId, PaymentToLpStoreRefType, Reason, now, $"lp-store:{purchaseId}:isk",
-                        $"lp-store:{purchaseId}", cancellationToken);
+                        $"lp-store:{purchaseId}", cancellationToken, referenceId: offer.OfferId);
                     iskEntries = settlement.Entries;
                 }
                 catch (InsufficientFundsException)

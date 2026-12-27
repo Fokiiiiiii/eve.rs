@@ -57,6 +57,11 @@ public static class Py
     /// <summary>A lossless integer as JavaScript's marshal writes it, retaining the full 64-bit range.</summary>
     public static PyValue Number(long value) => new PyInt(value);
 
+    // Preserve the wire value before the caller applies its own rounding rule.
+    public static bool TryDecimal(double value, out decimal amount) =>
+        decimal.TryParse(value.ToString("R", CultureInfo.InvariantCulture),
+            NumberStyles.Float, CultureInfo.InvariantCulture, out amount);
+
     /// <summary>Convert JSON values without depending on the CLR type held by an in-memory JsonValue.</summary>
     public static PyValue JsonNodeToPyValue(JsonNode? node, JsonIntegerWireType integerWireType = JsonIntegerWireType.PyInt) => node switch
     {

@@ -208,6 +208,7 @@ public sealed class PersistenceSovFwReadModel(
 
     /// <summary>The Cynosural Suppression upgrade (SDE 81619; EVE.js TYPE_CYNO_SUPPRESSION_UPGRADE).</summary>
     private const long CynoSuppressionUpgradeTypeId = SovUpgradeBudget.CynoSuppressionTypeId;
+    internal PersistenceSovHubGateway? HubGateway { get; set; }
 
     /// <summary>The skyhook type (SDE 81080) whose workforce the hub's upgrades draw (EVE.js getSkyhookHarvestContribution).</summary>
     private const long SkyhookTypeId = 81080;
@@ -221,6 +222,8 @@ public sealed class PersistenceSovFwReadModel(
     {
         if (solarSystemId <= 0)
             return false;
+        if (HubGateway is { } gateway && solarSystemId <= int.MaxValue)
+            return gateway.OnlineUpgrades((int)solarSystemId).Contains((int)CynoSuppressionUpgradeTypeId);
         var state = await readTable("sovereignty", cancellationToken);
         if (state["systems"] is not JsonObject systems)
             return false;

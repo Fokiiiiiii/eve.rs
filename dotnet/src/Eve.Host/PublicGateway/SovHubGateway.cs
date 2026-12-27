@@ -230,6 +230,9 @@ internal sealed class SovHubGateway(
             var row = new ProtoWriter();
             row.Message(1, Identifier(type));
             row.Uint(2, amount);
+            var hourly = state.Upgrades.Where(upgrade => upgrade.PowerState == SovUpgradeBudget.PowerStateOnline &&
+                upgrade.Definition.FuelTypeId == type).Sum(upgrade => (long)upgrade.Definition.HourlyFuel);
+            row.Uint(3, checked((uint)hourly));
             payload.Message(1, row.ToArray());
         }
         payload.Message(2, Timestamp(state.FuelUpdatedMs));

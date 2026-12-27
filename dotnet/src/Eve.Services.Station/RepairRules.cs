@@ -107,6 +107,9 @@ public static class RepairRules
         return steps;
     }
 
+    public static decimal Charge(IReadOnlyList<Step> steps) =>
+        Eve.Market.MarketRules.ToWalletAmount(Round2(steps.Sum(step => step.Charge)));
+
     public static double Round2(double value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
 
     public static double Round6(double value) => Math.Round(value, 6, MidpointRounding.AwayFromZero);

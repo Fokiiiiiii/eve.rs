@@ -325,13 +325,19 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         $"SELECT count(*) FROM {Schema("EVE_ASSET_SAFETY_SCHEMA")}.asset_safety_wraps WHERE scope = 2 AND corporation_id = $1 AND source_structure_id = $2",
         corporationId, StructureId);
 
-    private async Task SetRentDueAsync(long corporationId)
+    private async Task SetRentDueAsync(long corporationId, long? dueAt = null)
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url));
-        await using (var bills = source.CreateCommand(
-            $"UPDATE {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills SET issued_at_ms = 0, due_at_ms = 1 WHERE corporation_id = $1 AND status = 0"))
+        await using (var bills = source.CreateCommand($"""
+            WITH backdated AS (
+                UPDATE {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rentals SET rented_at_ms = $2 - $3 WHERE corporation_id = $1 AND active
+            )
+            UPDATE {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills SET issued_at_ms = $2 - $3, due_at_ms = $2 WHERE corporation_id = $1 AND status = 0
+            """))
         {
             bills.Parameters.Add(new NpgsqlParameter { Value = corporationId });
+            bills.Parameters.Add(new NpgsqlParameter { Value = dueAt ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+            bills.Parameters.Add(new NpgsqlParameter { Value = CorporationOfficeStore.RentalCycleMs });
             await bills.ExecuteNonQueryAsync();
         }
         await using var jobs = source.CreateCommand(
@@ -749,16 +755,18 @@ public sealed class StructureOfficeTests : IAsyncLifetime
         await host.ShutdownAsync();
         const long renewedRent = OutsiderRent + 5_000;
         await SeedAsync(source, renewedRent, profileOnly: true);
-        await SetRentDueAsync(Outsider);
+        var due = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - CorporationOfficeStore.RentalCycleMs - 1;
+        await SetRentDueAsync(Outsider, due);
         var restarted = await HostComposition.BuildAsync(Settings());
 
-        Assert.True(await WaitForAsync(async () => await ScalarAsync<decimal>(
-            $"SELECT COALESCE((SELECT amount_isk FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 0), -1)", Outsider) == renewedRent,
-            TimeSpan.FromSeconds(60)));
+        Assert.True(await WaitForAsync(async () => await ScalarAsync<long>(
+            $"SELECT due_at_ms FROM {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rent_bills WHERE corporation_id = $1 AND status = 0", Outsider)
+            == due + 2 * CorporationOfficeStore.RentalCycleMs, TimeSpan.FromSeconds(60)));
         await restarted.ShutdownAsync();
 
         Assert.True(await OfficeActiveAsync(Outsider));
-        Assert.Equal(Balance - 2 * OutsiderRent, await BalanceAsync(Outsider));
+        Assert.Equal(Balance - 2 * OutsiderRent - renewedRent, await BalanceAsync(Outsider));
+        Assert.Equal(2 * OutsiderRent + renewedRent, await BalanceAsync(Corporation));
     }
 
     [PgFact]

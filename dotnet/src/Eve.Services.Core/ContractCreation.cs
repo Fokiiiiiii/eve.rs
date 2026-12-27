@@ -107,7 +107,7 @@ public sealed record ContractCreationInfo(
     {
         PyInt value => value.Value,
         PyLong value => value.Value,
-        PyReal value => decimal.Round((decimal)value.Value, 2),
+        PyReal value when Py.TryDecimal(value.Value, out var amount) => decimal.Round(amount, 2),
         null or PyNone => 0m,
         _ => throw new ArgumentException($"contract field {name} must be a number", nameof(fields)),
     };

@@ -170,18 +170,18 @@ public sealed partial class RepairService(NpgsqlDataSource source, PgItemStore i
             throw Notify("A fitted module is repaired in full, not in part.");
         }
 
-        var charged = RepairRules.Round2(steps.Sum(s => s.Charge));
+        var charged = RepairRules.Charge(steps);
         if (charged > 0)
         {
             try
             {
-                await wallets.AdjustAsync(connection, transaction, character, -(decimal)charged, facility.OwnerCorporationId, RepairBillRefType,
+                await wallets.AdjustAsync(connection, transaction, character, -charged, facility.OwnerCorporationId, RepairBillRefType,
                     "Repair", now, operation + ":bill", call.Cancellation, referenceId: facilityId).ConfigureAwait(false);
             }
             catch (InsufficientFundsException error)
             {
                 var availableBalance = error.AvailableBalance ?? 0;
-                throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal(charged)), ("balance", new PyReal((double)availableBalance)));
+                throw MachoErrors.ThrowUserError("NotEnoughMoney", ("amount", new PyReal((double)charged)), ("balance", new PyReal((double)availableBalance)));
             }
         }
 

@@ -172,7 +172,8 @@ public sealed partial class SpaceContainers
         if (payment.Paid)
         {
             published = await PublishControlTowerFuelInventoryChangedAsync(connection, transaction, record, onlineStartedAtMs, payment.Changes, cancellationToken);
-            await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(ControlTowerFuelJob, _nowUnixMs() + resources.PeriodMs)
+            var onlineAt = checked(onlineStartedAtMs + ControlTowerFuelRules.OnliningDelayMs(type));
+            await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(ControlTowerFuelJob, checked(onlineAt + resources.PeriodMs))
             {
                 Key = $"tower:{towerId}",
                 Payload = new ControlTowerFuelDue(towerId),

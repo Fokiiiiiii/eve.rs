@@ -45,6 +45,8 @@ public sealed class PersistenceSovFwWriteOperations(
     Func<IReadOnlyList<SovSkyhookAcquisitionCharge>, CancellationToken, ValueTask<bool>> chargeSkyhooksAsync,
     Func<SovSkyhookAcquisitionCharge, CancellationToken, ValueTask<bool>> hasWalletOperationAsync)
 {
+    internal PersistenceSovHubGateway? HubGateway { get; set; }
+
     private const decimal SkyhookBpoPriceProxyIsk = 5_500_000_000m;
     // ponytail: CCP has not published the sovereignty-capture conversion fee; the 5.5B BPO price is only a deterministic proxy when row pricing is absent.
     private const int SkyhookClaimFeeWalletReferenceTypeId = 184; // ESI wallet journal ref type skyhook_claim_fee.
@@ -1232,8 +1234,12 @@ private async ValueTask<IReadOnlyList<long>> ReadCommittedAcquisitionsAsync(
                 return false;
 
             var updated = (JsonObject)current.DeepClone();
+            var gateway = expectedHubId.HasValue ? HubGateway : null;
+            var before = gateway?.ReadView(expectedHubId.GetValueOrDefault(), solarSystemId, updated);
             if (!mutate(updated))
                 return false;
+            if (before is not null)
+                gateway!.ReadView(before.HubId, solarSystemId, updated, before.FuelUpdatedMs);
 
             var key = solarSystemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var result = write("sovereignty", $"/systems/{key}", updated);

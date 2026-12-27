@@ -2374,6 +2374,28 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task Late_online_completion_charges_every_started_fuel_period_without_shifting_the_deadline()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);
+        var tower = items[0];
+        await FuelAsync(rig, tower, HeliumFuelBlock, 160, session.GetInt("corpid") ?? 0);
+        await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None);
+        await AnchorAtMoonAsync(rig, session, tower);
+        rig.Now += AnchoringMs;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Space.ActivateAsync(session, tower, "onlineForStructures", 0, 1, CancellationToken.None);
+
+        rig.Now += OnliningMs + 3 * HourMs - 1;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(40, await BayAsync(rig, tower, HeliumFuelBlock));
+        rig.Now++;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(0, await BayAsync(rig, tower, HeliumFuelBlock));
+        Assert.Equal("online", await rig.Deployed.TowerStateAsync(tower));
+    }
+
+    [PgFact]
     public async Task A_control_tower_burns_one_period_of_its_race_fuel_and_goes_offline_when_the_bay_cannot_pay()
     {
         await using var rig = await Rig.CreateAsync();

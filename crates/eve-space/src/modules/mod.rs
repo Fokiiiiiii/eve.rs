@@ -44,6 +44,9 @@ pub(crate) const SAMPLE_EVERY: i64 = TICKS_PER_SECOND / 2;
 /// the ship's docking lock (2354), and a module's activation block (1349: a sensor array blocks the capital micro jump drives).
 pub(crate) const WARP_SCRAMBLE_STATUS: i32 = 104;
 pub(crate) const DISALLOW_DOCKING: i32 = 2354;
+pub(crate) const DISALLOW_DRIVE_JUMPING: i32 = 2453;
+pub(crate) const DISALLOW_TETHERING: i32 = 2343;
+pub(crate) const DISALLOW_ASSISTANCE: i32 = 854;
 pub(crate) const ACTIVATION_BLOCKED: i32 = 1349;
 /// A module's damage (dogma attribute `damage`, 3): a module whose damage reaches its hit points (9) is burnt out.
 pub(crate) const MODULE_DAMAGE: i32 = 3;
@@ -1086,6 +1089,25 @@ impl Modules {
     /// The effects that run, with the moment the cycle each is in began.
     pub(crate) fn running_effects(&self) -> impl Iterator<Item = (&Effect, i64)> {
         self.running.iter().map(|run| (&run.effect, run.cycle_start))
+    }
+
+    pub(crate) fn blocks_jump(&self, ship_id: i64) -> bool {
+        self.running_effects().any(|(effect, _)| {
+            effect.on_changes.iter().any(|change| {
+                change.item_id == ship_id
+                    && matches!(change.attribute_id, DISALLOW_DRIVE_JUMPING | WARP_SCRAMBLE_STATUS)
+                    && change.value > 0.0
+            })
+        })
+    }
+
+    /// Only the effect that took a moving hull to zero owns the lock. Another module
+    /// started under that lock can have zero in both of its movement snapshots.
+    pub(crate) fn locks_speed(&self) -> bool {
+        self.running.iter().any(|run| {
+            run.effect.on.as_ref().is_some_and(|on| on.max_velocity == 0.0)
+                && run.effect.off.as_ref().is_some_and(|off| off.max_velocity > 0.0)
+        })
     }
 
     pub(crate) fn active_or_pending_effects(&self) -> impl Iterator<Item = &Effect> {

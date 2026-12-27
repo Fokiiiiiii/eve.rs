@@ -6,12 +6,12 @@ use super::*;
 pub(crate) const CONDUIT_RANGE_METERS: f64 = 10_000.0;
 
 /// The reason a ship cannot start a jump now, by the rules the stargate and cynosural jumps share.
-fn jump_block(pilot: &Pilot, now: i64) -> Option<&'static str> {
+pub(super) fn jump_block(pilot: &Pilot, now: i64) -> Option<&'static str> {
     if pilot.immobile_until > now {
         Some("IMMOBILE")
     } else if pilot.no_jump_until > now {
         Some("NO_JUMP_OR_CLOAK")
-    } else if pilot.disrupted_until > now {
+    } else if pilot.disrupted_until > now || pilot.modules.blocks_jump(pilot.ship.spec.ship_id) {
         Some("JUMP_DISRUPTED")
     } else if pilot.jump.is_some() {
         Some("STARGATE_JUMP_IN_PROGRESS")

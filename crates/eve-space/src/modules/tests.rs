@@ -3972,6 +3972,99 @@ fn refusals(out: &[Out]) -> Vec<&'static str> {
 }
 
 #[test]
+fn a_paid_speed_lock_brakes_without_resuming_orders_after_the_last_cycle() {
+    let (mut scene, t) = crowd();
+    let direction = eve_destiny::Vec3::new(1.0, 0.0, 0.0);
+    scene.command(A, Command::GotoDirection(direction), t);
+    let (_, t) = poll_until(&mut scene, t, 15.0);
+    let before = scene.pilots[&A].ship.spec.clone();
+    let speed = scene.pilots[&A].ship.velocity.x;
+    assert!(speed > 1.0);
+    let mut mode = burning(3);
+    mode.duration_ms = 60_000.0;
+    mode.on.as_mut().unwrap().max_velocity = 0.0;
+    mode.on_changes = vec![Change { item_id: before.ship_id, attribute_id: 37, value: 0.0 }];
+    let (cycle_id, module, target_id) = fuel_asks(&scene.activate(A, mode, t))[0];
+    assert_eq!(speed_of(&scene, A), before.max_velocity);
+    let start = scene.module_work_result(
+        A,
+        module,
+        ModuleWorkAnswer { target_id, cycle_id, accepted: true, reason: "", depleted: false },
+        t,
+    );
+    assert_eq!(speed_of(&scene, A), 0.0);
+    assert_eq!(scene.pilots[&A].ship.velocity.x, speed);
+    let told = labels(&start);
+    assert!(told.iter().any(|line| line.starts_with("7:destiny[") && line.contains("SetMaxSpeed")));
+    assert!(told.iter().any(|line| line == "7:attributes[37]"));
+    assert!(told.iter().any(|line| line.starts_with("7:destiny[") && line.contains("Stop")));
+    // A ship refresh already in flight must not undo a running effect.
+    scene.respec(A, before.clone(), t);
+    assert_eq!(speed_of(&scene, A), 0.0);
+    scene.deactivate(A, module, t + SECOND);
+    for command in [
+        Command::FollowBall { target_id: partner(), range: 0.0 },
+        Command::Orbit { target_id: partner(), distance: 500.0 },
+        Command::GotoDirection(direction),
+        Command::SetSpeedFraction(1.0),
+    ] {
+        let reply = scene.command(A, command, t + SECOND);
+        assert!(matches!(reply.last(), Some(Out::Refused { reason: "IMMOBILE", .. })), "{reply:?}");
+    }
+    let (_, at) = poll_until(&mut scene, t + SECOND, 50.0);
+    assert_eq!(speed_of(&scene, A), 0.0);
+    assert!(scene.pilots[&A].ship.velocity.x.abs() < 0.01);
+    let (end, at) = poll_until(&mut scene, at, 10.0);
+    assert!(fuel_asks(&end).is_empty());
+    assert_eq!(speed_of(&scene, A), before.max_velocity);
+    assert!(labels(&end).iter().any(|line| line.starts_with("7:destiny[") && line.contains("SetMaxSpeed")));
+    assert_eq!(scene.pilots[&A].ship.course, crate::ship::Course::Stop);
+    scene.command(A, Command::GotoDirection(direction), at);
+    poll_until(&mut scene, at, 2.0);
+    assert!(scene.pilots[&A].ship.velocity.x > 1.0);
+}
+
+#[test]
+fn a_web_cannot_restore_thrust_from_an_older_fitting_while_the_mode_is_active() {
+    let (mut scene, t) = reaching(2_000.0);
+    let mut mode = afterburner();
+    mode.on.as_mut().unwrap().max_velocity = 0.0;
+    let mut refresh = scene.pilots[&B].ship.spec.clone();
+    refresh.attribute_stacks.push(crate::ship::AttributeStack {
+        attribute_id: 37,
+        basis: refresh.max_velocity,
+        floor: 0.0,
+        cap: f64::MAX,
+        percents: vec![],
+    });
+    assert!(accepted(&scene.activate(B, mode, t)));
+    scene.respec(B, refresh, t);
+    assert!(accepted(&scene.activate(A, web(MODULE + 1, -50.0), t)));
+    assert_eq!(speed_of(&scene, B), 0.0);
+    scene.deactivate(B, MODULE, t + SECOND);
+    poll_until(&mut scene, t + SECOND, 10.0);
+    assert_eq!(speed_of(&scene, B), spec().max_velocity * 0.5);
+}
+
+#[test]
+fn a_mode_blocking_assistance_cuts_off_existing_repairs_and_refuses_new_ones() {
+    let (mut scene, t) = reaching(1000.0);
+    let repair =
+        projected(Remote::Repair { layer: Layer::Armor, amount: 30.0 }, Applies::CycleEnd, partner());
+    scene.activate(A, repair.clone(), t);
+    assert_eq!(scene.pilots[&A].modules.running.len(), 1);
+    let mut mode = sets(MODULE + 1, &[(partner(), 854, 1.0)]);
+    mode.on = None;
+    mode.off = None;
+    scene.activate(B, mode, t);
+    assert!(scene.pilots[&A].modules.running.is_empty());
+    assert_eq!(refusals(&scene.activate(A, repair.clone(), t)), ["ASSISTANCE_DISALLOWED"]);
+    scene.deactivate(B, MODULE + 1, t);
+    let (_, at) = poll_until(&mut scene, t, 10.5);
+    assert!(matches!(scene.activate(A, repair, at).first(), Some(Out::Accepted { .. })));
+}
+
+#[test]
 fn a_fuel_burning_effect_asks_the_host_for_the_fuel_of_its_first_cycle_before_it_starts() {
     let (mut scene, t) = reaching(0.0);
     let out = scene.activate(A, burning(3), t);
@@ -4239,6 +4332,10 @@ fn a_running_module_that_holds_the_ship_stops_its_warp_and_its_dock_until_it_end
         Command::WarpToPoint { destination: eve_destiny::Vec3::new(9_000_000.0, 0.0, 0.0), range: 0.0 };
     let out = scene.command(A, warp, t + SECOND);
     assert!(matches!(out.as_slice(), [Out::Refused { reason: "WARP_SCRAMBLED", .. }]), "{out:?}");
+    assert_eq!(refusals(&scene.activate(A, micro_jump_drive(), t + SECOND)), ["JUMP_DISRUPTED"]);
+    let jump = Command::Jump { gate_id: 1, destination_gate: 2 };
+    let out = scene.command(A, jump, t + SECOND);
+    assert!(matches!(out.as_slice(), [Out::Refused { reason: "JUMP_DISRUPTED", .. }]), "{out:?}");
     let out = scene.command(A, Command::Dock { station_id: STATION }, t + SECOND);
     assert!(
         matches!(out.as_slice(), [Out::Refused { reason: "DOCKING_DISALLOWED_BY_MODULE", .. }]),
@@ -5958,6 +6055,32 @@ fn an_entosis_link_cycle_asks_the_host_for_command_14_and_ends_when_the_answer_i
         at,
     );
     assert_eq!(ended(&answer), vec![1], "an accepted cycle ends the one cycle the effect has: {answer:?}");
+}
+
+#[test]
+fn entosis_requires_a_separate_fuel_grant_after_the_capture_settles() {
+    let (mut scene, t) = crowd();
+    let here = scene.pilots[&A].ship.position;
+    hub_at(&mut scene, HUB, [here.x + 5_000.0, here.y, here.z], t);
+    scene.target_order(A, crate::targeting::Order::Lock(HUB), t);
+    let (_, t) = poll_until(&mut scene, t, 6.0);
+    let mut link = entosis(20_000.0, HUB);
+    link.burns_fuel = true;
+    link.repeat = 2;
+    let grant =
+        |cycle_id| ModuleWorkAnswer { target_id: HUB, cycle_id, accepted: true, reason: "", depleted: false };
+    let first = fuel_asks(&scene.activate(A, link, t))[0].0;
+    assert!(accepted(&scene.module_work_result(A, MODULE, grant(first), t)));
+    let (out, at) = poll_until(&mut scene, t, 301.0);
+    let (capture, command, ..) = work_cycles(&out)[0];
+    assert_eq!(command, WORK_ENTOSIS);
+    let settled = scene.module_work_result(A, MODULE, grant(capture), at);
+    assert_eq!(cycles_of(&scene), 1);
+    let second = fuel_asks(&settled)[0].0;
+    assert_ne!(second, capture);
+    assert!(scene.module_work_result(A, MODULE, grant(capture), at).is_empty());
+    scene.module_work_result(A, MODULE, grant(second), at);
+    assert_eq!(cycles_of(&scene), 2);
 }
 
 #[test]

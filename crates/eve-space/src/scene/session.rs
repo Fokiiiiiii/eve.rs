@@ -689,6 +689,9 @@ impl Scene {
             flight.rebase_coast(&pilot.ship, pilot.settled_at);
         }
         let mut changes = Vec::new();
+        if spec.ship_id == pilot.ship.spec.ship_id && pilot.modules.locks_speed() {
+            spec.max_velocity = 0.0;
+        }
         if let Some(previous_base) = pilot.incoming.base {
             let base = crate::ewar::Base::of(&spec);
             if base == previous_base && spec.attribute_stacks == pilot.ship.spec.attribute_stacks {
@@ -771,7 +774,7 @@ impl Scene {
             actions.push(payload::action(stamp, "SetBallAgility", [ship_id.clone(), real(new.agility)]));
         }
         if new.max_velocity != old.max_velocity {
-            actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id, real(new.max_velocity)]));
+            Self::speed_limit_actions(&mut pilot.ship, stamp, &mut actions);
         }
         if ship != old.ship_id {
             self.pilots.invalidate_ship_ids();

@@ -1,6 +1,19 @@
 use super::*;
 
 impl Scene {
+    pub(crate) fn speed_limit_actions(ship: &mut Ship, stamp: u32, actions: &mut Vec<Value>) {
+        let ship_id = id(ship.spec.ship_id);
+        let limit = ship.spec.max_velocity;
+        actions.push(payload::action(stamp, "SetMaxSpeed", [ship_id.clone(), real(limit)]));
+        if limit == 0.0 {
+            // Preserve momentum so Carbon drag brakes the ship from its current speed.
+            ship.course = Course::Stop;
+            ship.speed_fraction = 0.0;
+            actions.push(payload::action(stamp, "Stop", [ship_id.clone()]));
+            actions.push(payload::action(stamp, "SetSpeedFraction", [ship_id, real(0.0)]));
+        }
+    }
+
     fn stop_tracking(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let pilot = self.pilots.get_mut(&session).expect("tracking ship");
         stop(&mut pilot.ship);
@@ -268,6 +281,11 @@ impl Scene {
         }
         if pilot.flight.is_some() && !coasting && !stopping_alignment {
             return vec![Out::Refused { session, command: code, reason: "IN_WARP" }];
+        }
+        if pilot.ship.spec.max_velocity == 0.0
+            && !matches!(command, Command::Stop | Command::SetSpeedFraction(0.0))
+        {
+            return vec![Out::Refused { session, command: code, reason: "IMMOBILE" }];
         }
         let mut out = self.cancel_stargate_jump_cloak(session, now);
         let pilot = self.pilots.get_mut(&session).expect("the caller checked");

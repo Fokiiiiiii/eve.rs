@@ -22,7 +22,8 @@ public sealed partial class CharacterShips
     /// module has already had settled is answered from that record without a second debit.
     /// </summary>
     public async Task<WorkCycleRecord> ConsumeModuleFuelAsync(
-        PgWorkCycleLedger ledger, long characterId, long shipId, long moduleId, long cycleId, int fuelTypeId, long quantity, CancellationToken cancellationToken = default)
+        PgWorkCycleLedger ledger, long characterId, long shipId, long moduleId, long cycleId, int fuelTypeId, long quantity, CancellationToken cancellationToken = default,
+        List<ItemChanged>? changes = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -33,7 +34,7 @@ public sealed partial class CharacterShips
             return settled;
         }
 
-        var shortfall = await TakeFuelAsync(connection, transaction, characterId, shipId, fuelTypeId, quantity, cancellationToken);
+        var shortfall = await TakeFuelAsync(connection, transaction, characterId, shipId, fuelTypeId, quantity, cancellationToken, changes);
         var record = shortfall == 0
             ? new WorkCycleRecord(moduleId, cycleId, true, "", 0, Math.Max(0, quantity), true)
             : new WorkCycleRecord(moduleId, cycleId, false, "NO_FUEL", shortfall, 0, true);

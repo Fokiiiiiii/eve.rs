@@ -5226,21 +5226,17 @@ fn tether_nonoffensive_modules_keep_the_link_and_restricted_families_break_and_b
         assert!(grant_tether(&mut scene, NOON).is_empty());
         assert!(!scene.is_tethered(spec().ship_id, NOON));
     }
-    for mode in ["siege", "triage", "bastion"] {
+    for attribute_id in [crate::modules::WARP_SCRAMBLE_STATUS, crate::modules::DISALLOW_TETHERING] {
         let mut scene = tether_scene();
         grant_tether(&mut scene, NOON);
         let mut effect = tether_effect(None);
-        effect.on_changes.push(crate::modules::Change {
-            item_id: spec().ship_id,
-            attribute_id: crate::modules::WARP_SCRAMBLE_STATUS,
-            value: 1.0,
-        });
+        effect.on_changes.push(crate::modules::Change { item_id: spec().ship_id, attribute_id, value: 1.0 });
         assert_eq!(
             tether_changes(&scene.activate(SESSION, effect, NOON)),
             [(SESSION, STRUCTURE, 0, false)],
-            "{mode}"
+            "{attribute_id}"
         );
-        assert!(grant_tether(&mut scene, NOON).is_empty(), "{mode} cannot retether while running");
+        assert!(grant_tether(&mut scene, NOON).is_empty(), "attribute {attribute_id} blocks retethering");
     }
 }
 

@@ -176,6 +176,7 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse("NO_SHIP");
         }
+        await _space.PrepareFlownShipDogmaAsync(session, ship, CancellationToken.None);
         var fuelType = ship.World.Get(cycle.OwnerId, Eve.Services.Space.Effects.ModuleAttributes.ConsumptionType);
         var fuelQuantity = ship.World.Get(cycle.OwnerId, Eve.Services.Space.Effects.ModuleAttributes.ConsumptionQuantity);
         if (!double.IsFinite(fuelType) || fuelType <= 0 || fuelType > int.MaxValue
@@ -183,8 +184,10 @@ public sealed partial class SpaceContainers
         {
             return WorkOutcome.Refuse("INVALID_PROFILE");
         }
+        var changes = new List<ItemChanged>();
         var record = await _ships.ConsumeModuleFuelAsync(
-            _cycles, cycle.CharacterId, cycle.ShipId, cycle.OwnerId, (long)cycle.CycleId, (int)fuelType, (long)Math.Round(fuelQuantity));
+            _cycles, cycle.CharacterId, cycle.ShipId, cycle.OwnerId, (long)cycle.CycleId, (int)fuelType, (long)Math.Round(fuelQuantity), changes: changes);
+        SendContainerItemChanges(session, changes);
         return new WorkOutcome(record.Accepted, record.Reason, record.UnitsRemaining, record.DeliveredUnits, record.Complete);
     }
 

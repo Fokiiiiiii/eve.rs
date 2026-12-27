@@ -1,7 +1,7 @@
 //! Host permissions are leased; all movement and combat eligibility stays in the scene.
 use super::*;
 use crate::link::TetherCandidate;
-use crate::modules::{Action, Effect, WARP_SCRAMBLE_STATUS};
+use crate::modules::{Action, DISALLOW_TETHERING, Effect, WARP_SCRAMBLE_STATUS};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct TetherState {
@@ -282,7 +282,7 @@ impl Scene {
             || self.pilots.get(&session).is_some_and(|pilot| {
                 effect.on_changes.iter().any(|change| {
                     change.item_id == pilot.ship.spec.ship_id
-                        && change.attribute_id == WARP_SCRAMBLE_STATUS
+                        && matches!(change.attribute_id, WARP_SCRAMBLE_STATUS | DISALLOW_TETHERING)
                         && change.value > 0.0
                 })
             })

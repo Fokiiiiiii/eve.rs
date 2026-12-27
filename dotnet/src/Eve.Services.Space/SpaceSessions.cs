@@ -1648,6 +1648,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     }
                     if (moduleRemoved)
                     {
+                        if (ended.Reason == SimModuleEndReasons.NoFuel)
+                            endedPilot.Session.SendNotification("OnRemoteMessage", "clientID", new PyStr("CustomNotify"),
+                                Py.Dict(("notify", new PyStr("The module stopped because there is not enough fuel for another cycle."))));
                         Eve.Services.Space.Effects.ProjectedEffect.MutadaptiveSpool.Reset(ended.ModuleId);
                         Background(() => RefreshDogmaAsync(ended.SessionId, endedPilot, CancellationToken.None, endedModule: ended.ModuleId));
                     }

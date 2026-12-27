@@ -1,4 +1,6 @@
 using Eve.Inventory;
+using Eve.Macho;
+using Eve.Marshal;
 using Eve.Ships;
 using Eve.Space;
 
@@ -77,11 +79,63 @@ public class ModuleFuelHostTests
         await PutFuelAsync(rig, flying, 100, CharacterShips.FuelBayFlag);
         await PutFuelAsync(rig, flying, 1000, CharacterShips.CargoFlag);
 
-        var result = await SettleAsync(rig, FuelCycle(flying, flying.Module, 4));
+        Events.Of(flying.Session);
+        var cycle = FuelCycle(flying, flying.Module, 4);
+        var result = await SettleAsync(rig, cycle);
 
         Assert.True(result.Accepted, result.Reason);
         Assert.Equal(0, await QuantityAsync(rig, flying, CharacterShips.FuelBayFlag));
-        Assert.Equal(1000 - (SiegeCycleQuantity - 100), await QuantityAsync(rig, flying, CharacterShips.CargoFlag));
+        var remaining = 1000 - (SiegeCycleQuantity - 100);
+        Assert.Equal(remaining, await QuantityAsync(rig, flying, CharacterShips.CargoFlag));
+        var changes = Events.Of(flying.Session).Where(e => e.Name == "OnItemChange")
+            .Select(e => Assert.IsType<PyPackedRow>(e.Args[0]).Fields().ToDictionary()).ToArray();
+        Assert.Equal(2, changes.Length);
+        Assert.NotEqual(ShipIdOf(flying), Events.Number(changes[0]["locationID"]));
+        Assert.Equal(remaining, Events.Number(changes[1]["quantity"]));
+        Assert.True((await SettleAsync(rig, cycle)).Accepted);
+        Assert.DoesNotContain(Events.Of(flying.Session), e => e.Name == "OnItemChange");
+    }
+
+    [PgFact]
+    public async Task Siege_pays_the_trained_cost_before_start_and_reports_an_empty_repeat_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithModuleAsync(rig, SiegeModuleI);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Skills.GrantAsync(connection, transaction, flying.Character,
+                [new Eve.Skills.CharacterSkill(22043, 5, 0)]);
+            await transaction.CommitAsync();
+        }
+        var ship = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(flying.Character));
+        var cost = (long)Math.Round(ship.World.Get(flying.Module, Effects.ModuleAttributes.ConsumptionQuantity));
+        Assert.InRange(cost, 1, SiegeCycleQuantity - 1);
+        await PutFuelAsync(rig, flying, 2 * cost, CharacterShips.FuelBayFlag);
+        Events.Of(flying.Session);
+        var gate = rig.Sim.ActivateGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var start = rig.Space.ActivateAsync(flying.Session, flying.Module, "moduleBonusSiegeModule", 0, 1000, CancellationToken.None);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimActivate>().Any());
+        Assert.True(Assert.Single(rig.Sim.Heard.OfType<SimActivate>()).Effect.BurnsFuel);
+        var first = FuelCycle(flying, flying.Module, 10);
+        Assert.True((await SettleAsync(rig, first)).Accepted);
+        Assert.Equal(cost, await QuantityAsync(rig, flying, CharacterShips.FuelBayFlag));
+        Assert.Single(Events.Of(flying.Session), e => e.Name == "OnItemChange");
+        gate.SetResult();
+        Assert.True((await start)!.Ok);
+
+        Assert.True((await SettleAsync(rig, first with { CycleId = 11 })).Accepted);
+        Assert.Equal(0, await QuantityAsync(rig, flying, CharacterShips.FuelBayFlag));
+        Assert.Single(Events.Of(flying.Session), e => e.Name == "OnItemChange");
+        Assert.Equal("NO_FUEL", (await SettleAsync(rig, first with { CycleId = 12 })).Reason);
+        var end = new SimModuleEnded(first.SessionId, flying.Module, SimModuleEndReasons.NoFuel);
+        rig.Sim.Say(end);
+        rig.Sim.Say(end);
+        var notices = Events.Of(flying.Session);
+        Assert.DoesNotContain(notices, e => e.Name == "OnItemChange");
+        var message = Assert.Single(notices, e => e.Name == "OnRemoteMessage");
+        Assert.Equal("CustomNotify", JsSemantics.StringValue(message.Args[0]));
+        Assert.Contains("fuel", JsSemantics.StringValue(Assert.Single(Assert.IsType<PyDict>(message.Args[1]).Entries).Value));
     }
 
     [PgFact]

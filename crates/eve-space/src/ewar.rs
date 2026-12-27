@@ -288,6 +288,9 @@ impl Incoming {
         // The client zips each sign with its eight denominators (stackingNurfedAttribute.py:12-13,97-100).
         const LIMIT: usize = 8;
         let value = |attribute, local, pick: fn(&Lasting) -> Option<f64>| {
+            if attribute == MAX_VELOCITY && local == 0.0 {
+                return 0.0;
+            }
             let mut projected =
                 self.records.iter().filter_map(|r| pick(&r.what)).filter(|p| *p != 0.0).peekable();
             if projected.peek().is_none() {

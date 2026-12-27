@@ -359,13 +359,13 @@ public sealed partial class SpaceSessions
             : (SecurityClass?)null;
         AggressionRequest? assistanceRequest = null;
         Func<AggressionRequest, CancellationToken, Task>? recordAssistance = null;
-        var assistance = package.Action is SimAction.Remote
+        var assistanceAction = package.Action is SimAction.Charged charged ? charged.Action : package.Action;
+        var assistance = package.TargetId != pilot.ShipId && assistanceAction is SimAction.Remote
         {
             What: SimRemote.Repair or SimRemote.MutadaptiveRepair or SimRemote.Transfer
                 or SimRemote.Damp { RangePercent: >= 0, ResolutionPercent: >= 0, GravimetricStrengthPercent: >= 0, LadarStrengthPercent: >= 0, MagnetometricStrengthPercent: >= 0, RadarStrengthPercent: >= 0 }
                 or SimRemote.Disrupt { RangePercent: >= 0, FalloffPercent: >= 0, TrackingPercent: >= 0 }
         };
-        // the target's type (a pilot's ship, or an NPC's) carries what it refuses; the attributes are the static data's, as the reference's targets' are
         var targetTypeId = targetPilot?.TypeId ?? offlineCombatTarget?.ShipTypeId;
         if (targetTypeId is null && _npcShips.TryGetValue(package.TargetId, out var npc))
         {
@@ -420,9 +420,8 @@ public sealed partial class SpaceSessions
             {
                 return ModuleResult.Refusal("REFUSED", made.ModuleType, made.ModuleName);
             }
-            var targetType = _statics.Type(targetTypeIdValue);
-            if (targetType is null
-                || (objective is null && targetType.Attributes.TryGetValue(ModuleAttributes.DisallowAssistance, out var disallowAssistance) && disallowAssistance > 0))
+            if (_statics.Type(targetTypeIdValue) is null
+                || (objective is null && targetAttributes?.GetValueOrDefault(ModuleAttributes.DisallowAssistance) > 0))
             {
                 return ModuleResult.Refusal("REFUSED", made.ModuleType, made.ModuleName);
             }

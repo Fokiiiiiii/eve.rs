@@ -40,6 +40,7 @@ impl Scene {
                 && p.immobile_until <= now
                 && p.no_jump_until <= now
                 && !p.incoming.mwd_blocked()
+                && !p.modules.blocks_jump(p.ship.spec.ship_id)
                 && !p.modules.is_mjd_spooling()
                 && p.effective_cloak() != crate::visibility::CloakState::Cloaked
         }) && self.deployables.get(&unit).is_some_and(|d| {
@@ -107,6 +108,7 @@ impl Scene {
             let pilot = &self.pilots[&other];
             if crate::npc::is_npc_session(other)
                 || pilot.ship.spec.character_id <= 0
+                || pilot.modules.blocks_jump(pilot.ship.spec.ship_id)
                 || pilot.incoming.mwd_blocked()
                 || pilot.jump.is_some()
                 || pilot.flight.is_some()
@@ -186,20 +188,8 @@ impl Scene {
         let refused = |reason: &'static str| vec![Out::Refused { session, command: code, reason }];
         let system = Arc::clone(&self.system);
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        if pilot.immobile_until > now {
-            return refused("IMMOBILE");
-        }
-        if pilot.no_jump_until > now {
-            return refused("NO_JUMP_OR_CLOAK");
-        }
-        if pilot.disrupted_until > now {
-            return refused("JUMP_DISRUPTED");
-        }
-        if pilot.jump.is_some() {
-            return refused("STARGATE_JUMP_IN_PROGRESS");
-        }
-        if pilot.docking.is_some() {
-            return refused("DOCKING");
+        if let Some(reason) = bridge::jump_block(pilot, now) {
+            return refused(reason);
         }
         // a stargate, or a wormhole end: the far end is the destination (a wormhole's far end is not a gate of the system it leads to)
         let Some((gate, destination_system, leads_to, far_end, destination_class)) =
@@ -319,20 +309,8 @@ impl Scene {
         let refused = |reason: &'static str| vec![Out::Refused { session, command: code, reason }];
         let system = Arc::clone(&self.system);
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        if pilot.immobile_until > now {
-            return refused("IMMOBILE");
-        }
-        if pilot.no_jump_until > now {
-            return refused("NO_JUMP_OR_CLOAK");
-        }
-        if pilot.disrupted_until > now {
-            return refused("JUMP_DISRUPTED");
-        }
-        if pilot.jump.is_some() {
-            return refused("STARGATE_JUMP_IN_PROGRESS");
-        }
-        if pilot.docking.is_some() {
-            return refused("DOCKING");
+        if let Some(reason) = bridge::jump_block(pilot, now) {
+            return refused(reason);
         }
         if destination_system <= 0 || destination_system == system.id {
             return refused("WRONG_SOLAR_SYSTEM");
@@ -428,20 +406,8 @@ impl Scene {
                 .code();
         let refused = |reason: &'static str| vec![Out::Refused { session, command: code, reason }];
         let Some(pilot) = self.pilots.get(&session) else { return refused("NO_SHIP_IN_SPACE") };
-        if pilot.immobile_until > now {
-            return refused("IMMOBILE");
-        }
-        if pilot.no_jump_until > now {
-            return refused("NO_JUMP_OR_CLOAK");
-        }
-        if pilot.disrupted_until > now {
-            return refused("JUMP_DISRUPTED");
-        }
-        if pilot.jump.is_some() {
-            return refused("STARGATE_JUMP_IN_PROGRESS");
-        }
-        if pilot.docking.is_some() {
-            return refused("DOCKING");
+        if let Some(reason) = bridge::jump_block(pilot, now) {
+            return refused(reason);
         }
         if destination_system == self.system.id {
             return refused("WRONG_SOLAR_SYSTEM");

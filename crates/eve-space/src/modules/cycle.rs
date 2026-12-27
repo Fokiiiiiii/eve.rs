@@ -20,7 +20,7 @@ impl Scene {
         {
             let module_id = run.effect.module_id;
             let cooldown_until = at.saturating_add((*cooldown_ms).saturating_mul(TICKS_PER_SECOND / 1000));
-            let scrammed = self.pilots.get(&session).is_some_and(|pilot| pilot.incoming.mwd_blocked());
+            let scrammed = pilot.incoming.mwd_blocked() || pilot.modules.blocks_jump(pilot.ship.spec.ship_id);
             let (owner, ship_id) = {
                 let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
                 pilot.modules.reactivation.retain(|(id, _)| *id != module_id);
@@ -110,11 +110,7 @@ impl Scene {
         }
         // what the cycle that ends does at its end is done before the effect goes on or ends
         let out = self.act(session, &run.effect, Applies::CycleEnd, at);
-        // an effect that burns fuel asks for the fuel of the next cycle before that cycle starts (`WORK_FUEL`), when there is one to start
-        if target_ok && run.effect.burns_fuel && self.next_cycle_follows(session, run.effect.module_id, at) {
-            return self.park_fuel_cycle(session, run.effect.module_id, at, out);
-        }
-        self.finish_cycle(session, run.effect.module_id, at, out, target_ok)
+        self.finish_cycle(session, run.effect.module_id, at, out, target_ok, false)
     }
 
     pub(super) fn finish_cycle(
@@ -124,6 +120,7 @@ impl Scene {
         at: i64,
         mut out: Vec<Out>,
         target_ok: bool,
+        fuel_paid: bool,
     ) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return out };
         let Some(index) = pilot.modules.running.iter().position(|run| run.effect.module_id == module_id)
@@ -175,6 +172,10 @@ impl Scene {
             return out;
         }
         out.extend(refresh);
+        // Settling work (for example, an Entosis capture) pays for no part of the next cycle.
+        if run.effect.burns_fuel && !fuel_paid {
+            return self.park_fuel_cycle(session, module_id, at, out);
+        }
         let (before, after) = match pilot.modules.capacitor.as_mut() {
             Some(capacitor) => capacitor.draw(at, cycle_capacitor_need),
             None => (0.0, 0.0),
@@ -300,7 +301,7 @@ impl Scene {
         } else {
             return out;
         }
-        out.extend(self.finish_cycle(session, module_id, pending.at, Vec::new(), true));
+        out.extend(self.finish_cycle(session, module_id, pending.at, Vec::new(), true, false));
         out
     }
 
@@ -438,23 +439,6 @@ impl Scene {
             waste_roll: 0.0,
             rounding_roll: 0.0,
             crit_roll: 0.0,
-        })
-    }
-
-    /// The effect of a running cycle goes on past its end only when the next cycle starts: the cycles are not done, the effect is not stopping, the capacitor
-    /// pays for the next one. Only then is its fuel asked for.
-    pub(super) fn next_cycle_follows(&self, session: SessionId, module_id: i64, at: i64) -> bool {
-        self.pilots.get(&session).is_some_and(|pilot| {
-            pilot.modules.running.iter().any(|run| {
-                run.effect.module_id == module_id
-                    && !run.stopping
-                    && run.cycles < run.effect.repeat
-                    && pilot
-                        .modules
-                        .capacitor
-                        .as_ref()
-                        .is_some_and(|c| c.charge_at(at) >= run.effect.capacitor_need)
-            })
         })
     }
 
@@ -1297,7 +1281,7 @@ impl Scene {
             return self.effect_ended(session, run, owner, ship_id, now, Ending::NoRounds);
         }
         let run = pilot.modules.running[index].clone();
-        if run.effect.command_burst(run.charged_this_cycle).is_some() {
+        if !fuel && run.effect.command_burst(run.charged_this_cycle).is_some() {
             // Only the pulse has settled. Keep the original cycle boundary.
             return Vec::new();
         }
@@ -1306,7 +1290,7 @@ impl Scene {
         } else {
             self.work_target_ok(session, &run.effect) && !depleted
         };
-        self.finish_cycle(session, module_id, now, Vec::new(), target_ok)
+        self.finish_cycle(session, module_id, now, Vec::new(), target_ok, fuel)
     }
 
     /// Applies a parked mining cycle's committed stock and depletion. The miner already receives its own OnOreMined.

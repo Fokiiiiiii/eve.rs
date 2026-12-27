@@ -326,6 +326,28 @@ public class ModuleEffectsTests
         }
     }
 
+    [Theory]
+    [InlineData(-100, 0, 16275)]
+    [InlineData(-50, 60, 0)]
+    public void Siege_uses_the_dogma_speed_factor_and_only_requests_fuel_for_a_consuming_type(
+        double speedFactor, double expectedVelocity, int fuelType)
+    {
+        const string effectName = "moduleBonusSiegeModule";
+        var (snapshot, statics, module, ship) = Fixture(
+            6582, effectName, EffectDef.Activation,
+            new Dictionary<int, double> { [73] = 300000, [20] = speedFactor, [713] = fuelType, [714] = fuelType > 0 ? 250 : 0 },
+            [new Modifier(ModifierFunc.Item, "shipID", Operation.PostPercent, 37, 20)],
+            new Dictionary<int, double> { [37] = 120 });
+        var effect = Assert.IsType<Eve.Space.SimEffect>(ModulePackages.Of(snapshot, statics, module, effectName, 0, 0).Effect);
+        Assert.Equal(1, effect.Repeat);
+        Assert.Equal(fuelType > 0, effect.BurnsFuel);
+        Assert.Equal(expectedVelocity, effect.On!.MaxVelocity);
+        Assert.Equal(120, effect.Off!.MaxVelocity);
+        Assert.Contains(new Eve.Space.SimChange(ship, 37, expectedVelocity), effect.OnChanges);
+        Assert.Contains(new Eve.Space.SimChange(ship, 37, 120), effect.OffChanges);
+        Assert.Equal(120, snapshot.World.Get(ship, 37));
+    }
+
     [Fact]
     public void A_modifier_backed_effect_packages_cycles_and_activates_its_sde_dogma_modifiers()
     {

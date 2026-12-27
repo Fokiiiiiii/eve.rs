@@ -151,6 +151,7 @@ impl Scene {
     ) -> Vec<Value> {
         self.rebase_coast_for_mass_change(session, numbers.mass, at);
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let local_velocity = if pilot.modules.locks_speed() { 0.0 } else { numbers.max_velocity };
         let stacks = &mut pilot.ship.spec.attribute_stacks;
         stacks.retain(|row| {
             !matches!(row.attribute_id, crate::ewar::MAX_VELOCITY | crate::ewar::SIGNATURE_RADIUS)
@@ -158,26 +159,25 @@ impl Scene {
         stacks.extend(numbers.attribute_stacks.iter().cloned());
         // what other ships' modules do to this ship is worked on the numbers its own effects give it
         let held = pilot.incoming.base.map(|mut base| {
-            base.max_velocity = numbers.max_velocity;
+            base.max_velocity = local_velocity;
             base.signature_radius = numbers.signature_radius;
             pilot.incoming.base = Some(base);
             pilot.incoming.worked(&base, stacks)
         });
-        let wanted_velocity = held.map_or(numbers.max_velocity, |worked| worked.max_velocity);
+        let wanted_velocity = held.map_or(local_velocity, |worked| worked.max_velocity);
         let wanted_signature = held.map_or(numbers.signature_radius, |worked| worked.signature_radius);
         let spec = &mut pilot.ship.spec;
         let signature_changed = wanted_signature != spec.signature_radius;
-        let ship = id(spec.ship_id);
         let mut actions = Vec::new();
         if numbers.mass != spec.mass {
             spec.mass = numbers.mass;
-            actions.push(payload::action(stamp, "SetBallMass", [ship.clone(), real(numbers.mass)]));
-        }
-        if wanted_velocity != spec.max_velocity {
-            spec.max_velocity = wanted_velocity;
-            actions.push(payload::action(stamp, "SetMaxSpeed", [ship, real(wanted_velocity)]));
+            actions.push(payload::action(stamp, "SetBallMass", [id(spec.ship_id), real(numbers.mass)]));
         }
         spec.signature_radius = wanted_signature;
+        if wanted_velocity != spec.max_velocity {
+            spec.max_velocity = wanted_velocity;
+            Self::speed_limit_actions(&mut pilot.ship, stamp, &mut actions);
+        }
         if signature_changed {
             self.rebase_pending_target_locks(session, false, true, at);
         }
@@ -301,6 +301,9 @@ impl Scene {
             return vec![Out::Refused { session, command: CODE, reason }];
         }
         if let Some(Action::MicroJumpDrive { distance_meters, cooldown_ms, field }) = effect.action.as_ref() {
+            if pilot.modules.blocks_jump(pilot.ship.spec.ship_id) {
+                return vec![Out::Refused { session, command: CODE, reason: "JUMP_DISRUPTED" }];
+            }
             if field.is_some() && self.system().security >= 0.45 {
                 return vec![Out::Refused { session, command: CODE, reason: "DISALLOWED_IN_HIGH_SEC" }];
             }
@@ -540,6 +543,13 @@ impl Scene {
                 return vec![Out::Refused { session, command: CODE, reason: "NO_TARGET" }];
             }
             let target = self.session_of(effect.target_id);
+            if !what.hostile()
+                && target.is_some_and(|other| {
+                    other != session && self.overlay(other, effect.target_id, DISALLOW_ASSISTANCE) > 0.0
+                })
+            {
+                return vec![Out::Refused { session, command: CODE, reason: "ASSISTANCE_DISALLOWED" }];
+            }
             let repair_range = matches!(what, Remote::Repair { .. })
                 .then(|| self.starbase_range(session, effect.target_id))
                 .flatten();
@@ -751,6 +761,11 @@ impl Scene {
         if let Some(pilot) = self.pilots.get_mut(&session) {
             pilot.modules.running.push(run);
         }
+        if effect.on_changes.iter().any(|change| {
+            change.item_id == ship_id && change.attribute_id == DISALLOW_ASSISTANCE && change.value > 0.0
+        }) {
+            out.extend(self.stop_projections(session, now, |outgoing, what| !outgoing && !what.hostile()));
+        }
         out.extend(self.act(session, &effect, Applies::CycleStart, now));
         out.extend(self.jam_told(session, &effect, now, Jam::Start));
         if !self.fire_cycle_weapon(session, &effect, now, &mut out) {
@@ -863,7 +878,7 @@ impl Scene {
         );
         if waiting {
             out.extend(if after > 0 {
-                self.finish_cycle(session, module_id, now, Vec::new(), true)
+                self.finish_cycle(session, module_id, now, Vec::new(), true, false)
             } else {
                 self.end_without_rounds(session, module_id, now)
             });

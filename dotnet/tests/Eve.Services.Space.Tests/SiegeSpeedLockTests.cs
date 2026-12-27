@@ -3,7 +3,7 @@ using Eve.Space;
 namespace Eve.Services.Space.Tests;
 
 /// <summary>
-/// A started siege module locks its ship's speed (SDE 6582: maxVelocity 37 times zero). The simulation has the speed only from the ship it is sent, so a start
+/// Siege (SDE 6582) changes both the activation package and the refreshed ship until the cycle ends.
 /// </summary>
 public class SiegeSpeedLockTests
 {
@@ -22,5 +22,17 @@ public class SiegeSpeedLockTests
         Assert.True(started!.Ok, started.Reason);
         var sent = Assert.Single(rig.Sim.Heard.Skip(heard).OfType<SimShipChanged>());
         Assert.Equal(0, sent.Ship.MaxVelocity, 6);
+        var effect = Assert.Single(rig.Sim.Heard.Skip(heard).OfType<SimActivate>()).Effect;
+        Assert.Equal(0, effect.On!.MaxVelocity, 6);
+        Assert.True(effect.Off!.MaxVelocity > 0);
+        Assert.Contains(effect.OnChanges, c => c.ItemId == sent.Ship.ShipId && c.AttributeId == 37 && c.Value == 0);
+        Assert.True(await rig.Space.IsWarpScrambledAsync(flying.Session, CancellationToken.None));
+
+        var stop = await rig.Space.DeactivateAsync(flying.Session, flying.Module, SiegeEffect, CancellationToken.None);
+        Assert.True(stop!.Ok, stop.Reason);
+        Assert.True(await rig.Space.IsWarpScrambledAsync(flying.Session, CancellationToken.None));
+        rig.Sim.Say(new SimModuleEnded((ulong)flying.Session.SessionId, flying.Module, SimModuleEndReasons.Done));
+        await Rig.UntilAsync(() => rig.Sim.Heard.Skip(heard).OfType<SimShipChanged>().Any(c => c.Ship.MaxVelocity > 0));
+        Assert.False(await rig.Space.IsWarpScrambledAsync(flying.Session, CancellationToken.None));
     }
 }

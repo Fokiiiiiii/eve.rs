@@ -1210,6 +1210,19 @@ impl Scene {
 
     /// End projected effects while both endpoints still have their ship and notification recipients.
     pub(crate) fn end_projections(&mut self, session: SessionId, now: i64) -> Vec<Out> {
+        let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
+        let ship_id = pilot.ship.spec.ship_id;
+        let mut out = self.stop_projections(session, now, |_, _| true);
+        out.extend(self.stop_drone_projections(session, ship_id, now));
+        out
+    }
+
+    pub(super) fn stop_projections(
+        &mut self,
+        session: SessionId,
+        now: i64,
+        matches: impl Fn(bool, &Remote) -> bool + Copy,
+    ) -> Vec<Out> {
         if !self.pilots.contains_key(&session) {
             return Vec::new();
         }
@@ -1221,10 +1234,10 @@ impl Scene {
                 .flat_map(|(&source, pilot)| {
                     pilot.modules.running.iter().filter_map(move |run| {
                         let effect = &run.effect;
-                        (effect.remote().is_some()
-                            && effect.target_id != pilot.ship.spec.ship_id
-                            && (source == session || effect.target_id == ship_id))
-                            .then_some((source, effect.module_id))
+                        (effect.target_id != pilot.ship.spec.ship_id
+                            && (source == session || effect.target_id == ship_id)
+                            && effect.remote().is_some_and(|(what, ..)| matches(source == session, what)))
+                        .then_some((source, effect.module_id))
                     })
                 })
                 .collect();
@@ -1232,7 +1245,6 @@ impl Scene {
             for (source, module) in pairs {
                 out.extend(scene.stop_module(source, module, now));
             }
-            out.extend(scene.stop_drone_projections(session, ship_id, now));
             out
         })
     }

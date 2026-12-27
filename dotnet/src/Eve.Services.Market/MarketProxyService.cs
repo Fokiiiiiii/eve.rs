@@ -497,8 +497,11 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var duration = Int32(call.Arg(2));
         var useCorporation = JsSemantics.Truthy(call.Arg(1));
         var itemIds = new HashSet<long>();
-        foreach (var entry in entries)
+        var priorSellValues = new double[entries.Count];
+        var enteredValues = new Dictionary<long, double>();
+        for (var index = 0; index < entries.Count; index++)
         {
+            var entry = entries[index];
             var typeId = Int32(Field(entry, "typeID"));
             var quantity = Integer(Field(entry, "quantity"));
             var stationId = Integer(Field(entry, "stationID"));
@@ -506,23 +509,30 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
             var price = Money(Field(entry, "price"));
             if (typeId <= 0 || quantity <= 0 || stationId <= 0 || itemId <= 0 || price <= 0 || !itemIds.Add(itemId))
                 throw Error(new MarketError("MARKET_BULK_ARGUMENT_INVALID"));
+            if (duration > 0)
+            {
+                // The client rounds the total tax once. Each line pays the increase in that rounded total.
+                var priorValue = enteredValues.GetValueOrDefault(stationId);
+                priorSellValues[index] = priorValue;
+                enteredValues[stationId] = priorValue + (double)price * quantity;
+            }
         }
-        var index = 0;
         var traded = false;
-        foreach (var entry in entries)
-            traded |= await SellEntry(call, entry, useCorporation, duration, call.Arg(3), Key(call, "sell:" + index++));
+        for (var index = 0; index < entries.Count; index++)
+            traded |= await SellEntry(call, entries[index], useCorporation, duration, call.Arg(3), Key(call, "sell:" + index), priorSellValues[index]);
         return traded ? PyBool.True : PyBool.False;
     }
 
     /// <summary>One sell line (MarketTrading.PlaceAsync): the stack moves into the order's escrow, or fills the book at once. Answers whether it traded or rests.</summary>
-    private async Task<bool> SellEntry(ServiceCall call, PyValue entry, bool useCorporation, int duration, PyValue expectedFee, string key)
+    private async Task<bool> SellEntry(ServiceCall call, PyValue entry, bool useCorporation, int duration, PyValue expectedFee, string key,
+        double priorSellValue = 0)
     {
         var request = new MarketRequest(Actor(call), Int32(Field(entry, "typeID")), false, Money(Field(entry, "price")), Integer(Field(entry, "quantity")),
             Integer(Field(entry, "stationID")), duration, ItemId: Integer(Field(entry, "itemID")), UseCorporation: useCorporation,
             ExpectedBrokerFee: expectedFee is PyReal quote ? quote.Value : expectedFee is PyInt whole ? whole.Value : null);
         try
         {
-            var receipt = await trading.PlaceAsync(request, key, call.Cancellation);
+            var receipt = await trading.PlaceAsync(request, key, call.Cancellation, priorSellValue: priorSellValue);
             await Publish(receipt, request, call.Session);
             return receipt.OrderId is not null || receipt.FilledQuantity > 0;
         }

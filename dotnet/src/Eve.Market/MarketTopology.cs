@@ -15,6 +15,7 @@ public sealed class MarketTopology
     private readonly Dictionary<int,int[]> _neighbors;
     private readonly Dictionary<int,(int ConstellationId,int RegionId)> _systemLocations;
     private readonly ConcurrentDictionary<(int From,int To),int> _distances = new();
+    private HashSet<int> SafeSecSystems { get; init; } = [];
 
     public MarketTopology(
         IEnumerable<(int From,int To)> links,
@@ -40,8 +41,16 @@ public sealed class MarketTopology
         var systems = await sde.ReadAsync("mapSolarSystems",cancellationToken:token);
         return new MarketTopology(
             gates.Select(r => (r.Doc.GetProperty("solarSystemID").GetInt32(),r.Doc.GetProperty("destination").GetProperty("solarSystemID").GetInt32())),
-            systems.Select(r => ((int)r.Key,r.Doc.GetProperty("constellationID").GetInt32(),r.Doc.GetProperty("regionID").GetInt32())));
+            systems.Select(r => ((int)r.Key,r.Doc.GetProperty("constellationID").GetInt32(),r.Doc.GetProperty("regionID").GetInt32())))
+        {
+            SafeSecSystems = systems
+                .Where(row => row.Doc.TryGetProperty("securityStatus", out var status) &&
+                    status.ValueKind == System.Text.Json.JsonValueKind.Number && Security.IsSafeSec(Security.ClassFromLevel(status.GetDouble())))
+                .Select(row => (int)row.Key).ToHashSet(),
+        };
     }
+
+    internal bool IsSafeSec(int solarSystemId) => SafeSecSystems.Contains(solarSystemId);
 
     public IReadOnlyDictionary<int,int> DistancesFrom(int from,IEnumerable<int> destinations)
     {

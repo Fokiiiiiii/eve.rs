@@ -1,5 +1,11 @@
 # Deviations from the reference server
 
+## V24.01 skill removal, market security tax and map tags
+
+- EveJS `server/src/services/chat/commands/skills.js:1453-1482` clears the whole queue after removing one skill. V24.01 `skillQueueSvc.py:410-421,749-768` distinguishes prerequisite dependencies from the full queue and reads the server's replacement queue. Single-skill removal retains the trainable entries in order, preserves earned points if an active dependent is displaced, and continues training when a running queue still has entries.
+- V24.01 `buyThisTypeWindow.py:903-908` and `security/common/const.py:6` quote 5% of the full entered value for a timed buy order when the pilot is in SafeSec (unrounded SDE security of at least 0.95). EveJS `marketProxyService.js:3360-3386,5980-6000` confirms a separate journal debit and uses the order venue for jurisdiction. The Host uses the current pilot system, as the client does, and records journal type 194 once in the placement transaction. Tax is separate from broker fees and escrow.
+- EveJS `mapTagsGatewayService.js:165-180` always supplies a checkpoint. V24.01 `stackless_response_router.py:85-99` yields no payload when the response omits its Any, and `content/client/flatbuffer/provider.py:41-71` accepts that result on status 200. A map-tags request presenting the same cached version receives this reply without needing a reachable CDN. A cache miss or different version still needs a downloadable checkpoint, as `maptags/client/repository.py:66-67` supplies no default map tags.
+
 ## Void Space filaments
 
 Run `python tools/dev/client_dungeons.py <client-directory> <export-directory>` on the operator's machine and point `EVE_CLIENT_SDE_DIR` at the export directory. The optional `void-space.json` stays outside the repository. The host requires a matching encounter, one room with an entry and an origin conduit, a ship list and an SDE weather stage before consuming anything. A missing export produces a client message. No account, content pack or live service is required by the reader beyond the installed client's resources and loader.
@@ -2048,9 +2054,7 @@ was not built, because the client reads its flags elsewhere (Q1 below).
 - **Q9 minimum volume, kept.** The rule (a bid fills in full when its remainder is below its minimum) stays as it is. No CCP text was found for it:
   not confirmed by a CCP source. Status: kept (open for confirmation).
 - **Q10 SCC surcharge, kept.** 0 at NPC stations; the structure surcharge is the structures track's. Status: kept.
-- **Q11 highsec security tax, not charged.** The client previews 5% on non-immediate orders in highsec (`security/common/const.py:6`); no official source
-  for a charge was found; neither reference server charges it; journal reference 194 is unused. The charge stays at zero. The client's preview can
-  therefore show a 5% line the server does not take. Status: open (client preview; revisit if a source appears).
+- **Q11 SafeSec market security tax.** See [V24.01 skill removal, market security tax and map tags](#v2401-skill-removal-market-security-tax-and-map-tags) for timed buys and journal type 194. For timed sells, `sellMulti.py:334-372,459-464` quotes 5% of the entered total at the item's SafeSec market, including single PLEX sales. The paying wallet division is debited once per order, with multi-sell rounding shared across lines. Immediate sales and price modifications carry no security tax.
 - **Q12 price ticks.** At most two decimals and at most four significant figures (`MarketRules.IsTick`; the client's `marketutil/ticks.py`
   `is_tick`). Enforced on place and on modify; a price off the ticks is refused with "Order prices have at most four significant figures."
   (`MARKET_PRICE_TICK`). Existing orders keep their price until modified (CCP-BR). Tests: `ModificationRulesTests.A_price_that_is_not_a_tick...`,

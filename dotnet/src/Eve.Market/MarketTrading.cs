@@ -287,10 +287,12 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         return request;
     }
 
-    public Task<MarketReceipt> PlaceAsync(MarketRequest request,string operationKey,CancellationToken token = default,long dockedLocationId = 0)
+    public Task<MarketReceipt> PlaceAsync(MarketRequest request,string operationKey,CancellationToken token = default,long dockedLocationId = 0,
+        double priorSellValue = 0)
     {
         request=ValidatePlacement(request,operationKey);
-        return Write((c,tx) => PlaceWithinTransactionAsync(c,tx,request,operationKey,token,dockedLocationId:dockedLocationId),token);
+        return Write((c,tx) => PlaceWithinTransactionAsync(c,tx,request,operationKey,token,
+            dockedLocationId:dockedLocationId,priorSellValue:priorSellValue),token);
     }
 
     /// <summary>Places every immediate multi-buy line inside one serializable market transaction.</summary>
@@ -317,7 +319,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
 
     private async Task<MarketReceipt> PlaceWithinTransactionAsync(
         NpgsqlConnection c,NpgsqlTransaction tx,MarketRequest request,string operationKey,CancellationToken token,bool immediateMultiBuy = false,
-        long dockedLocationId = 0)
+        long dockedLocationId = 0,double priorSellValue = 0)
     {
         // A replay key must keep the same participants and terms; collisions are conflicts.
         await using (var guard = Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))","market:"+Schema+":command:"+operationKey))
@@ -391,6 +393,16 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         var filledByPlan = plans.Sum(plan => plan.Quantity);
         var remaining = request.Quantity - filledByPlan;
         var openOrderValue = duration > 0 && remaining > 0 ? checked(request.Price * remaining) : 0m;
+        var buyValue = request.Buying ? checked(request.Price * request.Quantity) : 0m;
+        // The buy dialog uses the pilot's system. The sell dialog uses the inventory's market location.
+        var taxed = duration > 0 && topology.IsSafeSec(request.Buying ? current.SolarSystemId : station.SolarSystemId);
+        var securityTax = 0m;
+        if (taxed)
+        {
+            securityTax = request.Buying
+                ? (decimal)MarketRules.RoundIsk((double)buyValue * 0.05)
+                : SellSecurityTax(priorSellValue + (double)request.Price * request.Quantity) - SellSecurityTax(priorSellValue);
+        }
         var brokerFee = openOrderValue > 0 ? (decimal)MarketRules.BrokerFee(context, null, (double)openOrderValue).Amount : 0m;
         var sccSurcharge = openOrderValue > 0 ? (decimal)MarketRules.SccSurcharge(context, null, (double)openOrderValue).Amount : 0m;
         var accounts = plans.Where(p => !p.Order.IsNpc).Select(p => byId[p.Order.Id].Wallet).Append(account);
@@ -416,11 +428,10 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
                 throw new MarketError("MARKET_ITEM_CUSTODY_INVALID");
             if (stock.Singleton) throw new MarketError("MARKET_ITEM_ASSEMBLED");
         }
-        if (request.Buying)
-        {
-            var required = checked(request.Price * request.Quantity) + brokerFee + sccSurcharge;
-            if (locked[account]<required) throw new InsufficientFundsException(account.OwnerId);
-        }
+        if ((request.Buying || taxed) && locked[account] < buyValue + brokerFee + sccSurcharge + securityTax)
+            throw new InsufficientFundsException(account.OwnerId);
+        await Adjust(c,tx,account,-securityTax,1_000_125,194,"Market security tax",time,
+            $"market:{Schema}:{operationKey}:security-tax",station.Id,token);
         var delivered = new List<long>();
         var grossTotal = 0m;
         var filled = 0L;
@@ -564,6 +575,18 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         await using (var finish = Command(c,tx,$"INSERT INTO {Schema}.commands(operation_key,fingerprint,time_ms,result) VALUES($1,$2,$3,$4::jsonb)",
             operationKey,fingerprint,time,JsonSerializer.Serialize(receipt))) await finish.ExecuteNonQueryAsync(token);
         return receipt;
+    }
+
+    private static decimal SellSecurityTax(double enteredValue)
+    {
+        var tax = enteredValue * 0.05;
+        var cents = tax * 100;
+        var wholeCents = Math.Floor(cents);
+        var rounded = Math.Round(cents, MidpointRounding.AwayFromZero);
+        // Python rounds the original float. Scaling it to cents can hide which side of a half-cent it was on.
+        if (cents - wholeCents == 0.5 && Math.FusedMultiplyAdd(tax, 100, -cents) < 0)
+            rounded--;
+        return (decimal)rounded / 100m;
     }
 
     private static MarketOwnedOrder ImmediateBuyOrder(

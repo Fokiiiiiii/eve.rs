@@ -95,6 +95,136 @@ public class MarketRpcTests
         ("typeID", new PyInt(typeId)), ("quantity", new PyInt(quantity)), ("price", new PyReal(price)), ("minVolume", new PyInt(minVolume)));
 
     [PgFact]
+    public async Task Timed_buy_order_in_safe_security_debits_the_quoted_tax_once()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var buyer = await rig.Actor(1_000m);
+        var seat = await SeatAsync(rig, buyer);
+        var request = Call(seat.Session, "PlaceBuyOrder", 1, new PyLong(rig.Station.Id), new PyInt(Tritanium),
+            new PyReal(1), new PyInt(15), new PyInt(-1), new PyInt(1), new PyInt(30), PyBool.False, new PyReal(0.03));
+
+        Assert.Same(PyNone.Instance, await seat.Proxy.PlaceBuyOrder(request));
+        Assert.Same(PyNone.Instance, await seat.Proxy.PlaceBuyOrder(request));
+
+        Assert.Equal(884.25m, (await rig.WalletStore.GetAsync(buyer))!.Isk);
+        var tax = Assert.Single(await rig.Wallets.JournalAsync(buyer), entry => entry.RefTypeId == 194);
+        Assert.Equal(-0.75m, tax.Amount);
+        var order = Assert.Single(await rig.Trading.OwnerOrdersAsync(buyer, false, false));
+        Assert.Equal(15m, order.Escrow);
+    }
+
+    private static PyValue SellLine(TradeRig rig, long itemId, double price, long quantity, int typeId = Tritanium) =>
+        Py.KeyVal(("typeID", new PyInt(typeId)), ("itemID", new PyLong(itemId)), ("price", new PyReal(price)),
+            ("quantity", new PyInt(quantity)), ("stationID", new PyLong(rig.Station.Id)));
+
+    [PgFact]
+    public async Task Timed_multi_sell_in_safe_security_debits_the_rounded_quote_once_across_lines()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var seller = await rig.Actor(1_000m);
+        var seat = await SeatAsync(rig, seller);
+        var first = await rig.Stock(seller, 1);
+        var second = await rig.Stock(seller, 1);
+        var request = Call(seat.Session, "PlaceMultiSellOrder", 1,
+            new PyList([SellLine(rig, first, 0.30, 1), SellLine(rig, second, 0.30, 1)]),
+            PyBool.False, new PyInt(30), PyNone.Instance);
+
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(request));
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(request));
+
+        Assert.Equal(799.97m, (await rig.WalletStore.GetAsync(seller))!.Isk);
+        var tax = (await rig.Wallets.JournalAsync(seller)).Where(entry => entry.RefTypeId == 194)
+            .Select(entry => entry.Amount).OrderBy(amount => amount);
+        // The first line's unrounded tax is just below 0.015 ISK in the client's float arithmetic.
+        Assert.Equal([-0.02m, -0.01m], tax);
+        Assert.Equal(2, (await rig.Trading.OwnerOrdersAsync(seller, false, false)).Count);
+    }
+
+    [PgFact]
+    public async Task Timed_sell_refuses_a_wallet_that_can_cover_the_broker_fee_but_not_the_tax()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var seller = await rig.Actor(100.50m);
+        var seat = await SeatAsync(rig, seller);
+        var stock = await rig.Stock(seller, 15);
+        var request = Call(seat.Session, "PlaceMultiSellOrder", 1, new PyList([SellLine(rig, stock, 1, 15)]),
+            PyBool.False, new PyInt(30), PyNone.Instance);
+
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() => seat.Proxy.PlaceMultiSellOrder(request).AsTask());
+
+        var (label, arguments) = UserError(refusal);
+        Assert.Equal("CustomInfo", label);
+        Assert.Equal("Not enough ISK.", JsSemantics.PlainText(Field(arguments, "info")));
+        Assert.Equal(100.50m, (await rig.WalletStore.GetAsync(seller))!.Isk);
+        Assert.Empty(await rig.Wallets.JournalAsync(seller));
+        Assert.Empty(await rig.Trading.OwnerOrdersAsync(seller, false, false));
+        var item = (await rig.Items.GetAsync(stock))!;
+        Assert.Equal(rig.Station.Id, item.LocationId);
+        Assert.Equal(15, item.Quantity);
+    }
+
+    [PgFact]
+    public async Task Timed_corporation_sell_debits_the_selected_wallet_division()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var (seller, corporationId, _) = await CorporationHistoryAsync(rig);
+        var seat = await SeatAsync(rig, seller);
+        var stock = await rig.Stock(seller, 15);
+        var personalBalance = (await rig.WalletStore.GetAsync(seller))!.Isk;
+
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(Call(seat.Session, "PlaceMultiSellOrder", 1,
+            new PyList([SellLine(rig, stock, 1, 15)]), PyBool.True, new PyInt(30), PyNone.Instance)));
+
+        var order = Assert.Single(await rig.Trading.OwnerOrdersAsync(seller, true, false));
+        Assert.Equal(corporationId, order.WalletOwnerId);
+        Assert.Equal(1006, order.AccountKey);
+        var divisionJournal = await rig.Wallets.JournalForAccountAsync(corporationId, 1006);
+        Assert.Single(divisionJournal, entry => entry.RefTypeId == 194 && entry.Amount == -0.75m);
+        Assert.DoesNotContain(await rig.Wallets.JournalAsync(corporationId), entry => entry.RefTypeId == 194);
+        Assert.Equal(personalBalance, (await rig.WalletStore.GetAsync(seller))!.Isk);
+    }
+
+    [PgFact]
+    public async Task Timed_plex_sell_debits_security_tax_at_placement_only()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var seller = await rig.Actor();
+        var seat = await SeatAsync(rig, seller);
+        var stock = await PlexStockAsync(rig, seller, 5);
+        var sale = SellLine(rig, stock, 12, 5, Plex);
+
+        Assert.Equal(PyBool.True, await seat.Proxy.PlacePlexSellOrder(Call(seat.Session, "PlacePlexSellOrder", 1,
+            sale, PyBool.False, new PyInt(30), PyNone.Instance)));
+        var order = Assert.Single((await rig.Book.BookAsync(rig.Station.RegionId, Plex, rig.Now)).Asks);
+        rig.Now += MarketRules.ModificationDelayMs;
+
+        Assert.Same(PyNone.Instance, await seat.Proxy.ModifyPlexCharOrder(Call(seat.Session, "ModifyPlexCharOrder", 2,
+            new PyLong(order.Id), new PyReal(13), PyBool.False, new PyLong(rig.Station.Id), new PyInt(rig.Station.SolarSystemId),
+            new PyReal(12), new PyInt(-1), new PyInt(5), new PyLong(Py.FileTimeFromUnixMs(order.IssuedMs)))));
+        Assert.Equal(13m, Assert.Single((await rig.Book.BookAsync(rig.Station.RegionId, Plex, rig.Now)).Asks).Price);
+        var tax = Assert.Single(await rig.Wallets.JournalAsync(seller), entry => entry.RefTypeId == 194);
+        Assert.Equal(-3m, tax.Amount);
+    }
+
+    [PgFact]
+    public async Task Immediate_sell_in_safe_security_does_not_debit_security_tax()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var seller = await rig.Actor(0m);
+        var seat = await SeatAsync(rig, seller);
+        var stock = await rig.Stock(seller, 15);
+        await rig.Book.SeedNpcAsync([new("bid", Tritanium, true, 1, 15, MarketRules.RangeStation,
+            MarketLocation.From(rig.Station), rig.Now)]);
+
+        Assert.Equal(PyBool.True, await seat.Proxy.PlaceMultiSellOrder(Call(seat.Session, "PlaceMultiSellOrder", 1,
+            new PyList([SellLine(rig, stock, 1, 15)]), PyBool.False, new PyInt(0), PyNone.Instance)));
+
+        var journal = await rig.Wallets.JournalAsync(seller);
+        Assert.Contains(journal, entry => entry.RefTypeId == 2 && entry.Amount == 15m);
+        Assert.DoesNotContain(journal, entry => entry.RefTypeId == 194);
+    }
+
+    [PgFact]
     public async Task Order_history_distinguishes_filled_expired_and_cancelled_orders()
     {
         await using var r = await TradeRig.Create();

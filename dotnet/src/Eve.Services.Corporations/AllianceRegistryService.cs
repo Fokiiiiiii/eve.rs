@@ -888,7 +888,7 @@ private static double RelationshipValue(PyValue value)
     [Method("AddAllianceContact")]
     public async ValueTask<PyValue> AddAllianceContact(ServiceCall call)
     {
-        var (actor,alliance) = await RequireAllianceExecutorDirector(call);
+        var (actor,alliance) = await RequireAllianceExecutorRole(call,CorporationRoles.Diplomat);
         RequireBoundAlliance(call,alliance);
         var contactId = PositiveIntegerId(call.Arg(0));
         var relationship = ContactStanding(call.Arg(1));
@@ -901,7 +901,7 @@ private static double RelationshipValue(PyValue value)
     [Method("EditAllianceContact")]
     public async ValueTask<PyValue> EditAllianceContact(ServiceCall call)
     {
-        var (actor,alliance) = await RequireAllianceExecutorDirector(call);
+        var (actor,alliance) = await RequireAllianceExecutorRole(call,CorporationRoles.Diplomat);
         RequireBoundAlliance(call,alliance);
         var contactId = PositiveIntegerId(call.Arg(0));
         var relationship = ContactStanding(call.Arg(1));

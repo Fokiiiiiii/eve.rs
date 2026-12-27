@@ -27,10 +27,10 @@ internal sealed record ProbeScanProfile(double Strength, double DeviationAu, lon
     private const int SubsystemCategory = 32;
     private const long LaunchedCharge = -1;
 
-    public static ProbeScanProfile Read(DogmaStatic statics, TypeDef probeType, ShipSnapshot? snapshot)
+    public static ProbeScanProfile Read(DogmaStatic statics, TypeDef? probeType, ShipSnapshot? snapshot)
     {
-        var baseStrength = probeType.Attributes.GetValueOrDefault(StrengthAttribute);
-        var baseDeviation = probeType.Attributes.GetValueOrDefault(DeviationAttribute);
+        var baseStrength = probeType?.Attributes.GetValueOrDefault(StrengthAttribute) ?? 0;
+        var baseDeviation = probeType?.Attributes.GetValueOrDefault(DeviationAttribute) ?? 0;
         if (snapshot is null)
             return new(baseStrength, baseDeviation, SpaceProbeScans.DefaultDurationMs, ProbeScanBonuses.Empty);
 
@@ -55,11 +55,12 @@ internal sealed record ProbeScanProfile(double Strength, double DeviationAu, lon
             : new();
 
         // The probe stack can be exhausted or another charge can be loaded by the time Analyze is pressed.
-        world.Add(new DogmaItem(LaunchedCharge, probeType.TypeId, world.CharacterId, world.ShipId, launcher?.FlagId ?? 0));
+        if (probeType is not null)
+            world.Add(new DogmaItem(LaunchedCharge, probeType.TypeId, world.CharacterId, world.ShipId, launcher?.FlagId ?? 0));
         try
         {
-            var strength = world.GetWithModifiersFrom(LaunchedCharge, StrengthAttribute, Applies);
-            var deviation = world.GetWithModifiersFrom(LaunchedCharge, DeviationAttribute, Applies);
+            var strength = probeType is null ? 0 : world.GetWithModifiersFrom(LaunchedCharge, StrengthAttribute, Applies);
+            var deviation = probeType is null ? 0 : world.GetWithModifiersFrom(LaunchedCharge, DeviationAttribute, Applies);
             var duration = (double)SpaceProbeScans.DefaultDurationMs;
             ProbeBonusSources durationBonuses;
             var baseDuration = launcher is null ? 0 : statics.Type(launcher.TypeId)?.Attributes.GetValueOrDefault(DurationAttribute) ?? 0;
@@ -85,7 +86,8 @@ internal sealed record ProbeScanProfile(double Strength, double DeviationAu, lon
         }
         finally
         {
-            world.Remove(LaunchedCharge);
+            if (probeType is not null)
+                world.Remove(LaunchedCharge);
         }
     }
 }

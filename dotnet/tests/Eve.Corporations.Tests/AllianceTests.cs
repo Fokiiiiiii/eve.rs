@@ -79,7 +79,7 @@ public class AllianceTests
     }
 
     [PgFact]
-    public async Task Executor_diplomat_can_remove_alliance_contacts_but_cannot_change_alliance_settings()
+    public async Task Executor_diplomat_can_add_edit_and_remove_alliance_contacts_but_cannot_change_alliance_settings()
     {
         await using var rig = await Rig.CreateAsync();
         var (director,corporation) = await Founder(rig,"Executor","EXEC");
@@ -88,19 +88,34 @@ public class AllianceTests
         var application = await rig.Store.ApplyAsync(member,corporation.Id,"Join");
         await rig.Store.RespondAsync(director,application,6,"","");
         await rig.Store.RespondAsync(member,application,2,"","");
-        await rig.Store.AddAllianceContactAsync(director,alliance.Id,member,5);
         var service = new Eve.Services.Corporations.AllianceRegistryService(rig.Store,rig.Characters,() => rig.Now);
+        var session = new Eve.Services.ClientSession { CharacterId = member };
+        Eve.Services.ServiceCall ContactCall(string method, double standing) => new()
+        {
+            Session = session, Method = method, Args = [new PyLong(member), new PyReal(standing)]
+        };
         var call = new Eve.Services.ServiceCall
         {
-            Session = new Eve.Services.ClientSession { CharacterId=member },
-            Method = "RemoveAllianceContacts",Args = [new PyList([new PyInt(member)])]
+            Session = session,
+            Method = "RemoveAllianceContacts", Args = [new PyList([new PyLong(member)])]
         };
+        await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() =>
+            service.AddAllianceContact(ContactCall("AddAllianceContact", 5)).AsTask());
+        await Assert.ThrowsAsync<CorporationError>(() => rig.Store.AddAllianceContactAsync(member, alliance.Id, member, 5));
+        await rig.Store.AddAllianceContactAsync(director, alliance.Id, member, 5);
+        await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() =>
+            service.EditAllianceContact(ContactCall("EditAllianceContact", -5)).AsTask());
         await Assert.ThrowsAsync<Eve.Services.MachoWrappedException>(() => service.RemoveAllianceContacts(call).AsTask());
         await Assert.ThrowsAsync<CorporationError>(() => rig.Store.RemoveAllianceContactsAsync(member,alliance.Id,[member]));
-        Assert.Single(await rig.Store.AllianceContactsAsync(alliance.Id));
+        Assert.Equal(5, Assert.Single(await rig.Store.AllianceContactsAsync(alliance.Id)).RelationshipId);
 
         var record = (await rig.Store.MemberAsync(member))!;
         await rig.Store.UpdateMemberAsync(director,record with { Masks=record.Masks with { Roles=CorporationRoles.Diplomat } });
+        Assert.IsType<PyNone>(await service.RemoveAllianceContacts(call));
+        Assert.IsType<PyNone>(await service.AddAllianceContact(ContactCall("AddAllianceContact", -2.5)));
+        Assert.Equal(-2.5, Assert.Single(await rig.ReopenStore().AllianceContactsAsync(alliance.Id)).RelationshipId);
+        Assert.IsType<PyNone>(await service.EditAllianceContact(ContactCall("EditAllianceContact", 2.5)));
+        Assert.Equal(2.5, Assert.Single(await rig.ReopenStore().AllianceContactsAsync(alliance.Id)).RelationshipId);
         Assert.IsType<PyNone>(await service.RemoveAllianceContacts(call));
         Assert.Empty(await rig.ReopenStore().AllianceContactsAsync(alliance.Id));
         var update = new Eve.Services.ServiceCall

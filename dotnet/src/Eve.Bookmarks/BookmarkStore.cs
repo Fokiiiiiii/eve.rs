@@ -273,7 +273,8 @@ public sealed partial class BookmarkStore
             var level = RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanView);
             if (folder.IsPersonal)
             {
-                var active = isActive && await ActiveCountAsync(connection, tx, characterId, token) < BookmarkRules.MaxActivePersonalFolders;
+                var active = isActive && (folder.IsActive ||
+                    await ActiveCountAsync(connection, tx, characterId, token) < BookmarkRules.MaxActivePersonalFolders);
                 await Execute(connection, tx, $"UPDATE {_schema}.folders SET known=true, is_active=$2 WHERE folder_id=$1", token, folderId, active);
                 return await OpenedAsync(connection, tx, folder with { IsActive = active }, level, active, token);
             }
@@ -314,7 +315,8 @@ public sealed partial class BookmarkStore
             var level = RequireLevel(folder, characterId, lists ?? AccessLists.Empty, FolderAccess.CanView);
             if (folder.IsPersonal)
             {
-                if (isActive && await ActiveCountAsync(connection, tx, characterId, token) >= BookmarkRules.MaxActivePersonalFolders)
+                if (isActive && !folder.IsActive &&
+                    await ActiveCountAsync(connection, tx, characterId, token) >= BookmarkRules.MaxActivePersonalFolders)
                     throw new BookmarkError("TooManyActiveFolders");
                 await Execute(connection, tx, $"UPDATE {_schema}.folders SET known=true, is_active=$2 WHERE folder_id=$1", token, folderId, isActive);
                 return await OpenedAsync(connection, tx, folder with { IsActive = isActive }, level, isActive, token);

@@ -250,7 +250,7 @@ public sealed class SpaceProbeScans
 
     /// <summary>
     /// <c>RequestScans(probes)</c>: the probes the pilot has idle in the system (the client's dict of probe id to probe) are moved to where they are and scan. Answers
-    /// none when a scan is running or has started. A request without an idle probe must fail before the client marks itself as scanning.
+    /// none when a scan is running or has started. The client sends None for an analysis without active probes.
     /// </summary>
     public async ValueTask<PyValue> RequestScansAsync(ClientSession session, PyValue asking, CancellationToken cancellationToken)
     {
@@ -258,13 +258,21 @@ public sealed class SpaceProbeScans
         {
             return PyNone.Instance;
         }
-        var asked = ReadProbeRequests(asking);
         var now = _nowUnixMs();
         var own = (await _store.LiveOwnedInSystemAsync(character, system, now, cancellationToken)).ToDictionary(record => record.ProbeId);
         if (own.Values.Any(record => record.State == ScanningState))
         {
             return PyNone.Instance;
         }
+        if (asking is PyNone)
+        {
+            var snapshot = await _space.ScanFittingAsync(session, shipId, cancellationToken);
+            var duration = ProbeScanProfile.Read(_statics, null, snapshot).DurationMs;
+            await BeginAsync(new ScanRequest(character, system, shipId, [], [], duration), session, cancellationToken, afterResponse: true);
+            return PyNone.Instance;
+        }
+
+        var asked = ReadProbeRequests(asking);
         var chosen = asked.Keys.Where(id => own.TryGetValue(id, out var record) && record.State == IdleState).OrderBy(id => id).ToList();
         if (chosen.Count == 0)
         {
@@ -334,17 +342,13 @@ public sealed class SpaceProbeScans
     /// <summary>The probes' activity (<c>SetActivityState(probeIDs, active)</c>): an idle probe is made inactive, an inactive one idle again; a probe that scans is left.</summary>
     private async ValueTask<PyValue> SetActivityStateAsync(ClientSession session, PyValue probes, PyValue activity, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } character || _space.SolarSystemOf(session) is not { } system || probes is not PyList and not PyTuple)
-        {
+        if (session.CharacterId is not { } character || _space.ProbeControlSystemOf(session) is not { } system ||
+            activity is not PyBool active)
             return PyNone.Instance;
-        }
-        var active = activity is PyBool { Value: true };
-        var ids = ProbeIds(probes);
-        var own = (await _store.InSystemAsync(system, _nowUnixMs(), cancellationToken)).Where(record => record.CharacterId == character).ToDictionary(record => record.ProbeId);
-        foreach (var id in ids.Where(id => own.TryGetValue(id, out var record) && record.State is IdleState or 0))
-        {
-            await _store.SaveAsync(own[id] with { State = active ? IdleState : 0 }, cancellationToken);
-        }
+
+        var from = active.Value ? 0 : IdleState;
+        var to = active.Value ? IdleState : 0;
+        await _store.ChangeActivityAsync(ProbeIds(probes), character, system, _nowUnixMs(), from, to, cancellationToken);
         return PyNone.Instance;
     }
 
@@ -409,11 +413,12 @@ public sealed class SpaceProbeScans
         }
         var session = ScanSessionOf(request);
         var targets = new List<ScanTargetSite>();
-        if (session is not null)
+        var hasProbes = request.Probes.Length > 0;
+        if (hasProbes && session is not null)
         {
             targets.AddRange(await SimulationTargetsAsync(session, cancellationToken));
         }
-        var signatures = await _sites.SitesInAsync(request.SolarSystemId, cancellationToken);
+        var signatures = hasProbes ? await _sites.SitesInAsync(request.SolarSystemId, cancellationToken) : [];
         targets.AddRange(signatures);
 
         var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
@@ -421,8 +426,11 @@ public sealed class SpaceProbeScans
         {
             return;
         }
-        _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
-            signatures.Select(site => site.TargetId).ToHashSet());
+        if (hasProbes)
+        {
+            _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
+                signatures.Select(site => site.TargetId).ToHashSet());
+        }
         foreach (var found in outcome.Results.Where(result => result.Perfect && signatures.Any(site => site.IsSignature && site.TargetId == result.Id)))
         {
             SignatureResolved?.Invoke(request.CharacterId, request.SolarSystemId, found.Id, found.StrengthAttributeId);

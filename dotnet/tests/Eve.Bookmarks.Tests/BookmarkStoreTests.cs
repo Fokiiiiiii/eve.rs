@@ -57,6 +57,30 @@ public sealed class BookmarkStoreTests
     }
 
     [PgFact]
+    public async Task An_already_active_personal_folder_stays_active_when_the_menu_retries_at_capacity()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var first = Assert.Single((await rig.Store.ActiveAsync(CharacterId)).Folders).Folder.FolderId;
+        var saved = await rig.Store.CreateBookmarkAsync(CharacterId, first, Station, "Saved", "", 0, null);
+        for (var i = 1; i < BookmarkRules.MaxActivePersonalFolders; i++)
+            Assert.True((await rig.Store.AddFolderAsync(CharacterId, true, $"Folder {i}", "")).IsActive);
+        var extra = await rig.Store.AddFolderAsync(CharacterId, true, "Extra", "");
+        Assert.False(extra.IsActive);
+
+        var updated = await rig.Store.SetKnownFolderActiveAsync(CharacterId, first, true);
+        Assert.True(updated.Folder.IsActive);
+        Assert.Equal(saved, Assert.Single(updated.Bookmarks));
+        var reopened = await rig.Store.AddKnownFolderAsync(CharacterId, first, true);
+        Assert.True(reopened.Folder.IsActive);
+        Assert.Equal(saved, Assert.Single(reopened.Bookmarks));
+
+        var error = await Assert.ThrowsAsync<BookmarkError>(() =>
+            rig.Store.SetKnownFolderActiveAsync(CharacterId, extra.Folder.FolderId, true));
+        Assert.Equal("TooManyActiveFolders", error.Code);
+        Assert.Equal(BookmarkRules.MaxActivePersonalFolders, (await rig.Store.ActiveAsync(CharacterId)).Folders.Count);
+    }
+
+    [PgFact]
     public async Task A_shared_folder_without_an_admin_list_is_refused()
     {
         await using var rig = await Rig.CreateAsync();

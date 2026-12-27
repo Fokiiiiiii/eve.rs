@@ -694,26 +694,79 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
-    public async Task Analyze_without_an_idle_probe_refuses_before_the_client_marks_a_scan_and_allows_retry()
+    public async Task Probe_activity_menu_changes_only_the_selected_live_owned_probes()
     {
         await using var rig = await Rig.CreateAsync();
         var (session, _, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
-        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
-        var probe = (await rig.Probes.GetAsync(Assert.Single(Placed(rig)).ProbeId))!;
-        await rig.Probes.SaveAsync(probe with { State = 0 });
-        Events.Of(session);
+        await rig.Space.LaunchAsync(session, launcher, 4, CancellationToken.None);
+        var placed = Placed(rig);
+        var selected = (await rig.Probes.GetAsync(placed[0].ProbeId))!;
+        var unselected = (await rig.Probes.GetAsync(placed[1].ProbeId))!;
+        var expired = (await rig.Probes.GetAsync(placed[2].ProbeId))! with { ExpiresAtMs = rig.Now };
+        var scanning = (await rig.Probes.GetAsync(placed[3].ProbeId))! with { State = 4 };
+        var foreign = scanning with { ProbeId = ProbeBase + 100, CharacterId = selected.CharacterId + 1, State = 1 };
+        await rig.Probes.SaveManyAsync([expired, scanning, foreign]);
 
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.ProbeScans.RequestScansAsync(session, PyNone.Instance, CancellationToken.None).AsTask());
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-        Assert.Equal(0, (await rig.Probes.GetAsync(probe.ProbeId))!.State);
-        session.RunAfterResponse();
+        var ids = new PyList([new PyLong(selected.ProbeId), new PyLong(expired.ProbeId),
+            new PyLong(scanning.ProbeId), new PyLong(foreign.ProbeId)]);
+        ValueTask<PyValue> SetActivity(PyBool active) => rig.ProbeScans.HandleAsync("SetActivityState", new Eve.Services.ServiceCall
+        {
+            Method = "SetActivityState",
+            Args = [ids, active],
+            Session = session,
+            Cancellation = CancellationToken.None,
+        });
+
+        Assert.Equal(PyNone.Instance, await SetActivity(PyBool.False));
+        Assert.Equal(PyNone.Instance, await SetActivity(PyBool.False));
+        Assert.Equal(0, (await rig.Probes.GetAsync(selected.ProbeId))!.State);
+        Assert.Equal(1, (await rig.Probes.GetAsync(unselected.ProbeId))!.State);
+        Assert.Equal(1, (await rig.Probes.GetAsync(expired.ProbeId))!.State);
+        Assert.Equal(4, (await rig.Probes.GetAsync(scanning.ProbeId))!.State);
+        Assert.Equal(1, (await rig.Probes.GetAsync(foreign.ProbeId))!.State);
+
+        Assert.Equal(PyNone.Instance, await SetActivity(PyBool.True));
+        Assert.Equal(1, (await rig.Probes.GetAsync(selected.ProbeId))!.State);
+        Assert.Equal(4, (await rig.Probes.GetAsync(scanning.ProbeId))!.State);
+    }
+
+    [PgFact]
+    public async Task Analyze_without_probes_completes_the_client_scan_and_allows_a_probe_scan_afterward()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, launcher) = await LauncherInSpaceAsync(rig, probes: 8);
+        rig.Sim.ScanTargetsAnswer = [ProbeFrigate(ShipInSystem, [3_000.0, 0, -4_000.0])];
+
+        Assert.Equal(PyNone.Instance, await rig.ProbeScans.HandleAsync("RequestScans", new Eve.Services.ServiceCall
+        {
+            Method = "RequestScans",
+            Args = [PyNone.Instance],
+            Session = session,
+            Cancellation = CancellationToken.None,
+        }));
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        session.RunAfterResponse();
+        var started = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        Assert.Empty(Assert.IsType<PyDict>(started.Args[2]).Entries);
+        var duration = Events.Number(started.Args[1]);
+        var profile = (await rig.Space.Probes!.ReadScanProfilesAsync(session, character.ShipId, [CoreProbe], CancellationToken.None))[CoreProbe];
+        Assert.Equal(profile.DurationMs, duration);
+        Assert.True(duration > 0);
 
-        await rig.Probes.SaveAsync(probe);
+        rig.Now += duration - 1;
+        await rig.Scheduler.RunDueAsync();
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnSystemScanStopped");
+        rig.Now++;
+        await rig.Scheduler.RunDueAsync();
+        var stopped = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStopped");
+        Assert.All(stopped.Args, arg => Assert.Empty(Assert.IsType<PyList>(arg).Items));
+
+        await rig.Space.LaunchAsync(session, launcher, 1, CancellationToken.None);
+        var probe = Assert.Single(Placed(rig));
         await rig.ProbeScans.RequestScansAsync(session, ScanRequest((probe.ProbeId, probe.Position.ToArray(), 1)), CancellationToken.None);
         session.RunAfterResponse();
-        Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        var probeScan = Assert.Single(Events.Of(session), e => e.Name == "OnSystemScanStarted");
+        Assert.Single(Assert.IsType<PyDict>(probeScan.Args[2]).Entries);
     }
 
     [PgFact]

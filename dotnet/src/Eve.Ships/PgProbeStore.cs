@@ -177,6 +177,23 @@ public sealed class PgProbeStore
         return records;
     }
 
+    /// <summary>Changes only live probes in the expected state, without rewriting their geometry or recreating removed probes.</summary>
+    public async Task ChangeActivityAsync(IReadOnlyList<long> probeIds, long characterId, int solarSystemId,
+        long nowMs, int fromState, int toState, CancellationToken cancellationToken)
+    {
+        if (probeIds.Count == 0)
+            return;
+
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.scan_probes SET state = $6
+            WHERE probe_id = ANY($1) AND character_id = $2 AND solar_system_id = $3 AND expires_at_ms > $4 AND state = $5
+            """, connection);
+        foreach (var value in new object[] { probeIds.ToArray(), characterId, solarSystemId, nowMs, fromState, toState })
+            command.Parameters.Add(new NpgsqlParameter { Value = value });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     /// <summary>The probes in a system that are still in their life at <paramref name="nowMs"/> (the balls to put back in space after a restart).</summary>
     public async Task<IReadOnlyList<ScanProbeRecord>> InSystemAsync(int solarSystemId, long nowMs, CancellationToken cancellationToken = default)
     {

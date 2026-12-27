@@ -822,7 +822,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         ValidateAllianceContact(alliance,contact,relationshipId);
         return WriteAsync(async (connection,tx) =>
         {
-            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token);
+            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token,CorporationRoles.Diplomat);
             await using var command = Command(connection,tx,$"INSERT INTO {_schema}.alliance_contacts (alliance_id,contact_id,relationship_id) VALUES ($1,$2,$3) ON CONFLICT (alliance_id,contact_id) DO UPDATE SET relationship_id=EXCLUDED.relationship_id",alliance,contact,relationshipId);
             await command.ExecuteNonQueryAsync(token);
             return true;
@@ -834,7 +834,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         ValidateAllianceContact(alliance,contact,relationshipId);
         return WriteAsync(async (connection,tx) =>
         {
-            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token);
+            await RequireAllianceExecutorAsync(connection,tx,actor,alliance,token,CorporationRoles.Diplomat);
             await using var command = Command(connection,tx,$"UPDATE {_schema}.alliance_contacts SET relationship_id=$3 WHERE alliance_id=$1 AND contact_id=$2",alliance,contact,relationshipId);
             if (await command.ExecuteNonQueryAsync(token) == 0) throw new CorporationError("ALLIANCE_CONTACT_NOT_FOUND");
             return true;

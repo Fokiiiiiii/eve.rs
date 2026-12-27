@@ -2408,10 +2408,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         foreach (var changed in changes)
             await SendDockedMoveAsync(call.Session, characterId, changed, office);
 
-        if (confirmationItemIds.Count == 1)
-            throw MachoErrors.ThrowUserError("ConfirmRepackageSomethingWithUpgrades");
-        if (confirmationItemIds.Count > 1)
+        if (confirmationItemIds.Count > 0)
         {
+            // The client retries the whole batch for this confirmation. A preflight leaves every item untouched.
+            if (confirmationItemIds.Count == 1 || changes.Count == 0)
+                throw MachoErrors.ThrowUserError("ConfirmRepackageSomethingWithUpgrades");
+
             throw MachoErrors.ThrowUserError(
                 "ConfirmRepackageMultipleItemsWithUpgrades",
                 ("itemIDs", new PyList([.. confirmationItemIds.Select(InventoryWire.Id)])));

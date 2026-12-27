@@ -65,6 +65,7 @@ public sealed class RepackagingHostWireTests
 
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             long characterId;
+            long activeShip;
             long[] stackIds;
             long damagedModule;
             long cleanModule;
@@ -75,7 +76,7 @@ public sealed class RepackagingHostWireTests
                 characterId = await characters.InsertAsync(connection, transaction, new NewCharacter(1,
                     $"Repackaging Pilot {Guid.NewGuid():N}", 0, 1, 1, 1, 11, 1376, 0, null,
                     stationId, 30000142, 20000142, 10000001, null, null));
-                var activeShip = await items.CreateAsync(connection, transaction,
+                activeShip = await items.CreateAsync(connection, transaction,
                     new NewItem(shipTypeId, characterId, stationId, ItemFlags.Hangar, 1, Singleton: true));
                 await characters.SetShipAsync(connection, transaction, characterId, activeShip);
                 stackIds =
@@ -104,11 +105,12 @@ public sealed class RepackagingHostWireTests
             session.Set("stationid", new PyInt(stationId));
             var dispatcher = new PacketDispatcher(registry, () => now);
 
-            async Task Repackage(long itemId, bool includeDestroyable, string name)
+            async Task Repackage(long itemId, bool includeDestroyable, string name, long locationId = stationId,
+                bool unloadsContents = false)
             {
                 var before = capture.Packets.Count;
-                var request = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stationId), Py.List(
-                    Py.Tuple(new PyLong(itemId), new PyLong(stationId))))]);
+                var request = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(locationId), Py.List(
+                    Py.Tuple(new PyLong(itemId), new PyLong(locationId))))]);
                 var extra = includeDestroyable
                     ? new[] { new KeyValuePair<PyValue, PyValue>(new PyStr("destroyable"), PyBool.True) }
                     : [];
@@ -123,7 +125,10 @@ public sealed class RepackagingHostWireTests
                     Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(response.Args).Items[4]).Items)).Decoded);
                 var notifications = capture.Packets.Skip(before).Take(responseIndex - before)
                     .Select(NotificationName).OfType<string>().ToArray();
-                Assert.Equal(["OnItemChange"], notifications);
+                if (unloadsContents)
+                    Assert.Equal(["OnItemsChanged", "OnItemChange"], notifications);
+                else
+                    Assert.Equal(["OnItemChange"], notifications);
                 Assert.False((await items.GetAsync(itemId))!.Singleton);
                 Assert.Equal(1, (await items.GetAsync(itemId))!.Quantity);
             }
@@ -138,16 +143,7 @@ public sealed class RepackagingHostWireTests
                 var request = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(stationId),
                     new PyList([.. ids.Select(id => Py.Tuple(new PyLong(id), new PyLong(stationId)))]))]);
                 Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("itemsByStation", request, []), session));
-                var response = Assert.IsType<MachoPacket>(MachoPacket.Decode(capture.Packets[^1]));
-                Assert.Equal(MachoMessage.ErrorResponse, response.Type);
-                var envelope = Assert.IsType<PyTuple>(response.Payload);
-                var wrapped = Assert.IsType<PyTuple>(envelope.Items[2]);
-                var error = Assert.IsType<PyObjectEx>(Assert.IsType<PySubStream>(wrapped.Items[0]).Decoded);
-                var header = Assert.IsType<PyTuple>(error.Header);
-                Assert.Equal(new PyToken(MachoErrors.UserErrorClass), header.Items[0]);
-                var args = Assert.IsType<PyTuple>(header.Items[1]);
-                Assert.Equal(new PyStr("CantRepackageDamagedItem"), args.Items[0]);
-                Assert.Empty(Assert.IsType<PyDict>(args.Items[1]).Entries);
+                AssertUserError(capture.Packets[^1], "CantRepackageDamagedItem");
                 var sent = capture.Packets.Skip(before).SkipLast(1).ToArray();
                 if (ids.Length == 1)
                     Assert.Empty(sent);
@@ -162,6 +158,66 @@ public sealed class RepackagingHostWireTests
             var packagedModule = (await items.GetAsync(cleanModule))!;
             Assert.False(packagedModule.Singleton);
             Assert.Equal(1, packagedModule.Quantity);
+
+            const long structureId = 1_990_400_001;
+            long structureModule;
+            long structureShip;
+            long shipCargo;
+            long[] upgradeBatch;
+            long[] fittedRigs;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await characters.SetStructureAsync(connection, transaction, characterId, structureId);
+                await items.MoveAsync(connection, transaction, activeShip,
+                    structureId, ItemFlags.Hangar);
+                structureModule = await items.CreateAsync(connection, transaction,
+                    new NewItem(moduleTypeId, characterId, structureId, ItemFlags.Hangar, 1, Singleton: true));
+                structureShip = await items.CreateAsync(connection, transaction,
+                    new NewItem(shipTypeId, characterId, structureId, ItemFlags.Hangar, 1, Singleton: true));
+                shipCargo = await items.CreateAsync(connection, transaction,
+                    new NewItem(stackTypeId, characterId, structureShip, ItemFlags.Cargo, 1));
+                upgradeBatch = [
+                    await items.CreateAsync(connection, transaction,
+                        new NewItem(moduleTypeId, characterId, structureId, ItemFlags.Hangar, 1, Singleton: true)),
+                    await items.CreateAsync(connection, transaction,
+                        new NewItem(shipTypeId, characterId, structureId, ItemFlags.Hangar, 1, Singleton: true)),
+                    await items.CreateAsync(connection, transaction,
+                        new NewItem(shipTypeId, characterId, structureId, ItemFlags.Hangar, 1, Singleton: true)),
+                ];
+                fittedRigs = new long[2];
+                for (var i = 0; i < fittedRigs.Length; i++)
+                {
+                    fittedRigs[i] = await items.CreateAsync(connection, transaction,
+                        new NewItem(moduleTypeId, characterId, upgradeBatch[i + 1],
+                            Slots.FirstFlag(SlotFamily.Rig), 1, Singleton: true));
+                }
+                await transaction.CommitAsync();
+            }
+
+            session.Set("stationid", PyNone.Instance);
+            session.Set("structureid", new PyLong(structureId));
+            await Repackage(structureModule, false, "itemsByStation", structureId);
+            await Repackage(structureShip, false, "itemsByStation", structureId, unloadsContents: true);
+            var unloadedCargo = (await items.GetAsync(shipCargo))!;
+            Assert.Equal(structureId, unloadedCargo.LocationId);
+            Assert.Equal(ItemFlags.Hangar, unloadedCargo.Flag);
+
+            var upgradeRequest = new PyDict([new KeyValuePair<PyValue, PyValue>(new PyLong(structureId),
+                new PyList([.. upgradeBatch.Select(id => Py.Tuple(new PyLong(id), new PyLong(structureId)))]))]);
+            var beforeConfirmation = capture.Packets.Count;
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("itemsByStation", upgradeRequest, []), session));
+            AssertUserError(Assert.Single(capture.Packets.Skip(beforeConfirmation)), "ConfirmRepackageSomethingWithUpgrades");
+            foreach (var id in upgradeBatch)
+                Assert.True((await items.GetAsync(id))!.Singleton);
+
+            Assert.True(await dispatcher.DispatchAsync(ClientCallPacket("itemsByStation", upgradeRequest,
+                [new(new PyStr("destroyable"), PyBool.True)]), session));
+            Assert.Equal(MachoMessage.CallRsp, Assert.IsType<MachoPacket>(MachoPacket.Decode(capture.Packets[^1])).Type);
+            foreach (var id in upgradeBatch)
+                Assert.False((await items.GetAsync(id))!.Singleton);
+            foreach (var id in fittedRigs)
+                Assert.Null(await items.GetAsync(id));
         }
         finally
         {
@@ -171,6 +227,20 @@ public sealed class RepackagingHostWireTests
                 await command.ExecuteNonQueryAsync();
             }
         }
+    }
+
+    private static void AssertUserError(PyValue packet, string key)
+    {
+        var response = Assert.IsType<MachoPacket>(MachoPacket.Decode(packet));
+        Assert.Equal(MachoMessage.ErrorResponse, response.Type);
+        var envelope = Assert.IsType<PyTuple>(response.Payload);
+        var wrapped = Assert.IsType<PyTuple>(envelope.Items[2]);
+        var error = Assert.IsType<PyObjectEx>(Assert.IsType<PySubStream>(wrapped.Items[0]).Decoded);
+        var header = Assert.IsType<PyTuple>(error.Header);
+        Assert.Equal(new PyToken(MachoErrors.UserErrorClass), header.Items[0]);
+        var args = Assert.IsType<PyTuple>(header.Items[1]);
+        Assert.Equal(new PyStr(key), args.Items[0]);
+        Assert.Empty(Assert.IsType<PyDict>(args.Items[1]).Entries);
     }
 
     private sealed class Capture : IPacketSink

@@ -734,7 +734,7 @@ public sealed partial class CharacterShips(
             [.. ShipChanges(shipId, before, world.Attributes(shipId))]);
     }
 
-    /// <summary>Repackages eligible items in the active station hangar.</summary>
+    /// <summary>Repackages eligible items at the character's current docked location.</summary>
     public async Task<(IReadOnlyList<ShipChanged> Changes, IReadOnlyList<long> ConfirmationItemIds, bool HasDamagedItem)> RepackageItemsAsync(
         long characterId,
         IReadOnlyList<RepackageItemRequest> requests,
@@ -743,7 +743,7 @@ public sealed partial class CharacterShips(
     {
         if (characterId <= 0 || requests.Count == 0) return ([], [], false);
         var active = await LoadAsync(characterId, cancellationToken);
-        if (active is null || active.Character.StationId <= 0) return ([], [], false);
+        if (active is null || (active.Character.StructureId ?? active.Character.StationId) <= 0) return ([], [], false);
         var unique = requests.Where(request => request.ItemId > 0).DistinctBy(request => request.ItemId).ToArray();
 
         if (!destroyable)
@@ -774,11 +774,11 @@ public sealed partial class CharacterShips(
         RepackageItemRequest request,
         CancellationToken cancellationToken)
     {
-        var stationId = active.Character.StationId;
-        if (request.StationId != stationId || request.OwnerId != characterId
-            || request.LocationId != stationId || request.Flag != ItemFlags.Hangar
+        var dockedLocationId = active.Character.StructureId ?? active.Character.StationId;
+        if (request.StationId != dockedLocationId || request.OwnerId != characterId
+            || request.LocationId != dockedLocationId || request.Flag != ItemFlags.Hangar
             || await items.GetAsync(request.ItemId, cancellationToken) is not { } item
-            || item.OwnerId != characterId || item.LocationId != stationId
+            || item.OwnerId != characterId || item.LocationId != dockedLocationId
             || item.Flag != ItemFlags.Hangar || !item.Singleton || item.Id == active.Ship.Id)
             return false;
 
@@ -807,7 +807,8 @@ public sealed partial class CharacterShips(
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         var active = await LoadAsync(characterId, cancellationToken);
-        if (active is null || active.Character.StationId <= 0 || request.StationId != active.Character.StationId)
+        if (active is null || (active.Character.StructureId ?? active.Character.StationId) is not (> 0 and var dockedLocationId)
+            || request.StationId != dockedLocationId)
             return (null, false, false);
 
         var item = await items.LockAndGetAsync(connection, transaction, request.ItemId, cancellationToken);
@@ -900,9 +901,9 @@ public sealed partial class CharacterShips(
             else
             {
                 await items.MoveAsync(connection, transaction, content.Id,
-                    active.Character.StationId, ItemFlags.Hangar, cancellationToken);
+                    dockedLocationId, ItemFlags.Hangar, cancellationToken);
                 movedItems.Add(new ItemMoved(
-                    content with { OwnerId = characterId, LocationId = active.Character.StationId, Flag = ItemFlags.Hangar },
+                    content with { OwnerId = characterId, LocationId = dockedLocationId, Flag = ItemFlags.Hangar },
                     content.LocationId,
                     content.Flag));
             }

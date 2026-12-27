@@ -190,6 +190,18 @@ public sealed partial class CharacterHostTests
             var shipId = await GiveItemAsync(rig, character, 587, systemId, CharacterShips.InSpaceFlag, singleton: true);
             await SetShipAsync(rig, character, shipId);
             var pilot = await rig.Characters.GetAsync(character) ?? throw new InvalidOperationException("Character was not persisted.");
+            // Character creation writes this relation; the structure's docking access reads it.
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var membership = new NpgsqlCommand(
+                $"INSERT INTO {rig.RelationsSchema}.relations(kind, subject, object, value, attrs, since_ms, until_ms, updated_ms) " +
+                "VALUES ($1, $2, $3, 1, '{}'::jsonb, $4, NULL, $4)", connection))
+            {
+                membership.Parameters.AddWithValue(Eve.Relations.RelationKinds.CorporationMember.Name);
+                membership.Parameters.AddWithValue(character);
+                membership.Parameters.AddWithValue(pilot.CorporationId);
+                membership.Parameters.AddWithValue(rig.NowUnixMs);
+                await membership.ExecuteNonQueryAsync();
+            }
             var shipType = await new ItemTypeCatalog(new SdeReader(rig.Source)).GetAsync(587)
                 ?? throw new InvalidOperationException("The SDE has no type 587.");
             var shipRadius = (await new SdeReader(rig.Source).ReadAsync("types", [587])).Single().Doc

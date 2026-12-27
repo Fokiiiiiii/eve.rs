@@ -1620,7 +1620,10 @@ public sealed partial class InvBrokerService(
                 throw MachoErrors.ThrowUserError("CrpAccessDenied",
                     ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/InsufficientRoles"))));
         }
-        if (!isShip && !isDockedContainer)
+        var isSpaceContainer = owner == character
+            && item is { TypeId: CharacterShips.CargoContainerTypeId, Flag: ItemFlags.InSpace, Singleton: true }
+            && space?.SolarSystemOf(call.Session) is { } system && item.LocationId == system;
+        if (!isShip && !isDockedContainer && !isSpaceContainer)
             return None;
 
         var rawLabel = call.Arg(1) is PyNone ? null : JsSemantics.StringValue(call.Arg(1));
@@ -1642,8 +1645,13 @@ public sealed partial class InvBrokerService(
         call.Session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"),
             new PyList([InventoryWire.Id(updated.Id), new PyStr(updated.CustomName!), PyNone.Instance,
                 new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
-        if (isShip && space is not null && space.IsInSpace(call.Session))
-            await space.RefreshShipNameAsync(call.Session, updated.Id, call.Cancellation);
+        if (space is not null)
+        {
+            if (isShip && space.IsInSpace(call.Session))
+                await space.RefreshShipNameAsync(call.Session, updated.Id, call.Cancellation);
+            else if (isSpaceContainer)
+                await space.RefreshContainerNameAsync(updated.Id, updated.CustomName!);
+        }
         return None;
     }
 

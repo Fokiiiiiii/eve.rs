@@ -161,6 +161,38 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Renaming_a_jettisoned_can_updates_the_location_and_the_space_slim_item()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        await JettisonAsync(flying, flying.Stack);
+        var can = Assert.Single(rig.Sim.Heard.OfType<SimPlaceContainer>()).ContainerId;
+        var heard = rig.Sim.Heard.Count;
+        Events.Of(flying.Session);
+
+        const string label = "Salvage supplies";
+        Assert.IsType<PyNone>(await rig.InventoryCallAsync(flying.Session, "SetLabel", null,
+            [InventoryWire.Id(can), new PyStr(label)]));
+
+        Assert.Equal(label, (await rig.Items.GetAsync(can))!.CustomName);
+        var changed = Assert.Single(Events.Of(flying.Session), e => e.Name == "OnCfgDataChanged");
+        Assert.Equal("evelocations", JsSemantics.StringValue(changed.Args[0]));
+        var notified = Assert.IsType<PyList>(changed.Args[1]).Items;
+        Assert.Equal((can, label), (Events.Number(notified[0]), JsSemantics.StringValue(notified[1])));
+        Assert.Equal(new SimSetSlimField(can, "name", new SimSlimText(label)),
+            Assert.Single(rig.Sim.Heard.Skip(heard).OfType<SimSetSlimField>()));
+
+        var config = new Eve.Services.CharacterInfo.ConfigService(null!, null!, rig.Stations, rig.Systems,
+            items: rig.Items, dogma: rig.Statics);
+        var locations = Events.Items(await config.GetMultiLocationsEx(new ServiceCall
+        {
+            Session = flying.Session, Method = "GetMultiLocationsEx", Args = [new PyList([InventoryWire.Id(can)])],
+        }));
+        var fetched = Events.Items(Assert.Single(Events.Items(locations[1])));
+        Assert.Equal((can, label), (Events.Number(fetched[0]), JsSemantics.StringValue(fetched[1])));
+    }
+
+    [PgFact]
     public async Task A_second_can_is_not_made_for_three_minutes_and_the_pilot_is_told_how_long_is_left()
     {
         await using var rig = await Rig.CreateAsync();

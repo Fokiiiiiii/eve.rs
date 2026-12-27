@@ -2360,6 +2360,12 @@ impl Sim {
                         .map(|(scene, session)| scene.set_ship_logos(session, value, now))
                         .unwrap_or_default()
                 } else if recipient.is_none()
+                    && name == "name"
+                    && let crate::link::SlimValue::Text(label) = &value
+                    && let Some(scene) = self.scenes.values_mut().find(|scene| scene.wreck(item_id).is_some())
+                {
+                    scene.rename_container(item_id, label, now)
+                } else if recipient.is_none()
                     && let Some(scene) =
                         self.scenes.values_mut().find(|scene| scene.wormhole_index(item_id).is_some())
                 {

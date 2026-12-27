@@ -681,6 +681,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             ? _space.RefreshShipAsync(session, cancellationToken)
             : Task.CompletedTask;
 
+    public async Task RefreshContainerNameAsync(long itemId, string name)
+    {
+        if (!await _sim.QueueOneWayAsync(new SimSetSlimField(itemId, "name", new SimSlimText(name))))
+            _log?.Invoke($"the scene was not told the new name of cargo container {itemId}");
+    }
+
     /// <summary>
     /// What the client is told of a batch that was taken from a can or a wreck (recorded: <c>loot.json</c>): each stack that moved (<c>OnItemsChanged</c>, to the character, with no place for the
     /// loot window), the scene's word for each of them of what is in the container now, the single <c>OnClientEvent_MoveFromCargoToHangar</c>, and when nothing is left the single

@@ -79,6 +79,10 @@ public interface ISpaceContainers
     /// <summary>Refreshes an active ship's presentation from committed inventory after its location-name notification.</summary>
     Task RefreshShipNameAsync(ClientSession session, long itemId, CancellationToken cancellationToken) => Task.CompletedTask;
 
+    /// <summary>Refreshes a floating cargo container's slim name after its inventory name is committed.</summary>
+    Task RefreshContainerNameAsync(long itemId, string name) =>
+        throw new NotSupportedException("Space container name updates are unavailable.");
+
     /// <summary>Abandons loot rights for owned cans or wrecks without moving their contents.</summary>
     Task AbandonLootAsync(ClientSession session, IReadOnlyList<long> containerIds, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This space container service cannot abandon loot.");

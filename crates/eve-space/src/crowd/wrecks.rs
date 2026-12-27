@@ -176,6 +176,15 @@ impl Scene {
         out
     }
 
+    pub(crate) fn rename_container(&mut self, item_id: i64, name: &str, now: i64) -> Vec<Out> {
+        let Some(container) = self.wrecks.get_mut(&item_id) else { return Vec::new() };
+        if !container.is_container() || container.kind.name == name {
+            return Vec::new();
+        }
+        name.clone_into(&mut container.kind.name);
+        self.change_wreck(item_id, None, None, now)
+    }
+
     /// What is in a wreck or a can changed: its slim item is told again to whoever has it in view.
     pub fn change_wreck(
         &mut self,

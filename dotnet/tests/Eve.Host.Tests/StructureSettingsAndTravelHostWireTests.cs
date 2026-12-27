@@ -123,9 +123,8 @@ public partial class HostServerTests
             Packets.CallWithKwargs(open, ++callId, "structureJumpBridgeMgr", "CmdJumpThroughStructureStargate",
                 Py.Tuple(new PyInt(structureId)), kwargs))));
         var travelRefusal = Assert.IsType<Send>(await front.ReceiveAsync());
-        Assert.Equal(MachoMessage.ErrorResponse,
-            Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(travelRefusal.Payload))).Type);
-        Assert.Contains("CustomNotify", System.Text.Encoding.ASCII.GetString(travelRefusal.Payload.Span));
+        AssertWrappedError(travelRefusal, MachoErrors.RuntimeErrorClass,
+            "structureJumpBridgeMgr.CmdJumpThroughStructureStargate");
 
         Assert.Equal(PyBool.True, await Call(
             "structureSettings", "CharacterCheckService",

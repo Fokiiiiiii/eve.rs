@@ -307,7 +307,7 @@ public sealed class StructureDeliveryBackendTests
         await fixture.CreateStructureAsync("Astrahus");
         fixture.Session.Set("structureid", new PyLong(StructureID));
         var item = await fixture.GiveAsync("Tritanium", fixture.ActorID, StructureID, ItemFlags.Hangar);
-        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Backend(withInbox: false).DeliverAsync(fixture.Call("Deliver"), StructureID, fixture.RecipientID, [item]).AsTask());
         await AssertItemAsync(fixture, item, fixture.ActorID, StructureID, ItemFlags.Hangar);
         Assert.Empty(await fixture.InboxRowsAsync(fixture.RecipientID));

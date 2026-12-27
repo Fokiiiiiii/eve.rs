@@ -39,15 +39,15 @@ public sealed class RedeemUserSvcCompatibilityTests
         Assert.Equal(new PyStr("capsuleer"), await Call(service, session, "GetUserName"));
         Assert.Equal(new PyStr("issued-token"), await Call(service, session, "GetUserToken"));
 
-        // Without an MCT store, queue reads are empty and activation returns the client-facing user error.
+        // Without an MCT store, queue reads are empty and activation fails internally.
         Assert.Empty(Assert.IsType<PyDict>(await Call(service, session, "GetMultiCharactersTrainingSlots")).Entries);
         Assert.Empty(Assert.IsType<PyList>(await Call(service, session, "GetUpdatedMultiCharacterTraining")).Items);
-        var soulboundRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        var soulboundRefusal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Call(service, session, "ActivateSoulboundMultiTraining"));
-        Assert.Equal(MachoErrors.UserErrorClass, soulboundRefusal.Error.ClassName);
-        var regularRefusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        Assert.Equal("The multiple character training provider is missing.", soulboundRefusal.Message);
+        var regularRefusal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Call(service, session, "ActivateMultiTraining"));
-        Assert.Equal(MachoErrors.UserErrorClass, regularRefusal.Error.ClassName);
+        Assert.Equal("The multiple character training provider is missing.", regularRefusal.Message);
         Assert.Empty(Assert.IsType<PyDict>(await Call(service, session, "GetMultiCharactersTrainingSlots")).Entries);
 
         Assert.Same(PyBool.True, await Call(service, session, "CastUpvote"));

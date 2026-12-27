@@ -52,7 +52,8 @@ public sealed class StructureTravelRpcTests
             Session = new ClientSession(),
         };
 
-        await Assert.ThrowsAsync<MachoWrappedException>(async () => await service.CallAsync(call));
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () => await service.CallAsync(call));
+        Assert.Equal("The structure travel provider is missing.", unavailable.Message);
     }
 
     [Fact]

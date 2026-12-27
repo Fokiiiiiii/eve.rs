@@ -317,7 +317,7 @@ public class ControlTowerHostTests
         Assert.Equal(message, refused.Error.UserErrorMessage);
         var arguments = (PyTuple)((PyTuple)((PyObjectEx)refused.Error.Payload).Header).Items[1];
         var item = Assert.Single(((PyDict)arguments.Items[1]).Entries);
-        Assert.Equal(new PyStr("item"), item.Key);
+        Assert.True(Assert.IsType<PyBytes>(item.Key).Value.Span.SequenceEqual("item"u8));
         Assert.Equal(new PyValue[] { new PyInt(4), new PyInt(batteryTypeId) }, ((PyTuple)item.Value).Items);
     }
 

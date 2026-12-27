@@ -82,31 +82,31 @@ public sealed class BountyProxyKillRightServiceTests
         Assert.All(methods, method => Assert.True(service.HasMethod(method), method));
         Assert.False(service.HasMethod("GetKillRights"));
 
-        async Task AssertCustomNotify(string method, params PyValue[] args)
-        {
-            var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(method, args)).AsTask());
-            Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-        }
+        Task AssertMissingProvider(string method, params PyValue[] args) =>
+            Assert.ThrowsAsync<InvalidOperationException>(() => service.CallAsync(Call(method, args)).AsTask());
 
-        await AssertCustomNotify("AddToBounty", new PyInt(90_000_001), new PyLong(1_000_000));
-        await AssertCustomNotify("GetBounties", new PyList([new PyLong(90_000_001)]));
-        await AssertCustomNotify("GetBountiesAndKillRights",
+        await AssertMissingProvider("AddToBounty", new PyInt(90_000_001), new PyLong(1_000_000));
+        await AssertMissingProvider("GetBounties", new PyList([new PyLong(90_000_001)]));
+        await AssertMissingProvider("GetBountiesAndKillRights",
             new PyList([new PyInt(90_000_001)]), new PyList([new PyLong(90_000_001)]));
-        await AssertCustomNotify("GetMyBounties");
-        await AssertCustomNotify("GetMyKillRights");
-        await AssertCustomNotify("GetKillRightsOnCharacters", new PyList([new PyLong(90_000_001)]));
-        await AssertCustomNotify("SellKillRight", new PyLong(1), new PyReal(10), PyNone.Instance);
-        await AssertCustomNotify("CancelSellKillRight", new PyLong(1), new PyInt(90_000_001));
-        await AssertCustomNotify("GetTopPilotBounties", new PyInt(0));
-        await AssertCustomNotify("GetTopCorpBounties", new PyInt(0));
-        await AssertCustomNotify("GetTopAllianceBounties", new PyInt(0));
-        await AssertCustomNotify("GetTopPilotBountyHunters", new PyInt(0));
-        await AssertCustomNotify("GetTopCorporationBountyHunters", new PyInt(0));
-        await AssertCustomNotify("GetTopAllianceBountyHunters", new PyInt(0));
-        await AssertCustomNotify("SearchCharBounties", new PyLong(90_000_001));
-        await AssertCustomNotify("SearchCorpBounties", new PyLong(98_000_001));
-        await AssertCustomNotify("SearchAllianceBounties", new PyLong(99_000_001));
-        await AssertCustomNotify("GMReimburseBounties");
-        await AssertCustomNotify("GMClearBountyCache");
+        await AssertMissingProvider("GetMyBounties");
+        await AssertMissingProvider("GetMyKillRights");
+        await AssertMissingProvider("GetKillRightsOnCharacters", new PyList([new PyLong(90_000_001)]));
+        await AssertMissingProvider("SellKillRight", new PyLong(1), new PyReal(10), PyNone.Instance);
+        await AssertMissingProvider("CancelSellKillRight", new PyLong(1), new PyInt(90_000_001));
+        await AssertMissingProvider("GetTopPilotBounties", new PyInt(0));
+        await AssertMissingProvider("GetTopCorpBounties", new PyInt(0));
+        await AssertMissingProvider("GetTopAllianceBounties", new PyInt(0));
+        await AssertMissingProvider("GetTopPilotBountyHunters", new PyInt(0));
+        await AssertMissingProvider("GetTopCorporationBountyHunters", new PyInt(0));
+        await AssertMissingProvider("GetTopAllianceBountyHunters", new PyInt(0));
+        await AssertMissingProvider("SearchCharBounties", new PyLong(90_000_001));
+        await AssertMissingProvider("SearchCorpBounties", new PyLong(98_000_001));
+        await AssertMissingProvider("SearchAllianceBounties", new PyLong(99_000_001));
+        foreach (var method in new[] { "GMReimburseBounties", "GMClearBountyCache" })
+        {
+            var unsupported = await Assert.ThrowsAsync<NotSupportedException>(() => service.CallAsync(Call(method)).AsTask());
+            Assert.Equal("The GM bounty operation is unsupported.", unsupported.Message);
+        }
     }
 }

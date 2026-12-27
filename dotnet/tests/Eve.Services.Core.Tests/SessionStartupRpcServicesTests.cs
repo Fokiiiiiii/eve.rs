@@ -204,14 +204,14 @@ public sealed class SessionStartupRpcServicesTests
         Assert.Equal(new PyReal(3.5), observed.Amount);
         Assert.True(service.HasMethod("process_client_event"));
         IService emptySeason = new SeasonManagerService();
-        var unavailable = await Assert.ThrowsAsync<MachoWrappedException>(() => emptySeason.CallAsync(new ServiceCall
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(() => emptySeason.CallAsync(new ServiceCall
         {
             Method = "process_client_event",
             Args = [new PyStr("mission_completed")],
             Kwargs = Py.Dict(("extra_data", extra)),
             Session = session,
         }).AsTask());
-        Assert.Equal("CustomInfo", unavailable.Error.UserErrorMessage);
+        Assert.Equal("The season progression provider is missing.", unavailable.Message);
     }
 
     [Fact]

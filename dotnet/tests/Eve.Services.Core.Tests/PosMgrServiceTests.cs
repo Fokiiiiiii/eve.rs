@@ -14,9 +14,9 @@ public sealed class PosMgrServiceTests
 
         Assert.Equal("posMgr", service.Name);
         Assert.True(service.HasMethod("GetControlTowers"));
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await service.CallAsync(Call("GetControlTowers")));
-        Assert.Equal("CustomNotify", refusal.Error.UserErrorMessage);
+        Assert.Equal("The control tower provider is missing.", unavailable.Message);
     }
 
     [Fact]

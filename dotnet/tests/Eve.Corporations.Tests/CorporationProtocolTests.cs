@@ -3076,20 +3076,27 @@ public class CorporationProtocolTests
         var unconfigured = new MutualWarInviteMgrService();
         foreach (var method in new[] { "GetPendingInvitesForSession", "IsCorpInvitesBlockedPlayer" })
         {
-            var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () => await ((IService)unconfigured).CallAsync(
-                Call(session,method)));
-            Assert.Equal("CustomNotify",refused.Error.UserErrorMessage);
+            var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ((IService)unconfigured).CallAsync(
+                Call(session, method)));
+            Assert.Equal("The mutual war invitation provider is missing.", unavailable.Message);
         }
-        foreach (var method in new[] { "SendInviteByPlayer", "WithdrawInviteByPlayer", "RespondToInviteByPlayer", "SetInvitesBlockedByPlayer" })        {
-            var refused = await Assert.ThrowsAsync<MachoWrappedException>(async () => await ((IService)unconfigured).CallAsync(
+        foreach (var method in new[] { "SendInviteByPlayer", "WithdrawInviteByPlayer", "RespondToInviteByPlayer", "SetInvitesBlockedByPlayer" })
+        {
+            var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () => await ((IService)unconfigured).CallAsync(
                 Call(session, method, new PyInt(8002), PyBool.True)));
-            Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+            Assert.Equal("The mutual war invitation provider is missing.", unavailable.Message);
         }
 
-        var sendWithoutBlockReader = new MutualWarInviteMgrService(sendInvite: (_, _, _, _) => ValueTask.CompletedTask);
-        var missingBlockCheck = await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var sendAttempted = false;
+        var sendWithoutBlockReader = new MutualWarInviteMgrService(sendInvite: (_, _, _, _) =>
+        {
+            sendAttempted = true;
+            return ValueTask.CompletedTask;
+        });
+        var missingBlockCheck = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await sendWithoutBlockReader.SendInviteByPlayer(Call(session, "SendInviteByPlayer", new PyInt(8002))));
-        Assert.Equal("CustomNotify", missingBlockCheck.Error.UserErrorMessage);
+        Assert.Equal("The mutual war invitation provider is missing.", missingBlockCheck.Message);
+        Assert.False(sendAttempted);
     }
 
     [Fact]

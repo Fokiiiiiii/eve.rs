@@ -258,7 +258,7 @@ public partial class HostServerTests
     }
 
     [Fact]
-    public async Task Soulbound_multi_training_without_provider_returns_a_user_error_over_wire()
+    public async Task Soulbound_multi_training_without_provider_returns_a_runtime_error_over_wire()
     {
         Start(configure: registry => registry.Register(new RedeemService(new WireRedeemCallbacks())));
         var front = await Handshaken(await ConnectAsync());
@@ -278,9 +278,7 @@ public partial class HostServerTests
             kwargs);
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(request)));
         var failure = Assert.IsType<Send>(await front.ReceiveAsync());
-        var error = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(failure.Payload)));
-        Assert.Equal(MachoMessage.ErrorResponse, error.Type);
-        Assert.Contains("CustomInfo", System.Text.Encoding.ASCII.GetString(failure.Payload.Span));
+        AssertWrappedError(failure, MachoErrors.RuntimeErrorClass, "userSvc.ActivateSoulboundMultiTraining");
     }
 
     [Fact]

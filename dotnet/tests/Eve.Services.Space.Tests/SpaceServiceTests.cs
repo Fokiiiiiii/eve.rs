@@ -1712,7 +1712,7 @@ public class SpaceServiceTests
         session.Set("structureid", new PyLong(structureId));
         rig.Sim.EnterAnswer = "UNKNOWN_STRUCTURE";
 
-        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             rig.Space.UndockStructureAsync(session, structureId, character.ShipId, CancellationToken.None));
 
         var restoredShip = (await rig.Items.GetAsync(character.ShipId))!;
@@ -1820,7 +1820,7 @@ public class SpaceServiceTests
         };
         rig.Sim.EnterAnswer = "test refusal";
 
-        await Assert.ThrowsAsync<MachoWrappedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             rig.ShipCallAsync(session, "Undock", binding, new PyLong(character.ShipId), PyBool.True));
 
         Assert.Equal(0, penalties);
@@ -4137,7 +4137,7 @@ public class SpaceServiceTests
         charges.Clear();
         rig.Sim.JumpAnswer = new CommandReply(false, 0, "TOO_FAR_FROM_STARGATE");
         var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => JumpAsync(rig, session, oid, character.ShipId, NextGate, Gate));
-        Assert.Equal("CustomInfo", refused.Error.UserErrorMessage);
+        Assert.Equal("NotCloseEnoughToJump", refused.Error.UserErrorMessage);
         Assert.Equal(2, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.Jump));
         Assert.Single(charges);
         Assert.Single(refunds);

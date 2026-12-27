@@ -1,6 +1,5 @@
 using Eve.Macho;
 using Eve.Marshal;
-using System.Text;
 
 namespace Eve.Host.Tests;
 
@@ -32,9 +31,7 @@ public partial class HostServerTests
             await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
                 open, callId, service, method, new PyTuple(args), TransportKwargs()))));
             var send = Assert.IsType<Send>(await front.ReceiveAsync());
-            var envelope = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(send.Payload)));
-            Assert.Equal(MachoMessage.ErrorResponse, envelope.Type);
-            Assert.Contains("CustomNotify", Encoding.ASCII.GetString(send.Payload.Span));
+            AssertWrappedError(send, Eve.Services.MachoErrors.RuntimeErrorClass, $"{service}.{method}");
         }
 
         await AssertUnavailable("shipcasterTravelMgr", "CmdJumpThroughShipcaster", 6,

@@ -277,9 +277,9 @@ public sealed class HomeStationHostTests
         var docking = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("structureDocking"));
         foreach (var method in new[] { "Dock", "Undock" })
         {
-            var unavailable = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 CallAsync(docking, method, session, new PyLong(structureId), PyNone.Instance));
-            Assert.Equal("CustomInfo", unavailable.Error.UserErrorMessage);
+            Assert.Equal("The structure docking simulation provider is missing.", unavailable.Message);
         }
         Assert.Equal(structureId, session.GetInt("structureid"));
         Assert.Equal(3, Notifications(sink).Count);

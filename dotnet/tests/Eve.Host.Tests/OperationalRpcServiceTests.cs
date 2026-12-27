@@ -105,14 +105,15 @@ public sealed class OperationalRpcServiceTests
     }
 
     [Fact]
-    public async Task Launch_from_wreck_without_a_space_backend_returns_a_client_visible_error()
+    public async Task Launch_from_wreck_without_a_space_backend_fails_internally()
     {
         IService service = new EjectRpcService();
 
-        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+        var unavailable = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
             await service.CallAsync(Call(
                 "LaunchShipOrContainerFromWreckOrContainer",
                 args: [new PyLong(900), new PyLong(901)])));
+        Assert.Equal("The launch-from-container provider is missing.", unavailable.Message);
     }
 
     [Fact]

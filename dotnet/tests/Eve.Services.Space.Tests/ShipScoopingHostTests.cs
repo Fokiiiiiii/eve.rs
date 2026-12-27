@@ -1,3 +1,4 @@
+using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -70,10 +71,13 @@ public sealed class ShipScoopingHostTests
         Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveWreck>(), message => message.WreckId == container);
     }
 
-    [PgFact]
-    public async Task Anchor_uses_the_bound_dogma_effect_and_completes_at_the_type_delay()
+    [PgTheory]
+    [InlineData(false, 60_000L)]
+    [InlineData(true, 12_345L)]
+    public async Task Anchor_uses_the_bound_dogma_effect_and_completes_at_the_type_or_default_delay(
+        bool overrideDelay, long delay)
     {
-        await using var rig = await Rig.CreateAsync();
+        await using var rig = await Rig.CreateAsync(staticsOverride: overrideDelay ? WithAnchorDelayAsync : null);
         RegisterContainerDogma(rig);
         var (session, _, _, owner, ship) = await MakeSpacePilotAsync(rig);
         var granted = (await rig.Ships.GrantAsync(owner, 3467, 1, singleton: true))!.Single().After;
@@ -87,8 +91,6 @@ public sealed class ShipScoopingHostTests
         Assert.Equal(container, await rig.Containers.LaunchFromShipAsync(session, container, default));
         Assert.Equal(SimContainerAnchor.Free, rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Anchor);
         var now = rig.Now;
-        var delay = (long)Math.Ceiling(rig.Statics.Type(3467)!.Attributes[556]);
-        Assert.True(delay > 0);
 
         Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
         var pending = (await rig.SpaceItems.GetAsync(container))!;
@@ -130,8 +132,7 @@ public sealed class ShipScoopingHostTests
         Assert.Equal("Field supplies", rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Kind.Name);
 
         var now = rig.Now;
-        var attributes = rig.Statics.Type(3467)!.Attributes;
-        var delay = (long)Math.Ceiling(attributes.GetValueOrDefault(676, attributes[556]));
+        const long delay = 60_000;
         Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 650)));
         var pending = (await rig.SpaceItems.GetAsync(container))!;
         Assert.Equal((ContainerAnchorState.Unanchoring, now + delay), (pending.AnchorState, pending.AnchorCompletesAtMs));
@@ -269,6 +270,15 @@ public sealed class ShipScoopingHostTests
         Assert.Equal(pending.Position, replayed.Position);
     }
 
+    private static async Task<DogmaStatic> WithAnchorDelayAsync(DogmaStatic statics)
+    {
+        const int secureContainerType = 3467;
+        await statics.EnsureTypesAsync([secureContainerType]);
+        var type = Assert.IsType<TypeDef>(statics.Type(secureContainerType));
+        var attributes = new Dictionary<int, double>(type.Attributes) { [556] = 12_345 };
+        return statics.WithFixtures([type with { Attributes = attributes }]);
+    }
+
     private static void RegisterContainerDogma(Rig rig) =>
         rig.Registry.Register(new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
             (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: rig.Space,
@@ -285,7 +295,10 @@ public sealed class ShipScoopingHostTests
     private static async Task AnchorCompletelyAsync(Rig rig, ClientSession session, long container)
     {
         Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
-        rig.Now = (await rig.SpaceItems.GetAsync(container))!.AnchorCompletesAtMs;
+        var pending = (await rig.SpaceItems.GetAsync(container))!;
+        Assert.Equal(ContainerAnchorState.Anchoring, pending.AnchorState);
+        Assert.True(pending.AnchorCompletesAtMs > rig.Now);
+        rig.Now = pending.AnchorCompletesAtMs;
         await rig.Scheduler.RunDueAsync();
         Assert.Equal(ContainerAnchorState.Anchored, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
     }

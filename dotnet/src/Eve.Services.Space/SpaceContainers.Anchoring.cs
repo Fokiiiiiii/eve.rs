@@ -77,9 +77,11 @@ public sealed partial class SpaceContainers
         var now = _nowUnixMs();
         if (!ContainerRemainsInSpace(spaceItem, state, now))
             return false;
-        var anchoringDelay = type.Attributes.GetValueOrDefault(AnchoringDelayAttribute);
-        var delay = anchor ? anchoringDelay :
-            type.Attributes.GetValueOrDefault(ControlTowerFuelRules.UnanchoringDelayAttribute, anchoringDelay);
+        // menusvc.AnchorObject reads anchoringDelay for both container effects, using the dogma default when absent.
+        var delay = type.Attributes.TryGetValue(AnchoringDelayAttribute, out var typeDelay)
+            ? typeDelay
+            : (_statics.Attribute(AnchoringDelayAttribute)
+                ?? throw new InvalidOperationException("The container anchoring delay attribute is missing.")).DefaultValue;
         if (!double.IsFinite(delay) || delay < 0 || delay >= long.MaxValue - now)
             return false;
         var completesAt = now + (long)Math.Ceiling(delay);

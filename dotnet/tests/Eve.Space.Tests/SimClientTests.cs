@@ -966,6 +966,99 @@ public class SimClientTests
         Assert.Equal(2, sim.HeardNow().OfType<SimEnter>().Count());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overlapping_position_requests_keep_their_own_replies(bool cancelFirst)
+    {
+        var (sim, client) = await ConnectedAsync();
+        await using var _ = sim;
+        await using var __ = client;
+        using var canceled = new CancellationTokenSource();
+
+        var first = client.CommandAsync(7, SimCommands.PositionOf, [101], canceled.Token);
+        await Until(() => sim.HeardNow().OfType<SimCommand>().Count() == 1);
+        var second = client.CommandAsync(7, SimCommands.PositionOf, [202]);
+        await Until(() => second.IsCompleted || sim.HeardNow().OfType<SimCommand>().Count() == 2);
+        Assert.False(second.IsCompleted);
+
+        if (cancelFirst)
+        {
+            canceled.Cancel();
+            var cancellation = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+            Assert.Equal(canceled.Token, cancellation.CancellationToken);
+        }
+
+        await sim.SayAsync(new SimPosition(8, SimCommands.PositionOf, [8, 0, 0]));
+        await sim.SayAsync(new SimPosition(7, SimCommands.DropPoint, [9, 0, 0]));
+        await sim.SayAsync(new SimPosition(7, SimCommands.PositionOf, [1, 2, 3]));
+        if (!cancelFirst)
+            Assert.Equal(new double[] { 1, 2, 3 }, (await Within(first)).Position);
+
+        await sim.SayAsync(new SimPosition(7, SimCommands.PositionOf, [4, 5, 6]));
+        Assert.Equal(new double[] { 4, 5, 6 }, (await Within(second)).Position);
+    }
+
+    [Fact]
+    public async Task Overlapping_state_changing_commands_still_refuse_the_duplicate()
+    {
+        var (sim, client) = await ConnectedAsync();
+        await using var _ = sim;
+        await using var __ = client;
+
+        var first = client.CommandAsync(7, SimCommands.Heal, []);
+        await Until(() => sim.HeardNow().OfType<SimCommand>().Any());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Within(client.CommandAsync(7, SimCommands.Heal, [])));
+        Assert.Contains("already has a request of this kind waiting", error.Message);
+
+        await sim.SayAsync(new SimAccepted(7, SimCommands.Heal, 0));
+        Assert.True((await Within(first)).Accepted);
+        Assert.Single(sim.HeardNow().OfType<SimCommand>());
+    }
+
+    [Fact]
+    public async Task A_late_position_reply_after_timeout_does_not_answer_the_next_request()
+    {
+        var stream = new GatedWriteStream();
+        stream.ReleaseWrites();
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(stream), null, null, TimeSpan.FromSeconds(1));
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        var first = client.CommandAsync(7, SimCommands.PositionOf, [101]);
+        await stream.OutboundWriteStarted.Task.WaitAsync(Patience);
+        await Assert.ThrowsAsync<SimUnavailableException>(() => Within(first));
+
+        var second = client.CommandAsync(7, SimCommands.PositionOf, [202]);
+        stream.Reply(new SimPosition(7, SimCommands.PositionOf, [1, 2, 3]));
+        stream.Reply(new SimPosition(7, SimCommands.PositionOf, [4, 5, 6]));
+        Assert.Equal(new double[] { 4, 5, 6 }, (await Within(second)).Position);
+    }
+
+    [Fact]
+    public async Task A_container_refusal_does_not_answer_a_directional_scan()
+    {
+        var (sim, client) = await ConnectedAsync();
+        await using var _ = sim;
+        await using var __ = client;
+        using var canceled = new CancellationTokenSource();
+
+        var can = new SimPlaceContainer(7, 101, new SimWreckKind(23, "Cargo Container", 0), 10, 202, SimCredit.Nobody, 100);
+        var placement = client.PlaceContainerAsync(can, canceled.Token);
+        await Until(() => sim.HeardNow().OfType<SimPlaceContainer>().Any());
+        var scan = client.CommandAsync(7, SimCommands.DirectionalScan, []);
+        await Until(() => scan.IsCompleted || sim.HeardNow().OfType<SimCommand>().Any());
+        Assert.False(scan.IsCompleted);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Within(client.PlaceContainerAsync(can)));
+
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => placement);
+        await sim.SayAsync(new SimRefused(7, SimCommands.PlaceContainer, "NO_SHIP_IN_SPACE"));
+        await sim.SayAsync(new SimDirectionalTargets(7, SimCommands.DirectionalScan, []));
+        Assert.True((await Within(scan)).Accepted);
+    }
+
     [Fact]
     public async Task A_reply_after_cancellation_is_ignored_before_a_retry_reuses_the_key()
     {

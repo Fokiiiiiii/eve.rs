@@ -77,6 +77,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     private readonly ConcurrentDictionary<ulong, Action<SimMovePublicParticipantReply>> _publicMoveInOrder = new();
     private readonly ConcurrentDictionary<ulong, Action<SimMoveAbyssalParticipantReply>> _abyssalMoveInOrder = new();
     private readonly ConcurrentDictionary<(ulong Session, byte Code), TaskCompletionSource<CommandReply>> _answered = new();
+    // The simulation replies in wire order. Keep abandoned slots until their replies arrive or the link closes.
+    private readonly Dictionary<(ulong Session, byte Code), Queue<TaskCompletionSource<CommandReply>>> _orderedCommandReplies = new();
     private readonly ConcurrentDictionary<ulong, TaskCompletionSource<SimSpawnReply>> _spawning = new();
     private readonly ConcurrentDictionary<ulong, (TaskCompletionSource<SimChargeAdjusted> Completion, Action<SimChargeAdjusted>? InOrder)> _adjusting = new();
     private Task? _run;
@@ -507,7 +509,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                     Announce(accepted);
                 accepting.TrySetResult(new CommandReply(true, accepted.At, null));
                 break;
-            case SimPosition position when _answered.TryRemove((position.SessionId, position.Command), out var resolving):
+            case SimPosition position when TryTakeCommandReply((position.SessionId, position.Command), out var resolving):
                 resolving.TrySetResult(new CommandReply(true, 0, null)
                 {
                     Position = position.Position,
@@ -517,17 +519,17 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimPosition:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimScanTargets scan when _answered.TryRemove((scan.SessionId, scan.Command), out var scanning):
+            case SimScanTargets scan when TryTakeCommandReply((scan.SessionId, scan.Command), out var scanning):
                 scanning.TrySetResult(new CommandReply(true, 0, null) { ScanTargets = scan.Targets });
                 break;
             case SimScanTargets:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimDirectionalTargets directional when _answered.TryRemove((directional.SessionId, directional.Command), out var sweeping):
+            case SimDirectionalTargets directional when TryTakeCommandReply((directional.SessionId, directional.Command), out var sweeping):
                 sweeping.TrySetResult(new CommandReply(true, 0, null) { DirectionalTargets = directional.Targets });
                 break;
             case SimDirectionalTargets:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimRefused refused when _answered.TryRemove((refused.SessionId, refused.Command), out var refusing):
+            case SimRefused refused when TryTakeCommandReply((refused.SessionId, refused.Command), out var refusing):
                 refusing.TrySetResult(new CommandReply(false, 0, refused.Reason));
                 break;
             case SimAccepted { Command: SimCommands.DepartNpcIfNotTackled }:
@@ -544,12 +546,12 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimJumping:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimTargets targets when _answered.TryRemove((targets.SessionId, targets.Command), out var answering):
+            case SimTargets targets when TryTakeCommandReply((targets.SessionId, targets.Command), out var answering):
                 answering.TrySetResult(new CommandReply(true, 0, null) { Targets = targets.Targets, Pending = targets.Pending });
                 break;
             case SimTargets:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimConditionReply reply when _answered.TryRemove((reply.SessionId, reply.Command), out var asked):
+            case SimConditionReply reply when TryTakeCommandReply((reply.SessionId, reply.Command), out var asked):
                 asked.TrySetResult(new CommandReply(true, 0, null) { Condition = reply.Condition });
                 break;
             case SimConditionReply:
@@ -559,7 +561,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimTargetRefused:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimContainerPlaced placed when _answered.TryRemove((placed.SessionId, SimCommands.PlaceContainer), out var placing):
+            case SimContainerPlaced placed when TryTakeCommandReply((placed.SessionId, SimCommands.PlaceContainer), out var placing):
                 placing.TrySetResult(new CommandReply(true, 0, null) { Position = placed.Position, Direction = placed.Direction });
                 break;
             case SimContainerPlaced:
@@ -574,7 +576,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 break;
             case SimFighterResults:
                 Unmatched(message); break; // nobody is waiting for it
-            case SimMeasured measured when _answered.TryRemove((measured.SessionId, measured.Command), out var measuring):
+            case SimMeasured measured when TryTakeCommandReply((measured.SessionId, measured.Command), out var measuring):
                 measuring.TrySetResult(new CommandReply(true, 0, null) { Distance = measured.Distance });
                 break;
             case SimMeasured:
@@ -725,6 +727,15 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 pending.TrySetException(new SimUnavailableException("the link to the simulation broke"));
             }
         }
+        foreach (var replies in _orderedCommandReplies.Values)
+        {
+            foreach (var pending in replies)
+            {
+                if (!pending.Task.IsCompleted)
+                    pending.TrySetException(new SimUnavailableException("the link to the simulation broke"));
+            }
+        }
+        _orderedCommandReplies.Clear();
         foreach (var request in _adjusting.Keys)
         {
             if (_adjusting.TryRemove(request, out var pending))
@@ -818,7 +829,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         QueueOutboundAsync(message, null, cancellationToken);
 
     private async Task<bool> QueueOutboundAsync(
-        SimMessage message, TaskCompletionSource<bool>? written, CancellationToken cancellationToken, Action? registerReply = null)
+        SimMessage message, TaskCompletionSource<bool>? written, CancellationToken cancellationToken,
+        Action? registerReply = null, Action? onQueued = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var outbound = new OutboundFrame(EncodeOutbound(message), written);
@@ -872,7 +884,10 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                 return false;
             registerReply?.Invoke();
             cancellationToken.ThrowIfCancellationRequested();
-            return TryWriteLocked(outbound, messageType);
+            if (!TryWriteLocked(outbound, messageType))
+                return false;
+            onQueued?.Invoke();
+            return true;
         }
     }
 
@@ -906,7 +921,8 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
 
     private async Task<T> AwaitReplyAsync<TKey, TValue, T>(
         ConcurrentDictionary<TKey, TValue> pending, TKey key, TValue entry, TaskCompletionSource<T> completion,
-        SimMessage request, CancellationToken cancellationToken, string duplicateRequestMessage) where TKey : notnull
+        SimMessage request, CancellationToken cancellationToken, string duplicateRequestMessage,
+        bool allowOverlap = false, Action? onQueued = null) where TKey : notnull
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_requestTimeout);
@@ -931,10 +947,13 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             {
                 if (!_connected || _activeSession != session || session.IsCancellationRequested)
                     throw new SimUnavailableException("the link to the simulation broke before the request was registered");
-                if (pending.ContainsKey(key) || !_requestsWaitingForRoom.Add(reservation))
-                    throw DuplicateRequest(pending, duplicateRequestMessage);
-                reserved = true;
-                enqueue = QueueOutboundAsync(request, null, deadline.Token, () =>
+                if (!allowOverlap)
+                {
+                    if (pending.ContainsKey(key) || !_requestsWaitingForRoom.Add(reservation))
+                        throw DuplicateRequest(pending, duplicateRequestMessage);
+                    reserved = true;
+                }
+                enqueue = QueueOutboundAsync(request, null, deadline.Token, allowOverlap ? null : () =>
                 {
                     // A late reply must not match a request that is still waiting for room.
                     _requestsWaitingForRoom.Remove(reservation);
@@ -944,7 +963,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
                     registration = cancellationToken.Register(() =>
                         CancelPending(_pendingGate, pending, key, entry, completion, cancellationToken));
                     cancellationToken.ThrowIfCancellationRequested();
-                });
+                }, onQueued);
             }
 
             queued = await enqueue.ConfigureAwait(false);
@@ -972,7 +991,10 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             {
                 if (reserved)
                     _requestsWaitingForRoom.Remove(reservation);
-                TryRemoveExact(pending, key, entry);
+                if (!allowOverlap)
+                    TryRemoveExact(pending, key, entry);
+                if (onQueued is not null)
+                    completion.TrySetCanceled();
             }
         }
     }
@@ -998,13 +1020,19 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     }
 
     /// <summary>How many requests are waiting for an answer, across every kind.</summary>
-    private int PendingRequestCount() =>
-        _answered.Count + _entering.Count + _spawning.Count + _abyssal.Count + _abyssalParticipantPoses.Count + _sceneBodies.Count + _visibleShips.Count + _deploymentBalls.Count + _ghostDetonations.Count +
-        _batteryPlacements.Count + _batteryTargets.Count + _batteryFires.Count + _forceFieldPlacements.Count + _forceFieldRemovals.Count +
-        _publicEnters.Count + _publicMoves.Count + _cutoffReads.Count + _cutoffRegistrations.Count + _cutoffReleases.Count +
-        _metricsRegistrations.Count + _metricsReads.Count + _metricsV2Reads.Count + _metricsReleases.Count + _tournamentWreckQueries.Count +
-        _tournamentWreckRemovals.Count + _unpilotedShipRemovals.Count + _publishingAbyssalTraces.Count + _removingAbyssalTraces.Count +
-        _removingAbyssalParticipants.Count;
+    private int PendingRequestCount()
+    {
+        lock (_pendingGate)
+            return _orderedCommandReplies.Values.Sum(replies => replies.Count(reply => !reply.Task.IsCompleted))
+                + _answered.Count(request => request.Key.Code != SimCommands.PlaceContainer)
+                + _entering.Count + _spawning.Count + _abyssal.Count + _abyssalParticipantPoses.Count
+                + _sceneBodies.Count + _visibleShips.Count + _deploymentBalls.Count + _ghostDetonations.Count
+                + _batteryPlacements.Count + _batteryTargets.Count + _batteryFires.Count + _forceFieldPlacements.Count + _forceFieldRemovals.Count
+                + _publicEnters.Count + _publicMoves.Count + _cutoffReads.Count + _cutoffRegistrations.Count + _cutoffReleases.Count
+                + _metricsRegistrations.Count + _metricsReads.Count + _metricsV2Reads.Count + _metricsReleases.Count + _tournamentWreckQueries.Count
+                + _tournamentWreckRemovals.Count + _unpilotedShipRemovals.Count + _publishingAbyssalTraces.Count + _removingAbyssalTraces.Count
+                + _removingAbyssalParticipants.Count;
+    }
 
     private void CompleteAbyssal(SimEnsureAbyssalSceneReply reply) =>
         CompleteAbyssal(reply.RequestId, typeof(SimEnsureAbyssalSceneReply), reply.Error);
@@ -1344,7 +1372,52 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     }
 
     public Task<CommandReply> CommandAsync(ulong sessionId, byte code, double[] args, CancellationToken cancellationToken = default) =>
-        AwaitAsync(_answered, (sessionId, code), new SimCommand(sessionId, code, args), cancellationToken);
+        AwaitCommandAsync((sessionId, code), new SimCommand(sessionId, code, args), cancellationToken);
+
+    private static bool IsReadCommand(byte code) => code is
+        SimCommands.GetTargets or SimCommands.GetTargeters or SimCommands.GetCondition or SimCommands.Measure or
+        SimCommands.ResolveWarpTarget or SimCommands.PositionOf or SimCommands.DropPoint or SimCommands.ScanTargets or
+        SimCommands.DirectionalScan;
+
+    private Task<CommandReply> AwaitCommandAsync((ulong Session, byte Code) key, SimMessage request, CancellationToken cancellationToken)
+    {
+        if (!IsReadCommand(key.Code))
+            return AwaitAsync(_answered, key, request, cancellationToken);
+
+        var completion = new TaskCompletionSource<CommandReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // PlaceContainer shares DirectionalScan's refusal code, so both use the same reply queue.
+        return AwaitReplyAsync(_answered, key, completion, completion, request, cancellationToken,
+            $"session {key} already has a request of this kind waiting", allowOverlap: request is SimCommand,
+            onQueued: () =>
+            {
+                if (!_orderedCommandReplies.TryGetValue(key, out var replies))
+                    _orderedCommandReplies.Add(key, replies = new());
+                replies.Enqueue(completion);
+            });
+    }
+
+    private bool TryTakeCommandReply((ulong Session, byte Code) key,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TaskCompletionSource<CommandReply>? completion)
+    {
+        if (!IsReadCommand(key.Code))
+            return _answered.TryRemove(key, out completion);
+
+        lock (_pendingGate)
+        {
+            if (!_orderedCommandReplies.TryGetValue(key, out var replies))
+            {
+                completion = null;
+                return false;
+            }
+
+            completion = replies.Dequeue();
+            if (replies.Count == 0)
+                _orderedCommandReplies.Remove(key);
+            if (key.Code == SimCommands.PlaceContainer)
+                TryRemoveExact(_answered, key, completion);
+            return true;
+        }
+    }
 
     public Task<CommandReply> ActivateAsync(ulong sessionId, SimEffect effect, CancellationToken cancellationToken = default) =>
         AwaitAsync(_answered, (sessionId, SimCommands.Activate), new SimActivate(sessionId, effect), cancellationToken);
@@ -1392,7 +1465,7 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
     public void BuffState(ulong sessionId, long shipId, IReadOnlyList<SimBuffEntry> entries) => Send(new SimBuffState(sessionId, shipId, entries));
 
     public Task<CommandReply> PlaceContainerAsync(SimPlaceContainer can, CancellationToken cancellationToken = default) =>
-        AwaitAsync(_answered, (can.SessionId, SimCommands.PlaceContainer), can, cancellationToken);
+        AwaitCommandAsync((can.SessionId, SimCommands.PlaceContainer), can, cancellationToken);
 
     public Task<CommandReply> ChangeWreckAsync(ulong sessionId, long wreckId, bool? isEmpty, bool? abandoned = null, CancellationToken cancellationToken = default) =>
         AwaitAsync(_answered, (sessionId, SimCommands.ChangeWreck), new SimChangeWreck(sessionId, wreckId, isEmpty, abandoned), cancellationToken);

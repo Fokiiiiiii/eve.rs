@@ -171,7 +171,8 @@ public sealed partial class CharacterShips(
     /// for, or the first that suits), taking it out of its slot, or putting it in the cargo hold.
     /// </summary>
     public async Task<ShipOutcome> SplitStackAsync(
-        long characterId, long itemId, long stationId, long ownerId, long quantity, CancellationToken cancellationToken = default)
+        long characterId, long itemId, long stationId, long ownerId, long quantity, CancellationToken cancellationToken = default,
+        (long LocationId, int Flag)? authorizedOfficeStack = null)
     {
         if (quantity <= 0) return new NothingHappened();
 
@@ -179,14 +180,25 @@ public sealed partial class CharacterShips(
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
-        var character = await characters.GetAsync(characterId, cancellationToken);
+        var character = await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken);
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
-        if (character?.StationId != stationId || item is null || item.OwnerId != ownerId
+        if ((character?.StructureId ?? character?.StationId) != stationId || item is null || item.OwnerId != ownerId
             || item.Singleton || quantity >= item.Quantity
-            || (item.LocationId != stationId
+            || await items.IsInCustodyAsync(connection, transaction, item, cancellationToken))
+            return new NothingHappened();
+
+        if (authorizedOfficeStack is { } officeStack)
+        {
+            if (character?.CorporationId != ownerId || item.LocationId != officeStack.LocationId ||
+                item.Flag != officeStack.Flag || !ItemFlags.IsCorporationHangar(item.Flag))
+                return new NothingHappened();
+        }
+        else if ((item.LocationId != stationId
                 && !await IsOwnedDockedInventoryAsync(item.LocationId, ownerId, stationId, cancellationToken))
             || (item.LocationId == stationId && item.Flag != ItemFlags.Hangar && !ItemFlags.IsCorporationHangar(item.Flag)))
+        {
             return new NothingHappened();
+        }
 
         var created = await items.MoveStackAsync(
             connection, transaction, item, quantity, ownerId, item.LocationId, item.Flag, cancellationToken);

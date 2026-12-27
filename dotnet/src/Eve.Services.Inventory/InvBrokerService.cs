@@ -1616,6 +1616,15 @@ public sealed partial class InvBrokerService(
         var owner = item.OwnerId;
         var type = await types.GetAsync(item.TypeId, call.Cancellation);
         var isShip = type is { CategoryId: ShipCategory };
+        if (type is { CategoryId: 23 } && item.Flag == ItemFlags.InSpace && space is not null)
+        {
+            if (!CanManageSecureContainer(call.Session, item))
+                return None;
+            var name = CharacterShips.NormalizeName(JsSemantics.StringValue(call.Arg(1)));
+            if (name is not null && await space.RenameStarbaseAsync(call.Session, item, name, call.Cancellation) is { } starbase)
+                PublishItemLabel(call.Session, starbase);
+            return None;
+        }
         var station = StationOf(call.Session);
         var isDockedContainer = station is { } at
             && await ships.IsOwnedDockedContainerAsync(itemId, owner, at, call.Cancellation);
@@ -1653,9 +1662,7 @@ public sealed partial class InvBrokerService(
         if (isDockedContainer && type is not null)
             ShipNotifications.SendItemChange(call.Session,
                 new ItemChanged(updated, item.LocationId, item.Flag, item.Quantity), value => Row(value, type));
-        call.Session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"),
-            new PyList([InventoryWire.Id(updated.Id), new PyStr(updated.CustomName!), PyNone.Instance,
-                new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
+        PublishItemLabel(call.Session, updated);
         if (space is not null)
         {
             if (isShip && space.IsInSpace(call.Session))
@@ -1665,6 +1672,11 @@ public sealed partial class InvBrokerService(
         }
         return None;
     }
+
+    private static void PublishItemLabel(ClientSession session, Item item) =>
+        session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"),
+            new PyList([InventoryWire.Id(item.Id), new PyStr(item.CustomName!), PyNone.Instance,
+                new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
 
 [Method("MultiMerge")]
     public ValueTask<PyValue> MultiMerge(ServiceCall call) => WithSecureMoveAsync(call, MultiMergeCoreAsync);
@@ -2013,7 +2025,7 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     public async ValueTask<PyValue> SplitStack(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } character
-            || IdOf(call.Arg(0)) is not { } station || StationOf(call.Session) != station)
+            || IdOf(call.Arg(0)) is not { } station || DockedLocationOf(call.Session) != station)
             throw MachoErrors.ThrowUserError("CanOnlyDoInStations");
         if (IdOf(call.Arg(1)) is not { } itemId || IdOf(call.Arg(2)) is not { } quantity
             || IdOf(call.Arg(3)) is not { } ownerId || quantity <= 0)
@@ -2023,14 +2035,20 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             || (ownerId != character && ownerId != CorporationIdOf(call.Session)))
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
 
-        long? corporationOwner = ownerId == character ? null : ownerId;
-        if (corporationOwner is { } corporation
-            && (!await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)
-                || !await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Deposit, call.Cancellation)))
-            throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        var office = ownerId == character ? null : await OfficeAtAsync(call.Session, call.Cancellation);
+        var inOffice = office is not null && office.StationId == station && MatchesOfficeSource(item, office);
+        if (ownerId != character)
+        {
+            var canSplit = inOffice
+                ? await CorporationAccessAsync(character, ownerId, station, item.Flag, CorporationHangarOperation.Take, call.Cancellation)
+                : await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Take, call.Cancellation)
+                    && await CanAccessCorporationItemAsync(call.Session, item, CorporationHangarOperation.Deposit, call.Cancellation);
+            if (!canSplit)
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
+        }
 
-        var office = corporationOwner is not null ? await NpcOfficeAtAsync(call.Session, call.Cancellation) : null;
-        var outcome = await ships.SplitStackAsync(character, itemId, station, ownerId, quantity, call.Cancellation);
+        var outcome = await ships.SplitStackAsync(character, itemId, station, ownerId, quantity, call.Cancellation,
+            authorizedOfficeStack: inOffice ? (item.LocationId, item.Flag) : null);
         switch (outcome)
         {
             case ShipChanged changed:

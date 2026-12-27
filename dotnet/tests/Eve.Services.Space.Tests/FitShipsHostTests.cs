@@ -11,6 +11,56 @@ public sealed class FitShipsHostTests
     private static PyValue FitInfo() => Py.KeyVal(("modulesByFlag", EmptyMap()));
 
     [PgFact]
+    public async Task AssembleShip_in_a_structure_hangar_splits_and_names_the_hull_over_host_wire()
+    {
+        const long structureId = 1_000_000_000_091;
+        const int hullTypeId = 601;
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        long stackId;
+        long remoteStackId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, character.CharacterId, structureId);
+            stackId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(hullTypeId, character.CharacterId, structureId, ItemFlags.Hangar, 2));
+            remoteStackId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(hullTypeId, character.CharacterId, Rig.Station, ItemFlags.Hangar, 2));
+            await transaction.CommitAsync();
+        }
+
+        session.Set("stationid", PyNone.Instance);
+        session.Set("structureid", new PyLong(structureId));
+        var system = session.GetInt("solarsystemid2")!.Value;
+        session.Set("solarsystemid", new PyInt(system));
+        var kwargs = new PyDict([
+            new(new PyStr("name"), new PyWString("Test hull")),
+            new(new PyStr("subSystems"), PyNone.Instance),
+        ]);
+        async Task<PyValue> AssembleAsync(long itemId)
+        {
+            var reply = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "ship", "MachoBindObject",
+                [Py.Tuple(new PyInt(system), new PyInt(5)),
+                    Py.Tuple(new PyStr("AssembleShip"), Py.Tuple(Py.List(new PyLong(itemId))), kwargs)]));
+            return reply.Items[1];
+        }
+
+        Assert.Same(PyNone.Instance, await AssembleAsync(remoteStackId));
+        Assert.Equal(2, (await rig.Items.GetAsync(remoteStackId))!.Quantity);
+        var hullId = Events.Number(await AssembleAsync(stackId));
+        Assert.NotEqual(stackId, hullId);
+        var hull = (await rig.Items.GetAsync(hullId))!;
+        Assert.Equal((structureId, ItemFlags.Hangar, 1L, true, "Test hull"),
+            (hull.LocationId, hull.Flag, hull.Quantity, hull.Singleton, hull.CustomName));
+        var remaining = (await rig.Items.GetAsync(stackId))!;
+        Assert.Equal((structureId, 1L, false), (remaining.LocationId, remaining.Quantity, remaining.Singleton));
+        Assert.Contains(Events.Of(session), notice => notice.Name == "OnItemChange");
+    }
+
+    [PgFact]
     public async Task FitShips_through_the_registered_ship_service_splits_only_requested_hulls_and_names_them()
     {
         await using var rig = await Rig.CreateAsync();

@@ -101,6 +101,9 @@ public sealed partial class CharacterShips
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
+        if (!inShipCargo && (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character
+            || (character.StructureId ?? character.StationId) != locationId))
+            return null;
         if (await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship
             || ship.OwnerId != characterId || ship.LocationId != locationId || ship.Flag != (inShipCargo ? CargoFlag : ItemFlags.Hangar) || ship.Singleton)
         {

@@ -813,6 +813,36 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task SetLabel_renames_the_starbase_inventory_and_scene_for_an_equipment_configurator()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);
+        var towerId = items[0];
+        rig.Registry.Register(rig.Inventory);
+        Assert.Equal(towerId, await rig.Containers.LaunchFromShipAsync(session, towerId, CancellationToken.None));
+        var before = (await rig.Deployed.GetAsync(towerId))!;
+        rig.Sim.PositionAnswers[towerId] = before.Position;
+        Events.Of(session);
+
+        Task<PyValue> RenameAsync(string name) =>
+            rig.WireCallAsync(session, "invbroker", "SetLabel", [new PyLong(towerId), new PyWString(name)]);
+
+        session.Set("corprole", new PyLong(0));
+        await RenameAsync("Denied test name");
+        Assert.Equal(before.Name, (await rig.Deployed.GetAsync(towerId))!.Name);
+        Assert.DoesNotContain(Events.Of(session), notice => notice.Name == "OnCfgDataChanged");
+
+        session.Set("corprole", new PyLong(1L << 41));
+        const string label = "Test tower";
+        Assert.Same(PyNone.Instance, await RenameAsync(label));
+        Assert.Equal(label, (await rig.Items.GetAsync(towerId))!.CustomName);
+        Assert.Equal(label, (await rig.Deployed.GetAsync(towerId))!.Name);
+        Assert.Contains(rig.Sim.Heard, message => message is SimSetSlimField
+            { FieldName: "name", Value: SimSlimText { Value: label } } update && update.ItemId == towerId);
+        Assert.Contains(Events.Of(session), notice => notice.Name == "OnCfgDataChanged");
+    }
+
+    [PgFact]
     public async Task Pos_bind_anchors_at_the_live_moon_surface_and_ship_scoops_an_unanchored_tower()
     {
         await using var rig = await Rig.CreateAsync();
@@ -1096,12 +1126,9 @@ public class ControlTowerHostTests
         Assert.Equal("OnMoonProcessChange", observerEvent.Name);
         Assert.Equal(tower, Events.Number(observerEvent.Args[0]));
 
-        var playerCycleError = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            Call("RunMoonProcessCycleforTower", new PyLong(tower)));
-        Assert.Equal("CustomNotify", playerCycleError.Error.UserErrorMessage);
-        var infoError = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            Call("GetMoonProcessInfoForTower", new PyLong(tower)));
-        Assert.Equal(MachoErrors.RuntimeErrorClass, infoError.Error.ClassName);
+        var cycleError = await Assert.ThrowsAsync<MachoWrappedException>(() => Call("RunMoonProcessCycleforTower", new PyLong(tower)));
+        Assert.Equal("CustomNotify", cycleError.Error.UserErrorMessage);
+        Assert.Empty(Assert.IsType<PyList>(await Call("GetMoonProcessInfoForTower", new PyLong(tower))).Items);
         SetBothSessions("role", new PyLong(1L << 54));
         var gmCycleError = await Assert.ThrowsAsync<MachoWrappedException>(() => Call("RunMoonProcessCycleforTower", new PyLong(tower)));
         Assert.Equal("CustomNotify", gmCycleError.Error.UserErrorMessage);
@@ -1486,6 +1513,10 @@ public class ControlTowerHostTests
         _ = await Call("GetTowerNotificationSettings", new PyLong(tower));
         Assert.Empty(await rig.Items.InContainerAsync(sourceSilo));
         var scheduledOutput = Assert.Single(await rig.Items.InContainerAsync(destinationSilo));
+        var details = Assert.IsType<PyList>(await Call("GetMoonProcessInfoForTower", new PyLong(tower)));
+        var transfer = Assert.IsType<PyTuple>(Assert.Single(details.Items));
+        Assert.Equal(new long[] { sourceSilo, destinationSilo, 34, scheduledOutput.Quantity, 0, scheduledOutput.Quantity },
+            transfer.Items.Select(Events.Number).ToArray());
         Assert.Equal(34, scheduledOutput.TypeId);
         Assert.Equal(12 - expectedTransfer, scheduledOutput.Quantity);
         Assert.Equal(towerRecord.OwnerId, scheduledOutput.OwnerId);

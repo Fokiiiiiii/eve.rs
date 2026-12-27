@@ -252,6 +252,38 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Jettison_launches_a_container_itself_and_returns_its_requested_id_during_jetcan_cooldown()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var containerType = (await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync())
+            .Single(type => type.Name == "Small Standard Container").TypeId;
+        var shipId = flying.Character.ShipId;
+        var characterId = flying.Character.CharacterId;
+        var system = flying.Session.GetInt("solarsystemid")!.Value;
+        var container = (await rig.Ships.GrantAsync(characterId, containerType, 1, singleton: true))!.Single().After;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveAsync(connection, transaction, container.Id, shipId, ItemFlags.Cargo);
+            await transaction.CommitAsync();
+        }
+
+        await JettisonAsync(flying, flying.Stack);
+        var canCount = rig.Sim.Heard.OfType<SimPlaceContainer>().Count();
+        var oid = await rig.BindShipInSpaceAsync(flying.Session);
+        var answer = Assert.IsType<PyTuple>(await rig.WireCallAsync(flying.Session, "ship", "Jettison",
+            [Py.List(InventoryWire.Id(container.Id))], oid));
+        Assert.Empty(Assert.IsType<PyTuple>(answer.Items[0]).Items);
+        Assert.Equal(container.Id, Events.Number(Assert.Single(Assert.IsType<PyTuple>(answer.Items[1]).Items)));
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), message => message.WreckId == container.Id);
+        Assert.Equal(containerType, placed.Kind.TypeId);
+        Assert.Equal(canCount, rig.Sim.Heard.OfType<SimPlaceContainer>().Count());
+        var launched = (await rig.Items.GetAsync(container.Id))!;
+        Assert.Equal((system, CharacterShips.InSpaceFlag, true), (launched.LocationId, launched.Flag, launched.Singleton));
+    }
+
+    [PgFact]
     public async Task A_second_can_is_not_made_for_three_minutes_and_the_pilot_is_told_how_long_is_left()
     {
         await using var rig = await Rig.CreateAsync();

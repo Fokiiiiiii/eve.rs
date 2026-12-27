@@ -51,6 +51,28 @@ public sealed class ShipDropContractTests
         Assert.Equal(new long[] { 8201 }, Ids(Value(result, 82)));
     }
 
+    [Fact]
+    public async Task Jettison_keeps_jetcan_and_direct_launch_ids_in_separate_reply_slots()
+    {
+        var containers = new LaunchRecorder((_, _) => null) { JettisonReply = ([71], [72]) };
+        var service = (IService)new ShipService(null!, () => 0, containers);
+        const long stationId = 60_000_001;
+        var session = new ClientSession();
+        session.Set("stationid", new PyInt(stationId));
+        var reply = Assert.IsType<PyTuple>(await service.CallAsync(new ServiceCall
+        {
+            Method = "MachoBindObject",
+            Args = [Py.Tuple(new PyInt(stationId), new PyInt(15)),
+                Py.Tuple(new PyStr("Jettison"), Py.Tuple(Py.List(new PyInt(71), new PyInt(72))), PyNone.Instance)],
+            Session = session,
+            CallId = new PyInt(1),
+        }));
+
+        Assert.Equal(new long[] { 71, 72 }, containers.Calls);
+        var result = Assert.IsType<PyTuple>(reply.Items[1]);
+        Assert.Equal(Py.Tuple(Py.Tuple(new PyInt(71)), Py.Tuple(new PyInt(72))), result);
+    }
+
     private static async Task<PyDict> DropAsync(ShipService service, IReadOnlyList<PyValue> requests)
     {
         const long stationId = 60_000_001;
@@ -80,6 +102,14 @@ public sealed class ShipDropContractTests
     private sealed class LaunchRecorder(Func<long, int, long?> launch) : ISpaceContainers
     {
         public List<long> Calls { get; } = [];
+        public (IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched) JettisonReply { get; init; } = ([], []);
+
+        public Task<(IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched)> JettisonItemsAsync(
+            ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken)
+        {
+            Calls.AddRange(itemIds);
+            return Task.FromResult(JettisonReply);
+        }
 
         public bool IsInSpace(ClientSession session) => true;
 

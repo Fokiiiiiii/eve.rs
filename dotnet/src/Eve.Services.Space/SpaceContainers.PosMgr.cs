@@ -36,7 +36,9 @@ public sealed partial class SpaceContainers
         bool War = false, bool UseAllianceStandings = false);
     private sealed record TowerNotifications(bool ShowInCalendar = false, bool SendFuelNotifications = false);
     private sealed record ProductionCycleState(long? LastCycleAtMs = null, long? NextCycleAtMs = null, long CyclesCompleted = 0,
-        string Status = "unconfigured", string? LastError = null);
+        string Status = "unconfigured", string? LastError = null, ProductionTransfer[]? LastTransfers = null);
+    private sealed record ProductionTransfer(long FromItemId, long ToItemId, int TypeId, long Quantity,
+        long SourceRemaining, long DestinationQuantity);
     private sealed record TowerUsage(long StructureId, int ViewPut = 3, int ViewPutTake = 0, int Use = 0);
     private sealed record TowerLink(long FromItemId, long ToItemId, int TypeId);
     /// <summary>The tower whose next persisted POS production interval is due.</summary>
@@ -91,7 +93,7 @@ public sealed partial class SpaceContainers
             "ChangeStructureProvisionType" => await ChangeProvisionTypeAsync(call).ConfigureAwait(false),
             "LinkResourceForTower" => await LinkResourcesAsync(call).ConfigureAwait(false),
             "RunMoonProcessCycleforTower" => await RunMoonCycleAsync(call).ConfigureAwait(false),
-            "GetMoonProcessInfoForTower" => throw await ProcessInfoAsync(call).ConfigureAwait(false),
+            "GetMoonProcessInfoForTower" => await ProcessInfoAsync(call).ConfigureAwait(false),
             "AssumeStructureControl" => await AssumeStructureControlAsync(call).ConfigureAwait(false),
             "RelinquishStructureControl" => await RelinquishStructureControlAsync(call).ConfigureAwait(false),
             _ => throw new NotSupportedException("The POS operation is unsupported."),
@@ -772,7 +774,7 @@ public sealed partial class SpaceContainers
             return volume;
         }
 
-        var movedAny = false;
+        var transfers = new List<ProductionTransfer>();
         foreach (var moduleId in order)
         {
             var source = nodes[moduleId];
@@ -791,7 +793,8 @@ public sealed partial class SpaceContainers
                 if (transfer <= 0) continue;
                 source.Pool[link.TypeId] = available - transfer;
                 destination.Pool[link.TypeId] = checked(destination.Pool.GetValueOrDefault(link.TypeId) + transfer);
-                movedAny = true;
+                transfers.Add(new ProductionTransfer(moduleId, link.ToItemId, link.TypeId, transfer,
+                    source.Pool[link.TypeId], destination.Pool[link.TypeId]));
             }
         }
 
@@ -833,8 +836,9 @@ public sealed partial class SpaceContainers
         {
             LastCycleAtMs = _nowUnixMs(),
             CyclesCompleted = checked(configuration.Production.CyclesCompleted + 1),
-            Status = movedAny ? "operating" : "waiting",
+            Status = transfers.Count > 0 ? "operating" : "waiting",
             LastError = null,
+            LastTransfers = [.. transfers],
         };
         if (jobContext is not null)
         {
@@ -848,7 +852,7 @@ public sealed partial class SpaceContainers
             }, call.Cancellation).ConfigureAwait(false);
         }
         await SaveProductionCycleStateAsync(connection, transaction, towerId, configuration, nextCycle, call.Cancellation).ConfigureAwait(false);
-        return movedAny;
+        return transfers.Count > 0;
     }
 
     private async Task<long> ProductionPeriodMsAsync(DeployedRecord tower, CancellationToken cancellationToken)
@@ -870,10 +874,13 @@ public sealed partial class SpaceContainers
             throw TowerNotFound();
     }
 
-    private async Task<Exception> ProcessInfoAsync(ServiceCall call)
+    private async Task<PyValue> ProcessInfoAsync(ServiceCall call)
     {
-        _ = await ReadTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), true).ConfigureAwait(false);
-        return ProcessInfoUnavailable();
+        var (_, configuration) = await ReadTowerConfigurationAsync(call, ReadPositiveId(call.Arg(0)), true).ConfigureAwait(false);
+        // RunProcessCycle in moonmining.py formats each record as six positional values.
+        return new PyList((configuration.Production.LastTransfers ?? []).Select(transfer => (PyValue)Py.Tuple(
+            WireId(transfer.FromItemId), WireId(transfer.ToItemId), new PyInt(transfer.TypeId),
+            WireId(transfer.Quantity), WireId(transfer.SourceRemaining), WireId(transfer.DestinationQuantity))).ToArray());
     }
 
     private async Task<(DeployedRecord Record, PosMgrTowerConfiguration Configuration)> ReadTowerConfigurationAsync(
@@ -1329,8 +1336,6 @@ public sealed partial class SpaceContainers
         ("notify", new PyStr("No production links are configured for this control tower. No cycle was run.")));
     private static InvalidOperationException ProductionStaticDataUnavailable() =>
         new("A required POS silo or material value is missing from the SDE.");
-    private static NotSupportedException ProcessInfoUnavailable() =>
-        new("The historical POS production information payload is unsupported.");
     private static MachoWrappedException ProductionStructureInvalid() => MachoErrors.ThrowUserError("CustomNotify",
         ("notify", new PyStr("Production links must connect valid structures belonging to this control tower.")));
     private static MachoWrappedException ProductionMustBeOffline() => MachoErrors.ThrowUserError("CustomNotify",

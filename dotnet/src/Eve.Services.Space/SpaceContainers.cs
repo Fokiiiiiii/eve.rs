@@ -690,6 +690,54 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             ? _space.RefreshShipAsync(session, cancellationToken)
             : Task.CompletedTask;
 
+    public async Task<Item?> RenameStarbaseAsync(ClientSession session, Item expected, string name, CancellationToken cancellationToken)
+    {
+        var character = session.CharacterId;
+        long? CorporationOfPilot() => session.GetInt("corporationID") is { } id && id != 0 ? id : session.GetInt("corpid");
+        var corporation = CorporationOfPilot();
+        var roles = session.GetInt("corprole");
+        if (_source is null || _deployed is null || character is null ||
+            _space.SolarSystemOf(session) is not { } system || expected.LocationId != system ||
+            !_space.IsInPublicSystem(session, system) ||
+            await _space.PositionOfAsync(session, expected.Id, cancellationToken) is not { } visible ||
+            visible.SolarSystemId != system)
+            return null;
+
+        var gate = _launchItemGates[(int)((ulong)expected.Id % (uint)_launchItemGates.Length)];
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            Item? renamed;
+            await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
+            await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+            {
+                if (await _deployed.LockAndGetAsync(connection, transaction, expected.Id, cancellationToken) is not
+                        { Kind: ControlTowerKind or StarbaseModuleKind } deployed ||
+                    deployed.SolarSystemId != system || deployed.TypeId != expected.TypeId || deployed.OwnerId != expected.OwnerId ||
+                    expected.OwnerId != character && expected.OwnerId != corporation ||
+                    session.CharacterId != character || CorporationOfPilot() != corporation ||
+                    session.GetInt("corprole") != roles || !_space.IsInPublicSystem(session, system) ||
+                    await _items.LockAndGetAsync(connection, transaction, expected.Id, cancellationToken) is not { } current ||
+                    current.OwnerId != expected.OwnerId || current.LocationId != system || current.TypeId != expected.TypeId ||
+                    current.Flag != ItemFlags.InSpace)
+                    return null;
+
+                renamed = await _items.SetLockedCustomNameAsync(connection, transaction, current, name, cancellationToken);
+                if (renamed is null)
+                    return null;
+                await _deployed.SaveAsync(connection, transaction, deployed with { Name = name }, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            await RefreshContainerNameAsync(expected.Id, name);
+            return renamed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     public async Task RefreshContainerNameAsync(long itemId, string name)
     {
         if (!await _sim.QueueOneWayAsync(new SimSetSlimField(itemId, "name", new SimSlimText(name))))
@@ -835,6 +883,51 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken) =>
         JettisonAsync(session, itemIds, false, cancellationToken);
+
+    public async Task<(IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched)> JettisonItemsAsync(
+        ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken)
+    {
+        if (itemIds.Count == 0 || session.CharacterId is not { } character || session.GetInt("shipid") is not { } ship ||
+            !_space.IsInSpace(session))
+            return ([], []);
+
+        var held = (await _items.GetManyAsync(itemIds, cancellationToken))
+            .Where(item => item.OwnerId == character && item.LocationId == ship).ToDictionary(item => item.Id);
+        await _statics.EnsureTypesAsync(held.Values.Select(item => item.TypeId).Distinct().ToArray(), cancellationToken);
+        var loose = new List<long>();
+        var launched = new List<long>();
+        foreach (var id in itemIds.Distinct())
+        {
+            if (!held.TryGetValue(id, out var item) ||
+                _statics.Type(item.TypeId) is not { GroupId: 12 or 340 or 448 or 649 } containerType)
+            {
+                loose.Add(id);
+                continue;
+            }
+
+            try
+            {
+                await LaunchCargoContainerAsync(session, item, containerType, cancellationToken);
+                // invItemFunctions compares the response to the requested IDs, including a source stack that was split.
+                launched.Add(id);
+            }
+            catch (MachoWrappedException error) when (error.Error.IsUserError)
+            {
+                // The client reports IDs absent from both result lists using NotAllItemsWereJettisoned.
+            }
+        }
+
+        if (loose.Count == 0)
+            return ([], launched);
+        try
+        {
+            return (await JettisonAsync(session, loose, cancellationToken), launched);
+        }
+        catch (MachoWrappedException error) when (launched.Count > 0 && error.Error.UserErrorMessage == "ShpJettisonPending")
+        {
+            return ([], launched);
+        }
+    }
 
     public async Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token)
     {

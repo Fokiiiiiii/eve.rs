@@ -195,8 +195,8 @@ public sealed partial class ShipService(
         {
             return None;
         }
-        var station = call.Session.GetInt("stationid");
-        if ((station ?? space.ShipIdOf(call.Session)) is not { } location)
+        var dockedLocation = call.Session.DockedLocationId;
+        if ((dockedLocation ?? space.ShipIdOf(call.Session)) is not { } location)
             return None;
         var shipIds = SpaceDrones.IdsOf(call.Arg(0));
         var subsystemIds = SpaceDrones.IdsOf(call.Kwarg("subSystems") ?? call.Arg(2));
@@ -205,8 +205,8 @@ public sealed partial class ShipService(
             var text when Eve.Macho.JsSemantics.StringValue(text) is not null => Eve.Macho.JsSemantics.StringValue(text)!,
             _ => null,
         };
-        var changes = await ships.AssembleAsync(character, location, shipIds, subsystemIds, shipIds.Count == 1 ? name : null, call.Cancellation, inShipCargo: station is null);
-        if (station is null && changes.Count == 0)
+        var changes = await ships.AssembleAsync(character, location, shipIds, subsystemIds, shipIds.Count == 1 ? name : null, call.Cancellation, inShipCargo: dockedLocation is null);
+        if (dockedLocation is null && changes.Count == 0)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("No selected ship can be assembled in your cargo hold. Check the hull and available space.")));
         var fileTime = Py.FileTimeFromUnixMs(nowUnixMs());
         foreach (var changed in changes)
@@ -257,8 +257,8 @@ public sealed partial class ShipService(
             return None;
         }
         var asked = (call.Arg(0) switch { PyTuple t => t.Items, PyList l => l.Items, _ => [] }).Select(IdOf).OfType<long>().ToList();
-        var jettisoned = await containers.JettisonAsync(call.Session, asked, call.Cancellation);
-        return Py.Tuple(new PyTuple([.. jettisoned.Select(InventoryWire.Id)]), new PyTuple([]));
+        var (toCan, launched) = await containers.JettisonItemsAsync(call.Session, asked, call.Cancellation);
+        return Py.Tuple(new PyTuple([.. toCan.Select(InventoryWire.Id)]), new PyTuple([.. launched.Select(InventoryWire.Id)]));
     }
 
     /// <summary>

@@ -432,20 +432,23 @@ public sealed partial class PgItemStore
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);
         if (item is null || expected is not null && item != expected) return null;
+        var updated = await SetLockedCustomNameAsync(connection, transaction, item, customName, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return updated;
+    }
+
+    /// <summary>Updates an item already locked by the caller in the same transaction.</summary>
+    public async Task<Item?> SetLockedCustomNameAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Item item,
+        string? customName, CancellationToken cancellationToken)
+    {
         EnsureUnlocked(item);
         await using var command = new NpgsqlCommand(
             $"UPDATE {_schema}.items SET custom_name = $2 WHERE id = $1 RETURNING {Columns}", connection, transaction)
         {
-            Parameters = { new() { Value = id }, new() { Value = (object?)customName ?? DBNull.Value } },
+            Parameters = { new() { Value = item.Id }, new() { Value = (object?)customName ?? DBNull.Value } },
         };
-        Item updated;
-        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-        {
-            if (!await reader.ReadAsync(cancellationToken)) return null;
-            updated = Read(reader);
-        }
-        await transaction.CommitAsync(cancellationToken);
-        return updated;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
     /// <summary>Who owns something with this flag, once each (what a sweep for items that are in space asks: a ship, a can or a wreck has the flag of no place).</summary>

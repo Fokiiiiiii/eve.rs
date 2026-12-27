@@ -85,6 +85,10 @@ public interface ISpaceContainers
     Task RefreshContainerNameAsync(long itemId, string name) =>
         throw new NotSupportedException("Space container name updates are unavailable.");
 
+    /// <summary>Renames a deployed starbase and the corresponding inventory item together.</summary>
+    Task<Item?> RenameStarbaseAsync(ClientSession session, Item expected, string name, CancellationToken cancellationToken) =>
+        Task.FromResult<Item?>(null);
+
     /// <summary>Abandons loot rights for owned cans or wrecks without moving their contents.</summary>
     Task AbandonLootAsync(ClientSession session, IReadOnlyList<long> containerIds, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This space container service cannot abandon loot.");
@@ -106,6 +110,11 @@ public interface ISpaceContainers
     /// client's error while the pilot waits for the next can.
     /// </summary>
     Task<IReadOnlyList<long>> JettisonAsync(ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken);
+
+    /// <summary>The two ID lists read by the client: loose items moved to a jetcan and containers launched directly.</summary>
+    async Task<(IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched)> JettisonItemsAsync(
+        ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken) =>
+        (await JettisonAsync(session, itemIds, cancellationToken), []);
 
     /// <summary>
     /// <c>ship.LaunchFromShip</c> of an item of the hold: a mobile warp disruptor goes out into space (its id is answered); anything else is no launch of this sort

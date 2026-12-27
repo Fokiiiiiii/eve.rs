@@ -767,6 +767,61 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task SplitStack_resolves_office_rows_at_stations_and_structures_and_keeps_the_authorized_division()
+    {
+        await using var rig = await Rig.CreateAsync();
+        const long structureId = 1_000_000_000_081;
+        var stationOffice = new NpcCorporationOffice(801, 802, Rig.Corporation, Rig.Station);
+        var structureOffice = new NpcCorporationOffice(803, 804, Rig.Corporation, structureId);
+        var canTake = false;
+        var broker = (IService)new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)),
+            Rig.Stations, rig.Ships, rig.Statics, () => Rig.ClockMs,
+            corporationHangarAccess: (_, _, _, flag, operation, _) =>
+                ValueTask.FromResult(flag == ItemFlags.CorpSAG1 &&
+                    operation == CorporationHangarOperation.Take && canTake),
+            readNpcCorporationOffice: (_, location, _) => ValueTask.FromResult<NpcCorporationOffice?>(
+                location == Rig.Station ? stationOffice : location == structureId ? structureOffice : null));
+
+        async Task VerifyOfficeAsync(NpcCorporationOffice office, ClientSession session)
+        {
+            var stack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId, ItemFlags.CorpSAG1, quantity: 12);
+            var foreignStack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, office.ItemId + 10, ItemFlags.CorpSAG1, quantity: 12);
+            Task<PyValue> SplitAsync(long stackId) => broker.CallAsync(new ServiceCall
+            {
+                Method = "SplitStack",
+                Session = session,
+                Args = [new PyLong(office.StationId), new PyLong(stackId), new PyInt(5), new PyLong(Rig.Corporation)],
+            }).AsTask();
+
+            canTake = false;
+            await Assert.ThrowsAsync<MachoWrappedException>(() => SplitAsync(stack));
+            Assert.Equal(12, (await rig.Items.GetAsync(stack))!.Quantity);
+            canTake = true;
+            await Assert.ThrowsAsync<MachoWrappedException>(() => SplitAsync(foreignStack));
+            Assert.Equal(12, (await rig.Items.GetAsync(foreignStack))!.Quantity);
+            Assert.Equal(PyNone.Instance, await SplitAsync(stack));
+            var stacks = await rig.Items.InLocationAsync(office.ItemId, Rig.Corporation);
+            Assert.Equal(2, stacks.Count);
+            Assert.All(stacks, item => Assert.Equal(ItemFlags.CorpSAG1, item.Flag));
+            Assert.Equal(7, Assert.Single(stacks, item => item.Id == stack).Quantity);
+            Assert.Equal(5, Assert.Single(stacks, item => item.Id != stack).Quantity);
+        }
+
+        var stationSession = Rig.Session(corporation: Rig.Corporation);
+        await VerifyOfficeAsync(stationOffice, stationSession);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, Rig.Character, structureId);
+            await transaction.CommitAsync();
+        }
+        var structureSession = Rig.Session(station: null, corporation: Rig.Corporation);
+        structureSession.Set("structureid", new PyLong(structureId));
+        await VerifyOfficeAsync(structureOffice, structureSession);
+    }
+
+    [PgFact]
     public async Task SplitStack_serializes_concurrent_requests_and_rejects_a_full_stack_split()
     {
         await using var rig = await Rig.CreateAsync();

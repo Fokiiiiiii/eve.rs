@@ -1,3 +1,4 @@
+using Eve.Marshal;
 using Eve.Services.Slash;
 using Eve.Skills;
 
@@ -23,6 +24,45 @@ public class RemoveSkillTests
         Assert.Equal([new CharacterSkill(3301, 3, 8000)], await rig.Store.ForCharacterAsync(character));
         Assert.True(sink.Sent.Count > told);
         Assert.Equal($"character({character}) does not have Gunnery(3300).", await commands.RemoveAsync(session, "me 3300", default));
+    }
+
+    [PgFact]
+    public async Task Removing_a_prerequisite_keeps_independent_training_and_preserves_points_of_the_displaced_skill()
+    {
+        var catalog = new SkillCatalog(
+            [
+                new SkillType(3300, "Gunnery", 255, "Gunnery", true, 1),
+                new SkillType(3301, "Small Hybrid Turret", 255, "Gunnery", true, 1, Requirements: [new(3300, 1)]),
+                new SkillType(3315, "Repair Systems", 1210, "Armor", true, 1, Requirements: [new(3301, 1)]),
+                new SkillType(3402, "Science", 270, "Science", true, 1),
+            ],
+            new Dictionary<int, IReadOnlyList<StartingSkill>>());
+        await using var rig = await Rig.CreateAsync(
+            settings: new TrainingSettings { Attribute = (_, _) => 20 }, fixtureCatalog: catalog);
+        var character = rig.CharacterId;
+        var (session, sink) = Rig.Session(character);
+        var commands = new SkillCommands(catalog, rig.Characters, rig.Training, rig.Announcer, _ => null);
+        await rig.GrantAsync(character, (3300, 1, 250), (3301, 0, 0), (3315, 0, 0), (3402, 1, 300));
+        Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34,
+            [new(3301, 1), new(3300, 2), new(3315, 1), new(3301, 2), new(3402, 2)], true, [character]));
+        rig.Wait(TimeSpan.FromMinutes(1));
+        var before = await rig.Training.ViewAsync(character, 34);
+        var displaced = Assert.Single(before.Skills, skill => skill.TypeId == 3301);
+        Assert.True(displaced.SkillPoints > 0);
+
+        await commands.RemoveAsync(session, "me 3300", default);
+
+        var after = await rig.Training.ViewAsync(character, 34);
+        Assert.True(after.State.Running);
+        Assert.Equal(new QueueEntry(3402, 2), Assert.Single(after.State.Entries));
+        Assert.Equal((long?)rig.Training.Now, after.State.ActiveStart);
+        Assert.Equal([displaced, new CharacterSkill(3315, 0, 0), new CharacterSkill(3402, 1, 300)],
+            await rig.Store.ForCharacterAsync(character));
+        var notes = Notes.Of(sink);
+        Assert.DoesNotContain(notes, note => note.Name == "OnSkillQueuePausedServer");
+        var saved = Assert.Single(notes, note => note.Name == "OnNewSkillQueueSaved");
+        var line = Assert.Single(Assert.IsType<PyList>(Assert.Single(saved.Args)).Items);
+        Assert.Equal(3402, Notes.Number(Notes.Fields(line)["trainingTypeID"]));
     }
 
     [PgFact]

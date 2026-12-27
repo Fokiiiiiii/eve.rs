@@ -140,7 +140,7 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
         return null;
     }
 
-    /// <summary>Removes a target character's skill rows and clears its persisted training queue.</summary>
+    /// <summary>Removes a target character's skill rows and reconciles its persisted training queue.</summary>
     public async Task<string> RemoveAsync(ClientSession session, string argument, CancellationToken cancellationToken, bool mayChangeOthers = true)
     {
         var tokens = PilotTokens.Operands(argument);
@@ -157,7 +157,7 @@ public sealed class SkillCommands(SkillCatalog catalog, PgCharacterStore charact
         if (!all && Resolve(skillToken, out single) is { } error) return error;
 
         var update = await training.ApplyAdminMutationAsync(character, pilot.AccountId, [],
-            all ? null : [single!.TypeId], deleteUnwanted: all, clearQueue: true, cancellationToken);
+            all ? null : [single!.TypeId], deleteUnwanted: all, clearQueue: all, cancellationToken);
         await announcer.AnnounceAdminMutationAsync(character == session.CharacterId ? session : sessionOf(character), update);
         var removed = update.RemovedSkills;
 

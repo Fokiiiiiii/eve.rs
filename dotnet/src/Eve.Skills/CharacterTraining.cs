@@ -666,7 +666,8 @@ public sealed class CharacterTraining(
             .Where(skill => !before.TryGetValue(skill.TypeId, out var current) || current.Level != skill.Level || current.SkillPoints != skill.SkillPoints)
             .OrderBy(skill => skill.TypeId)
             .ToList();
-        var lowersSkill = removed.Count > 0 || changed.Any(skill =>
+        var selectiveRemoval = removed.Count > 0 && !deleteUnwanted;
+        var lowersSkill = changed.Any(skill =>
             before.TryGetValue(skill.TypeId, out var old) && (skill.Level < old.Level || skill.SkillPoints < old.SkillPoints));
 
         if (removed.Count > 0)
@@ -688,7 +689,7 @@ public sealed class CharacterTraining(
             owned[skill.TypeId] = skill;
         }
 
-        var mustClear = clearQueue || lowersSkill;
+        var mustClear = clearQueue || lowersSkill || (removed.Count > 0 && !selectiveRemoval);
         QueueState nextQueue;
         if (mustClear)
         {
@@ -696,13 +697,42 @@ public sealed class CharacterTraining(
         }
         else
         {
-            var entries = previousQueue.Entries
-                .Where(entry => entry.TypeId > 0 && entry.ToLevel is > 0 and <= SkillPoints.MaxLevel &&
-                    owned.TryGetValue(entry.TypeId, out var skill) && skill.Level < entry.ToLevel)
-                .ToList();
+            var entries = new List<QueueEntry>(previousQueue.Entries.Count);
+            var levels = selectiveRemoval ? owned.ToDictionary(pair => pair.Key, pair => pair.Value.Level) : null;
+            foreach (var entry in previousQueue.Entries)
+            {
+                if (entry.TypeId <= 0 || entry.ToLevel is <= 0 or > SkillPoints.MaxLevel ||
+                    !owned.TryGetValue(entry.TypeId, out var skill) || skill.Level >= entry.ToLevel)
+                    continue;
+
+                if (levels is not null)
+                {
+                    if (levels[entry.TypeId] != entry.ToLevel - 1 || catalog.Get(entry.TypeId) is not { } type ||
+                        type.Needs.Any(need => levels.GetValueOrDefault(need.TypeId) < need.Level))
+                        continue;
+                    levels[entry.TypeId] = entry.ToLevel;
+                }
+
+                entries.Add(entry);
+            }
+
             var active = previousQueue.Active && entries.Count > 0;
             var first = previousQueue.Entries.FirstOrDefault();
             var firstStillRuns = active && first is not null && entries[0] == first;
+            if (selectiveRemoval && previousQueue.Running && !firstStillRuns &&
+                first is not null && owned.TryGetValue(first.TypeId, out var running) && catalog.Get(first.TypeId) is { } runningType)
+            {
+                var rates = await ReadLockedRatesAsync(connection, transaction, characterId, accountId, now, cancellationToken);
+                var line = Training.Project(previousQueue with { Entries = [first] }, before, catalog, rates, now).Entries[0];
+                var rebased = Training.Rebase(line, running, runningType.Rank, now);
+                if (rebased != running)
+                {
+                    await skills.GrantAsync(connection, transaction, characterId, [rebased], cancellationToken, trackRecentChanges: true);
+                    owned[rebased.TypeId] = rebased;
+                    changed.Add(rebased);
+                }
+            }
+
             var currentSkillChanged = firstStillRuns && changed.Any(skill => skill.TypeId == first!.TypeId);
             long? activeStart = active
                 ? firstStillRuns && !currentSkillChanged ? previousQueue.ActiveStart ?? now : now

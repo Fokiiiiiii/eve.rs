@@ -36,20 +36,20 @@ public sealed class StructureControlReadModel(
         ClientSession session, ShipSnapshot personal, CancellationToken cancellationToken) =>
         ReadDogmaAsync(session, personal, false, cancellationToken);
 
-    internal ValueTask<ShipSnapshot?> ServiceFittingDogmaAsync(
+    internal ValueTask<ShipSnapshot?> FittingDogmaAsync(
         ClientSession session, ShipSnapshot personal, CancellationToken cancellationToken) =>
         ReadDogmaAsync(session, personal, true, cancellationToken);
 
     internal async ValueTask<bool> CanManageDockedServicesAsync(ClientSession session, long structureId, CancellationToken cancellationToken) =>
         session.CharacterId is { } character
-        && await ReadAsync(session, character, structureId, cancellationToken, allowDockedServices: true) is not null;
+        && await ReadAsync(session, character, structureId, cancellationToken, allowDockedFitting: true) is not null;
 
     private async ValueTask<ShipSnapshot?> ReadDogmaAsync(
-        ClientSession session, ShipSnapshot personal, bool allowDockedServices, CancellationToken cancellationToken)
+        ClientSession session, ShipSnapshot personal, bool allowDockedFitting, CancellationToken cancellationToken)
     {
         if (session.CharacterId is not { } character || personal.Character.Id != character
             || session.GetInt("structureid") is not { } structureId
-            || await ReadAsync(session, character, structureId, cancellationToken, allowDockedServices) is not { } read)
+            || await ReadAsync(session, character, structureId, cancellationToken, allowDockedFitting) is not { } read)
             return null;
         var slots = read.Contents.Where(item => Slots.IsSlotFlag(item.Flag)).OrderBy(item => item.Flag).ThenBy(item => item.Id).ToArray();
         var mutations = await items.Mutations.GetManyAsync(slots.Select(item => item.Id).ToArray(), cancellationToken);
@@ -152,11 +152,11 @@ public async Task<long?> ControlLeaseGenerationAsync(
         new(record.Snapshot.StructureId, record.TypeId, record.OwnerCorporationId, record.SolarSystemId, 0, 1, true, record.Name);
 
     private async Task<(StructureRecord Record, IReadOnlyList<Item> Contents)?> ReadAsync(
-        ClientSession session, long character, long structureId, CancellationToken cancellationToken, bool allowDockedServices = false)
+        ClientSession session, long character, long structureId, CancellationToken cancellationToken, bool allowDockedFitting = false)
     {
         var controlling = session.GetInt("shipid") == structureId;
         if (session.SessionId <= 0 || structureId <= 0 || session.GetInt("structureid") != structureId
-            || !controlling && (!allowDockedServices || session.DockedLocationId != structureId
+            || !controlling && (!allowDockedFitting || session.DockedLocationId != structureId
                 || ((session.GetInt("corprole") ?? 0) & Eve.Corporations.CorporationRoles.StationManager) == 0))
             return null;
         if (!await hasSetting(character, structureId, StructureControlBackend.DefenseCanControlStructure, cancellationToken))

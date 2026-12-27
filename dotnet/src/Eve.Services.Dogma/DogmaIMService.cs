@@ -49,7 +49,8 @@ public sealed partial class DogmaIMService(
     Func<ClientSession, long, long, IReadOnlyList<long>, long, long?, int?, long?, CancellationToken, Task<ShipOutcome>>? unloadAmmoToContainer = null,
     Func<ClientSession, long, long, long, CancellationToken, Task<long?>>? ammoContainerSourceOwner = null,
     Func<ClientSession, long, CancellationToken, ValueTask<Item?>>? dockedStructureHull = null,
-    Func<long, long, ulong, IReadOnlyCollection<long>, IReadOnlyList<DroneBayCondition>>? controlledDroneDamageConditions = null) : IBoundObjectReleaseHandler
+    Func<long, long, ulong, IReadOnlyCollection<long>, IReadOnlyList<DroneBayCondition>>? controlledDroneDamageConditions = null,
+    Func<ClientSession, ShipSnapshot, CancellationToken, ValueTask<ShipSnapshot?>>? dockedStructureSnapshot = null) : IBoundObjectReleaseHandler
 {
     private readonly CharacterDogmaSync _sync = sync ?? new CharacterDogmaSync(statics, ships, nowUnixMs);
 
@@ -173,17 +174,22 @@ public sealed partial class DogmaIMService(
         var structureId = call.Session.GetInt("structureid");
         var wantStructure = Flag(call.Arg(2), structureId is > 0);
         Item? structureHull = null;
+        ShipSnapshot? structureSnapshot = null;
         if (wantStructure && structureId is > 0 && structureId != snapshot.Ship.Id && dockedStructureHull is not null)
         {
             structureHull = await dockedStructureHull(call.Session, structureId.Value, call.Cancellation);
             if (structureHull is not null)
+            {
                 await statics.EnsureTypesAsync([structureHull.TypeId], call.Cancellation);
+                if (dockedStructureSnapshot is not null)
+                    structureSnapshot = await dockedStructureSnapshot(call.Session, snapshot, call.Cancellation);
+            }
         }
         var syncCharacter = wantCharacter || (wantShip && !wantCharacter);
         var brain = syncCharacter ? _info.BuildBrain(snapshot) : null;
         var docked = call.Session.DockedLocationId is not null;
         var answer = _info.GetAllInfo(snapshot, wantCharacter, wantShip, wantStructure, fileTime,
-            docked: docked, brain: brain, dockedStructureHull: structureHull,
+            docked: docked, brain: brain, dockedStructureHull: structureHull, dockedStructureSnapshot: structureSnapshot,
             activeEffects: wantShip && !docked ? modules?.ActiveEffects(call.Session, snapshot.Ship.Id) : null);
         if (syncCharacter)
         {

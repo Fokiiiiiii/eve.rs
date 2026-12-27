@@ -20,7 +20,8 @@ public sealed partial class InvBrokerService
 
     private bool IsControlledFittingMove(ServiceCall call, Context context, long source, PyValue? requestedFlag)
     {
-        var flag = requestedFlag is PyNone ? 0 : IdOf(requestedFlag ?? None);
+        var flag = requestedFlag is PyNone || requestedFlag is null && context.Kind == Kind.Structure
+            ? 0 : IdOf(requestedFlag ?? None);
         return MoveControlledFittingAsync is not null
             && call.Session.GetInt("shipid") == context.ItemId
             && call.Session.GetInt("structureid") == context.ItemId
@@ -31,28 +32,38 @@ public sealed partial class InvBrokerService
             && (flag == 0 || flag == ItemFlags.Hangar || Slots.IsSlotFlag((int)flag.Value));
     }
 
-    private async ValueTask<long?> DockedServiceFittingTargetAsync(ServiceCall call, Context context, long source, long itemId, PyValue? requestedFlag, int? flag)
+    private async ValueTask<long?> DockedStructureFittingTargetAsync(ServiceCall call, Context context, long source, long itemId, PyValue? requestedFlag, int? flag)
     {
         if (MoveControlledFittingAsync is null || call.Session.GetInt("structureid") is not { } structureId
-            || call.Session.GetInt("shipid") is not { } activeShip || activeShip == structureId
+            || call.Session.GetInt("shipid") is not { } activeShip
             || DockedLocationOf(call.Session) != structureId || source != structureId)
             return null;
         var structureHangar = context.Kind == Kind.Hangar && context.ItemId == structureId;
         // ClientDogmaLocation.TryFit opens the active ship even when the selected slot belongs to the docked structure.
-        if (!structureHangar && (context.Kind != Kind.Ship || context.ItemId != activeShip))
+        if (!structureHangar && (activeShip == structureId || context.Kind != Kind.Ship || context.ItemId != activeShip))
             return null;
         if (flag is { } slot && Slots.FamilyOfFlag(slot) == SlotFamily.Service)
             return structureId;
-        var autoFit = requestedFlag is PyNone || (requestedFlag is not null && IdOf(requestedFlag) == 0);
-        if (!autoFit && !(structureHangar && flag == ItemFlags.Hangar))
+        var rigSlot = flag is { } rigFlag && Slots.FamilyOfFlag(rigFlag) == SlotFamily.Rig;
+        if (rigSlot && structureHangar)
+            return structureId;
+        var autoFit = requestedFlag is null or PyNone || IdOf(requestedFlag) == 0;
+        var serviceUnfit = structureHangar && flag == ItemFlags.Hangar;
+        if (!autoFit && !rigSlot && !serviceUnfit)
             return null;
         if (await items.GetAsync(itemId, call.Cancellation) is not { } item || item.LocationId != structureId)
             return null;
-        if (!autoFit)
+        if (serviceUnfit)
             return Slots.FamilyOfFlag(item.Flag) == SlotFamily.Service ? structureId : null;
         await statics.EnsureTypesAsync([item.TypeId], call.Cancellation);
-        return statics.Type(item.TypeId) is { } type && Slots.FamilyOfType(type) == SlotFamily.Service
-            ? structureId : null;
+        if (statics.Type(item.TypeId) is not { } type)
+            return null;
+        return Slots.FamilyOfType(type) switch
+        {
+            SlotFamily.Rig when type.CategoryId == statics.CategoryId("Structure Module") => structureId,
+            SlotFamily.Service when autoFit && requestedFlag is not null => structureId,
+            _ => null,
+        };
     }
 
     private async Task<PyValue> MoveControlledFitItemAsync(ServiceCall call, long structureId, long character, long itemId, int? flag)

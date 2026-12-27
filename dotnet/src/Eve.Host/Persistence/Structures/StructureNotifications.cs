@@ -33,6 +33,16 @@ public static class StructureNotifications
         });
     }
 
+    private static void RefreshLocation(CharacterSessions sessions, StructureRecord structure)
+    {
+        // The client also evicts this ID from its structure directory cache when the location row changes.
+        var row = new PyList([new PyLong(structure.Snapshot.StructureId), new PyStr(structure.Name), new PyInt(structure.SolarSystemId),
+            new PyReal(structure.X), new PyReal(structure.Y), new PyReal(structure.Z), PyNone.Instance]);
+        foreach (var session in sessions.All())
+            if (session.CharacterId is not null)
+                session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"), row);
+    }
+
     public static void Subscribe(
         EventBus events,
         StructureStore store,
@@ -40,6 +50,17 @@ public static class StructureNotifications
         Func<long, CancellationToken, ValueTask<PyValue?>> getMyHangarViewStateAsync,
         PgCharacterStore? characters = null)
     {
+        events.Subscribe("structure.rename.notify", [StructureStore.RenamedTopic], async (context, cancellation) =>
+        {
+            var change = context.Event.Payload<StructureRenamed>()!;
+            if (await store.GetAsync(context.Connection, context.Transaction, change.StructureId, false, cancellation)
+                is { Snapshot.DestroyedMs: 0 } structure)
+            {
+                RefreshLocation(sessions, structure);
+                foreach (var session in sessions.OfCorporation(structure.OwnerCorporationId))
+                    session.SendNotification("OnCorporationStructuresUpdated", "*corpid&corprole");
+            }
+        });
         events.Subscribe(SubscriberName, [StructureTimers.StateChangedTopic], async (context, cancellation) =>
         {
             var change = context.Event.Payload<StructureStateChanged>()!;
@@ -47,9 +68,13 @@ public static class StructureNotifications
                 sessions.InStructure(change.StructureId).Any(session => session.GetInt("shipid") != change.StructureId)
                 ? await getMyHangarViewStateAsync(change.StructureId, cancellation)
                 : null;
-            var owner = (await store.GetAsync(context.Connection, context.Transaction, change.StructureId, false, cancellation))?.OwnerCorporationId ?? 0;
+            var structure = await store.GetAsync(context.Connection, context.Transaction, change.StructureId, false, cancellation);
+            var owner = structure?.OwnerCorporationId ?? 0;
+            var unanchoringChanged = change.Removal is null && change.PreviousUnanchorEndsMs != change.UnanchorEndsMs;
+            if (unanchoringChanged && structure is { Snapshot.DestroyedMs: 0 })
+                RefreshLocation(sessions, structure);
             var stateChanged = change.State > 0 && change.PreviousState != change.State;
-            var directoryChanged = stateChanged || change.PreviousUpkeep != change.Upkeep || change.Removal is not null;
+            var directoryChanged = stateChanged || unanchoringChanged || change.PreviousUpkeep != change.Upkeep || change.Removal is not null;
             IReadOnlyList<long> homePilots = [];
             if (change.Removal is not null && characters is not null)
             {

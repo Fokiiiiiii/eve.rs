@@ -4314,11 +4314,20 @@ fn a_structure_placed_while_a_pilot_is_in_the_system_is_added_to_its_view_and_it
     let added = format!("{:?}", placed[0]);
     assert!(added.contains("Astrahus") && added.contains(&STRUCTURE.to_string()), "{added}");
 
+    let mut renamed = placement.clone();
+    renamed.name = "Renamed Astrahus".to_string();
+    let changed = scene.place_structure(renamed.clone(), NOON + SECOND);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    assert!(format!("{:?}", changed[0]).contains("Renamed Astrahus"));
+    assert!(scene.place_structure(renamed, NOON + SECOND).is_empty());
+
     // a state the host already has is not told again
     assert!(scene.set_structure_state(STRUCTURE, placement.status.clone(), NOON + SECOND).is_empty());
     let mut paused = placement.status.clone();
     paused.timer = Some((NOON, NOON + 3_600 * SECOND, Some(NOON + 60 * SECOND)));
     paused.repairing = Some(true);
+    paused.unanchoring = Some(NOON + 7 * 86_400 * SECOND);
     let changed = scene.set_structure_state(STRUCTURE, paused.clone(), NOON + 2 * SECOND);
     assert_eq!(changed.len(), 1);
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
@@ -4328,11 +4337,18 @@ fn a_structure_placed_while_a_pilot_is_in_the_system_is_added_to_its_view_and_it
         "the scene now has the state the host gave"
     );
     assert!(
-        scene.set_structure_state(STRUCTURE + 1, paused, NOON).is_empty(),
+        scene.set_structure_state(STRUCTURE + 1, paused.clone(), NOON).is_empty(),
         "a structure that is not in space is left alone"
     );
 
-    let removed = scene.remove_structure(STRUCTURE, NOON + 3 * SECOND);
+    assert_eq!(structure_field(&scene, "unanchoring"), paused.unanchoring.map(crate::wire::filetime));
+    let mut cancelled = paused;
+    cancelled.unanchoring = None;
+    let changed = scene.set_structure_state(STRUCTURE, cancelled, NOON + 3 * SECOND);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    assert!(matches!(structure_field(&scene, "unanchoring"), Some(Value::None)));
+
+    let removed = scene.remove_structure(STRUCTURE, NOON + 4 * SECOND);
     assert_eq!(removed.len(), 1);
     assert_eq!(action_names(&removed[0]), ["RemoveBalls"]);
     assert!(scene.structure_index(STRUCTURE).is_none(), "the body is gone");

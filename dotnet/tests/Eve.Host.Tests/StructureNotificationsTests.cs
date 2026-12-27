@@ -71,6 +71,121 @@ public sealed class StructureNotificationsTests
 
     private static List<string> Notices(Sink sink) => ClientNotices(sink).Select(notice => notice.Name).ToList();
 
+    [PgFact]
+    public async Task Rename_and_decommission_refresh_structure_caches_after_commit()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var schemas = new[] { $"structure_sch_{suffix}", $"structure_evt_{suffix}", $"structure_rows_{suffix}" };
+        try
+        {
+            await DurableScheduler.MigrateAsync(source, schemas[0]);
+            await EventBus.MigrateAsync(source, schemas[1]);
+            await StructureStore.MigrateAsync(source, schemas[2]);
+            await using var scheduler = new DurableScheduler(source, () => Now, schema: schemas[0]);
+            var events = new EventBus(source, scheduler, schema: schemas[1]);
+            var store = new StructureStore(source, schemas[2]);
+            var timers = new StructureTimers(store, scheduler, events, new Rules());
+            var authority = new StructureDeploymentAuthority(source, store, timers, scheduler, events);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                Assert.True(await store.CreateAsync(connection, transaction,
+                    new NewStructure(Structure, 35_825, Tanoo, 1, 2, 3, 0, Corporation, 0, "Old Structure", "")));
+                await store.SaveAsync(connection, transaction, new StructureSnapshot
+                {
+                    StructureId = Structure,
+                    State = StructureState.ShieldVulnerable,
+                    CoreInstalled = true,
+                });
+                await transaction.CommitAsync();
+            }
+
+            var sessions = new CharacterSessions();
+            ClientSession Pilot(long id, long corporation, int system, Sink sink)
+            {
+                var session = new ClientSession(sink) { CharacterId = id, SessionId = id };
+                session.Set("corpid", new PyLong(corporation));
+                session.Set("solarsystemid2", new PyInt(system));
+                sessions.Enter(id, session);
+                return session;
+            }
+            var owner = new Sink();
+            var viewer = new Sink();
+            var remote = new Sink();
+            var ceo = Pilot(1, Corporation, Tanoo, owner);
+            ceo.Set("isCEO", PyBool.True);
+            Pilot(2, OtherCorporation, Tanoo, viewer).Set("structureid", new PyLong(Structure));
+            Pilot(3, OtherCorporation, Tanoo + 1, remote);
+            StructureNotifications.Subscribe(events, store, sessions, (_, _) => ValueTask.FromResult<PyValue?>(null));
+            await events.PumpAsync();
+
+            var call = new ServiceCall { Method = "RenameStructure", Args = [], Session = ceo };
+            await authority.RenameAsync(call, Structure, "Renamed Structure");
+            await events.PumpAsync();
+            var location = new ClientNotice("OnCfgDataChanged", "charid", Py.Tuple(new PyStr("evelocations"),
+                new PyList([new PyLong(Structure), new PyStr("Renamed Structure"), new PyInt(Tanoo),
+                    new PyReal(1), new PyReal(2), new PyReal(3), PyNone.Instance])));
+            var reload = new ClientNotice("OnCorporationStructuresUpdated", "*corpid&corprole", Py.Tuple());
+            static void AssertNotices(IEnumerable<ClientNotice> expected, IReadOnlyList<ClientNotice> actual)
+            {
+                var expectedNotices = expected.ToArray();
+                Assert.Equal(expectedNotices.Select(notice => (notice.Name, notice.IdType)),
+                    actual.Select(notice => (notice.Name, notice.IdType)));
+                foreach (var (expectedNotice, actualNotice) in expectedNotices.Zip(actual))
+                {
+                    // The captured arguments have already been decoded from the wire.
+                    var decodedExpectedArgs = MarshalCodec.Decode(MarshalCodec.Encode(expectedNotice.Args));
+                    Assert.Equal(MarshalCodec.Encode(decodedExpectedArgs), MarshalCodec.Encode(actualNotice.Args));
+                }
+            }
+
+            AssertNotices([location, reload], ClientNotices(owner));
+            AssertNotices([location], ClientNotices(viewer));
+            AssertNotices([location], ClientNotices(remote));
+            Assert.Equal("Renamed Structure", (await store.GetAsync(Structure))!.Name);
+
+            var directory = new PersistenceStructureDirectoryReadModel(
+                (table, token) => table == "structures" ? store.ReadLegacyTableAsync(token)
+                    : Task.FromResult(new System.Text.Json.Nodes.JsonObject()),
+                (id, _) => Task.FromResult(new Eve.Relations.Affiliation(id == 1 ? Corporation : OtherCorporation, null, null)),
+                null!, null, corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true));
+            async Task ExpectDeadline(PyValue deadline)
+            {
+                PyValue Unanchoring(PyValue info) =>
+                    Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PyObject>(info).Args).Entries,
+                        entry => JsSemantics.StringValue(entry.Key) == "unanchoring").Value;
+
+                foreach (var characterId in new long[] { 1, 2 })
+                {
+                    var info = await directory.GetStructureInfoForCharacterAsync(characterId, Structure, default);
+                    Assert.Equal(deadline, Unanchoring(Assert.IsType<Eve.Services.Core.PersistedStructureInfo>(info).Info));
+                }
+                var corporationRows = await directory.GetMyCorporationStructuresAsync(1, Corporation, default);
+                Assert.Equal(deadline, Unanchoring(Assert.Single(corporationRows.Entries).Value));
+            }
+
+            await ExpectDeadline(PyNone.Instance);
+            await authority.UnanchorAsync(call, Structure);
+            await events.PumpAsync();
+            Assert.Equal(Now + StructureTimes.UnanchoringMs, (await store.GetAsync(Structure))!.Snapshot.UnanchorEndsMs);
+            await ExpectDeadline(new PyLong(FileTime(Now + StructureTimes.UnanchoringMs)));
+            ceo.Set("structureid", new PyLong(Structure));
+            await authority.CancelUnanchorAsync(call, Structure);
+            await events.PumpAsync();
+            await ExpectDeadline(PyNone.Instance);
+            AssertNotices(Enumerable.Repeat(new[] { location, reload }, 3).SelectMany(notices => notices), ClientNotices(owner));
+            AssertNotices(Enumerable.Repeat(location, 3), ClientNotices(viewer));
+            AssertNotices(Enumerable.Repeat(location, 3), ClientNotices(remote));
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            foreach (var schema in schemas)
+                await Sql.ExecuteAsync(connection, null, $"DROP SCHEMA IF EXISTS {schema} CASCADE", CancellationToken.None);
+        }
+    }
+
     [Fact]
     public void Auto_paid_rent_refreshes_bill_list_for_corporation_sessions()
     {
@@ -331,7 +446,9 @@ public sealed class StructureNotificationsTests
             Assert.Equal(4, hangarStateReads);
 
             // Removal has no next structure row: keep the existing state notices, but send no hangar-view update.
-            Assert.Empty(ClientNotices(elsewhere));
+            var invalidated = ClientNotices(elsewhere).Single();
+            Assert.Equal("OnCfgDataChanged", invalidated.Name);
+            Assert.Equal(invalidated, Assert.Single(ClientNotices(stranger)));
             var unanchoring = await store.GetAsync(Structure) ?? throw new InvalidOperationException("structure was not persisted");
             clock = unanchoring.Snapshot.UnanchorEndsMs;
             await Apply(new TimerDue());
@@ -342,7 +459,7 @@ public sealed class StructureNotificationsTests
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
                     "OnCurrentStructureStateChanged", "OnHangarViewStateUpdated",
-                    "OnHangarViewStateUpdated", "OnCurrentStructureStateChanged", "OnStructureRemovedFromSpace",
+                    "OnCfgDataChanged", "OnHangarViewStateUpdated", "OnCurrentStructureStateChanged", "OnStructureRemovedFromSpace",
                 },
                 afterRemoval.Select(notice => notice.Name));
             Assert.Equal(4, afterRemoval.Count(notice => notice.Name == "OnHangarViewStateUpdated"));
@@ -355,25 +472,26 @@ public sealed class StructureNotificationsTests
                 Enumerable.Repeat(ownerTransition, 3).SelectMany(notices => notices)
                     .Concat(new[]
                     {
-                        "OnHangarViewStateUpdated", "OnStructureStateChanged",
+                        "OnCfgDataChanged", "OnHangarViewStateUpdated", "OnCorporationStructuresUpdated", "OnStructureStateChanged",
                         "OnCurrentStructureStateChanged", "OnCorporationStructuresUpdated", "OnStructureRemovedFromSpace",
                     }),
                 ClientNotices(member).Select(notice => notice.Name));
             Assert.Equal(4, hangarStateReads);
             var removed = new ClientNotice("OnStructureRemovedFromSpace", "clientID", Py.Tuple(new PyLong(Structure)));
-            Assert.Equal(removed, Assert.Single(ClientNotices(stranger)));
-            var expectedElsewhere = new[] { removed, new ClientNotice("OnHomeStationMovedFromStructure", "charid", Py.Tuple()) };
+            Assert.Equal(new[] { invalidated, removed }, ClientNotices(stranger));
+            var expectedElsewhere = new[] { invalidated, removed, new ClientNotice("OnHomeStationMovedFromStructure", "charid", Py.Tuple()) };
             Assert.Equal(expectedElsewhere, ClientNotices(elsewhere));
             Assert.Equal(removed, afterRemoval[^1]);
-            Assert.Equal(Enumerable.Repeat("OnCurrentStructureStateChanged", 4).Append(removed.Name), Notices(controlSeat));
+            Assert.Equal(Enumerable.Repeat("OnCurrentStructureStateChanged", 3)
+                    .Concat(new[] { invalidated.Name, "OnCurrentStructureStateChanged", removed.Name }), Notices(controlSeat));
 
             // The subscriber cursor survives a bus restart; acknowledged events are not delivered twice.
             var replayScheduler = new DurableScheduler(source, () => clock, new SchedulerOptions { Concurrency = 1 }, schemas[0], _ => { });
             var replay = new EventBus(source, replayScheduler, new EventBusOptions { MaxAttempts = 3 }, schemas[1], _ => { });
             StructureNotifications.Subscribe(replay, store, sessions, GetHangarViewStateAsync, characters);
             await replay.PumpAsync();
-            Assert.Equal(9, ClientNotices(docked).Count);
-            Assert.Equal(17, ClientNotices(member).Count);
+            Assert.Equal(10, ClientNotices(docked).Count);
+            Assert.Equal(19, ClientNotices(member).Count);
             Assert.Equal(expectedElsewhere, ClientNotices(elsewhere));
             Assert.Equal(4, hangarStateReads);
         }

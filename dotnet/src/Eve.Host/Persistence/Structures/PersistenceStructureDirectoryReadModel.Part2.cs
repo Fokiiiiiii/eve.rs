@@ -84,6 +84,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel
             ("typeID", Read("typeID")),
             ("structureID", new PyLong(structureId)),
             ("upkeepState", Read("upkeepState")),
+            ("unanchoring", Read("unanchoring")),
             ("wars", Read("wars")),
             ("ownerID", Read("ownerID")),
             ("solarSystemID", Read("solarSystemID")),

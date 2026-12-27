@@ -79,14 +79,15 @@ public sealed class StructureControlBackend
                 {
                     await _statics.EnsureTypesAsync([item.TypeId], cancellation);
                     var type = _statics.Type(item.TypeId);
-                    var service = type is not null && Slots.FamilyOfType(type) == SlotFamily.Service;
-                    if (!controlling && (!service || (flag == ItemFlags.Hangar
-                        ? Slots.FamilyOfFlag(item.Flag) != SlotFamily.Service
-                        : flag is { } slot && Slots.FamilyOfFlag(slot) != SlotFamily.Service)))
+                    var family = type is null ? null : Slots.FamilyOfType(type);
+                    if (!controlling && (flag == ItemFlags.Hangar
+                        ? family != SlotFamily.Service || Slots.FamilyOfFlag(item.Flag) != SlotFamily.Service
+                        : family is not (SlotFamily.Service or SlotFamily.Rig)
+                            || flag is > 0 && Slots.FamilyOfFlag(flag.Value) != family))
                         return null;
-                    if (await readModel.ServiceFittingDogmaAsync(session, personal, cancellation) is not { } snapshot)
+                    if (await readModel.FittingDogmaAsync(session, personal, cancellation) is not { } snapshot)
                         return null;
-                    if (service)
+                    if (family == SlotFamily.Service)
                         await CheckServiceFittingAsync(session, snapshot, type!, flag, systems, cancellation);
                     return snapshot;
                 },

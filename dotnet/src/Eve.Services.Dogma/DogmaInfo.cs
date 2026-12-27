@@ -281,15 +281,18 @@ public sealed class DogmaInfo(DogmaStatic statics)
     /// ship info asked for; a docked ship asked for on its own brings the character with it.
     /// </summary>
     public PyValue GetAllInfo(ShipSnapshot s, bool getCharInfo, bool getShipInfo, bool getStructureInfo, long fileTime,
-        bool docked = true, Brain? brain = null, Eve.Inventory.Item? dockedStructureHull = null, ILookup<long, ActiveModuleEffect>? activeEffects = null)
+        bool docked = true, Brain? brain = null, Eve.Inventory.Item? dockedStructureHull = null, ILookup<long, ActiveModuleEffect>? activeEffects = null,
+        ShipSnapshot? dockedStructureSnapshot = null)
     {
         var shipAttributes = getShipInfo ? ShipAttributes(s) : null;
         var controlled = s.World.StructureId == s.Ship.Id;
-        var structure = controlled ? s.Ship : dockedStructureHull;
-        var structureInfo = getStructureInfo && structure is not null && statics.Type(structure.TypeId) is { } structureType
-            ? new PyDict([new(InventoryWire.Id(structure.Id), DogmaWire.ItemInfo(
-                structure.Id, Row(RowOf(structure, structureType), false), new PyDict([]),
-                DogmaWire.Attributes(controlled ? WithIntrinsics(s, structure.Id) : structureType.Attributes), fileTime))])
+        var structureSnapshot = controlled ? s : dockedStructureSnapshot;
+        var structureInfo = !getStructureInfo ? new PyDict([])
+            : structureSnapshot is { } fittedStructure
+                ? ShipInfo(fittedStructure, fileTime, docked, WithIntrinsics(fittedStructure, fittedStructure.Ship.Id), activeEffects)
+            : dockedStructureHull is { } hull && statics.Type(hull.TypeId) is { } hullType
+                ? new PyDict([new(InventoryWire.Id(hull.Id), DogmaWire.ItemInfo(
+                    hull.Id, Row(RowOf(hull, hullType), false), new PyDict([]), DogmaWire.Attributes(hullType.Attributes), fileTime))])
             : new PyDict([]);
         var dockedShipOnly = getShipInfo && !getCharInfo && docked;
         var spaceShipOnlyPrime = getShipInfo && !getCharInfo && !docked && !getStructureInfo && s.World.StructureId == 0;

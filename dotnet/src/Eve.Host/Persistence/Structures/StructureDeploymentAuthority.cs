@@ -125,6 +125,8 @@ public sealed partial class StructureDeploymentAuthority
             throw MachoErrors.ThrowUserError("CharNameTooShort");
         }
         await _store.SetNameAsync(connection, transaction, structureId, normalized, cancellationToken);
+        await _events.PublishInTransactionAsync(connection, transaction, StructureStore.RenamedTopic,
+            new StructureRenamed(structureId), $"structure:{structureId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 

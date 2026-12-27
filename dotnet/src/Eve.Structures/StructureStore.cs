@@ -9,6 +9,8 @@ public sealed record StructureRecord(
     StructureSnapshot Snapshot, int TypeId, int SolarSystemId, double X, double Y, double Z, double Yaw, long OwnerCorporationId, long AllianceId,
     string Name, string Bio, long ProfileId, JsonObject Doc, long Version);
 
+public sealed record StructureRenamed(long StructureId);
+
 public sealed record StructureServiceFuelCycle(int ServiceId, int State, long OnlineSinceMs, long NextFuelCycleMs);
 
 /// <summary>A structure that is about to be anchored (a fresh row in the Unanchored state).</summary>
@@ -24,6 +26,7 @@ public sealed record NewStructure(
 public sealed partial class StructureStore
 {
     public const string DefaultSchema = "structures";
+    public const string RenamedTopic = "structure.renamed";
 
     private const string StructureColumns =
         "s.structure_id, s.type_id, s.solar_system_id, s.x, s.y, s.z, s.yaw, s.owner_corporation_id, s.alliance_id, s.name, s.bio, s.profile_id, s.state, s.state_started_ms, " +
@@ -547,7 +550,7 @@ public sealed partial class StructureStore
             row["nextReinforceHour"] = s.PendingHour;
             row["nextReinforceApply"] = s.PendingEffectiveMs;
         }
-        SetIfPositive(row, "unanchoring", s.UnanchorEndsMs);
+        row["unanchoring"] = s.UnanchorEndsMs > 0 ? JsonValue.Create(s.UnanchorEndsMs) : null;
         SetIfPositive(row, "destroyedAt", s.DestroyedMs);
 
         // unless a stored row says otherwise

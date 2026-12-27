@@ -59,7 +59,7 @@ public sealed class PersistenceStructureDirectoryReadModelTests
     }
 
     [Fact]
-    public async Task Corporation_structure_rows_return_the_unanchor_deadline_in_file_time()
+    public async Task Structure_directory_reads_expose_the_unanchor_deadline_until_cancelled()
     {
         const long structureId = 1_000_000_000_001;
         const long unanchorEnds = 1_700_000_000_000;
@@ -72,18 +72,31 @@ public sealed class PersistenceStructureDirectoryReadModelTests
                 ["typeID"] = 35833,
                 ["solarSystemID"] = 30000142,
                 ["ownerCorpID"] = corporation,
-                ["unanchoring"] = unanchorEnds,
             },
         };
         var directory = new PersistenceStructureDirectoryReadModel(
-            (_, _) => Task.FromResult(structures),
-            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)),
+            (table, _) => Task.FromResult(table == "structures" ? structures : new JsonObject()),
+            (characterId, _) => Task.FromResult(new Affiliation(characterId == 90000001 ? corporation : corporation + 1, null, null)),
             null!, null, corporationStructureDirectoryAccessAsync: (_, _, _) => Task.FromResult(true));
+        var row = Assert.IsType<JsonObject>(Assert.Single(structures).Value);
 
-        var result = await directory.GetMyCorporationStructuresAsync(90000001, corporation, CancellationToken.None);
+        async Task ExpectDeadline(PyValue deadline)
+        {
+            var result = await directory.GetMyCorporationStructuresAsync(90000001, corporation, CancellationToken.None);
+            Assert.Equal(deadline, Field(Assert.Single(result.Entries).Value, "unanchoring"));
+            foreach (var characterId in new long[] { 90000001, 90000002 })
+            {
+                var structure = await directory.GetStructureInfoForCharacterAsync(characterId, structureId, CancellationToken.None);
+                Assert.NotNull(structure);
+                Assert.Equal(deadline, Field(structure.Info, "unanchoring"));
+            }
+        }
 
-        var record = Assert.Single(result.Entries).Value;
-        Assert.Equal(new PyLong(Eve.Services.Py.FileTimeFromUnixMs(unanchorEnds)), Field(record, "unanchoring"));
+        await ExpectDeadline(PyNone.Instance);
+        row["unanchoring"] = unanchorEnds;
+        await ExpectDeadline(new PyLong(Eve.Services.Py.FileTimeFromUnixMs(unanchorEnds)));
+        row["unanchoring"] = null;
+        await ExpectDeadline(PyNone.Instance);
     }
 
     [Fact]

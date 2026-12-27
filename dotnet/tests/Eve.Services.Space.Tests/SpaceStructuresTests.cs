@@ -89,7 +89,7 @@ public sealed class SpaceStructuresTests
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             await rig.Events.PublishAsync(connection, transaction, StructureTimers.StateChangedTopic, new StructureStateChanged(
-                StructureId, System, StructureState.ShieldVulnerable, UpkeepState.FullPower, new StructureTimerInfo(now, now + 3_600_000, 0), false, null));
+                StructureId, System, StructureState.ShieldVulnerable, UpkeepState.FullPower, new StructureTimerInfo(now, now + 3_600_000, 0), false, null, UnanchorEndsMs: now + StructureTimes.UnanchoringMs));
             await transaction.CommitAsync();
         }
         await rig.Events.PumpAsync();
@@ -99,6 +99,7 @@ public sealed class SpaceStructuresTests
         Assert.Equal(StructureState.ShieldVulnerable, set.Status.State);
         Assert.Equal(now * 10_000 + UnixEpochFileTime, set.Status.Timer!.Value.Start);
         Assert.Equal(3_600_000L * 10_000, set.Status.Timer.Value.End - set.Status.Timer.Value.Start);
+        Assert.Equal((now + StructureTimes.UnanchoringMs) * 10_000 + UnixEpochFileTime, set.Status.Unanchoring);
 
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())

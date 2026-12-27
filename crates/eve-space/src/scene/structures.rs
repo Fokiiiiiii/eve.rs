@@ -185,7 +185,7 @@ impl Scene {
     }
 
     /// Puts a structure in space where the host placed it (protocol 59): a body of the system, told to those who see it. Given once; one already
-    /// in space only refreshes its jump bridge destination.
+    /// in space only refreshes its name and jump bridge destination.
     pub(crate) fn place_structure(&mut self, placement: StructurePlacement, now: i64) -> Vec<Out> {
         // These deployables own their ball and slim fields. Attach only the combat layers.
         if self.deployables.get(&placement.structure_id).is_some_and(|unit| {
@@ -219,14 +219,18 @@ impl Scene {
         }
         if let Some(index) = self.structure_index(placement.structure_id) {
             let destination = placement.jump_bridge_destination;
-            if !matches!(&self.system.bodies[index].detail,
+            let body = &self.system.bodies[index];
+            if body.name == placement.name
+                && !matches!(&body.detail,
                 Detail::Structure { jump_bridge_destination, .. } if *jump_bridge_destination != destination)
             {
                 return Vec::new();
             }
             let stamp = self.next_stamp(now);
             let system = Arc::make_mut(&mut self.system);
-            if let Detail::Structure { jump_bridge_destination, .. } = &mut system.bodies[index].detail {
+            let body = &mut system.bodies[index];
+            body.name = placement.name;
+            if let Detail::Structure { jump_bridge_destination, .. } = &mut body.detail {
                 *jump_bridge_destination = destination;
             }
             let change = payload::structure_slim_change(stamp, system, index);

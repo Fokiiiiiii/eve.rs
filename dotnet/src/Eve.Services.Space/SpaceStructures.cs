@@ -54,13 +54,17 @@ public sealed class SpaceStructures
         _space.SystemEntered += SystemEntered;
     }
 
-    /// <summary>Subscribes to the structures' state changes. Call it once, before the foundations start.</summary>
-    public void Subscribe(Eve.Events.EventBus events) =>
+    /// <summary>Subscribes to the structures' state and name changes before the foundations start.</summary>
+    public void Subscribe(Eve.Events.EventBus events)
+    {
         events.Subscribe(SubscriberName, [StructureTimers.StateChangedTopic], (context, _) =>
         {
             OnStateChanged(context.Event.Payload<StructureStateChanged>()!);
             return Task.CompletedTask;
         });
+        events.Subscribe("structure.rename.space", [StructureStore.RenamedTopic], (context, cancellation) =>
+            PlaceAsync(context.Event.Payload<StructureRenamed>()!.StructureId, cancellation));
+    }
 
     /// <summary>
     /// The structures of a system that are in space are put in its scene, with their state as the record has it (a structure still being anchored
@@ -100,7 +104,7 @@ public sealed class SpaceStructures
 
     /// <summary>
     /// A structure that was just anchored is put in space when a pilot is in its system (a system without pilots gets it on entry, <see cref="RestoreAsync"/>).
-    /// Repeating a placement refreshes the jump bridge destination without rebuilding the body.
+    /// Repeating a placement refreshes the name and jump bridge destination without rebuilding the body.
     /// </summary>
     public async Task PlaceAsync(long structureId, CancellationToken cancellationToken = default)
     {
@@ -167,7 +171,7 @@ public sealed class SpaceStructures
             _sim.RemoveStructure(change.StructureId);
             return;
         }
-        _sim.SetStructureState(new SimSetStructureState(change.SolarSystemId, change.StructureId, StatusOf(change.State, change.Upkeep, change.Timer)));
+        _sim.SetStructureState(new SimSetStructureState(change.SolarSystemId, change.StructureId, StatusOf(change.State, change.Upkeep, change.Timer, change.UnanchorEndsMs)));
     }
 
     private void OnReceived(SimMessage message)
@@ -221,7 +225,7 @@ public sealed class SpaceStructures
             health,
             StatusOf(snapshot.State, snapshot.Upkeep, snapshot.StateEndsMs > 0
                 ? new StructureTimerInfo(snapshot.StateStartedMs, snapshot.StateEndsMs, snapshot.TimerPausedMs)
-                : null),
+                : null, snapshot.UnanchorEndsMs),
             Modules: moonMining.Modules,
             ClosestMoonId: moonMining.ClosestMoonId,
             JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
@@ -229,14 +233,14 @@ public sealed class SpaceStructures
                 : 0);
     }
 
-    /// <summary>The slim state the client shows: the state, the upkeep and the timer when one runs (repair and unanchoring are not sent yet).</summary>
-    private static SimStructureStatus StatusOf(int state, int upkeep, StructureTimerInfo? timer) => new(
+    /// <summary>The structure's operating state and timers as shown on its slim item.</summary>
+    private static SimStructureStatus StatusOf(int state, int upkeep, StructureTimerInfo? timer, long unanchorEndsMs) => new(
         state,
         upkeep,
         timer is { EndsMs: > 0 }
             ? (FileTime(timer.StartedMs), FileTime(timer.EndsMs), timer.PausedMs > 0 ? FileTime(timer.PausedMs) : null)
             : null,
-        null,
+        unanchorEndsMs > 0 ? FileTime(unanchorEndsMs) : null,
         null);
 
     private static long FileTime(long unixMs) => unixMs * 10_000 + UnixEpochFileTime;

@@ -167,6 +167,7 @@ internal sealed partial class CharacterServicesComposition
                 unloadAmmoToContainer: UnloadAmmoToContainerAsync,
                 ammoContainerSourceOwner: AmmoContainerSourceOwnerAsync,
                 dockedStructureHull: structureInventory.HullAsync,
+                dockedStructureSnapshot: structureControlReadModel.FittingDogmaAsync,
                 controlledDroneDamageConditions: spaceDrones is { } droneDamage ? droneDamage.DamageConditionsOf : null).ListeningForDryGuns(),
         ];
     }

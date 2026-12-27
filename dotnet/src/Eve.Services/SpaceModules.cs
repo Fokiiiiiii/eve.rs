@@ -73,4 +73,4 @@ public sealed record ModuleRepairStart(IReadOnlyList<long> Started, IReadOnlyLis
 /// A module repair under way: the ship it is in, when it began (ms since the epoch), the rate it repairs at (hit points a minute), the damage it began with (hit points)
 /// and the paste it was priced at (the paste for the whole damage).
 /// </summary>
-public sealed record ModuleRepairRecord(long ModuleId, long ShipId, long StartedMs, double RateHpPerMinute, double DamageHp, long PasteUnits);
+public sealed record ModuleRepairRecord(long ModuleId, long ShipId, long StartedMs, double RateHpPerMinute, double DamageHp, long PasteUnits, double PastePerHp);

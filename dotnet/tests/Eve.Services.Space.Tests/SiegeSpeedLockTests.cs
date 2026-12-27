@@ -10,6 +10,27 @@ public class SiegeSpeedLockTests
     private const int SiegeModuleI = 20280;
     private const string SiegeEffect = "moduleBonusSiegeModule";
 
+    [PgTheory]
+    [InlineData(4292, SiegeEffect)]
+    [InlineData(27951, "moduleBonusTriageModule")]
+    [InlineData(33400, "moduleBonusBastionModule")]
+    [InlineData(28583, "industrialCoreEffect2")]
+    [InlineData(58945, "industrialCompactCoreEffect2")]
+    public async Task Stationary_modes_put_their_full_velocity_penalty_in_the_simulation_package(int typeId, string effectName)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await DroneHostTests.FlyingWithADroneAsync(rig, minerTypeId: typeId);
+        var snapshot = (await rig.Ships.LoadAsync(flying.Character))!;
+        var result = ModulePackages.Of(snapshot, rig.Statics, flying.Module, effectName, 0, 1);
+
+        var effect = Assert.IsType<SimEffect>(result.Effect);
+        Assert.Equal(-100, snapshot.World.Get(flying.Module, 20));
+        Assert.Equal(0, effect.On!.MaxVelocity);
+        Assert.True(effect.Off!.MaxVelocity > 0);
+        Assert.Contains(-100d, Assert.Single(effect.On.AttributeStacks!, stack => stack.AttributeId == 37).Percents);
+        Assert.DoesNotContain(-100d, Assert.Single(effect.Off.AttributeStacks!, stack => stack.AttributeId == 37).Percents);
+    }
+
     [PgFact]
     public async Task A_started_siege_module_sends_the_ship_to_the_simulation_with_a_zero_maximum_velocity()
     {

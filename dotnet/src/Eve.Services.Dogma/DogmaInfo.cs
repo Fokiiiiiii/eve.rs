@@ -122,7 +122,7 @@ public sealed class DogmaInfo(DogmaStatic statics)
         CharacterInfoAttributes.ToDictionary(a => a, a => s.World.Get(s.Character.Id, a));
 
     /// <summary>The character's attributes that make up the first change events: what it can build, then how it learns.</summary>
-    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, CloneJumpCooldown, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
+    private static readonly int[][] CharacterEventGroups = [[196, 219, 385, 387, 398, 467, 1267, 1277, CloneJumpCooldown, 1959, 2662, 2664], [164, 165, 166, 167, 168]];
 
     /// <summary>
     /// The two batches sent after <c>GetAllInfo</c> and on skill updates. The reply already primes the clone jump

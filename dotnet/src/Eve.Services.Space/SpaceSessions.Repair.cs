@@ -46,12 +46,33 @@ public sealed partial class SpaceSessions
         {
             return null;
         }
-        await _charges.FlushHeatAsync(id).WaitAsync(cancellationToken);
+        var startedMs = _nowUnixMs();
+        var completion = new TaskCompletionSource<ModuleRepairStart?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _charges.EnqueueHeatWork(id, async () =>
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                completion.SetResult(_pilots.GetValueOrDefault(id) == pilot && IsInSpace(session)
+                    ? await StartRepairsAsync(pilot, characterId, moduleIds, startedMs, cancellationToken)
+                    : null);
+            }
+            catch (Exception error)
+            {
+                completion.SetException(error);
+            }
+        });
+        return await completion.Task;
+    }
+
+    private async Task<ModuleRepairStart> StartRepairsAsync(Pilot pilot, long characterId, IReadOnlyList<long> moduleIds,
+        long startedMs, CancellationToken cancellationToken)
+    {
         var started = new List<long>();
         var missing = new List<long>();
         var failed = new List<long>();
         long inCargo = -1;
-        long reserved = 0;
+        var reserved = pilot.Repairs.Values.Sum(repair => repair.PasteUnits);
         foreach (var moduleId in moduleIds.Distinct())
         {
             if (pilot.Repairs.ContainsKey(moduleId))
@@ -77,7 +98,8 @@ public sealed partial class SpaceSessions
                 continue;
             }
             reserved += quote.PasteUnits;
-            pilot.Repairs[moduleId] = new ModuleRepairRecord(moduleId, pilot.ShipId, _nowUnixMs(), quote.RateHpPerMinute, quote.DamageHp, quote.PasteUnits);
+            pilot.Repairs[moduleId] = new ModuleRepairRecord(moduleId, pilot.ShipId, startedMs, quote.RateHpPerMinute,
+                quote.DamageHp, quote.PasteUnits, quote.PastePerHp);
             started.Add(moduleId);
         }
         return new ModuleRepairStart(started, missing, failed);
@@ -91,6 +113,7 @@ public sealed partial class SpaceSessions
         if (!_pilots.TryGetValue(sessionId, out var pilot) || !pilot.Repairs.ContainsKey(moduleId))
             return null;
 
+        var stoppedMs = _nowUnixMs();
         var completion = new TaskCompletionSource<ModuleRepairRecord?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _charges.EnqueueHeatWork(sessionId, async () =>
         {
@@ -108,7 +131,7 @@ public sealed partial class SpaceSessions
                 if (settle is not null)
                     await settle(record, cancellationToken);
                 else
-                    await FinishRepairAsync(pilot, record, cancellationToken);
+                    await FinishRepairAsync(pilot, record, stoppedMs, cancellationToken);
                 pilot.Repairs.TryRemove(moduleId, out _);
                 try
                 {
@@ -142,11 +165,19 @@ public sealed partial class SpaceSessions
             {
                 continue;
             }
-            await FinishRepairAsync(pilot, record, cancellationToken);
+            await FinishRepairAsync(pilot, record, _nowUnixMs(), cancellationToken);
         }
     }
 
-    private Task<ShipOutcome> FinishRepairAsync(Pilot pilot, ModuleRepairRecord record, CancellationToken cancellationToken) =>
-        _ships.FinishRepairAsync(pilot.CharacterId, new CharacterShips.RepairTerms(
-            record.ModuleId, record.ShipId, record.StartedMs, record.RateHpPerMinute, record.DamageHp, record.PasteUnits), _nowUnixMs(), cancellationToken);
+    private async Task FinishRepairAsync(Pilot pilot, ModuleRepairRecord record, long stoppedMs, CancellationToken cancellationToken)
+    {
+        var terms = new CharacterShips.RepairTerms(record.ModuleId, record.ShipId, record.StartedMs,
+            record.RateHpPerMinute, record.DamageHp, record.PastePerHp);
+        if (await _ships.FinishRepairAsync(pilot.CharacterId, terms, stoppedMs, cancellationToken) is AmmoChanged changed
+            && changed.Events.Any(change => change is RepairPasteShortage))
+        {
+            pilot.Session.SendNotification("OnRemoteMessage", "clientID",
+                new PyStr("NotEnoughRepairMaterialToFinishAllRepairs"), PyNone.Instance);
+        }
+    }
 }

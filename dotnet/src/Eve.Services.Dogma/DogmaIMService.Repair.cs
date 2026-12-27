@@ -54,11 +54,12 @@ public sealed partial class DogmaIMService
         }
 
         ShipOutcome? outcome = null;
+        var stoppedMs = nowUnixMs();
         var repair = await modules.EndRepairAsync(call.Session, moduleId, call.Cancellation, async (record, token) =>
         {
             var terms = new CharacterShips.RepairTerms(record.ModuleId, record.ShipId, record.StartedMs,
-                record.RateHpPerMinute, record.DamageHp, record.PasteUnits);
-            outcome = await ships.FinishRepairAsync(character, terms, nowUnixMs(), token);
+                record.RateHpPerMinute, record.DamageHp, record.PastePerHp);
+            outcome = await ships.FinishRepairAsync(character, terms, stoppedMs, token);
         });
         if (repair is null)
             return PyBool.False;

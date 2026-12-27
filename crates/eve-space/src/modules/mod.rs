@@ -691,6 +691,21 @@ pub struct Effect {
 }
 
 impl Effect {
+    fn locks_speed(&self) -> bool {
+        let (Some(on), Some(off)) = (&self.on, &self.off) else {
+            return false;
+        };
+        // The fitted percent row identifies the source even if another module already holds the hull still.
+        let locks_in = |numbers: &Numbers| {
+            numbers.attribute_stacks.iter()
+                .filter(|row| row.attribute_id == crate::ewar::MAX_VELOCITY)
+                .flat_map(|row| &row.percents)
+                .filter(|&&percent| percent <= -100.0)
+                .count()
+        };
+        locks_in(on) > locks_in(off) || (on.max_velocity == 0.0 && off.max_velocity > 0.0)
+    }
+
     fn command_burst(&self, charged: bool) -> Option<&Action> {
         self.action
             .as_ref()?
@@ -1101,13 +1116,8 @@ impl Modules {
         })
     }
 
-    /// Only the effect that took a moving hull to zero owns the lock. Another module
-    /// started under that lock can have zero in both of its movement snapshots.
     pub(crate) fn locks_speed(&self) -> bool {
-        self.running.iter().any(|run| {
-            run.effect.on.as_ref().is_some_and(|on| on.max_velocity == 0.0)
-                && run.effect.off.as_ref().is_some_and(|off| off.max_velocity > 0.0)
-        })
+        self.running.iter().any(|run| run.effect.locks_speed())
     }
 
     pub(crate) fn active_or_pending_effects(&self) -> impl Iterator<Item = &Effect> {

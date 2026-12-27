@@ -31,7 +31,7 @@ public class DogmaWireTests
         Assert.Equal(cooldown, info.ShipModifiedCharacterAttributes(snapshot)[cooldownAttribute]);
         var batches = info.CharacterAttributeEvents(snapshot, 0).Cast<PyList>().ToArray();
         Assert.Equal(2, batches.Length);
-        Assert.Equal([196, 219, 385, 387, 398, 467, 1959, 2662, 2664],
+        Assert.Equal([196, 219, 385, 387, 398, 467, 1267, 1277, 1959, 2662, 2664],
             batches[0].Items.Cast<PyTuple>().Select(change => Assert.IsType<PyInt>(change.Items[3]).Value));
         Assert.DoesNotContain(batches[1].Items.Cast<PyTuple>(), change => change.Items[3] == new PyInt(cooldownAttribute));
 

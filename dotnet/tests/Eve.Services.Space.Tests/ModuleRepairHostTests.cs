@@ -5,6 +5,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services.Ships;
 using Eve.Ships;
+using Eve.Skills;
 using Eve.Space;
 
 namespace Eve.Services.Space.Tests;
@@ -31,7 +32,7 @@ public class ModuleRepairHostTests
         Assert.Equal(new[] { flying.Module }, lacking.MissingPaste);
         Assert.Empty(lacking.Failed);
 
-        // the siege module has 999999 hit points: its whole repair is about 250000 units of paste
+        // Supply enough paste for the module's full repair quote.
         await PutPasteAsync(rig, flying, 1_000_000);
         var started = await rig.Space.StartRepairAsync(flying.Session, new[] { flying.Module }, CancellationToken.None);
         Assert.Equal(new[] { flying.Module }, started!.Started);
@@ -133,7 +134,7 @@ public class ModuleRepairHostTests
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             await rig.Skills.GrantAsync(connection, transaction, character.CharacterId,
-                [new Eve.Skills.CharacterSkill(thermodynamics, 1, 0)]);
+                [new CharacterSkill(thermodynamics, 1, 0), new CharacterSkill(28880, 4, 0)]);
             await rig.Items.CreateAsync(connection, transaction,
                 new NewItem(NaniteRepairPaste, character.CharacterId, character.ShipId, CharacterShips.CargoFlag, 101));
             await transaction.CommitAsync();
@@ -144,7 +145,7 @@ public class ModuleRepairHostTests
         var overload = type.EffectIds.Select(rig.Statics.Effect).Single(effect => effect is { Category: EffectDef.Overload })!.Id;
         Assert.Equal(ModuleResult.Done, await rig.Space.OverloadAsync(session, gun, overload, true, CancellationToken.None));
 
-        const double damageHp = 1;
+        const double damageHp = 36;
         var attribute = ShipNotifications.AttributeChange(character.CharacterId, gun, 3, Py.FileTimeFromUnixMs(rig.Now), 0, damageHp);
         rig.Sim.Say(new SimNotify((ulong)session.SessionId, "OnModuleAttributeChanges", "clientID",
             MarshalCodec.Encode(Py.Tuple(new PyList([attribute])))));
@@ -153,7 +154,8 @@ public class ModuleRepairHostTests
         Assert.Equal([gun], start!.Started);
         var quote = (await rig.Ships.QuoteRepairAsync(character.CharacterId, gun))!;
         Assert.Equal(damageHp, quote.DamageHp, 9);
-        rig.Now += (long)Math.Ceiling(quote.DamageHp / quote.RateHpPerMinute * 60_000) + 1;
+        Assert.Equal(18, quote.RateHpPerMinute, 9);
+        rig.Now += (long)(damageHp / 18 * 60_000) + 1000;
         var previousProfiles = rig.Sim.Heard.OfType<SimSetHeatProfile>().Count();
 
         Assert.NotNull(await rig.Space.EndRepairAsync(session, gun, CancellationToken.None));

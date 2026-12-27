@@ -690,7 +690,7 @@ impl Scene {
             effect.action.as_ref().and_then(Action::charge_use).map(|(_, _, _, charges)| charges)
         });
         let charged_this_cycle = rounds.is_some_and(|left| left > 0);
-        let run = Running {
+        let mut run = Running {
             effect,
             activation_nonce: next_work_cycle_id(),
             cycle_id: next_work_cycle_id(),
@@ -723,6 +723,9 @@ impl Scene {
         out.push(Self::charge_told(session, owner, ship_id, now, after, before));
         let stamp = self.next_stamp(now);
         let ship = id(ship_id);
+        if run.effect.locks_speed() && let Some(numbers) = &mut run.effect.on {
+            numbers.max_velocity = 0.0;
+        }
         if let Some(numbers) = run.effect.on.as_ref() {
             let actions = self.renumber(session, numbers, now, stamp);
             if !actions.is_empty() {

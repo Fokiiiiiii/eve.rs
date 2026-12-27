@@ -5,6 +5,9 @@ namespace Eve.Ships;
 /// <summary>What a change of ammunition makes the client hear, in the order it is told.</summary>
 public abstract record AmmoEvent;
 
+/// <summary>A repair ended without the paste needed for the elapsed work.</summary>
+public sealed record RepairPasteShortage : AmmoEvent;
+
 /// <summary>
 /// A stack changed: its row after, and where it was, how many it held. The client is told the quantity (the stack's size) that differed, the place it left
 /// and the flag it left; a stack that was taken whole into a module is told as leaving for <see cref="CharacterShips.JunkLocation"/>.

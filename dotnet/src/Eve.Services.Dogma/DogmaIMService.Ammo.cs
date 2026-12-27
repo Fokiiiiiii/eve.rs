@@ -183,6 +183,10 @@ public sealed partial class DogmaIMService
                 case ChargePrimed primed:
                     DogmaWire.SendChargePrime(session, primed, fileTime);
                     break;
+                case RepairPasteShortage:
+                    session.SendNotification("OnRemoteMessage", "clientID",
+                        new PyStr("NotEnoughRepairMaterialToFinishAllRepairs"), PyNone.Instance);
+                    break;
                 case ModuleAttributesChanged attributes:
                     session.SendNotification(
                         "OnModuleAttributeChanges", "clientID",

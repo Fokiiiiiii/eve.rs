@@ -15,17 +15,19 @@ public class RepairTests
     {
         await using var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync(shipTypeId: Ibis);
-        var module = c.ShipId + 1;
+        var module = await rig.GiveAsync(c.CharacterId, 12344, singleton: true, quantity: 1, location: c.ShipId, flag: ItemFlags.HiSlot0);
         await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module] = new(0.5, 0, 1, false) });
         var moduleType = (await rig.Ships.LoadAsync(c.CharacterId))!.Fitted.First(m => m.Id == module).TypeId;
         var hp = rig.Statics.Type(moduleType)!.Attributes[Hitpoints];
 
         var quote = (await rig.Ships.QuoteRepairAsync(c.CharacterId, module))!;
 
-        // no skills: the SDE's module repair rate (10 hit points a minute) and paste cost (0.5 a hit point, the type's own cost is the SDE's default)
+        // The 200mm Railgun I's SDE material value is 129,736 ISK, with paste priced at 6,500 ISK.
+        const double materialValue = 129_736;
         Assert.Equal(hp * 0.5, quote.DamageHp, 9);
         Assert.Equal(10, quote.RateHpPerMinute, 9);
-        Assert.Equal((long)Math.Ceiling(hp * 0.5 * 0.5), quote.PasteUnits);
+        Assert.Equal(materialValue * 0.5 / hp / 6500, quote.PastePerHp, 9);
+        Assert.Equal(5, quote.PasteUnits);
         Assert.False(quote.Incapacitated);
     }
 
@@ -43,18 +45,18 @@ public class RepairTests
     {
         await using var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync(shipTypeId: Ibis);
-        var module = c.ShipId + 1;
+        var module = await rig.GiveAsync(c.CharacterId, 12344, singleton: true, quantity: 1, location: c.ShipId, flag: ItemFlags.HiSlot0);
         var stack = await rig.GiveAsync(c.CharacterId, Paste, singleton: false, quantity: 1000, location: c.ShipId, flag: CharacterShips.CargoFlag);
         await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module] = new(0.5, 0, 1, false) });
         var quote = (await rig.Ships.QuoteRepairAsync(c.CharacterId, module))!;
         var hp = quote.DamageHp / 0.5;
         var start = 1_000_000L;
-        var repair = new CharacterShips.RepairTerms(module, c.ShipId, start, 2.0, quote.DamageHp, quote.PasteUnits);
+        var repair = new CharacterShips.RepairTerms(module, c.ShipId, start, 2.0, quote.DamageHp, quote.PastePerHp);
 
         // one minute at 2 hit points a minute
         var outcome = (AmmoChanged)await rig.Ships.FinishRepairAsync(c.CharacterId, repair, start + 60_000);
 
-        var used = (long)Math.Ceiling(quote.PasteUnits * 2.0 / quote.DamageHp);
+        var used = (long)Math.Ceiling(quote.PastePerHp * 2.0);
         Assert.Equal(1000 - used, (await rig.Items.GetAsync(stack))!.Quantity);
         var left = quote.DamageHp - 2.0;
         var condition = (await rig.Modules.ModuleConditionsAsync([module]))[module];
@@ -68,11 +70,11 @@ public class RepairTests
     {
         await using var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync(shipTypeId: Ibis);
-        var module = c.ShipId + 1;
+        var module = await rig.GiveAsync(c.CharacterId, 12344, singleton: true, quantity: 1, location: c.ShipId, flag: ItemFlags.HiSlot0);
         var stack = await rig.GiveAsync(c.CharacterId, Paste, singleton: false, quantity: 500, location: c.ShipId, flag: CharacterShips.CargoFlag);
         await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module] = new(0.5, 0, 1, false) });
         var quote = (await rig.Ships.QuoteRepairAsync(c.CharacterId, module))!;
-        var repair = new CharacterShips.RepairTerms(module, c.ShipId, 0, quote.RateHpPerMinute, quote.DamageHp, quote.PasteUnits);
+        var repair = new CharacterShips.RepairTerms(module, c.ShipId, 0, quote.RateHpPerMinute, quote.DamageHp, quote.PastePerHp);
 
         // long enough for the whole damage at the rate
         await rig.Ships.FinishRepairAsync(c.CharacterId, repair, (long)(quote.DamageHp / quote.RateHpPerMinute * 60_000) + 60_000);
@@ -87,16 +89,18 @@ public class RepairTests
     {
         await using var rig = await Rig.CreateAsync();
         var c = await rig.NewCharacterAsync(shipTypeId: Ibis);
-        var module = c.ShipId + 1;
+        var module = await rig.GiveAsync(c.CharacterId, 12344, singleton: true, quantity: 1, location: c.ShipId, flag: ItemFlags.HiSlot0);
         await rig.Modules.SetModuleConditionsAsync(new Dictionary<long, ModuleCondition> { [module] = new(0.5, 0, 1, false) });
         var quote = (await rig.Ships.QuoteRepairAsync(c.CharacterId, module))!;
         var half = quote.PasteUnits / 2;
         var stack = await rig.GiveAsync(c.CharacterId, Paste, singleton: false, quantity: half, location: c.ShipId, flag: CharacterShips.CargoFlag);
-        var repair = new CharacterShips.RepairTerms(module, c.ShipId, 0, quote.RateHpPerMinute, quote.DamageHp, quote.PasteUnits);
+        var repair = new CharacterShips.RepairTerms(module, c.ShipId, 0, quote.RateHpPerMinute, quote.DamageHp, quote.PastePerHp);
 
         // the whole damage would take longer than the paste covers: the repair ends where the paste does
-        await rig.Ships.FinishRepairAsync(c.CharacterId, repair, (long)(quote.DamageHp / quote.RateHpPerMinute * 60_000) + 60_000);
+        var outcome = Assert.IsType<AmmoChanged>(await rig.Ships.FinishRepairAsync(c.CharacterId, repair,
+            (long)(quote.DamageHp / quote.RateHpPerMinute * 60_000) + 60_000));
 
+        Assert.Contains(outcome.Events, e => e is RepairPasteShortage);
         Assert.Null(await rig.Items.GetAsync(stack));
         var damage = (await rig.Modules.ModuleConditionsAsync([module]))[module].Damage;
         Assert.True(damage > 0 && damage < 0.5, $"the module is part repaired, damage {damage}");

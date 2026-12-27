@@ -282,7 +282,7 @@ impl Scene {
         if pilot.flight.is_some() && !coasting && !stopping_alignment {
             return vec![Out::Refused { session, command: code, reason: "IN_WARP" }];
         }
-        if pilot.ship.spec.max_velocity == 0.0
+        if (pilot.modules.locks_speed() || pilot.ship.spec.max_velocity == 0.0)
             && !matches!(command, Command::Stop | Command::SetSpeedFraction(0.0))
         {
             return vec![Out::Refused { session, command: code, reason: "IMMOBILE" }];

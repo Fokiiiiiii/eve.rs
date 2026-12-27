@@ -17,17 +17,15 @@ public sealed partial class CharacterShips
     private const int ModuleRepairRateAttribute = 1267;
     private const int ShipBrokenModuleRepairCostMultiplierAttribute = 1277;
     private const int StructureHitPointsAttribute = 9;
-    private const int TypeRepairCostMultiplierAttribute = 187;
-    private const int TypeRepairCostPercentAttribute = 396;
     private const int DamageAttribute = 3;
     private const int ModuleCategory = 7;
     private const int StructureModuleCategory = 66;
 
     /// <summary>A repair under way, as the host began it: the module and the ship it is in, when it began (ms since the epoch), its rate (hit points a minute), its damage then and its paste.</summary>
-    public sealed record RepairTerms(long ModuleId, long ShipId, long StartedMs, double RateHpPerMinute, double DamageHp, long PasteUnits);
+    public sealed record RepairTerms(long ModuleId, long ShipId, long StartedMs, double RateHpPerMinute, double DamageHp, double PastePerHp);
 
     /// <summary>What a repair of one module would cost and take: its hit points, its damage, the rate it repairs at, and the paste for the whole damage.</summary>
-    public sealed record RepairQuote(long ModuleId, double HitPoints, double DamageHp, double RateHpPerMinute, long PasteUnits, bool Incapacitated);
+    public sealed record RepairQuote(long ModuleId, double HitPoints, double DamageHp, double RateHpPerMinute, long PasteUnits, double PastePerHp, bool Incapacitated);
 
     /// <summary>What a repair of a fitted module of the character's ship costs; null when the module is not one of its fitted modules, or has no damage to repair.</summary>
     public async Task<RepairQuote?> QuoteRepairAsync(long characterId, long moduleId, CancellationToken cancellationToken = default)
@@ -46,13 +44,15 @@ public sealed partial class CharacterShips
         {
             return null;
         }
-        // the character's rate and cost, as its skills have them (Nanite Interfacing, Nanite Operation), and the type's own cost (repairCostMultiplier, repairCostPercent)
-        var rate = Math.Max(0.01, snapshot.World.Get(characterId, ModuleRepairRateAttribute));
-        var costMultiplier = Math.Max(0.01, snapshot.World.Get(characterId, ShipBrokenModuleRepairCostMultiplierAttribute));
-        var typeMultiplier = type.Attributes.GetValueOrDefault(TypeRepairCostMultiplierAttribute, 1);
-        var typePercent = type.Attributes.GetValueOrDefault(TypeRepairCostPercentAttribute, 100);
-        var paste = Math.Max(1, (long)Math.Ceiling(damageHp * costMultiplier * typeMultiplier * (typePercent / 100)));
-        return new RepairQuote(moduleId, hitPoints, damageHp, rate, paste, condition.Incapacitated);
+        var rate = snapshot.World.Get(characterId, ModuleRepairRateAttribute);
+        if (!double.IsFinite(rate) || rate <= 0)
+            return null;
+
+        var costMultiplier = snapshot.World.Get(characterId, ShipBrokenModuleRepairCostMultiplierAttribute);
+        var valueInPaste = await statics.RepairValueInPasteAsync(module.TypeId, NaniteRepairPasteTypeId, cancellationToken);
+        var pastePerHp = valueInPaste / hitPoints * costMultiplier;
+        var paste = (long)Math.Ceiling(damageHp * pastePerHp);
+        return new RepairQuote(moduleId, hitPoints, damageHp, rate, paste, pastePerHp, condition.Incapacitated);
     }
 
     /// <summary>Persists the heat damage reported by completed cycles as fitted module condition.</summary>
@@ -115,7 +115,7 @@ public sealed partial class CharacterShips
         var condition = conditions.GetValueOrDefault(module.Id, ModuleCondition.Untouched);
         var currentDamage = condition.DamageHp(hitPoints);
         var minutes = Math.Max(0, (nowMs - repair.StartedMs) / 60000.0);
-        var mended = Math.Min(currentDamage, minutes * repair.RateHpPerMinute);
+        var mended = Math.Min(Math.Min(currentDamage, repair.DamageHp), minutes * repair.RateHpPerMinute);
         var stacks = new List<Item>();
         foreach (var stack in (await items.InLocationAsync(repair.ShipId, characterId, cancellationToken))
             .Where(item => item.TypeId == NaniteRepairPasteTypeId && item.Flag == CargoFlag).OrderBy(item => item.Id))
@@ -128,14 +128,10 @@ public sealed partial class CharacterShips
             }
         }
         var available = stacks.Sum(stack => stack.Quantity);
-        var wanted = mended >= repair.DamageHp ? repair.PasteUnits : (long)Math.Ceiling(repair.PasteUnits * mended / repair.DamageHp);
+        var wanted = (long)Math.Ceiling(mended * repair.PastePerHp);
         var used = Math.Min(wanted, available);
         if (used < wanted)
-        {
-            // the paste that is gone covers only part of what was mended: the repair stops where the paste ends
-            mended = repair.PasteUnits > 0 ? repair.DamageHp * used / repair.PasteUnits : 0;
-        }
-        mended = Math.Min(mended, currentDamage);
+            mended = Math.Min(mended, used / repair.PastePerHp);
 
         var events = new List<AmmoEvent>();
         var remaining = used;
@@ -172,6 +168,8 @@ public sealed partial class CharacterShips
         {
             events.Add(new ModuleAttributesChanged([new AttributeChanged(repair.ModuleId, DamageAttribute, currentDamage, left)]));
         }
+        if (used < wanted)
+            events.Add(new RepairPasteShortage());
         return new AmmoChanged(repair.ShipId, events);
     }
 }

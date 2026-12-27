@@ -1129,21 +1129,33 @@ public class DroneHostTests
         var flying = await FlyingWithADroneAsync(rig, droneTypeId: droneTypeId);
         await LaunchAsync(flying);
         var asteroid = await rig.Ships.CreateAsteroidAsync(
-            oreTypeId, flying.System, 0, 1, [0d, 0d, 0d], [0d, 0d, 1d], 10d, rig.SpaceItems);
+            oreTypeId, flying.System, 0, 3, [0d, 0d, 0d], [0d, 0d, 1d], 10d, rig.SpaceItems);
+        var reads = Eve.Services.Core.MiningLedgerQueries.Register(new Eve.ReadSide.ReadSide(rig.Source,
+            new Dictionary<string, string> { [Eve.Services.Core.MiningLedgerQueries.SpaceSchema] = rig.SpaceSchema }));
+        var ledger = new Eve.Services.Core.CharacterMiningLedgerService(reads, () => MiningLedgerStore.FileTimeOf(rig.Now));
+        var request = new Eve.Services.ServiceCall
+        {
+            Session = flying.Session,
+            Method = "GetCharacterLogs",
+            Args = [],
+        };
+        Assert.Empty(Assert.IsType<PyList>(await ledger.CallAsync(request)).Items);
 
         var order = await rig.EntityCallAsync(
             flying.Session, "CmdMineRepeatedly", flying.Entity, new PyList([InventoryWire.Id(flying.Drone)]), new PyLong(asteroid.Item.Id));
         Assert.Empty(Assert.IsType<PyDict>(order).Entries);
         Events.Of(flying.Session);
-        const ulong cycleId = 7;
-        rig.Sim.Say(DroneWorkCycle(flying, asteroid.Item.Id, SimDroneCommands.MineRepeatedly, cycleId, 0.5d));
-
-        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneWorkResult>().Any(result => result.CycleId == cycleId));
-        var result = Assert.Single(rig.Sim.Heard.OfType<SimDroneWorkResult>(), result => result.CycleId == cycleId);
-        Assert.True(result.Accepted);
-        Assert.Equal(0, result.UnitsRemaining);
-        Assert.Equal(1, result.DeliveredUnits);
-        Assert.True(result.Complete);
+        for (ulong cycleId = 7; cycleId <= 9; cycleId++)
+        {
+            rig.Sim.Say(DroneWorkCycle(flying, asteroid.Item.Id, SimDroneCommands.MineRepeatedly, cycleId, 0.5d)
+                with { MiningAmountM3 = 0.1 });
+            await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimDroneWorkResult>().Any(result => result.CycleId == cycleId));
+            var result = Assert.Single(rig.Sim.Heard.OfType<SimDroneWorkResult>(), result => result.CycleId == cycleId);
+            Assert.True(result.Accepted);
+            Assert.Equal((long)(9 - cycleId), result.UnitsRemaining);
+            Assert.Equal(1, result.DeliveredUnits);
+            Assert.Equal(cycleId == 9, result.Complete);
+        }
         Assert.Equal(0, (await rig.Items.GetAsync(asteroid.Item.Id))!.Quantity);
         Assert.NotNull(await rig.SpaceItems.GetAsync(asteroid.Item.Id));
         var heardAfterDepletion = rig.Sim.Heard.Count;
@@ -1153,8 +1165,17 @@ public class DroneHostTests
         var shipId = flying.Session.GetInt("shipid")!.Value;
         var ore = Assert.Single(await rig.Items.InLocationAsync(shipId, flying.Character),
             item => item.Flag == 182 && item.TypeId == oreTypeId);
-        Assert.Equal(1, ore.Quantity);
+        Assert.Equal(3, ore.Quantity);
         await Rig.UntilAsync(() => Events.Of(flying.Session, clear: false).Any(e => e.Name == "OnItemChange"));
+
+        var entries = Assert.IsType<PyList>(await ledger.CallAsync(request)).Items;
+        Assert.Equal(3, entries.Count);
+        Assert.All(entries, entry =>
+        {
+            var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(entry).Args);
+            Assert.Equal(1, Events.Number(fields.Entries.Single(field => field.Key == new PyStr("quantity")).Value));
+            Assert.Equal(oreTypeId, Events.Number(fields.Entries.Single(field => field.Key == new PyStr("typeID")).Value));
+        });
     }
 
     [PgFact]

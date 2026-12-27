@@ -4047,6 +4047,41 @@ fn a_web_cannot_restore_thrust_from_an_older_fitting_while_the_mode_is_active() 
 }
 
 #[test]
+fn a_second_speed_lock_keeps_the_ship_still_after_the_first_cycle_ends() {
+    let (mut scene, t) = crowd();
+    let template = afterburner();
+    let stack = |percents| crate::ship::AttributeStack {
+        attribute_id: crate::ewar::MAX_VELOCITY,
+        basis: spec().max_velocity,
+        floor: 0.0,
+        cap: f64::MAX,
+        percents,
+    };
+    let mut first = template.clone();
+    first.on.as_mut().unwrap().max_velocity = 0.0;
+    first.on.as_mut().unwrap().attribute_stacks = vec![stack(vec![-100.0])];
+    assert!(accepted(&scene.activate(A, first, t)));
+
+    let mut second = template;
+    second.module_id += 1;
+    second.duration_ms = 60_000.0;
+    for numbers in [&mut second.on, &mut second.off].into_iter().flatten() {
+        numbers.max_velocity = 0.0;
+        numbers.attribute_stacks = vec![stack(vec![-100.0])];
+    }
+    second.on.as_mut().unwrap().attribute_stacks[0].percents.push(-100.0);
+    assert!(accepted(&scene.activate(A, second, t)));
+    scene.deactivate(A, MODULE, t + SECOND);
+    let (_, at) = poll_until(&mut scene, t + SECOND, 12.0);
+
+    assert_eq!(speed_of(&scene, A), 0.0);
+    let direction = eve_destiny::Vec3::new(1.0, 0.0, 0.0);
+    let reply = scene.command(A, Command::GotoDirection(direction), at);
+    assert!(matches!(reply.last(), Some(Out::Refused { reason: "IMMOBILE", .. })));
+    assert_eq!(scene.pilots[&A].ship.speed_fraction, 0.0);
+}
+
+#[test]
 fn a_mode_blocking_assistance_cuts_off_existing_repairs_and_refuses_new_ones() {
     let (mut scene, t) = reaching(1000.0);
     let repair =

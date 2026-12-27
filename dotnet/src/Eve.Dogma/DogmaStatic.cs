@@ -297,6 +297,40 @@ public sealed class DogmaStatic
         return _compressedGasTypeIds.TryGetValue($"Compressed {cloud.Name}", out var compressed) ? compressed : null;
     }
 
+    /// <summary>The client's computed value of one item, in units of the paste type's base price.</summary>
+    public async Task<double> RepairValueInPasteAsync(int typeId, int pasteTypeId, CancellationToken cancellationToken = default)
+    {
+        if (_sde is null)
+            throw new InvalidOperationException("Module repair requires static material prices.");
+
+        var materialRow = (await _sde.ReadAsync("typeMaterials", [(long)typeId], cancellationToken)).SingleOrDefault();
+        var materials = materialRow?.Doc.TryGetProperty("materials", out var entries) == true
+            ? entries.EnumerateArray().Select(entry => (
+                TypeId: entry.GetProperty("materialTypeID").GetInt64(), Quantity: entry.GetProperty("quantity").GetInt64())).ToArray()
+            : [];
+        var keys = materials.Select(material => material.TypeId).Append(typeId).Append(pasteTypeId).Distinct();
+        var types = (await _sde.ReadAsync("types", keys, cancellationToken)).ToDictionary(row => row.Key, row => row.Doc);
+
+        static double Price(JsonElement type) =>
+            type.TryGetProperty("basePrice", out var price) && price.ValueKind == JsonValueKind.Number ? price.GetDouble() : 0;
+        static int Portion(JsonElement type) => type.TryGetProperty("portionSize", out var size) ? size.GetInt32() : 1;
+
+        var pastePrice = Price(types[pasteTypeId]);
+        if (pastePrice <= 0)
+            throw new InvalidOperationException("The repair paste type has no positive base price.");
+
+        var item = types[typeId];
+        var value = materials.Length == 0 ? Price(item) / Math.Max(1, Portion(item)) : 0;
+        foreach (var material in materials)
+        {
+            var ingredient = types[material.TypeId];
+            var portion = Portion(ingredient);
+            if (portion > 0)
+                value += material.Quantity * Math.Truncate(Price(ingredient) / portion) / portion;
+        }
+        return Math.Truncate(value) / pastePrice;
+    }
+
     /// <summary>Published SDE types in the named groups, with their dogma loaded.</summary>
     public async Task<IReadOnlyList<TypeDef>> TypesInGroupsAsync(IEnumerable<string> groupNames, CancellationToken cancellationToken = default)
     {

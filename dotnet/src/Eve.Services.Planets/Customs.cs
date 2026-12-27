@@ -33,9 +33,21 @@ public sealed partial class PlanetMgrService
         return (long)(await command.ExecuteScalarAsync(cancellationToken))! > 0;
     }
 
-    /// <summary>The planet's customs office item, created on first use (its id is the planet's office id).</summary>
-    private async Task<long?> EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
+    /// <summary>Serializes orbital custody changes with first-time customs office creation at the planet.</summary>
+    public async Task LockOrbitalAssignmentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId,
+        CancellationToken cancellationToken)
     {
+        await using var command = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))", connection, transaction)
+        {
+            Parameters = { new() { Value = $"{store.Schema}:orbital" }, new() { Value = planetId } },
+        };
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>The planet's customs office item, created on first use (its id is the planet's office id).</summary>
+    private async Task<long?> EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
+    {
+        await LockOrbitalAssignmentAsync(connection, transaction, planetId, cancellationToken);
         await using var command = new NpgsqlCommand($"""
             INSERT INTO {inventorySchema}.items (id, type_id, owner_id, location_id, flag, quantity, singleton, custom_name, blueprint_copy, blueprint_locked,
                 blueprint_runs, material_efficiency, time_efficiency, custom_info)
@@ -52,7 +64,7 @@ public sealed partial class PlanetMgrService
         await command.ExecuteNonQueryAsync(cancellationToken);
         await using var state = new NpgsqlCommand($"""
             WITH office AS (
-                SELECT id, owner_id FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2
+                SELECT id, owner_id FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2 FOR NO KEY UPDATE
             ), sync_owner AS (
                 INSERT INTO {store.Schema}.customs_offices (office_id, owner_corporation_id)
                 SELECT id, owner_id FROM office
@@ -133,13 +145,14 @@ public sealed partial class PlanetMgrService
     if (Customs.PlanetOf(officeId) is not { } planetId) return null;
     var body = await BodyAsync(planetId, cancellationToken);
     await using var connection = await source.OpenConnectionAsync(cancellationToken);
-    var ownerId = await EnsureOfficeAsync(connection, null, planetId, body.SolarSystemId, cancellationToken);
-    if (ownerId is null) return null;
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+    var ownerId = await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
+    if (ownerId is null) return null;
     var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, cancellationToken);
     var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
     var policy = await CustomsPolicyAsync(connection, transaction, officeId, ownerId.Value, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, characterId, cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
     if (ownerRate is null) return null;
     var npcRate = ownerId == CustomsOfficeOwner
         ? Customs.Rate(security, skill)

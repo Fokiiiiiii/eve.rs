@@ -82,6 +82,37 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
         }
     }
 
+    internal async Task<T?> ChangeLockedAsync(long itemId, Func<NpgsqlConnection, NpgsqlTransaction, T, Task<T?>> change,
+        CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await using var read = Sql.Command(connection, transaction,
+                Sql.In(schema, $"SELECT data::text FROM {{schema}}.{table} WHERE item_id = $1 FOR UPDATE"), itemId);
+            if (await read.ExecuteScalarAsync(cancellationToken) is not string json)
+                return null;
+
+            var current = JsonSerializer.Deserialize<T>(json, Json)
+                ?? throw new InvalidOperationException($"An empty row in {table}.");
+            var updated = await change(connection, transaction, current);
+            if (updated is null)
+                return null;
+
+            await Sql.ExecuteAsync(connection, transaction, Sql.In(schema, $"UPDATE {{schema}}.{table} SET data = $2::jsonb WHERE item_id = $1"),
+                cancellationToken, itemId, JsonSerializer.Serialize(updated, Json));
+            await transaction.CommitAsync(CancellationToken.None);
+            _all[itemId] = updated;
+            return updated;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<bool> RemoveAsync(long itemId, CancellationToken cancellationToken = default,
         Func<NpgsqlConnection, NpgsqlTransaction, Task>? beforeCommit = null)
     {

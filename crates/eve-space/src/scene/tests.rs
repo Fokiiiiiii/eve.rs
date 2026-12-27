@@ -4198,6 +4198,41 @@ fn a_structure_put_in_space_is_a_body_with_its_slim_item_and_is_in_the_bind_of_a
 }
 
 #[test]
+fn an_orbital_owner_update_changes_the_canonical_slim_item_and_notifies_an_observer_once() {
+    use crate::link::SlimValue;
+
+    let mut scene = scene();
+    let placement = crate::link::StructurePlacement {
+        planet_id: 40_486_618,
+        group_id: 1_025,
+        type_id: 2_233,
+        ..structure_placement(&scene, NOON)
+    };
+    scene.place_structure(placement, NOON);
+    scene.bind(SESSION, NOON);
+    let owner = 98_000_002;
+    let alliance = 99_000_001;
+    let ownership = SlimValue::Tuple(vec![
+        SlimValue::Int(owner),
+        SlimValue::Int(owner),
+        SlimValue::Int(alliance),
+    ]);
+
+    let changes = scene.set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership.clone(), NOON + SECOND);
+    assert!(changes.iter().any(|update| {
+        matches!(update, Out::Notify { session, name: "DoDestinyUpdate", args, .. }
+            if *session == SESSION && format!("{args:?}").contains("OnSlimItemChange"))
+    }));
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    assert_eq!(body.owner_id, owner);
+    assert!(matches!(&body.detail, Detail::Structure { corporation_id, alliance_id, slim_fields, .. }
+        if *corporation_id == owner && *alliance_id == alliance && !slim_fields.contains_key("ownerID")));
+    let fields = crate::slim::body_entries(&scene.system, body);
+    assert!(fields.iter().any(|(key, value)| *key == "ownerID" && *value == crate::wire::id(owner)));
+    assert!(scene.set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership, NOON + 2 * SECOND).is_empty());
+}
+
+#[test]
 fn a_customs_office_is_an_orbital_of_its_planet_with_the_planet_and_level_in_its_slim_item() {
     let mut scene = scene();
     let placement = crate::link::StructurePlacement {

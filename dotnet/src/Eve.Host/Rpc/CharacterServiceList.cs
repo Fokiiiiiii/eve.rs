@@ -93,6 +93,7 @@ internal sealed partial class CharacterServicesComposition
             var beyonce = SingleRegisteredService<BeyonceService>(services);
             beyonce.ScanSites = scanBookmarkSites;
             beyonce.SpaceContainers = spaceContainers;
+            beyonce.TransferCorpAssetOwnershipAsync = OrbitalOwnershipProvider().TransferAsync;
             beyonce.BookmarkTargetForCharacter = async (call, bookmarkId, cancellationToken) =>
             {
                 var bookmark = await bookmarkMgr.ResolveActiveBookmarkAsync(call, bookmarkId);

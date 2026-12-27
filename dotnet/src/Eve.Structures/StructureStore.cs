@@ -440,6 +440,25 @@ public sealed partial class StructureStore
             """), cancellationToken, structureId, doc.ToJsonString(), ownerCorporationId) == 1;
     }
 
+    public async Task TransferOrbitalOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        StructureRecord record, long planetId, long newOwnerId, long allianceId, CancellationToken cancellationToken)
+    {
+        var doc = (JsonObject)record.Doc.DeepClone();
+        doc["planetID"] = planetId;
+        foreach (var field in new[] { "ownerID", "ownerCorpID", "ownerCorporationID", "corporationID" })
+            if (doc.ContainsKey(field))
+                doc[field] = newOwnerId;
+        if (doc.ContainsKey("allianceID"))
+            doc["allianceID"] = allianceId > 0 ? JsonValue.Create(allianceId) : null;
+
+        if (await Sql.ExecuteAsync(connection, transaction, Q("""
+            UPDATE {schema}.structures
+            SET owner_corporation_id = $2, alliance_id = $3, doc = $4::jsonb, version = version + 1
+            WHERE structure_id = $1 AND owner_corporation_id = $5 AND destroyed_ms = 0
+            """), cancellationToken, record.Snapshot.StructureId, newOwnerId, allianceId, doc.ToJsonString(), record.OwnerCorporationId) != 1)
+            throw new InvalidOperationException("The locked structure changed during its ownership transfer.");
+    }
+
     /// <summary>Renames a structure that is not gone (EVE.js <c>renameStructureByID</c>: the name is the one the directory and the ball show).</summary>
     public async Task SetNameAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, string name, CancellationToken cancellationToken = default) =>
         await Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.structures SET name = $2, version = version + 1 WHERE structure_id = $1 AND destroyed_ms = 0"), cancellationToken, structureId, name);

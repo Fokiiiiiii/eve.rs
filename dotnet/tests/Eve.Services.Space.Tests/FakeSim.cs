@@ -508,6 +508,16 @@ internal sealed class FakeSim : ISimulation
         return Task.FromResult(true);
     }
 
+    public Task<SimGetSceneBodyReply> GetSceneBodyAsync(SimGetSceneBody request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Heard.Enqueue(request);
+        var body = Heard.OfType<SimPlaceStructure>().LastOrDefault(placement => placement.StructureId == request.ItemId);
+        return Task.FromResult(body is null
+            ? new SimGetSceneBodyReply(request.RequestId, request.Scene, request.ItemId, 0, 0, 0, [], "not found")
+            : new SimGetSceneBodyReply(request.RequestId, request.Scene, request.ItemId, body.TypeId, body.GroupId, 65, body.Position, null));
+    }
+
     public void SetAnalysisBeaconState(long deployableId, SimAnalysisBeaconState state) => Heard.Enqueue(new SimSetAnalysisBeaconState(deployableId, state));
 
     public void PlaceInhibitor(SimPlaceInhibitor inhibitor) => Heard.Enqueue(inhibitor);

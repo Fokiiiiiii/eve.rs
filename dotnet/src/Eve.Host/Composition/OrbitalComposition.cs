@@ -15,6 +15,8 @@ internal sealed partial class CharacterServicesComposition
     private const string OrbitalJob = "sovereignty.orbitals.settle";
 
     private SkyhookService? skyhooks;
+    private OrbitalStore<Skyhook>? deployedSkyhookStore;
+    private readonly SemaphoreSlim orbitalDeploymentGate = new(1, 1);
     private PublicGateway.SkyhookGateway? skyhookGateway;
     private MercenaryDenService? mercenaryDens;
     private MercenaryOperations? mercenaryOperations;
@@ -28,6 +30,7 @@ internal sealed partial class CharacterServicesComposition
         var skyhookStore = new OrbitalStore<Skyhook>(source, schema, "skyhooks");
         var denStore = new OrbitalStore<MercenaryDen>(source, schema, "mercenary_dens");
         await skyhookStore.LoadAsync();
+        deployedSkyhookStore = skyhookStore;
         await denStore.LoadAsync();
         var log = (string message) => Console.Error.WriteLine($"eve-host: orbitals: {message}");
         var world = new OrbitalWorld(sim, spaceSessions, dogma, ships, characters, corporations, now, log);
@@ -46,6 +49,7 @@ internal sealed partial class CharacterServicesComposition
             async (planet, token) => (await PlanetResourcesAsync(planet, token)) is { } resources && resources.TryGetProperty("workforce", out var workforce) ? workforce.GetInt64() : 0,
             SaveSkyhookRecordAsync, NotifyOrbitalAsync)
         {
+            DeploymentGate = orbitalDeploymentGate,
             OnliningMs = Milliseconds("EVE_SKYHOOK_ACTIVATION_SECONDS", 1_800),
             Reagents = reagentDefinitions,
             Timers = foundations.LocalTimers,
@@ -197,6 +201,8 @@ internal sealed partial class CharacterServicesComposition
         await sovereigntyWriteGate.WaitAsync(cancellationToken);
         try
         {
+            if (!destroyed && skyhooks?.Get(hook.ItemId) is { } current)
+                hook = current;
             var key = hook.ItemId.ToString(CultureInfo.InvariantCulture);
             var row = ((mailCache.Read("sovereignty").Data as JsonObject)?["skyhooks"] as JsonObject)?[key]?.DeepClone() as JsonObject;
             if (row is not null && !destroyed && row["state"]?.ToString() == hook.State.ToString(CultureInfo.InvariantCulture))

@@ -403,6 +403,35 @@ impl Scene {
         let Detail::Structure { slim_fields, .. } = &self.system.bodies[index].detail else {
             return Vec::new();
         };
+        if name == "ownerID" {
+            let crate::link::SlimValue::Tuple(owners) = value else { return Vec::new() };
+            let [crate::link::SlimValue::Int(owner), crate::link::SlimValue::Int(corporation), crate::link::SlimValue::Int(alliance)] =
+                owners.as_slice()
+            else {
+                return Vec::new();
+            };
+            let body = &self.system.bodies[index];
+            if body.owner_id == *owner
+                && matches!(&body.detail, Detail::Structure { corporation_id, alliance_id, .. }
+                    if corporation_id == corporation && alliance_id == alliance)
+            {
+                return Vec::new();
+            }
+            let stamp = self.next_stamp(at);
+            let system = Arc::make_mut(&mut self.system);
+            let body = &mut system.bodies[index];
+            body.owner_id = *owner;
+            if let Detail::Structure { corporation_id, alliance_id, .. } = &mut body.detail {
+                *corporation_id = *corporation;
+                *alliance_id = *alliance;
+            }
+            let change = payload::structure_slim_change(stamp, system, index);
+            return self
+                .structure_audience()
+                .into_iter()
+                .map(|session| Self::update(session, vec![change.clone()]))
+                .collect();
+        }
         if self.system.bodies[index].type_id == SKYHOOK_SILO_TYPE && name == "shieldCharge" {
             if let crate::link::SlimValue::Real(fraction) = value
                 && let Some(health) = self.structure_health.get_mut(&structure_id)

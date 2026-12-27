@@ -208,6 +208,10 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
         // a customs office: an orbital of its planet, at the level the client's office window reads (the spaceport model)
         entries.push(("planetID", id(*planet_id)));
         entries.push(("level", int(1)));
+        if body.group_id == 1_025 && !slim_fields.contains_key("orbitalState") {
+            // Planet-generated customs offices already stand at their planet.
+            entries.push(("orbitalState", int(-4)));
+        }
     }
     entries.push(("corpID", id(*corporation_id)));
     entries.push(("allianceID", optional_id(*alliance_id)));

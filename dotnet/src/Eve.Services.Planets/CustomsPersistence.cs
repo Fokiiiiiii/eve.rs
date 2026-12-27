@@ -36,6 +36,35 @@ public sealed partial class PlanetMgrService
         return new CustomsPolicy(reader.GetInt64(0), reader.GetBoolean(1), reader.GetBoolean(2), reader.GetInt32(3), reader.GetInt32(4), rates);
     }
 
+    public async Task<bool> TransferOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long officeId, int systemId, long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
+    {
+        if (Customs.PlanetOf(officeId) is not { } planetId
+            || await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken) is not
+                { TypeId: Customs.OfficeTypeId } office
+            || office.OwnerId != oldOwnerId || office.LocationId != systemId
+            || (await BodyAsync(planetId, cancellationToken)).SolarSystemId != systemId)
+            return false;
+
+        var state = await store.LockOrbitalStateAsync(connection, transaction, officeId, cancellationToken);
+        if (state is not null && (state.State != OrbitalAnchored || state.SolarSystemId != systemId))
+            return false;
+
+        await using var update = new NpgsqlCommand($"""
+            INSERT INTO {store.Schema}.customs_offices (office_id, owner_corporation_id)
+            VALUES ($1, $3)
+            ON CONFLICT (office_id) DO UPDATE SET owner_corporation_id = EXCLUDED.owner_corporation_id
+            WHERE customs_offices.owner_corporation_id = $2
+            """, connection, transaction)
+        {
+            Parameters = { new() { Value = officeId }, new() { Value = oldOwnerId }, new() { Value = newOwnerId } },
+        };
+        if (await update.ExecuteNonQueryAsync(cancellationToken) != 1)
+            throw new InvalidOperationException("The customs office and its tax policy have different owners.");
+        await items.MoveToOwnerAsync(connection, transaction, officeId, newOwnerId, office.LocationId, office.Flag, cancellationToken);
+        return true;
+    }
+
     private static Customs.OwnerTaxRates ReadOwnerRates(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -79,8 +108,8 @@ public sealed partial class PlanetMgrService
 
         var body = await BodyAsync(planetId, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
-        await EnsureOfficeAsync(connection, null, planetId, body.SolarSystemId, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
         var office = await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken);
         if (office is not { TypeId: Customs.OfficeTypeId } || office.OwnerId != corporationId)
             throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");

@@ -230,6 +230,8 @@ public sealed partial class PlanetMgrService
     {
         var due = context.Payload<OrbitalTransitionDue>();
         if (due is null) return;
+        var item = await items.LockAndGetAsync(context.Connection, context.Transaction, due.ItemId, cancellationToken).ConfigureAwait(false);
+        if (item is null) return;
         var current = await store.LockOrbitalStateAsync(context.Connection, context.Transaction, due.ItemId, cancellationToken).ConfigureAwait(false);
         if (current is null || current.State != due.State || current.EndsAtMs != due.EndsAtMs || context.NowMs < due.EndsAtMs)
             return;
@@ -241,8 +243,6 @@ public sealed partial class PlanetMgrService
             OrbitalUnanchoring => OrbitalUnanchored,
             _ => current.State,
         };
-        var item = await items.LockAndGetAsync(context.Connection, context.Transaction, due.ItemId, cancellationToken).ConfigureAwait(false);
-        if (item is null) return;
         var upgraded = due.State == OrbitalOnlining && item.TypeId == CustomsOfficeGantryTypeId;
         if (upgraded)
             await items.SetTypeAsync(context.Connection, context.Transaction, item.Id, CustomsOfficeTypeId, cancellationToken).ConfigureAwait(false);

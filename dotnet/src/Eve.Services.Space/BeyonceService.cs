@@ -1050,6 +1050,33 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             ? await bridges.JumpThroughAsync(call.Session, (long)bridgeShip, (long)beacon, (int)system, call.BoundObjectId, call.Cancellation)
             : None;
 
+    public Func<ClientSession, int, long, long, long, CancellationToken, Task>? TransferCorpAssetOwnershipAsync { get; set; }
+
+    [Method("CmdTransferCorpAssetOwnership")]
+    public async ValueTask<PyValue> CmdTransferCorpAssetOwnership(ServiceCall call)
+    {
+        if (!_binding.Owns(call)
+            || (call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid")) is not (> 0 and <= int.MaxValue and var systemId)
+            || !space.IsInPublicSystem(call.Session, systemId)
+            || TransferId(call.Arg(0)) is not (> 0 and var itemId)
+            || TransferId(call.Arg(1)) is not (> 0 and var oldOwnerId)
+            || TransferId(call.Arg(2)) is not (> 0 and var newOwnerId)
+            || oldOwnerId == newOwnerId)
+            return None;
+
+        var transfer = TransferCorpAssetOwnershipAsync
+            ?? throw new InvalidOperationException("Corporation asset transfer is not configured.");
+        await transfer(call.Session, (int)systemId, itemId, oldOwnerId, newOwnerId, call.Cancellation);
+        return None;
+
+        static long? TransferId(PyValue value) => value switch
+        {
+            PyInt small => small.Value,
+            PyLong large when large.Value >= long.MinValue && large.Value <= long.MaxValue => (long)large.Value,
+            _ => null,
+        };
+    }
+
     /// <summary>The client abandons loot rights for one or more wrecks; their contents stay in place.</summary>
     [Method("CmdAbandonLoot")]
     public async ValueTask<PyValue> CmdAbandonLoot(ServiceCall call)

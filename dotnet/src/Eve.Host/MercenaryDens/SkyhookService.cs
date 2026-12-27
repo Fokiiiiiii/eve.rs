@@ -18,6 +18,7 @@ public sealed record SkyhookSources(
     Func<Skyhook, bool, CancellationToken, Task> SaveRecordAsync,
     Func<long, int, IEnumerable<long>, string, JsonObject, CancellationToken, Task> NotifyAsync)
 {
+    internal SemaphoreSlim DeploymentGate { get; init; } = new(1, 1);
     public long OnliningMs { get; init; } = 1_800_000;
     public int ExitHour { get; init; } = SkyhookRules.DefaultExitHour;
     public IReadOnlyDictionary<long, SkyhookReagentDefinition> Reagents { get; init; } = new Dictionary<long, SkyhookReagentDefinition>();
@@ -44,7 +45,6 @@ public sealed partial class SkyhookService
     private readonly OrbitalWorld _world;
     private readonly SkyhookSources _sources;
     private readonly OrbitalHits _hits;
-    private readonly SemaphoreSlim _deploying = new(1, 1);
 
     public SkyhookService(OrbitalStore<Skyhook> store, OrbitalWorld world, SkyhookSources sources)
     {
@@ -82,7 +82,15 @@ public sealed partial class SkyhookService
               await _world.Corporations.HasRoleAsync(actor, corporation.Id, CorporationRoles.StationManager, token)))
             throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
 
-        if (await _store.ChangeAsync(skyhookId, current => current with { Settings = settings }, cancellationToken: token) is null)
+        if (await _store.ChangeLockedAsync(skyhookId, async (connection, transaction, current) =>
+            {
+                if (current.CorporationId != corporation.Id
+                    || await _world.Corporations.GetForUpdateAsync(connection, transaction, current.CorporationId, token)
+                        is not { IsNpc: false, Deleted: false } owner
+                    || !await _world.Corporations.HasLockedRoleAsync(connection, transaction, owner, actor, CorporationRoles.StationManager, token))
+                    throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
+                return current with { Settings = settings };
+            }, token) is null)
             throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
     }
 
@@ -101,7 +109,7 @@ public sealed partial class SkyhookService
         if ((await _sources.PlanetsOf(system, cancellationToken)).MinBy(body => OrbitalWorld.Distance(here, [body.X, body.Y, body.Z]) - body.Radius) is not { } planet)
             throw OrbitalWorld.Refuse("There is no planet here to deploy an Orbital Skyhook at.");
 
-        await _deploying.WaitAsync(cancellationToken);
+        await _sources.DeploymentGate.WaitAsync(cancellationToken);
         try
         {
             if (_store.All.Any(hook => hook.PlanetId == planet.PlanetId) || await _sources.IsPlanetTaken(planet.PlanetId, cancellationToken))
@@ -126,7 +134,7 @@ public sealed partial class SkyhookService
         }
         finally
         {
-            _deploying.Release();
+            _sources.DeploymentGate.Release();
         }
     }
 

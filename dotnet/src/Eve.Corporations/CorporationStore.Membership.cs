@@ -14,11 +14,25 @@ public sealed partial class CorporationStore
     private static Application ReadApplication(NpgsqlDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),
         r.GetString(3),r.GetInt32(4),r.GetInt64(5),r.GetInt64(6),r.GetString(7),r.GetBoolean(8));
 
-    private async Task<Member?> MemberAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long character,CancellationToken token)
+    private async Task<Member?> MemberAsync(NpgsqlConnection connection,NpgsqlTransaction tx,long character,CancellationToken token,bool locked = false)
     {
-        await using var command = Command(connection,tx,$"SELECT {MemberColumns} FROM {_schema}.members WHERE character_id=$1",character);
+        await using var command = Command(connection,tx,$"SELECT {MemberColumns} FROM {_schema}.members WHERE character_id=$1" + (locked ? " FOR UPDATE" : ""),character);
         await using var r = await command.ExecuteReaderAsync(token);
         return await r.ReadAsync(token) ? ReadMember(r) : null;
+    }
+
+    /// <summary>Checks the active role while holding the corporation, character and membership rows.</summary>
+    public async Task<bool> HasLockedRoleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Corporation corporation, long characterId, long role, CancellationToken cancellationToken)
+    {
+        if (await _characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character
+            || character.CorporationId != corporation.Id
+            || await MemberAsync(connection, transaction, characterId, cancellationToken, locked: true) is not { } member
+            || member.CorporationId != corporation.Id)
+            return false;
+
+        var titles = await TitlesAsync(connection, transaction, corporation.Id, cancellationToken);
+        return (CorporationRoles.Session(corporation, member, character.StationId, titles).AtAll & role) != 0;
     }
 
     /// <summary>Live member mail recipients captured with the corporation and membership rows locked in the caller's transaction.</summary>

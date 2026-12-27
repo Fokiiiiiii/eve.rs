@@ -247,6 +247,8 @@ public sealed class SpaceStructures
             StatusOf(snapshot.State, snapshot.Upkeep, snapshot.StateEndsMs > 0
                 ? new StructureTimerInfo(snapshot.StateStartedMs, snapshot.StateEndsMs, snapshot.TimerPausedMs)
                 : null, snapshot.UnanchorEndsMs),
+            PlanetId: type.GroupId == 4736 && long.TryParse(record.Doc["planetID"]?.ToString(),
+                System.Globalization.CultureInfo.InvariantCulture, out var planetId) ? planetId : 0,
             Modules: moonMining.Modules,
             ClosestMoonId: moonMining.ClosestMoonId,
             JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId

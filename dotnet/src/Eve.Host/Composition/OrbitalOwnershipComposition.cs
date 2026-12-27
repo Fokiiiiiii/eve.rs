@@ -1,0 +1,202 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Eve.Corporations;
+using Eve.GameStore;
+using Eve.Host.MercenaryDens;
+using Eve.Inventory;
+using Eve.Planets;
+using Eve.Services;
+using Eve.Services.Planets;
+using Eve.Space;
+using Eve.Structures;
+using Npgsql;
+
+namespace Eve.Host;
+
+internal sealed partial class CharacterServicesComposition
+{
+    private OrbitalOwnership OrbitalOwnershipProvider() =>
+        new(source, corporations, items, planetMgr, structureStore, mailStore, mailStoreOwner, mailCache,
+            deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim);
+}
+
+internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore corporations, PgItemStore items,
+    PlanetMgrService planetMgr, StructureStore structureStore, PersistenceStore mailStore, OwnerSession mailStoreOwner,
+    GameStoreCache mailCache, OrbitalStore<Skyhook>? deployedSkyhookStore, SemaphoreSlim orbitalDeploymentGate,
+    SemaphoreSlim sovereigntyWriteGate, ISimulation? sim)
+{
+    internal async Task TransferAsync(ClientSession session, int systemId, long itemId,
+        long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
+    {
+        if (session.CharacterId is not { } actor)
+            return;
+
+        const string table = "sovereignty";
+        const string group = "skyhooks";
+        var key = itemId.ToString(CultureInfo.InvariantCulture);
+        var rowKey = $"{group}{GameStoreTables.RowKeySeparator}{key}";
+        var officePlanet = Customs.PlanetOf(itemId);
+        JsonObject? projection = null;
+        long allianceId = 0;
+        long? siloId = null;
+
+        // Deployment and the sovereignty projection both change the planet's orbital assignment.
+        await orbitalDeploymentGate.WaitAsync(cancellationToken);
+        try
+        {
+            await sovereigntyWriteGate.WaitAsync(cancellationToken);
+            try
+            {
+                await mailCache.FlushTableAndWaitAsync(table, cancellationToken);
+                if (deployedSkyhookStore is { } active && active.Get(itemId) is not null)
+                {
+                    if (await active.ChangeLockedAsync(itemId, async (connection, transaction, current) =>
+                        await TransferAsync(connection, transaction, current)
+                            ? current with { CorporationId = newOwnerId, AllianceId = allianceId }
+                            : null, cancellationToken) is null)
+                        return;
+                }
+                else
+                {
+                    await using var connection = await source.OpenConnectionAsync(cancellationToken);
+                    await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+                    if (!await TransferAsync(connection, transaction, null))
+                        return;
+                    await transaction.CommitAsync(CancellationToken.None);
+                }
+
+                if (projection is not null)
+                    mailCache.RememberCommittedGroupRow(table, group, key, projection);
+
+                if (sim is { } simulation)
+                {
+                    var ownership = new SimSlimTuple([
+                        new SimSlimInt(newOwnerId),
+                        new SimSlimInt(officePlanet.HasValue ? 0 : newOwnerId),
+                        new SimSlimInt(officePlanet.HasValue ? 0 : allianceId),
+                    ]);
+                    await PublishOwnerAsync(simulation, itemId, ownership);
+                    if (siloId is { } silo)
+                        await PublishOwnerAsync(simulation, silo, ownership);
+
+                    // Read on the same link after the writes so the scene has had a chance to apply both.
+                    // If the ball is gone, its next placement reads the committed owner instead.
+                    await simulation.GetSceneBodyAsync(
+                        new SimGetSceneBody(SimClient.NextRequestId(), SimSceneKey.SolarSystem(systemId), itemId),
+                        CancellationToken.None);
+                }
+            }
+            finally
+            {
+                sovereigntyWriteGate.Release();
+            }
+        }
+        finally
+        {
+            orbitalDeploymentGate.Release();
+        }
+
+        async Task<bool> TransferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Skyhook? current)
+        {
+            var token = cancellationToken;
+            var first = await corporations.GetForUpdateAsync(connection, transaction, Math.Min(oldOwnerId, newOwnerId), token);
+            var second = await corporations.GetForUpdateAsync(connection, transaction, Math.Max(oldOwnerId, newOwnerId), token);
+            if (first is not { IsNpc: false, Deleted: false } || second is not { IsNpc: false, Deleted: false })
+                return false;
+            var (oldOwner, newOwner) = first.Id == oldOwnerId ? (first, second) : (second, first);
+            if (!await corporations.HasLockedRoleAsync(connection, transaction, oldOwner, actor, CorporationRoles.Director, token))
+                return false;
+            allianceId = newOwner.AllianceId ?? 0;
+
+            var projectedHooks = mailCache.Read(table, $"/{group}").Data as JsonObject;
+            bool AnotherSkyhook(long planetId) =>
+                (deployedSkyhookStore?.All.Any(hook => hook.ItemId != itemId && hook.PlanetId == planetId) ?? false)
+                || (projectedHooks?.Any(pair => pair.Key != key && pair.Value is JsonObject row
+                    && IsLive(row) && ReadId(row, "planetID") == planetId) ?? false);
+
+            if (officePlanet is { } office)
+            {
+                await planetMgr.LockOrbitalAssignmentAsync(connection, transaction, office, token);
+                return !AnotherSkyhook(office) && await planetMgr.TransferOfficeAsync(connection, transaction,
+                    itemId, systemId, oldOwnerId, newOwnerId, token);
+            }
+
+            var structure = await structureStore.GetAsync(connection, transaction, itemId, true, token);
+            projection = await mailStore.ReadRowAsync(connection, transaction, table, rowKey, token, forUpdate: true) is { } json
+                ? JsonNode.Parse(json) as JsonObject ?? throw new InvalidOperationException("The skyhook projection is not an object.")
+                : null;
+
+            var planet = current?.PlanetId ?? ReadId(projection ?? structure?.Doc, "planetID");
+            if (planet is <= 0 or >= 1_000_000_000 || AnotherSkyhook(planet)
+                || current is not null && (current.CorporationId != oldOwnerId || current.SolarSystemId != systemId)
+                || structure is not null && (structure.TypeId != SkyhookRules.TypeId || structure.SolarSystemId != systemId
+                    || structure.OwnerCorporationId != oldOwnerId || structure.Snapshot.DestroyedMs > 0
+                    || structure.Snapshot.State == StructureState.Unanchored)
+                || projection is not null && (!IsLive(projection) || ReadId(projection, "solarSystemID") != systemId
+                    || ReadId(projection, "planetID") != planet || !HasOwner(projection, oldOwnerId)))
+                return false;
+
+            await planetMgr.LockOrbitalAssignmentAsync(connection, transaction, planet, token);
+            var officeItem = await items.LockAndGetAsync(connection, transaction, Customs.OfficeId(planet), token);
+            if (officeItem is { TypeId: Customs.OfficeTypeId, LocationId: var location } && location == systemId)
+                return false;
+
+            var item = await items.LockAndGetAsync(connection, transaction, itemId, token);
+            if (item is not { TypeId: SkyhookRules.TypeId, Flag: ItemFlags.InSpace }
+                || item.LocationId != systemId || item.OwnerId != oldOwnerId)
+                return false;
+
+            // Persisted legacy raid records identify the live silo by its item ID.
+            var legacySiloId = projection?["raid"] is JsonObject raid && !IsSet(raid["closed"])
+                ? ReadId(raid, "siloID")
+                : 0;
+            siloId = current?.Silo?.ItemId;
+            if (legacySiloId > 0 && siloId.HasValue && siloId != legacySiloId)
+                throw new InvalidOperationException("The skyhook records disagree about the active silo.");
+            siloId ??= legacySiloId > 0 ? legacySiloId : null;
+            if (siloId is { } silo && await items.LockAndGetAsync(connection, transaction, silo, token) is { } siloItem)
+            {
+                if (siloItem.TypeId != SkyhookSilo.TypeId || siloItem.OwnerId != oldOwnerId || siloItem.LocationId != systemId)
+                    throw new InvalidOperationException("The skyhook and its silo have inconsistent custody.");
+                await items.MoveToOwnerAsync(connection, transaction, silo, newOwnerId, siloItem.LocationId, siloItem.Flag, token);
+            }
+
+            await items.MoveToOwnerAsync(connection, transaction, itemId, newOwnerId, item.LocationId, item.Flag, token);
+            if (structure is not null)
+                await structureStore.TransferOrbitalOwnerAsync(connection, transaction, structure, planet, newOwnerId, allianceId, token);
+
+            if (projection is not null)
+            {
+                projection["ownerCorpID"] = newOwnerId;
+                projection["corporationID"] = newOwnerId;
+                projection["allianceID"] = allianceId > 0 ? JsonValue.Create(allianceId) : null;
+                if (projection.ContainsKey("ownerID"))
+                    projection["ownerID"] = newOwnerId;
+                mailStoreOwner.AssertHealthy();
+                await mailStore.ApplyChangesAsync(connection, transaction, table,
+                    [new RowUpsert(rowKey, projection.ToJsonString())], null, mailStoreOwner.Fence, token);
+            }
+
+            return true;
+        }
+
+        static long ReadId(JsonObject? row, string field) =>
+            long.TryParse(row?[field]?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : 0;
+
+        static bool HasOwner(JsonObject row, long owner) =>
+            ReadId(row, "corporationID") is var corporation && (corporation == owner || corporation == 0 && ReadId(row, "ownerCorpID") == owner)
+            && (ReadId(row, "ownerCorpID") is 0 || ReadId(row, "ownerCorpID") == owner)
+            && (ReadId(row, "ownerID") is 0 || ReadId(row, "ownerID") == owner);
+
+        static bool IsSet(JsonNode? value) => value?.ToString() is not (null or "false" or "False" or "0");
+
+        static bool IsLive(JsonObject row) =>
+            ReadId(row, "typeID") == SkyhookRules.TypeId && !IsSet(row["destroyed"]);
+
+        static async Task PublishOwnerAsync(ISimulation simulation, long id, SimSlimTuple ownership)
+        {
+            if (!await simulation.TrySetSlimFieldAsync(id, "ownerID", ownership, CancellationToken.None))
+                throw new InvalidOperationException($"The orbital ownership update could not be sent to the simulation for {id}.");
+        }
+    }
+}

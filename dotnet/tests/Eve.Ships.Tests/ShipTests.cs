@@ -284,6 +284,41 @@ public class ShipTests
     }
 
     [PgFact]
+    public async Task Cargo_moves_between_docked_ships_and_rejects_inaccessible_or_full_holds()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var other = await rig.NewCharacterAsync(name: "Other Test Pilot", account: 2);
+        var inactive = await rig.GiveAsync(character.CharacterId, Rig.Cockroach);
+        var remote = await rig.GiveAsync(character.CharacterId, Rig.Cockroach, location: Rig.Station + 1);
+        var cargo = await rig.GiveAsync(character.CharacterId, 34, singleton: false, quantity: 50,
+            location: inactive, flag: CharacterShips.CargoFlag);
+
+        var split = Changed(await rig.Ships.MoveAsync(character.CharacterId, cargo, inactive, character.ShipId, 5, 2));
+        Assert.Equal(48, (await rig.Items.GetAsync(cargo))!.Quantity);
+        Assert.Equal(character.ShipId, (await rig.Items.GetAsync(split.ItemId))!.LocationId);
+        Assert.Equal(2, (await rig.Items.GetAsync(split.ItemId))!.Quantity);
+        Changed(await rig.Ships.MoveAsync(character.CharacterId, split.ItemId, character.ShipId, inactive, 5, null));
+        Assert.Equal(inactive, (await rig.Items.GetAsync(split.ItemId))!.LocationId);
+        Changed(await rig.Ships.MoveAsync(character.CharacterId, cargo, inactive, character.ShipId, 5, null));
+        Assert.Equal(character.ShipId, (await rig.Items.GetAsync(cargo))!.LocationId);
+
+        Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, other.ShipId, 5, null));
+        Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, remote, 5, null));
+        Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, inactive, character.ShipId, 5, null));
+        Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, inactive, 4000, null));
+
+        await rig.GiveAsync(character.CharacterId, 34, singleton: false, quantity: 1_000_000_000,
+            location: inactive, flag: CharacterShips.CargoFlag);
+        Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, inactive, 5, null));
+        Assert.Equal(character.ShipId, (await rig.Items.GetAsync(cargo))!.LocationId);
+
+        Assert.NotNull((await rig.Ships.UndockAsync(character.CharacterId)).Moved);
+        Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, split.ItemId, inactive, character.ShipId, 5, null));
+        Assert.Equal(inactive, (await rig.Items.GetAsync(split.ItemId))!.LocationId);
+    }
+
+    [PgFact]
     public async Task Switching_a_module_offline_and_online_says_what_the_ship_gains_and_loses_and_keeps_the_state()
     {
         await using var rig = await Rig.CreateAsync();

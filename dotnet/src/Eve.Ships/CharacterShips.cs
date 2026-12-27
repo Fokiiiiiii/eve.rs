@@ -306,7 +306,23 @@ public sealed partial class CharacterShips(
             {
                 return new NothingHappened();
             }
-            snapshot = await LoadSelectedShipAsync(characterId, selectedShipId, cancellationToken, selectedShip.OwnerId);
+            if (sourceLocationId != destinationLocationId
+                && (sourceLocationId == activeShip.Id || destinationLocationId == activeShip.Id)
+                && (sourceLocationId == selectedShipId || destinationLocationId == selectedShipId))
+            {
+                if (dockedAt != station || activeShip.Flag != ItemFlags.Hangar || !activeShip.Singleton
+                    || activeShip.OwnerId != characterId || selectedShip.OwnerId != characterId
+                    || selectedShip.Flag != ItemFlags.Hangar || !selectedShip.Singleton
+                    || item.OwnerId != characterId || item.LocationId != sourceLocationId
+                    || !IsShipHoldFlag(item.Flag))
+                    return new NothingHappened();
+                if (destinationLocationId == activeShip.Id)
+                    snapshot = activeSnapshot;
+                else
+                    snapshot = await LoadSelectedShipAsync(characterId, selectedShipId, cancellationToken, selectedShip.OwnerId);
+            }
+            else
+                snapshot = await LoadSelectedShipAsync(characterId, selectedShipId, cancellationToken, selectedShip.OwnerId);
             if (snapshot is null)
             {
                 return new NothingHappened();

@@ -5318,8 +5318,11 @@ fn the_last_pilot_can_return_in_a_new_session_and_scoop_a_drone_left_at_a_gate()
             control_range: 20_000.0,
         };
         let reply = sim.handle(order, now).unwrap();
-        assert!(reply.iter().any(|m| matches!(m, Message::DroneResults { results, .. }
-            if results == &[(drone, String::new())])), "{reply:?}");
+        assert!(
+            reply.iter().any(|m| matches!(m, Message::DroneResults { results, .. }
+            if results == &[(drone, String::new())])),
+            "{reply:?}"
+        );
     }
     assert!(sim.scenes[&SceneKey::solar_system(SYSTEM)].session_of(drone).is_none());
 }

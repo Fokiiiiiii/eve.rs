@@ -987,7 +987,8 @@ impl Scene {
             .map(|entry| payload::DisplayBuff {
                 collection_id: entry.collection_id,
                 value: entry.value,
-                expires_at: now.saturating_add((entry.remaining_ms * (TICKS_PER_SECOND / 1000) as f64).round() as i64),
+                expires_at: now
+                    .saturating_add((entry.remaining_ms * (TICKS_PER_SECOND / 1000) as f64).round() as i64),
             })
             .collect();
         let state = payload::dbuff_state(&pilot.dbuffs, now);

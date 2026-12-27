@@ -505,15 +505,15 @@ fn a_slow_tick_keeps_damage_state_bytes_and_recipient_order() {
         "OnDamageStateChange",
         [id(ship), payload::damage_state(&expected_health.state_at(at), at)],
     );
-    let expected =
-        eve_marshal::encode(&Value::Tuple(payload::destiny_update([expected], false))).unwrap();
+    let expected = eve_marshal::encode(&Value::Tuple(payload::destiny_update([expected], false))).unwrap();
     let updates: Vec<_> = out
         .into_iter()
         .filter(|event| !actions_named(std::slice::from_ref(event), "OnDamageStateChange").is_empty())
         .collect();
-    let [Out::Notify { session: A, name: "DoDestinyUpdate", id_type: "clientID", args: observer },
-        Out::Notify { session: B, name: "DoDestinyUpdate", id_type: "clientID", args: victim }] =
-        updates.as_slice()
+    let [
+        Out::Notify { session: A, name: "DoDestinyUpdate", id_type: "clientID", args: observer },
+        Out::Notify { session: B, name: "DoDestinyUpdate", id_type: "clientID", args: victim },
+    ] = updates.as_slice()
     else {
         panic!("unexpected damage updates: {updates:?}");
     };

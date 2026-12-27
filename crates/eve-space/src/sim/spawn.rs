@@ -1766,7 +1766,13 @@ impl Sim {
                 {
                     messages.extend(Self::messages(origin.release_drones(session, None, now)));
                 }
-                messages.push(Message::Jumped { session_id: session, from_system, from_gate, to_system, to_gate });
+                messages.push(Message::Jumped {
+                    session_id: session,
+                    from_system,
+                    from_gate,
+                    to_system,
+                    to_gate,
+                });
                 messages.extend(Self::messages(told));
                 messages
             }

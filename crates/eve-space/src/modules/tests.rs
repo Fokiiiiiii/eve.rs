@@ -2792,7 +2792,10 @@ fn a_stationary_mjd_without_a_saved_heading_jumps_once_and_tells_the_grid() {
     assert_eq!(ship.velocity, eve_destiny::Vec3::ZERO);
     for viewer in [A, B] {
         let position = destiny_arguments(&completed, viewer, "SetBallPosition").unwrap();
-        assert_eq!(position, [id(ship.spec.ship_id), real(ship.position.x), real(ship.position.y), real(ship.position.z)]);
+        assert_eq!(
+            position,
+            [id(ship.spec.ship_id), real(ship.position.x), real(ship.position.y), real(ship.position.z)]
+        );
     }
     assert!(destiny_arguments(&scene.poll(t + 13 * SECOND), A, "SetBallPosition").is_none());
 }

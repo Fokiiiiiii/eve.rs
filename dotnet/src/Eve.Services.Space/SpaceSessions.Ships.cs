@@ -294,6 +294,7 @@ public sealed partial class SpaceSessions
         var simulationFailed = false;
         PyValue? activationState = null;
         using var locationChange = session.BeginLocationChange();
+        await _charges.FlushAllAsync(id).WaitAsync(cancellationToken);
         var transition = await _transitions.ExecuteAsync(
             token => _ships.EjectAsync(pilot.CharacterId, pilot.ShipId, token),
             result => result is not null,
@@ -482,6 +483,7 @@ public sealed partial class SpaceSessions
         var nextShipTypeId = 0;
         PyValue? activationState = null;
         using var boardingChange = session.BeginLocationChange();
+        await _charges.FlushAllAsync(id).WaitAsync(cancellationToken);
         var transition = await _transitions.ExecuteAsync(
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, token),

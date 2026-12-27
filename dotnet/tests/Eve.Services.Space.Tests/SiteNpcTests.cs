@@ -263,6 +263,31 @@ public sealed class SiteNpcTests
     }
 
     [PgFact]
+    public async Task A_scene_rebuilt_before_death_settlement_does_not_respawn_the_victim()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var cleanup = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var site = await host.StartCoreCitadelAsync(system);
+        await host.Waves.SpawnForSystemAsync(system);
+        var first = SiteSpawns(rig, [site]);
+        Assert.Equal(3, first.Length);
+        var victim = first.Single(spawn => spawn.Ship.TypeId == 30197);
+        rig.Sim.Say(Destroyed(victim, character.ShipId));
+        await rig.Space.QuiesceAsync();
+        foreach (var survivor in first.Where(spawn => spawn != victim))
+            rig.Sim.Say(new SimDamageableEntityRemoved(system, survivor.Ship.ShipId));
+
+        await host.Waves.SpawnForSystemAsync(system);
+        Assert.Equal(first.Length, SiteSpawns(rig, [site]).Length);
+        await WaitForAsync(rig, () => Task.FromResult(SiteSpawns(rig, [site]).Length == first.Length + 2));
+        await host.Waves.SpawnForSystemAsync(system);
+        Assert.Equal([30196, 30198], SiteSpawns(rig, [site]).Skip(first.Length).Select(spawn => spawn.Ship.TypeId).Order().ToArray());
+        Assert.Equal(1, (await host.Content.ObjectivesOfAsync(site.InstanceId)).Single(objective => objective.Index == 0).Progress);
+    }
+
+    [PgFact]
     public async Task A_scene_made_again_brings_back_only_the_kills_still_to_come()
     {
         var (rig, c, session) = await InSpaceAsync();

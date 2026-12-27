@@ -851,6 +851,7 @@ impl Scene {
             // Forget NPC schedules, but still apply single-shot object deadlines without advancing scene time.
             self.dormant_since.get_or_insert(now);
             let mut told = self.remove_non_drone_npcs(now);
+            self.flush_structure_damage(i64::MAX, &mut told);
             self.freeze_abandoned_drones(now);
             told.extend(self.advance_deployables(now));
             told.extend(self.expire_wrecks(now));
@@ -863,6 +864,7 @@ impl Scene {
         laps.mark("settle");
         let entries = self.entries;
         let mut told = self.populate_empire_sentries(now);
+        self.flush_structure_damage(now, &mut told);
         told.extend(self.populate_pochven(now));
         laps.mark("populate");
         let arrived: Vec<(SessionId, i64)> = self

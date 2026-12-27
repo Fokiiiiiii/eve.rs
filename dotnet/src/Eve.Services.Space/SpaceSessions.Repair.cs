@@ -33,10 +33,7 @@ public sealed partial class SpaceSessions
         if (damage.Count == 0)
             return;
 
-        var shipId = pilot.ShipId;
-        _charges.EnqueueHeatWork(notify.SessionId, () => _charges.RetryWriteAsync(shipId,
-            () => HeatWriter?.Invoke(pilot.CharacterId, shipId, damage)
-                ?? _ships.RecordModuleHeatDamageAsync(pilot.CharacterId, shipId, damage)));
+        _charges.EnqueueHeat(notify.SessionId, pilot.CharacterId, pilot.ShipId, damage);
     }
 
     public async Task<ModuleRepairStart?> StartRepairAsync(ClientSession session, IReadOnlyList<long> moduleIds, CancellationToken cancellationToken)

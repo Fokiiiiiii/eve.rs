@@ -377,6 +377,9 @@ public sealed partial class FleetObjectService(FleetStore store, Func<long> nowU
             excludedCharacterId: characterId);
     }
 
+    public Task RecoverOnStartupAsync(CancellationToken cancellationToken = default) =>
+        store.MarkDisconnectedOnStartupAsync(nowUnixMs() + ReconnectWindowMs, cancellationToken);
+
     public Task MarkDisconnectedAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
         session.GetInt("fleetid") is { } fleetId
             ? store.MarkDisconnectedAsync(fleetId, characterId, nowUnixMs() + ReconnectWindowMs, cancellationToken)

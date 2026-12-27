@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 128
+PROTOCOL_VERSION = 129
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -859,6 +859,8 @@ def build(m):
         attack = m.get("attack")
         detail = b"" if attack is None else struct.pack(
             "<qi3d", int(attack["aggressorId"]), attack["state"], attack["shield"], attack["armor"], attack["hull"])
+        if checkpoint := m.get("checkpoint"):
+            detail += struct.pack("<iq7d", checkpoint["state"], int(checkpoint["at"]), *checkpoint["condition"], *checkpoint["taken"])
         return frame(k, i64(m["structureId"]) + bytes([m["depleted"]]) + bytes([1 if m["overThreshold"] else 0]) + detail)
     if k == "PlaceCapturePoint":  # a battlefield's capture point (protocol 77): its ball, its attacker and occupier factions (0 none), its next point time (FILETIME, 0 none)
         return frame(k, i64(m["deployableId"]) + struct.pack("<i", m["solarSystemId"]) + s(m["typeName"]) + struct.pack("<ii", m["typeId"], m["groupId"])
@@ -1790,6 +1792,8 @@ valid = [
     {"name": "a hit empties a structure's shield and pauses its repair", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 1, "overThreshold": True},
     {"name": "a player hit starts a structure attack", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 0, "overThreshold": False,
      "attack": {"aggressorId": "140000001", "state": 110, "shield": 0.94, "armor": 1.0, "hull": 1.0}},
+    {"name": "structure armor damage and current cap", "kind": "StructureDamaged", "structureId": "1040000000000001", "depleted": 0, "overThreshold": False,
+     "checkpoint": {"state": 112, "at": "134351688000000000", "condition": [0.0, 0.25, 0.0, 1.0], "taken": [0.0, 120.0, 0.0]}},
     {"name": "bind a structure control observer", "kind": "ControlStructure", "sessionId": "77", "solarSystemId": 30000142, "structureId": "1040000000000001", "characterId": "90000001", "active": True, "controlLeaseGeneration": "19"},
     {"name": "release a structure control observer", "kind": "ControlStructure", "sessionId": "77", "solarSystemId": 30000142, "structureId": "0", "characterId": "0", "active": False, "controlLeaseGeneration": "20"},
     {"name": "structure-damage candidate request for one pulse (candidate IDs may be ships or other damageable entities)", "kind": "StructureDamageCandidatesRequest",

@@ -63,6 +63,24 @@ impl StructureHealth {
         self.health = Health::new(*self.health.vitals(), self.health.tau_ms * 5.0, condition, now);
     }
 
+    pub(crate) fn checkpoint(&self, state: i32, at: i64) -> crate::link::StructureCheckpoint {
+        crate::link::StructureCheckpoint { state, at, condition: self.condition_at(at), taken: self.taken }
+    }
+
+    pub(crate) fn restore_checkpoint(&mut self, saved: crate::link::StructureCheckpoint, now: i64) {
+        let recharge = self.health.recharge_s;
+        self.restore(saved.condition, now);
+        self.health.recharge_s = recharge;
+        if saved.at.div_euclid(TICKS_PER_SECOND) == now.div_euclid(TICKS_PER_SECOND) {
+            self.taken = saved.taken;
+        }
+    }
+
+    pub(crate) fn repair_paused(&self, now: i64) -> bool {
+        self.hit_this_second(now)
+            && self.taken.iter().zip(self.limits.repair_pause).any(|(taken, pause)| *taken >= pause)
+    }
+
     pub(crate) fn set_layer(&mut self, state: i32, now: i64) {
         let mut condition = Condition::FULL;
         match state {

@@ -258,7 +258,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     /// </summary>
     public async Task<SpaceTransition> JumpAsync(long characterId, int solarSystemId, int constellationId, int regionId,
         CancellationToken cancellationToken = default, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null,
-        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? settleGate = null)
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? settleGate = null,
+        (long ShipId, int SystemId)? origin = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -273,6 +274,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NOT_IN_SPACE");
         }
+        if (origin is { } expected && (shipId != expected.ShipId || ship.LocationId != expected.SystemId))
+            return SpaceTransition.Refused("STALE_JUMP_ARRIVAL");
         // Arrival and refund compete for the same reservation under the character lock.
         if (driveJump is { } jump &&
             (jump.Spool.ShipId != shipId || jump.Spool.DestinationSystem != solarSystemId ||

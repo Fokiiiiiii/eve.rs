@@ -113,6 +113,48 @@ public sealed class SpaceStructuresTests
         Assert.Equal(StructureId, removed.StructureId);
     }
 
+    [PgTheory]
+    [InlineData(StructureState.ShieldVulnerable, 0.63, 0.0, 0.0)]
+    [InlineData(StructureState.ArmorVulnerable, 0.0, 0.42, 0.0)]
+    [InlineData(StructureState.HullVulnerable, 0.0, 1.0, 0.38)]
+    public async Task A_reloaded_structure_keeps_its_layers_cap_and_repair_deadline(int state, double shield, double armor, double hull)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (store, timers) = await RecordsAsync(rig);
+        await SaveAsync(rig, store, StructureId, System, new StructureSnapshot
+        {
+            State = state, StateStartedMs = rig.Now, Upkeep = UpkeepState.FullPower,
+        });
+        var structures = new SpaceStructures(rig.Sim, rig.Space, rig.Source, store, timers, rig.Statics);
+        var sample = new SimStructureCheckpoint(state, rig.Now * 10_000 + UnixEpochFileTime,
+            new SimCondition(hull, armor, shield, 1), 20, 30, 40);
+        var hit = new SimStructureDamaged(StructureId, 0, true, Checkpoint: sample);
+        rig.Sim.Deliver(Assert.IsType<SimStructureDamaged>(SimCodec.Decode(SimCodec.Encode(hit).AsMemory(4))));
+        await rig.Space.QuiesceAsync();
+        var paused = (await store.GetAsync(StructureId))!.Snapshot;
+        Assert.Equal(rig.Now, paused.TimerPausedMs);
+        Assert.True(paused.StateEndsMs > rig.Now);
+        var restart = new SpaceStructures(rig.Sim, rig.Space, rig.Source, new StructureStore(rig.Source, rig.StructureSchema),
+            timers, rig.Statics);
+        await restart.RestoreAsync(System);
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>());
+        var decoded = Assert.IsType<SimPlaceStructure>(SimCodec.Decode(SimCodec.Encode(placed).AsMemory(4)));
+        Assert.Equal(sample, decoded.Checkpoint);
+        Assert.Equal(state, decoded.Status.State);
+        Assert.Equal(paused.StateEndsMs * 10_000 + UnixEpochFileTime, decoded.Status.Timer!.Value.End);
+
+        rig.Now = paused.StateEndsMs + 1;
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var repair = await timers.ApplyAsync(connection, transaction, StructureId, new TimerDue());
+        await transaction.CommitAsync();
+        Assert.True(repair!.Repaired);
+        await restart.RestoreAsync(System);
+        var repaired = rig.Sim.Heard.OfType<SimPlaceStructure>().Last();
+        Assert.Equal(StructureState.ShieldVulnerable, repaired.Status.State);
+        Assert.Null(repaired.Checkpoint);
+    }
+
     [PgFact]
     public async Task A_hit_that_empties_the_shield_is_a_state_event_of_the_record_and_the_simulation_is_told_the_new_state()
     {

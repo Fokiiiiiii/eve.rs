@@ -169,14 +169,14 @@ public sealed class WormholeWorld
 
     /// <summary>Checks expiry, polarization and mass under the connection's database row lock, accepts the jump, then commits the debit.</summary>
     public async Task<WormholeJumpAttempt> AttemptJumpAsync(long endId, int currentSystemId, long characterId, double shipMassKg, long nowMs,
-        Func<CancellationToken, Task<bool>> acceptInSimulation, CancellationToken cancellationToken = default)
+        Func<CancellationToken, Task<bool>> acceptInSimulation, CancellationToken cancellationToken = default,
+        (string Key, long RefundAtMs)? reservation = null)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var changes = new List<WormholeChange>();
         var attempt = await Jobs.AttemptJumpAsync(connection, transaction, endId, currentSystemId, characterId, shipMassKg, nowMs,
-            acceptInSimulation, cancellationToken, changes.Add);
-        // an accepted jump is committed whatever the caller does; a refused one has nothing to keep
+            acceptInSimulation, cancellationToken, changes.Add, reservation);
         await transaction.CommitAsync(attempt.Accepted ? CancellationToken.None : cancellationToken);
         foreach (var change in changes)
             await Jobs.PublishAsync(change, CancellationToken.None);

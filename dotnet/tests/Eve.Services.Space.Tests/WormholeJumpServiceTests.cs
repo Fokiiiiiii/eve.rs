@@ -348,6 +348,77 @@ public sealed class WormholeJumpServiceTests
     }
 
     [PgTheory]
+    [InlineData(1e9)]
+    [InlineData(1e4)]
+    public async Task A_wormhole_debit_and_ship_move_survive_or_roll_back_together(double capacity)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var type = Type(1001, capacity, 1e8);
+        await using var world = await JWorld.CreateAsync(rig, type);
+        var (session, character, oid) = await PilotInJSpaceAsync(rig);
+        var end = Assert.Single(await world.World.EndsInSystemAsync(JSystem));
+        var ship = session.GetInt("shipid")!.Value;
+        var id = end.BodyId / 2;
+        var mass = (await rig.Space.ActiveShipMassAsync(session, CancellationToken.None))!.Value;
+        var expected = await world.World.PreviewAsync(id, mass);
+        Assert.NotNull(expected);
+        await using var db = await rig.Source.OpenConnectionAsync();
+        var before = await world.World.Store.GetAsync(db, null, id, forUpdate: false);
+        Assert.NotNull(before);
+        rig.Sim.JumpAnswer = new CommandReply(true, 0, null, null, KSystem, end.DestinationEnd);
+        Task<PyValue> Jump() => rig.Space.WormholeJumpAsync(session, end.BodyId, oid, CancellationToken.None);
+
+        await Jump();
+        var held = await world.World.Store.GetAsync(db, null, id, forUpdate: false);
+        Assert.NotNull(held);
+        Assert.Equal(1, held.PendingTransits);
+        Assert.Equal(expected.Outcome == TransitOutcome.Passed, held.Active);
+        Assert.NotNull(await world.World.PolarizedUntilAsync(end.BodyId, character.CharacterId, rig.Now));
+        Assert.Equal(JSystem, (await rig.Items.GetAsync(ship))!.LocationId);
+
+        // No arrival reached the first host. A new scheduler sees only the committed reservation.
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
+        var reopened = world.Reopen(rig, type, scheduler);
+        reopened.RegisterJobs();
+        rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await scheduler.RunDueAsync();
+        await scheduler.RunDueAsync();
+        Assert.Equal(before, await reopened.Store.GetAsync(db, null, id, forUpdate: false));
+        Assert.Null(await reopened.PolarizedUntilAsync(end.BodyId, character.CharacterId, rig.Now));
+        Assert.Equal(JSystem, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+        Assert.Equal(JSystem, (await rig.Items.GetAsync(ship))!.LocationId);
+        Assert.Single(await reopened.EndsInSystemAsync(JSystem));
+        Assert.Empty(await scheduler.ListAsync(WormholeJobs.StaticRespawnKind));
+
+        rig.Space.BindWormholes(reopened);
+        var moves = 0;
+        rig.Ships.TransitionEventWriter = (_, _, _, _) =>
+        {
+            Interlocked.Increment(ref moves);
+            return Task.CompletedTask;
+        };
+        await Jump();
+        var arrival = new SimJumped((ulong)session.SessionId, JSystem, end.BodyId, KSystem, end.DestinationEnd);
+        rig.Sim.Say(arrival);
+        rig.Sim.Say(arrival);
+        await Rig.UntilAsync(() => session.GetInt("solarsystemid") == KSystem);
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(1, moves);
+        Assert.Empty(await scheduler.ListAsync(WormholeJobs.RefundKind));
+        rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await scheduler.RunDueAsync();
+        var after = await reopened.Store.GetAsync(db, null, id, forUpdate: false);
+        Assert.NotNull(after);
+        Assert.Equal(0, after.PendingTransits);
+        Assert.Equal(expected.MassKg, after.MassKg);
+        Assert.Equal(expected.Outcome == TransitOutcome.Passed, after.Active);
+        Assert.NotNull(await reopened.PolarizedUntilAsync(end.BodyId, character.CharacterId, rig.Now));
+        Assert.Equal(KSystem, (await rig.Characters.GetAsync(character.CharacterId))!.SolarSystemId);
+        Assert.Equal(KSystem, (await rig.Items.GetAsync(ship))!.LocationId);
+        Assert.Single(await reopened.EndsInSystemAsync(JSystem));
+    }
+
+    [PgTheory]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, false)]

@@ -11,15 +11,19 @@ namespace Eve.Services.Space;
 /// space) is queued on the lane too, at the place the simulation's answer came in: it runs after every count that was told before the answer is written, and before any
 /// that is told after it. Heat damage and repairs share a separate lane per session so their writes cannot stall a reload.
 /// </summary>
-internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Action<string>? log)
+internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Action<string>? log,
+    Func<long, long, IReadOnlyDictionary<long, double>, Task>? persistHeat = null)
 {
     /// <summary>How often a waiting flush reports that the lane is still waiting for the database.</summary>
     private static readonly TimeSpan FlushLogInterval = TimeSpan.FromSeconds(15);
 
+    internal const int BatchLimit = 32;
+    private static readonly TimeSpan BatchWindow = TimeSpan.FromMilliseconds(50);
     private const int InitialRetryDelayMilliseconds = 100;
     private const int MaximumRetryDelayMilliseconds = 10_000;
 
-    private readonly record struct Entry(long CharacterId, long ModuleId, long RoundsLeft, TaskCompletionSource? Flushed, Func<Task>? Work = null);
+    private readonly record struct Entry(long CharacterId, long ModuleId, long RoundsLeft, TaskCompletionSource? Flushed,
+        Func<Task>? Work = null, Func<Task>? Crystal = null, Dictionary<long, double>? Heat = null);
 
     private sealed class Lane
     {
@@ -42,6 +46,12 @@ internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Act
     /// </summary>
     public void EnqueueWork(ulong session, Func<Task> work) =>
         Write((session, false), new Entry(0, 0, 0, null, work));
+
+    public void EnqueueCrystal(ulong session, long characterId, long moduleId, Func<Task> write) =>
+        Write((session, false), new Entry(characterId, moduleId, 0, null, Crystal: write));
+
+    public void EnqueueHeat(ulong session, long characterId, long shipId, Dictionary<long, double> damage) =>
+        Write((session, true), new Entry(characterId, shipId, 0, null, Heat: damage));
 
     public void EnqueueHeatWork(ulong session, Func<Task> work) =>
         Write((session, true), new Entry(0, 0, 0, null, work));
@@ -82,6 +92,8 @@ internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Act
         }
         await WaitAsync(flushed.Task, session).ConfigureAwait(false);
     }
+
+    public Task FlushAllAsync(ulong session) => Task.WhenAll(FlushAsync(session), FlushHeatAsync(session));
 
     /// <summary>Drain both lanes when the session leaves space.</summary>
     public Task CloseAsync(ulong session) =>
@@ -127,43 +139,52 @@ internal sealed class ChargeSpentQueue(Func<long, long, long, Task> persist, Act
     private async Task RunAsync(Lane lane)
     {
         var reader = lane.Channel.Reader;
-        var batch = new List<Entry>();
+        var batch = new Dictionary<(long Character, long Item, bool Crystal), Entry>();
         while (await reader.WaitToReadAsync().ConfigureAwait(false))
         {
             batch.Clear();
-            // everything told so far, up to a flush: the flush is answered when what comes before it is written
-            while (reader.TryRead(out var entry))
+            Entry barrier = default;
+            using var deadline = new CancellationTokenSource(BatchWindow);
+            for (var count = 0; count < BatchLimit && !deadline.IsCancellationRequested; count++)
             {
-                batch.Add(entry);
+                if (!reader.TryRead(out var entry))
+                {
+                    try
+                    {
+                        if (!await reader.WaitToReadAsync(deadline.Token).ConfigureAwait(false) || !reader.TryRead(out entry))
+                            break;
+                    }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                }
                 if (entry.Flushed is not null || entry.Work is not null)
                 {
+                    barrier = entry;
                     break;
                 }
-            }
-            // the last count of each module in the order the modules were first told
-            var last = new Dictionary<(long, long), long>();
-            var order = new List<(long Character, long Module)>();
-            foreach (var entry in batch.Where(e => e.Flushed is null && e.Work is null))
-            {
-                var key = (entry.CharacterId, entry.ModuleId);
-                if (!last.ContainsKey(key))
+
+                // Counts and crystal wear are absolute. Heat notifications carry deltas.
+                var key = (entry.CharacterId, entry.ModuleId, entry.Crystal is not null);
+                if (entry.Heat is { } heat && batch.TryGetValue(key, out var previous) && previous.Heat is { } accumulated)
                 {
-                    order.Add(key);
+                    foreach (var (module, amount) in heat)
+                        accumulated[module] = accumulated.GetValueOrDefault(module) + amount;
                 }
-                last[key] = entry.RoundsLeft;
+                else
+                    batch[key] = entry;
             }
-            foreach (var key in order)
+            foreach (var entry in batch.Values)
             {
-                await RetryWriteAsync(key.Module, () => persist(key.Character, key.Module, last[key])).ConfigureAwait(false);
+                Task Write() => entry.Heat is { } heat
+                    ? persistHeat!(entry.CharacterId, entry.ModuleId, heat)
+                    : entry.Crystal?.Invoke() ?? persist(entry.CharacterId, entry.ModuleId, entry.RoundsLeft);
+                await RetryWriteAsync(entry.ModuleId, Write).ConfigureAwait(false);
             }
-            foreach (var entry in batch)
-            {
-                if (entry.Work is { } work)
-                {
-                    await work().ConfigureAwait(false);
-                }
-                entry.Flushed?.TrySetResult();
-            }
+            if (barrier.Work is { } work)
+                await work().ConfigureAwait(false);
+            barrier.Flushed?.TrySetResult();
         }
     }
 

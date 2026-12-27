@@ -24,6 +24,10 @@ public sealed record WormholeSlimStateJob(long ConnectionId);
 /// </summary>
 public sealed class WormholeJobs
 {
+    public const string RefundKind = "wormhole.transit.refund";
+    private sealed record TransitRefund(long ConnectionId, long CharacterId, double MassKg, long PolarizedUntilMs);
+    public event Action<long, string>? ReservationExpired;
+
     public const string ExpireKind = "wormhole.expire";
     public const string StaticRespawnKind = "wormhole.static_respawn";
     public const string SlimStateKind = "wormhole.slim_state";
@@ -86,6 +90,7 @@ public sealed class WormholeJobs
     /// <summary>Registers the expiry handler with the scheduler (call once at start-up).</summary>
     public void Register()
     {
+        _scheduler.Register(RefundKind, RefundAsync);
         _scheduler.Register(ExpireKind, ExpireAsync);
         _scheduler.Register(StaticRespawnKind, RespawnStaticAsync);
         _scheduler.Register(SlimStateKind, UpdateSlimStateAsync);
@@ -150,8 +155,9 @@ public sealed class WormholeJobs
             if (!stored.Active)
             {
                 // Expiry or another ship already closed the connection. Never schedule a second replacement.
-                if (stored.MassKg != result.MassKg)
-                    await _store.UpdateAsync(connection, transaction, stored with { MassKg = result.MassKg }, cancellationToken);
+                var debited = Debit(stored, shipMassKg);
+                if (stored.MassKg != debited.MassKg)
+                    await _store.UpdateAsync(connection, transaction, debited, cancellationToken);
                 return new TransitResult(TransitOutcome.Collapsed, result.MassKg, WormholeMassState.Collapsed);
             }
         }
@@ -160,7 +166,7 @@ public sealed class WormholeJobs
             await _store.UpdateAsync(connection, transaction, stored with { MassKg = result.MassKg }, cancellationToken);
             return result;
         }
-        await CollapseAsync(connection, transaction, stored with { MassKg = 0 }, stored.Seed, nowMs, cancellationToken, sink);
+        await CollapseAsync(connection, transaction, Debit(stored, shipMassKg), stored.Seed, nowMs, cancellationToken, sink);
         await _scheduler.CancelAsync(connection, transaction, ExpireKind, connectionId.ToString(), cancellationToken);
         return result;
     }
@@ -171,7 +177,8 @@ public sealed class WormholeJobs
     /// </summary>
     public async Task<WormholeJumpAttempt> AttemptJumpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long endId, int currentSystemId,
         long characterId, double shipMassKg, long nowMs, Func<CancellationToken, Task<bool>> acceptInSimulation,
-        CancellationToken cancellationToken = default, Action<WormholeChange>? sink = null)
+        CancellationToken cancellationToken = default, Action<WormholeChange>? sink = null,
+        (string Key, long RefundAtMs)? reservation = null)
     {
         if (endId <= 0 || characterId <= 0)
             return new WormholeJumpAttempt(WormholeJumpRejection.UnknownEnd, null);
@@ -202,20 +209,83 @@ public sealed class WormholeJobs
         if (!await acceptInSimulation(cancellationToken).ConfigureAwait(false))
             return new WormholeJumpAttempt(WormholeJumpRejection.SimulationRefused, transit);
 
-        // The simulation has taken the jump: the debit, the polarization and a collapse are written even if the caller has gone away since, or the ship
-        // would pass for nothing (the caller commits with the same rule).
-        await _store.SetPolarizationAsync(connection, transaction, characterId, connectionId,
-            nowMs + (long)WormholeRules.Polarization.TotalMilliseconds, CancellationToken.None);
+        var polarizedUntil = nowMs + (long)WormholeRules.Polarization.TotalMilliseconds;
+        await _store.SetPolarizationAsync(connection, transaction, characterId, connectionId, polarizedUntil, CancellationToken.None);
+        if (reservation is { } hold)
+        {
+            await _scheduler.ScheduleAsync(connection, transaction, new JobSpec(RefundKind, hold.RefundAtMs)
+            {
+                Key = hold.Key,
+                Payload = new TransitRefund(connectionId, characterId, shipMassKg, polarizedUntil),
+            }, CancellationToken.None);
+            stored = stored with { PendingTransits = stored.PendingTransits + 1 };
+        }
         if (transit.Outcome == TransitOutcome.Passed)
         {
             await _store.UpdateAsync(connection, transaction, stored with { MassKg = transit.MassKg }, CancellationToken.None);
         }
         else
         {
-            await CollapseAsync(connection, transaction, stored with { MassKg = 0 }, stored.Seed, nowMs, CancellationToken.None, sink);
+            await CollapseAsync(connection, transaction, Debit(stored, shipMassKg), stored.Seed, nowMs, CancellationToken.None, sink);
             await _scheduler.CancelAsync(connection, transaction, ExpireKind, connectionId.ToString(), CancellationToken.None);
         }
         return new WormholeJumpAttempt(WormholeJumpRejection.None, transit);
+    }
+
+    // Keep the overrun while ships are in flight. Refunding an earlier ship must not undo a later ship's mass.
+    private static StoredConnection Debit(StoredConnection stored, double mass) =>
+        stored with { MassKg = stored.PendingTransits > 0 ? stored.MassKg - mass : Math.Max(0, stored.MassKg - mass) };
+
+    public async Task<bool> SettleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long connectionId,
+        string key, CancellationToken token)
+    {
+        if (!await _scheduler.CancelAsync(connection, transaction, RefundKind, key, token))
+            return false;
+        await ResolveAsync(connection, transaction, connectionId, 0, _scheduler.Now, token);
+        return true;
+    }
+
+    private async Task RefundAsync(JobContext context, CancellationToken token)
+    {
+        var refund = context.Payload<TransitRefund>() ?? throw new InvalidDataException("Missing wormhole refund.");
+        var key = context.Key ?? throw new InvalidDataException("Missing wormhole reservation key.");
+        var reopened = await ResolveAsync(context.Connection, context.Transaction, refund.ConnectionId, refund.MassKg, context.NowMs, token);
+        await _store.ClearPolarizationAsync(context.Connection, context.Transaction, refund.CharacterId, refund.ConnectionId,
+            refund.PolarizedUntilMs, token);
+        context.AfterCommit(async ct =>
+        {
+            ReservationExpired?.Invoke(refund.CharacterId, key);
+            if (reopened is not null)
+                await PublishAsync(new WormholeChange(refund.ConnectionId, reopened), ct);
+            else
+                await PublishStateChangedAsync(refund.ConnectionId, ct);
+        });
+    }
+
+    private async Task<StoredConnection?> ResolveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long connectionId, double refund, long now, CancellationToken token)
+    {
+        var row = await _store.GetAsync(connection, transaction, connectionId, true, token);
+        if (row is not { PendingTransits: > 0 })
+            throw new InvalidOperationException($"Missing reservation for wormhole {connectionId}.");
+        var mass = Math.Min(row.MaxStableMassKg, row.MassKg + refund);
+        var reopen = !row.Active && mass > 0 && now < row.ExpiresMs;
+        var next = row with
+        {
+            PendingTransits = row.PendingTransits - 1,
+            MassKg = row.PendingTransits == 1 ? Math.Max(0, mass) : mass,
+            Active = row.Active || reopen,
+        };
+        await _store.UpdateAsync(connection, transaction, next, token);
+        if (reopen)
+        {
+            foreach (var job in LifecycleJobs(next).Where(job => job.RunAtMs > now))
+                await _scheduler.ScheduleAsync(connection, transaction, job, token);
+            return next;
+        }
+        if (!next.Active && next.PendingTransits == 0)
+            await ScheduleReplacementAsync(connection, transaction, next, next.Seed, now, token);
+        return null;
     }
 
     private async Task ExpireAsync(JobContext context, CancellationToken cancellationToken)
@@ -239,10 +309,15 @@ public sealed class WormholeJobs
         foreach (var age in new[] { 1, 2, 3 })
             await _scheduler.CancelAsync(connection, transaction, SlimStateKind, SlimStateKey(stored.Id, age), cancellationToken);
         await RaiseAsync(new WormholeChange(stored.Id, null, stored), sink, cancellationToken);
+        if (stored.PendingTransits == 0)
+            await ScheduleReplacementAsync(connection, transaction, stored, seed, nowMs, cancellationToken);
+    }
+
+    private async Task ScheduleReplacementAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        StoredConnection stored, ulong seed, long nowMs, CancellationToken cancellationToken)
+    {
         if (!stored.IsStatic)
-        {
             return;
-        }
         await _scheduler.ScheduleAsync(connection, transaction,
             new JobSpec(StaticRespawnKind, nowMs + StaticRespawnDelayMs)
             {

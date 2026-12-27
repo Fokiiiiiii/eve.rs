@@ -3228,7 +3228,7 @@ The Host refuses structure cargo, delivery, profile-change, and reinforcement id
 
 ## Structures in the simulation and the host (ST-1 d)
 
-- **The restore places every structure of the system that is not Unanchored (state 1), at its record's state.** Points restart full: the simulation keeps no damage between two placements, and the record holds no points. A restart therefore heals a damaged structure in the scene (stated limitation).
+- **The restore places every structure of the system that is not Unanchored (state 1), at its record's state.** Upwell structures restore the last committed layer fractions and the damage already taken in the same second. Ordinary hits are coalesced until the end of the damage second or scene teardown. A hard stop can still lose an unsent sample or an uncommitted write. A phase change or completed repair clears the previous sample.
 - **Vitals and limits come from the static data.** Points: attributes 263, 265, 9. Resonances: the ship's own attribute sets (shield 271/274/273/272, armor 267/270/269/268, hull 113/110/109/111, as `SimShips`). Per-second limits: 2034, 2035, 2036. Repair pauses: 3354, 3355, 3356. Shield recharge: attribute 479 in milliseconds.
 - **The slim state is the record's state, upkeep and timer.** `repairing` and `unanchoring` are not sent yet: the record keeps no repair or unanchoring time in the state-changed event (ST-2 and the anchoring placement).
 - **A hit's layer.** A depleted layer is the layer the hit emptied. A hit that only pauses the repair lands on the layer named by the state (shield, armor or hull). Stated approximation.

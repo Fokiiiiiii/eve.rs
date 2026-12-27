@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 128,
-   "hex": "03000000018000"
+   "version": 129,
+   "hex": "03000000018100"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 128,
+   "version": 129,
    "pollHz": 4,
-   "hex": "0700000002800004000000"
+   "hex": "0700000002810004000000"
   },
   {
    "name": "partial incursion control",
@@ -6223,6 +6223,29 @@
     "hull": 1.0
    },
    "hex": "2f0000004d010091dedfb103000000013b5808000000006e00000014ae47e17a14ee3f000000000000f03f000000000000f03f"
+  },
+  {
+   "name": "structure armor damage and current cap",
+   "kind": "StructureDamaged",
+   "structureId": "1040000000000001",
+   "depleted": 0,
+   "overThreshold": false,
+   "checkpoint": {
+    "state": 112,
+    "at": "134351688000000000",
+    "condition": [
+     0.0,
+     0.25,
+     0.0,
+     1.0
+    ],
+    "taken": [
+     0.0,
+     120.0,
+     0.0
+    ]
+   },
+   "hex": "4f0000004d010091dedfb1030000007000000000d036fe2550dd010000000000000000000000000000d03f0000000000000000000000000000f03f00000000000000000000000000005e400000000000000000"
   },
   {
    "name": "bind a structure control observer",

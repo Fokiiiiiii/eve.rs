@@ -23,7 +23,20 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 128;
+    public const ushort ProtocolVersion = 129;
+    private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
+
+    private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
+    {
+        if (r.Remaining == 0) return null;
+        var checkpoint = new SimStructureCheckpoint(r.I32(), r.I64(), ReadCondition(ref r), r.F64(), r.F64(), r.F64());
+        static bool Valid(double damage) => double.IsFinite(damage) && damage >= 0;
+        if (checkpoint.Condition is not { Damage: >= 0 and <= 1, ArmorDamage: >= 0 and <= 1,
+                ShieldCharge: >= 0 and <= 1, Charge: >= 0 and <= 1 } ||
+            !Valid(checkpoint.ShieldTaken) || !Valid(checkpoint.ArmorTaken) || !Valid(checkpoint.HullTaken))
+            throw new SimLinkException(SimLinkError.BadValue, "structure checkpoint");
+        return checkpoint;
+    }
 
     /// <summary>The longest name of a dynamic slim-item field, in bytes (protocol 76).</summary>
     public const int SlimFieldNameMax = 64;
@@ -1782,7 +1795,8 @@ public static partial class SimCodec
                         throw new SimLinkException(SimLinkError.BadValue, "bad structure");
                     }
                     message = new SimPlaceStructure(structure, system, name, type, group, position, radius, owner, corporation, alliance, health, status, planet,
-                        modules, closestMoonId, jumpBridgeDestination, r.Remaining == 0 ? null : ReadCondition(ref r));
+                        modules, closestMoonId, jumpBridgeDestination, r.Remaining is 0 or CheckpointBytes ? null : ReadCondition(ref r),
+                        ReadCheckpoint(ref r));
                     break;
                 }
             case Kind.SetStructureMoonMiningState:
@@ -1898,14 +1912,14 @@ public static partial class SimCodec
                     }
                     var overThreshold = ReadFlag(ref r, "structure damage");
                     SimStructureAttack? attack = null;
-                    if (r.Remaining > 0)
+                    if (r.Remaining is not (0 or CheckpointBytes))
                     {
                         attack = new SimStructureAttack(r.I64(), r.I32(), r.F64(), r.F64(), r.F64());
                         if (attack.AggressorId < 0 || (attack.AggressorId == 0 && attack.State is not (210 or 212 or 220 or 222)) || !(attack.Shield is >= 0 and <= 1
                             && attack.Armor is >= 0 and <= 1 && attack.Hull is >= 0 and <= 1))
                             throw new SimLinkException(SimLinkError.BadValue, "structure attack");
                     }
-                    message = new SimStructureDamaged(structure, depleted, overThreshold, attack);
+                    message = new SimStructureDamaged(structure, depleted, overThreshold, attack, ReadCheckpoint(ref r));
                     break;
                 }
             case Kind.RemoveStructure:

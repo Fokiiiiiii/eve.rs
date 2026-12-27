@@ -1,5 +1,25 @@
 use super::*;
 
+const CHECKPOINT_BYTES: usize = 4 + 8 + 4 * 8 + 3 * 8;
+
+fn read_checkpoint(r: &mut Reader) -> Result<Option<StructureCheckpoint>, DecodeError> {
+    if r.data.is_empty() {
+        return Ok(None);
+    }
+    let state = r.i32()?;
+    let at = r.i64()?;
+    let condition = read_condition(r)?;
+    let taken = [r.f64()?, r.f64()?, r.f64()?];
+    if taken.iter().any(|v| !v.is_finite() || *v < 0.0)
+        || [condition.damage, condition.armor_damage, condition.shield_charge, condition.charge]
+            .iter()
+            .any(|v| !(0.0..=1.0).contains(v))
+    {
+        return Err(DecodeError::BadValue("structure checkpoint"));
+    }
+    Ok(Some(StructureCheckpoint { state, at, condition, taken }))
+}
+
 fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
     let scene = read_scene_key(r)?;
     let wreck_id = r.i64()?;
@@ -1852,7 +1872,12 @@ impl Message {
                     modules,
                     closest_moon_id,
                     jump_bridge_destination,
-                    condition: if r.data.is_empty() { None } else { Some(read_condition(&mut r)?) },
+                    condition: if matches!(r.data.len(), 0 | CHECKPOINT_BYTES) {
+                        None
+                    } else {
+                        Some(read_condition(&mut r)?)
+                    },
+                    checkpoint: read_checkpoint(&mut r)?,
                 }))
             }
             kind::STRUCTURE_DAMAGED => {
@@ -1865,7 +1890,7 @@ impl Message {
                     _ => return Err(DecodeError::BadValue("structure layer")),
                 };
                 let over_threshold = read_flag(&mut r, "structure damage")?;
-                let attack = if r.data.is_empty() {
+                let attack = if matches!(r.data.len(), 0 | CHECKPOINT_BYTES) {
                     None
                 } else {
                     let attack = StructureAttack {
@@ -1885,7 +1910,8 @@ impl Message {
                     }
                     Some(attack)
                 };
-                Message::StructureDamaged { structure_id, depleted, over_threshold, attack }
+                let checkpoint = read_checkpoint(&mut r)?;
+                Message::StructureDamaged { structure_id, depleted, over_threshold, attack, checkpoint }
             }
             kind::PLACE_WORMHOLE => {
                 let wormhole_id = r.i64()?;

@@ -224,6 +224,14 @@ public sealed partial class FleetStore(System.Data.Common.DbDataSource source, s
             WHERE reconnect_until_ms IS NOT NULL;
         """);
 
+    internal async Task MarkDisconnectedOnStartupAsync(long reconnectUntil, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var command = Command(connection, null,
+            $"UPDATE {_schema}.fleet_members SET reconnect_until_ms = $1 WHERE reconnect_until_ms IS NULL", reconnectUntil);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     internal async Task MarkDisconnectedAsync(long fleetId, long characterId, long reconnectUntil,
         CancellationToken cancellationToken)
     {

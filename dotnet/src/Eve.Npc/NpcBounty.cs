@@ -3,7 +3,12 @@ using System.Globalization;
 namespace Eve.Npc;
 
 /// <summary>A kill that earned a bounty: whose it is, where it happened, what was killed and what it was worth.</summary>
-public sealed record BountyKill(long CharacterId, int SolarSystemId, int EnemyTypeId, long VictimShipId, decimal Amount, bool IsModified = false);
+public sealed record BountyKill(long CharacterId, int SolarSystemId, int EnemyTypeId, long VictimShipId, decimal Amount, bool IsModified = false)
+{
+    // Scene-local IDs are useful in the payout history, but only the durable death event identifies the kill.
+    public bool ReusableShipId { get; init; }
+    internal long ReceiptShipId => ReusableShipId ? 0 : VictimShipId;
+}
 
 /// <summary>What a character has earned in a solar system and is paid together when its time comes.</summary>
 public sealed record BountyBucket(

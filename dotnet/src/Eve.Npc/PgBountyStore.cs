@@ -127,11 +127,11 @@ public sealed class PgBountyStore
         NpgsqlConnection connection, NpgsqlTransaction transaction, BountyKill kill, long nowMs, CancellationToken cancellationToken,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? inTransaction)
     {
-        if (kill.VictimShipId > 0 && await AlreadyRecordedAsync(connection, transaction, kill.VictimShipId, cancellationToken) is { } payoutTime)
+        if (kill.ReceiptShipId > 0 && await AlreadyRecordedAsync(connection, transaction, kill.ReceiptShipId, cancellationToken) is { } payoutTime)
             return new BountyAdded(kill.EnemyTypeId, kill.Amount, payoutTime, kill.IsModified, AlreadyRecorded: true);
 
         var added = await RecordRecipientAsync(connection, transaction, kill, nowMs, cancellationToken);
-        await CompleteKillAsync(connection, transaction, kill.VictimShipId, added.PayoutTime, cancellationToken, inTransaction);
+        await CompleteKillAsync(connection, transaction, kill.ReceiptShipId, added.PayoutTime, cancellationToken, inTransaction);
         return added;
     }
 
@@ -151,7 +151,7 @@ public sealed class PgBountyStore
         CancellationToken cancellationToken, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> inTransaction)
     {
         if (shares.Count == 0) return [];
-        var victim = shares[0].VictimShipId;
+        var victim = shares[0].ReceiptShipId;
         if (victim > 0 && await AlreadyRecordedAsync(connection, transaction, victim, cancellationToken) is not null)
             return [];
 

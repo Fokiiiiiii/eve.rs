@@ -4027,6 +4027,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
         closest_moon_id: 0,
         jump_bridge_destination: 0,
         condition: None,
+        checkpoint: None,
         vitals: crate::health::Vitals {
             shield_capacity: 1_000.0,
             armor_hp: 500.0,
@@ -4546,6 +4547,39 @@ fn a_moon_chunk_without_a_drill_is_placed_and_never_plays_a_drill_effect() {
 }
 
 #[test]
+fn structure_restart_keeps_damage_and_only_the_current_seconds_cap() {
+    let mut live = scene();
+    let mut placement = structure_placement(&live, NOON);
+    placement.limits = crate::health::StructureLimits {
+        per_second: [400.0, 200.0, 100.0],
+        repair_pause: [300.0, 150.0, 80.0],
+    };
+    live.place_structure(placement.clone(), NOON);
+    live.damage_structure(STRUCTURE, [100.0, 0.0, 0.0, 0.0], NOON);
+    live.damage_structure(STRUCTURE, [50.0, 0.0, 0.0, 0.0], NOON);
+    let mut notices = Vec::new();
+    live.flush_structure_damage(NOON + SECOND, &mut notices);
+    let [Out::StructureDamaged { checkpoint: Some(saved), .. }] = notices.as_slice() else {
+        panic!("expected one coalesced sample: {notices:?}");
+    };
+    assert_eq!(saved.taken, [150.0, 0.0, 0.0]);
+    placement.checkpoint = Some(*saved);
+    let message = crate::link::Message::PlaceStructure(Box::new(placement));
+    let frame = message.encode();
+    let crate::link::Message::PlaceStructure(restored) = crate::link::Message::decode(&frame[4..]).unwrap()
+    else {
+        panic!("missing placement");
+    };
+    for (delay, left) in [(0, 0.6), (SECOND, 0.45)] {
+        let mut fresh = scene();
+        fresh.place_structure(*restored.clone(), NOON + delay);
+        assert_eq!(fresh.structure_health[&STRUCTURE].state_at(NOON + delay).shield, 0.85);
+        fresh.damage_structure(STRUCTURE, [500.0, 0.0, 0.0, 0.0], NOON + delay);
+        assert_eq!(fresh.structure_health[&STRUCTURE].state_at(NOON + delay).shield, left);
+    }
+}
+
+#[test]
 fn a_hit_on_a_structure_is_cut_to_its_layers_limit_each_second_and_an_emptied_shield_is_told_to_the_host_once()
  {
     let mut scene = scene();
@@ -4566,7 +4600,7 @@ fn a_hit_on_a_structure_is_cut_to_its_layers_limit_each_second_and_an_emptied_sh
 
     let told = scene.damage_structure(STRUCTURE, [1_000.0, 0.0, 0.0, 0.0], NOON);
     assert!(
-        told.iter().any(|o| matches!(o, Out::StructureDamaged { structure_id, over_threshold: true, depleted: None, attack: None } if *structure_id == STRUCTURE)),
+        told.iter().any(|o| matches!(o, Out::StructureDamaged { structure_id, over_threshold: true, depleted: None, attack: None, .. } if *structure_id == STRUCTURE)),
         "a shield that took 400 in a second is above its pause: {told:?}"
     );
     assert_eq!(shield(&scene, NOON), 0.6, "a hit of 1000 takes the shield's 400 of this second");

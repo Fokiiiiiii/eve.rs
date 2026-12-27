@@ -115,7 +115,7 @@ impl Scene {
         {
             receipt.destroyed = true;
         }
-        let simulation_owned = self.sim_damageable_entities.remove(&ship_id);
+        let simulation_owned = self.sim_damageable_entities.remove(&ship_id) && !pilot.host_settles_npc;
         self.unpiloted.remove(&ship_id);
         out.extend(self.drop_targeting(ship_id, &pilot.targeting, Some("Exploding"), now));
         self.destroyed.push(ship_id);

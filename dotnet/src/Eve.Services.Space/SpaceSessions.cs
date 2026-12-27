@@ -48,7 +48,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
 
         public int SolarSystemId { get; set; } = solarSystemId;
 
-        public ConcurrentDictionary<SimJumped, WormholePassage>? UnconfirmedWormholes;
+        public ConcurrentDictionary<SimJumped, WormholePassage>? WormholePassages;
 
         /// <summary>The scene the simulator currently owns for this ship; unlike SolarSystemId it includes an Abyssal run and room.</summary>
         public SimSceneKey SimulationScene { get; set; } = SimSceneKey.SolarSystem(solarSystemId);
@@ -307,7 +307,8 @@ private readonly TransitionRuntime _transitions;
         _systems = systems;
         _nowUnixMs = nowUnixMs;
         _log = log;
-        _charges = new ChargeSpentQueue((character, module, rounds) => (ChargeWriter ?? ((c, m, r) => _ships.SpendChargeAsync(c, m, r)))(character, module, rounds), log);
+        _charges = new ChargeSpentQueue((character, module, rounds) => (ChargeWriter ?? ((c, m, r) => _ships.SpendChargeAsync(c, m, r)))(character, module, rounds), log,
+            (owner, ship, damage) => HeatWriter?.Invoke(owner, ship, damage) ?? _ships.RecordModuleHeatDamageAsync(owner, ship, damage));
         CrystalWriter = (owner, item, type, damage) => _ships.ApplyWeaponCrystalDamageAsync(owner, item, type, damage);
         _sim.Received += OnReceived;
         _sim.Lost += OnLost;
@@ -379,6 +380,8 @@ private readonly TransitionRuntime _transitions;
     internal Func<long, long, long, Task>? ChargeWriter { get; set; }
     internal Func<long, long, int, double, Task> CrystalWriter { get; set; }
 
+    internal Task FlushModuleStateAsync(ClientSession session) => _charges.FlushAllAsync((ulong)session.SessionId);
+
     internal void EnqueueForTest(ulong session, long characterId, long moduleId, long roundsLeft) => _charges.Enqueue(session, characterId, moduleId, roundsLeft);
 
     /// <summary>Marks a module of a pilot as running, as an activation the simulation accepted does (the work-cycle host tests need a running module).</summary>
@@ -415,7 +418,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     // NPC death finishers run on separate tasks; keep synchronous event subscribers serialized.
     private readonly object _npcDestroyedGate = new();
-    private readonly ConcurrentDictionary<long, byte> _pendingNpcKills = new();
+    private readonly ConcurrentDictionary<long, long> _pendingNpcKills = new();
 
     /// <summary>
     /// An NPC the host spawned was destroyed. Raised on a thread of the host after its wreck and bounty were done, so a handler should be quick (or hand its work on) and must not
@@ -447,6 +450,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             if (value is not null && value != _transitions.Events)
             {
                 value.Subscribe(NpcDeathSubscriber, [NpcDeathTopic], CompleteNpcDeathAsync, StartAt.Beginning);
+                value.Subscribe("space.npc.settle-resident", [ResidentDeathTopic], CompleteResidentDeathAsync, StartAt.Beginning);
                 value.Subscribe("space.npc.settle-pochven-wreck", [PochvenWreckDeathTopic], CompletePochvenWreckDeathAsync, StartAt.Beginning);
             }
             _transitions.Events = value;
@@ -467,24 +471,6 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             try
             {
                 await bus.PublishAsync(topic, payload, key);
-            }
-            catch (Exception error)
-            {
-                _log?.Invoke($"the event {topic} could not be published: {error.Message}");
-            }
-        });
-    }
-
-    /// <summary>Publishes one durable occurrence for a destruction, so a retried Host completion cannot issue another kill report.</summary>
-    private void AnnounceOnce(string topic, object payload, string key)
-    {
-        if (Events is not { } bus)
-            return;
-        Background(async () =>
-        {
-            try
-            {
-                await bus.PublishOnceAsync(topic, payload, key);
             }
             catch (Exception error)
             {
@@ -1570,8 +1556,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     when destroyed.SessionId >= SimUnpilotedSessionBase && destroyed.SessionId < SimNpcSessionBase:
                     Background(() => FinishPersistedCombatLogoffShipDeathAsync(destroyed));
                     break;
-                case SimDestroyed destroyed when _npcShips.ContainsKey(destroyed.ShipId):
-                    _pendingNpcKills.TryAdd(destroyed.ShipId, 0);
+                case SimDestroyed destroyed when _npcShips.TryGetValue(destroyed.ShipId, out var dyingNpc):
+                    if (!_pendingNpcKills.TryAdd(destroyed.ShipId, dyingNpc.SiteId))
+                        break;
                     if (!_npcShips.TryRemove(destroyed.ShipId, out var npc))
                     {
                         _pendingNpcKills.TryRemove(destroyed.ShipId, out _);
@@ -1605,18 +1592,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     {
                         if (shooter.RunningModules.GetValueOrDefault(spent.ModuleId)?.Crystal is { } crystal)
                         {
-                            _charges.EnqueueWork(spent.SessionId, async () =>
-                            {
-                                var item = crystal.ItemId;
-                                Task Write() => CrystalWriter(chargeOwnerId, item, spent.ChargeTypeId, crystalDamage);
-                                if (spent.RoundsLeft == 0)
-                                    await _charges.RetryWriteAsync(spent.ModuleId, Write).ConfigureAwait(false);
-                                else
-                                {
-                                    try { await Write().ConfigureAwait(false); }
-                                    catch (Exception error) { _log?.Invoke($"crystal {item} wear could not be written: {error.Message}"); }
-                                }
-                            });
+                            _charges.EnqueueCrystal(spent.SessionId, chargeOwnerId, spent.ModuleId,
+                                () => CrystalWriter(chargeOwnerId, crystal.ItemId, spent.ChargeTypeId, crystalDamage));
                         }
                         else
                             _log?.Invoke($"no active crystal item for wear report from module {spent.ModuleId}");

@@ -133,6 +133,43 @@ public class ChargeSpentQueueTests
     }
 
     [Fact]
+    public async Task Batches_flush_by_count_or_time_and_settle_wear_and_heat_before_transfer()
+    {
+        var store = new Store();
+        var heat = new List<double>();
+        var queue = new ChargeSpentQueue(store.WriteAsync, null, (_, _, deltas) =>
+        {
+            heat.Add(deltas[100]);
+            return Task.CompletedTask;
+        });
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.EnqueueWork(1, () => blocked.Task);
+        for (var i = 1; i <= ChargeSpentQueue.BatchLimit + 1; i++)
+            queue.Enqueue(1, 10, 100, 100 - i);
+        blocked.SetResult();
+        await store.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await queue.FlushAsync(1);
+        Assert.Equal([100L - ChargeSpentQueue.BatchLimit, 99L - ChargeSpentQueue.BatchLimit],
+            store.Written.Select(row => row.Rounds).ToArray());
+
+        var timed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        queue.EnqueueCrystal(1, 10, 200, () =>
+        {
+            if (++attempts == 1) throw new IOException("Temporary failure");
+            timed.TrySetResult();
+            return Task.CompletedTask;
+        });
+        await timed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, attempts);
+        queue.EnqueueHeat(1, 10, 300, new() { [100] = 0.25 });
+        queue.EnqueueHeat(1, 10, 300, new() { [100] = 0.5 });
+        await queue.FlushAllAsync(1);
+        Assert.Equal(0.75, heat.Sum());
+        await queue.CloseAsync(1);
+    }
+
+    [Fact]
     public async Task Stopping_the_host_writes_what_every_session_has_spent()
     {
         var store = new Store();

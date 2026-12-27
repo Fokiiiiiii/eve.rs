@@ -495,7 +495,8 @@ public sealed partial class SpaceSessions
         {
             if (pilot.CharacterId != characterId)
                 continue;
-            if (Volatile.Read(ref pilot.PendingStructureJump)?.RefundKey == refundKey ||
+            if (pilot.WormholePassages?.Values.Any(passage => passage.RefundKey == refundKey) == true ||
+                Volatile.Read(ref pilot.PendingStructureJump)?.RefundKey == refundKey ||
                 (Volatile.Read(ref pilot.PendingGateJump)?.Toll is { } toll && toll.Key + ":refund" == refundKey))
                 pilot.Session.Close();
         }
@@ -602,10 +603,33 @@ public sealed partial class SpaceSessions
             if (structureJump?.SourceId == jumped.FromGate && !await structureJump.Ready.Task)
                 return;
 
-            await SettleWormholeArrivalAsync(pilot, jumped);
+            var passage = await WormholePassageAsync(pilot, jumped);
+            if (passage is not null && Interlocked.Exchange(ref passage.ArrivalClaimed, 1) != 0)
+                return;
+            var world = Wormholes;
+            Eve.Wormholes.WormholeChange? collapse = null;
             var arrivedAt = _nowUnixMs();
             async Task<bool> SettleGateAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token)
             {
+                if (passage is not null)
+                {
+                    if (world is null)
+                        return false;
+                    var id = jumped.FromGate / 2;
+                    if (passage.RefundKey is { } refund)
+                    {
+                        if (!await world.Jobs.SettleAsync(connection, transaction, id, refund, token))
+                            return false;
+                    }
+                    else
+                    {
+                        // The command timed out without a reservation. Debit only on this confirmed arrival.
+                        var transit = await world.Jobs.TransitAsync(connection, transaction, id, passage.MassKg,
+                            passage.StartedMs, token, change => collapse = change, pilot.CharacterId);
+                        if (transit.Outcome == Eve.Wormholes.TransitOutcome.Refused)
+                            return false;
+                    }
+                }
                 if (jumped.FromGate != 0 && tollKey is { } key && SettleGateToll is { } settle &&
                     !await settle(connection, transaction, key, token))
                     return false;
@@ -633,13 +657,20 @@ public sealed partial class SpaceSessions
                         place?.RegionId ?? 0,
                         token,
                         jumped.FromGate == 0 ? pilot.DriveJump : null,
-                        SettleGateAsync);
+                        SettleGateAsync, passage is null ? null : (pilot.ShipId, jumped.FromSystem));
                 },
                 result => result.Moved is not null,
                 (_, token) => CancelRepairsAsync(pilot, token),
                 async (result, _) =>
                 {
                     var moved = result.Moved!;
+                    if (passage is { RefundKey: null } && world is not null)
+                    {
+                        if (collapse is not null)
+                            await PublishWormholeChangeAsync(collapse, CancellationToken.None);
+                        else
+                            await world.Jobs.PublishStateChangedAsync(jumped.FromGate / 2);
+                    }
                     var arrivalFileTime = FileTimeNow();
                     var jumpCloak = jumped.FromGate != 0;
                     var arrived = new Pilot(session, pilot.CharacterId, pilot.ShipId, pilot.TypeId,

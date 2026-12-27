@@ -250,6 +250,9 @@ impl Scene {
         if let Some(condition) = placement.condition {
             health.restore(condition, now);
         }
+        if let Some(saved) = placement.checkpoint.filter(|s| s.state == placement.status.state) {
+            health.restore_checkpoint(saved, now);
+        }
         if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
             health.reinforce_at_quarter_shield(now);
         }
@@ -315,6 +318,7 @@ impl Scene {
             out.extend(released);
         }
         Arc::make_mut(&mut self.system).bodies.remove(index);
+        self.pending_structure_damage.remove(&structure_id);
         self.structure_health.remove(&structure_id);
         self.structure_modules.remove(&structure_id);
         let stamp = self.next_stamp(at);
@@ -361,6 +365,7 @@ impl Scene {
             })
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
+            self.pending_structure_damage.remove(&structure_id);
             let before = health.state_at(at);
             if body.type_id == SKYHOOK_SILO_TYPE {
                 health.set_silo_shield(1.0, at);
@@ -487,6 +492,7 @@ impl Scene {
             structure_id: id,
             depleted: if state.structure <= 0.0 { Some(Layer::Structure) } else { None },
             over_threshold: false,
+            checkpoint: None,
             attack: Some(StructureAttack {
                 aggressor_id: source,
                 state: if repaired { 222 } else { 220 },
@@ -496,6 +502,24 @@ impl Scene {
             }),
         });
         out
+    }
+
+    /// Coalesce ordinary hits until the damage-cap second ends. Phase changes are sent immediately.
+    pub(super) fn flush_structure_damage(&mut self, now: i64, out: &mut Vec<Out>) {
+        let second = now.div_euclid(super::TICKS_PER_SECOND);
+        self.pending_structure_damage.retain(|&id, saved| {
+            if now != i64::MAX && saved.at.div_euclid(super::TICKS_PER_SECOND) >= second {
+                return true;
+            }
+            out.push(Out::StructureDamaged {
+                structure_id: id,
+                depleted: None,
+                over_threshold: false,
+                attack: None,
+                checkpoint: Some(*saved),
+            });
+            false
+        });
     }
 
     pub(crate) fn damage_structure_from(
@@ -565,6 +589,18 @@ impl Scene {
             }
             _ => None,
         };
+        let durable_state = match &body.detail {
+            Detail::Structure { status, .. }
+                if body.category_id == STRUCTURE_CATEGORY
+                    && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
+                    && reinforced_state.is_none()
+                    && !silo =>
+            {
+                Some(status.state)
+            }
+            _ => None,
+        };
+        let already_paused = durable_state.is_some() && health.repair_paused(now);
         let before = attack_state.map(|_| health.state_at(now));
         // the host limits the notices itself, and has to know that it is shot and what is left: one report a second
         let first_of_second = !health.hit_this_second(now);
@@ -617,11 +653,13 @@ impl Scene {
                     structure_id,
                     depleted: hit.emptied.last().copied(),
                     over_threshold: hit.over_threshold,
+                    checkpoint: None,
                     attack: Some(attack),
                 }],
                 applied,
             );
         }
+        let checkpoint = durable_state.map(|state| health.checkpoint(state, now));
         if hit.emptied.is_empty() {
             let attack = attack_state.zip(before).and_then(|(state, before)| {
                 let after = health.state_at(now);
@@ -642,13 +680,24 @@ impl Scene {
                     hull: after.structure,
                 })
             });
-            return if hit.over_threshold || attack.is_some() {
+            let pause = hit.over_threshold && !already_paused;
+            if let Some(saved) = checkpoint {
+                if !pause && attack.is_none() {
+                    if applied.is_some_and(|damage| damage > 0.0) {
+                        self.pending_structure_damage.insert(structure_id, saved);
+                    }
+                    return (Vec::new(), applied);
+                }
+                self.pending_structure_damage.remove(&structure_id);
+            }
+            return if pause || attack.is_some() {
                 (
                     vec![Out::StructureDamaged {
                         structure_id,
                         depleted: None,
-                        over_threshold: hit.over_threshold,
+                        over_threshold: pause,
                         attack,
+                        checkpoint,
                     }],
                     applied,
                 )
@@ -656,6 +705,7 @@ impl Scene {
                 (Vec::new(), applied)
             };
         }
+        self.pending_structure_damage.remove(&structure_id);
         // one notice per emptied layer, from the shallowest: the host's timeline takes the shield's depletion before the armor's
         let told = hit
             .emptied
@@ -665,6 +715,7 @@ impl Scene {
                 depleted: Some(layer),
                 over_threshold: hit.over_threshold,
                 attack: None,
+                checkpoint,
             })
             .collect();
         (told, applied)

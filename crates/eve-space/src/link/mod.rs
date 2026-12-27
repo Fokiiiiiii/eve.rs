@@ -54,7 +54,7 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 128;
+pub const PROTOCOL_VERSION: u16 = 129;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
 
@@ -364,6 +364,16 @@ pub struct StructurePlacement {
     pub closest_moon_id: i64,
     pub jump_bridge_destination: i32,
     pub condition: Option<crate::health::Condition>,
+    pub checkpoint: Option<StructureCheckpoint>,
+}
+
+/// The most recent damage sample and the allowance already spent in its FILETIME second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructureCheckpoint {
+    pub state: i32,
+    pub at: i64,
+    pub condition: crate::health::Condition,
+    pub taken: [f64; 3],
 }
 
 /// A player hit that begins an attack on the structure's active layer.
@@ -1716,6 +1726,7 @@ pub enum Message {
         depleted: Option<Layer>,
         over_threshold: bool,
         attack: Option<StructureAttack>,
+        checkpoint: Option<StructureCheckpoint>,
     },
     PlaceProbe(Box<ProbePlacement>),
     /// The host takes a scanner probe out of space (protocol 45); a deployable that is not a probe, or not in space, is left alone.

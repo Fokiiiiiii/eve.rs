@@ -1383,6 +1383,8 @@ impl Sim {
             "homefront inert" => Some(Objective::Inert),
             _ => None,
         };
+        // Bare launched hulls have no NPC profile. They still need the ordinary scene death report.
+        let host_settles_npc = !identity.hull || objective.is_some();
         let spawned = if let Some(role) = objective {
             if let Some(session) = scene.session_of(ship_id) {
                 let pilot = scene.pilots.get_mut(&session).expect("resident objective");
@@ -1449,7 +1451,8 @@ impl Sim {
                     );
                 }
                 if !abyssal_scene {
-                    // The Host already knows these ships' identities from Spawn; only report their removal.
+                    // Removal tracking is shared with residents, but it does not establish ownership.
+                    scene.pilots.get_mut(&session).expect("spawned NPC").host_settles_npc = host_settles_npc;
                     scene.sim_damageable_entities.insert(ship_id);
                 }
                 let mut messages = vec![reply(Ok(session))];

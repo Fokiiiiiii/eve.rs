@@ -464,6 +464,7 @@ internal sealed partial class CharacterServicesComposition
         characterEntryHooks.Add(MilestoneManager);
         characterEntryHooks.Add(corporationLogin);
         var fleetLifecycle = new FleetObjectService(fleetStore, now, sessionForCharacter: FleetSessionForCharacter);
+        await fleetLifecycle.RecoverOnStartupAsync();
         characterEntryHooks.Add(new FleetLoginHook(fleetLifecycle.RemoveDisconnectedMemberAsync,
             fleetLifecycle.ClearStaleFleetOnLoginAsync, fleetLifecycle.MarkDisconnectedAsync));
         const string reconnectSweep = "fleet.reconnect.sweep";

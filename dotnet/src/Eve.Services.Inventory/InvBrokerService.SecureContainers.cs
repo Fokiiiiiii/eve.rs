@@ -268,6 +268,8 @@ public sealed partial class InvBrokerService
             call.Session.CharacterId ?? 0, DockedLocationOf(call.Session) ?? call.Session.GetInt("solarsystemid") ?? 0, nowUnixMs());
         try
         {
+            if (space is not null)
+                await space.FlushModuleStateAsync(call.Session).WaitAsync(call.Cancellation);
             return await move(call);
         }
         catch (PostgresException error) when (error.SqlState == PgItemStore.SecurePasswordRequired)

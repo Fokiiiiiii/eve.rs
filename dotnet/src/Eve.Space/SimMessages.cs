@@ -1395,7 +1395,8 @@ public sealed record SimStructureModule(long ItemId, int TypeId, int FlagId);
 public sealed record SimPlaceStructure(
     long StructureId, int SolarSystemId, string Name, int TypeId, int GroupId, IReadOnlyList<double> Position, double Radius, long OwnerId, int CorporationId,
     int AllianceId, SimStructureHealth Health, SimStructureStatus Status, long PlanetId = 0,
-    IReadOnlyList<SimStructureModule>? Modules = null, long ClosestMoonId = 0, int JumpBridgeDestination = 0, SimCondition? Condition = null) : SimMessage;
+    IReadOnlyList<SimStructureModule>? Modules = null, long ClosestMoonId = 0, int JumpBridgeDestination = 0, SimCondition? Condition = null,
+    SimStructureCheckpoint? Checkpoint = null) : SimMessage;
 
 /// <summary>Updates the client-visible fitted modules and target moon on an Upwell structure already in the scene.</summary>
 public sealed record SimSetStructureMoonMiningState(int SolarSystemId, long StructureId, long ClosestMoonId, IReadOnlyList<SimStructureModule> Modules) : SimMessage;
@@ -1411,7 +1412,10 @@ public sealed record SimRemoveMoonChunk(int SolarSystemId, long ChunkId, int Eff
 
 /// <summary>The simulation says a hit emptied a layer of a structure (<c>Depleted</c>: 0 none, 1 shield, 2 armor, 3 hull) or paused its repair
 /// (<c>OverThreshold</c>), to the host (simulation to host, protocol 60).</summary>
-public sealed record SimStructureDamaged(long StructureId, int Depleted, bool OverThreshold, SimStructureAttack? Attack = null) : SimMessage;
+public sealed record SimStructureDamaged(long StructureId, int Depleted, bool OverThreshold, SimStructureAttack? Attack = null,
+    SimStructureCheckpoint? Checkpoint = null) : SimMessage;
+
+public sealed record SimStructureCheckpoint(int State, long At, SimCondition Condition, double ShieldTaken, double ArmorTaken, double HullTaken);
 
 public sealed record SimStructureAttack(long AggressorId, int State, double Shield, double Armor, double Hull);
 

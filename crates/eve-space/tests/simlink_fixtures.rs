@@ -1887,8 +1887,20 @@ fn message_of(case: &Value) -> Message {
             closest_moon_id: wide(case, "closestMoonId"),
             jump_bridge_destination: case["jumpBridgeDestination"].as_i64().unwrap_or(0) as i32,
             condition: None,
+            checkpoint: None,
         })),
         "StructureDamaged" => Message::StructureDamaged {
+            checkpoint: case.get("checkpoint").map(|sample| eve_space::link::StructureCheckpoint {
+                state: sample["state"].as_i64().unwrap() as i32,
+                at: wide(sample, "at"),
+                condition: Condition {
+                    damage: sample["condition"][0].as_f64().unwrap(),
+                    armor_damage: sample["condition"][1].as_f64().unwrap(),
+                    shield_charge: sample["condition"][2].as_f64().unwrap(),
+                    charge: sample["condition"][3].as_f64().unwrap(),
+                },
+                taken: std::array::from_fn(|i| sample["taken"][i].as_f64().unwrap()),
+            }),
             structure_id: wide(case, "structureId"),
             depleted: match number("depleted") {
                 0 => None,

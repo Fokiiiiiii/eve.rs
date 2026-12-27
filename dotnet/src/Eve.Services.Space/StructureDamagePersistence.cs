@@ -7,6 +7,12 @@ public sealed class StructureDamagePersistence
     private readonly Lock _gate = new();
     private readonly Dictionary<long, Task> _pending = [];
 
+    public Task DrainAsync()
+    {
+        lock (_gate)
+            return Task.WhenAll(_pending.Values);
+    }
+
     public Task Enqueue(long itemId, Func<Task> persist)
     {
         lock (_gate)

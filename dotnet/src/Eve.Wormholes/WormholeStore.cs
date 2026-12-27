@@ -6,7 +6,7 @@ namespace Eve.Wormholes;
 
 /// <summary>A stored connection (one row of <c>wormhole_connections</c>).</summary>
 public sealed record StoredConnection(long Id, int SourceSystemId, int DestinationSystemId, int TypeId, string Code, bool IsStatic, double MassKg,
-    double MaxStableMassKg, long CreatedMs, long ExpiresMs, bool Active, ulong Seed);
+    double MaxStableMassKg, long CreatedMs, long ExpiresMs, bool Active, ulong Seed, int PendingTransits = 0);
 
 /// <summary>
 /// The wormhole connections in PostgreSQL (schema <c>wormhole</c>, migration 0001). Every method takes the caller's connection and
@@ -17,7 +17,7 @@ public sealed class WormholeStore
     public const string DefaultSchema = "wormhole";
 
     private const string Columns =
-        "connection_id, source_system_id, destination_system_id, type_id, code, is_static, mass_kg, max_stable_mass_kg, created_ms, expires_ms, active, seed";
+        "connection_id, source_system_id, destination_system_id, type_id, code, is_static, mass_kg, max_stable_mass_kg, created_ms, expires_ms, active, seed, pending_transits";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -118,8 +118,8 @@ public sealed class WormholeStore
     public async Task UpdateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StoredConnection stored, CancellationToken cancellationToken = default)
     {
         await using var command = Sql.Command(connection, transaction, Q(
-            "UPDATE {schema}.wormhole_connections SET mass_kg = $2, active = $3 WHERE connection_id = $1"),
-            stored.Id, stored.MassKg, stored.Active);
+            "UPDATE {schema}.wormhole_connections SET mass_kg = $2, active = $3, pending_transits = $4 WHERE connection_id = $1"),
+            stored.Id, stored.MassKg, stored.Active, stored.PendingTransits);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new InvalidOperationException($"wormhole connection {stored.Id} is not stored");
     }
@@ -153,7 +153,13 @@ public sealed class WormholeStore
             """), cancellationToken, characterId, connectionId, untilMs);
     }
 
+    internal Task ClearPolarizationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId,
+        long connectionId, long untilMs, CancellationToken token) =>
+        Sql.ExecuteAsync(connection, transaction,
+            Q("DELETE FROM {schema}.wormhole_polarizations WHERE character_id = $1 AND connection_id = $2 AND until_ms = $3"),
+            token, characterId, connectionId, untilMs);
+
     private static StoredConnection Read(NpgsqlDataReader reader) => new(
         reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetString(4), reader.GetBoolean(5), reader.GetDouble(6),
-        reader.GetDouble(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetBoolean(10), unchecked((ulong)reader.GetInt64(11)));
+        reader.GetDouble(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetBoolean(10), unchecked((ulong)reader.GetInt64(11)), reader.GetInt32(12));
 }

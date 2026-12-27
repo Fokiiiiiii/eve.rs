@@ -1,5 +1,14 @@
 use super::*;
 
+fn put_checkpoint(out: &mut Vec<u8>, checkpoint: &StructureCheckpoint) {
+    out.extend_from_slice(&checkpoint.state.to_le_bytes());
+    out.extend_from_slice(&checkpoint.at.to_le_bytes());
+    put_condition(out, &checkpoint.condition);
+    for taken in checkpoint.taken {
+        out.extend_from_slice(&taken.to_le_bytes());
+    }
+}
+
 fn put_crystal_wear(out: &mut Vec<u8>, wear: Option<crate::weapons::CrystalWear>) {
     match wear {
         None => out.push(0),
@@ -1814,6 +1823,9 @@ impl Message {
                 if let Some(condition) = &structure.condition {
                     put_condition(&mut out, condition);
                 }
+                if let Some(checkpoint) = &structure.checkpoint {
+                    put_checkpoint(&mut out, checkpoint);
+                }
             }
             Self::PlaceWormhole(wormhole) => {
                 out.extend_from_slice(&wormhole.wormhole_id.to_le_bytes());
@@ -1836,7 +1848,7 @@ impl Message {
             }
             Self::RemoveWormhole { wormhole_id } => out.extend_from_slice(&wormhole_id.to_le_bytes()),
             Self::RemoveStructure { structure_id } => out.extend_from_slice(&structure_id.to_le_bytes()),
-            Self::StructureDamaged { structure_id, depleted, over_threshold, attack } => {
+            Self::StructureDamaged { structure_id, depleted, over_threshold, attack, checkpoint } => {
                 out.extend_from_slice(&structure_id.to_le_bytes());
                 out.push(match depleted {
                     None => 0,
@@ -1851,6 +1863,9 @@ impl Message {
                     for fraction in [attack.shield, attack.armor, attack.hull] {
                         out.extend_from_slice(&fraction.to_le_bytes());
                     }
+                }
+                if let Some(checkpoint) = checkpoint {
+                    put_checkpoint(&mut out, checkpoint);
                 }
             }
             Self::SetStructureState { solar_system_id, structure_id, status } => {

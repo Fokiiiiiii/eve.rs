@@ -496,28 +496,16 @@ public sealed partial class SpaceSessions
         context.AfterCommit(_ => { NotifyKill(); return Task.CompletedTask; });
     }
 
-    /// <summary>
-    /// The bounty of an NPC the simulation keeps (a Pochven sentry or fighter, a kill the host has no record of): the <c>entityKillBounty</c> of its type in the
-    /// static data (0 for a type that has none, which pays nothing).
-    /// </summary>
-    private async Task<decimal?> PaySimNpcBountyAsync(SimDestroyed destroyed, Pilot? killer, int solarSystemId)
+    private const string ResidentDeathTopic = "space.npc.resident-destroyed";
+    private sealed record ResidentDeath(ShipKillmailEvent Report, long KillerId, decimal Bounty, long[]? Sharers, bool ReusableShipId);
+
+    private async Task CompleteResidentDeathAsync(EventContext context, CancellationToken token)
     {
-        if (killer is null)
-        {
-            return null;
-        }
-        await _statics.EnsureTypesAsync([destroyed.ShipTypeId], CancellationToken.None);
-        if (_statics.Type(destroyed.ShipTypeId) is not { } type
-            || _statics.AttributeId(EntityKillBountyAttributeName) is not { } attribute || !type.Attributes.TryGetValue(attribute, out var bounty))
-        {
-            return null;
-        }
-        var now = NpcDeathTime(destroyed);
-        var sharers = bounty > 0 && !(RegionOfSystem(solarSystemId) is { } region && !Pochven.PochvenRules.PaysNpcBounty(region))
-            ? await NpcBountySharersAsync(killer.CharacterId, destroyed, CancellationToken.None)
-            : null;
-        return await PayBountyAsync(solarSystemId, destroyed.ShipTypeId, destroyed.ShipId, killer.CharacterId, killer.Session,
-            (decimal)bounty, 1m, now, null, CancellationToken.None, sharers);
+        var death = context.Event.Payload<ResidentDeath>() ?? throw new InvalidOperationException("Missing resident NPC death.");
+        var report = death.Report;
+        var bounty = await PayBountyAsync(report.SolarSystemId, report.ShipTypeId, report.ShipId, death.KillerId, null,
+            death.Bounty, 1m, report.OccurredAtMs, context, token, death.Sharers, death.ReusableShipId);
+        await context.PublishOnceAsync(ShipKillmailEvent.Topic, report with { BountyClaimed = bounty }, context.Event.Key!, token);
     }
 
     /// <summary>Completes a simulation-owned NPC death with the same public kill report as a profiled NPC.</summary>
@@ -533,23 +521,35 @@ public sealed partial class SpaceSessions
             await CaptureNpcDeathAsync(bus, PochvenWreckDeathTopic, PochvenWreckKey(destroyed), _ => Task.FromResult(death));
             return;
         }
-        decimal? bountyClaimed = null;
-        try
+        if (destroyed.ShipTypeId <= 0 || solarSystemId <= 0)
+            return;
+        await _statics.EnsureTypesAsync([destroyed.ShipTypeId], CancellationToken.None);
+        var type = _statics.Type(destroyed.ShipTypeId);
+        if (_statics.CategoryId("Drone") is { } drone && type?.CategoryId == drone)
+            return;
+
+        var report = new ShipKillmailEvent(null, destroyed.CorporationId, 0, 0, destroyed.ShipId, destroyed.ShipTypeId,
+            solarSystemId, NpcDeathTime(destroyed), damageTaken, destroyed.KillerShipId, attackers, []);
+        var reusable = destroyed is { SimulationOwned: true, OccurredAtFiletime: > 0 };
+        var key = reusable
+            ? FormattableString.Invariant($"resident:{solarSystemId}:{destroyed.ShipId}:{destroyed.OccurredAtFiletime}")
+            : $"ship:{destroyed.ShipId}";
+        var bounty = killer is not null && type is not null && _statics.AttributeId(EntityKillBountyAttributeName) is { } attribute &&
+            type.Attributes.TryGetValue(attribute, out var value) && value > 0 &&
+            !(RegionOfSystem(solarSystemId) is { } region && !Pochven.PochvenRules.PaysNpcBounty(region))
+                ? (decimal)value : 0m;
+        async Task<ResidentDeath> CaptureAsync(CancellationToken token) =>
+            new(report, killer?.CharacterId ?? 0, bounty,
+                bounty > 0 ? await NpcBountySharersAsync(killer!.CharacterId, destroyed, token) : null, reusable);
+        if (Events is { } events)
         {
-            bountyClaimed = await PaySimNpcBountyAsync(destroyed, killer, solarSystemId);
+            await CaptureNpcDeathAsync(events, ResidentDeathTopic, key, CaptureAsync);
+            return;
         }
-        finally
-        {
-            var droneCategoryId = _statics.CategoryId("Drone");
-            var victimType = _statics.Type(destroyed.ShipTypeId);
-            if (destroyed.ShipTypeId > 0 && solarSystemId > 0 &&
-                (droneCategoryId is null || victimType?.CategoryId != droneCategoryId))
-                AnnounceOnce(ShipKillmailEvent.Topic,
-                    new ShipKillmailEvent(null, destroyed.CorporationId, 0, 0,
-                         destroyed.ShipId, destroyed.ShipTypeId, solarSystemId, NpcDeathTime(destroyed), damageTaken,
-                        destroyed.KillerShipId, attackers, [], bountyClaimed),
-                    $"ship:{destroyed.ShipId}");
-        }
+        if (bounty > 0 && killer is not null)
+            await PayBountyAsync(solarSystemId, destroyed.ShipTypeId, destroyed.ShipId, killer.CharacterId, killer.Session,
+                bounty, 1m, report.OccurredAtMs, null, CancellationToken.None,
+                await NpcBountySharersAsync(killer.CharacterId, destroyed, CancellationToken.None));
     }
 
     // The simulation's resident ship IDs are local to a scene and may be reused after it reloads.
@@ -579,7 +579,7 @@ public sealed partial class SpaceSessions
 
     /// <summary>Records a kill's bounty and tells each recipient what will be paid (an ESS in the system takes its share first).</summary>
     private async Task<decimal?> PayBountyAsync(int solarSystemId, int typeId, long shipId, long killerId, ClientSession? session,
-        decimal bounty, decimal authoredMultiplier, long now, EventContext? context, CancellationToken cancellationToken, long[]? sharers)
+        decimal bounty, decimal authoredMultiplier, long now, EventContext? context, CancellationToken cancellationToken, long[]? sharers, bool reusableShipId = false)
     {
         if (_bounties is not { } store || killerId <= 0 || bounty <= 0 || authoredMultiplier == 0)
         {
@@ -628,7 +628,7 @@ public sealed partial class SpaceSessions
             if (context is null)
                 await store.RecordWithoutPilotShareAsync(shipId, SettleEssAsync, cancellationToken);
             else
-                await store.RecordWithoutPilotShareInTransactionAsync(context.Connection, context.Transaction, shipId, SettleEssAsync, cancellationToken);
+                await store.RecordWithoutPilotShareInTransactionAsync(context.Connection, context.Transaction, reusableShipId ? 0 : shipId, SettleEssAsync, cancellationToken);
             return null;
         }
         async Task RecordAsync(decimal share, bool includeEss)
@@ -636,7 +636,8 @@ public sealed partial class SpaceSessions
             Task Settle(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token) =>
                 SettleAsync(connection, transaction, token, includeEss);
             BountyKill Credit(long characterId, decimal value) => new(characterId, solarSystemId, typeId, shipId, value,
-                IsModified: value != baseAmount || multiplierChanged || (includeEss && essShare > 0));
+                IsModified: value != baseAmount || multiplierChanged || (includeEss && essShare > 0))
+                { ReusableShipId = reusableShipId };
             var (finalBlow, each) = NpcBounty.SplitPlayerShare(share, sharers?.Length ?? 1);
             if (each == 0 || sharers is null)
             {
@@ -1025,6 +1026,11 @@ public sealed partial class SpaceSessions
 
     /// <summary>Whether the host tracks an NPC of a cosmic site in the simulation.</summary>
     internal bool HasSiteNpcs(long siteId) => siteId != 0 && _npcShips.Values.Any(npc => npc.SiteId == siteId);
+
+    internal bool CapturingSiteKill(long siteId) => _pendingNpcKills.Values.Contains(siteId);
+
+    internal void RetrySiteRestore(int systemId, Func<Task> retry) =>
+        _timers.Set($"space.site.restore:{systemId}", TimeSpan.FromSeconds(1), retry);
 
     internal async Task RemoveSiteNpcsAsync(long siteId, bool published, CancellationToken cancellationToken)
     {

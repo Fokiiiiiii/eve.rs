@@ -412,6 +412,7 @@ pub enum Out {
         depleted: Option<crate::health::Layer>,
         over_threshold: bool,
         attack: Option<crate::link::StructureAttack>,
+        checkpoint: Option<crate::link::StructureCheckpoint>,
     },
     /// A tether transition; the host owns its client FX and access policy (protocol 62).
     TetherChanged { session: SessionId, previous_structure_id: i64, structure_id: i64, repairing: bool },
@@ -760,6 +761,7 @@ pub(crate) enum Objective {
 #[derive(Debug, Clone)]
 pub(crate) struct Pilot {
     pub(crate) objective: Option<Objective>,
+    pub(crate) host_settles_npc: bool,
     pub(crate) drones_aggressive: bool,
     /// Last Host snapshot for this pilot's HUD. Michelle replaces it on every SetState.
     pub(crate) dbuffs: Vec<payload::DisplayBuff>,
@@ -836,6 +838,7 @@ impl Pilot {
             ship,
             dbuffs: Vec::new(),
             objective: None,
+            host_settles_npc: false,
             settled_at: now,
             docking: None,
             docking_approach: None,
@@ -1062,6 +1065,7 @@ pub struct Scene {
     pub(crate) sim_damageable_entities: BTreeSet<i64>,
     /// The health of each structure in space, by id (`crate::health::StructureHealth`).
     pub(crate) structure_health: BTreeMap<i64, crate::health::StructureHealth>,
+    pending_structure_damage: BTreeMap<i64, crate::link::StructureCheckpoint>,
     /// Module capacitor and targeting state keyed by physical structure id.
     pub(crate) structure_modules: BTreeMap<i64, ControlledStructureModules>,
     /// The POS batteries of the scene (protocol 102): each has its own lock state, independent of any pilot ship.
@@ -1158,6 +1162,7 @@ impl Scene {
             control_lease_generations: BTreeMap::new(),
             sim_damageable_entities: BTreeSet::new(),
             structure_health: BTreeMap::new(),
+            pending_structure_damage: BTreeMap::new(),
             structure_modules: BTreeMap::new(),
             batteries: BTreeMap::new(),
             sentry_policies: BTreeMap::new(),
@@ -1303,13 +1308,13 @@ impl Scene {
             // The scene is being discarded: dropping the NPCs here keeps a second call empty.
             self.pilots.retain(|&session, _| !crate::npc::is_npc_session(session));
         }
-        removed
-            .into_iter()
-            .map(|entity_id| Out::SimDamageableEntityRemoved {
-                solar_system_id: self.solar_system_id(),
-                entity_id,
-            })
-            .collect()
+        let mut notices = Vec::new();
+        self.flush_structure_damage(i64::MAX, &mut notices);
+        notices.extend(removed.into_iter().map(|entity_id| Out::SimDamageableEntityRemoved {
+            solar_system_id: self.solar_system_id(),
+            entity_id,
+        }));
+        notices
     }
 
     /// Gives the scene the item types the wreck rules look up, so that a ship that is destroyed leaves the wreck of its type.

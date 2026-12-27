@@ -745,6 +745,17 @@ private static void WriteStructureDamageCorrelation(
         }
     }
 
+    private static void WriteCheckpoint(Writer w, SimStructureCheckpoint? checkpoint)
+    {
+        if (checkpoint is null) return;
+        w.I32(checkpoint.State);
+        w.I64(checkpoint.At);
+        WriteCondition(w, checkpoint.Condition);
+        w.F64(checkpoint.ShieldTaken);
+        w.F64(checkpoint.ArmorTaken);
+        w.F64(checkpoint.HullTaken);
+    }
+
     private static void WriteCondition(Writer w, SimCondition c)
     {
         foreach (var number in new[] { c.Damage, c.ArmorDamage, c.ShieldCharge, c.Charge })
@@ -1799,6 +1810,7 @@ private static void WriteStructureDamageCorrelation(
                 w.I64(m.ClosestMoonId);
                 w.I32(m.JumpBridgeDestination);
                 if (m.Condition is { } restored) WriteCondition(w, restored);
+                WriteCheckpoint(w, m.Checkpoint);
                 break;
             case SimSetStructureMoonMiningState m:
                 if (m.SolarSystemId <= 0 || m.StructureId <= 0 || m.ClosestMoonId < 0)
@@ -1898,6 +1910,7 @@ private static void WriteStructureDamageCorrelation(
                     w.F64(attack.Armor);
                     w.F64(attack.Hull);
                 }
+                WriteCheckpoint(w, m.Checkpoint);
                 break;
             case SimPlaceWormhole m:
                 if (!(double.IsFinite(m.Radius) && m.Radius >= 0 && double.IsFinite(m.DestinationRadius) && m.DestinationRadius >= 0

@@ -3260,7 +3260,9 @@ fn a_ship_the_host_asks_to_destroy_is_gone_and_seen_to_go_and_a_player_is_told_t
     assert_eq!(&names(&told)[..2], ["DoDestinyUpdate", "DoDestinyUpdate"]);
     let gone: Vec<_> = told.iter().filter(|m| matches!(m, Message::Destroyed { .. })).collect();
     assert!(
-        matches!(gone[..], [Message::Destroyed { ship_id: 980_050_000_004, wreck_id, killer_ship_id: 0, .. }] if *wreck_id != 0),
+        matches!(gone[..], [Message::Destroyed {
+            ship_id: 980_050_000_004, wreck_id, killer_ship_id: 0, simulation_owned: false, ..
+        }] if *wreck_id != 0),
         "{told:?}"
     );
     assert_eq!(told.len(), 3);

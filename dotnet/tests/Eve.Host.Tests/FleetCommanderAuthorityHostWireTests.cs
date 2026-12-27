@@ -11,6 +11,43 @@ namespace Eve.Host.Tests;
 public partial class HostServerTests
 {
     [PgFact]
+    public async Task Fleet_restart_preserves_existing_deadlines_and_expires_only_unclaimed_members()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(
+            Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = await CreateFleetSchemaAsync(source);
+        try
+        {
+            var original = new FleetStore(source, schema);
+            var leader = Random.Shared.NextInt64(8_000_000_000_000, 8_999_999_999_999);
+            var fleet = await original.CreateAsync(leader);
+            var absent = await original.CreateAsync(leader + 2);
+            Assert.True(await original.InviteAsync(fleet, leader, leader + 1, FleetStore.NoUnit, FleetStore.NoUnit, FleetStore.Member));
+            Assert.NotNull(await original.JoinAsync(fleet, leader + 1));
+            var now = FixedNowMs;
+            await original.MarkDisconnectedAsync(fleet, leader + 1, now + 30_000, CancellationToken.None);
+
+            var store = new FleetStore(source, schema);
+            var lifecycle = new FleetObjectService(store, () => now);
+            await lifecycle.RecoverOnStartupAsync();
+            now += 30_000;
+            await lifecycle.RecoverOnStartupAsync();
+            await lifecycle.SweepExpiredReconnectsAsync(CancellationToken.None);
+            Assert.Null(await store.MemberForCharacterAsync(leader + 1));
+            Assert.NotNull(await store.ClaimReconnectAsync(fleet, leader, now, CancellationToken.None));
+            Assert.Null(await store.ClaimReconnectAsync(fleet, leader, now, CancellationToken.None));
+            now += 90_000;
+            await lifecycle.SweepExpiredReconnectsAsync(CancellationToken.None);
+            Assert.Null(await store.SnapshotAsync(absent));
+            Assert.Equal(leader, Assert.Single((await store.SnapshotAsync(fleet))!.Members).CharacterId);
+        }
+        finally
+        {
+            await DropFleetSchemaAsync(source, schema);
+        }
+    }
+
+    [PgFact]
     public async Task Fleet_disconnect_allows_reconnect_until_the_membership_expires()
     {
         await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(

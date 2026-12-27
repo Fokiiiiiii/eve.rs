@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Eve.Dogma;
 using Eve.Inventory;
 using Eve.Space;
@@ -35,8 +36,8 @@ public sealed class SpaceStructures
     private readonly PgItemStore? _items;
     private readonly MoonExtractionStore? _moonExtractions;
     private readonly Action<string>? _log;
-    private readonly object _damageOrder = new();
-    private Task _damageQueue = Task.CompletedTask;
+    private readonly StructureDamagePersistence _damage = new();
+    private volatile Task _previousLinkWrites = Task.CompletedTask;
 
     public SpaceStructures(ISimulation sim, SpaceSessions space, NpgsqlDataSource source, StructureStore store, StructureTimers timers, DogmaStatic statics,
         Action<string>? log = null, PgItemStore? items = null, MoonExtractionStore? moonExtractions = null)
@@ -51,6 +52,7 @@ public sealed class SpaceStructures
         _moonExtractions = moonExtractions;
         _log = log;
         _sim.Received += OnReceived;
+        _sim.Lost += () => _previousLinkWrites = _damage.DrainAsync();
         _space.SystemEntered += SystemEntered;
     }
 
@@ -68,12 +70,13 @@ public sealed class SpaceStructures
 
     /// <summary>
     /// The structures of a system that are in space are put in its scene, with their state as the record has it (a structure still being anchored
-    /// is in space; one not yet anchored is not). Points restart full: the simulation keeps no damage between two placements (DEVIATIONS "Structures in the simulation").
+    /// is in space; one not yet anchored is not). Pending hits from the previous simulation must be durable before placement.
     /// </summary>
     public async Task RestoreAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
         try
         {
+            await _previousLinkWrites.WaitAsync(cancellationToken);
             await using var connection = await _source.OpenConnectionAsync(cancellationToken);
             var inSpace = (await _store.ListAsync(connection, null, includeGone: false, cancellationToken))
                 .Where(record => record.SolarSystemId == solarSystemId && record.Snapshot.State != StructureState.Unanchored)
@@ -110,6 +113,7 @@ public sealed class SpaceStructures
     {
         try
         {
+            await _previousLinkWrites.WaitAsync(cancellationToken);
             await using var connection = await _source.OpenConnectionAsync(cancellationToken);
             var record = await _store.GetAsync(connection, null, structureId, forUpdate: false, cancellationToken);
             if (record is null || record.Snapshot.State == StructureState.Unanchored || record.Snapshot.DestroyedMs > 0 || !_space.HasPilotsIn(record.SolarSystemId))
@@ -134,32 +138,52 @@ public sealed class SpaceStructures
     /// </summary>
     public async Task DamageAsync(SimStructureDamaged damaged, CancellationToken cancellationToken = default)
     {
-        try
+        await StructureDamagePersistence.RetryBoundaryAsync(damaged.StructureId, PersistAsync, _log);
+
+        async Task PersistAsync()
         {
             await using var connection = await _source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            var record = await _store.GetAsync(connection, transaction, damaged.StructureId, forUpdate: false, cancellationToken);
-            if (record is null)
-            {
+            var id = damaged.StructureId;
+            var record = await _store.GetAsync(connection, transaction, id, forUpdate: true, cancellationToken);
+            if (record is null || record.Snapshot.DestroyedMs > 0)
                 return;
-            }
-            var layer = damaged.Depleted switch
+            var saved = damaged.Checkpoint;
+            var state = record.Snapshot.State;
+            if (saved is not null && (saved.State != state || !StructureState.IsVulnerable(state)))
+                return;
+
+            // A sample below the attack threshold records health without starting a repair timer.
+            if (saved is null || damaged.Depleted != 0 || damaged.OverThreshold || damaged.Attack is not null)
             {
-                1 => StructureLayer.Shield,
-                2 => StructureLayer.Armor,
-                3 => StructureLayer.Hull,
-                _ => LayerOf(record.Snapshot.State),
-            };
-            var attack = damaged.Attack is { } hit
-                ? new StructureAttackHit(hit.AggressorId, hit.State, hit.Shield, hit.Armor, hit.Hull)
-                : null;
-            await _timers.ApplyAsync(connection, transaction, damaged.StructureId,
-                new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold, attack), cancellationToken);
+                var layer = damaged.Depleted switch
+                {
+                    1 => StructureLayer.Shield,
+                    2 => StructureLayer.Armor,
+                    3 => StructureLayer.Hull,
+                    _ => LayerOf(state),
+                };
+                var attack = damaged.Attack is { } hit
+                    ? new StructureAttackHit(hit.AggressorId, hit.State, hit.Shield, hit.Armor, hit.Hull)
+                    : null;
+                var change = await _timers.ApplyAsync(connection, transaction, id,
+                    new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold, attack), cancellationToken);
+                if (change is null || change.Refusal is not null)
+                    return;
+                // One shot can cross several vulnerable layers. Commit the whole hit before the next notice.
+                if (damaged.Depleted != 0 && saved is not null)
+                {
+                    if (change.Next.State == StructureState.ArmorVulnerable && saved.Condition.ArmorDamage >= 1)
+                        change = await _timers.ApplyAsync(connection, transaction, id,
+                            new Damaged(StructureLayer.Armor, true, damaged.OverThreshold), cancellationToken);
+                    if (change?.Next.State == StructureState.HullVulnerable && saved.Condition.Damage >= 1)
+                        await _timers.ApplyAsync(connection, transaction, id,
+                            new Damaged(StructureLayer.Hull, true, damaged.OverThreshold), cancellationToken);
+                }
+            }
+            if (saved is not null && damaged.Depleted == 0)
+                await _store.SaveDamageAsync(connection, transaction, id, JsonSerializer.Serialize(saved), cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-        }
-        catch (Exception error)
-        {
-            _log?.Invoke($"the hit on structure {damaged.StructureId} was not applied: {error.Message}");
         }
     }
 
@@ -178,11 +202,8 @@ public sealed class SpaceStructures
     {
         if (message is SimStructureDamaged damaged)
         {
-            // one hit can empty a shield and then an armor, told as two messages: applied one after the other, so the timeline takes the shield first
-            lock (_damageOrder)
-            {
-                _damageQueue = _damageQueue.ContinueWith(_ => DamageAsync(damaged), TaskScheduler.Default).Unwrap();
-            }
+            var write = _damage.Enqueue(damaged.StructureId, () => DamageAsync(damaged));
+            _space.Background(() => write);
         }
     }
 
@@ -230,7 +251,8 @@ public sealed class SpaceStructures
             ClosestMoonId: moonMining.ClosestMoonId,
             JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
                 ? StructureStore.JumpBridgeDestination(record.Doc)
-                : 0);
+                : 0,
+            Checkpoint: record.Doc["damageCheckpoint"]?.Deserialize<SimStructureCheckpoint>());
     }
 
     /// <summary>The structure's operating state and timers as shown on its slim item.</summary>

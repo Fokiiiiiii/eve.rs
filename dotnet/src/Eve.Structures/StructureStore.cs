@@ -356,10 +356,19 @@ public sealed partial class StructureStore
             """), cancellationToken, n.StructureId, n.TypeId, n.SolarSystemId, n.X, n.Y, n.Z, n.Yaw, n.OwnerCorporationId, n.AllianceId, n.Name, n.Bio, n.ProfileId,
             (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs, n.JumpBridgeDestinationId ?? 0) > 0;
 
+    public Task SaveDamageAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        string checkpoint, CancellationToken token) =>
+        Sql.ExecuteAsync(connection, transaction, Q("""
+            UPDATE {schema}.structures SET doc = jsonb_set(doc, '{damageCheckpoint}', $2::text::jsonb)
+            WHERE structure_id = $1
+            """), token, structureId, checkpoint);
+
     /// <summary>Writes the timeline columns of a snapshot (the caller holds the row lock) and counts the version up.</summary>
     public async Task SaveAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, StructureSnapshot s, CancellationToken cancellationToken = default) =>
         await Sql.ExecuteAsync(connection, transaction, Q("""
             UPDATE {schema}.structures SET state = $2, state_started_ms = $3, state_ends_ms = $4, timer_paused_ms = $5, upkeep = $6, core_installed = $7,
+                doc = CASE WHEN state <> $2 OR (state_ends_ms > 0 AND $4 = 0 AND state = 110) OR $17 > 0
+                           THEN doc - 'damageCheckpoint' ELSE doc END,
                 reinforce_weekday = $8, reinforce_hour = $9, fight_weekday = $10, fight_hour = $11, pending_weekday = $12, pending_hour = $13, pending_effective_ms = $14,
                 unanchor_ends_ms = $15, low_power_since_ms = $16, destroyed_ms = $17, anchoring_ms = $18, abandon_at_ms = $19, version = version + 1
             WHERE structure_id = $1

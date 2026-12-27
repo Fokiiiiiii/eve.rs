@@ -132,6 +132,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     public bool IsInSpace(ClientSession session) => _space.IsInSpace(session);
 
+    public Task FlushModuleStateAsync(ClientSession session) => _space.FlushModuleStateAsync(session);
+
     public void RequirePublicMoveSettled(ClientSession session) => _space.RequirePublicMoveSettled(session);
 
     public int? SolarSystemOf(ClientSession session) => _space.SolarSystemOf(session);

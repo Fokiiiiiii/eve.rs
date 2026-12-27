@@ -23,6 +23,8 @@ public interface ISpaceContainers
     /// <summary>Whether the session has a ship flying in space.</summary>
     bool IsInSpace(ClientSession session);
 
+    Task FlushModuleStateAsync(ClientSession session) => Task.CompletedTask;
+
     Task<bool> HasDepotFittingAsync(ClientSession session, CancellationToken cancellationToken) => Task.FromResult(false);
 
     /// <summary>Refuses mutations while a public-space relocation has an unresolved result.</summary>

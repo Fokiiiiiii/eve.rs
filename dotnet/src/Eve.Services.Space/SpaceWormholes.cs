@@ -91,11 +91,13 @@ public sealed partial class SpaceSessions
             return;
         if (Wormholes is { } previous)
         {
+            previous.Jobs.ReservationExpired -= ExpireJumpReservation;
             previous.Changed -= PublishWormholeChangeAsync;
             previous.StateChanged -= PublishWormholeStateChangeAsync;
             previous.SlimStateSyncRequested -= PublishWormholeStateChangeForRetryAsync;
         }
         Wormholes = world;
+        world.Jobs.ReservationExpired += ExpireJumpReservation;
         world.Changed += PublishWormholeChangeAsync;
         world.StateChanged += PublishWormholeStateChangeAsync;
         world.SlimStateSyncRequested += PublishWormholeStateChangeForRetryAsync;
@@ -103,21 +105,21 @@ public sealed partial class SpaceSessions
 
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _wormholeTransitGates = new();
 
-    private sealed record WormholePassage(double MassKg, long StartedMs);
-
-    private async Task SettleWormholeArrivalAsync(Pilot pilot, SimJumped arrival)
+    private sealed record WormholePassage(double MassKg, long StartedMs, string? RefundKey)
     {
-        if (Wormholes is not { } world || !_wormholeTransitGates.TryGetValue(arrival.FromGate / 2, out var gate))
-            return;
+        public int ArrivalClaimed;
+    }
 
-        // Arrival can race the command timeout. Wait for the original transaction to commit or roll back.
+    private async Task<WormholePassage?> WormholePassageAsync(Pilot pilot, SimJumped arrival)
+    {
+        if (!_wormholeTransitGates.TryGetValue(arrival.FromGate / 2, out var gate))
+            return null;
+
+        // The arrival may beat the command reply or timeout. Wait for the reservation transaction first.
         await gate.WaitAsync();
         try
         {
-            if (pilot.UnconfirmedWormholes is not { } pending || !pending.TryGetValue(arrival, out var passage))
-                return;
-            await world.TransitAsync(arrival.FromGate / 2, passage.MassKg, passage.StartedMs, characterId: pilot.CharacterId);
-            pending.TryRemove(arrival, out _);
+            return pilot.WormholePassages?.GetValueOrDefault(arrival);
         }
         finally
         {
@@ -401,6 +403,7 @@ public sealed partial class SpaceSessions
             var arrival = end is null ? null : new SimJumped((ulong)session.SessionId, pilot.SolarSystemId, endId,
                 end.DestinationSystemId, end.DestinationEnd);
             CommandReply? reply = null;
+            var refundKey = Guid.NewGuid().ToString("N");
             WormholeJumpAttempt attempt;
             try
             {
@@ -413,13 +416,14 @@ public sealed partial class SpaceSessions
                     catch (Exception error) when (arrival is not null && error is SimUnavailableException or OperationCanceledException)
                     {
                         // Only a matching arrival proves an unanswered command actually took this passage.
-                        LazyInitializer.EnsureInitialized(ref pilot.UnconfirmedWormholes).TryAdd(arrival, new(mass, now));
+                        LazyInitializer.EnsureInitialized(ref pilot.WormholePassages).TryAdd(arrival, new(mass, now, null));
                         throw;
                     }
-                    return reply.Accepted && reply.DestinationSystem is not null;
-                }, cancellationToken);
-                if (attempt.Accepted && arrival is not null)
-                    pilot.UnconfirmedWormholes?.TryRemove(arrival, out _);
+                    if (arrival is null || !reply.Accepted || reply.DestinationSystem != arrival.ToSystem)
+                        return false;
+                    LazyInitializer.EnsureInitialized(ref pilot.WormholePassages)[arrival] = new(mass, now, refundKey);
+                    return true;
+                }, cancellationToken, (refundKey, now + SpaceJumpDrive.SpoolGraceMs));
             }
             catch (SimUnavailableException error)
             {

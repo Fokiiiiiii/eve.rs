@@ -67,10 +67,25 @@ public sealed class SiteNpcs
         {
             return;
         }
-        foreach (var site in await _director.ActiveAsync(solarSystemId, cancellationToken))
-        {
-            await SpawnActiveWaveAsync(site, cancellationToken);
-        }
+        var missing = (await _director.ActiveAsync(solarSystemId, cancellationToken))
+            .Where(site => !_space.HasSiteNpcs(site.InstanceId) && _director.Templates.ById(site.TemplateId)?.Waves.Count > 0)
+            .ToArray();
+        if (missing.Length == 0)
+            return;
+
+        // A scene can be rebuilt between the durable death, the objective counter and the typed kill record.
+        var pending = missing.Where(site => _space.CapturingSiteKill(site.InstanceId)).Select(site => site.InstanceId).ToHashSet();
+        if (_space.Events is { } events)
+            pending.UnionWith(await events.PendingEntityIdsAsync([
+                (SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, "siteId"),
+                (ContentRuntime.SubscriberName, "npc.killed", "site"),
+                (SubscriberName, "npc.killed", "site"),
+            ], missing.Select(site => site.InstanceId).ToArray(), cancellationToken));
+        if (pending.Count > 0)
+            _space.RetrySiteRestore(solarSystemId, () => SpawnForSystemAsync(solarSystemId));
+        foreach (var site in missing)
+            if (!pending.Contains(site.InstanceId))
+                await SpawnActiveWaveAsync(site, cancellationToken);
     }
 
     /// <summary>A wave of a site is done: the site's next wave is made, in its system when a pilot is there.</summary>

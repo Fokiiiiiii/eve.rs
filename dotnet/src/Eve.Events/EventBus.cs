@@ -264,6 +264,26 @@ public sealed class EventBus
             """), cancellationToken, subscriberName, topic, occurredThroughMs) is true;
     }
 
+    /// <summary>Reads outstanding entity IDs across related subscriptions in one database snapshot.</summary>
+    public async Task<HashSet<long>> PendingEntityIdsAsync(
+        IReadOnlyList<(string Subscriber, string Topic, string Field)> inputs, long[] ids, CancellationToken token)
+    {
+        await using var connection = await _source.OpenConnectionAsync(token);
+        await using var command = Sql.Command(connection, null, Q("""
+            SELECT DISTINCT events.payload ->> input.field
+            FROM unnest($1::text[], $2::text[], $3::text[]) AS input(subscriber, topic, field)
+            JOIN {schema}.subscribers subscribers ON subscribers.name = input.subscriber
+            JOIN {schema}.outbox events ON events.topic = input.topic AND events.id > subscribers.cursor_id
+            WHERE (events.payload ->> input.field) = ANY($4::text[])
+            """), inputs.Select(i => i.Subscriber).ToArray(), inputs.Select(i => i.Topic).ToArray(),
+            inputs.Select(i => i.Field).ToArray(), ids.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+        await using var reader = await command.ExecuteReaderAsync(token);
+        var pending = new HashSet<long>();
+        while (await reader.ReadAsync(token))
+            pending.Add(long.Parse(reader.GetString(0), System.Globalization.CultureInfo.InvariantCulture));
+        return pending;
+    }
+
     /// <summary>Publishes one occurrence per topic and publication key, returning the original event ID on retry even after outbox retention.</summary>
     public async Task<long> PublishOnceAsync(string topic, object? payload, string publicationKey, CancellationToken cancellationToken = default)
     {

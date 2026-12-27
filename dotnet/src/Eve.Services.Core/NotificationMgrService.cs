@@ -119,8 +119,29 @@ public sealed class NotificationMgrService(
                     ? (PyValue)new PyInt(Integer(Payload(value)))
                     : new PyReal(FiniteNumber(Payload(value))))]
                 : []))]);
-        return NormalizedData(data);
+        return ToWireData(type, data);
     }
+
+    public static PyValue ToWireData(long typeId, JsonNode? data)
+    {
+        if (data is not JsonObject fields)
+            return NormalizedData(data);
+
+        return new PyDict([.. fields.Select(field => new KeyValuePair<PyValue, PyValue>(
+            new PyStr(field.Key), (typeId, field.Key) switch
+            {
+                (69, "agentLocation" or "targetLocation") when field.Value is JsonObject location => IntegerKeyedData(location),
+                (202 or 204 or 205 or 206, "oreVolumeByType") when field.Value is JsonObject ore => IntegerKeyedData(ore),
+                _ => Payload(field.Value),
+            }))]);
+    }
+
+    // JSON object keys are strings, while these client dictionaries are indexed by group or type ID.
+    private static PyDict IntegerKeyedData(JsonObject values) => new([.. values.Select(field =>
+        new KeyValuePair<PyValue, PyValue>(
+            long.TryParse(field.Key, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                ? new PyInt(id) : new PyStr(field.Key),
+            Payload(field.Value)))]);
 
     // notificationState normalizes null array entries, but preserves null fields inside objects.
     private static PyValue NormalizedData(JsonNode? data) => data switch
@@ -169,18 +190,12 @@ public sealed class NotificationMgrService(
 
     private static PyValue Payload(JsonNode? value) => value switch
     {
-        null => PyNone.Instance,
+        JsonObject { Count: 2 } tagged when Text(tagged["type"]) == "long" &&
+            long.TryParse(Text(tagged["value"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
+            => Py.FileTimeLong(ticks),
         JsonObject obj => new PyDict([.. obj.Select(p => new KeyValuePair<PyValue, PyValue>(new PyStr(p.Key), Payload(p.Value)))]),
         JsonArray array => new PyList([.. array.Select(Payload)]),
-        _ => value.GetValueKind() switch
-        {
-            JsonValueKind.String => new PyStr(value.GetValue<string>()),
-            JsonValueKind.True => PyBool.True,
-            JsonValueKind.False => PyBool.False,
-            JsonValueKind.Number => Py.Number(((JsonValue)value).TryGetValue<double>(out var number)
-                ? number : JsNumber.NumberFromString(value.ToJsonString())),
-            _ => PyNone.Instance,
-        },
+        _ => Py.JsonNodeToPyValue(value),
     };
 
     private static long Argument(ServiceCall call, string name) =>

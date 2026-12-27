@@ -245,8 +245,6 @@ internal sealed class PersistenceTransactionMailbox
         new PyInt(typeId),
         Py.Number(senderId),
         Eve.Services.Py.FileTimeLong(created),
-        NotificationWireValue(data),
+        Eve.Services.Core.NotificationMgrService.ToWireData(typeId, data),
     ];
-
-    private static PyValue NotificationWireValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
 }

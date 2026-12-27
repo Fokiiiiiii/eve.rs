@@ -417,8 +417,11 @@ public sealed partial class WarRegistryService
             await NotifyOwnersAsync([accepted.OwnerId1, accepted.OwnerId2], characterId, 123, acceptedData,
                 $"war-negotiation:{accepted.Id}:surrender-accepted", call.Cancellation);
             var isAlliance = isAllianceAsync is not null && await isAllianceAsync(accepted.AgainstId, call.Cancellation);
-            await NotifyOwnersAsync([accepted.AgainstId], characterId, isAlliance ? 6 : 29, new JsonObject(),
-                $"war-negotiation:{accepted.Id}:war-surrender", call.Cancellation);
+            await NotifyOwnersAsync([accepted.AgainstId], characterId, isAlliance ? 6 : 29, new JsonObject
+            {
+                ["againstID"] = accepted.AgainstId,
+                ["declaredByID"] = accepted.DeclaredById,
+            }, $"war-negotiation:{accepted.Id}:war-surrender", call.Cancellation);
         }
         return PyNone.Instance;
     }

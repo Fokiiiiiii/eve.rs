@@ -277,6 +277,69 @@ public sealed class WarRegistryHostWireTests : IAsyncLifetime
         finally { await host.ShutdownAsync(); }
     }
 
+    [PgFact]
+    public Task Corporation_war_surrender_notice_identifies_both_sides() =>
+        AssertLegacySurrenderNoticeAsync(defenderIsAlliance: false, expectedType: 29);
+
+    [PgFact]
+    public Task Alliance_war_surrender_notice_identifies_both_sides() =>
+        AssertLegacySurrenderNoticeAsync(defenderIsAlliance: true, expectedType: 6);
+
+    private async Task AssertLegacySurrenderNoticeAsync(bool defenderIsAlliance, int expectedType)
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var corporationSchema = Schema("EVE_CORPORATIONS_SCHEMA");
+        var relationsSchema = Schema("EVE_RELATIONS_SCHEMA");
+        var walletSchema = Schema("EVE_WALLET_SCHEMA");
+        var eventsSchema = Schema("EVE_EVENTS_SCHEMA");
+        var schedulerSchema = Schema("EVE_SCHEDULER_SCHEMA");
+        await CorporationStore.MigrateAsync(source, corporationSchema);
+        await Eve.Relations.RelationStore.MigrateAsync(source, relationsSchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, schedulerSchema);
+        await Eve.Events.EventBus.MigrateAsync(source, eventsSchema);
+
+        var scheduler = new Eve.Scheduler.DurableScheduler(source, () => NowMs, schema: schedulerSchema);
+        var events = new Eve.Events.EventBus(source, scheduler, schema: eventsSchema);
+        var relations = new Eve.Relations.RelationStore(source, scheduler, events, relationsSchema);
+        var warId = await SeedWarAsync(source, relationsSchema, Declarer, Defender);
+        var notices = new List<(IReadOnlyList<long> Owners, long Sender, int Type, System.Text.Json.Nodes.JsonObject Data)>();
+        IService service = new Eve.Services.Corporations.WarRegistryService(
+            source, relations, new WarNegotiationStore(source, corporationSchema),
+            new WalletTransactions(source, walletSchema), null, () => NowMs,
+            canManageWarAsync: (_, _, _) => Task.FromResult(true),
+            notifyWarOwnersAsync: (owners, sender, type, data, _, _) =>
+            {
+                notices.Add((owners, sender, type, data));
+                return Task.CompletedTask;
+            },
+            isAllianceAsync: (owner, _) => ValueTask.FromResult(owner == Defender && defenderIsAlliance));
+        var declarer = Session(Declarer + 1000, Declarer, new Sink(), 1000);
+        var defender = Session(Defender + 1000, Defender, new Sink(), 1000);
+
+        await service.CallAsync(new ServiceCall
+        {
+            Session = declarer, Method = "CreateSurrenderNegotiation",
+            Args = [new PyLong(warId), new PyInt(0), new PyStr("Ceasefire")],
+        });
+        var pending = await service.CallAsync(new ServiceCall { Session = defender, Method = "GetNegotiations", Args = [] });
+        var offer = Assert.Single(Assert.IsType<PyList>(pending).Items);
+        var accept = new ServiceCall
+        {
+            Session = defender, Method = "AcceptSurrender", Args = [Field(offer, "warNegotiationID")],
+        };
+
+        await service.CallAsync(accept);
+        await service.CallAsync(accept);
+
+        var notice = Assert.Single(notices, notice => notice.Type is 6 or 29);
+        Assert.Equal(expectedType, notice.Type);
+        Assert.Equal(Defender, Assert.Single(notice.Owners));
+        Assert.Equal(defender.CharacterId, notice.Sender);
+        Assert.Equal(Declarer, notice.Data["declaredByID"]!.GetValue<long>());
+        Assert.Equal(Defender, notice.Data["againstID"]!.GetValue<long>());
+    }
+
     private static async Task<long> InsertCharacterAsync(PgCharacterStore store, NpgsqlConnection connection,
         NpgsqlTransaction transaction, long corporationId, long stationId, int systemId, int constellationId, int regionId, string name) =>
         await store.InsertAsync(connection, transaction, new NewCharacter(1, $"{name} {Guid.NewGuid():N}"[..32], 0, 1, 1, 1, 11, 1376,

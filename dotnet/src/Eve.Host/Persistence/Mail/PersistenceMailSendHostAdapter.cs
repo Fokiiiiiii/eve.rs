@@ -758,7 +758,7 @@ public sealed class PersistenceMailSendHostAdapter(
                     new Eve.Marshal.PyInt(typeId),
                     Py.Number(senderId),
                     Py.FileTimeLong(Number(existing["created"])),
-                    NotificationWireData(data),
+                    NotificationMgrService.ToWireData(typeId, data),
                 ]);
                 return;
             }
@@ -794,7 +794,7 @@ public sealed class PersistenceMailSendHostAdapter(
                 new Eve.Marshal.PyInt(typeId),
                 Py.Number(senderId),
                 Py.FileTimeLong(created),
-                NotificationWireData(data),
+                NotificationMgrService.ToWireData(typeId, data),
             ]);
         }
         finally
@@ -889,11 +889,6 @@ public sealed class PersistenceMailSendHostAdapter(
 
     private static JsonNode? OptionalLong(long? value) => value is { } id ? JsonValue.Create(id) : null;
 
-    private static Eve.Marshal.PyValue NotificationWireData(JsonObject data) =>
-        new Eve.Marshal.PyDict([.. data.Select(pair => new KeyValuePair<Eve.Marshal.PyValue, Eve.Marshal.PyValue>(
-            new Eve.Marshal.PyStr(pair.Key), NotificationWireValue(pair.Value)))]);
-
-    private static Eve.Marshal.PyValue NotificationWireValue(JsonNode? value) => Py.JsonNodeToPyValue(value);
     private static Eve.Marshal.PyValue NotificationData(
         long senderId,
         string senderName,

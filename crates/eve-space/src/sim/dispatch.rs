@@ -2100,6 +2100,7 @@ impl Sim {
                         launcher_id: placement.launcher_id,
                         is_empty: placement.is_empty,
                         rights_known: !placement.is_empty,
+                        anchor: placement.anchor,
                         pull: None,
                         velocity: eve_destiny::Vec3::ZERO,
                         expires_at: if matches!(placement.group_id, 340 | 448) {

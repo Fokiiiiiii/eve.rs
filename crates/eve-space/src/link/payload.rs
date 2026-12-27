@@ -33,6 +33,9 @@ fn put_wreck_placement(out: &mut Vec<u8>, placement: &WreckPlacement) {
     put_credit(out, &placement.credit);
     out.push(u8::from(placement.is_empty));
     out.extend_from_slice(&placement.loot_fleet_id.to_le_bytes());
+    if placement.anchor != ContainerAnchor::Unspecified {
+        out.push(placement.anchor as u8);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

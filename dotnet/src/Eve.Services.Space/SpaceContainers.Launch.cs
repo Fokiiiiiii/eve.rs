@@ -129,11 +129,13 @@ public sealed partial class SpaceContainers
             var owner = await _ships.CharacterAsync(before.OwnerId, cancellationToken);
             var rightsCharacter = owner?.Id ?? 0;
             var rightsCorporation = owner?.CorporationId ?? (before.OwnerId == characterId ? 0 : before.OwnerId);
+            var secureContainer = IsSecureContainer(type);
             var spaceItem = new SpaceItem(
                 before.Id, systemId, position, direction, Math.Max(1, type.Attributes.GetValueOrDefault(162, 0)),
-                type.GroupId, shipId, rightsCharacter, rightsCorporation, owner?.AllianceId ?? 0, owner?.FactionId ?? 0, long.MaxValue,
-                Kind: isShip ? SpaceItemKind.LaunchedShip : SpaceItemKind.ContainerOrWreck,
-                SourceContainerId: sourceId);
+                type.GroupId, shipId, rightsCharacter, rightsCorporation, owner?.AllianceId ?? 0, owner?.FactionId ?? 0,
+                secureContainer ? Eve.FactionWarfare.FwRules.NextDowntimeMs(_nowUnixMs()) : long.MaxValue,
+                Kind: isShip ? SpaceItemKind.LaunchedShip : SpaceItemKind.ContainerOrWreck, SourceContainerId: sourceId,
+                AnchorState: secureContainer ? ContainerAnchorState.Free : ContainerAnchorState.Legacy);
 
             if (_space.IsWarping(session))
             {
@@ -157,19 +159,22 @@ public sealed partial class SpaceContainers
                     throw MachoErrors.ThrowUserError("FakeItemNotFound");
                 }
                 await _items.MoveAsync(connection, transaction, itemId, systemId, CharacterShips.InSpaceFlag, cancellationToken);
+                if (secureContainer && !locked.Singleton)
+                    await _items.MakeSingletonAsync(connection, transaction, itemId, cancellationToken);
                 await _spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
             }
 
-            if (!await EnsureLaunchedItemPlacedAsync(
-                    before with { LocationId = systemId, Flag = CharacterShips.InSpaceFlag }, spaceItem, type, cancellationToken))
+            var launched = before with
             {
+                LocationId = systemId,
+                Flag = CharacterShips.InSpaceFlag,
+                Singleton = before.Singleton || secureContainer,
+            };
+            if (!await EnsureLaunchedItemPlacedAsync(launched, spaceItem, type, cancellationToken))
                 throw LaunchRefuse("The item could not be placed in space. Try again.");
-            }
 
-            await NotifyLaunchedItemAsync(
-                session, before with { LocationId = systemId, Flag = CharacterShips.InSpaceFlag },
-                sourceId, cancellationToken);
+            await NotifyLaunchedItemAsync(session, launched, sourceId, cancellationToken);
         }
         finally
         {
@@ -225,7 +230,8 @@ public sealed partial class SpaceContainers
         }
         var spaceItem = new SpaceItem(launched.Id, system, position, direction, Math.Max(1, type.Attributes.GetValueOrDefault(162, 0)),
             type.GroupId, ship, character, pilot.CorporationId, pilot.AllianceId ?? 0, pilot.FactionId ?? 0,
-            Eve.FactionWarfare.FwRules.NextDowntimeMs(_nowUnixMs()));
+            Eve.FactionWarfare.FwRules.NextDowntimeMs(_nowUnixMs()),
+            AnchorState: IsSecureContainer(type) ? ContainerAnchorState.Free : ContainerAnchorState.Legacy);
         await _spaceItems.SaveAsync(connection, transaction, spaceItem, ct);
         await transaction.CommitAsync(ct);
 
@@ -264,6 +270,8 @@ public sealed partial class SpaceContainers
         TypeDef type,
         CancellationToken cancellationToken)
     {
+        if (IsSecureContainer(type) && _source is not null)
+            return await PublishContainerAnchorAsync(item.Id, spaceItem.SolarSystemId, cancellationToken);
         if (!_placed.TryAdd(item.Id, 0))
         {
             return true;

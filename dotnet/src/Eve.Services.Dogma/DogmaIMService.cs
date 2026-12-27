@@ -50,7 +50,8 @@ public sealed partial class DogmaIMService(
     Func<ClientSession, long, long, long, CancellationToken, Task<long?>>? ammoContainerSourceOwner = null,
     Func<ClientSession, long, CancellationToken, ValueTask<Item?>>? dockedStructureHull = null,
     Func<long, long, ulong, IReadOnlyCollection<long>, IReadOnlyList<DroneBayCondition>>? controlledDroneDamageConditions = null,
-    Func<ClientSession, ShipSnapshot, CancellationToken, ValueTask<ShipSnapshot?>>? dockedStructureSnapshot = null) : IBoundObjectReleaseHandler
+    Func<ClientSession, ShipSnapshot, CancellationToken, ValueTask<ShipSnapshot?>>? dockedStructureSnapshot = null,
+    Func<ClientSession, long, bool, CancellationToken, Task<bool>>? changeContainerAnchor = null) : IBoundObjectReleaseHandler
 {
     private readonly CharacterDogmaSync _sync = sync ?? new CharacterDogmaSync(statics, ships, nowUnixMs);
 

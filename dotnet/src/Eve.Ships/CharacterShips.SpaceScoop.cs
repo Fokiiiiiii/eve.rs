@@ -28,7 +28,8 @@ public sealed partial class CharacterShips
         ScoopEjectedContainer? ejectContentsTo = null,
         Func<Item, SpaceItem, CancellationToken, Task<bool>>? placeEjectedContainer = null,
         Func<long, CancellationToken, Task>? removeEjectedContainer = null,
-        Func<CancellationToken, Task>? restoreToScene = null)
+        Func<CancellationToken, Task>? restoreToScene = null,
+        Func<Item, SpaceItem, long, bool>? authorizeContainerScoop = null)
     {
         if (characterId <= 0 || expectedShipId <= 0 || solarSystemId <= 0 || itemId <= 0 || !IsShipHoldFlag(destinationFlag))
             return new NothingHappened();
@@ -53,6 +54,9 @@ public sealed partial class CharacterShips
             return new NothingHappened();
         var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken);
         if (spaceItem is null ? !starbase : spaceItem.SolarSystemId != solarSystemId)
+            return new NothingHappened();
+        if (authorizeContainerScoop is not null &&
+            (spaceItem is null || !authorizeContainerScoop(item, spaceItem, snapshot.Character.CorporationId)))
             return new NothingHappened();
         if (expectedDeployedKind is { } kind)
         {

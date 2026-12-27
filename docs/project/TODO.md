@@ -2,6 +2,8 @@
 
 ## Space / world follow-up (2026-11-17)
 
+- **Secure container anchoring:** `menusvc.py::AnchorObject` uses Dogma effects 649 and 650. `celestialCheckers.py` gates the menu on type, owner, configuration range and the ball's `isFree`. The host persists the transition and follows the 30-day anchored expiry and contents refresh in EveJS `cargoContainerRuntime.js`. PostgreSQL and graphical-client verification remain open.
+
 - **SW-04 deployment blockers:** the registered Host placement path consumes Rust scene balls and V24 warp-in blockers; dynamic ship/structure/missile and static moon/gate/belt regressions are recorded as fixed. Graphical-client acceptance remains unchecked.
 - **Faction Warfare producers:** the durable player final-blow kill-stat producer and Control Bunker hull-depletion/downtime capture producer are Host-wired. Normal hub scene-entry spawn and capture re-spawn now use a pinned-SDE Sun warp-in anchor, an explicit inference from V24's calculation and EveJS's related Sovereignty Hub placement. The Host lifecycle and a headless FW walk cover the live ID. Exact FW-specific position parity and graphical Agency presentation remain open; ship-kill LP reward remains unbuilt.
 - **Ansiblex movement:** the registered `CmdJumpThroughStructureStargate` Host path, durable fuel/fee settlement, notifications, retry and concurrency behavior are covered by PostgreSQL Host wire tests. Anchoring/setup, initial scene alignment, and a headless or graphical travel walk remain open.

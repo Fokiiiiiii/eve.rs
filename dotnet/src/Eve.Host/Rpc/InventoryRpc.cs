@@ -153,6 +153,7 @@ internal sealed partial class CharacterServicesComposition
                 health: spaceSessions,
                 rounds: spaceSessions,
                 probes: spaceSessions,
+                changeContainerAnchor: spaceContainers is { } anchorContainers ? anchorContainers.ChangeContainerAnchorAsync : null,
                 controlledStructureSnapshot: structureControlReadModel.DogmaAsync,
                 log: message => Console.Error.WriteLine($"eve-host: ammo: {message}"),
                 localTimers: foundations.LocalTimers,

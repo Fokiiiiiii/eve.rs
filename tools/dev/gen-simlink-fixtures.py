@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 129
+PROTOCOL_VERSION = 130
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -777,7 +777,8 @@ def build(m):
         return frame(k, scene_key(m) + i64(m["wreckId"]) + struct.pack("<i", m["groupId"]) + wreck_kind(m["wreck"])
                      + struct.pack("<7d", *m["position"], *m["direction"], m["radius"]) + i64(m["launcherId"])
                      + i64(m["characterId"]) + i64(m["corporationId"]) + i64(m["allianceId"]) + i64(m["warFactionId"])
-                     + bytes([1 if m["isEmpty"] else 0]) + i64(m.get("lootFleetId", "0")))
+                     + bytes([1 if m["isEmpty"] else 0]) + i64(m.get("lootFleetId", "0"))
+                     + (bytes([m["containerAnchor"]]) if "containerAnchor" in m else b""))
     if k == "PlaceContainer":
         return frame(k, u64(m["sessionId"]) + i64(m["containerId"]) + wreck_kind(m["container"]) + struct.pack("<d", m["radius"]) + i64(m["launcherId"])
                      + i64(m["characterId"]) + i64(m["corporationId"]) + i64(m["allianceId"]) + i64(m["warFactionId"]) + struct.pack("<d", m["distance"])
@@ -1724,6 +1725,11 @@ valid = [
      "wreckId": "9988400002421", "groupId": 12, "wreck": {"typeId": 23, "name": "Cargo Container", "graphicId": 1176},
      "position": [200.0, 300.0, 400.0], "direction": [0.0, 0.0, 1.0], "radius": 14.0, "launcherId": "9988400001939",
      "characterId": "140000342", "corporationId": "1000006", "allianceId": "0", "warFactionId": "0", "isEmpty": False},
+    {"name": "anchored secure container restored to a solar system", "kind": "PlaceWreck", "solarSystemId": 30000142,
+     "wreckId": "9988400002422", "groupId": 340, "wreck": {"typeId": 3467, "name": "Small Secure Container", "graphicId": 0},
+     "position": [200.0, 300.0, 400.0], "direction": [0.0, 0.0, 1.0], "radius": 10.0, "launcherId": "9988400001939",
+     "characterId": "140000342", "corporationId": "1000006", "allianceId": "0", "warFactionId": "0", "isEmpty": False,
+     "containerAnchor": 3},
     {"name": "can for cargo a pilot jettisons", "kind": "PlaceContainer", "sessionId": "1790646377000015", "containerId": "9988400002948",
      "container": {"typeId": 23, "name": "Cargo Container", "graphicId": 1176}, "radius": 14.0, "launcherId": "9988400002940",
      "characterId": "140000431", "corporationId": "1000006", "allianceId": "0", "warFactionId": "0", "distance": 275.0},

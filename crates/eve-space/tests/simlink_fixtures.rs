@@ -1815,6 +1815,14 @@ fn message_of(case: &Value) -> Message {
             },
             is_empty: case["isEmpty"].as_bool().unwrap(),
             loot_fleet_id: case.get("lootFleetId").map_or(0, |_| wide(case, "lootFleetId")),
+            anchor: match case["containerAnchor"].as_u64() {
+                None => eve_space::link::ContainerAnchor::Unspecified,
+                Some(1) => eve_space::link::ContainerAnchor::Free,
+                Some(2) => eve_space::link::ContainerAnchor::Anchoring,
+                Some(3) => eve_space::link::ContainerAnchor::Anchored,
+                Some(4) => eve_space::link::ContainerAnchor::Unanchoring,
+                other => panic!("invalid container anchor in fixture: {other:?}"),
+            },
         })),
         "PlaceContainer" => Message::PlaceContainer(Box::new(ContainerPlacement {
             session_id: session_id(),

@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 129;
+    public const ushort ProtocolVersion = 130;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -96,7 +96,12 @@ public static partial class SimCodec
             1 => true,
             _ => throw new SimLinkException(SimLinkError.BadValue, "bad is_empty"),
         };
-        return new SimPlaceWreck(scene, wreckId, group, kind, position, direction, radius, launcher, credit, empty, r.I64());
+        var fleet = r.I64();
+        var anchor = r.Remaining == 0 ? SimContainerAnchor.Unspecified : (SimContainerAnchor)r.U8();
+        if (anchor > SimContainerAnchor.Unanchoring ||
+            anchor != SimContainerAnchor.Unspecified && (group is not (340 or 448) || scene.InstanceId != 0))
+            throw new SimLinkException(SimLinkError.BadValue, "bad container anchor state");
+        return new SimPlaceWreck(scene, wreckId, group, kind, position, direction, radius, launcher, credit, empty, fleet, anchor);
     }
 
     public static SimMessage Decode(ReadOnlyMemory<byte> payload)

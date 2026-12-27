@@ -52,6 +52,27 @@ pub struct WreckPull {
 /// The mass a pulled wreck or can is given (EVE.js `applyTractorActivationCommand`: 10).
 pub const PULLED_MASS: f64 = 10.0;
 
+/// The host's anchor state for a launched secure container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ContainerAnchor {
+    Unspecified = 0,
+    Free = 1,
+    Anchoring = 2,
+    Anchored = 3,
+    Unanchoring = 4,
+}
+
+impl ContainerAnchor {
+    pub(crate) fn is_fixed(self) -> bool {
+        matches!(self, Self::Anchored | Self::Unanchoring)
+    }
+
+    pub(crate) fn allows_pull(self) -> bool {
+        matches!(self, Self::Unspecified | Self::Free)
+    }
+}
+
 /// A wreck in a scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wreck {
@@ -82,6 +103,7 @@ pub struct Wreck {
     pub pull: Option<WreckPull>,
     /// How fast it moves (zero for a wreck that lies still).
     pub velocity: Vec3,
+    pub anchor: ContainerAnchor,
 }
 
 /// A mineable ore rock. Its stock is mirrored from the host inventory item; it is independent of wreck loot state.
@@ -142,6 +164,7 @@ impl Wreck {
             item_id: IdRef::Valid(self.id),
             kind: Kind::Wreck,
             velocity: self.velocity,
+            is_free: self.anchor.is_fixed().then_some(false),
             radius: self.radius,
             position: self.position,
             direction: self.direction,
@@ -201,6 +224,9 @@ impl Wreck {
             ("isEmpty", int(i64::from(self.is_empty))),
         ]);
         if self.is_container() {
+            if self.anchor != ContainerAnchor::Unspecified {
+                entries.push(("isAnchored", int(i64::from(self.anchor.is_fixed()))));
+            }
             // a can has no turn, and says who may take what is in it only once something is (the reference defers the rights of a can that was just
             // jettisoned until its contents moved in: the slim item of its `AddBalls2` has none, the update after has them)
             if self.rights_known || !self.is_empty || self.abandoned {
@@ -273,6 +299,7 @@ mod tests {
             launcher_id: 4_200_000_000_000_000,
             is_empty: true,
             rights_known: false,
+            anchor: ContainerAnchor::Unspecified,
             pull: None,
             velocity: Vec3::ZERO,
             expires_at: 0,
@@ -319,6 +346,7 @@ mod tests {
             launcher_id: 0,
             is_empty: true,
             rights_known: false,
+            anchor: ContainerAnchor::Unspecified,
             pull: None,
             velocity: Vec3::ZERO,
             expires_at: 0,

@@ -3793,6 +3793,7 @@ fn tractor_wreck(scene: &Scene, id: i64) -> crate::wreck::Wreck {
         launcher_id: 0,
         is_empty: false,
         rights_known: false,
+        anchor: crate::wreck::ContainerAnchor::Unspecified,
         pull: None,
         velocity: eve_destiny::Vec3::ZERO,
         expires_at: NOON + 3_600 * TICKS_PER_SECOND,

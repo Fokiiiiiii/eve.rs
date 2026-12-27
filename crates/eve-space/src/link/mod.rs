@@ -53,8 +53,9 @@ use crate::weapons::{Aoe, Arc, Charge, CrystalWear, Spool, Turret};
 
 use crate::world::StructureStatus;
 use crate::wreck::WreckKind;
+pub use crate::wreck::ContainerAnchor;
 
-pub const PROTOCOL_VERSION: u16 = 129;
+pub const PROTOCOL_VERSION: u16 = 130;
 pub const COMMAND_APPROACH_BOOKMARK: u8 = 36;
 pub const COMMAND_DEPART_NPC_IF_NOT_TACKLED: u8 = 38;
 
@@ -210,6 +211,7 @@ pub struct WreckPlacement {
     pub is_empty: bool,
     /// The loot owner's fleet at placement, or zero for no fleet rights.
     pub loot_fleet_id: i64,
+    pub anchor: ContainerAnchor,
 }
 
 /// A deployable the host keeps a record of (a cynosural field, protocol 44): where it lies, whose it is and how long it lives from now. The simulation

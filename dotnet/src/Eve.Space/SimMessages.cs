@@ -1287,7 +1287,16 @@ public sealed record SimRespawn(ulong SessionId, SimShip Ship, IReadOnlyList<dou
 /// </summary>
 public sealed record SimPlaceWreck(
     SimSceneKey Scene, long WreckId, int GroupId, SimWreckKind Kind, IReadOnlyList<double> Position, IReadOnlyList<double> Direction, double Radius, long LauncherId, SimCredit Credit,
-    bool IsEmpty, long LootFleetId = 0) : SimMessage;
+    bool IsEmpty, long LootFleetId = 0, SimContainerAnchor Anchor = SimContainerAnchor.Unspecified) : SimMessage;
+
+public enum SimContainerAnchor : byte
+{
+    Unspecified,
+    Free,
+    Anchoring,
+    Anchored,
+    Unanchoring,
+}
 
 /// <summary>
 /// A can the host made (an item of its own) for cargo a pilot jettisons: the scene puts it <see cref="Distance"/> metres ahead of the pilot's ship (never nearer than fifty), tells

@@ -1,4 +1,5 @@
 use super::*;
+use crate::wreck::ContainerAnchor;
 
 impl Scene {
     /// Whether `observer` can see a wreck: it is in the same box of the grid (a wreck does not warp).
@@ -27,6 +28,9 @@ impl Scene {
     /// Present a wreck on a client timeline later than the scene state time.
     pub(crate) fn place_wreck_at(&mut self, wreck: Wreck, now: i64, stamp_now: i64) -> Vec<Out> {
         let id = wreck.id;
+        if wreck.anchor != ContainerAnchor::Unspecified && self.wrecks.contains_key(&id) {
+            return self.update_container_anchor(id, wreck.anchor, wreck.position, now);
+        }
         self.wreck_views.dirty.touch(id, wreck.position);
         if let Some(old) = self.wrecks.insert(id, wreck) {
             self.wreck_views.dirty.touch(id, old.position);
@@ -41,6 +45,46 @@ impl Scene {
                 Self::update(watcher, vec![added.clone()])
             })
             .collect()
+    }
+
+    fn update_container_anchor(&mut self, id: i64, anchor: ContainerAnchor, position: Vec3, now: i64) -> Vec<Out> {
+        let wreck = self.wrecks.get_mut(&id).expect("container exists");
+        if wreck.anchor == anchor {
+            return Vec::new();
+        }
+        let previous = std::mem::replace(&mut wreck.anchor, anchor);
+        let puller = if !anchor.allows_pull() { wreck.pull.map(|pull| pull.source_ship) } else { None };
+        let moved = !anchor.allows_pull() && previous.allows_pull() && wreck.position != position;
+        if moved {
+            self.wreck_views.dirty.touch(id, wreck.position);
+            wreck.position = position;
+            self.wreck_views.dirty.touch(id, position);
+        }
+        let mut out = puller.map_or_else(Vec::new, |source| self.tractor_release(id, source, now));
+        let stamp = self.next_stamp(now);
+        let mut actions = Vec::new();
+        if moved {
+            actions.push(payload::action(
+                stamp,
+                "SetBallPosition",
+                [crate::wire::id(id), real(position.x), real(position.y), real(position.z)],
+            ));
+        }
+        if previous.is_fixed() != anchor.is_fixed() {
+            actions.push(payload::slim_item_change(stamp, &self.wrecks[&id]));
+            actions.push(payload::action(
+                stamp,
+                "SetBallFree",
+                [crate::wire::id(id), crate::wire::int(i64::from(!anchor.is_fixed()))],
+            ));
+        }
+        if !actions.is_empty() {
+            out.extend(self.wreck_view_sessions()
+                .into_iter()
+                .filter(|observer| self.sees_wreck(*observer, id))
+                .map(|watcher| Self::update(watcher, actions.clone())));
+        }
+        out
     }
 
     /// The bound views that can see a wreck's place.
@@ -114,6 +158,7 @@ impl Scene {
             launcher_id: can.launcher_id,
             is_empty: true,
             rights_known: false,
+            anchor: ContainerAnchor::Unspecified,
             pull: None,
             velocity: eve_destiny::Vec3::ZERO,
             expires_at: now + crate::wreck::WRECK_LIFETIME,
@@ -156,6 +201,9 @@ impl Scene {
         now: i64,
     ) -> Vec<Out> {
         let Some(wreck) = self.wrecks.get_mut(&wreck_id) else { return Vec::new() };
+        if !wreck.anchor.allows_pull() {
+            return Vec::new();
+        }
         let [x, y, z] = position;
         self.wreck_views.dirty.touch(wreck_id, wreck.position);
         wreck.position = eve_destiny::Vec3::new(x, y, z);

@@ -1045,6 +1045,7 @@ fn a_kept_drone_scene_resumes_after_six_hours_without_moving_the_drone_or_duplic
         is_empty: true,
         rights_known: false,
         expires_at: returned_at,
+        anchor: crate::wreck::ContainerAnchor::Unspecified,
         pull: None,
         velocity: eve_destiny::Vec3::new(0.0, 0.0, 0.0),
     };
@@ -1484,6 +1485,7 @@ fn mining_and_salvage_orders_are_visible_on_the_drone_state() {
             launcher_id: 0,
             is_empty: false,
             rights_known: true,
+            anchor: crate::wreck::ContainerAnchor::Unspecified,
             pull: None,
             velocity: eve_destiny::Vec3::ZERO,
             expires_at: LATER + 60 * SECOND,
@@ -1823,6 +1825,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
             launcher_id: 0,
             is_empty: true,
             rights_known: true,
+            anchor: crate::wreck::ContainerAnchor::Unspecified,
             pull: None,
             velocity: eve_destiny::Vec3::ZERO,
             expires_at: LATER + 180 * SECOND,

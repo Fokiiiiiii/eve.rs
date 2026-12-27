@@ -1,6 +1,7 @@
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
+using Eve.Services.Dogma;
 using Eve.Ships;
 using Eve.Space;
 using Eve.Structures;
@@ -50,32 +51,243 @@ public sealed class ShipScoopingHostTests
     }
 
     [PgFact]
-    public async Task Scoop_checks_the_saved_secure_container_password_and_allows_the_matching_credential()
+    public async Task Scoop_never_recovers_a_legacy_anchored_secure_container_even_with_its_password()
     {
         await using var rig = await Rig.CreateAsync();
         rig.UseShipInventoryService();
-        var secureType = (await rig.Statics.TypesInGroupsAsync(["Secure Cargo Container"]))
-            .First(type => type.GroupId is 340 or 448);
-        var (session, bound, containerId, _, systemId, characterId, shipId) =
-            await MakeSpaceContainerAsync(rig, secureType.TypeId,
-                "{\"secureContainerState\":{\"anchored\":true,\"generalPassword\":\"secret\"}}", shipTypeId: 28606);
+        var (session, bound, container, _, system, _, _) = await MakeSpaceContainerAsync(rig, 3467,
+            "{\"secureContainerState\":{\"anchored\":true,\"generalPassword\":\"fixture-password\"}}", shipTypeId: 28606);
         Events.Of(session);
 
-        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.RegisteredCallAsync(
-            session, bound, "Scoop", new PyLong(containerId), new PyStr("wrong")));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container)));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container), new PyStr("wrong")));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container), new PyStr("fixture-password")));
 
-        Assert.Equal("ShpScoopSecureCC", denied.Error.UserErrorMessage);
-        Assert.Equal((systemId, CharacterShips.InSpaceFlag),
-            ((await rig.Items.GetAsync(containerId))!.LocationId, (await rig.Items.GetAsync(containerId))!.Flag));
+        var item = (await rig.Items.GetAsync(container))!;
+        Assert.Equal(((long)system, CharacterShips.InSpaceFlag), (item.LocationId, item.Flag));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(container));
         Assert.Empty(Events.Of(session));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveWreck>(), message => message.WreckId == container);
+    }
 
-        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(
-            session, bound, "Scoop", new PyLong(containerId), new PyStr("secret")));
+    [PgFact]
+    public async Task Anchor_uses_the_bound_dogma_effect_and_completes_at_the_type_delay()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        var (session, _, _, owner, ship) = await MakeSpacePilotAsync(rig);
+        var granted = (await rig.Ships.GrantAsync(owner, 3467, 1, singleton: true))!.Single().After;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveAsync(connection, transaction, granted.Id, ship, CharacterShips.CargoFlag);
+            await transaction.CommitAsync();
+        }
+        var container = granted.Id;
+        Assert.Equal(container, await rig.Containers.LaunchFromShipAsync(session, container, default));
+        Assert.Equal(SimContainerAnchor.Free, rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Anchor);
+        var now = rig.Now;
+        var delay = (long)Math.Ceiling(rig.Statics.Type(3467)!.Attributes[556]);
+        Assert.True(delay > 0);
 
-        var scooped = (await rig.Items.GetAsync(containerId))!;
-        Assert.Equal((characterId, shipId, CharacterShips.CargoFlag), (scooped.OwnerId, scooped.LocationId, scooped.Flag));
-        Assert.Null(await rig.SpaceItems.GetAsync(containerId));
-        Assert.Equal("OnItemChange", Assert.Single(Events.Of(session)).Name);
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
+        var pending = (await rig.SpaceItems.GetAsync(container))!;
+        Assert.Equal((ContainerAnchorState.Anchoring, now + delay), (pending.AnchorState, pending.AnchorCompletesAtMs));
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, session, container, 649));
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, session, container, 650));
+
+        rig.Now = pending.AnchorCompletesAtMs - 1;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(ContainerAnchorState.Anchoring, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
+
+        rig.Now++;
+        await rig.Scheduler.RunDueAsync();
+        var anchored = (await rig.SpaceItems.GetAsync(container))!;
+        Assert.Equal((ContainerAnchorState.Anchored, 0L), (anchored.AnchorState, anchored.AnchorCompletesAtMs));
+        Assert.Equal(SimContainerAnchor.Anchored, rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Anchor);
+    }
+
+    [PgFact]
+    public async Task Unanchor_uses_the_type_delay_then_allows_the_owner_to_scoop_with_contents_and_password()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        rig.UseShipInventoryService();
+        var (session, bound, container, _, _, owner, ship) = await MakeSpaceContainerAsync(rig, 3467, null, shipTypeId: 28606);
+        long child;
+        var passwordRevision = Guid.NewGuid();
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            child = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, owner, container, CharacterShips.ContainerFlag, 5, Singleton: false));
+            await rig.Items.SetSecurePasswordAsync(connection, transaction,
+                container, 1, new byte[48], passwordRevision, true, default);
+            await transaction.CommitAsync();
+        }
+        Assert.True(await rig.Items.SetCustomNameAsync(container, "Field supplies"));
+        await AnchorCompletelyAsync(rig, session, container);
+        Assert.Equal("Field supplies", rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Kind.Name);
+
+        var now = rig.Now;
+        var attributes = rig.Statics.Type(3467)!.Attributes;
+        var delay = (long)Math.Ceiling(attributes.GetValueOrDefault(676, attributes[556]));
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 650)));
+        var pending = (await rig.SpaceItems.GetAsync(container))!;
+        Assert.Equal((ContainerAnchorState.Unanchoring, now + delay), (pending.AnchorState, pending.AnchorCompletesAtMs));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container)));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(container));
+
+        rig.Now = now + delay;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(ContainerAnchorState.Free, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
+        Assert.Equal(SimContainerAnchor.Free, rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Anchor);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+        Assert.True(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid> { passwordRevision }, default));
+
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, bound, "Scoop", new PyLong(container)));
+        Assert.Null(await rig.SpaceItems.GetAsync(container));
+        var recovered = (await rig.Items.GetAsync(container))!;
+        Assert.Equal((ship, "Field supplies"), (recovered.LocationId, recovered.CustomName));
+        Assert.Equal(container, (await rig.Items.GetAsync(child))!.LocationId);
+        Assert.False(await rig.Items.CanReadSecureContainerAsync(container, new HashSet<Guid>(), default));
+    }
+
+    [PgFact]
+    public async Task An_unrelated_pilot_cannot_anchor_unanchor_or_scoop_a_secure_container()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        rig.UseShipInventoryService();
+        var (owner, _, container, _, system, _, _) = await MakeSpaceContainerAsync(rig, 3467, null);
+        var (other, bound, otherSystem, _, _) = await MakeSpacePilotAsync(rig, account: 2);
+        Assert.Equal(system, otherSystem);
+
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, other, container, 649));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(other, bound, "Scoop", new PyLong(container)));
+        Assert.Equal(ContainerAnchorState.Legacy, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
+
+        await AnchorCompletelyAsync(rig, owner, container);
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, other, container, 650));
+        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(other, bound, "Scoop", new PyLong(container)));
+        Assert.Equal(ContainerAnchorState.Anchored, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
+    }
+
+    [PgFact]
+    public async Task A_pilot_may_anchor_a_container_owned_by_the_pilots_corporation()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        var (session, _, system, owner, ship) = await MakeSpacePilotAsync(rig);
+        var corporation = (await rig.Characters.GetAsync(owner))!.CorporationId;
+        var container = await MakeSpaceContainerItemAsync(rig, corporation, ship, system, 3467, null);
+        var position = (await rig.SpaceItems.GetAsync(container))!;
+        await rig.SpaceItems.SaveAsync(position with { CharacterId = 0, CorporationId = corporation });
+
+        await AnchorCompletelyAsync(rig, session, container);
+
+        Assert.Equal(corporation, (await rig.Items.GetAsync(container))!.OwnerId);
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 650)));
+    }
+
+    [PgFact]
+    public async Task Anchor_checks_the_client_configuration_range_and_the_type_effect()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        var (session, _, container, _, system, owner, ship) = await MakeSpaceContainerAsync(rig, 3467, null);
+        var plain = await MakeSpaceContainerItemAsync(rig, owner, ship, system, 3296, null);
+        rig.Sim.MeasureAnswer = 4999;
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, session, plain, 649));
+        rig.Sim.MeasureAnswer = 5000;
+        Assert.Same(PyNone.Instance, await ContainerEffectAsync(rig, session, container, 649));
+        Assert.Equal(ContainerAnchorState.Legacy, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
+        rig.Sim.MeasureAnswer = 4999;
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
+    }
+
+    [PgFact]
+    public async Task Anchoring_replaces_the_floating_expiry_and_refreshes_it_when_contents_change()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        var (session, _, container, _, _, owner, ship) = await MakeSpaceContainerAsync(rig, 3467, null);
+        var floatingExpiry = (await rig.SpaceItems.GetAsync(container))!.ExpiresAtMs;
+        var lifetime = (long)TimeSpan.FromDays(30).TotalMilliseconds;
+        await AnchorCompletelyAsync(rig, session, container);
+        Assert.Equal(rig.Now + lifetime, (await rig.SpaceItems.GetAsync(container))!.ExpiresAtMs);
+
+        rig.Now = floatingExpiry;
+        await rig.Containers.ExpireDueAsync(rig.Now);
+        var ore = (await rig.Ships.GrantAsync(owner, 34, 1, singleton: false))!.Single().After;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Items.MoveAsync(connection, transaction, ore.Id, ship, CharacterShips.CargoFlag);
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(ore.Id, await rig.Containers.MoveAsync(session, ore.Id, ship, container, 1, default));
+        var renewed = (await rig.SpaceItems.GetAsync(container))!.ExpiresAtMs;
+        Assert.Equal(rig.Now + lifetime, renewed);
+        await rig.Containers.ExpireDueAsync(renewed - 1);
+        Assert.NotNull(await rig.Items.GetAsync(ore.Id));
+        await rig.Containers.ExpireDueAsync(renewed);
+        Assert.Null(await rig.SpaceItems.GetAsync(container));
+        Assert.Null(await rig.Items.GetAsync(container));
+        Assert.Null(await rig.Items.GetAsync(ore.Id));
+    }
+
+    [PgFact]
+    public async Task A_pending_anchor_survives_a_host_restart_and_the_simulation_replays_the_final_state()
+    {
+        await using var rig = await Rig.CreateAsync();
+        RegisterContainerDogma(rig);
+        var (session, _, container, _, system, _, _) = await MakeSpaceContainerAsync(rig, 3467, null);
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
+        var pending = (await rig.SpaceItems.GetAsync(container))!;
+        rig.Containers.Dispose();
+
+        var reopened = new PgSpaceItemStore(rig.Source, rig.SpaceSchema);
+        var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, reopened,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
+            () => rig.Now, scheduler: scheduler, source: rig.Source);
+        rig.Sim.Lose();
+        rig.Sim.Heard.Clear();
+        await restarted.RestoreAsync(system);
+        Assert.Equal(SimContainerAnchor.Anchoring, rig.Sim.Heard.OfType<SimPlaceWreck>().Last(p => p.WreckId == container).Anchor);
+
+        rig.Now = pending.AnchorCompletesAtMs;
+        await scheduler.RunDueAsync();
+        Assert.Equal(ContainerAnchorState.Anchored, (await reopened.GetAsync(container))!.AnchorState);
+
+        rig.Sim.Lose();
+        rig.Sim.Heard.Clear();
+        await restarted.RestoreAsync(system);
+        var replayed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), p => p.WreckId == container);
+        Assert.Equal(SimContainerAnchor.Anchored, replayed.Anchor);
+        Assert.Equal(pending.Position, replayed.Position);
+    }
+
+    private static void RegisterContainerDogma(Rig rig) =>
+        rig.Registry.Register(new DogmaIMService(rig.Statics, rig.Ships, () => rig.Now,
+            (_, _, _, _, _, _) => ValueTask.FromResult<bool?>(null), space: rig.Space,
+            changeContainerAnchor: rig.Containers.ChangeContainerAnchorAsync));
+
+    private static async Task<PyValue> ContainerEffectAsync(Rig rig, ClientSession session, long container, int effect)
+    {
+        var result = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, "dogmaIM", "MachoBindObject",
+            Py.Tuple(new PyLong(session.GetInt("solarsystemid")!.Value), new PyInt(5)),
+            Py.Tuple(new PyStr("Activate"), Py.Tuple(new PyLong(container), new PyInt(effect)), PyNone.Instance)));
+        return result.Items[1];
+    }
+
+    private static async Task AnchorCompletelyAsync(Rig rig, ClientSession session, long container)
+    {
+        Assert.Equal(1, Events.Number(await ContainerEffectAsync(rig, session, container, 649)));
+        rig.Now = (await rig.SpaceItems.GetAsync(container))!.AnchorCompletesAtMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(ContainerAnchorState.Anchored, (await rig.SpaceItems.GetAsync(container))!.AnchorState);
     }
 
     [PgFact]
@@ -240,10 +452,10 @@ public sealed class ShipScoopingHostTests
     }
 
     private static async Task<(ClientSession Session, string Bound, int System, long Character, long Ship)> MakeSpacePilotAsync(
-        Rig rig, int shipTypeId = 587)
+        Rig rig, int shipTypeId = 587, int account = 1)
     {
-        var character = await rig.NewCharacterAsync("Scoop pilot", shipTypeId: shipTypeId);
-        var session = await rig.SessionAsync(character);
+        var character = await rig.NewCharacterAsync($"Scoop test {account}", account, shipTypeId);
+        var session = await rig.SessionAsync(character, account);
         var bound = await rig.BindShipAsync(session);
         Assert.Same(PyNone.Instance, await rig.ShipCallAsync(session, "Undock", bound,
             new PyLong(session.GetInt("shipid")!.Value), PyBool.False));

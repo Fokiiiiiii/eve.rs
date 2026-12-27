@@ -31,6 +31,14 @@ public sealed partial class DogmaIMService
     {
         var itemId = IdOf(call.Arg(0)) ?? 0;
         var effect = EffectOf(call);
+        if (effect is "649" or "650")
+        {
+            if (changeContainerAnchor is not null && BoundContextOf(call) is { LocationId: var location } &&
+                call.Session.GetInt("solarsystemid") == location &&
+                await changeContainerAnchor(call.Session, itemId, effect == "649", call.Cancellation))
+                return new PyInt(1);
+            return None;
+        }
         var target = IdOf(call.Arg(2)) ?? 0;
         var repeat = (int)Math.Clamp(IdOf(call.Arg(3)) ?? 1, 1, int.MaxValue);
         if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character &&

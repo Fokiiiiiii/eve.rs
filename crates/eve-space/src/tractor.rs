@@ -36,6 +36,7 @@ impl Scene {
     /// Whether a beam of `session` still has its target: a wreck or a can its pilot holds the lock on, within the module's `range` (and its grace).
     pub(crate) fn tractor_target_ok(&self, session: SessionId, wreck_id: i64, range: f64) -> bool {
         self.locked_by(session).contains(&wreck_id)
+            && self.wrecks.get(&wreck_id).is_some_and(|wreck| wreck.anchor.allows_pull())
             && self
                 .surface_distance_to_wreck(session, wreck_id)
                 .is_some_and(|apart| apart <= range + REACH_GRACE_METERS)
@@ -58,7 +59,7 @@ impl Scene {
         let Some(wreck) = self.wrecks.get_mut(&wreck_id) else {
             return Vec::new();
         };
-        if wreck.pull == Some(pull) {
+        if !wreck.anchor.allows_pull() || wreck.pull == Some(pull) {
             return Vec::new();
         }
         wreck.pull = Some(pull);

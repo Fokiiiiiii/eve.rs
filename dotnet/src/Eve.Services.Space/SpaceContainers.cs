@@ -91,6 +91,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     {
         (_sim, _ships, _items, _spaceItems, _cycles, _events, _statics, _space, _nowUnixMs, _log) = (sim, ships, items, spaceItems, cycles, events, statics, space, nowUnixMs, log);
         (_deployed, _scheduler, _source) = (deployed, scheduler, source);
+        _scheduler?.Register(ContainerAnchorJob, FinishContainerAnchorAsync);
         _ships.LockFittingDepotAsync = LockFittingDepotAsync;
         _startedAtMs = _nowUnixMs();
         _shipConfigurations = source is null ? null : new PgShipConfigurationStore(source, spaceItems.Schema);
@@ -360,8 +361,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     /// </summary>
     private async Task<bool?> MayPullAsync(long characterId, long wreckId, CancellationToken cancellationToken)
     {
-        if (await _items.GetAsync(wreckId, cancellationToken) is { } item &&
-            Eve.Structures.StructureUnanchorDrop.IsArtifact(item.CustomInfo))
+        var item = await _items.GetAsync(wreckId, cancellationToken);
+        if (item is not null && Eve.Structures.StructureUnanchorDrop.IsArtifact(item.CustomInfo))
         {
             return true;
         }
@@ -369,6 +370,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         {
             return null;
         }
+        if (item is not null && IsSecureContainerGroup(rights.GroupId) && ContainerState(rights, item) != ContainerAnchorState.Free)
+            return false;
         if (IsAbandoned(rights) || rights.CharacterId == characterId)
         {
             return true;
@@ -398,7 +401,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             {
                 continue;
             }
-            if (IsPosShipMaintenanceArray(container))
+            if (IsPosShipMaintenanceArray(container) || _statics.Type(container.TypeId) is { } type && IsSecureContainer(type))
                 continue;
             var rights = await _spaceItems.GetAsync(containerId, cancellationToken);
             if (!IsFreeWreckLoot(session, container) && !await MayTakeFromAsync(characterId, container, cancellationToken, rights))
@@ -501,7 +504,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         var targetFlag = toShip ? destinationFlag ?? CargoFlag
             : containerGroup is MobileDepotGroup or TractorGroup ? CargoFlag : ContainerFlag;
         switch (await _ships.MoveInSpaceAsync(characterId, itemId, sourceId, destinationId, quantity, targetFlag, cancellationToken,
-            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft,
+            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: ExtendAnchoredContainerLife(container, theft),
             authorizeMaintenanceArray: maintenanceArray ? (locked, connection, transaction, token) =>
                 AuthorizePosMaintenanceInventoryMoveAsync(session, locked, !toShip, connection, transaction, token) : null))
         {
@@ -615,7 +618,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 theft = await WreckTheftAsync(session, characterId, container, cancellationToken);
         }
         switch (await _ships.MoveAllInSpaceAsync(characterId, itemIds, sourceId, flag, cancellationToken, quantity,
-            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: theft))
+            personalSourceFlag: customs ? ItemFlags.Hangar : null, beforeCommit: ExtendAnchoredContainerLife(container, theft)))
         {
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);
@@ -959,7 +962,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     /// <summary>What is due to go by <paramref name="nowUnixMs"/> (the cans whose two hours are up, the wrecks) is taken out of the world with what is in it and out of space.</summary>
     internal async Task ExpireDueAsync(long nowUnixMs, CancellationToken cancellationToken = default)
     {
-        foreach (var due in await _spaceItems.DueAsync(nowUnixMs))
+        foreach (var due in await _spaceItems.DueAsync(nowUnixMs, cancellationToken))
         {
             // The extraction's durable job removes the complete moon field and publishes its asteroid removal wire.
             if (due.MoonExtractionId > 0)
@@ -967,6 +970,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (due.Kind == SpaceItemKind.CombatLogoffShip)
             {
                 await _space.ExpireCombatLogoffShipAsync(due);
+                continue;
+            }
+            if (IsSecureContainerGroup(due.GroupId) && _source is not null)
+            {
+                await ExpireSecureContainerAsync(due, nowUnixMs, cancellationToken);
                 continue;
             }
             await _ships.RemoveContainerAsync(due.ItemId, withContents: true);
@@ -1112,6 +1120,11 @@ private void OnReceived(SimMessage message)
                     continue;
                 if (item.GroupId is MobileDepotGroup or TractorGroup)
                     continue; // Restored by the deployed record, never as a wreck.
+                if (resourceIds is null && IsSecureContainerGroup(item.GroupId) && _source is not null)
+                {
+                    await PublishContainerAnchorAsync(item.ItemId, system, CancellationToken.None);
+                    continue;
+                }
                 // The placement cache survives scene eviction. Re-entry replays durable Homefront resources.
                 var replay = resourceIds is null && (item.GroupId == mutaniteGroup
                     || item.GroupId == WreckGroup && item.ExpiresAtMs == long.MaxValue);

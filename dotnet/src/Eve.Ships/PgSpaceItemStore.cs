@@ -14,19 +14,29 @@ public enum SpaceItemKind
     ForceField = 6,
 }
 
+public enum ContainerAnchorState
+{
+    Legacy = 0,
+    Free = 1,
+    Anchoring = 2,
+    Anchored = 3,
+    Unanchoring = 4,
+}
+
 /// <summary>A durable space item: its pose and ownership live here, while its inventory item and contents stay in the inventory store.</summary>
 public sealed record SpaceItem(
     long ItemId, int SolarSystemId, IReadOnlyList<double> Position, IReadOnlyList<double> Direction, double Radius, int GroupId, long LauncherId,
     long CharacterId, long CorporationId, long AllianceId, long WarFactionId, long ExpiresAtMs,
     long MoonExtractionId = 0, long MoonId = 0, long MoonStructureId = 0, long MoonOwnerCorporationId = 0, int MoonRockOrdinal = 0, int MoonGraphicId = 0,
-    SpaceItemKind Kind = SpaceItemKind.ContainerOrWreck, long SourceContainerId = 0, long LootFleetId = 0, long ReplenishAtMs = 0);
+    SpaceItemKind Kind = SpaceItemKind.ContainerOrWreck, long SourceContainerId = 0, long LootFleetId = 0, long ReplenishAtMs = 0,
+    ContainerAnchorState AnchorState = ContainerAnchorState.Legacy, long AnchorCompletesAtMs = 0);
 
 /// <summary>What lies in space as items, in PostgreSQL, in the module's own schema (<c>space</c> unless told otherwise).</summary>
 public sealed class PgSpaceItemStore
 {
     public const string DefaultSchema = "space";
 
-    private const string Columns = "item_id, solar_system_id, x, y, z, dx, dy, dz, radius, group_id, launcher_id, character_id, corporation_id, alliance_id, war_faction_id, expires_at_ms, moon_extraction_id, moon_id, moon_structure_id, moon_owner_corporation_id, moon_rock_ordinal, moon_graphic_id, kind, source_container_id, loot_fleet_id, replenish_at_ms";
+    private const string Columns = "item_id, solar_system_id, x, y, z, dx, dy, dz, radius, group_id, launcher_id, character_id, corporation_id, alliance_id, war_faction_id, expires_at_ms, moon_extraction_id, moon_id, moon_structure_id, moon_owner_corporation_id, moon_rock_ordinal, moon_graphic_id, kind, source_container_id, loot_fleet_id, replenish_at_ms, anchor_state, anchor_completes_at_ms";
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -53,7 +63,8 @@ public sealed class PgSpaceItemStore
     private static SpaceItem Read(NpgsqlDataReader r) => new(
         r.GetInt64(0), r.GetInt32(1), [r.GetDouble(2), r.GetDouble(3), r.GetDouble(4)], [r.GetDouble(5), r.GetDouble(6), r.GetDouble(7)], r.GetDouble(8), r.GetInt32(9), r.GetInt64(10),
         r.GetInt64(11), r.GetInt64(12), r.GetInt64(13), r.GetInt64(14), r.GetInt64(15), r.GetInt64(16), r.GetInt64(17), r.GetInt64(18), r.GetInt64(19),
-        r.GetInt32(20), r.GetInt32(21), (SpaceItemKind)r.GetInt32(22), r.GetInt64(23), r.GetInt64(24), r.GetInt64(25));
+        r.GetInt32(20), r.GetInt32(21), (SpaceItemKind)r.GetInt32(22), r.GetInt64(23), r.GetInt64(24), r.GetInt64(25),
+        (ContainerAnchorState)r.GetInt32(26), r.GetInt64(27));
 
     /// <summary>Records where an item lies (a second record of the same item replaces the first).</summary>
     public async Task SaveAsync(SpaceItem item, CancellationToken cancellationToken = default)
@@ -68,7 +79,7 @@ public sealed class PgSpaceItemStore
     {
         await using var command = new NpgsqlCommand(
             $"""
-            INSERT INTO {_schema}.space_items ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
+            INSERT INTO {_schema}.space_items ({Columns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
             ON CONFLICT (item_id) DO UPDATE SET
                 solar_system_id = EXCLUDED.solar_system_id, x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, dx = EXCLUDED.dx, dy = EXCLUDED.dy, dz = EXCLUDED.dz,
                 radius = EXCLUDED.radius, group_id = EXCLUDED.group_id, launcher_id = EXCLUDED.launcher_id, character_id = EXCLUDED.character_id,
@@ -84,10 +95,34 @@ public sealed class PgSpaceItemStore
             item.ItemId, item.SolarSystemId, item.Position[0], item.Position[1], item.Position[2], item.Direction[0], item.Direction[1], item.Direction[2], item.Radius, item.GroupId,
             item.LauncherId, item.CharacterId, item.CorporationId, item.AllianceId, item.WarFactionId, item.ExpiresAtMs,
             item.MoonExtractionId, item.MoonId, item.MoonStructureId, item.MoonOwnerCorporationId, item.MoonRockOrdinal, item.MoonGraphicId, (int)item.Kind, item.SourceContainerId, item.LootFleetId, item.ReplenishAtMs,
+            (int)item.AnchorState, item.AnchorCompletesAtMs,
         })
         {
             command.Parameters.Add(new NpgsqlParameter { Value = value });
         }
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Updates anchoring while the caller holds the inventory item row lock.</summary>
+    public async Task SetContainerAnchorStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long itemId,
+        ContainerAnchorState state, long completesAtMs, long expiresAtMs, IReadOnlyList<double> position,
+        CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction, $"""
+            UPDATE {_schema}.space_items
+            SET anchor_state = $2, anchor_completes_at_ms = $3, expires_at_ms = $4, x = $5, y = $6, z = $7
+            WHERE item_id = $1
+            """, itemId, (int)state, completesAtMs, expiresAtMs, position[0], position[1], position[2]);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task RefreshAnchoredContainerExpiryAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long itemId, long expiresAtMs, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction, $"""
+            UPDATE {_schema}.space_items SET expires_at_ms = GREATEST(expires_at_ms, $2)
+            WHERE item_id = $1 AND anchor_state = $3
+            """, itemId, expiresAtMs, (int)ContainerAnchorState.Anchored);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

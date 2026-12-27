@@ -87,13 +87,15 @@ public sealed partial class SpaceContainers
             return;
         }
 
-        if (IsSecureContainer(type))
-        {
-            var secureState = SecureContainerStateOf(item.CustomInfo);
-            if (secureState.Anchored && secureState.Password.Length > 0 &&
-                !StringComparer.Ordinal.Equals(secureState.Password, password ?? string.Empty))
-                throw MachoErrors.ThrowUserError("ShpScoopSecureCC");
-        }
+        var secure = IsSecureContainer(type);
+        bool MayScoopSecureContainer(Item current, SpaceItem position, long corporationId) =>
+            current.TypeId == item.TypeId && position.GroupId == type.GroupId &&
+            MayHandleContainer(current, position, characterId, corporationId) &&
+            ContainerState(position, current) == ContainerAnchorState.Free &&
+            ContainerRemainsInSpace(position, ContainerAnchorState.Free, _nowUnixMs());
+        if (secure && (await _ships.CharacterAsync(characterId, cancellationToken) is not { } ownerPilot ||
+            !MayScoopSecureContainer(item, spaceItem, ownerPilot.CorporationId)))
+            return;
 
         await MeasureForScoopAsync(session, itemId, item.TypeId, cancellationToken);
         // The client opens scoopable cans and wrecks at the same 2,500 m range. The common opener also proves the item is in the active scene.
@@ -108,8 +110,10 @@ public sealed partial class SpaceContainers
             {
                 _sim.RemoveWreck(itemId, 0);
                 return Task.FromResult(true);
-            }, cancellationToken: cancellationToken);
-        await CompleteScoopAsync(session, characterId, result, itemId);
+            }, cancellationToken: cancellationToken,
+            authorizeContainerScoop: secure ? MayScoopSecureContainer : null);
+        if (!secure || result is not NothingHappened)
+            await CompleteScoopAsync(session, characterId, result, itemId);
     }
 
     private async Task ScoopMobileStorageAsync(ClientSession session, Item item, SpaceItem spaceItem, int destinationFlag,
@@ -229,40 +233,34 @@ public sealed partial class SpaceContainers
         }
     }
 
-    private static bool IsSecureContainer(TypeDef type) => type.GroupId is 340 or 448;
+    private static bool IsSecureContainer(TypeDef type) => IsSecureContainerGroup(type.GroupId);
 
-    private static (bool Anchored, string Password) SecureContainerStateOf(string? customInfo)
+    private static bool IsSecureContainerGroup(int groupId) => groupId is 340 or 448;
+
+    private static bool HasLegacyContainerAnchor(string? customInfo)
     {
         if (string.IsNullOrWhiteSpace(customInfo))
-            return (false, string.Empty);
+            return false;
         try
         {
             using var document = JsonDocument.Parse(customInfo);
             if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return (false, string.Empty);
+                return false;
             var root = document.RootElement;
             var stored = Property(root, "secureContainerState");
             var secure = Property(root, "secureContainer");
             var cargo = Property(root, "cargoContainer");
             var state = Property(root, "state");
-            var anchored = Boolean(Property(stored, "anchored")) ??
+            return Boolean(Property(stored, "anchored")) ??
                 IsAnchorState(Property(stored, "anchorState")) ??
                 Boolean(Property(root, "anchored")) ?? Boolean(Property(root, "isAnchored")) ??
                 Boolean(Property(state, "anchored")) ?? Boolean(Property(secure, "anchored")) ??
                 Boolean(Property(cargo, "anchored")) ?? IsAnchorState(Property(root, "anchorState")) ??
                 IsAnchorState(Property(secure, "anchorState")) ?? IsAnchorState(Property(cargo, "anchorState")) ?? false;
-            var password = Text(Property(stored, "generalPassword")) ??
-                Text(Property(root, "secureContainerPassword")) ?? Text(Property(root, "containerPassword")) ??
-                Text(Property(root, "scoopPassword")) ?? Text(Property(root, "generalPassword")) ??
-                Text(Property(root, "password")) ?? Text(Property(secure, "password")) ??
-                Text(Property(secure, "generalPassword")) ?? Text(Property(cargo, "password")) ??
-                Text(Property(cargo, "generalPassword")) ?? Text(Property(state, "password")) ??
-                Text(Property(state, "generalPassword")) ?? string.Empty;
-            return (anchored, password.Length <= 50 ? password : password[..50]);
         }
         catch (JsonException)
         {
-            return (false, string.Empty);
+            return false;
         }
     }
 
@@ -291,8 +289,6 @@ public sealed partial class SpaceContainers
             _ => null,
         }
         : null;
-
-    private static string? Text(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private bool IsScoopableCargoContainer(TypeDef type) => type.GroupId is CanGroup or WreckGroup or 340 or 448 or 649
         || _statics.GroupName(type.GroupId).Equals("Freight Container", StringComparison.OrdinalIgnoreCase);

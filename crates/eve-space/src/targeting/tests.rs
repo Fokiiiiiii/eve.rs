@@ -1076,6 +1076,7 @@ fn insert_wreck(scene: &mut Scene, id: i64, group_id: i32, type_id: i32, positio
             launcher_id: 1_000_001,
             is_empty: true,
             rights_known: false,
+            anchor: crate::wreck::ContainerAnchor::Unspecified,
             pull: None,
             velocity: eve_destiny::Vec3::ZERO,
             expires_at: i64::MAX,

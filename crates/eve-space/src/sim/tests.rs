@@ -716,6 +716,7 @@ fn abyssal_rebind_combat_death_loot_return_cleanup_retires_only_scene_projectile
         credit: crate::death::Credit { character_id: player_ship_id + 1, ..Default::default() },
         is_empty: false,
         loot_fleet_id: 0,
+        anchor: crate::link::ContainerAnchor::Unspecified,
     };
     let loot_request = Message::EnsureAbyssalLootContainer {
         request_id: 9,
@@ -801,6 +802,7 @@ fn abyssal_confirmed_loot_upsert_preserves_live_state_and_does_not_resurrect_rem
         credit: crate::death::Credit { character_id: 140_000_001, ..Default::default() },
         is_empty: false,
         loot_fleet_id: 0,
+        anchor: crate::link::ContainerAnchor::Unspecified,
     };
     let request = Message::EnsureAbyssalLootContainer {
         request_id: 1,
@@ -3395,6 +3397,7 @@ fn wreck_placement(system: i32, id: i64, at: [f64; 3]) -> Message {
         },
         is_empty: false,
         loot_fleet_id: 0,
+        anchor: crate::link::ContainerAnchor::Unspecified,
     }))
 }
 
@@ -3946,6 +3949,67 @@ fn maintenance_distance_measures_own_and_unpiloted_hulls() {
     assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
     scene.leave(SESSION + 1, crate::scene::Departure::Ejected, NOON).unwrap();
     assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
+}
+
+#[test]
+fn secure_container_anchor_stops_movement_and_survives_a_fresh_scene() {
+    use crate::link::ContainerAnchor;
+
+    let mut sim = undocked();
+    sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    let scene_key = SceneKey::solar_system(SYSTEM);
+    let position = sim.scenes[&scene_key].pilots[&SESSION].ship.position;
+    let id = 1_990_000_124;
+    let Message::PlaceWreck(mut placement) = wreck_placement(SYSTEM, id, [position.x, position.y, position.z])
+    else {
+        unreachable!()
+    };
+    placement.group_id = 340;
+    placement.kind.type_id = 3467;
+    placement.kind.name = "Small Secure Container".into();
+    placement.anchor = ContainerAnchor::Free;
+    sim.handle(Message::PlaceWreck(placement.clone()), NOON).unwrap();
+    assert!(sim.scenes[&scene_key].wreck(id).unwrap().ball().is_free_ball());
+
+    let scene = sim.scenes.get_mut(&scene_key).unwrap();
+    assert!(!scene.tractor_pull(SESSION, id, 500.0, 100.0, NOON).is_empty());
+    placement.anchor = ContainerAnchor::Anchoring;
+    sim.handle(Message::PlaceWreck(placement.clone()), NOON + SECOND).unwrap();
+    let pending = sim.scenes[&scene_key].wreck(id).unwrap();
+    assert!(pending.ball().is_free_ball());
+    assert!(pending.pull.is_none());
+
+    placement.anchor = ContainerAnchor::Anchored;
+    let anchored = sim.handle(Message::PlaceWreck(placement.clone()), NOON + 2 * SECOND).unwrap();
+    assert!(anchored.iter()
+        .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+        .flat_map(destiny_actions)
+        .any(|(name, _)| name == "SetBallFree"));
+    let scene = sim.scenes.get_mut(&scene_key).unwrap();
+    assert!(!scene.wreck(id).unwrap().ball().is_free_ball());
+    assert!(scene.tractor_pull(SESSION, id, 500.0, 100.0, NOON + 2 * SECOND).is_empty());
+    assert!(scene.move_tractored_wreck(id, [position.x + 500.0, position.y, position.z], true, NOON + 2 * SECOND).is_empty());
+    assert_eq!(scene.wreck(id).unwrap().position, position);
+
+    let mut restarted = undocked();
+    restarted.handle(Message::PlaceWreck(placement.clone()), NOON).unwrap();
+    let restored = restarted.scenes[&scene_key].wreck(id).unwrap();
+    assert!(!restored.ball().is_free_ball());
+    assert!(restored.slim_entries().contains(&("isAnchored", crate::wire::int(1))));
+    let arrival = restarted.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+    assert!(names(&arrival).iter().any(|name| name == "DoDestinyUpdate"));
+
+    placement.anchor = ContainerAnchor::Unanchoring;
+    sim.handle(Message::PlaceWreck(placement.clone()), NOON + 3 * SECOND).unwrap();
+    assert!(!sim.scenes[&scene_key].wreck(id).unwrap().ball().is_free_ball());
+
+    placement.anchor = ContainerAnchor::Free;
+    let free = sim.handle(Message::PlaceWreck(placement), NOON + 4 * SECOND).unwrap();
+    assert!(free.iter()
+        .filter(|message| matches!(message, Message::Notify { name, .. } if name == "DoDestinyUpdate"))
+        .flat_map(destiny_actions)
+        .any(|(name, _)| name == "SetBallFree"));
+    assert!(sim.scenes[&scene_key].wreck(id).unwrap().ball().is_free_ball());
 }
 
 #[test]

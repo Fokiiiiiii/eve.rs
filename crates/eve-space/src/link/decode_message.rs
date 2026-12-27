@@ -35,6 +35,21 @@ fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
         1 => true,
         _ => return Err(DecodeError::BadValue("is_empty")),
     };
+    let loot_fleet_id = r.i64()?;
+    let anchor = if r.data.is_empty() {
+        ContainerAnchor::Unspecified
+    } else {
+        if !matches!(group_id, 340 | 448) || scene.instance_id != 0 {
+            return Err(DecodeError::BadValue("container anchor state"));
+        }
+        match r.u8()? {
+            1 => ContainerAnchor::Free,
+            2 => ContainerAnchor::Anchoring,
+            3 => ContainerAnchor::Anchored,
+            4 => ContainerAnchor::Unanchoring,
+            _ => return Err(DecodeError::BadValue("container anchor state")),
+        }
+    };
     Ok(WreckPlacement {
         scene,
         wreck_id,
@@ -46,7 +61,8 @@ fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
         launcher_id,
         credit,
         is_empty,
-        loot_fleet_id: r.i64()?,
+        loot_fleet_id,
+        anchor,
     })
 }
 

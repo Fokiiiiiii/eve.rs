@@ -9,6 +9,7 @@ using Eve.Services;
 using Eve.Sde;
 using Eve.Ships;
 using Eve.Space;
+using Npgsql;
 using Xunit;
 
 namespace Eve.Host.Tests;

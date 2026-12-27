@@ -29,7 +29,7 @@ public partial class HostServerTests
     public async Task Mining_scan_returns_sorted_three_value_rows_over_host_wire()
     {
         var callbacks = new GameRpcCallbacks(ReadMiningScanResultsAsync: (_, _) =>
-            ValueTask.FromResult<IReadOnlyList<MiningScanResult>>(
+            ValueTask.FromResult<IReadOnlyList<MiningScanResult>?>(
                 [new(20, 34, 8, 5), new(10, 35, 9, 5)]));
         Start(gameRpcCallbacks: callbacks);
         var (front, open) = await OpenFrontAsync();

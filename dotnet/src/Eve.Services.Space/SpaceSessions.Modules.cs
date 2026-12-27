@@ -1112,7 +1112,8 @@ public sealed partial class SpaceSessions
         return snapshot;
     }
 
-    internal Task<ShipSnapshot?> ScanFittingAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
+    /// <summary>Reads the current fitting of the ship flown by this session for a scan.</summary>
+    public Task<ShipSnapshot?> ScanFittingAsync(ClientSession session, long shipId, CancellationToken cancellationToken) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) && pilot.ShipId == shipId &&
             pilot.CharacterId == session.CharacterId && ReferenceEquals(pilot.Session, session)
             ? FlownShipAsync(pilot, cancellationToken)

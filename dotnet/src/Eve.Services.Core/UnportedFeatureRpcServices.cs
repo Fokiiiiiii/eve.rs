@@ -179,7 +179,8 @@ public sealed partial class KeeperService(KeeperRpcCallbacks? callbacks = null)
 
 public sealed record MiningScanResult(long EntityId, long YieldTypeId, long RemainingQuantity, double Distance);
 
-public delegate ValueTask<IReadOnlyList<MiningScanResult>> ReadMiningScanResultsCallback(
+/// <summary>Returns null when the fitted scanner cannot report quantities, so the client can perform its basic scan.</summary>
+public delegate ValueTask<IReadOnlyList<MiningScanResult>?> ReadMiningScanResultsCallback(
     ClientSession session,
     CancellationToken cancellationToken);
 
@@ -192,6 +193,7 @@ public sealed partial class MiningScanMgrService(ReadMiningScanResultsCallback? 
         call.Cancellation.ThrowIfCancellationRequested();
         if (readResults is null) return new PyList([]);
         var results = await readResults(call.Session, call.Cancellation).ConfigureAwait(false);
+        if (results is null) return PyNone.Instance;
         return new PyList([.. results.OrderBy(result => result.Distance).ThenBy(result => result.EntityId)
             .Select(result => (PyValue)new PyList([WireInteger(result.EntityId), WireInteger(result.YieldTypeId), WireInteger(result.RemainingQuantity)]))]);
     }

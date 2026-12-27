@@ -814,6 +814,70 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Integrated_mining_scan_requires_an_online_chipset_and_returns_only_live_in_range_resources()
+    {
+        const int venture = 32880, chipset = 444, veldspar = 1230, iceType = 16262, cloudType = 30370, gasYieldType = 62399;
+        const double radius = 25;
+
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig, shipTypeId: venture);
+        var session = flying.Session;
+        var shipId = flying.Character.ShipId;
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var scanner = new Eve.Host.MiningScanRpcReadModel(rig.Space, rig.Items, rig.SpaceItems, rig.Statics);
+        rig.Registry.Register(new Eve.Services.Core.MiningScanMgrService(scanner.ReadAsync));
+
+        // The HUD scan has no target argument and does not require a target lock.
+        Task<PyValue> ScanAsync() => rig.WireCallAsync(session, "miningScanMgr", "perform_scan", []);
+        Assert.Same(PyNone.Instance, await ScanAsync());
+
+        long module;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            module = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(chipset, flying.Character.CharacterId, shipId, 21, 1, true));
+            await rig.Modules.SetAsync(connection, transaction, module, Eve.Dogma.ItemState.Offline);
+            await transaction.CommitAsync();
+        }
+        Assert.Same(PyNone.Instance, await ScanAsync());
+
+        var ore = await PlaceAsync(veldspar, 249_975, 87);
+        var ice = await PlaceAsync(iceType, 5_000, 8);
+        var gas = await PlaceAsync(cloudType, 4_000, 71);
+        var beyond = await PlaceAsync(veldspar, 249_976, 91);
+        var movedBeyond = await PlaceAsync(veldspar, 249_975, 30);
+        var depleted = await PlaceAsync(veldspar, 8_000, 2);
+        rig.Sim.PositionAnswers[movedBeyond] = [249_976, 0, 0];
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Modules.SetAsync(connection, transaction, module, Eve.Dogma.ItemState.Online);
+            await rig.Items.SetQuantityAsync(connection, transaction, ore, 42);
+            await rig.Items.SetQuantityAsync(connection, transaction, depleted, 0);
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(new PyList([Row(gas, gasYieldType, 71), Row(ice, iceType, 8), Row(ore, veldspar, 42)]),
+            await ScanAsync());
+        Assert.Equal(91L, (await rig.Items.GetAsync(beyond))!.Quantity);
+        Assert.Equal(0L, (await rig.Items.GetAsync(depleted))!.Quantity);
+
+        async Task<long> PlaceAsync(int typeId, double x, long quantity)
+        {
+            double[] position = [x, 0, 0];
+            var (rock, _) = await rig.Ships.CreateAsteroidAsync(typeId, system, 0, quantity, position, [1, 0, 0], radius, rig.SpaceItems);
+            rig.Sim.PositionAnswers[rock.Id] = position;
+            rig.Sim.PositionRadiusAnswers[rock.Id] = radius;
+            return rock.Id;
+        }
+
+        static PyList Row(long id, int typeId, int quantity) =>
+            new([InventoryWire.Id(id), new PyInt(typeId), new PyInt(quantity)]);
+    }
+
+    [PgFact]
     public async Task A_belt_whose_rocks_are_all_depleted_is_seeded_again_when_a_pilot_arrives()
     {
         await using var rig = await Rig.CreateAsync();

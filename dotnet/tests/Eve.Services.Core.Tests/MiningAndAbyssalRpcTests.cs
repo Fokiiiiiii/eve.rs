@@ -26,7 +26,7 @@ public sealed class MiningAndAbyssalRpcTests
         AbyssalSpawnReportRequest? receivedReport = null;
         var report = new PyDict([Field("from_backend", PyBool.True)]);
         var callbacks = new GameRpcCallbacks(
-            ReadMiningScanResultsAsync: (_, _) => ValueTask.FromResult<IReadOnlyList<MiningScanResult>>(
+            ReadMiningScanResultsAsync: (_, _) => ValueTask.FromResult<IReadOnlyList<MiningScanResult>?>(
                 [new(700, 123, 44, 8)]),
             AbyssalSpawnReportAsync: (request, _) =>
             {
@@ -55,7 +55,7 @@ public sealed class MiningAndAbyssalRpcTests
         {
             Assert.Same(session, actualSession);
             cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult<IReadOnlyList<MiningScanResult>>(
+            return ValueTask.FromResult<IReadOnlyList<MiningScanResult>?>(
             [
                 new(9, 200, 50, 5),
                 new(2, 101, 70, 5),
@@ -72,6 +72,19 @@ public sealed class MiningAndAbyssalRpcTests
 
         var unwired = (IService)new MiningScanMgrService();
         Assert.Empty(Assert.IsType<PyList>(await unwired.CallAsync(Call("perform_scan"))).Items);
+    }
+
+    [Fact]
+    public async Task Mining_scan_distinguishes_basic_scan_fallback_from_an_empty_quantity_scan()
+    {
+        var session = new ClientSession { CharacterId = 42 };
+        var fallback = (IService)new MiningScanMgrService((_, _) =>
+            ValueTask.FromResult<IReadOnlyList<MiningScanResult>?>(null));
+        var empty = (IService)new MiningScanMgrService((_, _) =>
+            ValueTask.FromResult<IReadOnlyList<MiningScanResult>?>([]));
+
+        Assert.Same(PyNone.Instance, await fallback.CallAsync(Call("perform_scan", session)));
+        Assert.Empty(Assert.IsType<PyList>(await empty.CallAsync(Call("perform_scan", session))).Items);
     }
 
     [Fact]

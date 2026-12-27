@@ -76,60 +76,89 @@ public sealed partial class DogmaIMService
         CancellationToken cancellationToken, long? sourceOwnerId = null)
     {
         var accepted = false;
-        foreach (var plan in await ships.PlanReloadsAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken,
-            sourceOwnerId: sourceOwnerId))
+        var plans = await ships.PlanReloadsAsync(characterId, shipId, moduleIds, chargeItemIds, ammoLocationId, cancellationToken,
+            sourceOwnerId: sourceOwnerId);
+        foreach (var group in plans.GroupBy(plan => plan.BankModuleIds.Count == 0 ? plan.ModuleId : plan.BankModuleIds[0]))
         {
-            if (plan.ReloadMs <= 0)
-            {
-                accepted |= await ReloadAsync(session, characterId, plan, null, CancellationToken.None);
-            }
-            else
-            {
-                accepted |= StartReload(session, characterId, plan);
-            }
+            accepted |= await QueueReloadAsync(session, characterId, group.ToArray());
         }
         return accepted;
     }
 
-    /// <summary>The client is told the module is reloading until a moment and that a charge is being loaded; the rounds move when the time has run.</summary>
-    private bool StartReload(ClientSession session, long characterId, ReloadPlan plan, bool automatic = false)
+    private async Task<bool> QueueReloadAsync(ClientSession session, long characterId, ReloadPlan[] plans, bool automatic = false)
     {
-        if (!_reloads.TryAdd(plan.ModuleId, plan))
+        IReadOnlyList<long> ids = plans[0].BankModuleIds.Count == 0 ? [plans[0].ModuleId] : plans[0].BankModuleIds;
+        lock (_reloads)
         {
-            return false; // it is waiting for one already
+            if (ids.Any(_reloads.ContainsKey))
+                return false;
+            foreach (var id in ids)
+                _reloads[id] = plans[0];
         }
+
+        async Task<bool> CompleteAsync(long? readyAt)
+        {
+            var changed = false;
+            try
+            {
+                // Finish each adjustment on the charge lane before the next member measures the remaining stacks.
+                foreach (var plan in plans)
+                    changed |= await ReloadAsync(session, characterId, plan, CancellationToken.None, automatic).ConfigureAwait(false);
+                return changed;
+            }
+            finally
+            {
+                lock (_reloads)
+                {
+                    foreach (var id in ids)
+                        _reloads.TryRemove(id, out _);
+                }
+                if (readyAt is { } ready)
+                {
+                    var finished = Py.FileTimeFromUnixMs(nowUnixMs());
+                    Tell(() => session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList(
+                        plans.Select(plan => NextActivation(characterId, plan.ModuleId, finished, 0, ready)).ToArray())));
+                }
+            }
+        }
+
+        var delay = automatic && plans.All(plan => plan.SourceItemIds.Count == 0) ? 0 : plans.Max(plan => plan.ReloadMs);
+        if (delay <= 0)
+            return await CompleteAsync(null);
+
         var now = Py.FileTimeFromUnixMs(nowUnixMs());
-        var readyAt = Py.FileTimeFromUnixMs(nowUnixMs() + plan.ReloadMs);
+        var ready = Py.FileTimeFromUnixMs(nowUnixMs() + delay);
         Tell(() =>
         {
-            session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([NextActivation(characterId, plan.ModuleId, now, readyAt, 0)]));
-            session.SendNotification("OnChargeBeingLoadedToModule", "charid", new PyList([InventoryWire.Id(plan.ModuleId)]), new PyInt(plan.ChargeTypeId), new PyInt(plan.ReloadMs));
+            foreach (var plan in plans)
+            {
+                session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([NextActivation(characterId, plan.ModuleId, now, ready, 0)]));
+                session.SendNotification("OnChargeBeingLoadedToModule", "charid", new PyList([InventoryWire.Id(plan.ModuleId)]), new PyInt(plan.ChargeTypeId), new PyInt(delay));
+            }
         });
-        // the wait starts as the client is told of it, not when a thread is free to start it (LocalTimers makes the wait in Set)
-        _timers.Set($"dogma.reload:{plan.ModuleId}", TimeSpan.FromMilliseconds(plan.ReloadMs), async () =>
+        _timers.Set($"dogma.reload:{ids[0]}", TimeSpan.FromMilliseconds(delay), async () =>
         {
             try
             {
-                _reloads.TryRemove(plan.ModuleId, out _);
-                await ReloadAsync(session, characterId, plan, readyAt, CancellationToken.None, automatic).ConfigureAwait(false);
+                await CompleteAsync(ready).ConfigureAwait(false);
             }
             catch (Exception error)
             {
-                _reloads.TryRemove(plan.ModuleId, out _);
-                log?.Invoke($"the reload of module {plan.ModuleId} could not be done: {error.Message}");
+                log?.Invoke($"the reload of module {ids[0]} could not be done: {error.Message}");
             }
         });
         return true;
     }
 
     /// <summary>
-    /// The rounds move from the hold into the module and the client is told what changed, last that the module is ready (<paramref name="readyAt"/>: the moment it was told).
+    /// The rounds move from the hold into the module and the client is told what changed.
     /// A gun that runs is given what the simulation adds to the rounds it has; one the hold could not give all of gives the rest back.
     /// </summary>
-    private async Task<bool> ReloadAsync(ClientSession session, long characterId, ReloadPlan plan, long? readyAt, CancellationToken cancellationToken, bool automatic = false)
+    private async Task<bool> ReloadAsync(ClientSession session, long characterId, ReloadPlan plan, CancellationToken cancellationToken, bool automatic = false)
     {
         ShipOutcome outcome = new NothingHappened();
         var answered = false;
+        var adjusted = GunRounds.Idle;
         try
         {
             if (plan.SourceLocationId is { } sourceLocationId && sourceLocationId != plan.ShipId
@@ -146,7 +175,11 @@ public sealed partial class DogmaIMService
                     : await rounds.AdjustAsync(
                         session, plan.ModuleId, plan.ChargeTypeId,
                         new RoundsChange.Add(room.Capacity, room.Available, await ships.CrystalWearForReloadAsync(characterId, plan, cancellationToken)),
-                        gun => ships.CompleteReloadAsync(characterId, plan, gun, cancellationToken), cancellationToken);
+                        gun =>
+                        {
+                            adjusted = gun;
+                            return ships.CompleteReloadAsync(characterId, plan, gun, cancellationToken);
+                        }, cancellationToken);
             }
         }
         catch (Exception error) when (error is not OperationCanceledException)
@@ -156,19 +189,14 @@ public sealed partial class DogmaIMService
         finally
         {
             Tell(() => TellAmmo(session, characterId, outcome));
-            if (outcome is Reloaded { Shortfall: > 0 } lacking)
-            {
-                rounds?.GiveBack(session, plan.ModuleId, lacking.Shortfall);
-            }
+            var shortfall = outcome is Reloaded settled ? settled.Shortfall
+                : adjusted.Running ? adjusted.After - adjusted.Before : 0;
+            if (shortfall > 0)
+                rounds?.GiveBack(session, plan.ModuleId, shortfall);
             // a gun the simulation holds for its load is answered even when nothing came into it (FP-C8)
             if (automatic && !answered)
             {
                 await AnswerEmptyAsync(session, plan.ModuleId, CancellationToken.None).ConfigureAwait(false);
-            }
-            if (readyAt is { } ready)
-            {
-                Tell(() => session.SendNotification(
-                    "OnModuleAttributeChanges", "clientID", new PyList([NextActivation(characterId, plan.ModuleId, Py.FileTimeFromUnixMs(nowUnixMs()), 0, ready)])));
             }
         }
         if (outcome is Reloaded reloaded)
@@ -199,21 +227,17 @@ public sealed partial class DogmaIMService
     /// </summary>
     private async Task ReloadEmptiedGunAsync(SpentGun gun, CancellationToken cancellationToken)
     {
-        if (!_reloads.ContainsKey(gun.ModuleId)
-            && await ships.PlanReloadsAsync(gun.CharacterId, gun.ShipId, [gun.ModuleId], [], gun.ShipId, cancellationToken, gun.ChargeTypeId) is { } plans
-            && plans.FirstOrDefault(plan => plan.ModuleId == gun.ModuleId) is { } plan)
+        if (_reloads.ContainsKey(gun.ModuleId))
+            return;
+
+        var plans = await ships.PlanReloadsAsync(gun.CharacterId, gun.ShipId, [gun.ModuleId], [], gun.ShipId, cancellationToken, gun.ChargeTypeId);
+        if (plans.Count > 0)
         {
-            if (plan.ReloadMs <= 0)
-            {
-                await ReloadAsync(gun.Session, gun.CharacterId, plan, null, cancellationToken, automatic: true);
-            }
-            else
-            {
-                StartReload(gun.Session, gun.CharacterId, plan, automatic: true);
-            }
+            await QueueReloadAsync(gun.Session, gun.CharacterId, plans.ToArray(), automatic: true);
             return;
         }
-        await AnswerEmptyAsync(gun.Session, gun.ModuleId, cancellationToken);
+        if (!_reloads.ContainsKey(gun.ModuleId))
+            await AnswerEmptyAsync(gun.Session, gun.ModuleId, cancellationToken);
     }
 
     /// <summary>The simulation is told that the gun takes no rounds (a load of nothing): the gun that waited for them stops.</summary>

@@ -55,7 +55,10 @@ public sealed record ReloadPlan(
     int ReloadMs,
     long? SourceLocationId = null,
     long? SourceOwnerId = null,
-    int? SourceFlag = null);
+    int? SourceFlag = null)
+{
+    public IReadOnlyList<long> BankModuleIds { get; init; } = [];
+}
 
 /// <summary>
 /// A reload that was done: what the client is told, and the rounds the gun was given by the simulation that the hold could not give it

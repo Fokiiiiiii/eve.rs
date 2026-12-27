@@ -22,11 +22,11 @@ public class ReloadServiceTests
         public ValueTask DisposeAsync() => Rig.DisposeAsync();
     }
 
-    private static async Task<long> PutAsync(Rig rig, long owner, long place, int flag, int type, long quantity)
+    private static async Task<long> PutAsync(Rig rig, long owner, long place, int flag, int type, long quantity, bool singleton = false)
     {
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
-        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(type, owner, place, flag, quantity));
+        var id = await rig.Items.CreateAsync(connection, transaction, new NewItem(type, owner, place, flag, quantity, singleton));
         await transaction.CommitAsync();
         return id;
     }
@@ -260,6 +260,116 @@ public class ReloadServiceTests
         Assert.Contains(f.Rig.Rounds.Asked, asked => asked.StartsWith($"{f.Gun} {Antimatter} Add"));
         Assert.Equal((80L, 120L), (await InGunAsync(f) ?? 0, await HoldAsync(f)));
     }
+
+    [PgFact]
+    public Task A_weapon_bank_loads_to_capacity_from_a_single_named_stack() =>
+        LoadBankAsync(docked: false, first: 200, second: 0, loadedBefore: false, expected: 80, remaining: 40);
+
+    [PgFact]
+    public Task A_weapon_bank_splits_a_short_stack_evenly_and_leaves_the_remainder() =>
+        LoadBankAsync(docked: false, first: 15, second: 0, loadedBefore: false, expected: 7, remaining: 1);
+
+    [PgFact]
+    public Task A_weapon_bank_shares_rounds_across_both_named_stacks() =>
+        LoadBankAsync(docked: false, first: 3, second: 14, loadedBefore: false, expected: 8, remaining: 1);
+
+    [PgFact]
+    public Task Changing_the_charge_type_replaces_rounds_in_both_members_of_a_weapon_bank() =>
+        LoadBankAsync(docked: false, first: 21, second: 0, loadedBefore: true, expected: 10, remaining: 1);
+
+    [PgFact]
+    public Task A_docked_weapon_bank_uses_the_same_split() =>
+        LoadBankAsync(docked: true, first: 15, second: 0, loadedBefore: false, expected: 7, remaining: 1);
+
+    [PgFact]
+    public Task A_bank_that_runs_dry_reloads_both_members_once() =>
+        LoadBankAsync(docked: false, first: 9, second: 6, loadedBefore: false, expected: 7, remaining: 1, automatic: true);
+
+    private static async Task LoadBankAsync(bool docked, long first, long second, bool loadedBefore, long expected, long remaining,
+        bool automatic = false)
+    {
+        const int SlaveSlot = 27, Iron = 215;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: 587);
+        var gun = await PutAsync(rig, pilot.CharacterId, pilot.ShipId, Slot, RailgunI, 1, singleton: true);
+        var slave = await PutAsync(rig, pilot.CharacterId, pilot.ShipId, SlaveSlot, RailgunI, 1, singleton: true);
+        await rig.Ships.UpdateWeaponBanksAsync(pilot.ShipId, _ =>
+            new Dictionary<long, IReadOnlyList<long>> { [gun] = [slave] });
+
+        var place = docked ? Rig.Station : pilot.ShipId;
+        var flag = docked ? ItemFlags.Hangar : Cargo;
+        var firstId = await PutAsync(rig, pilot.CharacterId, place, flag, Antimatter, first);
+        var stacks = new List<PyValue> { new PyLong(firstId) };
+        if (second > 0)
+            stacks.Add(new PyLong(await PutAsync(rig, pilot.CharacterId, place, flag, Antimatter, second)));
+        var unselected = automatic ? 0 : await PutAsync(rig, pilot.CharacterId, place, flag, Antimatter, 100);
+        if (loadedBefore)
+        {
+            await PutAsync(rig, pilot.CharacterId, pilot.ShipId, Slot, Iron, 4);
+            await PutAsync(rig, pilot.CharacterId, pilot.ShipId, SlaveSlot, Iron, 6);
+        }
+        if (!docked)
+            Assert.NotNull((await rig.Ships.UndockAsync(pilot.CharacterId)).Moved);
+        var session = Rig.Session(pilot.CharacterId, station: docked ? Rig.Station : null);
+        session.Set("shipid", new PyLong(pilot.ShipId));
+        if (!docked)
+            session.Set("solarsystemid", new PyInt(System));
+        var oid = docked ? await rig.BindAsync(session) : await rig.BindInSpaceAsync(session, System);
+        Events.Of(session);
+
+        if (automatic)
+        {
+            rig.Rounds.RunDry(new SpentGun(session, pilot.CharacterId, pilot.ShipId, slave, Antimatter));
+            rig.Rounds.RunDry(new SpentGun(session, pilot.CharacterId, pilot.ShipId, gun, Antimatter));
+        }
+        else
+        {
+            Assert.Same(PyNone.Instance, await rig.CallAsync(session, "LoadAmmo", oid,
+                new PyLong(pilot.ShipId), new PyLong(gun), new PyList(stacks), new PyLong(place)));
+        }
+
+        var started = docked ? Events.Of(session) : await UntilAsync(session, 4);
+        Assert.Equal(new[] { gun, slave }, started.Where(e => e.Name == "OnChargeBeingLoadedToModule")
+            .SelectMany(e => ((PyList)e.Args[0]).Items).Select(Events.Number));
+        var changed = started.ToList();
+        if (!docked)
+        {
+            await WaitForAsync(() => rig.Timers.IsSet($"dogma.reload:{gun}"));
+            Assert.True(rig.Timers.IsSet($"dogma.reload:{gun}"));
+            Assert.Single(rig.Delay.Asked);
+            rig.Delay.Release();
+            var completed = new List<Events.Event>();
+            await WaitForAsync(() =>
+            {
+                completed.AddRange(Events.Of(session));
+                return ReadyMembers(completed).Count() >= 2;
+            });
+            Assert.Equal(new[] { gun, slave }, ReadyMembers(completed));
+            changed.AddRange(completed);
+            Assert.Equal(2, rig.Rounds.Asked.Count);
+        }
+
+        var ship = await rig.Items.InLocationAsync(pilot.ShipId, pilot.CharacterId);
+        foreach (var slot in new[] { Slot, SlaveSlot })
+        {
+            Assert.Equal(expected, Assert.Single(ship, item => item.TypeId == Antimatter && item.Flag == slot).Quantity);
+            Assert.DoesNotContain(ship, item => item.TypeId == Iron && item.Flag == slot);
+            Assert.Contains(changed.Where(e => e.Name == "OnModuleAttributeChanges").SelectMany(LinesOf),
+                line => line.Item is PyTuple tuple && Events.Number(tuple.Items[1]) == slot
+                    && line.Attribute == QuantityCharge && Events.Number(line.New) == expected);
+        }
+        var source = await rig.Items.InLocationAsync(place, pilot.CharacterId);
+        Assert.Equal(remaining, source.Where(item => item.TypeId == Antimatter && item.Flag == flag && item.Id != unselected).Sum(item => item.Quantity));
+        if (!automatic)
+            Assert.Equal(100, Assert.Single(source, item => item.Id == unselected).Quantity);
+        if (loadedBefore)
+            Assert.Equal(10, source.Where(item => item.TypeId == Iron && item.Flag == flag).Sum(item => item.Quantity));
+    }
+
+    private static IEnumerable<long> ReadyMembers(IEnumerable<Events.Event> events) =>
+        events.Where(e => e.Name == "OnModuleAttributeChanges").SelectMany(LinesOf)
+            .Where(line => line.Attribute == NextActivationTime && Events.Number(line.New) == 0)
+            .Select(line => Events.Number(line.Item));
 
     [PgFact]
     public async Task A_gun_that_runs_dry_with_nothing_of_its_kind_to_load_is_answered_with_no_rounds_so_that_it_stops()

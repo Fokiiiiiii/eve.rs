@@ -2174,7 +2174,7 @@ public class AllianceTests
             var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: schedulerSchema);
             var events = new Eve.Events.EventBus(rig.Source, scheduler, schema: eventsSchema);
             var relations = new Eve.Relations.RelationStore(rig.Source, scheduler, events, relationsSchema);
-            var (executor, executorCorp) = await Founder(rig, "War Executor", "INHEX");
+            var (executor, executorCorp) = await Founder(rig, "War Executor", "INHEX", money: 2_100_000_000m);
             var (leaver, leaverCorp) = await Founder(rig, "War Leaver", "INHLE");
             var (_, targetCorp) = await Founder(rig, "War Target", "INHTG");
             var alliance = await rig.Store.CreateAllianceAsync(executor, Request, "alliance-war-inheritance");
@@ -2417,7 +2417,7 @@ public class AllianceTests
             var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: schedulerSchema);
             var events = new Eve.Events.EventBus(rig.Source, scheduler, schema: eventsSchema);
             var relations = new Eve.Relations.RelationStore(rig.Source, scheduler, events, relationsSchema);
-            var (actor, executorCorp) = await Founder(rig, "Alliance War Executor", "ALLYWAR");
+            var (actor, executorCorp) = await Founder(rig, "Alliance War Executor", "ALLYWAR", money: 2_200_000_000m);
             var (_, targetCorp) = await Founder(rig, "Alliance War Target", "ALLYTGT");
             var alliance = await rig.Store.CreateAllianceAsync(actor, Request, "alliance-war");
             await using (var connection = await rig.Source.OpenConnectionAsync())

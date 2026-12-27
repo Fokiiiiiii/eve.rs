@@ -32,7 +32,8 @@ internal sealed class PersistenceSovHubGateway(
     private const string Systems = "systems";
     private const string Configuration = "hubUpgradeConfiguration";
     private const string Fuel = "hubReagents";
-    private const string FuelUpdated = "hubReagentsUpdatedMs";
+    private const string LegacyFuelUpdated = "hubReagentsUpdatedMs";
+    private const string FuelSettled = "hubReagentsSettledMs";
     private const string FuelRemainders = "hubReagentRemainders";
     private const string StartupPaid = "hubStartupPaid";
     private const string UpgradesUpdated = "hubUpgradesUpdatedMs";
@@ -45,7 +46,8 @@ internal sealed class PersistenceSovHubGateway(
         system.Remove(Configuration);
         system.Remove(UpgradesUpdated);
         system.Remove(Fuel);
-        system.Remove(FuelUpdated);
+        system.Remove(LegacyFuelUpdated);
+        system.Remove(FuelSettled);
         system.Remove(FuelRemainders);
         system.Remove(StartupPaid);
         system.Remove("workforceConfiguration");
@@ -150,6 +152,25 @@ internal sealed class PersistenceSovHubGateway(
             announceItems(request.CharacterId, changes);
         announceHub?.Invoke(request.CharacterId, request.Action, view);
         return new(200, State: view);
+    }
+
+    internal async Task InitializeFuelAccountingAsync()
+    {
+        var startedAt = now();
+        var initialized = false;
+        foreach (var (key, node) in cache.Read(Table, "/systems").Data as JsonObject ?? [])
+        {
+            if (node is not JsonObject system || Integer(system["infrastructureHubID"]) <= 0 ||
+                Integer(system[FuelSettled]) > 0 || (system[Fuel] is null && system[Configuration] is null))
+                continue;
+
+            // Old update times recorded deposits or configuration changes, before hourly upkeep was tracked.
+            if (!cache.Write(Table, $"/{Systems}/{key}/{FuelSettled}", JsonValue.Create(startedAt)).Success)
+                throw new InvalidOperationException($"Could not initialize sovereignty hub fuel accounting for system {key}.");
+            initialized = true;
+        }
+        if (initialized)
+            await cache.FlushTableAndWaitAsync(Table);
     }
 
     /// <summary>The types of the upgrades that run in a system: they are switched on and have their power, workforce and fuel.</summary>
@@ -383,7 +404,7 @@ internal sealed class PersistenceSovHubGateway(
                 Integer(node) is > 0 and <= uint.MaxValue and var amount)
                 fuel.Add(type, (uint)amount);
 
-        var last = Math.Max(Integer(system[FuelUpdated]), Integer(system[UpgradesUpdated]));
+        var last = Integer(system[FuelSettled]);
         at = Math.Max(at, last);
         var elapsed = last > 0 ? at - last : 0;
         var installed = (system[Configuration] as JsonArray ?? []).OfType<JsonObject>().ToArray();
@@ -448,7 +469,7 @@ internal sealed class PersistenceSovHubGateway(
                 if (remainders.Count != 0 && system[FuelRemainders] is null) system[FuelRemainders] = remainders;
                 if (paid.Count == 0) system.Remove(StartupPaid);
                 else system[StartupPaid] = new JsonArray(paid.Order().Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
-                system[FuelUpdated] = at;
+                system[FuelSettled] = at;
                 return new(hub, systemId, Integer(system["corporationID"]), Integer(system["allianceID"]),
                     upgrades, Integer(system[UpgradesUpdated]), fuel, at,
                     localPower, localWorkforce, power, workforce, allocatedPower, allocatedWorkforce);

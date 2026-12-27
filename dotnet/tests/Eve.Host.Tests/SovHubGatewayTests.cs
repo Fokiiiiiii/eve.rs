@@ -63,7 +63,7 @@ public sealed class SovHubGatewayTests
         var system = new JsonObject
         {
             ["hubReagents"] = new JsonObject { ["81143"] = 7, ["81144"] = 20 },
-            ["hubReagentsUpdatedMs"] = start,
+            ["hubReagentsSettledMs"] = start,
             ["hubUpgradeConfiguration"] = new JsonArray(
                 new JsonObject { ["typeID"] = type, ["online"] = true },
                 new JsonObject { ["typeID"] = dependent, ["online"] = true }),
@@ -93,6 +93,35 @@ public sealed class SovHubGatewayTests
         Assert.Equal(once.Fuel.OrderBy(pair => pair.Key), stepped.Fuel.OrderBy(pair => pair.Key));
         Assert.Equal(once.Upgrades, stepped.Upgrades);
         Assert.DoesNotContain(stepped.Upgrades, upgrade => upgrade.PowerState == 2);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1_000L)]
+    public void Legacy_fuel_timestamps_do_not_charge_upkeep_before_accounting_started(long? legacyTimestamp)
+    {
+        const int fuel = 81_143, upgrade = 81_615;
+        const long start = 1_800_000_000_000;
+        var definitions = new Dictionary<int, SovHubUpgradeDefinition>
+        {
+            [upgrade] = new(upgrade, 0, 0, fuel, 2, 0, "", 0, 0),
+        };
+        var system = new JsonObject
+        {
+            ["hubReagents"] = new JsonObject { ["81143"] = 5 },
+            ["hubUpgradesUpdatedMs"] = 1_000L,
+            ["hubUpgradeConfiguration"] = new JsonArray(new JsonObject { ["typeID"] = upgrade, ["online"] = true }),
+        };
+        if (legacyTimestamp is { } timestamp)
+            system["hubReagentsUpdatedMs"] = timestamp;
+
+        var initial = PersistenceSovHubGateway.SettleFuel(1, 2, system, definitions, 500, 0, 0, start);
+        Assert.Equal(5u, initial.Fuel[fuel]);
+        Assert.Equal(Eve.Services.Core.SovUpgradeBudget.PowerStateOnline, Assert.Single(initial.Upgrades).PowerState);
+
+        var reloaded = JsonNode.Parse(system.ToJsonString())!.AsObject();
+        var afterAnHour = PersistenceSovHubGateway.SettleFuel(1, 2, reloaded, definitions, 500, 0, 0, start + 3_600_000);
+        Assert.Equal(3u, afterAnHour.Fuel[fuel]);
     }
 
     [PgFact]

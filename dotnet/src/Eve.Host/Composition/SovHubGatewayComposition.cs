@@ -26,6 +26,7 @@ internal sealed partial class CharacterServicesComposition
             }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
         if (definitions.Count != 0)
         {
+            await persistence.InitializeFuelAccountingAsync();
             sovWriteOperations.HubGateway = persistence;
             sovereigntyReadModel.HubGateway = persistence;
         }

@@ -61,7 +61,7 @@ public sealed partial class CharacterHostTests
             }
 
             var sink = new MiningPacketSink();
-            var session = new ClientSession { CharacterId = character, UserId = 1, Sink = sink };
+            var session = new ClientSession { SessionId = 71, CharacterId = character, UserId = 1, Sink = sink };
             session.Set("stationid", new PyLong(rig.Station));
             session.Set("shipid", new PyLong(ship));
             rig.Sessions.Enter(character, session);

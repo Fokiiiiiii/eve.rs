@@ -68,7 +68,7 @@ public sealed class RepackagingHostWireTests
             long[] stackIds;
             long damagedModule;
             long cleanModule;
-            var damagedCondition = new ModuleCondition(8, 0, 1, false);
+            var damagedCondition = new ModuleCondition(0.5, 0, 1, false);
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {

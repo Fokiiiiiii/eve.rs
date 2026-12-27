@@ -3192,7 +3192,7 @@ public class CorporationProtocolTests
             var legacyInfo = Assert.Single(Assert.IsType<PyList>(await service.GetPublicWarInfo(
                 Call(attackerSession, "GetPublicWarInfo", new PyList([legacyRow.Values[0]])))).Items);
             Assert.Equal(PyValue.None, Field(legacyInfo, "warHQID"));
-            Assert.Equal(PyValue.None, Field(legacyInfo, "warHQ"));
+            Assert.Equal(new PyInt(legacyStructure), Field(legacyInfo, "warHQ"));
             Assert.Empty(Assert.IsType<PyList>(await service.GetWarsForStructure(
                 Call(attackerSession, "GetWarsForStructure", new PyInt(legacyStructure)))).Items);
         }

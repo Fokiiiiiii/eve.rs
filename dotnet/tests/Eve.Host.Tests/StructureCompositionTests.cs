@@ -1318,8 +1318,14 @@ public sealed class StructureCompositionTests : IAsyncLifetime
     private const int PharoluxBeacon = 35_840, SuppressionUpgrade = 81_619;
     private const long HubId = 1_000_200_001, ForeignCorporation = 98_000_002, OtherSystem = 30_000_001;
 
-    private async Task SeedSovereigntyAsync(NpgsqlDataSource source, bool suppressionOnline)
+    private async Task SeedSovereigntyAsync(NpgsqlDataSource source, bool suppressionOnline, long? legacyFuelUpdatedMs = null)
     {
+        var definition = (await PersistenceSovHubGateway.LoadDefinitionsAsync(new SdeReader(source)))[SuppressionUpgrade];
+        var reagents = new JsonObject
+        {
+            [definition.FuelTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture)] =
+                (long)definition.StartupFuel + 24L * definition.HourlyFuel + 1,
+        };
         await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
         await store.EnsureSchemaAsync();
         await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, "structure-composition-sov-" + _prefix);
@@ -1341,6 +1347,7 @@ public sealed class StructureCompositionTests : IAsyncLifetime
                 {
                     ["solarSystemID"] = Jita,
                     ["infrastructureHubID"] = HubId,
+                    ["hubReagents"] = reagents,
                     ["hubUpgradeConfiguration"] = new JsonArray(new JsonObject
                     {
                         ["itemID"] = 1,
@@ -1351,7 +1358,9 @@ public sealed class StructureCompositionTests : IAsyncLifetime
                 },
             },
         }).Success);
-        await cache.FlushTableAsync("sovereignty");
+        if (legacyFuelUpdatedMs is { } updatedAt)
+            Assert.True(cache.Write("sovereignty", $"/systems/{Jita}/hubReagentsUpdatedMs", JsonValue.Create(updatedAt)).Success);
+        await cache.FlushTableAndWaitAsync("sovereignty");
     }
 
     /// <summary>Puts a service of the structure online (since a time long past, so the jammer warm-up is over) or offline, in the structure tables.</summary>
@@ -1420,10 +1429,16 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         }
         finally { await host.ShutdownAsync(); }
 
-        await SeedSovereigntyAsync(source, suppressionOnline: true);
+        const long legacyTimestamp = 1_000;
+        await SeedSovereigntyAsync(source, suppressionOnline: true, legacyFuelUpdatedMs: legacyTimestamp);
         var restarted = await BuildWithSpaceServicesAsync();
         try
         {
+            await using var store = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+            var saved = Assert.IsType<JsonObject>(await store.ReadGroupEntityAsync("sovereignty", "systems",
+                Jita.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.True(Assert.IsAssignableFrom<JsonValue>(saved["hubReagentsSettledMs"]).GetValue<long>() > legacyTimestamp);
+
             // the upgrade is online on the next start: the warm-up is over, so the state is 0 (the jammer runs)
             var again = restarted.Registry.Lookup("beyonce") ?? throw new InvalidOperationException("beyonce is not registered after the restart");
             Assert.Equal(new PyLong(0), await again.CallAsync(Call(PilotIn(Jita, 1, Corporation, 405), "GetCynoJammerState", 2)));

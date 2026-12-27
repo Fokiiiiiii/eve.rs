@@ -832,10 +832,11 @@ public class SpaceContainerTests
         }
 
         rig.Sim.Say(new Eve.Space.SimArrived((ulong)flying.Session.SessionId, beltId, [1000, 2000, 3000]));
-        await Rig.UntilAsync(() => ores.All(ore => rig.Sim.Heard.OfType<Eve.Space.SimPlaceAsteroid>().Any(p => p.Name == ore)));
+        await rig.Space.QuiesceAsync();
 
         var placed = rig.Sim.Heard.OfType<Eve.Space.SimPlaceAsteroid>().Where(p => ores.Contains(p.Name)).ToList();
         Assert.Equal(ores.Count, placed.Count);
+        Assert.All(ores, ore => Assert.Contains(placed, rock => rock.Name == ore));
         Assert.DoesNotContain(placed, p => p.AsteroidId == depleted.Id);
     }
 

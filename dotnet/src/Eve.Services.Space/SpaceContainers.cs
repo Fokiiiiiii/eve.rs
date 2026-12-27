@@ -1001,8 +1001,8 @@ private void OnReceived(SimMessage message)
         }
         else if (message is SimArrived arrived)
         {
-            _ = SeedAsteroidBeltAsync(arrived);
-            _ = SeedGasCloudAsync(arrived);
+            var pending = Task.WhenAll(SeedAsteroidBeltAsync(arrived), SeedGasCloudAsync(arrived));
+            _space.Background(() => pending);
         }
         else if (message is SimStructureDamaged { Attack.State: 210 or 212 or 220 or 222 } damage)
         {
@@ -1088,9 +1088,8 @@ private void OnReceived(SimMessage message)
 
     private void SystemEntered(int system)
     {
-        _ = RestoreAsync(system);
-        _ = RestoreDeployedAsync(system);
-        _ = ReconcileSystemSentriesAsync(system);
+        var pending = Task.WhenAll(RestoreAsync(system), RestoreDeployedAsync(system), ReconcileSystemSentriesAsync(system));
+        _space.Background(() => pending);
     }
 
     /// <summary>

@@ -4217,19 +4217,19 @@ fn a_structure_owner_update_changes_the_canonical_slim_item_and_notifies_observe
         observer.character_id += 100;
         observer.owner_id = observer.character_id;
         observer.modules.clear();
-        scene
-            .enter_in_space(observer_session, observer, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON)
-            .unwrap();
+        scene.enter_in_space(observer_session, observer, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
         scene.bind(observer_session, NOON);
 
         let owner = 98_000_002;
         let alliance = 99_000_001;
         let ownership =
             SlimValue::Tuple(vec![SlimValue::Int(owner), SlimValue::Int(owner), SlimValue::Int(alliance)]);
-        let changes = scene.set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership.clone(), NOON + SECOND);
+        let changes =
+            scene.set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership.clone(), NOON + SECOND);
         for viewer in [SESSION, observer_session] {
             assert_eq!(
-                changes.iter()
+                changes
+                    .iter()
                     .filter(|update| matches!(update, Out::Notify { session, name: "DoDestinyUpdate", .. }
                         if *session == viewer))
                     .flat_map(actions_of)
@@ -4244,7 +4244,11 @@ fn a_structure_owner_update_changes_the_canonical_slim_item_and_notifies_observe
             if *corporation_id == owner && *alliance_id == alliance && !slim_fields.contains_key("ownerID")));
         let fields = crate::slim::body_entries(&scene.system, body);
         assert!(fields.iter().any(|(key, value)| *key == "ownerID" && *value == crate::wire::id(owner)));
-        assert!(scene.set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership, NOON + 2 * SECOND).is_empty());
+        assert!(
+            scene
+                .set_structure_slim_field(STRUCTURE, "ownerID".into(), ownership, NOON + 2 * SECOND)
+                .is_empty()
+        );
     }
 }
 
@@ -4266,20 +4270,23 @@ fn a_hub_self_destruct_deadline_is_broadcast_and_can_be_cleared() {
     observer.character_id += 100;
     observer.owner_id = observer.character_id;
     observer.modules.clear();
-    scene
-        .enter_in_space(observer_session, observer, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON)
-        .unwrap();
+    scene.enter_in_space(observer_session, observer, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
     scene.bind(observer_session, NOON);
 
     let due_filetime = 133_000_012_000_000_000;
-    for (value, expected) in [
-        (SlimValue::Int(due_filetime), crate::wire::id(due_filetime)),
-        (SlimValue::None, Value::None),
-    ] {
-        let changes = scene.set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value.clone(), NOON + SECOND);
+    for (value, expected) in
+        [(SlimValue::Int(due_filetime), crate::wire::id(due_filetime)), (SlimValue::None, Value::None)]
+    {
+        let changes = scene.set_structure_slim_field(
+            STRUCTURE,
+            "selfDestructTime".into(),
+            value.clone(),
+            NOON + SECOND,
+        );
         for viewer in [SESSION, observer_session] {
             assert_eq!(
-                changes.iter()
+                changes
+                    .iter()
                     .filter(|update| matches!(update, Out::Notify { session, name: "DoDestinyUpdate", .. }
                         if *session == viewer))
                     .flat_map(actions_of)
@@ -4289,11 +4296,15 @@ fn a_hub_self_destruct_deadline_is_broadcast_and_can_be_cleared() {
             );
         }
         let body = scene.structure_body(STRUCTURE).unwrap();
-        assert!(crate::slim::body_entries(&scene.system, body)
-            .iter()
-            .any(|(key, value)| *key == "selfDestructTime" && *value == expected));
         assert!(
-            scene.set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value, NOON + 2 * SECOND).is_empty()
+            crate::slim::body_entries(&scene.system, body)
+                .iter()
+                .any(|(key, value)| *key == "selfDestructTime" && *value == expected)
+        );
+        assert!(
+            scene
+                .set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value, NOON + 2 * SECOND)
+                .is_empty()
         );
     }
 }

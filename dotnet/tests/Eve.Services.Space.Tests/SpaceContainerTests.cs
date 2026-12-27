@@ -1315,6 +1315,7 @@ public class SpaceContainerTests
         var (flying, can) = await WithACanAsync(rig);
         var system = flying.Session.GetInt("solarsystemid")!.Value;
         var active = (await rig.Items.GetAsync(flying.Character.ShipId))!;
+        await TrainBoardingSkillsAsync(rig, flying.Character.CharacterId, active.TypeId);
         var launched = (await rig.Ships.GrantAsync(flying.Character.CharacterId, active.TypeId, 1, singleton: true))!
             .Single().After;
         await using (var connection = await rig.Source.OpenConnectionAsync())

@@ -405,8 +405,11 @@ impl Scene {
         };
         if name == "ownerID" {
             let crate::link::SlimValue::Tuple(owners) = value else { return Vec::new() };
-            let [crate::link::SlimValue::Int(owner), crate::link::SlimValue::Int(corporation), crate::link::SlimValue::Int(alliance)] =
-                owners.as_slice()
+            let [
+                crate::link::SlimValue::Int(owner),
+                crate::link::SlimValue::Int(corporation),
+                crate::link::SlimValue::Int(alliance),
+            ] = owners.as_slice()
             else {
                 return Vec::new();
             };

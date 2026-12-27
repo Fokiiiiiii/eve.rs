@@ -285,7 +285,7 @@ public sealed class SpaceFightersRemainderTests
         await using var rig = await Rig.CreateAsync();
         var pilot = await rig.NewCharacterAsync(shipTypeId: orca);
         var session = await rig.SessionAsync(pilot);
-        var owner = foreign ? await rig.NewCharacterAsync(shipTypeId: orca) : pilot;
+        var owner = foreign ? await rig.NewCharacterAsync("Fighter Owner", account: 2, shipTypeId: orca) : pilot;
         var ownerSession = foreign ? await rig.SessionAsync(owner, id: 2) : session;
         var sim = new FakeSim();
         using var fighters = Host(sim, rig);

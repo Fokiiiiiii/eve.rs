@@ -308,7 +308,9 @@ public class ShipTests
         Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, inactive, character.ShipId, 5, null));
         Assert.IsType<NothingHappened>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, inactive, 4000, null));
 
-        await rig.GiveAsync(character.CharacterId, 34, singleton: false, quantity: 1_000_000_000,
+        var capacity = rig.Statics.Type(Rig.Cockroach)!.Attributes[38];
+        var fullQuantity = checked((long)Math.Ceiling(capacity / 0.01));
+        await rig.GiveAsync(character.CharacterId, 34, singleton: false, quantity: fullQuantity,
             location: inactive, flag: CharacterShips.CargoFlag);
         Assert.IsType<ShipRefused>(await rig.Ships.MoveAsync(character.CharacterId, cargo, character.ShipId, inactive, 5, null));
         Assert.Equal(character.ShipId, (await rig.Items.GetAsync(cargo))!.LocationId);

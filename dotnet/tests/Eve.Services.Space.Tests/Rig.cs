@@ -114,6 +114,7 @@ internal sealed class Rig : IAsyncDisposable{
     public const long Station = 60015249;
 
     private readonly string[] _schemas;
+    private int _wireCallId;
     private readonly List<string> _extraSchemas = [];
     private readonly string _suffix;
 
@@ -599,7 +600,8 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
     {
         var sink = (Sink)session.Sink!;
         var start = sink.Sent.Count;
-        var source = new MachoAddress(AddressKind.Client, ClientId: new PyInt(0), CallId: new PyInt(1));
+        var callId = Interlocked.Increment(ref _wireCallId);
+        var source = new MachoAddress(AddressKind.Client, ClientId: new PyInt(0), CallId: new PyInt(callId));
         var destination = new MachoAddress(AddressKind.Node, oid is null ? service : null, NodeId: new PyInt(session.NodeId));
         var body = Py.Tuple(oid is null ? new PyInt(1) : new PyStr(oid), new PyStr(method), new PyTuple(args), kwargs ?? PyNone.Instance);
         var packet = new PyObject(new PyStr("carbon.common.script.net.machoNetPacket.CallReq"),
@@ -608,7 +610,8 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
 
         Assert.True(await new PacketDispatcher(Registry).DispatchAsync(MarshalCodec.Decode(MarshalCodec.Encode(packet)), session));
         return Assert.Single(sink.Sent.Skip(start).Select(MachoPacket.Decode).OfType<MachoPacket>(),
-            p => p.Type is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
+            p => p.Type is MachoMessage.CallRsp or MachoMessage.ErrorResponse
+                && p.Dest.CallId is PyInt id && id.Value == callId);
     }
 
     public async Task<string> BindInventoryShipInSpaceAsync(ClientSession session)

@@ -351,7 +351,9 @@ fn a_nearby_pilot_can_scoop_a_squadron_from_another_ship_after_it_is_abandoned()
     let taken = scene.fighter_order(RECOVERER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER + 3);
     assert_eq!(results_of(&taken), [(SQUADRON_SHIP, None)]);
     assert!(scene.session_of(SQUADRON_SHIP).is_none(), "a squadron scooped is out of the scene");
-    assert!(taken.iter().any(|out| matches!(out, Out::FighterLanded { session, .. } if *session == RECOVERER)));
+    assert!(
+        taken.iter().any(|out| matches!(out, Out::FighterLanded { session, .. } if *session == RECOVERER))
+    );
 }
 
 #[test]

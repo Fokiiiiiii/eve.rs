@@ -6466,12 +6466,16 @@ fn docked_structure_control_dispatches_bind_updates_detach_and_leave() {
     assert!(balls.windows(8).any(|bytes| bytes == structure_id.to_le_bytes()));
     let Some(Value::List(slims)) = object_field(&args[0], "slims") else { panic!("no slims") };
     assert_eq!(
-        slims.iter().filter(|s| object_field(s, "itemID").and_then(wire_integer) == Some(structure_id)).count(),
+        slims
+            .iter()
+            .filter(|s| object_field(s, "itemID").and_then(wire_integer) == Some(structure_id))
+            .count(),
         1
     );
-    assert!(matches!(bound.last(), Some(Message::Accepted {
-        command: crate::link::COMMAND_BIND_BALLPARK, ..
-    })));
+    assert!(matches!(
+        bound.last(),
+        Some(Message::Accepted { command: crate::link::COMMAND_BIND_BALLPARK, .. })
+    ));
     let snapshot =
         simulation.handle(Message::UpdateState { session_id: observer }, NOON + 3 * SECOND).unwrap();
     assert!(names(&snapshot).iter().any(|name| name == "DoDestinyUpdate"));

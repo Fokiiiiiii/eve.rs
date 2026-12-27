@@ -697,7 +697,9 @@ impl Effect {
         };
         // The fitted percent row identifies the source even if another module already holds the hull still.
         let locks_in = |numbers: &Numbers| {
-            numbers.attribute_stacks.iter()
+            numbers
+                .attribute_stacks
+                .iter()
                 .filter(|row| row.attribute_id == crate::ewar::MAX_VELOCITY)
                 .flat_map(|row| &row.percents)
                 .filter(|&&percent| percent <= -100.0)

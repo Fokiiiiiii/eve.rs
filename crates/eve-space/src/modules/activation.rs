@@ -723,7 +723,9 @@ impl Scene {
         out.push(Self::charge_told(session, owner, ship_id, now, after, before));
         let stamp = self.next_stamp(now);
         let ship = id(ship_id);
-        if run.effect.locks_speed() && let Some(numbers) = &mut run.effect.on {
+        if run.effect.locks_speed()
+            && let Some(numbers) = &mut run.effect.on
+        {
             numbers.max_velocity = 0.0;
         }
         if let Some(numbers) = run.effect.on.as_ref() {

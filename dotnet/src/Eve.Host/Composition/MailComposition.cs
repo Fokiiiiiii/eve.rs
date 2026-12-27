@@ -389,6 +389,23 @@ internal sealed partial class CharacterServicesComposition
             (characterId, args) => characterSessions.Of(characterId)?.SendNotification("OnNotificationReceived", "clientID", args));
         notificationMailbox = mailbox;
         new CorporationInboxNotifications(corporations, mailbox).Subscribe(foundations.Events);
+        SubscribeFriendlyFireInbox();
+        foundations.Events.Subscribe("standing.npc.inbox", ["relation.standing.changed"], async (context, token) =>
+        {
+            var change = context.Event.Payload<Eve.Relations.RelationChange>()!;
+            if (change.NewValue is not { } next || next == (change.OldValue ?? 0d) ||
+                await characters.GetAsync(change.Object, token) is not { IsDeleted: false })
+                return;
+            var owner = change.Subject;
+            if (!agentMissionAgentById.ContainsKey(owner) &&
+                (owner > int.MaxValue || dogma.FactionName((int)owner) is not { Length: > 0 }) &&
+                await corporations.GetAsync(owner, token) is not { IsNpc: true })
+                return;
+
+            var amount = StandingSetNotification.RawChange(change.OldValue ?? 0d, next);
+            var data = new JsonArray(new JsonArray(owner, change.Object, amount, -10, 10));
+            await mailbox.WriteStandingNotificationAsync(owner, change.Object, data, context, token);
+        });
         new Eve.Host.Persistence.Billing.CharacterBillNotifications(mailbox).Subscribe(foundations.Events);
         new Eve.Host.Persistence.Mail.CharacterBiomassMailNotifications(characters, corporations, mailSendWriter)
             .Subscribe(foundations.Events);

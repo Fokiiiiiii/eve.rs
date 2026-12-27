@@ -76,8 +76,21 @@ internal sealed partial class CharacterServicesComposition
                 {
                     Key = key, Payload = change.RelationId, OnDuplicate = OnDuplicate.Replace,
                 }, token);
+            var allianceDefender = await corporations.AllianceAsync(defender, token) is { Deleted: false };
+            var type = allianceDefender ? 225 : 224;
+            await NotifyWarOwnersAsync([defender], attacker, type, data, $"{key}:{type}", token, context);
             await NotifyWarOwnersAsync([attacker, defender], attacker, 232, data, $"{key}:232", token, context);
             return;
+        }
+
+        if (change.Reason == "mutual invitation accepted")
+        {
+            var allianceDefender = await corporations.AllianceAsync(defender, token) is { Deleted: false };
+            var type = allianceDefender ? 5 : 27;
+            data["cost"] = 0;
+            if (WarRelationTimes.ReadLong(attrs, "timeStarted") is { } started)
+                data["hostileState"] = started <= Py.FileTimeFromUnixMs(context.Event.OccurredMs) ? 1 : 0;
+            await NotifyWarOwnersAsync([defender], attacker, type, data, $"{key}:{type}", token, context);
         }
 
         if (change.Reason is "mutual" or "mutual invitation accepted" or "mutual retracted")

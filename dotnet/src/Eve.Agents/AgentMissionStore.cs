@@ -58,7 +58,9 @@ public sealed record AgentMissionChange(
     AgentMissionState To,
     string Action,
     string Reference,
-    long MissionId);
+    long MissionId,
+    long MissionNameId = 0,
+    string MissionTitle = "");
 
 /// <summary>A decline transition and whether its stored prior timer makes this a second decline inside the free window.</summary>
 public sealed record AgentMissionDecline(AgentMissionChange Change, AgentMissionContent Content, bool Penalized);
@@ -79,6 +81,7 @@ public sealed class AgentMissionStore
 {
     public const string DefaultSchema = "agents";
     public const string ExpiryJobKind = "agents.mission.expire";
+    public const string OfferedTopic = "agent.mission.offered";
     public const string AcceptedTopic = "agents.mission.accepted";
     public const string CompletedTopic = "agents.mission.completed";
     public static readonly TimeSpan DefaultExpiry = TimeSpan.FromDays(7);
@@ -663,7 +666,7 @@ public sealed class AgentMissionStore
         if (change is not null)
         {
             _scheduler?.Wake();
-            if (action is "accepted" or "completed") _events?.Wake();
+            if (action is "offered" or "accepted" or "completed") _events?.Wake();
             accepted?.Invoke();
             Committed?.Invoke(change);
         }
@@ -790,9 +793,17 @@ public sealed class AgentMissionStore
 
         await PersistExpiryJobAsync(connection, transaction, updated, cancellationToken);
 
-        var change = new AgentMissionChange(characterId, agentId, from, to, action, reference, updated.Content.MissionId);
-        if (action is "accepted" or "completed" && _events is not null)
-            await _events.PublishAsync(connection, transaction, action == "accepted" ? AcceptedTopic : CompletedTopic, change,
+        var change = new AgentMissionChange(characterId, agentId, from, to, action, reference, updated.Content.MissionId,
+            updated.Content.NameId, updated.Content.Title);
+        var topic = action switch
+        {
+            "offered" => OfferedTopic,
+            "accepted" => AcceptedTopic,
+            "completed" => CompletedTopic,
+            _ => null,
+        };
+        if (topic is not null && _events is not null)
+            await _events.PublishAsync(connection, transaction, topic, change,
                 $"{characterId.ToString(System.Globalization.CultureInfo.InvariantCulture)}:{agentId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
                 cancellationToken);
         return change;

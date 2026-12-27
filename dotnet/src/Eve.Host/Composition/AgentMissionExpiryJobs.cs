@@ -1,4 +1,6 @@
+using System.Text.Json.Nodes;
 using Eve.Agents;
+using Eve.Host.Persistence.Mail;
 using Eve.Events;
 using Eve.Scheduler;
 
@@ -8,7 +10,8 @@ namespace Eve.Host;
 internal sealed class AgentMissionExpiryJobs(
     AgentMissionStore store,
     DurableScheduler scheduler,
-    EventBus events)
+    EventBus events,
+    PersistenceTransactionMailbox? mailbox = null)
 {
     public const string ExpiredTopic = "agent.mission.expired";
     private const string ExpiredSubscriber = "agents.mission.expired.notify";
@@ -28,16 +31,28 @@ internal sealed class AgentMissionExpiryJobs(
             events.Wake();
         });
 
-        events.Subscribe(ExpiredSubscriber, [ExpiredTopic], (context, _) =>
+        events.Subscribe(ExpiredSubscriber, [ExpiredTopic], async (context, token) =>
         {
             var change = context.Event.Payload<AgentMissionChange>()
                 ?? throw new InvalidOperationException("agent mission expiry event has no transition");
+            if (mailbox is not null)
+            {
+                var offered = change.From == AgentMissionState.Offered;
+                var data = offered
+                    ? new JsonObject
+                    {
+                        ["header"] = new JsonArray("Notifications/NotificationNames/MissionOfferExpiration", new JsonObject()),
+                        ["body"] = change.MissionNameId > 0 ? JsonValue.Create(change.MissionNameId) : JsonValue.Create(change.MissionTitle),
+                    }
+                    : new JsonObject { ["agentID"] = change.AgentId, ["missionName"] = change.MissionTitle };
+                await mailbox.WriteNotificationsAsync(change.AgentId, offered ? 71 : 72, 1, [change.CharacterId],
+                    $"mission-expiry:{change.Reference}", data, token, context);
+            }
             context.AfterCommit(_ =>
             {
                 store.Announce(change);
                 return Task.CompletedTask;
             });
-            return Task.CompletedTask;
         });
     }
 

@@ -76,7 +76,8 @@ internal sealed partial class CharacterServicesComposition
                   readWarEligibility: ReadWarEligibilityAsync,
                   readWarFaction: WarFactionSessionOfAsync)
             {
-                AllianceAffiliationWriter = allianceDue.WriteAffiliationAsync
+                AllianceAffiliationWriter = allianceDue.WriteAffiliationAsync,
+                FriendlyFireTimerStartedAsync = WriteFriendlyFireTimerAsync
             },
             new Eve.Services.Corporations.CorpRecruitmentProxyService(corporations, characters, now, characterSessions),
             officeManager,

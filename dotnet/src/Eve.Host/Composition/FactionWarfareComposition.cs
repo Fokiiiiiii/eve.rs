@@ -244,6 +244,8 @@ internal sealed partial class CharacterServicesComposition
 
     private FwComplexAnomalies? fwComplexAnomalies;
 
+    private sealed record CorporationEnlistmentNotice(long CorporationId, long FactionId, int Type);
+
     private async Task FactionWarfare()
     {
         var schema = Env("EVE_FACTIONWARFARE_SCHEMA", FwStore.DefaultSchema);
@@ -252,6 +254,23 @@ internal sealed partial class CharacterServicesComposition
         fwCharacterAffiliations = new FwCharacterAffiliationWriter(source, characters, foundations.Relations);
         corporations.CorporationMoveWriter = fwCharacterAffiliations.UpdateMilitiaMembershipAsync;
         factionWarfare = new FwService(factionWarfareStore, loyaltyPoints, foundations.Relations);
+        const string enlistmentTopic = "factionwarfare.corporation-enlistment-changed";
+        factionWarfare.CorporationEnlistmentChangedAsync = async (connection, transaction, corporationId, factionId, type, token) =>
+        {
+            await foundations.Events.PublishInTransactionAsync(connection, transaction, enlistmentTopic,
+                new CorporationEnlistmentNotice(corporationId, factionId, type), $"corporation:{corporationId}", token);
+        };
+        foundations.Events.Subscribe("factionwarfare.corporation-enlistment-inbox", [enlistmentTopic], async (context, token) =>
+        {
+            var notice = context.Event.Payload<CorporationEnlistmentNotice>()!;
+            var recipients = await corporations.ActiveMemberCharacterIdsAsync(context.Connection, context.Transaction, notice.CorporationId, token);
+            await notificationMailbox!.WriteNotificationsAsync(notice.FactionId, notice.Type, 8, recipients,
+                $"factionwarfare:enlistment:{context.Event.Id}", new System.Text.Json.Nodes.JsonObject
+                {
+                    ["corpID"] = notice.CorporationId,
+                    ["factionID"] = notice.FactionId,
+                }, token, context);
+        });
         // The client describes the payout notification but supplies no valuation formula.
         // EVE_FW_KILL_LP is the gross pool per destroyed enemy hull (default 1000 LP, zero disables payment).
         if (!int.TryParse(Env("EVE_FW_KILL_LP", "1000"), System.Globalization.NumberStyles.None,

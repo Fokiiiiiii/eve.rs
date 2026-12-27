@@ -717,24 +717,30 @@ public sealed class StructureOfficeTests : IAsyncLifetime
             Assert.Equal(CorporationOfficeStore.ImpoundedFlag, await ScalarAsync<int>(
                 $"SELECT flag FROM {inventorySchema}.items WHERE id = $1 AND owner_id = $2", assetId, Outsider));
             Assert.Equal(1L, await ScalarAsync<long>(
-                $"SELECT count(*) FROM {Schema("EVE_EVENTS_SCHEMA")}.outbox WHERE topic = 'office.rent_unpaid' AND key = $1",
+                $"SELECT count(*) FROM {Schema("EVE_EVENTS_SCHEMA")}.outbox WHERE topic = 'office.station_lease_expired' AND key = $1",
                 $"office:{officeId}"));
 
             await using var mailbox = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
             var recipient = renter.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            async Task<string[]> OutcomesAsync()
+            async Task<JsonObject[]> NoticesAsync()
             {
                 var box = await mailbox.ReadGroupEntityAsync("notifications", "boxes", recipient);
                 return box?["byID"] is JsonObject records
-                    ? records.Select(row => row.Value?["data"]).OfType<JsonObject>()
-                        .Where(data => data["officeID"]?.GetValue<long>() == officeId)
-                        .Select(data => data["outcome"]!.GetValue<string>())
-                        .Order(StringComparer.Ordinal).ToArray()
+                    ? records.Select(row => row.Value).OfType<JsonObject>()
+                        .Where(row => row["typeID"]?.GetValue<int>() == 50).ToArray()
                     : [];
             }
 
-            Assert.True(await WaitForAsync(async () => (await OutcomesAsync()).Length >= 2, TimeSpan.FromSeconds(60)));
-            Assert.Equal(new[] { "evicted", "unpaid" }, await OutcomesAsync());
+            Assert.True(await WaitForAsync(async () => (await NoticesAsync()).Length > 0, TimeSpan.FromSeconds(60)));
+            await host.Events!.PumpAsync();
+            var notice = Assert.Single(await NoticesAsync());
+            Assert.Equal(renter, notice["receiverID"]!.GetValue<long>());
+            Assert.Equal((long)station.OwnerId, notice["senderID"]!.GetValue<long>());
+            var data = Assert.IsType<JsonObject>(notice["data"]);
+            Assert.Equal(26, data["typeID"]!.GetValue<int>());
+            Assert.Equal(station.Id, data["stationID"]!.GetValue<long>());
+            Assert.Equal(Outsider, data["corpID"]!.GetValue<long>());
+            Assert.Equal("", data["errorText"]!.GetValue<string>());
         }
         finally
         {

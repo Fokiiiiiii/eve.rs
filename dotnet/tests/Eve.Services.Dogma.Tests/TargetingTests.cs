@@ -168,7 +168,7 @@ public class TargetingTests
         Assert.Equal(("TargetingSystemsAlreadyFullyUtilized", new PyInt(4)), (limit, limitValues["limit"]));
 
         var (invulnerable, invulnerableValues) = await RefusedAsync(rig, session, oid, TargetingResult.Refusal("TARGET_INVULNERABLE"));
-        Assert.Equal(("CustomNotify", new PyStr("You cannot lock that target while it is still invulnerable after undocking.")), (invulnerable, invulnerableValues["notify"]));
+        Assert.Equal(("CustomNotify", new PyStr("You cannot lock that target while it is invulnerable.")), (invulnerable, invulnerableValues["notify"]));
     }
 
     [PgFact]

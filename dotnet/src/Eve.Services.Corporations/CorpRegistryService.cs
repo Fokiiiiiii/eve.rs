@@ -2029,31 +2029,47 @@ private static int MemberFieldInteger(PyValue value)
           return AggressionSettingsPayload(AggressionSettings(corporation));
       }
 
+      public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, long, long, bool, long, CancellationToken, Task>?
+          FriendlyFireTimerStartedAsync { get; init; }
+
       [Method("RegisterNewAggressionSettings")]
       public async ValueTask<PyValue> RegisterNewAggressionSettings(ServiceCall call)
       {
           if (call.Session.CharacterId is not { } actor || !await CanAdminister(call) ||
               await Current(call) is not { IsNpc:false,Deleted:false } corporation)
               throw CorporationAccessDenied();
-          var currentSettings = AggressionSettings(corporation);
-          var nowFiletime = Number(CorporationWire.Time(now()));
           var desired = Truth(call.Arg(0));
-          var current = FriendlyFireLegalAt(currentSettings,nowFiletime);
-          var updated = current == desired && !AggressionChangePending(currentSettings,nowFiletime)
-              ? currentSettings
-              : desired
-                  ? (nowFiletime+864_000_000_000L,0L)
-                  : (0L,nowFiletime+864_000_000_000L);
-          var json = System.Text.Json.JsonSerializer.Serialize(new
+          (long? EnableAfter, long? DisableAfter) updated = default;
+          long nowFiletime = 0;
+          await store.UpdateAggressionSettingsAsync(actor, corporation.Id, async (connection, transaction, before) =>
           {
-              aggressionSettings = new
+              nowFiletime = Number(CorporationWire.Time(now()));
+              var settings = AggressionSettings(before);
+              var current = FriendlyFireLegalAt(settings, nowFiletime);
+              updated = settings;
+              var pending = AggressionChangePending(settings, nowFiletime);
+              if ((!pending && current == desired) ||
+                  (desired ? settings.EnableAfter : settings.DisableAfter) > nowFiletime)
+                  return null;
+
+              var finish = checked(nowFiletime + TimeSpan.TicksPerDay);
+              // Keep the last effective timestamp while the opposite setting is pending.
+              updated = desired ? (finish, settings.DisableAfter) : (settings.EnableAfter, finish);
+              if (current != desired && FriendlyFireTimerStartedAsync is { } publish)
+                  await publish(connection, transaction, corporation.Id, actor, desired, finish, call.Cancellation);
+              else if (current == desired)
+                  updated = desired ? (settings.EnableAfter, null) : (null, settings.DisableAfter);
+
+              var json = System.Text.Json.JsonSerializer.Serialize(new
               {
-                  enableAfter = updated.EnableAfter?.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                  disableAfter = updated.DisableAfter?.ToString(System.Globalization.CultureInfo.InvariantCulture)
-              }
-          });
-          await store.UpdateAggressionSettingsAsync(actor,corporation.Id,json,
-              FriendlyFireLegalAt(updated,nowFiletime),call.Cancellation);
+                  aggressionSettings = new
+                  {
+                      enableAfter = updated.EnableAfter?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                      disableAfter = updated.DisableAfter?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                  }
+              });
+              return (json, current);
+          }, call.Cancellation);
           CorporationNotificationAdapter.CorporationChanged(characterSessions,call,corporation.Id,"friendlyFire",
               new PyInt(corporation.FriendlyFire ? 1 : 0),new PyInt(FriendlyFireLegalAt(updated,nowFiletime) ? 1 : 0));
           var payload = AggressionSettingsPayload(updated);

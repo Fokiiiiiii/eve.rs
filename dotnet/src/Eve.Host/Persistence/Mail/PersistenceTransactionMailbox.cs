@@ -38,13 +38,29 @@ internal sealed class PersistenceTransactionMailbox
         _sendNotification = sendNotification;
     }
 
-    public async Task<int> WriteNotificationsAsync(
+    public Task<int> WriteNotificationsAsync(
         long senderId,
         int typeId,
         int groupId,
         IEnumerable<long> recipientCharacterIds,
         string idempotencyKey,
         JsonObject data,
+        CancellationToken cancellationToken = default,
+        EventContext? context = null,
+        long? createdFileTime = null,
+        bool emitLive = true) =>
+        WriteAsync(senderId, typeId, groupId, recipientCharacterIds, idempotencyKey, data, cancellationToken, context, createdFileTime, emitLive);
+
+    public Task<int> WriteStandingNotificationAsync(long ownerId, long characterId, JsonArray data, EventContext context, CancellationToken token) =>
+        WriteAsync(ownerId, 3001, 4, [characterId], $"npc-standing:{context.Event.Id}", data, token, context);
+
+    private async Task<int> WriteAsync(
+        long senderId,
+        int typeId,
+        int groupId,
+        IEnumerable<long> recipientCharacterIds,
+        string idempotencyKey,
+        JsonNode data,
         CancellationToken cancellationToken = default,
         EventContext? context = null,
         long? createdFileTime = null,
@@ -241,7 +257,7 @@ internal sealed class PersistenceTransactionMailbox
         return DateTimeOffset.FromUnixTimeMilliseconds(unixMs).UtcDateTime.ToFileTimeUtc();
     }
 
-    private static PyValue[] WireArguments(long notificationId, int typeId, long senderId, long created, JsonObject data) =>
+    private static PyValue[] WireArguments(long notificationId, int typeId, long senderId, long created, JsonNode data) =>
     [
         Py.Number(notificationId),
         new PyInt(typeId),

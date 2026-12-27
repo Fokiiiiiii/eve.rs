@@ -64,6 +64,8 @@ public sealed class FwService
         _relations = relations;
     }
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, long, int, CancellationToken, Task>? CorporationEnlistmentChangedAsync { get; set; }
+
     public FwStore Store => _store;
 
     /// <summary>The current occupation record, or null outside the warzones.</summary>
@@ -360,6 +362,7 @@ public sealed class FwService
         }
         await _store.SaveEnlistmentAsync(connection, transaction,
             current with { NextFactionId = factionId, EffectiveMs = FwRules.NextDowntimeMs(nowMs), ChangedMs = nowMs }, cancellationToken);
+        await PublishCorporationEnlistmentAsync(connection, transaction, current, factionId, 81, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return EnlistOutcome.Accepted;
     }
@@ -374,6 +377,7 @@ public sealed class FwService
             return EnlistOutcome.NothingToWithdraw;
         await _store.SaveEnlistmentAsync(connection, transaction,
             current with { NextFactionId = 0, EffectiveMs = FwRules.NextDowntimeMs(nowMs), ChangedMs = nowMs }, cancellationToken);
+        await PublishCorporationEnlistmentAsync(connection, transaction, current, current.FactionId, 82, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return EnlistOutcome.Accepted;
     }
@@ -435,6 +439,8 @@ public sealed class FwService
         if (!pending || isJoin != pendingJoin)
             return EnlistOutcome.NothingToWithdraw;
         await _store.SaveEnlistmentAsync(connection, transaction, current with { NextFactionId = 0, EffectiveMs = 0, ChangedMs = nowMs }, cancellationToken);
+        await PublishCorporationEnlistmentAsync(connection, transaction, current,
+            isJoin ? current.NextFactionId : current.FactionId, isJoin ? 83 : 84, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return EnlistOutcome.Accepted;
     }
@@ -453,8 +459,17 @@ public sealed class FwService
         var applied = row with { FactionId = row.NextFactionId, NextFactionId = 0, EffectiveMs = 0, ChangedMs = row.EffectiveMs };
         await _store.SaveEnlistmentAsync(connection, transaction, applied, cancellationToken);
         await SetFactionMemberAsync(connection, transaction, ownerId, applied.FactionId, cancellationToken);
+        var joined = applied.FactionId > 0;
+        await PublishCorporationEnlistmentAsync(connection, transaction, row,
+            joined ? applied.FactionId : row.FactionId, joined ? 58 : 59, cancellationToken);
         return applied;
     }
+
+    private Task PublishCorporationEnlistmentAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        FwEnlistment row, long factionId, int type, CancellationToken cancellationToken) =>
+        row.OwnerKind == FwStore.CorporationKind && CorporationEnlistmentChangedAsync is { } publish
+            ? publish(connection, transaction, row.OwnerId, factionId, type, cancellationToken)
+            : Task.CompletedTask;
 
     private async Task SetFactionMemberAsync(
         NpgsqlConnection connection,

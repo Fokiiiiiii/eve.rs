@@ -113,17 +113,17 @@ public sealed class NotificationMgrService(
         var data = record["data"];
         var type = Positive(Payload(record["typeID"]));
         if (type == 1004) return MailData(data as JsonObject);
-        if (type == 3001 && data is JsonArray rows)
-            return new PyList([.. rows.Select(row => new PyList(row is JsonArray values
-                ? [.. values.Select((value, index) => index < 2
-                    ? (PyValue)new PyInt(Integer(Payload(value)))
-                    : new PyReal(FiniteNumber(Payload(value))))]
-                : []))]);
         return ToWireData(type, data);
     }
 
     public static PyValue ToWireData(long typeId, JsonNode? data)
     {
+        if (typeId == 3001 && data is JsonArray rows)
+            return new PyList([.. rows.Select(row => new PyList(row is JsonArray values
+                ? [.. values.Select((value, index) => index < 2
+                    ? (PyValue)new PyInt(Integer(Payload(value)))
+                    : new PyReal(FiniteNumber(Payload(value))))]
+                : []))]);
         if (data is not JsonObject fields)
             return NormalizedData(data);
 

@@ -2,6 +2,8 @@ using System.Text.Json.Nodes;
 using Eve.Agents;
 using Eve.Data;
 using Eve.Events;
+using Eve.GameStore;
+using Eve.Host.Persistence.Mail;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Scheduler;
@@ -26,13 +28,21 @@ public sealed class AgentMissionExpiryHostTests
     }
 
     [PgFact]
-    public async Task Accepted_mission_deadline_survives_restart_then_expires_once_and_notifies_the_host_session()
+    public Task Accepted_mission_deadline_survives_restart_and_notifies_only_the_pilot_once() =>
+        ExpiryNotifiesOnlyThePilotAsync(accepted: true);
+
+    [PgFact]
+    public Task Mission_offer_deadline_survives_restart_and_notifies_only_the_pilot_once() =>
+        ExpiryNotifiesOnlyThePilotAsync(accepted: false);
+
+    private static async Task ExpiryNotifiesOnlyThePilotAsync(bool accepted)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var agentsSchema = "agent_expiry_" + suffix;
         var schedulerSchema = "agent_expiry_sched_" + suffix;
         var eventsSchema = "agent_expiry_evt_" + suffix;
+        var mailSchema = "agent_expiry_mail_" + suffix;
         DurableScheduler? scheduler = null;
         EventBus? events = null;
         AgentMissionAnnouncer? announcer = null;
@@ -42,10 +52,19 @@ public sealed class AgentMissionExpiryHostTests
             await DurableScheduler.MigrateAsync(source, schedulerSchema);
             await EventBus.MigrateAsync(source, eventsSchema);
             long nowMs = Start.ToUnixTimeMilliseconds();
+            await using var mailStore = new PersistenceStore(source, mailSchema);
+            await mailStore.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(mailStore, "world", $"mission-expiry-{suffix}",
+                new AcquireOptions(LeaseMs: 600_000), renewEvery: TimeSpan.FromHours(1));
+            await using var cache = new GameStoreCache(mailStore, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await mailStore.LoadTableAsync("notifications", createIfMissing: true);
+            var deliveries = new List<(long Recipient, PyValue[] Args)>();
+            var mailbox = new PersistenceTransactionMailbox(source, mailStore, cache, owner, new SemaphoreSlim(1, 1),
+                () => nowMs, (recipient, args) => deliveries.Add((recipient, args)));
             scheduler = NewScheduler(source, schedulerSchema, () => nowMs);
             events = NewEvents(source, scheduler, eventsSchema);
             var store = new AgentMissionStore(source, agentsSchema, scheduler);
-            var expiryJobs = new AgentMissionExpiryJobs(store, scheduler, events);
+            var expiryJobs = new AgentMissionExpiryJobs(store, scheduler, events, mailbox);
             expiryJobs.Register();
             await events.PumpAsync();
 
@@ -54,11 +73,11 @@ public sealed class AgentMissionExpiryHostTests
             var firstSession = new ClientSession(firstSink) { UserId = 7, CharacterId = Pilot };
             sessions.Enter(Pilot, firstSession);
             announcer = new AgentMissionAnnouncer(store, sessions);
-            await OfferAndAcceptThroughRegisteredServiceAsync(store, scheduler, firstSession, firstSink, () => nowMs);
+            await OfferThroughRegisteredServiceAsync(store, scheduler, firstSession, firstSink, () => nowMs, accepted);
 
-            var accepted = await store.ReadAsync(Pilot, Agent);
-            Assert.Equal(AgentMissionState.Accepted, accepted!.State);
-            Assert.Equal(Start + TimeSpan.FromDays(7), accepted.ExpiresAt);
+            var mission = await store.ReadAsync(Pilot, Agent);
+            Assert.Equal(accepted ? AgentMissionState.Accepted : AgentMissionState.Offered, mission!.State);
+            Assert.Equal(Start + TimeSpan.FromDays(7), mission.ExpiresAt);
             var pending = Assert.Single(await scheduler.ListAsync(AgentMissionStore.ExpiryJobKind, "pending"));
             Assert.Equal(AgentMissionStore.ExpiryJobKey(Pilot, Agent), pending.Key);
             Assert.Equal(Start.AddDays(7).ToUnixTimeMilliseconds(), pending.RunAtMs);
@@ -67,7 +86,7 @@ public sealed class AgentMissionExpiryHostTests
             scheduler = NewScheduler(source, schedulerSchema, () => nowMs);
             events = NewEvents(source, scheduler, eventsSchema);
             store = new AgentMissionStore(source, agentsSchema, scheduler);
-            expiryJobs = new AgentMissionExpiryJobs(store, scheduler, events);
+            expiryJobs = new AgentMissionExpiryJobs(store, scheduler, events, mailbox);
             expiryJobs.Register();
             await expiryJobs.RestoreAsync(_ => null);
             await events.PumpAsync();
@@ -87,12 +106,25 @@ public sealed class AgentMissionExpiryHostTests
             var expected = ClientNotification.Build(7, resumedSession.NodeId, "OnAgentMissionChange", "clientID",
                 [new PyStr("offer_expired"), new PyInt(Agent)], 0);
             Assert.Equal(MarshalCodec.Encode(expected), MarshalCodec.Encode(Assert.Single(resumedSink.Packets)));
+
+            await scheduler.RunDueAsync();
+            await events.PumpAsync();
+            var delivery = Assert.Single(deliveries);
+            Assert.Equal(Pilot, delivery.Recipient);
+            Assert.Equal(new PyInt(accepted ? 72 : 71), delivery.Args[1]);
+            Assert.Equal(new PyInt(Agent), delivery.Args[2]);
+            var data = Assert.IsType<PyDict>(delivery.Args[4]);
+            var keys = data.Entries.Select(entry => Assert.IsType<PyStr>(entry.Key).Value).Order();
+            Assert.Equal(accepted ? new[] { "agentID", "missionName" } : new[] { "body", "header" }, keys);
+            var box = await mailStore.ReadGroupEntityAsync("notifications", "boxes",
+                Pilot.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Single(Assert.IsType<JsonObject>(box!["byID"]));
         }
         finally
         {
             announcer?.Dispose();
             if (scheduler is not null) await scheduler.DisposeAsync();
-            await using (var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {agentsSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE; DROP SCHEMA IF EXISTS {eventsSchema} CASCADE"))
+            await using (var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {agentsSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE; DROP SCHEMA IF EXISTS {eventsSchema} CASCADE; DROP SCHEMA IF EXISTS {mailSchema} CASCADE"))
                 await drop.ExecuteNonQueryAsync();
             await source.DisposeAsync();
         }
@@ -104,12 +136,13 @@ public sealed class AgentMissionExpiryHostTests
     private static EventBus NewEvents(NpgsqlDataSource source, DurableScheduler scheduler, string schema) =>
         new(source, scheduler, schema: schema);
 
-    private static async Task OfferAndAcceptThroughRegisteredServiceAsync(
+    private static async Task OfferThroughRegisteredServiceAsync(
         AgentMissionStore store,
         DurableScheduler scheduler,
         ClientSession session,
         Sink sink,
-        Func<long> now)
+        Func<long> now,
+        bool accept)
     {
         var agent = new AgentMissionAgentData(
             AgentId: Agent, AgentTypeId: 2, DivisionId: 22, Level: 1, StationId: 60000001,
@@ -146,9 +179,12 @@ public sealed class AgentMissionExpiryHostTests
         Assert.True(await dispatcher.DispatchAsync(Request(3, null, new PyStr(oid), "DoAction",
             new PyInt(AgentDialogueToken.Request)), session));
         Assert.Equal(AgentMissionState.Offered, (await store.ReadAsync(Pilot, Agent))!.State);
-        Assert.True(await dispatcher.DispatchAsync(Request(4, null, new PyStr(oid), "DoAction",
-            new PyInt(AgentDialogueToken.Accept)), session));
-        Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
+        if (accept)
+        {
+            Assert.True(await dispatcher.DispatchAsync(Request(4, null, new PyStr(oid), "DoAction",
+                new PyInt(AgentDialogueToken.Accept)), session));
+            Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
+        }
         Assert.Single(await scheduler.ListAsync(AgentMissionStore.ExpiryJobKind, "pending"));
     }
 

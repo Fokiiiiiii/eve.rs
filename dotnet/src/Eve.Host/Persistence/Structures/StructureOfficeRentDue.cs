@@ -34,6 +34,7 @@ internal sealed class StructureOfficeRentDue(
 {
     public const string JobKind = "office.rent_due";
     internal const string RentUnpaidTopic = "office.rent_unpaid";
+    internal const string StationOfficeExpiredTopic = "office.station_lease_expired";
     private const int RentalBillTypeId = 2;
     private const int BillNotificationTypeId = 10;
     private const int BillsNotificationGroupId = 2;
@@ -177,7 +178,7 @@ internal sealed class StructureOfficeRentDue(
             return;
         }
         var impound = await StationOfficeImpound.ImpoundAsync(items, offices, connection, transaction, office, now, cancellationToken);
-        await events.PublishInTransactionAsync(connection, transaction, RentUnpaidTopic, open,
+        await events.PublishInTransactionAsync(connection, transaction, StationOfficeExpiredTopic, open,
             $"office:{officeId}", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         if (characterSessions is { } sessions)
@@ -231,6 +232,21 @@ internal sealed class StructureOfficeRentDue(
     {
         events.Subscribe("office.rent-unpaid-notices", [RentUnpaidTopic], (context, token) =>
             NotifyAsync(context.Event.Payload<CorporationOfficeRentBill>()!, context, token), StartAt.Beginning);
+
+        events.Subscribe("office.station-lease-expiration-inbox", [StationOfficeExpiredTopic], async (context, token) =>
+        {
+            var bill = context.Event.Payload<CorporationOfficeRentBill>()!;
+            if (bill.CreditorId is not { } creditor) return;
+            var recipients = (await characters.ForCorporationAsync(bill.CorporationId, token)).Select(member => member.Id);
+            await mailbox.WriteNotificationsAsync(creditor, 50, 3, recipients, $"office-lease-expired:{bill.BillId}",
+                new JsonObject
+                {
+                    ["typeID"] = 26, // Office rental, distinct from the office folder inventory type.
+                    ["stationID"] = bill.StationId,
+                    ["corpID"] = bill.CorporationId,
+                    ["errorText"] = "",
+                }, token, context);
+        });
 
         events.Subscribe("office.structure_gone", [StructureTimers.StateChangedTopic], async (context, cancellation) =>
         {

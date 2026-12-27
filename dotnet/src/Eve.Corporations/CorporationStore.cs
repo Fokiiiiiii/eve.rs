@@ -995,14 +995,21 @@ public sealed partial class CorporationStore
             return before;
         },token);
 
-    public Task UpdateAggressionSettingsAsync(long actor,long corporation,string jsonPatch,bool friendlyFire,CancellationToken token = default) =>
-        WriteAsync(async (connection,tx) =>
+    public Task UpdateAggressionSettingsAsync(long actor, long corporation,
+        Func<NpgsqlConnection, NpgsqlTransaction, Corporation, Task<(string Patch, bool FriendlyFire)?>> updateSettings,
+        CancellationToken token = default) =>
+        WriteAsync(async (connection, tx) =>
         {
-            await RequireRoleAsync(connection,tx,corporation,actor,CorporationRoles.Director,token);
-            await using var update = Command(connection,tx,$"UPDATE {_schema}.corporations SET settings=settings || $2::jsonb,friendly_fire=$3 WHERE id=$1",corporation,jsonPatch,friendlyFire);
+            await RequireRoleAsync(connection, tx, corporation, actor, CorporationRoles.Director, token);
+            var before = await GetForUpdateAsync(connection, tx, corporation, token)
+                ?? throw new CorporationError("CORPORATION_NOT_FOUND");
+            if (await updateSettings(connection, tx, before) is not { } settings) return false;
+            await using var update = Command(connection, tx,
+                $"UPDATE {_schema}.corporations SET settings=settings || $2::jsonb,friendly_fire=$3 WHERE id=$1",
+                corporation, settings.Patch, settings.FriendlyFire);
             await update.ExecuteNonQueryAsync(token);
             return true;
-        },token);
+        }, token);
 
     public Task<Corporation> UpdateDivisionNamesAsync(long actor,long corporation,string jsonPatch,CancellationToken token = default) =>
         WriteAsync(async (connection,tx) =>

@@ -336,6 +336,14 @@ internal sealed partial class CharacterServicesComposition
             await notificationMailbox!.WriteNotificationsAsync(located.AgentId, 69, 1, [located.CharacterId],
                 $"locate:{context.Event.Id}", located.Data, ct, context);
         });
+        foundations.Events.Subscribe("agents.storyline-offer-inbox", [Eve.Agents.AgentMissionStore.OfferedTopic], async (context, token) =>
+        {
+            var offer = context.Event.Payload<Eve.Agents.AgentMissionChange>()!;
+            if (!agentMissionAgentById.TryGetValue(offer.AgentId, out var agent) || !StorylineOffers.IsStorylineAgent(agent))
+                return;
+            await notificationMailbox!.WriteNotificationsAsync(offer.AgentId, 73, 1, [offer.CharacterId],
+                $"mission-storyline:{offer.Reference}", new JsonObject(), token, context);
+        });
         new AgentMissionAcceptedEvents(foundations.Events, async (change, context, ct) =>
         {
             if (missionDungeons is { } acceptedDungeons)
@@ -576,7 +584,7 @@ internal sealed partial class CharacterServicesComposition
         if (spaceSessions is not null) spaceSessions.PilotDocked = (characterId, stationId, token) => runtime.OnDockedAsync(characterId, stationId, token);
         foundations.Scheduler.Register(MissionDungeonSweepJob, (context, token) => runtime.SweepAsync(token));
         await foundations.Scheduler.EnsureRecurringAsync(MissionDungeonSweepJob, "sweep", TimeSpan.FromSeconds(10));
-        var missionExpiry = new AgentMissionExpiryJobs(agentMissionStore, foundations.Scheduler, foundations.Events);
+        var missionExpiry = new AgentMissionExpiryJobs(agentMissionStore, foundations.Scheduler, foundations.Events, notificationMailbox!);
         missionExpiry.Register();
         await missionExpiry.RestoreAsync(missionId => agentMissionStatic.Mission(missionId)?.ExpirationMinutes);
         foreach (var (topic, outcome) in new[] { ("content.dungeon.completed", "completed"), ("content.dungeon.failed", "failed"),

@@ -70,6 +70,32 @@ public sealed class StructureControlTests
         Assert.Equal(count, sim.Heard.Count);
     }
 
+    [Theory]
+    [InlineData("NO_SCENE", 2)]
+    [InlineData("NO_STRUCTURE", 1)]
+    public async Task Control_in_a_system_the_simulation_does_not_have_yet_puts_its_structures_there_first(string answer, int asked)
+    {
+        var sim = new FakeSim { ControlAnswer = answer };
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var entered = new List<int>();
+        space.SystemEntered += entered.Add;
+        space.RestoreStructuresAsync = (system, _) =>
+        {
+            Assert.Equal(System, system);
+            sim.ControlAnswer = null;
+            return Task.CompletedTask;
+        };
+        var session = Docked(new Sink());
+
+        var refusal = await Record.ExceptionAsync(async () =>
+            await space.SetStructureObserverAsync(session, System, Structure, 20, true, controlLeaseGeneration: 1));
+
+        Assert.Equal(asked, sim.Heard.OfType<SimControlStructure>().Count());
+        Assert.Equal(asked == 2, refusal is null);
+        Assert.Equal(asked == 2 ? [System] : [], entered);
+        Assert.Equal(asked == 2, space.IsStructureObserver(session));
+    }
+
     private sealed class CountedInput(byte[] bytes) : global::System.Buffers.MemoryManager<byte>
     {
         public ReadOnlyMemory<byte> Payload => CreateMemory(bytes.Length);

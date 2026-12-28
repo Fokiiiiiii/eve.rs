@@ -14,6 +14,7 @@ public sealed partial class SpaceSessions
 
     public Func<ClientSession, bool, CancellationToken, ValueTask>? StructureControlLeavingAsync { get; set; }
     public Func<ClientSession, long, Task>? StructureFightersEntered { get; set; }
+    public Func<int, CancellationToken, Task>? RestoreStructuresAsync { get; set; }
 
     public bool IsStructureObserver(ClientSession session) =>
         _structureObservers.TryGetValue((ulong)session.SessionId, out var observer) && ReferenceEquals(observer, session);
@@ -82,8 +83,15 @@ public sealed partial class SpaceSessions
             if (active && StructureControlLeaseGenerationOf is { } readLease
                 && await readLease(session, structureId, token) != controlLeaseGeneration)
                 throw new InvalidOperationException("The structure control lease changed before attachment.");
-            var refusal = await _sim.ControlStructureAsync(
-                new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration), token);
+            var control = new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration);
+            var refusal = await _sim.ControlStructureAsync(control, token);
+            if (active && refusal == "NO_SCENE" && RestoreStructuresAsync is { } restore)
+            {
+                // nobody has flown in this system since the simulation started, so it does not have the structure yet
+                SystemEntered?.Invoke(solarSystemId);
+                await restore(solarSystemId, token);
+                refusal = await _sim.ControlStructureAsync(control, token);
+            }
             if (refusal is not null) throw Notify($"Structure control was refused: {refusal}");
             session.Set("structureControlLeaseGeneration", active ? new PyLong(controlLeaseGeneration) : None);
             if (active) return;

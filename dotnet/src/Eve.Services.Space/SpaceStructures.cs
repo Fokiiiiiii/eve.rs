@@ -54,6 +54,7 @@ public sealed class SpaceStructures
         _sim.Received += OnReceived;
         _sim.Lost += () => _previousLinkWrites = _damage.DrainAsync();
         _space.SystemEntered += SystemEntered;
+        _space.RestoreStructuresAsync = RestoreAsync;
     }
 
     /// <summary>Subscribes to the structures' state and name changes before the foundations start.</summary>

@@ -53,6 +53,7 @@ def give_standing(character: int) -> None:
         f"VALUES ('standing', {AGENT_CORPORATION}, {character}, {STANDING}, 0, 0) "
         f"ON CONFLICT (kind, subject, object) DO UPDATE SET value = EXCLUDED.value"], check=True)
 
+GATE_TAKEN = -1
 COCKROACH = 11019
 QA_SMARTBOMB = 18642
 POLARIS = 9955  # the skill the QA Smartbomb requires (its required-skill attribute), at level 5
@@ -212,22 +213,28 @@ def removed(event: dict, ball: int) -> bool:
     # the update of a warp through a gate names the ship too, next to the RemoveBalls of what it leaves behind
     return event["name"] == "DoDestinyUpdate" and any(name == "RemoveBalls" and str(ball) in str(args) for _, name, args in actions_of(event)[0])
 
-def take_gates(who, ballpark, gates: dict[int, bool], events: list) -> None:
+def take_gates(who, ballpark, gates: dict[int, int], events: list) -> None:
     """A room behind an acceleration gate brings its NPCs when the pilot comes in. As the client's menu does (menusvc.ActivateAccelerationGate), the
-    pilot closes in on each gate it has seen and not taken, and asks for it. Called between the shots: a gate that is still locked or out of range
-    is asked again at the next call. `gates` holds whether each gate was taken."""
+    pilot closes in on the first gate it has seen and not taken, and asks for it. Called between the shots: a gate that is still locked or out of
+    range is asked again at the next call. `gates` holds how often each gate was out of range, or GATE_TAKEN."""
     for item, type_id in slims_in(events):
         if type_id in ACCELERATION_GATES:
-            gates.setdefault(item, False)
-    for gate in [gate for gate, taken in gates.items() if not taken]:
+            gates.setdefault(item, 0)
+    for gate in [gate for gate, state in gates.items() if state != GATE_TAKEN]:
         try:
-            who.call_bound(ballpark[0], "CmdFollowBall", gate, 0)
             who.call("keeper", "ActivateAccelerationGate", gate)
         except packet.MachoError as error:
-            if not any(text in repr(error.payload) for text in ("TargetTooFar", "gate is locked", "ShipInWarp")):
+            if "gate is locked" in repr(error.payload):
+                continue
+            if "TargetTooFar" in repr(error.payload):
+                gates[gate] += 1
+                # a gate that stays out of reach is in a room the pilot has left: it warps back (time enough for the NPCs of this room)
+                if gates[gate] % 8 or outcome(lambda: who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0))[1] is not None:
+                    who.call_bound(ballpark[0], "CmdFollowBall", gate, 0)
+            elif "ShipInWarp" not in repr(error.payload):
                 raise AssertionError(f"the acceleration gate {gate}: {base.brief(error.payload)}") from error
-            continue
-        gates[gate] = True
+            return
+        gates[gate] = GATE_TAKEN
         return  # the ship is on its way into the room
 
 def reply_text(raw) -> str:

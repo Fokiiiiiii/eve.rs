@@ -31,7 +31,7 @@ from tests import gm
 from tests import test_login_to_character as base
 from tests.test_death import DEATH
 from tests.test_fw_complex_walk import _states
-from tests.test_mission_walk import fly, in_range, seed_cockroach, until_stopped
+from tests.test_mission_walk import fly, in_range, removed, seed_cockroach, until_stopped
 from tests.test_others import watch
 from tests.test_target import plain_race
 from tests.test_undock import STATION, SYSTEM, arrive, outcome
@@ -157,9 +157,11 @@ def test_a_pilot_takes_a_scout_complex_in_space_and_captures_it_for_its_faction(
         assert progress != 0 or closed is not None, f"the defenders were not cleared in {int(time.time() - started)} s: {fw.site_state(instance)}"
         print("TIMER_STARTED_AFTER", int(time.time() - started), "s")
         while closed is None and time.time() - started < DEFENDERS_LIMIT_S + CAPTURE_LIMIT_S:
-            seen += watch({"events": who}, 8.0)["events"]
+            gm.heal(who)  # the guards come back
+            seen += watch({"events": who}, 4.0)["events"]
             progress, closed = fw.complex_progress(complex_id)
-        assert closed is not None, f"complex {complex_id} was not captured: progress {progress} ms after {int(time.time() - started)} s"
+        assert closed is not None, (f"complex {complex_id} was not captured: progress {progress} ms after {int(time.time() - started)} s; the ship was lost: "
+                                    f"{any(removed(e, ship_id) for e in seen)}; {fw.site_state(instance)}")
         seen += watch({"events": who}, 10.0)["events"]  # the notices are sent after the commit
 
         points_after = fw.attacker_points(target)

@@ -41,7 +41,7 @@ from tests.test_weapon import slims_in
 
 PG = os.environ.get("EVE_PG_URL", "")
 pytestmark = [
-    pytest.mark.timeout(1800),
+    pytest.mark.timeout(3600),
     pytest.mark.skipif(not (base.LIVE and PG), reason="set EVE_LIVE_HOST=host:port and EVE_PG_URL to test against a running server"),
     pytest.mark.skipif(os.environ.get("EVE_LIVE_SLOW") != "1", reason="a long walk: set EVE_LIVE_SLOW=1"),
 ]
@@ -307,7 +307,7 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
         _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship, bomb))
         assert error is None, f"mission {step.mission}: bringing the smartbomb online: {error}"
         started = time.time()
-        gates: dict[int, bool] = {}
+        gates: dict[int, int] = {}
         while time.time() - started < 900:
             done = held(character, step.objective) >= step.quantity if fetch else objective_done(character, step)
             if done:

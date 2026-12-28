@@ -112,9 +112,12 @@ impl Scene {
                         crate::visibility::grid_of(pilot.ship.position)
                             != crate::visibility::grid_of(ship.position)
                     });
-                if separated
-                    || controller.is_none_or(|pilot| pilot.ship.spec.ship_id != link.controller_ship_id)
-                {
+                let home_id = if link.kind == CompanionKind::Fighter {
+                    self.burst_source_id(link.controller)
+                } else {
+                    controller.map(|pilot| pilot.ship.spec.ship_id)
+                };
+                if separated || home_id != Some(link.controller_ship_id) {
                     if separated {
                         out.extend(self.halt(session, now));
                     }
@@ -349,8 +352,14 @@ impl Scene {
     /// A drone that is coming back to the bay is taken in once it is within reach of its controller.
     pub(super) fn scoop_if_near(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let Some(controller) = self.controller_of_drone(session) else { return Vec::new() };
-        let Some(apart) = self.apart(session, controller) else { return Vec::new() };
-        let reach = if self.is_fighter(session) { FIGHTER_RECOVERY_DISTANCE } else { SCOOP_DISTANCE };
+        let fighter = self.is_fighter(session);
+        let apart = if fighter {
+            self.fighter_home_gap(session, controller)
+        } else {
+            self.apart(session, controller)
+        };
+        let Some(apart) = apart else { return Vec::new() };
+        let reach = if fighter { FIGHTER_RECOVERY_DISTANCE } else { SCOOP_DISTANCE };
         if apart > reach {
             return Vec::new();
         }
@@ -420,8 +429,12 @@ impl Scene {
         // the controller's drone list drops it with the ball, the others see only the ball go
         let stamp = self.next_stamp(now);
         let watchers = self.observers_of(session);
-        for other in self.pilots.values_mut() {
-            other.sees.remove(&session);
+        if self.controlled_structure_id(controller).is_some() {
+            self.clear_ship_from_views(session);
+        } else {
+            for other in self.pilots.values_mut() {
+                other.sees.remove(&session);
+            }
         }
         for watcher in watchers {
             let mut actions = Vec::new();

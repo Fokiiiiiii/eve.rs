@@ -13,9 +13,14 @@ public sealed partial class SpaceSessions
     private readonly ConcurrentDictionary<ulong, ClientSession> _structureObservers = new();
 
     public Func<ClientSession, bool, CancellationToken, ValueTask>? StructureControlLeavingAsync { get; set; }
+    public Func<ClientSession, long, Task>? StructureFightersEntered { get; set; }
 
     public bool IsStructureObserver(ClientSession session) =>
         _structureObservers.TryGetValue((ulong)session.SessionId, out var observer) && ReferenceEquals(observer, session);
+
+    public ClientSession? StructureFighterPilotOf(long structureId) =>
+        _structureObservers.Values.FirstOrDefault(observer => !observer.IsClosed
+            && observer.GetInt("shipid") == structureId && observer.GetInt("structureControlLeaseGeneration") > 0);
 
     public bool StructureControlSessionClosed(ClientSession session) => session.GetInt("structureControlClosed") == 1;
 

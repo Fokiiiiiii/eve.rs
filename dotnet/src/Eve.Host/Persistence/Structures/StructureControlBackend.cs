@@ -233,6 +233,8 @@ public sealed class StructureControlBackend
                 _space.ApplyStructureControlSession(session, system, structureId, current.OriginalShipId, current.OriginalLocationId, current.FromSpace);
                 await _space.BindRetainedStructureBallparkAsync(session, system, call.Cancellation);
                 await _space.RefreshShipAsync(session, call.Cancellation);
+                if (_space.StructureFightersEntered is { } rebuildFighters)
+                    await rebuildFighters(session, character);
             }
             catch (Exception failure)
             {

@@ -271,6 +271,13 @@ impl Scene {
             }
             return self.with_controlled_structure_modules(now, |scene| scene.activate(session, effect, now));
         }
+        if effect.target_id > 0
+            && let Some(controller) = self.fighter_ewar_controller(session)
+            && self.controlled_structure_id(controller).is_some()
+            && !self.locked_by(controller).contains(&effect.target_id)
+        {
+            return vec![Out::Refused { session, command: CODE, reason: "TARGET_NOT_LOCKED" }];
+        }
         if !effect.duration_ms.is_finite() || effect.duration_ms < 1.0 || effect.repeat < 1 {
             return vec![Out::Refused { session, command: CODE, reason: "BAD_EFFECT" }];
         }

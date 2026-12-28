@@ -219,6 +219,7 @@ impl Scene {
             session,
             ControlledStructureObserver {
                 structure_id,
+                character_id,
                 previous_ship_id,
                 needs_initial_ballpark: !bound,
                 bound: false,
@@ -287,14 +288,16 @@ impl Scene {
         if self.controlled_structure_id(session) != Some(structure_id) {
             return Vec::new();
         }
+        let mut out = self.release_structure_fighters(session, true, now);
         self.settle_modules(now);
-        self.with_controlled_structure_modules(now, |scene| {
+        out.extend(self.with_controlled_structure_modules(now, |scene| {
             let held = scene.pilots.get(&session).map(|pilot| pilot.targeting.clone()).unwrap_or_default();
             let mut out = scene.stop_controlled_structure_modules(session, now);
             out.extend(scene.clear_locks(session, true, now));
             out.extend(scene.drop_targeting(structure_id, &held, None, now));
             out
-        })
+        }));
+        out
     }
 
     /// The client bound the system's ballpark: it is told the time, and given the ships in view (its own among them, in the order they came into

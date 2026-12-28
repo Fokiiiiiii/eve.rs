@@ -1,4 +1,5 @@
 using Eve.Characters;
+using Eve.Dogma;
 using Eve.Inventory;
 
 namespace Eve.Ships.Tests;
@@ -22,6 +23,64 @@ public class FighterBayTests
 
     private static Task<long> SquadronInBayAsync(Rig rig, Created carrier, int type, long quantity = 2) =>
         rig.GiveAsync(carrier.CharacterId, type, singleton: false, quantity: quantity, location: carrier.ShipId, flag: CharacterShips.FighterBayFlag);
+
+    [PgFact]
+    public async Task A_structure_tube_reserves_its_slot_for_its_corporation_squadron_in_space()
+    {
+        const int fixtureStandupLight = 900_001_080;
+        const long structure = 1_045_000_008_000;
+        await using var rig = await Rig.CreateAsync(staticFixtures: statics =>
+        {
+            var standup = new TypeDef(fixtureStandupLight, 1, CharacterShips.FighterCategory,
+                new Dictionary<int, double>
+                {
+                    [statics.AttributeId("fighterSquadronIsStandupLight")!.Value] = 1,
+                    [statics.AttributeId("fighterSquadronMaxSize")!.Value] = 6,
+                }, []);
+            return Rig.WithShipFixtures(statics).WithFixtures([standup]);
+        });
+        var pilot = await CarrierAsync(rig);
+        var personal = (await rig.Ships.LoadAsync(pilot.CharacterId))!;
+        var owner = personal.Character.CorporationId;
+        var system = personal.Character.SolarSystemId;
+        var snapshot = new ShipSnapshot
+        {
+            Character = personal.Character, Ship = personal.Ship with { Id = structure, OwnerId = owner },
+            Fitted = [], Skills = [], World = personal.World,
+        };
+        var attributes = new Dictionary<int, double>
+        {
+            [rig.Statics.AttributeId("fighterTubes")!.Value] = 3,
+            [rig.Statics.AttributeId("fighterStandupLightSlots")!.Value] = 1,
+        };
+        var host = new FighterHost(structure, owner, system, id => attributes.GetValueOrDefault(id), 1_000_000, IsStructure: true, Snapshot: snapshot);
+        FighterHostResolver authorized = (_, _, _) => ValueTask.FromResult<FighterHost?>(host);
+        FighterHostResolver refused = (_, _, _) => ValueTask.FromResult<FighterHost?>(null);
+        var first = await rig.GiveAsync(owner, fixtureStandupLight, false, 3, structure, CharacterShips.FighterBayFlag);
+        var spare = await rig.GiveAsync(owner, fixtureStandupLight, false, 2, structure, CharacterShips.FighterBayFlag);
+        var ordinary = await rig.GiveAsync(owner, Templar, false, 1, structure, CharacterShips.FighterBayFlag);
+        var foreign = await rig.GiveAsync(owner, fixtureStandupLight, false, 2, system, CharacterShips.InSpaceFlag);
+        await rig.Ships.SetSquadronStateAsync(owner, foreign, new FighterFlightState(structure + 1, 159, []).Write());
+
+        Assert.Equal(FighterMoveRefusal.NoShip,
+            (await rig.Ships.LoadFighterToTubeAsync(pilot.CharacterId, structure, first, 159, resolveHost: refused)).Refusal);
+        Assert.Equal(FighterMoveRefusal.NoSlotForClass,
+            (await rig.Ships.LoadFighterToTubeAsync(pilot.CharacterId, structure, ordinary, 159, resolveHost: authorized)).Refusal);
+        Assert.True((await rig.Ships.LoadFighterToTubeAsync(pilot.CharacterId, structure, first, 159, resolveHost: authorized)).Accepted);
+        Assert.True((await rig.Ships.LaunchFighterFromTubeAsync(pilot.CharacterId, structure, 159, system, resolveHost: authorized)).Accepted);
+        Assert.Equal(FighterMoveRefusal.ClassSlotsFull,
+            (await rig.Ships.LoadFighterToTubeAsync(pilot.CharacterId, structure, spare, 160, resolveHost: authorized)).Refusal);
+        Assert.Equal(new[] { first }, await rig.Ships.FightersInSpaceByIdAsync(owner, structure, system, [first, foreign], default));
+        Assert.Equal(owner, Assert.Single(await rig.Ships.FightersInSpaceAsync(owner, system, hostId: structure)).OwnerId);
+        Assert.Equal(FighterMoveRefusal.NotInSpace,
+            (await rig.Ships.TakeFighterIntoTubeAsync(pilot.CharacterId, structure, foreign, 159, system, resolveHost: authorized)).Refusal);
+
+        Assert.True((await rig.Ships.TakeFighterIntoTubeAsync(pilot.CharacterId, structure, first, 159, system, resolveHost: authorized)).Accepted);
+        Assert.True((await rig.Ships.UnloadTubeToBayAsync(pilot.CharacterId, structure, 159, resolveHost: authorized)).Accepted);
+        var returned = (await rig.Items.GetAsync(first))!;
+        Assert.Equal((owner, structure, CharacterShips.FighterBayFlag, 3L),
+            (returned.OwnerId, returned.LocationId, returned.Flag, returned.Quantity));
+    }
 
     [PgFact]
     public async Task An_oversized_stack_leaves_the_spare_fighters_available_for_another_tube()
@@ -146,6 +205,23 @@ public class FighterBayTests
             (await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, next, 163)).Refusal);
         await rig.Ships.RemoveFighterAsync(carrier.CharacterId, squadronIds[1]);
         Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, next, 163)).Accepted);
+    }
+
+    [PgFact]
+    public async Task A_flight_can_only_be_ordered_or_returned_to_its_own_host_and_tube()
+    {
+        await using var rig = await Rig.CreateAsync(staticFixtures: Rig.WithShipFixtures);
+        var carrier = await CarrierAsync(rig);
+        var system = (await rig.Ships.LoadAsync(carrier.CharacterId))!.Character.SolarSystemId;
+        var fighter = await SquadronInBayAsync(rig, carrier, Templar);
+        Assert.True((await rig.Ships.LoadFighterToTubeAsync(carrier.CharacterId, carrier.ShipId, fighter, 159)).Accepted);
+        Assert.True((await rig.Ships.LaunchFighterFromTubeAsync(carrier.CharacterId, carrier.ShipId, 159, system)).Accepted);
+
+        Assert.Contains(fighter, await rig.Ships.FightersInSpaceByIdAsync(carrier.CharacterId, carrier.ShipId, system, [fighter], default));
+        Assert.Empty(await rig.Ships.FightersInSpaceByIdAsync(carrier.CharacterId, carrier.ShipId + 1, system, [fighter], default));
+        Assert.Equal(FighterMoveRefusal.NotInSpace,
+            (await rig.Ships.TakeFighterIntoTubeAsync(carrier.CharacterId, carrier.ShipId, fighter, 160, system)).Refusal);
+        Assert.True((await rig.Ships.TakeFighterIntoTubeAsync(carrier.CharacterId, carrier.ShipId, fighter, 159, system)).Accepted);
     }
 
     [PgFact]

@@ -1875,8 +1875,7 @@ impl Message {
                 let closest_moon_id = r.i64()?;
                 let jump_bridge_destination = r.i32()?;
                 let yaw = r.f64()?;
-                if !yaw.is_finite()
-                    || !(radius.is_finite() && radius >= 0.0)
+                if !(yaw.is_finite() && radius.is_finite() && radius >= 0.0)
                     || structure_id <= 0
                     || solar_system_id <= 0
                     || type_id <= 0

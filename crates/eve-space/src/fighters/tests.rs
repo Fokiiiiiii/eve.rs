@@ -67,6 +67,176 @@ fn add_balls_buffer(told: &[Out], wanted_id: i64) -> Vec<u8> {
     panic!("no AddBalls2 record for item {wanted_id} in {told:?}");
 }
 
+fn structure_flight() -> (Scene, SessionId, i64, Vec<Out>) {
+    let mut scene = scene_with_a_player();
+    let mut placement = crate::scene::tests::structure_placement(&scene, LATER);
+    let home = placement.structure_id;
+    placement.status.upkeep_state = 1;
+    scene.place_structure(placement, LATER);
+    let system = scene.solar_system_id();
+    let character = scene.pilots[&PLAYER].ship.spec.character_id;
+    scene.control_structure(PLAYER, system, home, character, true, 1, LATER);
+    scene.bind(PLAYER, LATER);
+    assert!(!scene.pilots.contains_key(&PLAYER));
+    let mut spec = squadron();
+    spec.owner_id = 98_000_001;
+    let (flight, told) = scene.launch_fighter(PLAYER, spec, 1_200, 0.5, 6, LATER).unwrap();
+    (scene, flight, home, told)
+}
+
+#[test]
+fn structure_fighter_launch_orbit_and_recall_use_the_structure_surface() {
+    let (mut scene, flight, home, told) = structure_flight();
+    let body = scene.structure_body(home).unwrap();
+    let ship = &scene.pilots[&flight].ship;
+    assert_eq!(ship.position.z - body.position.z, body.radius + 75.0);
+    assert!(matches!(ship.course, Course::Orbit { target, .. } if target == home));
+    let told: Vec<_> = told.into_iter().filter(|out| out.session() == PLAYER).collect();
+    assert_eq!(crate::crowd::tests::added_ships(&told[0]), [SQUADRON_SHIP]);
+    assert!(!actions_named(&told, "Orbit").is_empty());
+    assert!(notified(&told, "OnDroneStateChange").is_empty());
+
+    let orbit = scene.fighter_order(
+        PLAYER,
+        &[SQUADRON_SHIP],
+        FighterOrder::Orbit { target: home, distance: 1_500.0 },
+        LATER,
+    );
+    assert_eq!(results_of(&orbit), [(SQUADRON_SHIP, None)]);
+    let order = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER);
+    assert_eq!(results_of(&order), [(SQUADRON_SHIP, None)]);
+    let landed = scene.advance_drones(LATER);
+    assert!(
+        landed
+            .iter()
+            .any(|out| matches!(out, Out::FighterLanded { session: PLAYER, fighter_id: SQUADRON_SHIP }))
+    );
+    assert!(scene.session_of(SQUADRON_SHIP).is_none());
+}
+
+#[test]
+fn structure_fighter_takeover_recovers_nearby_flights_and_reattaches_existing_distant_flights() {
+    let (mut scene, flight, home, _) = structure_flight();
+    let mut near = squadron();
+    near.ship_id += 1;
+    near.owner_id = 98_000_001;
+    scene.launch_fighter(PLAYER, near.clone(), 1_200, 0.5, 6, LATER).unwrap();
+    scene.pilots.get_mut(&flight).unwrap().ship.position.z += 25_000.0;
+    const NEW_PILOT: SessionId = PLAYER + 2;
+    let takeover = scene.control_structure(NEW_PILOT, scene.solar_system_id(), home, 99, true, 2, LATER);
+    assert!(takeover.iter().any(|out| matches!(out,
+        Out::FighterLanded { session: PLAYER, fighter_id } if *fighter_id == near.ship_id)));
+    assert!(
+        takeover.iter().any(|out| matches!(
+            out,
+            Out::FighterReleased { session: PLAYER, fighter_id: SQUADRON_SHIP, .. }
+        ))
+    );
+    assert!(scene.session_of(near.ship_id).is_none());
+    assert_eq!(scene.controller_of_drone(flight), Some(0));
+    let refused = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER);
+    assert_eq!(results_of(&refused), [(SQUADRON_SHIP, Some(NOT_CONTROLLED))]);
+
+    let spec = scene.pilots[&flight].ship.spec.clone();
+    let (resumed, _) = scene.launch_fighter(NEW_PILOT, spec, 1_200, 0.5, 6, LATER).unwrap();
+    assert_eq!(resumed, flight);
+    assert_eq!(scene.controller_of_drone(flight), Some(NEW_PILOT));
+    assert!(scene.fighter_home_gap(flight, NEW_PILOT).unwrap() > FIGHTER_RECOVERY_DISTANCE);
+}
+
+#[test]
+fn structure_fighter_physical_removal_releases_the_squadron_instead_of_landing_it() {
+    let (mut scene, flight, home, _) = structure_flight();
+    let told = scene.remove_structure(home, LATER);
+    assert!(
+        told.iter().any(|out| matches!(
+            out,
+            Out::FighterReleased { session: PLAYER, fighter_id: SQUADRON_SHIP, .. }
+        ))
+    );
+    assert_eq!(scene.session_of(SQUADRON_SHIP), Some(flight));
+    assert_eq!(scene.controller_of_drone(flight), Some(0));
+}
+
+#[test]
+fn structure_fighter_power_loss_lands_nearby_squadrons_and_blocks_launch_until_power_returns() {
+    let (mut scene, _, home, _) = structure_flight();
+    let mut spec = squadron();
+    spec.owner_id = 98_000_001;
+    let mut status = crate::scene::tests::structure_placement(&scene, LATER).status;
+    status.upkeep_state = 2;
+    let told = scene.set_structure_state(home, status.clone(), LATER);
+    assert!(
+        told.iter()
+            .any(|out| matches!(out, Out::FighterLanded { session: PLAYER, fighter_id: SQUADRON_SHIP }))
+    );
+    assert!(matches!(scene.launch_fighter(PLAYER, spec.clone(), 1_200, 0.5, 6, LATER), Err(NOT_CONTROLLED)));
+    status.upkeep_state = 1;
+    scene.set_structure_state(home, status, LATER);
+    assert!(scene.launch_fighter(PLAYER, spec, 1_200, 0.5, 6, LATER).is_ok());
+}
+
+#[test]
+fn structure_fighter_disconnect_uses_the_structure_as_the_recovery_point() {
+    let (mut scene, _, _, _) = structure_flight();
+    let told = scene.leave(PLAYER, crate::scene::Departure::LoggedOff, LATER).unwrap();
+    assert!(
+        told.iter()
+            .any(|out| matches!(out, Out::FighterLanded { session: PLAYER, fighter_id: SQUADRON_SHIP }))
+    );
+    assert!(scene.session_of(SQUADRON_SHIP).is_none());
+}
+
+#[test]
+fn structure_fighter_scoop_measures_distance_from_the_structure_surface() {
+    let (mut scene, flight, home, _) = structure_flight();
+    let origin = scene.pilots[&flight].ship.position;
+    let past_reach = scene.structure_body(home).unwrap().radius + FIGHTER_RECOVERY_DISTANCE + 100.0;
+    let released = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Abandon, LATER);
+    assert_eq!(results_of(&released), [(SQUADRON_SHIP, None)]);
+    scene.pilots.get_mut(&flight).unwrap().ship.position.z = past_reach;
+    let too_far = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER);
+    assert_eq!(results_of(&too_far), [(SQUADRON_SHIP, Some(TOO_FAR))]);
+    scene.pilots.get_mut(&flight).unwrap().ship.position = origin;
+    let scooped = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Scoop, LATER);
+    assert_eq!(results_of(&scooped), [(SQUADRON_SHIP, None)]);
+    assert!(scene.session_of(SQUADRON_SHIP).is_none());
+}
+
+#[test]
+fn structure_fighter_targeted_ability_uses_the_structures_lock() {
+    let (mut scene, flight, home, _) = structure_flight();
+    let mut hull = crate::scene::tests::spec();
+    hull.ship_id = home;
+    hull.max_target_range = 100_000.0;
+    hull.max_locked_targets = 5;
+    hull.scan_resolution = 1.0e9;
+    scene.respec(PLAYER, hull, LATER);
+    let origin = scene.pilots[&flight].ship.position;
+    let mut rat = rat_spec();
+    rat.ship_id = RAT_SHIP;
+    scene.spawn_npc(
+        rat,
+        rat_identity(0.0),
+        crate::npc::NpcPlace {
+            position: eve_destiny::Vec3::new(origin.x, origin.y, origin.z + 500.0),
+            velocity: eve_destiny::Vec3::ZERO,
+            direction: eve_destiny::Vec3::new(0.0, 0.0, 1.0),
+            speed_fraction: 0.0,
+            course: Course::Stop,
+        },
+        LATER,
+    );
+    let effect = kamikaze(RAT_SHIP, 100.0, 50.0);
+    let refused = scene.activate(flight, effect.clone(), LATER);
+    assert!(refused.iter().any(|out| matches!(out, Out::Refused { reason: "TARGET_NOT_LOCKED", .. })));
+    let locked = scene.target_order(PLAYER, crate::targeting::Order::Lock(RAT_SHIP), LATER);
+    scene.poll(LATER + SECOND);
+    assert!(scene.locked_by(PLAYER).contains(&RAT_SHIP), "{locked:?}");
+    let fired = scene.activate(flight, effect, LATER + SECOND);
+    assert!(fired.iter().any(|out| matches!(out, Out::Accepted { command: 17, .. })), "{fired:?}");
+}
+
 #[test]
 fn a_squadron_launched_is_a_fighter_of_the_pilot_that_circles_its_ship_and_is_no_drone() {
     let (scene, squadron, told) = launched();

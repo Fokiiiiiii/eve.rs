@@ -250,7 +250,7 @@ fn holds_ball_of(buffer: &[u8], ship_id: i64) -> bool {
 }
 
 /// How many slim items an `AddBalls2` of an update carries, and the ids of their ships.
-fn added_ships(out: &Out) -> Vec<i64> {
+pub(crate) fn added_ships(out: &Out) -> Vec<i64> {
     let Out::Notify { args, .. } = out else { panic!("{out:?}") };
     let Some(Value::List(actions)) = args.first() else { panic!("{out:?}") };
     let Value::Tuple(pair) = &actions[0] else { panic!() };
@@ -938,6 +938,7 @@ fn expiring_a_wreck_removes_it_from_pilot_structure_and_widow_views() {
         structure_session,
         crate::scene::ControlledStructureObserver {
             structure_id: 60_000_001,
+            character_id: 1,
             previous_ship_id: None,
             needs_initial_ballpark: false,
             bound: true,

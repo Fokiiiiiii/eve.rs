@@ -13,6 +13,7 @@ use crate::wire::{id, int, real};
 
 /// How far off its controller a squadron circles when it is launched (the reference's default orbit, metres).
 pub const LAUNCH_ORBIT_METERS: f64 = 1_500.0;
+pub(crate) const STRUCTURE_FULL_POWER: i32 = 1;
 
 /// An order a pilot gives its fighter squadrons (the codes of the link: `FighterOrder::code`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,10 +92,80 @@ impl Scene {
             effect: None,
         };
         let squadron = Squadron { members_max: squadron_size, told_size: squadron_size };
-        let (session, launched) = self.launch_companion(Some(squadron), controller, spec, flight, now)?;
+        let home_structure = self.controlled_structure_id(controller);
+        if let Some(home) = home_structure {
+            let body = self.structure_body(home).ok_or("NO_CONTROLLER")?;
+            if body.owner_id != spec.owner_id {
+                return Err(NOT_CONTROLLED);
+            }
+            if !matches!(&body.detail, crate::world::Detail::Structure { status, .. }
+                if status.upkeep_state == STRUCTURE_FULL_POWER)
+            {
+                return Err(NOT_CONTROLLED);
+            }
+            if let Some(existing) = self.session_of(spec.ship_id) {
+                return self.resume_structure_fighter(controller, home, existing, spec.owner_id, now);
+            }
+        }
+        let (session, launched) =
+            self.launch_companion(Some(squadron), controller, home_structure, spec, flight, now)?;
         let mut out = self.break_tether(controller, now);
         out.extend(launched);
         Ok((session, out))
+    }
+
+    fn resume_structure_fighter(
+        &mut self,
+        controller: SessionId,
+        home: i64,
+        fighter: SessionId,
+        owner_id: i64,
+        now: i64,
+    ) -> Result<(SessionId, Vec<Out>), &'static str> {
+        let pilot = self.pilots.get_mut(&fighter).ok_or(NOT_CONTROLLED)?;
+        let link = pilot.ship.npc.as_mut().and_then(|npc| npc.drone.as_mut()).ok_or(NOT_CONTROLLED)?;
+        if link.kind != CompanionKind::Fighter
+            || link.launched_from_ship_id != home
+            || pilot.ship.spec.owner_id != owner_id
+            || (link.controller != 0 && link.controller != controller)
+        {
+            return Err(NOT_CONTROLLED);
+        }
+        if link.controller == controller {
+            return Ok((fighter, Vec::new()));
+        }
+        link.controller = controller;
+        link.controller_ship_id = home;
+        link.owner_character_id = self.controlled_structures[&controller].character_id;
+        let out = self.go_home(fighter, crate::drones::IDLE, now);
+        Ok((fighter, out))
+    }
+
+    /// Recover nearby squadrons and release the others without removing their balls.
+    pub(crate) fn release_structure_fighters(
+        &mut self,
+        controller: SessionId,
+        recover: bool,
+        now: i64,
+    ) -> Vec<Out> {
+        let mut out = Vec::new();
+        self.settle_all(now);
+        for id in self.drones_of(controller) {
+            let Some(fighter) = self.session_of(id).filter(|&session| self.is_fighter(session)) else {
+                continue;
+            };
+            out.extend(self.stop_all_modules(fighter, now));
+            if recover
+                && self
+                    .fighter_home_gap(fighter, controller)
+                    .is_some_and(|gap| gap <= FIGHTER_RECOVERY_DISTANCE)
+            {
+                out.extend(self.take_in(fighter, controller, now));
+            } else {
+                out.extend(self.abandon(fighter, now));
+            }
+        }
+        out
     }
 
     /// The squadron lost members when it was hit: its size is the members that still have points (its points left over one member's worth, rounded
@@ -159,9 +230,11 @@ impl Scene {
                 results.push((fighter_id, Some(NOT_CONTROLLED)));
                 continue;
             };
+            let source =
+                if self.controlled_structure_id(controller).is_some() { controller } else { session };
             match order {
                 FighterOrder::Orbit { target, distance } => {
-                    if self.target_of(target, session).is_none() {
+                    if self.target_of(target, source).is_none() {
                         results.push((fighter_id, Some(NO_TARGET)));
                         continue;
                     }
@@ -169,7 +242,7 @@ impl Scene {
                     out.extend(self.circle(session, target, distance.max(0.0), 1.0, now));
                 }
                 FighterOrder::Follow { target, range } => {
-                    if self.target_of(target, session).is_none() {
+                    if self.target_of(target, source).is_none() {
                         results.push((fighter_id, Some(NO_TARGET)));
                         continue;
                     }
@@ -187,7 +260,13 @@ impl Scene {
                     }
                     out.extend(self.go_home(session, DEPARTING, now));
                 }
-                FighterOrder::Abandon => out.extend(self.abandon(session, now)),
+                FighterOrder::Abandon => {
+                    if self.controlled_structure_id(controller).is_some() {
+                        out.extend(self.stop_all_modules(session, now));
+                    }
+                    out.extend(self.abandon(session, now));
+                }
+
                 // a scoop is answered for the squadrons let go, before the control check above (`scoop_abandoned`)
                 FighterOrder::Scoop => unreachable!("a scoop is answered by scoop_abandoned"),
                 FighterOrder::GotoPoint { point } => {
@@ -214,8 +293,21 @@ impl Scene {
                 results.push((fighter_id, Some(NOT_ABANDONED)));
                 continue;
             };
+            if let Some(home) = self.controlled_structure_id(controller)
+                && self.pilots[&session]
+                    .ship
+                    .npc
+                    .as_ref()
+                    .and_then(|npc| npc.drone.as_ref())
+                    .is_none_or(|link| link.launched_from_ship_id != home)
+            {
+                results.push((fighter_id, Some(NOT_ABANDONED)));
+                continue;
+            }
             if !self.can_track_ship(controller, session)
-                || self.apart(session, controller).is_none_or(|apart| apart > FIGHTER_RECOVERY_DISTANCE)
+                || self
+                    .fighter_home_gap(session, controller)
+                    .is_none_or(|apart| apart > FIGHTER_RECOVERY_DISTANCE)
             {
                 results.push((fighter_id, Some(TOO_FAR)));
                 continue;
@@ -225,6 +317,20 @@ impl Scene {
         }
         out.insert(0, Out::FighterResults { session: controller, command: 7, results });
         out
+    }
+
+    pub(crate) fn fighter_home_gap(&self, fighter: SessionId, controller: SessionId) -> Option<f64> {
+        let Some(structure_id) = self.controlled_structure_id(controller) else {
+            return self.apart(fighter, controller);
+        };
+        let body = self.structure_body(structure_id)?;
+        let ship = &self.pilots.get(&fighter)?.ship;
+        crate::geo::surface_gap(
+            [ship.position.x, ship.position.y, ship.position.z],
+            ship.spec.radius,
+            [body.position.x, body.position.y, body.position.z],
+            body.radius,
+        )
     }
 
     /// The squadron is no longer doing a task it was given: it drops its task and any follow.

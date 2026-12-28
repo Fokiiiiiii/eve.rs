@@ -7,6 +7,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Services.Space.Effects;
 using Eve.Ships;
 using Eve.Space;
 
@@ -100,6 +101,93 @@ public sealed class SpaceFightersRemainderTests
         var released = FighterFlightState.Read((legacy with { Abandoned = true }).Write())!;
         Assert.True(released.Abandoned);
         Assert.Equal((10L, 159, 1), (released.Ship, released.Tube, released.Slots["2"].Charges.GetValueOrDefault()));
+    }
+
+    [PgFact]
+    public async Task Structure_fighters_keep_their_corporation_inventory_through_control_transfer_and_restart()
+    {
+        const int astrahus = 35_832;
+        const long structure = 1_040_000_000_001;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: Archon);
+        var first = await rig.SessionAsync(pilot);
+        var next = await rig.SessionAsync(pilot, id: 2);
+        var denied = await rig.SessionAsync(pilot, id: 3);
+        foreach (var session in new[] { first, next, denied })
+        {
+            session.Set("shipid", new PyLong(structure));
+            session.Set("structureid", new PyLong(structure));
+        }
+        var personal = (await rig.Ships.LoadAsync(pilot.CharacterId))!;
+        var owner = personal.Character.CorporationId;
+        var standupTypes = FighterAbilityCatalogue.Default.TypeIds.Order().ToArray();
+        await rig.Statics.EnsureTypesAsync([astrahus, .. standupTypes]);
+        var hull = rig.Statics.Type(astrahus)!;
+        var standupLight = rig.Statics.AttributeId("fighterSquadronIsStandupLight")!.Value;
+        var type = standupTypes.Select(rig.Statics.Type)
+            .First(candidate => candidate?.Attributes.GetValueOrDefault(standupLight) > 0)!;
+        var structureItem = personal.Ship with { Id = structure, TypeId = astrahus, OwnerId = owner, LocationId = SolarSystem };
+        var world = new DogmaWorld(rig.Statics, pilot.CharacterId, structure, structure);
+        world.Add(ItemDogma.Of(structureItem, pilot.CharacterId, SolarSystem, 0));
+        var snapshot = new ShipSnapshot
+        {
+            Character = personal.Character, Ship = structureItem, Fitted = [], Skills = [], World = world,
+        };
+        var host = new FighterHost(structure, owner, SolarSystem, id => hull.Attributes.GetValueOrDefault(id),
+            CharacterShips.StructureFighterBayCapacity(rig.Statics, astrahus), IsStructure: true, Snapshot: snapshot);
+        var active = first;
+        FighterHostResolver Resolve(ClientSession session) =>
+            (_, _, _) => ValueTask.FromResult<FighterHost?>(ReferenceEquals(session, active) ? host : null);
+        SpaceFighters Provider(FakeSim sim) => new(sim, rig.Ships, rig.Statics, _ => SolarSystem,
+            structureHostOf: Resolve, structureRecoveryOf: (_, _, _) => (_, _, _) => ValueTask.FromResult<FighterHost?>(host),
+            sessionOfStructure: _ => active);
+        var fighter = await CreateSquadronAsync(rig, owner, type.TypeId, 2, structure, CharacterShips.FighterBayFlag);
+        var other = await SquadronInSpaceAsync(rig, owner, type.TypeId, 3);
+        await rig.Ships.SetSquadronStateAsync(owner, other, StateOf(structure + 1));
+        var sim = new FakeSim();
+        using (var fighters = Provider(sim))
+        {
+            await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await fighters.GetFightersForShipAsync(Call("GetFightersForShip", denied)));
+            await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+                await fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", denied, new PyLong(fighter), new PyInt(159))));
+            Assert.Equal(PyBool.True, await fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", first, new PyLong(fighter), new PyInt(159))));
+            var launch = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(
+                Call("LaunchFightersFromTubes", first, new PyList([new PyInt(159)]))));
+            Assert.Empty(launch.Entries);
+            Assert.Equal(owner, Assert.Single(sim.Heard.OfType<SimLaunchFighter>()).Ship.OwnerId);
+            Assert.Collection(Events.Of(first).Where(notice => notice.Name.StartsWith("OnFighter") && !IsTubeStatus(notice, "READY")),
+                notice => Assert.Equal("OnFighterTubeContentUpdate", notice.Name),
+                notice => Assert.Equal("OnFighterTubeContentEmpty", notice.Name),
+                notice => Assert.Equal("OnFighterAddedToController", notice.Name),
+                notice => Assert.True(IsTubeStatus(notice, "INSPACE")));
+
+            sim.Deliver(new SimFighterReleased((ulong)first.SessionId, fighter, [90_000, 0, 0]));
+            active = next;
+            await fighters.RebuildAsync(next, pilot.CharacterId);
+            Assert.Equal(2, sim.Heard.OfType<SimLaunchFighter>().Count());
+            Assert.Equal(fighter, Assert.Single(await rig.Ships.FightersInSpaceAsync(owner, SolarSystem, hostId: structure)).Id);
+        }
+
+        var afterRestart = new FakeSim();
+        using var restarted = Provider(afterRestart);
+        await restarted.RebuildAsync(next, pilot.CharacterId);
+        Assert.Equal(fighter, Assert.Single(afterRestart.Heard.OfType<SimLaunchFighter>()).Ship.ShipId);
+        var state = Events.Items(await restarted.GetFightersForShipAsync(Call("GetFightersForShip", next)));
+        var flight = Events.Items(Assert.Single(Assert.IsType<PyList>(state[1]).Items)).Select(Events.Number);
+        Assert.Equal(new long[] { 159, fighter, type.TypeId, 2 }, flight);
+        var recall = Assert.IsType<PyDict>(await restarted.RecallFightersToTubesAsync(Call(
+            "RecallFightersToTubes", next, new PyList([new PyLong(fighter), new PyLong(other)]))));
+        Assert.IsType<PyNone>(recall.Entries.Single(entry => Events.Number(entry.Key) == fighter).Value);
+        Assert.Equal("That fighter is not in space.", UserMessage(recall.Entries.Single(entry => Events.Number(entry.Key) == other).Value));
+        Assert.Equal(new[] { fighter }, Assert.Single(afterRestart.Heard.OfType<SimFighterOrder>()).FighterIds);
+
+        afterRestart.Deliver(new SimFighterLanded((ulong)next.SessionId, fighter));
+        await WaitAsync(async () => (await rig.Items.GetAsync(fighter))?.LocationId == structure);
+        var returned = Assert.Single(await rig.Ships.FightersOfShipAsync(structure));
+        Assert.Equal((fighter, owner, 159, 2L), (returned.Id, returned.OwnerId, returned.Flag, returned.Quantity));
+        Assert.Empty(await rig.Ships.FightersInSpaceAsync(owner, SolarSystem, hostId: structure));
+        Assert.Equal(other, Assert.Single(await rig.Ships.FightersInSpaceAsync(owner, SolarSystem, hostId: structure + 1)).Id);
     }
 
     [PgFact]
@@ -462,9 +550,13 @@ public sealed class SpaceFightersRemainderTests
         var first = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 2);
         var second = await SquadronInSpaceAsync(rig, pilot.CharacterId, Shadow, 1);
         var otherType = await SquadronInSpaceAsync(rig, pilot.CharacterId, 34, 1);
+        var otherHost = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 1);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, otherHost, StateOf(pilot.ShipId + 1));
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, first, StateOf(pilot.ShipId));
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, second, new FighterFlightState(pilot.ShipId, 160, []).Write());
         var sim = new FakeSim();
         using var fighters = Host(sim, rig);
-        var ids = new PyList([new PyInt(second), new PyInt(otherType), new PyInt(first)]);
+        var ids = new PyList([new PyInt(second), new PyInt(otherType), new PyInt(otherHost), new PyInt(first)]);
         using var recall = new Activity("recall squadrons").Start();
         var inventoryReads = 0;
         using var listener = new ActivityListener
@@ -481,8 +573,9 @@ public sealed class SpaceFightersRemainderTests
         ActivitySource.AddActivityListener(listener);
         var result = Assert.IsType<PyDict>(await fighters.RecallFightersToTubesAsync(Call("RecallFightersToTubes", session, ids)));
         Assert.Equal(1, inventoryReads);
-        Assert.Equal(3, result.Entries.Count);
+        Assert.Equal(4, result.Entries.Count);
         Assert.Equal("That fighter is not in space.", UserMessage(result.Entries.Single(e => Events.Number(e.Key) == otherType).Value));
+        Assert.Equal("That fighter is not in space.", UserMessage(result.Entries.Single(e => Events.Number(e.Key) == otherHost).Value));
         Assert.Equal(new[] { second, first }, Assert.Single(sim.Heard.OfType<SimFighterOrder>()).FighterIds);
         inventoryReads = 0;
         await fighters.ExecuteMovementCommandOnFightersAsync(Call("ExecuteMovementCommandOnFighters", session, ids, new PyStr("STOP")));

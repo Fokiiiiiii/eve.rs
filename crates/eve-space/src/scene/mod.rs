@@ -1087,6 +1087,7 @@ pub struct Traveller {
 #[derive(Debug)]
 pub(crate) struct ControlledStructureObserver {
     pub(crate) structure_id: i64,
+    pub(crate) character_id: i64,
     pub(crate) previous_ship_id: Option<i64>,
     pub(crate) needs_initial_ballpark: bool,
     pub(crate) bound: bool,

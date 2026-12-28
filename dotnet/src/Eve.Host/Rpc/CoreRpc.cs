@@ -61,16 +61,59 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>The fighter provider: a pilot that enters space takes up the squadrons its character has out there (a restart leaves them in space).</summary>
     private Eve.Services.Space.SpaceFighters FighterProvider()
     {
-        var fighters = new Eve.Services.Space.SpaceFighters(sim, ships, dogma, session => spaceSessions?.SolarSystemOf(session), message => Console.Error.WriteLine($"eve-host: fighters: {message}"),
-            systemId => spaceSessions?.SecurityOfSystem(systemId), session => spaceSessions?.RequirePublicMoveSettled(session), characterSessions.Of);
+        var fighters = new Eve.Services.Space.SpaceFighters(sim, ships, dogma, session => spaceSessions?.IsStructureObserver(session) == true
+            ? (int?)session.GetInt("structureControlSystemId") : spaceSessions?.SolarSystemOf(session), message => Console.Error.WriteLine($"eve-host: fighters: {message}"),
+            systemId => spaceSessions?.SecurityOfSystem(systemId), session => spaceSessions?.RequirePublicMoveSettled(session), characterSessions.Of,
+            structureHostOf: StructureFighterHostOf, structureRecoveryOf: StructureFighterRecoveryOf,
+            sessionOfStructure: id => spaceSessions?.StructureFighterPilotOf(id));
         if (spaceSessions is not null)
         {
             spaceSessions.PilotEntered = fighters.RebuildAsync;
+            spaceSessions.StructureFightersEntered = fighters.RebuildAsync;
             spaceSessions.StructureDamageFighterOwnerOf = fighters.DamageOwnerOf;
             spaceSessions.TournamentFighterFlightsOf = fighters.TournamentFlights;
         }
         return fighters;
     }
+
+    private FighterHostResolver? StructureFighterHostOf(ClientSession session)
+    {
+        if (session.GetInt("shipid") is not { } structureId
+            || session.GetInt("structureid") != structureId && spaceSessions?.IsStructureObserver(session) != true)
+            return null;
+        return async (connection, transaction, token) =>
+        {
+            if (session.IsClosed || session.CharacterId is not { } characterId || session.GetInt("shipid") != structureId
+                || session.GetInt("structureid") != structureId || spaceSessions?.IsStructureObserver(session) != true)
+                return null;
+            var structure = await structureStore.GetAsync(connection, transaction, structureId, true, token);
+            if (structure is null || structure.Snapshot.DestroyedMs > 0 || structure.OwnerCorporationId <= 0
+                || (session.GetInt("corpid") ?? session.GetInt("corporationID")) != structure.OwnerCorporationId)
+                return null;
+            var pilot = await structurePilots.GetBySessionAsync(connection, transaction, session.SessionId, token, forUpdate: true);
+            if (pilot is null || pilot.CharacterId != characterId || pilot.StructureId != structureId
+                || pilot.Version != session.GetInt("structureControlLeaseGeneration"))
+                return null;
+            if (await ships.LoadAsync(characterId, token) is not { } personal
+                || await structureControlReadModel.DogmaAsync(session, personal, token) is not { } snapshot)
+                return null;
+
+            return new FighterHost(structureId, structure.OwnerCorporationId, structure.SolarSystemId,
+                attribute => snapshot.World.Get(structureId, attribute),
+                CharacterShips.StructureFighterBayCapacity(dogma, structure.TypeId), IsStructure: true, Snapshot: snapshot,
+                CanLaunch: structure.Snapshot.Upkeep == Eve.Structures.UpkeepState.FullPower);
+        };
+    }
+
+    private FighterHostResolver StructureFighterRecoveryOf(long structureId, long ownerId, int system) =>
+        async (connection, transaction, token) =>
+        {
+            var structure = await structureStore.GetAsync(connection, transaction, structureId, true, token);
+            return structure is { Snapshot.DestroyedMs: 0 } && structure.OwnerCorporationId == ownerId
+                && structure.SolarSystemId == system
+                ? new FighterHost(structureId, ownerId, system, _ => 0, 0, IsStructure: true)
+                : null;
+        };
 
     /// <summary>The clone grades the multi-login check reads: the same stored subscription state as every other answer.</summary>
     private SubscriptionMgrService? _cloneGradeSource;

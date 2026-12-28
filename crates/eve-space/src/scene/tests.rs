@@ -4102,6 +4102,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
         modules: Vec::new(),
         closest_moon_id: 0,
         jump_bridge_destination: 0,
+        yaw: 0.0,
         condition: None,
         checkpoint: None,
         vitals: crate::health::Vitals {
@@ -4341,6 +4342,33 @@ fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crat
 fn structure_field(scene: &Scene, name: &str) -> Option<Value> {
     let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
     crate::slim::body_entries(&scene.system, body).into_iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+}
+
+#[test]
+fn structure_yaw_controls_slim_and_undocking_toward_another_structure() {
+    for (yaw, target, degrees) in [
+        (0.0_f64, [10_000.0, 0.0, 1_010_000.0], 0),
+        (std::f64::consts::FRAC_PI_2, [1_010_000.0, 0.0, 0.0], 90),
+    ] {
+        let mut scene = scene();
+        let mut first = structure_placement(&scene, NOON);
+        first.yaw = yaw;
+        let mut second = first.clone();
+        second.structure_id += 1;
+        second.position = target;
+        scene.place_structure(first, NOON);
+        scene.place_structure(second, NOON);
+        let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+        assert_eq!(
+            structure_field(&scene, "dunRotation"),
+            Some(crate::wire::tuple([crate::wire::int(degrees), crate::wire::int(0), crate::wire::int(0),]))
+        );
+        let (_, direction) = super::docking::undock_place(body, 25);
+        let dx = target[0] - body.position.x;
+        let dz = target[2] - body.position.z;
+        let distance = (dx * dx + dz * dz).sqrt();
+        assert!((direction.x * dx + direction.z * dz) / distance > 0.999);
+    }
 }
 
 #[test]

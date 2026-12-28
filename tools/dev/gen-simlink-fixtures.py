@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 130
+PROTOCOL_VERSION = 131
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -830,7 +830,7 @@ def build(m):
                      + struct.pack("<3d", *m["position"]) + struct.pack("<d", m["radius"]) + i64(m["ownerId"])
                      + struct.pack("<ii", m["corporationId"], m["allianceId"]) + structure_health(m) + structure_status(m["status"])
                      + i64(m["planetId"]) + structure_modules(m["modules"]) + i64(m["closestMoonId"])
-                     + struct.pack("<i", m.get("jumpBridgeDestination", 0)))
+                     + struct.pack("<id", m.get("jumpBridgeDestination", 0), m.get("yaw", 0.0)))
     if k == "SetStructureMoonMiningState":
         return frame(k, struct.pack("<i", m["solarSystemId"]) + i64(m["structureId"]) + i64(m["closestMoonId"])
                      + structure_modules(m["modules"]))
@@ -1775,7 +1775,7 @@ valid = [
      "corporationId": 98000001, "allianceId": 0, "shipId": "9988400001943"},
     {"name": "scanner probe recalled by its pilot", "kind": "RemoveProbe", "probeId": "990000000000001"},
     {"name": "structure put in space by the host with a running timer", "kind": "PlaceStructure", "structureId": "1040000000000001", "solarSystemId": 30100032,
-     "typeName": "Astrahus", "typeId": 35832, "groupId": 1657, "planetId": 0, "modules": [], "closestMoonId": "0",
+     "typeName": "Astrahus", "typeId": 35832, "groupId": 1657, "yaw": 1.25, "planetId": 0, "modules": [], "closestMoonId": "0",
      "position": [311989835983.1308, -13069154020.916222, 156646308895.76187], "radius": 60000.0, "ownerId": "98000001",
      "corporationId": 98000001, "allianceId": 0,
      "vitals": {"shieldCapacity": 200000000.0, "armorHp": 4000000.0, "structureHp": 6000000.0,

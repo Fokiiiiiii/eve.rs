@@ -1820,6 +1820,7 @@ private static void WriteStructureDamageCorrelation(
                 WriteStructureModules(w, m.Modules ?? Array.Empty<SimStructureModule>());
                 w.I64(m.ClosestMoonId);
                 w.I32(m.JumpBridgeDestination);
+                w.F64(m.Yaw);
                 if (m.Condition is { } restored) WriteCondition(w, restored);
                 WriteCheckpoint(w, m.Checkpoint);
                 break;

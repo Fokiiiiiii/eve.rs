@@ -179,6 +179,7 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
         modules,
         closest_moon_id,
         jump_bridge_destination,
+        yaw,
         slim_fields,
     } = &body.detail
     else {
@@ -215,6 +216,7 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     }
     entries.push(("corpID", id(*corporation_id)));
     entries.push(("allianceID", optional_id(*alliance_id)));
+    entries.push(("dunRotation", rotation([yaw.to_degrees(), 0.0, 0.0])));
     entries.push((
         "modules",
         list(modules.iter().map(|module| {

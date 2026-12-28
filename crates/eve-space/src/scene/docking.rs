@@ -407,7 +407,14 @@ impl Scene {
 /// orientation (the reference's own table); a type it does not know puts the ship a third of the station's radius from it, out along the
 /// station's orientation or away from the star.
 pub(super) fn undock_place(station: &crate::world::Body, ship_group: i32) -> (Vec3, Vec3) {
-    let rotation = crate::slim::station_rotation(station.id).unwrap_or([0.0; 3]);
+    let structure_yaw = match station.detail {
+        crate::world::Detail::Structure { yaw, .. } => Some(yaw),
+        _ => None,
+    };
+    let rotation = structure_yaw
+        .map(|yaw| [yaw.to_degrees(), 0.0, 0.0])
+        .or_else(|| crate::slim::station_rotation(station.id))
+        .unwrap_or([0.0; 3]);
     if let Some(point) = crate::locators::undock_point(station.type_id, ship_group, rotation) {
         let at = Vec3::new(
             station.position.x + point.offset.x,
@@ -416,7 +423,9 @@ pub(super) fn undock_place(station: &crate::world::Body, ship_group: i32) -> (Ve
         );
         return (at, motion::unit(point.direction).unwrap_or(point.direction));
     }
-    let direction = undock_direction(station.id, station.position);
+    let direction = structure_yaw
+        .map(|yaw| Vec3::new(yaw.sin(), 0.0, yaw.cos()))
+        .unwrap_or_else(|| undock_direction(station.id, station.position));
     let distance = UNDOCK_MIN_DISTANCE.max(station.radius * UNDOCK_RADIUS_SHARE);
     let at = Vec3::new(
         station.position.x + direction.x * distance,

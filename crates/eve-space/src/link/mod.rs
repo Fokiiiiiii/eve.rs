@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 130;
+pub const PROTOCOL_VERSION: u16 = 131;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +381,7 @@ pub struct StructurePlacement {
     /// The refinery moon its Standup Moon Drill aims at; zero means no profile is set.
     pub closest_moon_id: i64,
     pub jump_bridge_destination: i32,
+    pub yaw: f64,
     pub condition: Option<crate::health::Condition>,
     pub checkpoint: Option<StructureCheckpoint>,
 }

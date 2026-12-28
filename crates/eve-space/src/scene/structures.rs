@@ -285,6 +285,7 @@ impl Scene {
                 modules: placement.modules,
                 closest_moon_id: placement.closest_moon_id,
                 jump_bridge_destination: placement.jump_bridge_destination,
+                yaw: placement.yaw,
                 slim_fields: std::collections::BTreeMap::new(),
             },
         };

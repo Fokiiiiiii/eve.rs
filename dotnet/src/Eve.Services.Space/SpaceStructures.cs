@@ -254,7 +254,7 @@ public sealed class SpaceStructures
             JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
                 ? StructureStore.JumpBridgeDestination(record.Doc)
                 : 0,
-            Checkpoint: record.Doc["damageCheckpoint"]?.Deserialize<SimStructureCheckpoint>());
+            Checkpoint: record.Doc["damageCheckpoint"]?.Deserialize<SimStructureCheckpoint>(), Yaw: record.Yaw);
     }
 
     /// <summary>The structure's operating state and timers as shown on its slim item.</summary>

@@ -1,10 +1,9 @@
 //! Where a ship comes out of a station.
 //!
-//! The SDE says where a station is, not where its ships appear. The reference's own table (`data/undock_points.json`, written by
-//! `tools/dev/extract-undock-points.py` from the reference's `stationGraphicLocators`, which were made from the client's graphics) holds, for each
-//! type of station, its undock points in the station model's own frame. The ship leaves at the first point of the category that suits its size,
-//! facing the point's direction, both turned by the station's orientation (the reference authors one for two stations and leaves the others as
-//! they are in the model).
+//! The SDE says where a station is, not where its ships appear. The client's `graphicLocations` do (`data/undock_points.json`, written by
+//! `tools/dev/extract-undock-points.py`): for each type of station and structure, its undock points in the model's own frame. The ship leaves at
+//! the first point of the category that suits its size, facing the point's direction, both turned by the station's orientation (the reference
+//! authors one for two stations and leaves the others as they are in the model; a structure has its yaw).
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -148,9 +147,12 @@ mod tests {
 
     #[test]
     fn every_type_of_the_table_has_a_point_and_the_table_knows_the_stations_types() {
-        assert_eq!(table().len(), 44);
+        assert_eq!(table().len(), 82);
         assert!(table().values().all(|points| !points.is_empty()));
         assert!(table().contains_key(&92885), "the station of the recorded undock");
+        for structure in [35825, 35826, 35827, 35832, 35833, 35834, 35835, 35836, 40340] {
+            assert!(table().contains_key(&structure), "the Upwell structure {structure}");
+        }
     }
 
     #[test]
@@ -203,17 +205,13 @@ mod tests {
 
     #[test]
     fn the_structures_that_turn_ships_away_or_only_let_them_out_do_it_for_the_groups_the_client_names() {
-        // not in the table, so exercised through the lists
-        assert!(
-            EXCLUDED_DOCKS.iter().any(|(t, g)| *t == 35836 && g.contains(&5120)),
-            "a Tatara takes no command carriers"
-        );
-        assert!(
-            ONE_WAY_UNDOCKS
-                .iter()
-                .any(|(t, c)| *t == 35827 && c.contains(&SUPERCAPITAL) && !c.contains(&CAPITAL))
-        );
-        assert!(ONE_WAY_UNDOCKS.iter().any(|(t, c)| *t == 35825 && c.contains(&CAPITAL)));
+        assert_eq!(can_dock(35836, 5120), Some(false), "a Tatara takes no command carriers");
+        assert_eq!(can_dock(35836, 883), Some(true), "but it takes a capital industrial ship");
+        assert_eq!(can_dock(35827, 659), Some(false), "a Sotiyo only lets supercapitals out");
+        assert_eq!(can_dock(35827, 485), Some(true));
+        assert_eq!(can_dock(35826, 485), Some(false), "an Azbel only lets capitals out");
+        assert_eq!(can_dock(35832, 485), Some(false), "an Astrahus has no door for a capital");
+        assert_eq!(can_dock(35834, 30), Some(true), "a Keepstar takes a titan");
     }
 
     #[test]

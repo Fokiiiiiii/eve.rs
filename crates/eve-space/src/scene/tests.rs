@@ -4345,29 +4345,28 @@ fn structure_field(scene: &Scene, name: &str) -> Option<Value> {
 }
 
 #[test]
-fn structure_yaw_controls_slim_and_undocking_toward_another_structure() {
-    for (yaw, target, degrees) in [
-        (0.0_f64, [10_000.0, 0.0, 1_010_000.0], 0),
-        (std::f64::consts::FRAC_PI_2, [1_010_000.0, 0.0, 0.0], 90),
+fn structure_yaw_turns_the_model_and_the_keepstar_door_ships_leave_through() {
+    // the client's `large01` door of a Keepstar is at the back of the model: (22900, -3900, -27277), facing -z
+    for (yaw, x, z, facing, degrees) in [
+        (0.0_f64, 22_900.0, -27_277.0, [0.0, -1.0], 0),
+        (std::f64::consts::FRAC_PI_2, -27_277.0, -22_900.0, [-1.0, 0.0], 90),
+        (std::f64::consts::PI, -22_900.0, 27_277.0, [0.0, 1.0], 180),
     ] {
         let mut scene = scene();
-        let mut first = structure_placement(&scene, NOON);
-        first.yaw = yaw;
-        let mut second = first.clone();
-        second.structure_id += 1;
-        second.position = target;
-        scene.place_structure(first, NOON);
-        scene.place_structure(second, NOON);
+        let mut keepstar = structure_placement(&scene, NOON);
+        keepstar.type_id = 35_834;
+        keepstar.yaw = yaw;
+        scene.place_structure(keepstar, NOON);
         let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
         assert_eq!(
             structure_field(&scene, "dunRotation"),
             Some(crate::wire::tuple([crate::wire::int(degrees), crate::wire::int(0), crate::wire::int(0),]))
         );
-        let (_, direction) = super::docking::undock_place(body, 25);
-        let dx = target[0] - body.position.x;
-        let dz = target[2] - body.position.z;
-        let distance = (dx * dx + dz * dz).sqrt();
-        assert!((direction.x * dx + direction.z * dz) / distance > 0.999);
+        let (at, direction) = super::docking::undock_place(body, 27);
+        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        assert!(near(at.x - body.position.x, x) && near(at.z - body.position.z, z), "{at:?}");
+        assert!(near(at.y - body.position.y, -3_900.0), "{at:?}");
+        assert!(direction.x * facing[0] + direction.z * facing[1] > 0.999, "{direction:?}");
     }
 }
 

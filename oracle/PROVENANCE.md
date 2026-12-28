@@ -102,9 +102,9 @@ docked), warps with the station locked (`clear` when the warp is entered), tries
 frames of the link between the service host and the simulation (`docs/design/adr/0007`), a third writer of the format that the Rust
 simulation (`crates/eve-space/tests/simlink_fixtures.rs`) and the C# host replay.
 
-`crates/eve-space/data/undock_points.json` is not a recording: it is the reference's table of where a ship comes out of each type of station
-(its `stationGraphicLocators`, made from the client's graphics), reduced to the undock points by `tools/dev/extract-undock-points.py`. The SDE
-does not have it. It is used as data; none of the reference's code is copied.
+`crates/eve-space/data/undock_points.json` is not a recording: it is where a ship comes out of each type of station and structure, read from
+the client's `graphicLocations` by `tools/dev/extract-undock-points.py`. The SDE does not have it. For the 44 station types of the reference's
+`stationGraphicLocators`, where the table first came from, the values are the same.
 
 ## Wreck types
 

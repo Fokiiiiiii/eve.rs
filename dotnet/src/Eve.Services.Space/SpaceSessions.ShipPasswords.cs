@@ -27,6 +27,9 @@ public sealed partial class SpaceSessions
         }
     }
 
+    /// <summary>A test seam: awaited once a ship password's matches are computed and before they are sent to the simulation (null in the game).</summary>
+    public Func<CancellationToken, Task>? AfterShipPasswordMatch { get; set; }
+
     /// <summary>
     /// Matches a ship password digest against every control tower of the system and returns each tower's answer. The simulation is told each answer and
     /// decides the ship's harmonic from them and from where the ship is in the field (protocol 105); the Host does not choose a harmonic itself.

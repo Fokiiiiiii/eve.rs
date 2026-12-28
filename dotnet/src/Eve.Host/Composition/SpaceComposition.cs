@@ -517,6 +517,18 @@ internal sealed partial class CharacterServicesComposition
                 var war = await weaponSafetyReadModel.ReadStructureAsync(request.OwnerCorporationId, request.CharacterId, token);
                 return new Eve.Services.Space.SpaceContainers.SentryPilotFacts(corporationId, allianceId, securityStatus, standing, war.ActiveWar);
             };
+            // a tower owner's alliance admission is the live one, resolved as EVE.js getTowerAllianceID does: the owner corporation is in a living alliance that still lists it
+            spaceContainers.AllianceOfCorporationAsync = async (corporationId, token) =>
+            {
+                var corporation = await corporations.GetAsync(corporationId, token);
+                if (corporation is null || corporation.Deleted || corporation.AllianceId is not { } allianceId || allianceId <= 0)
+                    return 0;
+                var alliance = await corporations.AllianceAsync(allianceId, token);
+                if (alliance is null || alliance.Deleted)
+                    return 0;
+                var members = await corporations.AllianceMembersAsync(allianceId, token);
+                return members.Any(member => member.CorporationId == corporationId) ? allianceId : 0;
+            };
             new Eve.Services.Space.ControlTowerFuelNotifications(characterSessions, dogma).Subscribe(foundations.Events);
             SubscribeControlTowerFuelCalendar();
 

@@ -89,7 +89,11 @@ internal sealed partial class CharacterServicesComposition
             signalTrackerRegister: signalTrackerRegistrationProvider.RegisterAsync,
             readSignatures: (systemId, token) => spaceSessions?.ProbeScans is { } scans
                 ? scans.ReadSignalTrackerSignaturesAsync(systemId, token)
-                : ValueTask.FromResult(new PyDict([])));
+                : ValueTask.FromResult(new PyDict([])),
+            // a composition that never opened the structure store or the SDE (a partial test host) lists no structures
+            readStructures: (systemId, token) => structureStore is null || sde is null
+                ? ValueTask.FromResult<IReadOnlyList<JsonObject>>([])
+                : new ValueTask<IReadOnlyList<JsonObject>>(SignalTrackerStructureSites.ReadAsync(source, structureStore, sde, systemId, token)));
         signalTrackerRegistrationProvider.PrepareRefresh = async token =>
         {
             var read = await incursionAnomalyReadModel.PrepareAnomalyReadAsync(token);

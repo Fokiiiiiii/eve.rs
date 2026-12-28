@@ -24,9 +24,11 @@ public sealed partial class SpaceContainers
     /// </summary>
     public async Task ScoopToHoldAsync(ClientSession session, long itemId, int destinationFlag, string? password, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId ||
-            !_space.IsInSpace(session) || _space.SolarSystemOf(session) is not { } systemId)
+        if (session.CharacterId is not { } characterId || session.GetInt("shipid") is not { } shipId)
             return;
+        // A pilot who is not in space is told the scoop failed, not left with a silent success.
+        if (!_space.IsInSpace(session) || _space.SolarSystemOf(session) is not { } systemId)
+            throw UnableToScoop();
         if (itemId <= 0 || !CharacterShips.IsShipHoldFlag(destinationFlag))
             throw UnableToScoop();
 
@@ -188,6 +190,9 @@ public sealed partial class SpaceContainers
                 return Task.CompletedTask;
             },
             token => PlaceUtilityAsync(record, _nowUnixMs(), token));
+        // The depot hold is checked against its own capacity; the refusal names that hold, not the cargo hold.
+        if (result is ShipRefused { Reason: ShipRefusal.NotEnoughCargoSpace } && destinationFlag == MobileDepotHoldFlag)
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("There is not enough room in the Mobile Depot Hold.")));
         await CompleteScoopAsync(session, characterId, result, item.Id, itemsChanged: true);
     }
 

@@ -3508,9 +3508,10 @@ public class ControlTowerHostTests
         Assert.Equal(wreck.Position, replays[1].Position);
     }
 
-    private static async Task<(ClientSession Session, long Tower)> OnlineTowerAsync(Rig rig)
+    private static async Task<(ClientSession Session, long Tower)> OnlineTowerAsync(Rig rig, long allianceId = 0)
     {
         var (session, items) = await PilotWithItemsAsync(rig, [ControlTower], LowSecSystem);
+        if (allianceId > 0) session.Set("allianceid", new PyLong(allianceId));
         var tower = items[0];
         var owner = session.GetInt("corpid") ?? 0;
         await FuelAsync(rig, tower, HeliumFuelBlock, 39, owner);
@@ -3597,13 +3598,35 @@ public class ControlTowerHostTests
         rig.Sim.ForceFieldPlacementReason = "FORCE_FIELD_ID_TAKEN";
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Containers.SynchronizeControlTowerSlimStateAsync(tower));
         Assert.Contains("FORCE_FIELD_ID_TAKEN", refused.Message);
-        // the tower is still online, so its item stays: the next sync sends the placement again
-        Assert.Equal(item.ItemId, Assert.Single(await ForceFieldItemsAsync(rig)).ItemId);
+        // the simulation holds no field of the tower, so the item the refused placement wrote is taken back: an item exists only with a field in the scene
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+        Assert.Null(await rig.SpaceItems.GetAsync(item.ItemId));
 
+        // the next sync writes a new item and sends its placement, which the simulation now accepts
         rig.Sim.ForceFieldPlacementReason = "";
         await rig.Containers.SynchronizeControlTowerSlimStateAsync(tower);
-        Assert.Equal(item.ItemId, rig.Sim.Heard.OfType<SimPlaceForceField>().Last().FieldId);
-        Assert.Single(await ForceFieldItemsAsync(rig));
+        var placed = rig.Sim.Heard.OfType<SimPlaceForceField>().Last();
+        Assert.Equal(placed.FieldId, Assert.Single(await ForceFieldItemsAsync(rig)).ItemId);
+    }
+
+    [PgFact]
+    public async Task A_refused_field_in_a_restore_does_not_stop_the_other_records_of_the_system_being_put_back()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, tower) = await OnlineTowerAsync(rig);
+        // a cynosural field of the same system, on record: the restore puts it back after the tower's field
+        const long cynoField = 4_250_000_000_000_777;
+        await rig.Deployed.SaveAsync(new DeployedRecord(cynoField, "cyno_field", (int)LowSecSystem, "Cynosural Field", 21_094, 2_020, [1, 2, 3], 250,
+            1_790_646_377_000_015, 98_000_001, 0, 9_988_400_001_943, rig.Now + 3_600_000));
+
+        // a restarted simulation refuses the tower's field: the refusal is logged, and the restore goes on to the cynosural field
+        rig.Sim.ForceFieldPlacementReason = "SYSTEM_UNKNOWN";
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync((int)LowSecSystem);
+        Assert.Equal(tower, Assert.Single(rig.Sim.Heard.OfType<SimPlaceForceField>()).TowerId);
+        Assert.Equal(cynoField, Assert.Single(rig.Sim.Heard.OfType<SimDeployed>()).DeployableId);
+        Assert.Contains(rig.Log, line => line.Contains("force field") && line.Contains("was not put back"));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
     }
 
     [PgFact]
@@ -3790,6 +3813,223 @@ public class ControlTowerHostTests
         Assert.Equal(new SimSetSlimField(shipId, "harmonic", new SimSlimInt(tower)), HarmonicWrites().Last());
         // one slim write per answer the simulation gave, in order: the Host adds none of its own
         Assert.Equal(3, HarmonicWrites().Count());
+    }
+
+    [PgFact]
+    public async Task A_restarted_simulation_is_given_the_access_the_tower_saves_again_with_its_field()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var record = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        await using var holder = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now);
+        // the corporation admitted, the alliance not: the simulation is told it when the password is saved
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("field-secret"), PyBool.True, PyBool.False));
+        Assert.Single(rig.Sim.Heard.OfType<SimSetForceFieldAccess>());
+
+        // a restarted simulation has no access: the restore puts the access back with the field, as the tower saved it
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync((int)LowSecSystem);
+        Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, (int)record.AllianceId, true, false),
+            Assert.Single(rig.Sim.Heard.OfType<SimSetForceFieldAccess>()));
+        Assert.Equal(tower, Assert.Single(rig.Sim.Heard.OfType<SimPlaceForceField>()).TowerId);
+    }
+
+    [PgFact]
+    public async Task A_restarted_simulation_is_told_again_the_ship_password_matches_of_the_pilots_in_the_system()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Space.DeployedRecords = rig.Deployed;
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var systemId = (int)LowSecSystem;
+        var sessionId = (ulong)session.SessionId;
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        await using var holder = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now);
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("field-secret"), PyBool.True, PyBool.False));
+        await rig.Space.SetShipPasswordAsync(session, new PyStr("field-secret"), CancellationToken.None);
+        Assert.Equal(new SimShipForceFieldPassword(sessionId, tower, systemId, true), rig.Sim.Heard.OfType<SimShipForceFieldPassword>().Last());
+
+        // the restarted simulation is told the pilot's match again, so the pilot who entered the password is admitted without typing it again
+        rig.Sim.Heard.Clear();
+        await rig.Containers.RestoreDeployedAsync(systemId);
+        Assert.Contains(new SimShipForceFieldPassword(sessionId, tower, systemId, true), rig.Sim.Heard.OfType<SimShipForceFieldPassword>());
+    }
+
+    [PgFact]
+    public async Task A_gun_reload_keeps_the_pilot_ship_password_so_a_later_tower_password_change_refuses_it()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Space.DeployedRecords = rig.Deployed;
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var systemId = (int)LowSecSystem;
+        var sessionId = (ulong)session.SessionId;
+        const long gun = 9_000_000_001;
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        await using var holder = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now);
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("field-secret"), PyBool.True, PyBool.False));
+        await rig.Space.SetShipPasswordAsync(session, new PyStr("field-secret"), CancellationToken.None);
+        Assert.Equal(new SimShipForceFieldPassword(sessionId, tower, systemId, true), rig.Sim.Heard.OfType<SimShipForceFieldPassword>().Last());
+
+        // the pilot's gun is reloaded: a reload is no change of the password the pilot entered
+        await rig.Space.AdjustAsync(session, gun, 0, new Eve.Services.Ships.RoundsChange.Add(0, 0), _ => Task.FromResult(0), CancellationToken.None);
+
+        // the owner changes the tower's password: the pilot, who knows only the old one, is matched again and refused
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("tower-secret-two"), PyBool.True, PyBool.False));
+        Assert.Equal(new SimShipForceFieldPassword(sessionId, tower, systemId, false), rig.Sim.Heard.OfType<SimShipForceFieldPassword>().Last());
+    }
+
+    [PgFact]
+    public async Task An_offline_tower_without_a_field_item_is_still_told_to_take_its_field_out()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(session, tower, "onlineForStructures", CancellationToken.None));
+        Assert.Equal("offline", await rig.Deployed.TowerStateAsync(tower));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+        Assert.Single(rig.Sim.Heard.OfType<SimRemoveForceField>());
+
+        // the item is gone, but the simulation may still hold the field (its removal was not answered): the next sync asks again
+        rig.Sim.Heard.Clear();
+        await rig.Containers.SynchronizeControlTowerSlimStateAsync(tower);
+        Assert.Equal(new SimRemoveForceField(tower, (int)LowSecSystem), Assert.Single(rig.Sim.Heard.OfType<SimRemoveForceField>()));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+    }
+
+    [PgFact]
+    public async Task An_offline_tower_whose_removal_is_refused_is_asked_again_until_the_simulation_says_the_field_is_gone()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+        Assert.Equal(ModuleResult.Done, await rig.Space.DeactivateAsync(session, tower, "onlineForStructures", CancellationToken.None));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+
+        // the simulation refuses the next two removals, then answers that the field is not in space: the sync is not failed, and each answer is asked for
+        rig.Sim.Heard.Clear();
+        rig.Sim.ForceFieldRemovalAnswers.Enqueue("SIMULATION_BUSY");
+        rig.Sim.ForceFieldRemovalAnswers.Enqueue("SIMULATION_BUSY");
+        rig.Sim.ForceFieldRemovalAnswers.Enqueue("FORCE_FIELD_NOT_IN_SPACE");
+        await rig.Containers.SynchronizeControlTowerSlimStateAsync(tower);
+        var removal = new SimRemoveForceField(tower, (int)LowSecSystem);
+        Assert.Equal(new[] { removal, removal, removal }, rig.Sim.Heard.OfType<SimRemoveForceField>().ToArray());
+    }
+
+    [PgFact]
+    public async Task A_tower_password_change_is_the_last_word_on_a_pilot_whose_ship_password_match_was_still_running()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Space.DeployedRecords = rig.Deployed;
+        var (session, tower) = await OnlineTowerAsync(rig);
+        var systemId = (int)LowSecSystem;
+        var sessionId = (ulong)session.SessionId;
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        await using var holder = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now);
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("field-secret"), PyBool.True, PyBool.False));
+
+        // the pilot's match of the old password is held after it has been computed against the tower's saved password
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Space.AfterShipPasswordMatch = async _ =>
+        {
+            held.TrySetResult();
+            await release.Task;
+        };
+        var pilotMatch = rig.Space.SetShipPasswordAsync(session, new PyStr("field-secret"), CancellationToken.None);
+        await held.Task;
+
+        // the owner changes the tower's password meanwhile: its rematch is sent now, or it waits for the pilot's match in flight
+        var change = holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("tower-secret-two"), PyBool.True, PyBool.False);
+        await Task.WhenAny(change, Task.Delay(TimeSpan.FromSeconds(2)));
+        release.SetResult();
+        await pilotMatch;
+        Assert.IsType<PyNone>(await change);
+
+        // the password saved last is the last word: the pilot who holds the old one is refused, and the simulation is not told a stale match
+        Assert.Equal(new SimShipForceFieldPassword(sessionId, tower, systemId, false), rig.Sim.Heard.OfType<SimShipForceFieldPassword>().Last());
+    }
+
+    [PgFact]
+    public async Task A_tower_whose_offline_sync_could_not_take_its_field_out_of_the_simulation_has_it_taken_out_when_its_unanchor_completes()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig);
+
+        // the offline sync takes the item out of the database, and the simulation refuses to take its field out: the field stays in its scene
+        rig.Sim.ForceFieldRemovalReason = "SYSTEM_UNKNOWN";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Space.DeactivateAsync(session, tower, "onlineForStructures", CancellationToken.None));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+
+        // the tower is unanchored, and its unanchor completes once the simulation takes removals again: the field goes with the tower
+        rig.Sim.ForceFieldRemovalReason = "";
+        await rig.Containers.UnanchorControlTowerAsync(session, tower);
+        rig.Sim.Heard.Clear();
+        await rig.Containers.CompleteControlTowerUnanchorAsync(tower);
+        Assert.Equal(new SimRemoveForceField(tower, (int)LowSecSystem), Assert.Single(rig.Sim.Heard.OfType<SimRemoveForceField>()));
+        // the hull stays in space, unanchored, until it is scooped
+        Assert.Equal("unanchored", await rig.Deployed.TowerStateAsync(tower));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+    }
+
+    [PgFact]
+    public async Task A_tower_admits_its_owner_alliance_by_the_live_membership_of_the_owner_corporation_and_takes_it_away_when_the_corporation_leaves()
+    {
+        const long allianceId = 990000777;
+        await using var rig = await Rig.CreateAsync();
+        var (session, tower) = await OnlineTowerAsync(rig, allianceId);
+        var record = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+        Assert.Equal((int)allianceId, record.AllianceId);
+
+        // the owner corporation is in the alliance now (EVE.js getTowerAllianceID resolves it live, not from the record)
+        var inAlliance = true;
+        rig.Containers.AllianceOfCorporationAsync = (corporation, token) =>
+            Task.FromResult(inAlliance && corporation == record.CorporationId ? allianceId : 0L);
+        var posMgr = new PosMgrService(
+            anchorControlTower: (pilot, itemId, position, token) => new ValueTask(rig.Containers.AnchorControlTowerAsync(pilot, itemId, position, token)),
+            operation: rig.Containers.PosMgrControlTowerOperationAsync);
+        await using var holder = await PosMgrHostWire.StartAsync(posMgr, session, () => rig.Now);
+
+        rig.Sim.Heard.Clear();
+        Assert.IsType<PyNone>(await holder.CallAsync("SetTowerPassword", new PyLong(tower), new PyStr("field-secret"), PyBool.True, PyBool.True));
+        Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, (int)allianceId, true, true),
+            Assert.Single(rig.Sim.Heard.OfType<SimSetForceFieldAccess>()));
+
+        // the owner corporation leaves the alliance while the record still names it: the next sync gives the simulation the admission without the alliance
+        inAlliance = false;
+        rig.Sim.Heard.Clear();
+        await rig.Containers.SynchronizeControlTowerSlimStateAsync(tower);
+        Assert.Equal(new SimSetForceFieldAccess(tower, (int)LowSecSystem, (int)record.CorporationId, 0, true, true),
+            Assert.Single(rig.Sim.Heard.OfType<SimSetForceFieldAccess>()));
+    }
+
+    [PgFact]
+    public async Task A_restore_puts_back_the_field_of_an_online_tower_whose_item_is_gone_and_writes_its_item_again()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, tower) = await OnlineTowerAsync(rig);
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceForceField>());
+        var item = Assert.Single(await ForceFieldItemsAsync(rig));
+
+        // the item is lost from the database while the tower stays online: a restart of the system must reconcile the two
+        Assert.True(await rig.SpaceItems.RemoveAsync(item.ItemId));
+        Assert.Empty(await ForceFieldItemsAsync(rig));
+        rig.Sim.Heard.Clear();
+
+        await rig.Containers.RestoreDeployedAsync((int)LowSecSystem);
+
+        // the restore places the tower's field in the restored system again and writes its item again; the item was gone, so the field gets a new id
+        var replaced = Assert.Single(rig.Sim.Heard.OfType<SimPlaceForceField>());
+        Assert.Equal(tower, replaced.TowerId);
+        Assert.Equal((int)LowSecSystem, replaced.SolarSystemId);
+        var restored = Assert.Single(await ForceFieldItemsAsync(rig));
+        Assert.Equal(replaced.FieldId, restored.ItemId);
+        Assert.Equal(tower, restored.LauncherId);
     }
 }
 

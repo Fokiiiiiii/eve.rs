@@ -219,16 +219,22 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You must be piloting a ship in space to set its starbase password.")));
 
         var credential = new ShipStarbaseCredential(characterId.Value, shipId.Value, SHA256.HashData(Encoding.UTF8.GetBytes(password)));
-        _shipStarbaseCredentials[sessionId] = credential;
-        // every control tower of the system is matched and the simulation is told each match: the simulation decides the ship's harmonic from them
-        var matches = await MatchShipPasswordAsync(systemId, credential.PasswordDigest, cancellationToken);
+        // the match and its sends hold the system's gate: a tower's saved-password change is sent before them or after them, never between
+        return await RunInSystemPasswordGateAsync<PyValue>(systemId, async () =>
+        {
+            _shipStarbaseCredentials[sessionId] = credential;
+            // every control tower of the system is matched and the simulation is told each match: the simulation decides the ship's harmonic from them
+            var matches = await MatchShipPasswordAsync(systemId, credential.PasswordDigest, cancellationToken);
+            if (AfterShipPasswordMatch is { } hold)
+                await hold(cancellationToken);
 
-        if (!_shipStarbaseCredentials.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, credential) ||
-            session.GetInt("shipid") != shipId || !_pilots.TryGetValue(sessionId, out pilot) || pilot.ShipId != shipId)
+            if (!_shipStarbaseCredentials.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, credential) ||
+                session.GetInt("shipid") != shipId || !_pilots.TryGetValue(sessionId, out pilot) || pilot.ShipId != shipId)
+                return PyNone.Instance;
+            foreach (var (towerId, matched) in matches)
+                _sim.SetShipForceFieldPassword(new SimShipForceFieldPassword(sessionId, towerId, systemId, matched));
             return PyNone.Instance;
-        foreach (var (towerId, matched) in matches)
-            _sim.SetShipForceFieldPassword(new SimShipForceFieldPassword(sessionId, towerId, systemId, matched));
-        return PyNone.Instance;
+        }, cancellationToken);
     }
 
     /// <summary>How many starbase password attempts a pilot may make in a minute, and the first and longest block once it has made too many.</summary>
@@ -324,7 +330,6 @@ private readonly TransitionRuntime _transitions;
     public async Task<T> AdjustAsync<T>(ClientSession session, long moduleId, int chargeType, RoundsChange change, Func<GunRounds, Task<T>> afterwards, CancellationToken cancellationToken)
     {
         var id = (ulong)session.SessionId;
-        _shipStarbaseCredentials.TryRemove(id, out _);
         if (!_pilots.TryGetValue(id, out var pilot))
         {
             await _charges.FlushAsync(id).ConfigureAwait(false);
@@ -2112,6 +2117,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(pilot.ShipId, retained));
             return;
         }
+        _shipStarbaseCredentials.TryRemove(id, out _);
         conduitArrival?.Receipt.TrySetResult(null);
         FlushProjectHits(pilot.ShipId);
         await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);

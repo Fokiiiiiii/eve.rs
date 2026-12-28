@@ -556,6 +556,10 @@ public sealed partial class SpaceContainers
     /// <summary>The simulation's answer to a removal when no field of the tower is in its scene: the field is gone already.</summary>
     private const string ForceFieldNotInSpace = "FORCE_FIELD_NOT_IN_SPACE";
 
+    /// <summary>How many times a removal the simulation refuses is asked again before the reconcile fails, and the wait between the asks.</summary>
+    private const int ForceFieldRemovalAttempts = 5;
+    private static readonly TimeSpan ForceFieldRemovalRetryDelay = TimeSpan.FromMilliseconds(200);
+
     /// <summary>
     /// Makes a control tower's force field agree with its state: an online tower has one field item and one field in its system's scene, and any other state has
     /// neither. The item is written in one transaction and the simulation is told after its commit. A repeat sync keeps the item and sends the same placement,
@@ -588,6 +592,11 @@ public sealed partial class SpaceContainers
                 {
                     removal = new SimRemoveForceField(towerId, removed.SolarSystemId);
                 }
+                else if (state == TowerOffline)
+                {
+                    // an offline tower with no item may still have its field in the simulation (its removal was committed and not answered): the simulation is asked anyway
+                    removal = new SimRemoveForceField(towerId, tower.SolarSystemId);
+                }
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
 
@@ -595,13 +604,38 @@ public sealed partial class SpaceContainers
             {
                 var answer = await _sim.PlaceForceFieldAsync(placement, cancellationToken).ConfigureAwait(false);
                 if (answer.Reason.Length > 0)
+                {
+                    // the simulation holds no field of the tower, so the item the placement wrote is taken back: an item exists only with a field in the scene,
+                    // and the next sync writes a new one
+                    await using (var compensation = await _source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
+                    await using (var transaction = await compensation.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        await RemoveForceFieldInTransactionAsync(compensation, transaction, towerId, cancellationToken).ConfigureAwait(false);
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    }
                     throw new InvalidOperationException($"The simulation did not place force field {placement.FieldId} of control tower {towerId}: {answer.Reason}");
+                }
             }
             if (removal is not null)
             {
-                var answer = await _sim.RemoveForceFieldAsync(removal, cancellationToken).ConfigureAwait(false);
-                if (answer.Reason.Length > 0 && answer.Reason != ForceFieldNotInSpace)
-                    throw new InvalidOperationException($"The simulation did not remove the force field of control tower {towerId}: {answer.Reason}");
+                // a refusal, or a link that is down, is asked again until the simulation says the field is gone or not in space
+                for (var attempt = 1; ; attempt++)
+                {
+                    string reason;
+                    try
+                    {
+                        reason = (await _sim.RemoveForceFieldAsync(removal, cancellationToken).ConfigureAwait(false)).Reason;
+                    }
+                    catch (SimUnavailableException) when (attempt < ForceFieldRemovalAttempts)
+                    {
+                        reason = "the simulation is unavailable";
+                    }
+                    if (reason.Length == 0 || reason == ForceFieldNotInSpace)
+                        break;
+                    if (attempt >= ForceFieldRemovalAttempts)
+                        throw new InvalidOperationException($"The simulation did not remove the force field of control tower {towerId}: {reason}");
+                    await Task.Delay(ForceFieldRemovalRetryDelay, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
         finally
@@ -690,6 +724,7 @@ public sealed partial class SpaceContainers
         }
 
         // the sentry pass places every battery of the tower that no pilot holds (online or offline, with no holder): a separate offline sweep placed the same battery twice
+        await RefreshForceFieldAccessAsync(towerId, cancellationToken).ConfigureAwait(false);
         await ReconcileForceFieldAsync(towerId, cancellationToken).ConfigureAwait(false);
         await ReconcileSentryAsync(towerId, cancellationToken).ConfigureAwait(false);
     }
@@ -1258,12 +1293,11 @@ public sealed partial class SpaceContainers
         var unanchored = record with { ControlTowerId = 0, ActivateAtMs = NeverAnchored };
         var hasItem = await _items.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not null;
 
-        SpaceItem? removedField = null;
         if (record.Kind == ControlTowerKind)
         {
             await _deployed.ReleaseBatteryControlsOfTowerAsync(connection, transaction, towerId, cancellationToken);
             await OfflineStarbaseModulesAsync(connection, transaction, towerId, cancellationToken);
-            removedField = await RemoveForceFieldInTransactionAsync(connection, transaction, towerId, cancellationToken);
+            await RemoveForceFieldInTransactionAsync(connection, transaction, towerId, cancellationToken);
             if (record.CorporationId > 0 && events is not null)
                 await events.PublishInTransactionAsync(connection, transaction, ControlTowerEligibilityChangedTopic,
                     new ControlTowerEligibilityChanged(record.CorporationId), $"tower:{towerId}", cancellationToken);
@@ -1293,10 +1327,12 @@ public sealed partial class SpaceContainers
                 _sim.RemoveDeployed(towerId);
             }
 
-            if (removedField is not null)
-                await RemoveUnanchoredForceFieldAsync(towerId, removedField);
             if (record.Kind == ControlTowerKind)
+            {
+                // the field goes with the tower also when it has no item left: the simulation may have refused its removal when the tower went offline
+                await RemoveUnanchoredForceFieldAsync(towerId, record.SolarSystemId);
                 await OfflineBatteriesAsync(towerId).ConfigureAwait(false);
+            }
         }
 
         if (afterCommit is null)
@@ -1335,15 +1371,15 @@ public sealed partial class SpaceContainers
     {
         _sim.RemoveDeployed(towerId);
         if (removedField is not null)
-            await RemoveUnanchoredForceFieldAsync(towerId, removedField);
+            await RemoveUnanchoredForceFieldAsync(towerId, removedField.SolarSystemId);
         await OfflineBatteriesAsync(towerId).ConfigureAwait(false);
         if (released.Count > 0)
             _log?.Invoke($"control tower {towerId} unanchored: released {released.Count} battery grant(s)");
     }
 
-    private async Task RemoveUnanchoredForceFieldAsync(long towerId, SpaceItem field)
+    private async Task RemoveUnanchoredForceFieldAsync(long towerId, int solarSystemId)
     {
-        var answer = await _sim.RemoveForceFieldAsync(new SimRemoveForceField(towerId, field.SolarSystemId), CancellationToken.None).ConfigureAwait(false);
+        var answer = await _sim.RemoveForceFieldAsync(new SimRemoveForceField(towerId, solarSystemId), CancellationToken.None).ConfigureAwait(false);
         if (answer.Reason.Length > 0 && answer.Reason != ForceFieldNotInSpace)
             _log?.Invoke($"control tower {towerId}: the simulation did not remove its force field: {answer.Reason}");
     }

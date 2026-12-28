@@ -103,6 +103,7 @@ public sealed partial class SpaceContainers
                     await GiveObjectAsync(body, prop, CancellationToken.None);
             await SweepBatteryControlsOnceAsync(CancellationToken.None);
             var now = _nowUnixMs();
+            var restoredTower = false;
             foreach (var record in await _deployed.InSystemAsync(system))
             {
                 if (record.ExpiresAtMs <= now)
@@ -144,9 +145,22 @@ public sealed partial class SpaceContainers
                     await RestoreControlTowerSlimStateAsync(record, CancellationToken.None);
                     if (record.Kind == StarbaseModuleKind)
                         await RestoreBatteryHolderlessAsync(record.DeployableId, CancellationToken.None);
-                    // a restarted simulation has no force field: an online tower's field is put back, and a field a stale record still holds is taken out
                     if (record.Kind == ControlTowerKind)
-                        await ReconcileForceFieldAsync(record.DeployableId, CancellationToken.None);
+                    {
+                        // a restarted simulation has none of the access a tower saved: it is told again, then an online tower's field is put back, and a field a
+                        // stale record still holds is taken out
+                        await SendSavedForceFieldAccessAsync(record, CancellationToken.None);
+                        try
+                        {
+                            await ReconcileForceFieldAsync(record.DeployableId, CancellationToken.None);
+                        }
+                        catch (Exception error)
+                        {
+                            // a field the simulation refuses is logged, and the records of the system that follow are still put back
+                            _log?.Invoke($"the force field of control tower {record.DeployableId} was not put back: {error.Message}");
+                        }
+                        restoredTower = true;
+                    }
                     continue;
                 }
                 if (record.Kind == InhibitorKind)
@@ -198,6 +212,13 @@ public sealed partial class SpaceContainers
                     record.CorporationId, record.AllianceId, record.ShipId, record.ExpiresAtMs - now)))
                     return;
             }
+            // a restarted simulation is told each pilot's ship password match again, as the password save tells it
+            if (restoredTower)
+                await _space.RunInSystemPasswordGateAsync(system, async () =>
+                {
+                    await _space.RematchShipPasswordsAsync(system, CancellationToken.None);
+                    return true;
+                }, CancellationToken.None);
         }
         catch (Exception error)
         {

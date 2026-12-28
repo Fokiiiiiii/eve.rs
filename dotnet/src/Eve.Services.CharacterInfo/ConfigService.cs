@@ -409,7 +409,7 @@ public sealed partial class ConfigService(
     private static PyTuple LocationRow(long id, string name, int? solarSystemId, double x = 0, double y = 0, double z = 0, int? nameId = null) =>
         Row(
             PyValue.Of(id),
-            PyValue.Of(name),
+            new PyWString(name),
             solarSystemId is { } system ? PyValue.Of((long)system) : PyNone.Instance,
             PyValue.Of(x),
             PyValue.Of(y),

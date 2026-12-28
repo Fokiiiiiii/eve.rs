@@ -529,7 +529,7 @@ public class PlayerDeathTests
         Assert.Equal([(3L, (long)system)], ((PyDict)events[1].Args[1]).Entries.Select(e => (Events.Number(e.Key), Events.Number(e.Value))));
         Assert.Equal(("charid", "evelocations"), (events[2].IdType, JsSemantics.StringValue(events[2].Args[0])));
         var location = ((PyList)events[2].Args[1]).Items;
-        Assert.Equal((capsule, "Capsule", (long)system), (Events.Number(location[0]), JsSemantics.StringValue(location[1]), Events.Number(location[2])));
+        Assert.Equal((capsule, "Capsule", (long)system), (Events.Number(location[0]), Assert.IsType<PyWString>(location[1]).Value, Events.Number(location[2])));
 
         // the simulation is told to let go of the session and to put the corpse where the capsule was
         Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave => leave.SessionId == (ulong)session.SessionId);

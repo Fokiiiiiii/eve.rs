@@ -10,6 +10,11 @@ pub fn text(text: impl Into<String>) -> Value {
     Value::Str(Cow::Owned(text.into()))
 }
 
+/// A slim item display name.
+pub fn slim_name(text: impl Into<String>) -> Value {
+    Value::WString(Cow::Owned(text.into()))
+}
+
 /// A dictionary key or a fixed word.
 pub fn word(word: &'static str) -> Value {
     Value::Str(Cow::Borrowed(word))

@@ -916,7 +916,7 @@ public sealed partial class SpaceSessions
                     "OnCfgDataChanged", "charid", new PyStr("evelocations"),
                     new PyList([
                         InventoryWire.Id(death.Capsule.Id),
-                        new PyStr(_statics.Type(death.Capsule.TypeId)?.Name ?? "Capsule"),
+                        new PyWString(_statics.Type(death.Capsule.TypeId)?.Name ?? "Capsule"),
                         new PyInt(death.Capsule.LocationId),
                         new PyInt(0),
                         new PyInt(0),

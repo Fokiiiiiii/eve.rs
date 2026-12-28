@@ -36,7 +36,7 @@ public static class StructureNotifications
     private static void RefreshLocation(CharacterSessions sessions, StructureRecord structure)
     {
         // The client also evicts this ID from its structure directory cache when the location row changes.
-        var row = new PyList([new PyLong(structure.Snapshot.StructureId), new PyStr(structure.Name), new PyInt(structure.SolarSystemId),
+        var row = new PyList([new PyLong(structure.Snapshot.StructureId), new PyWString(structure.Name), new PyInt(structure.SolarSystemId),
             new PyReal(structure.X), new PyReal(structure.Y), new PyReal(structure.Z), PyNone.Instance]);
         foreach (var session in sessions.All())
             if (session.CharacterId is not null)

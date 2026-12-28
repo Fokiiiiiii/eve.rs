@@ -125,7 +125,7 @@ public sealed class StructureNotificationsTests
             await authority.RenameAsync(call, Structure, "Renamed Structure");
             await events.PumpAsync();
             var location = new ClientNotice("OnCfgDataChanged", "charid", Py.Tuple(new PyStr("evelocations"),
-                new PyList([new PyLong(Structure), new PyStr("Renamed Structure"), new PyInt(Tanoo),
+                new PyList([new PyLong(Structure), new PyWString("Renamed Structure"), new PyInt(Tanoo),
                     new PyReal(1), new PyReal(2), new PyReal(3), PyNone.Instance])));
             var reload = new ClientNotice("OnCorporationStructuresUpdated", "*corpid&corprole", Py.Tuple());
             static void AssertNotices(IEnumerable<ClientNotice> expected, IReadOnlyList<ClientNotice> actual)

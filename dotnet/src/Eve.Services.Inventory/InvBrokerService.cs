@@ -1675,7 +1675,7 @@ public sealed partial class InvBrokerService(
 
     private static void PublishItemLabel(ClientSession session, Item item) =>
         session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"),
-            new PyList([InventoryWire.Id(item.Id), new PyStr(item.CustomName!), PyNone.Instance,
+            new PyList([InventoryWire.Id(item.Id), new PyWString(item.CustomName!), PyNone.Instance,
                 new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
 
 [Method("MultiMerge")]

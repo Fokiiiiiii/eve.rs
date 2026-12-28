@@ -81,6 +81,7 @@ public partial class HostServerTests
         string WireText(PyValue value) => value switch
         {
             PyStr text => text.Value,
+            PyWString text => text.Value,
             PyBytes bytes => System.Text.Encoding.UTF8.GetString(bytes.Value.Span),
             _ => throw new InvalidCastException($"Unexpected wire string type: {value.GetType().Name}"),
         };
@@ -144,6 +145,7 @@ public partial class HostServerTests
             "locationID", "locationName", "solarSystemID", "x", "y", "z", "locationNameID");
         var locationRows = Assert.IsType<PyTuple>(locations.Items[1]).Items.Select(value => Assert.IsType<PyTuple>(value)).ToArray();
         Assert.Equal(4, locationRows.Length);
+        Assert.All(locationRows, row => Assert.IsType<PyWString>(row.Items[1]));
         Assert.Equal("(none)", WireText(locationRows[0].Items[1]));
         Assert.Same(PyNone.Instance, locationRows[0].Items[2]);
         Assert.Equal(new PyInt(systemId), locationRows[1].Items[2]);

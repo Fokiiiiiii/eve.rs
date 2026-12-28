@@ -120,7 +120,12 @@ pub fn describe(value: &eve_marshal::Value) -> Value {
     use eve_marshal::Value as V;
     use serde_json::json;
     let pairs = |entries: &[(V, V)]| {
-        Value::Array(entries.iter().map(|(k, v)| json!([describe(k), describe(v)])).collect())
+        let described = |(k, v): &(V, V)| match (describe(k), v) {
+            // the reference sends the name of a slim item as a byte string, which a translated overview cannot join
+            (key, V::WString(name)) if key == "name" => json!([key, name]),
+            (key, value) => json!([key, describe(value)]),
+        };
+        Value::Array(entries.iter().map(described).collect())
     };
     match value {
         V::None => Value::Null,

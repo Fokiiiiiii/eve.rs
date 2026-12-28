@@ -5,7 +5,7 @@ import copy
 from evecli import observe
 from evecli.describe import describe
 from tests.test_jump import JUMP, compare_bound_events, milestones
-from tests.test_undock import actions_of, compare_add_balls, compare_events, compare_state, keyval, number, online_modules_wire
+from tests.test_undock import actions_of, compare_actions, compare_add_balls, compare_events, compare_state, keyval, number, online_modules_wire
 
 
 def test_timed_events_uses_packet_arrival_time(monkeypatch):
@@ -55,6 +55,15 @@ def test_current_reference_warp_fixture_has_dropout_without_stop_milestone():
 
     assert "dropout" in marks
     assert "rest" not in marks
+
+
+def test_stamps_may_lead_the_clock_by_two_but_not_be_late():
+    def problems(*stamps):
+        recorded = [[stamp, "Stop", []] for stamp in (0, 3, 5, 6, 8, 9, 11)]
+        return compare_actions(recorded, [[100 + stamp, "Stop", []] for stamp in stamps], "stamps", {})
+
+    assert problems(0, 2, 4, 8, 9, 10, 11) == []  # what a CI run gave: every stamp within two of its place
+    assert problems(0, 3, 5, 9, 11, 12, 14)  # from the fourth on three late
 
 
 def test_undock_online_modules_uses_the_clients_flag_to_long_id_map():

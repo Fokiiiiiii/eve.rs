@@ -364,10 +364,6 @@ public sealed partial class SpaceSessions
         {
             throw Notify("Your capacitor does not have enough charge to enter warp.");
         }
-        if (reply.Reason == "WARP_DISTANCE_TOO_CLOSE")
-        {
-            throw Notify("You cannot warp there: it is too close. Fly there instead.");
-        }
         throw Notify("You cannot warp there right now.");
     }
 

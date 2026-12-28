@@ -57,6 +57,7 @@ internal static class WarpArrivalAssertions
         TellOwnShipWarpExited(rig, session);
         Assert.False(rig.Space.IsWarping(session), "the second warp's drop event ends the Host warp state");
 
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive((ulong)session.SessionId));
         var dock = await rig.BeyonceCallAsync(
             session, "CmdDock", beyonceObjectId, new PyLong(Rig.Station), new PyLong(shipId));
         Assert.Equal(PyNone.Instance, dock);
@@ -3111,7 +3112,7 @@ public class SpaceServiceTests
             var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallAsync(session, "CmdWarpToStuff", oid, new PyStr("item"), new PyInt(99999999)));
             Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
             var values = (PyDict)((PyTuple)((PyTuple)((PyObjectEx)error.Error.Payload).Header).Items[1]).Items[1];
-            Assert.Equal(reason == "WARP_DISTANCE_TOO_CLOSE" ? "You cannot warp there: it is too close. Fly there instead." : "You cannot warp there right now.",
+            Assert.Equal("You cannot warp there right now.", // The recorded warp refusal uses this text.
                 JsSemantics.StringValue(values.Entries.Single().Value));
         }
         Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnInvulnCancelled"); // a warp that was refused costs the pilot nothing

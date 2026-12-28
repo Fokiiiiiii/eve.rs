@@ -30,6 +30,9 @@ def _client() -> Client:
 def _states(value):
     """The (system id, score, threshold) of each entry of the answer, whatever the containers are."""
     plain = m.plain(value)
+    # objectCaching.CachedMethodCallResult carries the decoded SubStream in its payload.
+    if isinstance(plain, tuple) and plain and plain[0] == "carbon.common.script.net.objectCaching.CachedMethodCallResult":
+        plain = plain[1][1]
     if isinstance(plain, dict):
         items = plain.items()
     else:

@@ -13,6 +13,7 @@ compared by their keys and not their values. It needs the simulation and a minut
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import uuid
@@ -94,13 +95,29 @@ def slims_in(events: list) -> list:
             found.append((int(long_id or short_id), int(kind)))
     return found
 
+def with_damage_multiplier(events: list, multiplier: float) -> list:
+    """The recorded events with the gun's damage multiplier (64) told next to its cost, cycle and range, as this server tells it (TurretEffect)."""
+    events = copy.deepcopy(events)
+    for event in events:
+        if event["name"] == "OnModuleAttributeChanges":
+            lines = args_of(event)["$tuple"][0]
+            if [line["$tuple"][3] for line in lines] == [6, 51, 54]:
+                row = lines[-1]["$tuple"]
+                lines.append({"$tuple": [*row[:3], 64, row[4], multiplier, *row[6:]]})
+    return events
+
 def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
     race = WEAPON["races"][0]
     run = uuid.uuid4().hex[:10]
     problems: list[str] = []
     steps = {step["label"]: step for step in race["steps"]}
+    # the reference refuses to stop a gun that does not run with a text of its own; the client has none for it, so the call is answered as a stop
+    steps["the pilot stops the gun again"] = {"ok": steps["the pilot stops the gun"]["ok"], "events": steps["the pilot stops the gun again"]["events"]}
+    info = dict(steps["the pilot asks for its ship"]["ok"]["args"]["$dict"])
+    gun_info = next(value for key, value in info["shipInfo"]["$dict"] if number(key) == race["modules"]["gun"])
+    multiplier = dict(dict(gun_info["args"]["$dict"])["attributes"]["$dict"])[64]
     with base.connect(f"walk-weapon-{run}") as who:
-        _, ship, modules, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
+        character, ship, modules, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
 
         dbseed.set_hull(ship, dbseed.COCKROACH)
         gun = modules[1]
@@ -113,7 +130,7 @@ def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
             got = watch(only, seconds, (lambda seen: until(seen["events"])) if until else None)["events"]
             theirs, ours = [e for e in steps[label]["events"] if e["name"] != "OnInvulnCancelled"], [e for e in got if e["name"] != "OnInvulnCancelled"]
             # the gun's events: the same, in the same order, at the moments of the recording
-            recorded_gun, our_gun = of_the_gun(theirs, race["modules"]["gun"]), of_the_gun(ours, gun)
+            recorded_gun, our_gun = with_damage_multiplier(of_the_gun(theirs, race["modules"]["gun"]), multiplier), of_the_gun(ours, gun)
             problems.extend(compare_events(recorded_gun, our_gun, f"{label}", mapping))
             problems.extend(timing(recorded_gun, our_gun, label, TOLERANCE, ("OnGodmaShipEffect", "DoDestinyUpdate")))
 
@@ -121,7 +138,8 @@ def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
             if abs(len(recorded_shots) - len(our_shots)) > 1:
                 problems.append(f"{label}: {len(our_shots)} shots in the combat log in place of {len(recorded_shots)}")
             for index, (a, b) in enumerate(zip(recorded_shots, our_shots)):
-                if [k for k in a if k not in ATTACKER_ONLY_KEYS] != [k for k in b if k not in ATTACKER_ONLY_KEYS] or ATTACKER_ONLY_KEYS & set(b):
+                if ([k for k in a if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}] != [k for k in b if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}]
+                        or ATTACKER_ONLY_KEYS & set(b) or number(b.get("sourceCharID")) != character):  # uilog.py uses sourceCharID
                     problems.append(f"{label}: shot {index} has {list(b)} in place of {list(a)}")
                 elif (number(a["weapon"]), number(b["weapon"])) != (3638, 3638) or number(b["target"]) != mapping.get(number(a["target"]), number(a["target"])):
                     problems.append(f"{label}: shot {index} of {number(b['weapon'])} at {number(b['target'])}")

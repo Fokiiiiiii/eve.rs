@@ -125,6 +125,10 @@ def test_two_pilots_install_a_clone_from_a_ship_offer_and_can_cancel_the_next_of
         grant_clone_skill(recipient)
         assert recipient_ship > 0 and module is not None
 
+        # clonejumpsvc.HasCloneReceivingBay requires the fitted Clone Vat Bay to be online.
+        dogma = offering_client.call("dogmaIM", "MachoBindObject", (CLONE_TEST_STATION, 5), None)
+        offering_client.call_bound(dogma[0], "SetModuleOnline", ship, module)
+
         undock(recipient_client, recipient_ship, stop=True)
         offering_ballpark = undock(offering_client, ship, stop=False)
         recipient_clones = bind_clone_service(recipient_client)

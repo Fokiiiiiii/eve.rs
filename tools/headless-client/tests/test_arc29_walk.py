@@ -35,7 +35,7 @@ from evecli.describe import describe
 from evecli.observe import timed_events, wait_quietly
 from tests import test_login_to_character as base
 from tests.test_agents_live import new_pilot
-from tests.test_mission_walk import ACCEPT, OFFER, removed, reply_text
+from tests.test_mission_walk import ACCEPT, OFFER, removed, reply_text, take_gates
 from tests.test_others import watch
 from tests.test_weapon import slims_in
 
@@ -305,10 +305,12 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
         _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship, bomb))
         assert error is None, f"mission {step.mission}: bringing the smartbomb online: {error}"
         started = time.time()
+        gates: dict[int, bool] = {}
         while time.time() - started < 900:
             done = held(character, step.objective) >= step.quantity if fetch else objective_done(character, step)
             if done:
                 break
+            take_gates(who, ballpark, gates, seen)
             fire(who, dogma, bomb, step.mission)
             seen = watch({"events": who}, 8.0)["events"]
             if any(removed(e, ship) for e in seen):
@@ -317,7 +319,7 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             alive = sql(f"SELECT count(*) FROM {schema('SPACE')}.dungeon_wave_npcs") if _has_table("SPACE", "dungeon_wave_npcs") else "n/a"
             contents = sql(f"SELECT kind, state, count(*) FROM {schema('CONTENT')}.instances GROUP BY kind, state") if _has_table("CONTENT", "instances") else "n/a"
             sample = sql(f"SELECT definition, state, result FROM {schema('CONTENT')}.instances WHERE kind = 'dungeon' AND owner = {character} ORDER BY id")
-            raise AssertionError(f"mission {step.mission}: the dungeon {step.dungeon} was not cleared in 900 s; NPC rows {alive!r}; content {contents!r}; "
+            raise AssertionError(f"mission {step.mission}: the dungeon {step.dungeon} was not cleared in 900 s; gates taken {gates}; NPC rows {alive!r}; content {contents!r}; "
                                  f"failed sample {sample!r}; character {character}; {outcome_trace(character, step)}")
         stop(who, dogma, bomb)  # the repeating bomb is left off, so the next session can start it
     if fetch:

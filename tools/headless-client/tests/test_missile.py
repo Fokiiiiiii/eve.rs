@@ -237,7 +237,8 @@ def test_a_pilot_fires_a_launcher_and_sees_its_missiles_as_it_did_in_the_referen
             problems.append(f"{label}: {len(our_hits)} rockets landed in place of {len(recorded_hits)}")
         for index, (a, b) in enumerate(zip(recorded_hits, our_hits)):
             # the pilot's own combat-log lines leave out source and owner (V24 godma.OnDamageMessage, eve-logic godma.py:539-549)
-            if [k for k in a if k not in ("source", "owner")] != [k for k in b if k not in ("source", "owner")] or {"source", "owner"} & set(b):
+            if ([k for k in a if k not in ("source", "owner", "sourceCharID")] != [k for k in b if k not in ("source", "owner", "sourceCharID")]
+                    or {"source", "owner"} & set(b) or number(b.get("sourceCharID")) != character):  # uilog.py uses sourceCharID
                 problems.append(f"{label}: hit {index} has {list(b)} in place of {list(a)}")
             elif (number(a["weapon"]), a["hitQuality"]) != (number(b["weapon"]), b["hitQuality"]) or number(b["target"]) != rat:
                 problems.append(f"{label}: hit {index} of {number(b['weapon'])} quality {b['hitQuality']} at {number(b['target'])}")

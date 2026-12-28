@@ -1,9 +1,9 @@
-"""The votes and reports against a running server (GATE-C: each answers true and keeps nothing).
+"""The votes and reports against a running server.
 
     EVE_LIVE_HOST=host:port pytest tests/test_user_votes_live.py
 
 A new account enters a new character, then casts an upvote and a downvote and files a bot report and an ISK spam report. Votes and
-bot reports answer true. An ISK spam report answers false because the Host has no report sink; the V24.01 caller ignores that reply.
+bot reports answer true. An ISK spam report is stored and answers true.
 The playtime read answers 0 (no stored source; see DEVIATIONS).
 Skipped unless EVE_LIVE_HOST is set.
 """
@@ -35,5 +35,5 @@ def test_votes_and_reports_follow_host_capabilities_and_playtime_answers_zero():
         assert m.plain(client.call("userSvc", "CastUpvote")) is True
         assert m.plain(client.call("userSvc", "CastDownvote", "feedback")) is True
         assert m.plain(client.call("userSvc", "ReportBot", 90000004)) is True
-        assert m.plain(client.call("userSvc", "ReportISKSpammer", 90000004)) is False
+        assert m.plain(client.call("userSvc", "ReportISKSpammer", 90000004, 1, [])) is True  # UserSvcCompatibility stores the report
         assert m.plain(client.call("userSvc", "GetSessionPlaytimeMinutes")) == 0

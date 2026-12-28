@@ -26,7 +26,7 @@ from tests.test_belt_rats import NPC_FIRST
 from tests.test_death import DEATH
 from tests.test_target import plain_race
 from tests.test_others import hold_still, watch
-from tests.test_undock import STATION, SYSTEM, arrive, outcome
+from tests.test_undock import STATION, SYSTEM, actions_of, arrive, outcome
 from tests.test_weapon import slims_in
 
 pytestmark = [
@@ -38,6 +38,7 @@ pytestmark = [
 ]
 
 GATE, NEXT_GATE, NEXT_SYSTEM = 50017727, 50016629, 30005204  # the Manifest gate to 30005204 (SDE mapStargates)
+ACCELERATION_GATES = {17831, 23828}  # the gate types of the mission dungeons (dungeons-missions.json)
 AGENT = 3015920
 AGENT_CORPORATION = 1000143
 STANDING = 6.0
@@ -92,7 +93,7 @@ def fly(who, ship_id: int, system: int, hops, *, post_jump_quiet_s: float = 3.0,
                 who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id)
                 break
             except packet.MachoError as error:
-                too_far = "UI/Menusvc/MenuHints/NotWithingMaxJumpDist" in repr(error.payload)
+                too_far = "NotCloseEnoughToJump" in repr(error.payload)  # autopilot.py handles this client error
                 # the session change of the last jump (or the undock) lasts 10 s; a short warp to the next gate can end inside it, and the
                 # client waits it out as a pilot does
                 session_timer = "session change timer is active" in repr(error.payload)
@@ -208,7 +209,26 @@ def turn_in(account: str, character: int, ship_id: int, agent: int) -> str:
 
 def removed(event: dict, ball: int) -> bool:
     """Whether the event takes the ball out of space (RemoveBalls naming it)."""
-    return "RemoveBalls" in str(event) and str(ball) in str(event)
+    # the update of a warp through a gate names the ship too, next to the RemoveBalls of what it leaves behind
+    return event["name"] == "DoDestinyUpdate" and any(name == "RemoveBalls" and str(ball) in str(args) for _, name, args in actions_of(event)[0])
+
+def take_gates(who, ballpark, gates: dict[int, bool], events: list) -> None:
+    """A room behind an acceleration gate brings its NPCs when the pilot comes in. As the client's menu does (menusvc.ActivateAccelerationGate), the
+    pilot closes in on each gate it has seen and not taken, and asks for it. Called between the shots: a gate that is still locked or out of range
+    is asked again at the next call. `gates` holds whether each gate was taken."""
+    for item, type_id in slims_in(events):
+        if type_id in ACCELERATION_GATES:
+            gates.setdefault(item, False)
+    for gate in [gate for gate, taken in gates.items() if not taken]:
+        try:
+            who.call_bound(ballpark[0], "CmdFollowBall", gate, 0)
+            who.call("keeper", "ActivateAccelerationGate", gate)
+        except packet.MachoError as error:
+            if not any(text in repr(error.payload) for text in ("TargetTooFar", "gate is locked", "ShipInWarp")):
+                raise AssertionError(f"the acceleration gate {gate}: {base.brief(error.payload)}") from error
+            continue
+        gates[gate] = True
+        return  # the ship is on its way into the room
 
 def reply_text(raw) -> str:
     value = getattr(raw, "value", raw)
@@ -265,10 +285,11 @@ def walk_into_dungeon(who, race, run: str, fly_out_first: bool = False):
     started = time.time()
     while time.time() - started < 90 and not arrived:
         for item, type_id in slims_in(timed_events(who, 3.0)):
-            if item >= NPC_FIRST:  # an NPC's ball; the pilot's own ship and modules carry slims too
+            # an NPC's ball, or the gate to the room its NPCs wait in; the pilot's own ship and modules carry slims too
+            if item >= NPC_FIRST or type_id in ACCELERATION_GATES:
                 arrived.add(item)
                 arrived_types[item] = type_id
-    assert arrived, "the mission's dungeon did not bring any NPC into space"
+    assert arrived, "the mission's dungeon brought neither an NPC nor a gate into space"
 
     journal_data = m.plain(who.call("agentMgr", "GetMyJournalDetails"))
     mission_row = next(row for row in journal_data[0] if row[4] == AGENT)
@@ -314,14 +335,17 @@ def test_the_pilot_clears_the_dungeon_and_is_paid():
         assert error is None, f"bringing the smartbomb online: {base.brief(error)}"
         # the dungeon's waves come one after another: the bomb fires until the journal records the objective done (the dungeon's last wave is down)
         started = time.time()
+        gates = {item: False for item, type_id in arrived_types.items() if type_id in ACCELERATION_GATES}
+        seen: list = []
         while not objective_cleared(journal_of(ship_id)) and time.time() - started < 900:
+            take_gates(who, next_ballpark, gates, seen)
             fire_bomb(who, dogma, bomb)
             seen = watch({"events": who}, 8.0)["events"]
             if any(removed(e, ship_id) for e in seen):
                 hits = sum(1 for e in seen if e["name"] == "OnDamageMessage")
                 raise AssertionError(f"the pilot's ship was destroyed ({hits} damage messages in 8 s); journal {journal_of(ship_id)}")
         actions = journal_of(ship_id)
-        assert objective_cleared(actions), f"the dungeon was not cleared in {int(time.time() - started)} s: journal {actions}"
+        assert objective_cleared(actions), f"the dungeon was not cleared in {int(time.time() - started)} s: journal {actions}; gates taken {gates}"
     said = turn_in(account, character, ship_id, AGENT)
     actions = journal_of(ship_id)
     assert "completed" in actions, f"Complete Mission did not complete the cleared kill: journal {actions}; agent said {said[:200]!r}"

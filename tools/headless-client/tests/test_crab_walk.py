@@ -67,7 +67,7 @@ def fly_from(who, ship_id: int, ballpark):
             _, error = outcome(lambda: who.call_bound(ballpark[0], "CmdStargateJump", gate, dest_gate, ship_id))
             if error is not None and "session change timer is active" in repr(error):
                 wait_quietly(who, 1.0)
-            elif error is not None and "NotWithingMaxJumpDist" in repr(error):
+            elif error is not None and "NotCloseEnoughToJump" in repr(error):  # autopilot.py handles this client error
                 if attempt % 10 == 9:
                     who.call_bound(ballpark[0], "CmdWarpToStuff", "item", gate, minRange=0)
                 wait_quietly(who, 3.0)

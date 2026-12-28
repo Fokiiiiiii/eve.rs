@@ -151,7 +151,7 @@ def revive(value, run: str, ids: dict | None = None, recorded_run: str = RECORDE
     raise ValueError(f"cannot replay {value!r}")
 
 def brief(outcome) -> str:
-    return json.dumps(outcome, ensure_ascii=False)[:300]
+    return json.dumps(outcome, ensure_ascii=False, default=repr)[:300]
 
 def as_dict(plain: dict):
     """A plain {name: description} mapping in the form `differences` compares."""

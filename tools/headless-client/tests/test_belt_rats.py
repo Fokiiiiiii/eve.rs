@@ -54,7 +54,7 @@ def test_a_warp_to_a_belt_brings_the_rats_of_the_belt(monkeypatch):
         seen = watch({"events": who}, 240.0, until=lambda s: any(item >= NPC_FIRST for item, _ in slims_in(s["events"])))["events"]
         actions = set().union(*(_names(e) for e in seen if e["name"] == "DoDestinyUpdate"))
         assert "WarpTo" in actions, sorted(actions)
-        assert "Stop" in actions, sorted(actions)
+        assert "SetBallMassive" in actions, sorted(actions)  # test_jump.milestones identifies the recorded warp dropout
         rats = {item for item, _ in slims_in(seen) if item >= NPC_FIRST}
         assert rats, f"no rat came into space: {sorted(actions)}"
         assert "AddBalls2" in actions, sorted(actions)

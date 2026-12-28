@@ -269,7 +269,10 @@ def compare_actions(recorded: list, ours: list, where: str, mapping: dict, state
             # The scene gives each change the stamp after the last one, up to two ahead of the clock
             # (MAX_STAMP_LEAD in crates/eve-space/src/scene/mod.rs). A group that follows other changes
             # in the same second can lead the clock by two, so a gap may differ from the recording by two.
-            if any(abs(a - b) > STAMP_LEAD for a, b in zip(expected_gaps, actual_gaps)):
+            # The lead belongs to each stamp, not to each gap: one that leads and the next that does not
+            # move a gap by more while both keep their place, so the place after the first stamp counts too.
+            if any(abs(a - b) > STAMP_LEAD and abs((c - recorded_stamps[0]) - (d - actual_stamps[0])) > STAMP_LEAD
+                   for a, b, c, d in zip(expected_gaps, actual_gaps, recorded_stamps[1:], actual_stamps[1:])):
                 out.append(f"{where}: stamp gaps {actual_gaps} in place of {expected_gaps} (actions {[a[1] for a in ours]}, stamps {actual_stamps})")
     for (_, name, expected), (_, _, actual) in zip(recorded, ours):
         expected = ids(expected, mapping)

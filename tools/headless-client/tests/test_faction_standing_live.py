@@ -3,13 +3,12 @@
     EVE_LIVE_SLOW=1 EVE_LIVE_HOST=host:port pytest tests/test_faction_standing_live.py
 
 A new pilot undocks with its starting gun and shoots a Pithi Fugitive (Guristas, faction 500010, a 250 m/s frigate of about 160 points of hull and shield) dead through the real combat path
-(tests/npc_kill.py). The reference lowers the killer's standing with that faction by one raw change per kill, and tells the pilot
-`OnStandingSet(faction, pilot, standing)` (EVE.js standingRuntime.notifyStandingSet). The test asserts that notification and that the new
+(tests/npc_kill.py). The server lowers the killer's standing with that faction and tells the pilot
+`OnStandingsModified` (standingsvc.py). The test asserts that notification and that the new
 standing is below zero. It needs the simulation (EVE_LIVE_SLOW=1). Skipped unless EVE_LIVE_HOST is set.
 """
 
 import os
-import re
 import uuid
 
 import pytest
@@ -18,9 +17,10 @@ from evecli import marshal as m
 from tests import test_login_to_character as base
 from tests.npc_kill import kill_with_gun, rat_of
 from tests.test_death import DEATH
+from tests.test_missile import plain
 from tests.test_others import watch
 from tests.test_target import plain_race
-from tests.test_undock import STATION, SYSTEM, arrive
+from tests.test_undock import STATION, SYSTEM, arrive, args_of
 
 LIVE = os.environ.get("EVE_LIVE_HOST", "")
 pytestmark = [
@@ -53,15 +53,18 @@ def test_a_pilot_that_shoots_a_faction_npc_dead_is_told_its_new_standing_with_th
 
         events = kill_with_gun(who, ballpark, dogma, gun, rat)
         names = [e["name"] for e in events]
-        standing = [e for e in events + watch({"events": who}, 3.0)["events"] if e["name"] == "OnStandingSet"]
+        standing = [e for e in events + watch({"events": who}, 3.0)["events"] if e["name"] == "OnStandingsModified"]
         assert standing, ("the pilot was not told its standing with the faction", sorted(set(names)))
-        # the notification carries (faction, pilot, standing): the faction is the rat's, and the standing is below zero after one kill
-        payload = repr(standing[-1]["args"])
-        assert str(GURISTAS) in payload, payload
-        new_standing = float(re.findall(r"-?\d+\.\d+(?:e-?\d+)?", payload)[-1])
-        assert new_standing < 0, payload
+        # standingsvc.OnStandingsModified reads five fields; standingUtil.CalculateNewStandings applies 10 * rawChange.
+        modifications = [row for event in standing for row in plain(args_of(event))[0]]
+        changes = [row for row in modifications if row[0] == GURISTAS and row[1] == character]
+        assert len(changes) == 1 and len(changes[0]) == 5, modifications
+        raw_change = changes[0][2]
+        assert raw_change < 0, changes
+        new_standing = max(-10.0, 10.0 * raw_change)
         _, result = m.plain(who.call("standingMgr", "GetCharStandings"))
         columns = [str(column) for column in result["header"]]
         rows = [dict(zip(columns, row)) for row in result["lines"]]
         stored = next(row for row in rows if row["fromID"] == GURISTAS)
+        assert stored["standing"] < 0, stored
         assert stored["standing"] == pytest.approx(new_standing), (stored, new_standing, character)

@@ -147,8 +147,9 @@ def seed_place(character: int, ship: int, step: Step) -> None:
         sql(f"UPDATE {items} SET location_id = {step.system}, flag = {SPACE_FLAG} WHERE id = {ship}")
         sql(f"UPDATE {characters} SET solar_system_id = {step.system}, constellation_id = {constellation}, region_id = {region} WHERE id = {character}")
         sql(f"DELETE FROM {poses} WHERE item_id = {ship}")
+        # far above the plane of the system: at its centre the ship is in the star, and so are the rooms of a dungeon that comes next to it
         sql(f"INSERT INTO {poses} (item_id, solar_system_id, x, y, z, dx, dy, dz, radius, group_id, launcher_id, character_id, corporation_id, "
-            f"alliance_id, war_faction_id, expires_at_ms) SELECT {ship}, {step.system}, 0, 0, 0, 1, 0, 0, 42, 25, 0, {character}, corporation_id, 0, 0, "
+            f"alliance_id, war_faction_id, expires_at_ms) SELECT {ship}, {step.system}, 0, 1e10, 0, 1, 0, 0, 42, 25, 0, {character}, corporation_id, 0, 0, "
             f"{FAR_FUTURE_MS} FROM {characters} WHERE id = {character}")
         print("ARC29 seeded space", step.mission, sql(f"SELECT count(*) FROM {poses} WHERE item_id = {ship}"), sql(f"SELECT location_id, flag FROM {items} WHERE id = {ship}"))
     else:

@@ -1,0 +1,38 @@
+name: Delete branches
+run-name: Delete branches (${{ inputs.dry_run && 'dry run' || 'delete' }})
+# Started by hand only: it deletes exactly the branches named in its input, each only while its tip is still the commit given with it.
+
+'on':
+  workflow_dispatch:
+    inputs:
+      branches:
+        description: 'Branches to delete, separated by spaces: name=full commit SHA of the tip that was checked'
+        required: true
+        type: string
+      dry_run:
+        description: Only say what would be deleted
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: delete-branches
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  delete:
+    name: Delete the named branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Delete
+        env:
+          BRANCHES: ${{ inputs.branches }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash tools/dev/delete-branches.sh "$DEFAULT_BRANCH" "$DRY_RUN" "$BRANCHES" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

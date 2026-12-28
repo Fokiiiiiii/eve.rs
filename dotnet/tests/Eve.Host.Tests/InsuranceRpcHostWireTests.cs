@@ -28,7 +28,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
         "EVE_WALLET_SCHEMA", "EVE_FITTING_SCHEMA", "EVE_NPC_SCHEMA", "EVE_SPACE_SCHEMA", "EVE_GAMESTORE_SCHEMA",
         "EVE_ASSET_SAFETY_SCHEMA", "EVE_CORPORATIONS_SCHEMA", "EVE_MARKET_SCHEMA", "EVE_FLEET_SCHEMA", "EVE_INDUSTRY_SCHEMA",
         "EVE_SCHEDULER_SCHEMA", "EVE_EVENTS_SCHEMA", "EVE_RELATIONS_SCHEMA", "EVE_CONTENT_SCHEMA", "EVE_CRIMEWATCH_SCHEMA",
-        "EVE_STRUCTURES_SCHEMA",
+        "EVE_STRUCTURES_SCHEMA", "EVE_CONTRACTS_SCHEMA",
     ];
 
     private readonly string _prefix = "irw" + Guid.NewGuid().ToString("N")[..10];
@@ -123,6 +123,105 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
 
         public ValueTask<InsuranceContractSnapshot?> GetContractForShipAsync(long shipId, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    [PgFact]
+    public async Task Contract_transfer_voids_insurance_and_a_stale_policy_cannot_pay_its_former_owner_after_restart()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        _host = await HostComposition.BuildAsync(Settings());
+        var sde = new SdeReader(source);
+        var station = (await StationCatalog.LoadAsync(sde)).All.First();
+        var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+        var wallets = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        var skills = new PgSkillStore(source, Schema("EVE_SKILLS_SCHEMA"));
+        var inventory = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+        const int shipTypeId = 587;
+        async Task<(long Id, ClientSession Session)> CreatePilotAsync(string role)
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var id = await characters.InsertAsync(connection, transaction,
+                new NewCharacter(1, $"{role} {_prefix}", 0, 1, 1, 1, 11, 1376, 1000044, null,
+                    station.Id, station.SolarSystemId, station.ConstellationId, station.RegionId, null, null));
+            await wallets.OpenAsync(connection, transaction, id, 1_000_000m, 0);
+            await skills.GrantAsync(connection, transaction, id, [new CharacterSkill(25235, 1, 0)]);
+            await transaction.CommitAsync();
+            var session = new ClientSession(new Sink()) { CharacterId = id };
+            session.Set("charid", new PyLong(id));
+            session.Set("stationid", new PyLong(station.Id));
+            session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
+            return (id, session);
+        }
+
+        var seller = await CreatePilotAsync("Insurance seller");
+        var buyer = await CreatePilotAsync("Insurance buyer");
+        long hull;
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            hull = await inventory.CreateAsync(connection, transaction,
+                new NewItem(shipTypeId, seller.Id, station.Id, ItemFlags.Hangar, 1, Singleton: true));
+            await transaction.CommitAsync();
+        }
+
+        var insurance = _host.Registry.Lookup("insuranceSvc")!;
+        var price = Cents(await insurance.CallAsync(Call(seller.Session, "GetInsurancePrice", 1, new PyInt(shipTypeId))));
+        var quote = InsuranceQuotes.ForFullPayoutValue(price).Single(tier => tier.FractionPercent == 80);
+        Assert.Same(PyNone.Instance, await insurance.CallAsync(Call(seller.Session, "InsureShip", 2,
+            new PyLong(hull), new PyReal(quote.PremiumCents / 100d), PyBool.False)));
+
+        var contracts = _host.Registry.Lookup("contractProxy")!;
+        var info = new PyObjectEx(ObjectExKind.Ex2, Py.Tuple(
+            Py.Tuple(new PyToken("contracts.contractStruct.ContractStruct")),
+            Py.Dict(("assignedToID", new PyLong(buyer.Id)), ("startStationID", new PyLong(station.Id)),
+                ("description", new PyStr("")), ("minutesExpire", new PyInt(1440)), ("price", new PyInt(1000)),
+                ("title", new PyStr("")), ("startStationDivision", new PyInt(ItemFlags.Hangar)), ("forCorp", PyBool.False),
+                ("destinationID", PyNone.Instance), ("itemList", new PyList([new PyList([new PyLong(hull), new PyInt(1)])])),
+                ("isPrivate", PyBool.True), ("requestItemTypeList", new PyList([])), ("contractType", new PyInt(1)),
+                ("reward", new PyInt(0)), ("multiContract", PyBool.False), ("collateral", new PyInt(0)),
+                ("numDays", new PyInt(0)))), [], []);
+        var created = Assert.IsType<PyList>(await contracts.CallAsync(Call(seller.Session, "CreateContract", 3, info)));
+        await contracts.CallAsync(Call(buyer.Session, "AcceptContract", 4, Assert.Single(created.Items), PyBool.False));
+        Assert.Equal(buyer.Id, (await inventory.GetAsync(hull))!.OwnerId);
+        Assert.Empty(Assert.IsType<PyList>(await insurance.CallAsync(Call(seller.Session, "GetContracts", 5))).Items);
+
+        await _host.ShutdownAsync();
+        _host = null;
+        // Restore the stale policy that an older server could leave behind after the exchange.
+        var storeSchema = Schema("EVE_GAMESTORE_SCHEMA");
+        await using (var stale = source.CreateCommand($"""
+            UPDATE "{storeSchema}"."{PersistenceInsuranceWriteModel.Table}"
+            SET doc = (doc - 'invalidatedAt' - 'invalidationReason') || jsonb_build_object('status', 'active')
+            WHERE key = $1
+            """))
+        {
+            stale.Parameters.AddWithValue(PersistenceInsuranceWriteModel.ContractKey(hull));
+            Assert.Equal(1, await stale.ExecuteNonQueryAsync());
+        }
+        _host = await HostComposition.BuildAsync(Settings());
+        var sellerBalance = (await wallets.GetAsync(seller.Id))!.Isk;
+        var buyerBalance = (await wallets.GetAsync(buyer.Id))!.Isk;
+        var ships = new Eve.Ships.CharacterShips(source, await Eve.Dogma.DogmaStatic.LoadAsync(sde),
+            characters, inventory, skills, new Eve.Fitting.PgModuleStateStore(source, Schema("EVE_FITTING_SCHEMA")));
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await inventory.MoveAsync(connection, transaction, hull, station.SolarSystemId, Eve.Ships.CharacterShips.InSpaceFlag);
+            await characters.SetShipAsync(connection, transaction, buyer.Id, hull);
+            await transaction.CommitAsync();
+        }
+        var death = await ships.DestroyShipAsync(buyer.Id, hull, null, "contract insurance regression");
+        Assert.NotNull(death);
+        Assert.Null(await inventory.GetAsync(hull));
+        var service = Assert.IsType<InsuranceService>(_host.Registry.Lookup("insuranceSvc"));
+        var loss = new InsuranceLossSettlementRequest(hull, hull, DateTimeOffset.UtcNow.ToFileTime(),
+            false, death.Ship.OwnerId, 0, death.Ship.TypeId);
+        var settled = await service.SettleShipLossAsync(loss, CancellationToken.None);
+        Assert.Equal((InsuranceMutationStatus.Applied, buyer.Id, price * 40 / 100),
+            (settled.Status, settled.RelatedOwnerId, settled.AmountCents));
+        Assert.Equal(sellerBalance, (await wallets.GetAsync(seller.Id))!.Isk);
+        Assert.Equal(buyerBalance + settled.AmountCents / 100m, (await wallets.GetAsync(buyer.Id))!.Isk);
     }
 
     [PgFact]

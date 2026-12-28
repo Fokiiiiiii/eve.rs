@@ -1483,6 +1483,116 @@ public sealed class ContractReadModelTests
         }
     }
 
+    [PgFact]
+    public async Task Auction_rejection_and_bidding_preserve_escrow_in_both_orders_and_after_upgrade()
+    {
+        var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
+        var suffix = Guid.NewGuid().ToString("N");
+        var contractsSchema = $"reject_auction_{suffix}";
+        var inventorySchema = $"reject_auction_items_{suffix}";
+        var walletSchema = $"reject_auction_wallet_{suffix}";
+        var schedulerSchema = $"reject_auction_jobs_{suffix}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(pgUrl));
+        await Migrations.ApplyAsync(source, contractsSchema, PersistenceContractReadModel.MigrationSet()
+            .TakeWhile(migration => migration.Name != "0014_restore_auctions_rejected_with_active_bids"));
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        await PgWalletStore.MigrateAsync(source, walletSchema);
+        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, schedulerSchema);
+        try
+        {
+            const long issuer = 100, corporation = 200, bidder = 300, manager = 400, station = 600;
+            long now = 1_800_000_000_000;
+            var itemStore = new PgItemStore(source, inventorySchema);
+            var wallets = new WalletTransactions(source, walletSchema);
+            var scheduler = new Eve.Scheduler.DurableScheduler(source, () => now, schema: schedulerSchema);
+            var expiry = new ContractExpiryJobs(source, itemStore, wallets, scheduler, contractsSchema);
+            var writer = new PersistenceContractWriteModel(source, itemStore, wallets, () => now, contractsSchema, expiry);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                foreach (var owner in new[] { issuer, bidder })
+                    await wallets.EnsureAsync(connection, transaction, owner);
+                await using var fund = new NpgsqlCommand(
+                    $"UPDATE {walletSchema}.balances SET isk = CASE WHEN owner_id = 100 THEN 30000 ELSE 5000 END",
+                    connection, transaction);
+                await fund.ExecuteNonQueryAsync();
+                await transaction.CommitAsync();
+            }
+
+            async Task<CreatedContract> AuctionAsync()
+            {
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                var item = await itemStore.CreateAsync(connection, transaction,
+                    new NewItem(34, issuer, station, ItemFlags.Hangar, Quantity: 1));
+                await transaction.CommitAsync();
+                return await writer.CreateContractAsync(new CreateItemExchangeRequest(
+                    IssuerCharacterId: issuer, IssuerCorporationId: corporation, IsCorporationIssued: false,
+                    StartStationId: station, StartStationDivision: ItemFlags.Hangar, Availability: 2, AssigneeId: corporation,
+                    ExpiryMinutes: 1440, Price: 1000, Reward: 0, BrokerFee: 10000, Deposit: 0, SalesTax: 0,
+                    WalletAccountKey: 1000, Title: "Assigned auction", Description: "", OutstandingLimit: 10,
+                    Items: [new ContractOfferedItem(item, 1)], ContractType: 2), CancellationToken.None);
+            }
+
+            Task<bool> RejectAsync(long id) =>
+                writer.CompleteContractAsync(id, 6, manager, corporation, 0, station, true, CancellationToken.None).AsTask();
+            Task<bool> BidAsync(long id) =>
+                writer.PlaceBidAsync(id, bidder, corporation, 0, false, 1000, 1000, CancellationToken.None).AsTask();
+
+            var rejected = await AuctionAsync();
+            Assert.True(await RejectAsync(rejected.ContractId));
+            Assert.Equal("ConContractNotAvailable",
+                (await Assert.ThrowsAsync<ContractUserErrorException>(() => BidAsync(rejected.ContractId))).Message);
+            Assert.Equal(5000m, await wallets.AccountBalanceAsync(new WalletAccount(bidder), CancellationToken.None));
+
+            var bidFirst = await AuctionAsync();
+            Assert.True(await BidAsync(bidFirst.ContractId));
+            Assert.Equal("ConContractNotAvailable",
+                (await Assert.ThrowsAsync<ContractUserErrorException>(() => RejectAsync(bidFirst.ContractId))).Message);
+            Assert.Equal(4000m, await wallets.AccountBalanceAsync(new WalletAccount(bidder), CancellationToken.None));
+
+            // Recreate the legacy row after a bid settled but the old rejection still succeeded.
+            await using (var legacy = source.CreateCommand($"""
+                UPDATE {contractsSchema}.contract_records SET status = 6, date_completed_filetime = $2
+                WHERE contract_id = $1
+                """))
+            {
+                legacy.Parameters.AddWithValue(bidFirst.ContractId);
+                legacy.Parameters.AddWithValue(Eve.Services.Py.FileTimeFromUnixMs(now));
+                Assert.Equal(1, await legacy.ExecuteNonQueryAsync());
+            }
+            now += (long)TimeSpan.FromDays(2).TotalMilliseconds;
+            await PersistenceContractReadModel.MigrateAsync(source, contractsSchema);
+            await using (var read = source.CreateCommand(
+                $"SELECT status FROM {contractsSchema}.contract_records WHERE contract_id = $1"))
+            {
+                read.Parameters.AddWithValue(rejected.ContractId);
+                Assert.Equal((short)6, Assert.IsType<short>(await read.ExecuteScalarAsync()));
+            }
+            Assert.True(await writer.DeleteContractAsync(rejected.ContractId, issuer, corporation, false, CancellationToken.None));
+            Assert.True(await writer.FinishAuctionAsync(bidFirst.ContractId, bidder, corporation, false, false, CancellationToken.None));
+            Assert.True(await writer.FinishAuctionAsync(bidFirst.ContractId, issuer, corporation, true, false, CancellationToken.None));
+
+            var returned = await itemStore.GetAsync(rejected.EscrowItemIds.Single());
+            var delivered = await itemStore.GetAsync(bidFirst.EscrowItemIds.Single());
+            Assert.NotNull(returned);
+            Assert.NotNull(delivered);
+            Assert.Equal((issuer, station, ItemFlags.Hangar), (returned.OwnerId, returned.LocationId, returned.Flag));
+            Assert.Equal((bidder, station, ItemFlags.Hangar), (delivered.OwnerId, delivered.LocationId, delivered.Flag));
+            Assert.Equal(11000m, await wallets.AccountBalanceAsync(new WalletAccount(issuer), CancellationToken.None));
+            Assert.Equal(4000m, await wallets.AccountBalanceAsync(new WalletAccount(bidder), CancellationToken.None));
+        }
+        finally
+        {
+            foreach (var schema in new[] { contractsSchema, inventorySchema, walletSchema, schedulerSchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
     [Fact]
     public async Task Delete_auction_returns_items_reward_and_active_bids_and_cancels_expiry()
     {

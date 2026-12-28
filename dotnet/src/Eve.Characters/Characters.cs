@@ -190,15 +190,16 @@ public sealed partial class PgCharacterStore
         return ids;
     }
 
-    /// <summary>The live characters in a caller's transaction, locked so their deletion state cannot change before commit.</summary>
+    /// <summary>The live characters in a caller's transaction. By default their rows are locked against deletion.</summary>
     public async Task<IReadOnlyList<Character>> GetLiveManyAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<long> ids, CancellationToken cancellationToken = default)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<long> ids,
+        CancellationToken cancellationToken = default, bool forShare = true)
     {
         var wanted = ids.Distinct().ToArray();
         if (wanted.Length == 0)
             return [];
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {_schema}.characters WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id FOR SHARE",
+            $"SELECT {Columns} FROM {_schema}.characters WHERE id = ANY($1) AND deleted_at IS NULL ORDER BY id{(forShare ? " FOR SHARE" : "")}",
             connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = wanted });
         var list = new List<Character>();
@@ -433,6 +434,27 @@ public sealed partial class PgCharacterStore
         {
             Parameters = { new() { Value = accountId } },
         };
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids.ToArray();
+    }
+
+    // Vault balances remain account-owned after biomass. Mutations can require a live actor
+    // in the same snapshot as the backing owners, without excluding historical wallets.
+    public async Task<long[]> PlexOwnerIdsAsync(int accountId, CancellationToken cancellationToken,
+        NpgsqlConnection? connection = null, NpgsqlTransaction? transaction = null, long activeCharacterId = 0)
+    {
+        var sql = $"""
+            SELECT id FROM {_schema}.characters WHERE account_id = $1
+              AND ($2 = 0 OR EXISTS (
+                  SELECT 1 FROM {_schema}.characters
+                  WHERE id = $2 AND account_id = $1 AND deleted_at IS NULL))
+            """;
+        await using var command = connection is null ? _source.CreateCommand(sql) : new NpgsqlCommand(sql, connection, transaction);
+        command.Parameters.AddWithValue(accountId);
+        command.Parameters.AddWithValue(activeCharacterId);
         var ids = new List<long>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

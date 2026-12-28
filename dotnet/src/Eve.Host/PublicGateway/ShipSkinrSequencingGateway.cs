@@ -31,7 +31,7 @@ internal sealed class ShipSkinrSequencingGateway(
     CharacterSessions sessions,
     GameStoreCache? cosmetics,
     Func<long>? clock = null,
-    Func<NpgsqlConnection, NpgsqlTransaction, int, CancellationToken, Task<long[]>>? plexOwners = null,
+    Func<int, CancellationToken, NpgsqlConnection, NpgsqlTransaction, long, Task<long[]>>? plexOwners = null,
     Func<long, CancellationToken, Task<IReadOnlyList<long>>>? visibleShips = null)
 {
     private const string Prefix = "eve_public.cosmetic.ship.skin.thirdparty.";
@@ -469,7 +469,7 @@ internal sealed class ShipSkinrSequencingGateway(
 
             var accountId = checked((int)account);
             await PgCharacterStore.LockAccountAsync(connection, transaction, accountId, cancellationToken);
-            var ownerIds = await plexOwners(connection, transaction, accountId, cancellationToken);
+            var ownerIds = await plexOwners(accountId, cancellationToken, connection, transaction, character);
             var activeJobs = await ActiveJobCountAsync(connection, transaction, character, cancellationToken);
             if (activeJobs >= policy.MaxConcurrentJobs) return Error(490, "SKINR_JOB_LIMIT", responseType);
             var components = SequenceComponents(request.Payload, design.Layout, quantity);

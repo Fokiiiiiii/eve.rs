@@ -89,7 +89,7 @@ internal sealed partial class CharacterServicesComposition
             if (cargo || deposit)
                 await CharacterShips.LockAsync(connection, transaction, character, token);
             await PgCharacterStore.LockAccountAsync(connection, transaction, (int)account, token);
-            var owners = await characters.IdsForAccountAsync(connection, transaction, (int)account, token);
+            var owners = await characters.PlexOwnerIdsAsync((int)account, token, connection, transaction, character);
             if (!owners.Contains(character))
                 return Failed("AccountNotFound");
             if (inventoryReceipt &&

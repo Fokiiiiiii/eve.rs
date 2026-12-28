@@ -184,6 +184,13 @@ public sealed class PersistenceContractReadModel : IContractReadModel
                 AND c.contract_type = 2 AND c.status IN (2, 3, 4) AND c.acceptor_is_corporation
                 AND b.bidder_is_corporation AND NOT b.is_refunded;
             """),
+        new Eve.Data.Migration("0014_restore_auctions_rejected_with_active_bids", """
+            UPDATE contract_records AS c
+            SET status = 0, date_completed_filetime = 0
+            WHERE c.contract_type = 2 AND c.status = 6
+              AND EXISTS (SELECT 1 FROM contract_bids AS b
+                          WHERE b.contract_id = c.contract_id AND NOT b.is_refunded);
+            """),
     ];
 
     public static Task MigrateAsync(

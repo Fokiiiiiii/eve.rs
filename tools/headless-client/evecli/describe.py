@@ -317,6 +317,8 @@ def differences(
     Two reals are equal when they differ by no more than `float_tolerance` of the larger (1.0 at least): numbers two
     servers work out separately (dogma attributes) need not agree to the last bit."""
     out: list[str] = []
+    if path.endswith(".args.name") and isinstance(expected, str) and isinstance(actual, dict) and "$unicode" in actual:
+        actual = actual["$unicode"]  # the reference sends a slim item's name as a byte string, which a translated overview cannot join
     if type_name(expected) != type_name(actual):
         out.append(f"{path}: expected {type_name(expected)} {_brief(expected)}, got {type_name(actual)} {_brief(actual)}")
         return out

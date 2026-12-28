@@ -39,8 +39,7 @@ public partial class HostServerTests
         var rows = Assert.IsType<PyTuple>(response.Items[1]);
         var row = Assert.IsType<PyTuple>(Assert.Single(rows.Items));
         Assert.Equal(new PyLong(structureId), row.Items[0]);
-        Assert.Equal("Stored Fortizar", System.Text.Encoding.UTF8.GetString(
-            Assert.IsType<PyBytes>(row.Items[1]).Value.Span));
+        Assert.Equal("Stored Fortizar", Assert.IsType<PyWString>(row.Items[1]).Value);
         Assert.Same(PyNone.Instance, row.Items[6]);
     }
 

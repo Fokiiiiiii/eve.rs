@@ -26,6 +26,149 @@ public class SchedulerTests
     }
 
     [PgFact]
+    public async Task Clock_rollback_after_claim_keeps_paid_work_waiting_without_an_attempt()
+    {
+        await using var rig = await Rig.Create();
+        var due = rig.Now;
+        var clockReads = 0;
+        await using var beforeRestart = new DurableScheduler(rig.Source, () =>
+        {
+            if (Interlocked.Increment(ref clockReads) == 2)
+                rig.Now = due - 1;
+            return rig.Now;
+        }, rig.Options, rig.Schema);
+        var dispatches = 0;
+        var settlements = 0;
+        JobHandler finish = (context, _) =>
+        {
+            dispatches++;
+            if (context.NowMs >= due)
+                context.AfterCommit(_ => { settlements++; return Task.CompletedTask; });
+            return Task.CompletedTask;
+        };
+        beforeRestart.Register("t.paid", finish);
+        var id = await rig.Scheduler.ScheduleAsync(new JobSpec("t.paid", due) { Key = "paid", MaxAttempts = 1 });
+
+        Assert.Equal(0, await beforeRestart.RunDueAsync());
+        var waiting = Assert.Single(await beforeRestart.ListAsync("t.paid"));
+        Assert.Equal((id, "pending", due, 0), (waiting.Id, waiting.State, waiting.RunAtMs, waiting.Attempts));
+        Assert.Equal(0, dispatches);
+
+        await using var afterRestart = rig.Make();
+        afterRestart.Register("t.paid", finish);
+        Assert.Equal(0, await afterRestart.RunDueAsync());
+        rig.Now = due;
+        Assert.True(await afterRestart.RunNowAsync("t.paid", "paid"));
+        Assert.Equal(0, await afterRestart.RunDueAsync());
+        Assert.Equal((1, 1), (dispatches, settlements));
+        Assert.Empty(await afterRestart.ListAsync("t.paid"));
+    }
+
+    [PgFact]
+    public async Task A_retried_cycle_keeps_its_business_deadline_and_commits_one_movement_and_successor()
+    {
+        await using var rig = await Rig.Create();
+        var due = rig.Now;
+        const long period = 10_000;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        {
+            await Sql.ExecuteAsync(connection, null, $"""
+                CREATE TABLE {rig.Schema}.production (due_ms bigint NOT NULL, source_units int NOT NULL, destination_units int NOT NULL);
+                INSERT INTO {rig.Schema}.production VALUES ({due}, 3, 0)
+                """, CancellationToken.None);
+        }
+
+        var fail = true;
+        var deadlines = new List<long>();
+        JobHandler production = async (context, token) =>
+        {
+            deadlines.Add(context.ScheduledForMs);
+            var next = context.NowMs + period + 1;
+            var moved = await Sql.ExecuteAsync(context.Connection, context.Transaction, $"""
+                UPDATE {rig.Schema}.production
+                SET due_ms = $2, destination_units = destination_units + source_units, source_units = 0
+                WHERE due_ms = $1
+                """, token, context.ScheduledForMs, next);
+            if (moved == 0)
+                return;
+            if (fail)
+                throw new InvalidOperationException("temporary transfer failure");
+            await context.ScheduleAsync(new JobSpec(context.Kind, next) { Key = context.Key }, token);
+        };
+        const string kind = "t.production";
+        rig.Scheduler.Register(kind, production);
+        var id = await rig.Scheduler.ScheduleAsync(new JobSpec(kind, due) { Key = "tower" });
+        Assert.Equal(1, await rig.Scheduler.RunDueAsync());
+        var pending = Assert.Single(await rig.Scheduler.ListAsync(kind));
+        Assert.Equal((id, due + rig.Options.BackoffBaseMs, 1), (pending.Id, pending.RunAtMs, pending.Attempts));
+        await AssertBalances(3, 0);
+
+        fail = false;
+        await using var afterRestart = rig.Make();
+        afterRestart.Register(kind, production);
+        rig.Now = pending.RunAtMs - 1;
+        Assert.False(await afterRestart.RunNowAsync(kind, "tower"));
+        rig.Now++;
+        Assert.True(await afterRestart.RunNowAsync(kind, "tower"));
+        Assert.Equal(0, await afterRestart.RunDueAsync());
+        Assert.Equal([due, due], deadlines);
+        await AssertBalances(0, 3);
+        var successor = Assert.Single(await afterRestart.ListAsync(kind));
+        Assert.NotEqual(id, successor.Id);
+        Assert.Equal((rig.Now + period + 1, 0), (successor.RunAtMs, successor.Attempts));
+
+        async Task AssertBalances(int source, int destination)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            Assert.Equal(1L, (long)(await Sql.ScalarAsync(connection, null, $"""
+                SELECT count(*) FROM {rig.Schema}.production WHERE source_units = $1 AND destination_units = $2
+                """, CancellationToken.None, source, destination))!);
+        }
+    }
+
+    [PgFact]
+    public async Task Restart_registration_keeps_the_claimed_recurring_job_until_its_lease_expires()
+    {
+        await using var rig = await Rig.Create(new SchedulerOptions { LeaseMs = 3_000, Concurrency = 2 });
+        const string kind = "t.recurring";
+        const string key = "tick";
+        var period = TimeSpan.FromSeconds(1);
+        var id = await rig.Scheduler.EnsureRecurringAsync(kind, key, period);
+        rig.Now += 1_000;
+        var due = rig.Now;
+        var leaseUntil = due + rig.Options.LeaseMs;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        {
+            await Sql.ExecuteAsync(connection, null, $"""
+                UPDATE {rig.Schema}.jobs
+                SET state = 'running', attempts = 1, lease_owner = 'stopped', lease_until_ms = $1
+                WHERE id = $2
+                """, CancellationToken.None, leaseUntil, id);
+        }
+
+        await using var afterRestart = rig.Make();
+        await using var secondRegistrar = rig.Make();
+        var invocations = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        afterRestart.Register(kind, (context, _) =>
+        {
+            invocations.Enqueue(context.ScheduledForMs);
+            return Task.CompletedTask;
+        });
+        var registrations = await Task.WhenAll(
+            afterRestart.EnsureRecurringAsync(kind, key, period),
+            secondRegistrar.EnsureRecurringAsync(kind, key, period));
+        Assert.All(registrations, registeredId => Assert.Equal(id, registeredId));
+        Assert.Single(await afterRestart.ListAsync(kind));
+        Assert.Equal(0, await afterRestart.RunDueAsync());
+
+        rig.Now = leaseUntil + 1;
+        Assert.Equal(1, await afterRestart.RunDueAsync());
+        Assert.Equal(due, Assert.Single(invocations));
+        var next = Assert.Single(await afterRestart.ListAsync(kind));
+        Assert.Equal((id, "pending", leaseUntil + 1_000), (next.Id, next.State, next.RunAtMs));
+    }
+
+    [PgFact]
     public async Task A_kind_without_a_handler_in_this_process_is_left_alone()
     {
         await using var rig = await Rig.Create();

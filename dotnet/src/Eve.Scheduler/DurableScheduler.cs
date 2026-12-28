@@ -132,6 +132,11 @@ public sealed class DurableScheduler : IAsyncDisposable
                                              WHEN 'earlier' THEN LEAST(jobs.run_at_ms, EXCLUDED.run_at_ms)
                                              WHEN 'later'   THEN GREATEST(jobs.run_at_ms, EXCLUDED.run_at_ms)
                                              ELSE jobs.run_at_ms END,
+                retry_scheduled_for_ms = CASE
+                    WHEN $8::text = 'replace'
+                      OR ($8::text = 'earlier' AND EXCLUDED.run_at_ms < jobs.run_at_ms)
+                      OR ($8::text = 'later' AND EXCLUDED.run_at_ms > jobs.run_at_ms)
+                    THEN NULL ELSE jobs.retry_scheduled_for_ms END,
                 payload      = CASE $8::text WHEN 'replace' THEN EXCLUDED.payload
                                              WHEN 'earlier' THEN (CASE WHEN EXCLUDED.run_at_ms < jobs.run_at_ms THEN EXCLUDED.payload ELSE jobs.payload END)
                                              WHEN 'later'   THEN (CASE WHEN EXCLUDED.run_at_ms > jobs.run_at_ms THEN EXCLUDED.payload ELSE jobs.payload END)
@@ -174,7 +179,7 @@ public sealed class DurableScheduler : IAsyncDisposable
             )
             ON CONFLICT (kind, key) WHERE key IS NOT NULL AND state = 'pending' DO UPDATE SET
                 run_at_ms = EXCLUDED.run_at_ms, payload = EXCLUDED.payload, max_attempts = EXCLUDED.max_attempts,
-                every_ms = NULL, attempts = 0, updated_ms = EXCLUDED.updated_ms
+                retry_scheduled_for_ms = NULL, every_ms = NULL, attempts = 0, updated_ms = EXCLUDED.updated_ms
             WHERE (jobs.run_at_ms, jobs.payload, jobs.max_attempts) IS DISTINCT FROM
                 (EXCLUDED.run_at_ms, EXCLUDED.payload, EXCLUDED.max_attempts) OR jobs.every_ms IS NOT NULL
             """), cancellationToken, data, _now());
@@ -188,11 +193,37 @@ public sealed class DurableScheduler : IAsyncDisposable
                 Q("DELETE FROM {schema}.jobs WHERE kind = $1 AND key = ANY($2) AND state = 'pending'"), cancellationToken, kind, keys);
 
     /// <summary>Makes sure a recurring job exists (a no-op when it already does): call it at start-up for every periodic task.</summary>
-    public Task<long> EnsureRecurringAsync(string kind, string key, TimeSpan every, object? payload = null, CancellationToken cancellationToken = default) =>
-        ScheduleAsync(new JobSpec(kind, _now() + (long)every.TotalMilliseconds)
+    public async Task<long> EnsureRecurringAsync(string kind, string key, TimeSpan every, object? payload = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        var period = (long)every.TotalMilliseconds;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(period, nameof(every));
+
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        // Serialize registrations of this key. Claim and completion can change the state of an
+        // existing row while we register, so both waiting rows and outstanding leases count.
+        await Sql.ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+            cancellationToken, $"{_schema}.jobs/recurring/{kind}", key);
+        var existing = await Sql.ScalarAsync(connection, transaction, Q("""
+            SELECT id FROM {schema}.jobs
+            WHERE kind = $1 AND key = $2 AND (state = 'pending' OR (state = 'running' AND every_ms IS NOT NULL))
+            ORDER BY (state = 'pending') DESC, id LIMIT 1
+            """), cancellationToken, kind, key);
+        if (existing is long existingId)
         {
-            Key = key, Payload = payload, EveryMs = (long)every.TotalMilliseconds, OnDuplicate = OnDuplicate.Keep,
+            await transaction.CommitAsync(cancellationToken);
+            return existingId;
+        }
+
+        var id = await ScheduleAsync(connection, transaction, new JobSpec(kind, _now() + period)
+        {
+            Key = key, Payload = payload, EveryMs = period, OnDuplicate = OnDuplicate.Keep,
         }, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        Wake();
+        return id;
+    }
 
     /// <summary>Restores missing one-shot jobs in one statement without rewriting jobs that are waiting or running.</summary>
     public async Task EnsureScheduledAsync<TPayload>(
@@ -284,7 +315,9 @@ public sealed class DurableScheduler : IAsyncDisposable
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         var changed = await Sql.ExecuteAsync(connection, null, Q("""
-            UPDATE {schema}.jobs SET state = 'pending', attempts = 0, run_at_ms = $2, updated_ms = $2
+            UPDATE {schema}.jobs SET state = 'pending', attempts = 0,
+                retry_scheduled_for_ms = COALESCE(retry_scheduled_for_ms, run_at_ms),
+                run_at_ms = GREATEST($2, COALESCE(retry_scheduled_for_ms, run_at_ms)), updated_ms = $2
             WHERE id = $1 AND state = 'failed'
               AND (key IS NULL OR NOT EXISTS (SELECT 1 FROM {schema}.jobs o WHERE o.kind = jobs.kind AND o.key = jobs.key AND o.state = 'pending'))
             """), cancellationToken, id, _now()) > 0;
@@ -307,15 +340,14 @@ public sealed class DurableScheduler : IAsyncDisposable
                 UPDATE {schema}.jobs j SET state = 'running', attempts = j.attempts + 1, lease_owner = $3, lease_until_ms = $4, updated_ms = $1
                 WHERE j.id = (SELECT id FROM {schema}.jobs WHERE kind = $2 AND key = $5 AND state = 'pending' AND run_at_ms <= $1
                               ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms
+                RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms,
+                    COALESCE(j.retry_scheduled_for_ms, j.run_at_ms), j.last_error
                 """), now, kind, _owner, now + _options.LeaseMs, key))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 if (await reader.ReadAsync(cancellationToken))
                 {
-                    job = new ClaimedJob(
-                        reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3), reader.GetInt64(4),
-                        reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetInt64(7));
+                    job = ReadClaim(reader);
                 }
             }
             await transaction.CommitAsync(cancellationToken);
@@ -324,8 +356,7 @@ public sealed class DurableScheduler : IAsyncDisposable
         {
             return false;
         }
-        await ExecuteAsync(job, cancellationToken);
-        return true;
+        return await ExecuteAsync(job, cancellationToken);
     }
 
     /// <summary>
@@ -335,19 +366,29 @@ public sealed class DurableScheduler : IAsyncDisposable
     public async Task<int> RunDueAsync(CancellationToken cancellationToken = default, int maxJobs = 1000)
     {
         var total = 0;
-        while (total < maxJobs)
+        var remaining = maxJobs;
+        while (remaining > 0)
         {
-            var batch = await ClaimAsync(Math.Min(Math.Min(_options.BatchSize, Math.Max(1, _options.Concurrency)), maxJobs - total), cancellationToken);
+            var batch = await ClaimAsync(Math.Min(Math.Min(_options.BatchSize, Math.Max(1, _options.Concurrency)), remaining), cancellationToken);
             if (batch.Count == 0)
             {
                 break;
             }
             await Parallel.ForEachAsync(batch, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, _options.Concurrency), CancellationToken = cancellationToken },
-                async (job, token) => await ExecuteAsync(job, token));
-            total += batch.Count;
+                async (job, token) =>
+                {
+                    if (await ExecuteAsync(job, token))
+                        Interlocked.Increment(ref total);
+                });
+            remaining -= batch.Count;
         }
         return total;
     }
+
+    private static ClaimedJob ReadClaim(NpgsqlDataReader reader) => new(
+        reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3), reader.GetInt64(4),
+        reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetInt64(7), reader.GetInt64(8),
+        reader.IsDBNull(9) ? null : reader.GetString(9));
 
     private async Task<List<ClaimedJob>> ClaimAsync(int limit, CancellationToken cancellationToken)
     {
@@ -392,15 +433,14 @@ public sealed class DurableScheduler : IAsyncDisposable
                 FOR UPDATE SKIP LOCKED)
             UPDATE {schema}.jobs j SET state = 'running', attempts = j.attempts + 1, lease_owner = $3, lease_until_ms = $4, updated_ms = $1
             FROM due WHERE j.id = due.id
-            RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms
+            RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms,
+                COALESCE(j.retry_scheduled_for_ms, j.run_at_ms), j.last_error
             """), now, limit, _owner, now + _options.LeaseMs, kinds))
         await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
         {
             while (await reader.ReadAsync(CancellationToken.None))
             {
-                claimed.Add(new ClaimedJob(
-                    reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3), reader.GetInt64(4),
-                    reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetInt64(7)));
+                claimed.Add(ReadClaim(reader));
             }
         }
         if (cancellationToken.IsCancellationRequested)
@@ -412,14 +452,14 @@ public sealed class DurableScheduler : IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
         {
             foreach (var job in claimed)
-                await ReleaseAsync(job, "pending", job.RunAtMs, null, Math.Max(0, job.Attempts - 1), null);
+                await ReleaseAsync(job, "pending", job.RunAtMs, null, Math.Max(0, job.Attempts - 1), job.LastError, job.ScheduledForMs);
             cancellationToken.ThrowIfCancellationRequested();
         }
         claimed.Sort((a, b) => a.RunAtMs != b.RunAtMs ? a.RunAtMs.CompareTo(b.RunAtMs) : a.Id.CompareTo(b.Id));
         return claimed;
     }
 
-    private async Task ExecuteAsync(ClaimedJob job, CancellationToken cancellationToken)
+    private async Task<bool> ExecuteAsync(ClaimedJob job, CancellationToken cancellationToken)
     {
         JobHandler? handler;
         lock (_gate)
@@ -434,9 +474,18 @@ public sealed class DurableScheduler : IAsyncDisposable
         if (mine is null)
         {
             await transaction.RollbackAsync(CancellationToken.None);
-            return;
+            return false;
         }
-        var context = new JobContext(this, job, connection, transaction, _now());
+        var now = _now();
+        if (now < job.RunAtMs)
+        {
+            // A clock correction since claim must not let the handler discard work as premature.
+            await ReleaseAsync(connection, transaction, job, "pending", job.RunAtMs, null, Math.Max(0, job.Attempts - 1),
+                job.LastError, job.ScheduledForMs);
+            await transaction.CommitAsync(CancellationToken.None);
+            return false;
+        }
+        var context = new JobContext(this, job, connection, transaction, now);
         try
         {
             if (handler is null)
@@ -449,8 +498,8 @@ public sealed class DurableScheduler : IAsyncDisposable
         {
             // shutting down: give the job back as if it had not been tried
             await transaction.RollbackAsync(CancellationToken.None);
-            await ReleaseAsync(job, "pending", job.RunAtMs, null, Math.Max(0, job.Attempts - 1), null);
-            return;
+            await ReleaseAsync(job, "pending", job.RunAtMs, null, Math.Max(0, job.Attempts - 1), job.LastError, job.ScheduledForMs);
+            return true;
         }
         catch (Exception error)
         {
@@ -461,12 +510,13 @@ public sealed class DurableScheduler : IAsyncDisposable
             if (exhausted && job.EveryMs is { } period)
             {
                 // a periodic task is never parked: it gives up on this run and tries again at its next time
-                await ReleaseAsync(job, "pending", NextOccurrence(job.RunAtMs, period, _now()), null, 0, message);
-                return;
+                await ReleaseAsync(job, "pending", NextOccurrence(job.ScheduledForMs, period, _now()), null, 0, message);
+                return true;
             }
             var backoff = Math.Min(_options.BackoffMaxMs, _options.BackoffBaseMs << Math.Min(job.Attempts - 1, 20));
-            await ReleaseAsync(job, exhausted ? "failed" : "pending", exhausted ? job.RunAtMs : _now() + backoff, null, job.Attempts, message);
-            return;
+            var eligibleAt = exhausted ? job.RunAtMs : Math.Max(job.ScheduledForMs, _now() + backoff);
+            await ReleaseAsync(job, exhausted ? "failed" : "pending", eligibleAt, null, job.Attempts, message, job.ScheduledForMs);
+            return true;
         }
 
         if (context.RunAgain)
@@ -475,7 +525,7 @@ public sealed class DurableScheduler : IAsyncDisposable
         }
         else if (job.EveryMs is { } every)
         {
-            await FinishAsync(context, job, "pending", NextOccurrence(job.RunAtMs, every, _now()), null, 0);
+            await FinishAsync(context, job, "pending", NextOccurrence(job.ScheduledForMs, every, _now()), null, 0);
         }
         else
         {
@@ -483,6 +533,7 @@ public sealed class DurableScheduler : IAsyncDisposable
         }
         await transaction.CommitAsync(CancellationToken.None);
         await context.CompleteAsync(error => _log?.Invoke($"scheduler: job {job.Id} ({job.Kind}) post-commit callback failed: {error.Message}"));
+        return true;
     }
 
     /// <summary>The first time after <paramref name="now"/> that a job due at <paramref name="dueMs"/> and recurring every <paramref name="everyMs"/> is due (the runs that were missed are skipped).</summary>
@@ -492,11 +543,11 @@ public sealed class DurableScheduler : IAsyncDisposable
     private async Task FinishAsync(JobContext context, ClaimedJob job, string state, long runAtMs, string? payloadJson, int attempts) =>
         await ReleaseAsync(context.Connection, context.Transaction, job, state, runAtMs, payloadJson, attempts, null);
 
-    private async Task ReleaseAsync(ClaimedJob job, string state, long runAtMs, string? payloadJson, int attempts, string? error)
+    private async Task ReleaseAsync(ClaimedJob job, string state, long runAtMs, string? payloadJson, int attempts, string? error, long? scheduledForMs = null)
     {
         await using var connection = await _source.OpenConnectionAsync(CancellationToken.None);
         await using var transaction = await connection.BeginTransactionAsync(CancellationToken.None);
-        await ReleaseAsync(connection, transaction, job, state, runAtMs, payloadJson, attempts, error);
+        await ReleaseAsync(connection, transaction, job, state, runAtMs, payloadJson, attempts, error, scheduledForMs);
         await transaction.CommitAsync(CancellationToken.None);
     }
 
@@ -504,14 +555,16 @@ public sealed class DurableScheduler : IAsyncDisposable
     /// Ends this claim: the job becomes waiting (or failed) with the given time, payload and count. If another job of the same kind and key has been scheduled meanwhile it is the
     /// one that stays: this one is dropped (a job that is replaced while it runs is superseded by the replacement).
     /// </summary>
-    private async Task ReleaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ClaimedJob job, string state, long runAtMs, string? payloadJson, int attempts, string? error)
+    private async Task ReleaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ClaimedJob job, string state,
+        long runAtMs, string? payloadJson, int attempts, string? error, long? scheduledForMs = null)
     {
         var changed = await Sql.ExecuteAsync(connection, transaction, Q("""
             UPDATE {schema}.jobs SET state = $3, run_at_ms = $4, payload = COALESCE($5::text::jsonb, payload), attempts = $6, last_error = $7,
-                                     lease_owner = NULL, lease_until_ms = NULL, updated_ms = $8
+                                     lease_owner = NULL, lease_until_ms = NULL, updated_ms = $8,
+                                     retry_scheduled_for_ms = NULLIF($9::bigint, $4)
             WHERE id = $1 AND lease_owner = $2 AND state = 'running'
               AND ($3::text = 'failed' OR key IS NULL OR NOT EXISTS (SELECT 1 FROM {schema}.jobs o WHERE o.kind = jobs.kind AND o.key = jobs.key AND o.state = 'pending'))
-            """), CancellationToken.None, job.Id, _owner, state, runAtMs, payloadJson, attempts, error, _now());
+            """), CancellationToken.None, job.Id, _owner, state, runAtMs, payloadJson, attempts, error, _now(), scheduledForMs);
         if (changed == 0)
         {
             await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.jobs WHERE id = $1 AND lease_owner = $2 AND state = 'running'"), CancellationToken.None, job.Id, _owner);

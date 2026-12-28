@@ -464,8 +464,7 @@ public class InventoryRpcFixTests
             var saved = Task.Run(() => rig.Items.GetAsync(ship)).GetAwaiter().GetResult()!;
             Assert.Equal("A B", saved.CustomName);
             var row = Assert.Single(Descendants(packet).OfType<PyList>(), value => value.Items.Count == 7);
-            // Non-table Python str decodes to PyBytes; the config row itself remains a list.
-            Assert.Equal(new PyList([InventoryWire.Id(ship), new PyBytes(System.Text.Encoding.UTF8.GetBytes(saved.CustomName!)),
+            Assert.Equal(new PyList([InventoryWire.Id(ship), new PyWString(saved.CustomName!),
                 PyNone.Instance, new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]), row);
         };
         Assert.Equal(PyNone.Instance, await rig.CallAsync(session, "SetLabel", null, InventoryWire.Id(ship), new PyStr("  A\r\nB  ")));

@@ -6,10 +6,11 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 def test_workflow_actions_are_pinned_to_full_commit_ids():
     uses = []
-    for path in WORKFLOWS.glob("*.yml"):
-        for line_number, line in enumerate(path.read_text().splitlines(), start=1):
-            if re.match(r"\s*-\s+uses:", line):
-                uses.append((path.name, line_number, line))
+    # the repository's own actions (./.github/actions) come with the commit that is checked out; what they use is held to the same rule
+    for path in [*WORKFLOWS.glob("*.yml"), *(ROOT / ".github" / "actions").glob("*/action.yml")]:
+        for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if re.match(r"\s*(?:-\s+)?uses:\s+(?!\./\.github/)", line):
+                uses.append((path.relative_to(ROOT).as_posix(), line_number, line))
 
     assert uses
     for name, line_number, line in uses:

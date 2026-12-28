@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -193,6 +194,31 @@ failures:
             nightly = (workflows / "ci-nightly.yml").read_text(encoding="utf-8")
             self.assertIn("- cron: '0 4 * * *'", nightly)
             self.assertFalse(ci_mode.rewrite(workflows / "ci-nightly.yml", "auto"))
+
+
+class LiveSlowMatrixTests(unittest.TestCase):
+    def test_every_live_file_runs_once_and_every_test_of_a_split_file_is_in_one_job(self):
+        script = Path(__file__).with_name("live-slow-matrix.py")
+        run = subprocess.run([sys.executable, str(script), "all"], check=True, stdout=subprocess.PIPE, text=True)
+        jobs = json.loads(run.stdout)
+        self.assertEqual(len({job["name"] for job in jobs}), len(jobs))
+        self.assertEqual(len({job["log"] for job in jobs}), len(jobs))
+        self.assertLess(len(jobs), 256, "GitHub takes at most 256 jobs of a matrix")
+        workflow = (REPO_ROOT / ".github/workflows/live-slow.yml").read_text(encoding="utf-8")
+        listed = [line.strip("- ") for line in workflow.splitlines() if line.startswith("          - test_")]
+        self.assertEqual(sorted({job["name"].split(",")[0] for job in jobs}), sorted(listed))
+        for file in {job["name"].split(",")[0] for job in jobs if ", " in job["name"]}:
+            of_file = [job for job in jobs if job["name"].split(",")[0] == file]
+            if file == "test_arc29_walk.py":
+                parts = [job["environment"].rsplit("ARC29_PART=", 1)[1] for job in of_file]
+                self.assertEqual(parts, [f"{part}/{len(parts)}" for part in range(1, len(parts) + 1)])
+                continue
+            path = f"tools/headless-client/tests/{file}"
+            named = [target.split("::")[1] for job in of_file for target in job["targets"].split() if target.startswith(f"{path}::")]
+            self.assertEqual(len(set(named)), len(named))
+            rest = [job for job in of_file if path in job["targets"].split()]
+            self.assertEqual(len(rest), 1, f"{file} needs one job that runs what the others do not name")
+            self.assertEqual(sorted(target.split("::")[1] for target in rest[0]["targets"].split() if target.startswith("--deselect=")), sorted(named))
 
 
 if __name__ == "__main__":

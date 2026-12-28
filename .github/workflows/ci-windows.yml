@@ -15,8 +15,8 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Windows Rust, .NET, Python and live client
+  rust:
+    name: Windows Rust
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -28,6 +28,114 @@ jobs:
       DOTNET_CLI_USE_MSBUILD_SERVER: "0"
       EVE_MARKET_SEED: skip
       EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install PostgreSQL 18
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'postgresql-18.4-1-windows-x64.exe'
+          Invoke-WebRequest -Uri 'https://get.enterprisedb.com/postgresql/postgresql-18.4-1-windows-x64.exe' -OutFile $installer
+          $process = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @('--mode', 'unattended', '--unattendedmodeui', 'none', '--superpassword', 'postgres', '--serverport', '5432', '--enable-components', 'server,commandlinetools', '--disable-components', 'pgAdmin,stackbuilder')
+          if ($process.ExitCode -ne 0) { throw "PostgreSQL installer exited with $($process.ExitCode)." }
+          $env:Path = "C:\Program Files\PostgreSQL\18\bin;$env:Path"
+          "C:\Program Files\PostgreSQL\18\bin" >> $env:GITHUB_PATH
+          $env:PGPASSWORD = 'postgres'
+          $deadline = (Get-Date).AddMinutes(2)
+          do { pg_isready -h 127.0.0.1 -p 5432 -U postgres; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 2 } while ((Get-Date) -lt $deadline)
+          if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL 18 did not become ready.' }
+          createdb -h 127.0.0.1 -U postgres eve
+          if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the eve test database.' }
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+          cache-on-failure: true
+      - id: sde-build
+        shell: bash
+        run: echo "build=$(sed -n 's/^PINNED_BUILD=//p' sde/fetch.sh)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sde
+          key: sde-${{ steps.sde-build.outputs.build }}-${{ hashFiles('sde/lock.json') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sde-reference
+          key: sde-reference-${{ hashFiles('sde/lock.json') }}
+      - name: Rust format and lint
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      # The tests are compiled while the static data is loaded; the loader is run from a copy, which that build does not have to replace.
+      - name: Load SDE and test Rust workspace
+        shell: bash
+        run: |
+          cargo build -q -p eve-sde
+          sde="$RUNNER_TEMP/eve-sde.exe"
+          cp target/debug/eve-sde.exe "$sde"
+          cargo test --workspace --no-run > "$RUNNER_TEMP/compile.log" 2>&1 &
+          compile=$!
+          dir=$("$sde" ensure --pg "$EVE_PG_URL")
+          export EVE_SDE_MISSION_DIR
+          EVE_SDE_MISSION_DIR=$(cygpath -w "$(realpath "$(cygpath -u "$dir")")")
+          "$sde" ensure --missions --pg "$EVE_PG_URL"
+          "$sde" ensure --reference
+          wait "$compile" || { cat "$RUNNER_TEMP/compile.log"; exit 1; }
+          tail -n 3 "$RUNNER_TEMP/compile.log"
+          python tools/dev/run-rust-tests.py --parallel 4 --reference-comparisons without
+          cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
+
+  rust-reference:
+    name: Windows Rust (comparisons with the reference)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUST_TOOLCHAIN: "1.94.1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+          save-if: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/sde-reference
+          key: sde-reference-${{ hashFiles('sde/lock.json') }}
+      - name: Compare with the reference recordings
+        shell: bash
+        run: |
+          cargo run -q -p eve-sde -- ensure --reference
+          python tools/dev/run-rust-tests.py --parallel 4 --reference-comparisons only
+
+  server:
+    name: Windows .NET, Python and live client
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUST_TOOLCHAIN: "1.94.1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_CLI_USE_MSBUILD_SERVER: "0"
+      EVE_MARKET_SEED: skip
+      EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve
+      # these programs are only walked here, not shipped: the whole-program optimisation of the release would take minutes of this job
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install PostgreSQL 18
@@ -68,7 +176,7 @@ jobs:
           python-version: "3.12"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows
+          shared-key: windows-server
           cache-on-failure: true
       - id: sde-build
         shell: bash
@@ -81,30 +189,20 @@ jobs:
         with:
           path: .cache/sde-reference
           key: sde-reference-${{ hashFiles('sde/lock.json') }}
-      - name: Rust format and lint
+      # Side by side, so that the start script below finds its Rust programs built.
+      - name: Build the .NET solution and the server's Rust programs
+        shell: bash
         run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-      - name: Load SDE and test Rust workspace
-        run: |
-          $dir = cargo run -q -p eve-sde -- ensure --pg $env:EVE_PG_URL
-          if ($LASTEXITCODE -ne 0) { throw 'SDE loading failed.' }
-          $env:EVE_SDE_MISSION_DIR = (Resolve-Path -LiteralPath $dir -ErrorAction Stop).Path
-          cargo run -q -p eve-sde -- ensure --missions --pg $env:EVE_PG_URL
-          if ($LASTEXITCODE -ne 0) { throw 'Mission data loading failed.' }
-          cargo run -q -p eve-sde -- ensure --reference
-          if ($LASTEXITCODE -ne 0) { throw 'Reference SDE preparation failed.' }
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { throw 'Rust workspace tests failed.' }
-          cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
-      - name: Build .NET solution
-        working-directory: dotnet
-        run: |
-          dotnet build EveRs.slnx -c Release -nologo --verbosity minimal -nodeReuse:false
-          if ($LASTEXITCODE -ne 0) { throw '.NET build failed.' }
-      - name: Shut down .NET build servers after build
-        if: always()
-        run: dotnet build-server shutdown
+          (SECONDS=0; cargo build --release -p eve-net -p eve-sim -p eve-sde; status=$?; echo "Rust programs: exit code $status after $SECONDS s"; exit "$status") > "$RUNNER_TEMP/rust-build.log" 2>&1 &
+          rust=$!
+          dotnet_status=0
+          (cd dotnet && dotnet build EveRs.slnx -c Release -nologo --verbosity minimal -nodeReuse:false) || dotnet_status=$?
+          # only tidying up: the compiler server may have gone by itself
+          dotnet build-server shutdown || true
+          rust_status=0
+          wait "$rust" || rust_status=$?
+          tail -n 60 "$RUNNER_TEMP/rust-build.log"
+          [[ $dotnet_status == 0 && $rust_status == 0 ]]
       # The Linux required workflow runs the full PostgreSQL-backed .NET test suite.
       # This Windows job verifies the .NET build and exercises the Host through the live client walk below.
       - name: Run Python client tests
@@ -164,4 +262,3 @@ jobs:
           name: windows-server-logs
           path: .cache/server
           if-no-files-found: ignore
-

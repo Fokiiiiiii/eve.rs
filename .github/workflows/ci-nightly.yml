@@ -31,22 +31,6 @@ jobs:
     with:
       test_file: all
 
-  slow-live-additions:
-    name: Additional slow live tests
-    strategy:
-      fail-fast: false
-      matrix:
-        test_file:
-          - test_character_contact_labels_live.py
-          - test_clone_ship_install_live.py
-          - test_fitting_lists_live.py
-          - test_fleet_watchlist_live.py
-          - test_player_kill_live.py
-          - test_warp_arrival.py
-    uses: ./.github/workflows/live-slow.yml
-    with:
-      test_file: ${{ matrix.test_file }}
-
   skill-training-speed:
     name: Live skill training speed with its own Host
     runs-on: ubuntu-latest
@@ -234,13 +218,12 @@ jobs:
   summary:
     name: Nightly coverage summary
     if: always()
-    needs: [slow-live, slow-live-additions, skill-training-speed, benchmarks, windows, rpc-fuzz]
+    needs: [slow-live, skill-training-speed, benchmarks, windows, rpc-fuzz]
     runs-on: ubuntu-latest
     steps:
       - name: Report every extended job
         env:
           SLOW: ${{ needs.slow-live.result }}
-          SLOW_ADDITIONS: ${{ needs.slow-live-additions.result }}
           TRAINING: ${{ needs.skill-training-speed.result }}
           BENCHMARKS: ${{ needs.benchmarks.result }}
           WINDOWS: ${{ needs.windows.result }}
@@ -249,14 +232,13 @@ jobs:
           {
             echo "## Nightly extended CI"
             echo "- Slow live matrix: $SLOW"
-            echo "- Additional slow live tests: $SLOW_ADDITIONS"
             echo "- Skill training speed: $TRAINING"
             echo "- Benchmarks: $BENCHMARKS"
             echo "- Windows: $WINDOWS"
             echo "- Extended RPC fuzz: $RPC_FUZZ"
           } >> "$GITHUB_STEP_SUMMARY"
-          printf 'Slow live matrix: %s\nAdditional slow live tests: %s\nSkill training speed: %s\nBenchmarks: %s\nWindows: %s\nExtended RPC fuzz: %s\n' "$SLOW" "$SLOW_ADDITIONS" "$TRAINING" "$BENCHMARKS" "$WINDOWS" "$RPC_FUZZ"
-          results="$SLOW $SLOW_ADDITIONS $TRAINING $BENCHMARKS $WINDOWS $RPC_FUZZ"
+          printf 'Slow live matrix: %s\nSkill training speed: %s\nBenchmarks: %s\nWindows: %s\nExtended RPC fuzz: %s\n' "$SLOW" "$TRAINING" "$BENCHMARKS" "$WINDOWS" "$RPC_FUZZ"
+          results="$SLOW $TRAINING $BENCHMARKS $WINDOWS $RPC_FUZZ"
           if [[ "$results" =~ (failure|cancelled|timed_out) ]]; then
             echo "One or more nightly checks failed. Open the named job logs and test artifacts for the failing cases."
             exit 1

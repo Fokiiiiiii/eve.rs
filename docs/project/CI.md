@@ -21,13 +21,23 @@ The `Required CI gate` prints its `GITHUB_SHA` and dependency results; use `stat
 
 ## Fast test partitions
 
-The green baseline on 2026-11-29 took 25m 43s wall time and 244 runner-minutes. The runtime end-to-end job took 25m 39s, including 51s to build the stack and a 21m 32s gap between pytest's 59% and 100% progress lines. Those progress lines do not identify individual test durations. The reference and Windows jobs took 5m 48s and 12m 43s. The slowest Host shard took 18m 30s (15m 01s in its test step), after a 3m 18s wait for the shared build. The 32 Space jobs spent 45 runner-minutes importing static data and 15 runner-minutes in their test steps.
+Up to 40 jobs of the account run at once on the standard runners, so the work is cut into parts of a few minutes and nothing is prepared twice.
 
-- Runtime live now runs on three independent Linux stacks. The original runtime check runs the fast suite outside `test_structures.py`. Two new checks run the rest of the runtime cases from that file, partitioned by the `structure_lifecycle` marker. That marker keeps the two moon extraction walks together in their original order, with the legal anchor and control tower walks. The reference check still selects `reference_sde` from the entire default suite. Each live job uploads pytest JUnit XML and prints its slowest cases.
-- Space still runs the same 32 method filters in separate test processes. Each of eight runners loads the SDE once, then clones its PostgreSQL database before each of its four slices. Host uses twelve method shards, each with its own runner and database, because some tests change process-wide settings. Other .NET projects and Windows keep their existing checks.
-- `Required CI gate` retains its name and still waits for both matrices and Windows. If branch rules require individual matrix checks, replace `.NET (space tests N/32)` with the eight `.NET (space tests N/8)` checks and `.NET (host tests N/6)` with the twelve `.NET (host tests N/12)` checks. The existing runtime and reference check names are unchanged.
+- **Static data:** `static-data` imports the pinned SDE into a PostgreSQL 18 cluster once and keeps the cluster in the Actions cache (`.github/actions/static-database`, keyed by the SDE pin and what imports it). Every job that needs a database unpacks that cluster instead of importing.
+- **Server stack:** `stack` builds the Host and the release `eve-net`, `eve-sim` and `eve-sde` once and hands them to the live jobs as the artifact `server-stack` (`.github/actions/build-server-stack`, `use-server-stack`). `run-eve-live.sh` then builds nothing (`EVE_LIVE_SKIP_DOTNET_BUILD`, `EVE_LIVE_SKIP_RUST_BUILD`).
+- **.NET tests:** `dotnet-build` builds the solution once and hands over the test projects. `tools/dev/run-dotnet-shard.py` runs a job's slices, each in its own process with its own copy of the database, and fails when a slice reports fewer tests than were listed for it. Methods are shared out by `tools/dev/dotnet-test-durations.json`; a slice prints its slow methods as `SLOW <seconds> <method>`, which is where that file comes from. A method that is not in the file counts as a second, so the file only has to be refreshed when the slices drift apart.
+- **Rust tests:** `tools/dev/run-rust-tests.py` runs the test programs of the workspace side by side. On Linux the tests are compiled with `opt-level` 1 (on Windows that costs more than it saves), because the comparisons with the recordings parse the whole SDE; assertions and overflow checks stay on.
+- **Live tests:** the fast suite is shared out over seven stacks (`runtime*` and `reference`); every test runs in exactly one of them.
+- **Slow live tests:** `tools/dev/live-slow-matrix.py` lists the jobs of `live-slow.yml`, one test file each and the longest files in parts, the longest first. `ARC29_PART=k/n` makes `test_arc29_walk.py` walk its k-th part of the missions.
+- **Windows:** the Rust checks, the Rust comparisons with the reference recordings (`run-rust-tests.py --reference-comparisons`) and the server checks are three jobs.
 
-No test cases were removed or merged. The structure docking tests still check the structure in the ballpark and require `OnDockingFinished`, now through the shared `_dock_and_wait` helper. For a focused local run against the scratch stack, use `tools/dev/run-eve-live.sh -- tests/test_structures.py::TEST_NAME`. Paths after `--` are relative to `tools/headless-client`; without arguments the full default live list is used.
+`Required CI gate` waits for all of them. A tool that splits the work must not change what is run: compare the totals in the job logs before and after a change.
+
+No test may depend on another slice. The structure docking tests still check the structure in the ballpark and require `OnDockingFinished`, through the shared `_dock_and_wait` helper. For a focused local run against the scratch stack, use `tools/dev/run-eve-live.sh -- tests/test_structures.py::TEST_NAME`. Paths after `--` are relative to `tools/headless-client`; without arguments the full default live list is used.
+
+## Delete branches
+
+`delete-branches.yml` is started by hand and deletes the branches named in its input as `name=<full SHA of the checked tip>`. It refuses `main`, leaves a branch whose tip has moved, and only reports what it would do unless `dry_run` is off. Make a bundle of the branches first.
 
 ## Dispatch
 

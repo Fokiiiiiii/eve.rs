@@ -14,6 +14,8 @@ handed in at the agent (a turn-in). Talk steps complete when the pilot talks to 
 Courier steps (14134, 14140, 14386, 14413) are not built on this branch: the walk stops there unless ARC29_SEED_COURIER=1, which records
 the courier completion in the journal (a seeded completion, reported as such). ARC29_FROM and ARC29_TO (indexes into the path) let a long
 walk run in parts: the steps before ARC29_FROM are seeded as completed in the journal, because the scratch schemas of a run are dropped at its end.
+ARC29_PART=2/5 walks the second of five such parts, which the nightly CI runs side by side; together they walk every step, and no part ends
+between a step and what completes it (`part_bounds`).
 """
 
 from __future__ import annotations
@@ -484,10 +486,34 @@ def outcome(call):
 def check_talk_done(character: int, step: Step) -> None:
     assert completed(character, step.mission) == 1, f"talk step {step.mission}: not completed by talking to its next agents {step.next_agents}"
 
+def part_bounds(path: list, parts: int) -> list:
+    """Where the parts of a walk begin and end: `parts` + 1 indexes into the path. A part ends only where nothing is left open: after a talk
+    step has been completed by its next agent's greeting, and not after a fetch, which is turned in at the start of the next step. The parts
+    hold about as many kills and couriers (the steps that take minutes) each."""
+    effort, cuts, open_talks = 0, [], []
+    for index, step in enumerate(path):
+        if index and not open_talks and not (path[index - 1].kind == "kill" and path[index - 1].objective is not None):
+            cuts.append((index, effort))
+        open_talks = [talk for talk in open_talks if step.agent not in talk.next_agents] + ([step] if step.kind == "talk" else [])
+        effort += 10 if step.kind in ("kill", "courier") else 1
+    bounds = [0]
+    for part in range(1, parts):
+        later = [cut for cut in cuts if cut[0] > bounds[-1]]
+        assert len(later) >= parts - part, f"the walk of {len(path)} steps cannot be cut into {parts} parts"
+        # leaves a cut for each part that follows
+        usable = later[: len(later) - (parts - part) + 1]
+        bounds.append(min(usable, key=lambda cut: abs(cut[1] - effort * part / parts))[0])
+    return [*bounds, len(path)]
+
 def test_arc_is_walked_step_by_step_in_the_order_the_server_offers_it():
     PATH = arc_path(ARC)
     FROM = int(os.environ.get("ARC29_FROM", "0"))
     TO = int(os.environ.get("ARC29_TO", str(len(PATH))))
+    if os.environ.get("ARC29_PART"):
+        part, parts = (int(number) for number in os.environ["ARC29_PART"].split("/"))
+        bounds = part_bounds(PATH, parts)
+        FROM, TO = bounds[part - 1], bounds[part]
+        print(f"ARC29 part {part} of {parts}: steps {FROM} to {TO - 1} of {len(PATH)} (bounds {bounds})")
     seed_courier = os.environ.get("ARC29_SEED_COURIER") == "1"
     with base.connect(ACCOUNT) as client:
         character = new_pilot(client, uuid.uuid4().hex[:10])

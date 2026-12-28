@@ -1,0 +1,34 @@
+name: Build the server stack
+description: Builds the Host and the release binaries of the network front, the simulation and the SDE loader, and uploads them once for every live job of the run.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@349aa191ae05aee6d53db4bcba37bd6980e812fe # v6 with skip-lts-prepass
+      with:
+        dotnet-version: 10.0.401
+        skip-lts-prepass: true
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ hashFiles('dotnet/Directory.Packages.props', 'dotnet/**/*.csproj', 'dotnet/**/*.props', 'dotnet/**/*.targets') }}
+        restore-keys: nuget-${{ runner.os }}-
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
+      with:
+        toolchain: ${{ env.RUST_TOOLCHAIN }}
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - name: Build the Host and the Rust binaries
+      shell: bash
+      run: |
+        cargo build --release -p eve-net -p eve-sim -p eve-sde &
+        rust=$!
+        (cd dotnet && dotnet build -c Release src/Eve.Host -nologo -v q -nodeReuse:false && dotnet build-server shutdown >/dev/null)
+        wait "$rust"
+        tar --zstd -cf "$RUNNER_TEMP/server-stack.tar.zst" dotnet/src/Eve.Host/bin/Release target/release/eve-net target/release/eve-sim target/release/eve-sde
+        ls -l "$RUNNER_TEMP/server-stack.tar.zst"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: server-stack
+        path: ${{ runner.temp }}/server-stack.tar.zst
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error

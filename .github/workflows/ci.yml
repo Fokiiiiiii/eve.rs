@@ -82,6 +82,8 @@ jobs:
           --health-retries 20
     env:
       EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve
+      # the comparisons with the recordings parse the whole SDE, most of a minute each without optimisation; the assertions and overflow checks stay
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
@@ -104,7 +106,7 @@ jobs:
           test -f "$dir/.complete"
           echo "EVE_SDE_MISSION_DIR=$(realpath "$dir")" >> "$GITHUB_ENV"
           env -u EVE_PG_URL cargo run -q -p eve-sde -- ensure --reference
-      - run: cargo test --workspace
+      - run: python3 tools/dev/run-rust-tests.py --parallel 4
       - name: Run PostgreSQL and real-data SDE tests
         run: cargo test -p eve-sde --test ensure --test load --test missions -- --ignored
 
@@ -125,13 +127,27 @@ jobs:
           key: latest
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
+  # The static data is loaded into PostgreSQL once; the jobs that need it unpack the cluster (.github/actions/static-database).
+  static-data:
+    name: Static data (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'dotnet') || contains(inputs.jobs, 'live')) }}
+    strategy:
+      matrix:
+        variant: [runtime, runtime-and-reference, reference]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/static-database
+        with:
+          variant: ${{ matrix.variant }}
+          prepare-only: "true"
+
   dotnet-build:
     name: .NET build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'dotnet')) }}
-    env:
-      DOTNET_CLI_USE_MSBUILD_SERVER: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@349aa191ae05aee6d53db4bcba37bd6980e812fe # v6 with skip-lts-prepass
@@ -148,172 +164,86 @@ jobs:
         run: |
           dotnet build EveRs.slnx -c Release -nologo --verbosity minimal -nodeReuse:false
           dotnet build-server shutdown
+      # the test projects (and the sample mod that a test loads) hold copies of the same assemblies: sorted by name and packed with a long window, each is stored once
+      - name: Pack the test projects
+        run: |
+          find dotnet/tests dotnet/samples -path '*/bin/Release/*' -type f -printf '%f\t%p\0' | sort -z | cut -z -f2 | tar --null -T - -cf - | zstd -q -T0 -3 --long=27 -o "$RUNNER_TEMP/dotnet-tests.tar.zst"
+          ls -l "$RUNNER_TEMP/dotnet-tests.tar.zst"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dotnet-build
-          path: |
-            dotnet/**/bin/Release/**
-            dotnet/**/obj/project.assets.json
+          name: dotnet-tests
+          path: ${{ runner.temp }}/dotnet-tests.tar.zst
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   dotnet:
     name: .NET (${{ matrix.shard.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: dotnet-build
-    if: ${{ always() && github.event_name != 'schedule' && needs.dotnet-build.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'dotnet')) }}
+    needs: [dotnet-build, static-data]
+    if: ${{ always() && github.event_name != 'schedule' && needs.dotnet-build.result == 'success' && needs.static-data.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'dotnet')) }}
     strategy:
       fail-fast: false
       matrix:
-        # Keep all 32 Space method slices: larger filters have timed out. Each runner loads SDE once
-        # and gives each of its four slices a fresh database and test process.
+        # Keep all 32 Space method slices: larger filters have timed out. Every slice has a fresh database and test process.
         shard:
-          - { name: "space tests 1/8", artifact: "space-1", only: "Eve.Services.Space.Tests", index: 0, count: 32, stride: 8 }
-          - { name: "space tests 2/8", artifact: "space-2", only: "Eve.Services.Space.Tests", index: 1, count: 32, stride: 8 }
-          - { name: "space tests 3/8", artifact: "space-3", only: "Eve.Services.Space.Tests", index: 2, count: 32, stride: 8 }
-          - { name: "space tests 4/8", artifact: "space-4", only: "Eve.Services.Space.Tests", index: 3, count: 32, stride: 8 }
-          - { name: "space tests 5/8", artifact: "space-5", only: "Eve.Services.Space.Tests", index: 4, count: 32, stride: 8 }
-          - { name: "space tests 6/8", artifact: "space-6", only: "Eve.Services.Space.Tests", index: 5, count: 32, stride: 8 }
-          - { name: "space tests 7/8", artifact: "space-7", only: "Eve.Services.Space.Tests", index: 6, count: 32, stride: 8 }
-          - { name: "space tests 8/8", artifact: "space-8", only: "Eve.Services.Space.Tests", index: 7, count: 32, stride: 8 }
-          # Host changes process-wide settings in tests, so parallelize across runners.
-          - { name: "host tests 1/12", artifact: "host-1", only: "Eve.Host.Tests", index: 0, count: 12 }
-          - { name: "host tests 2/12", artifact: "host-2", only: "Eve.Host.Tests", index: 1, count: 12 }
-          - { name: "host tests 3/12", artifact: "host-3", only: "Eve.Host.Tests", index: 2, count: 12 }
-          - { name: "host tests 4/12", artifact: "host-4", only: "Eve.Host.Tests", index: 3, count: 12 }
-          - { name: "host tests 5/12", artifact: "host-5", only: "Eve.Host.Tests", index: 4, count: 12 }
-          - { name: "host tests 6/12", artifact: "host-6", only: "Eve.Host.Tests", index: 5, count: 12 }
-          - { name: "host tests 7/12", artifact: "host-7", only: "Eve.Host.Tests", index: 6, count: 12 }
-          - { name: "host tests 8/12", artifact: "host-8", only: "Eve.Host.Tests", index: 7, count: 12 }
-          - { name: "host tests 9/12", artifact: "host-9", only: "Eve.Host.Tests", index: 8, count: 12 }
-          - { name: "host tests 10/12", artifact: "host-10", only: "Eve.Host.Tests", index: 9, count: 12 }
-          - { name: "host tests 11/12", artifact: "host-11", only: "Eve.Host.Tests", index: 10, count: 12 }
-          - { name: "host tests 12/12", artifact: "host-12", only: "Eve.Host.Tests", index: 11, count: 12 }
-          - { name: "other tests 1/3", artifact: "other-1", only: "", index: 0, count: 3 }
-          - { name: "other tests 2/3", artifact: "other-2", only: "", index: 1, count: 3 }
-          - { name: "other tests 3/3", artifact: "other-3", only: "", index: 2, count: 3 }
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: eve
-          # the Host tests open many pools at once; the default of 100 connections runs out (53300)
-          POSTGRES_INITDB_ARGS: "-c max_connections=400 -c shared_buffers=512MB -c fsync=off -c full_page_writes=off -c synchronous_commit=off"
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d eve"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+          - { name: "space tests 1/5", artifact: "space-1", data: runtime, run: "--project Eve.Services.Space.Tests --slices 0,5,10,15,20,25,30 --count 32 --parallel 2" }
+          - { name: "space tests 2/5", artifact: "space-2", data: runtime, run: "--project Eve.Services.Space.Tests --slices 1,6,11,16,21,26,31 --count 32 --parallel 2" }
+          - { name: "space tests 3/5", artifact: "space-3", data: runtime, run: "--project Eve.Services.Space.Tests --slices 2,7,12,17,22,27 --count 32 --parallel 2" }
+          - { name: "space tests 4/5", artifact: "space-4", data: runtime, run: "--project Eve.Services.Space.Tests --slices 3,8,13,18,23,28 --count 32 --parallel 2" }
+          - { name: "space tests 5/5", artifact: "space-5", data: runtime, run: "--project Eve.Services.Space.Tests --slices 4,9,14,19,24,29 --count 32 --parallel 2" }
+          # Host changes process-wide settings in tests, so it is shared out over processes, two to a runner.
+          - { name: "host tests 1/16", artifact: "host-1", data: runtime, run: "--project Eve.Host.Tests --slices 0,31 --count 32 --parallel 2" }
+          - { name: "host tests 2/16", artifact: "host-2", data: runtime, run: "--project Eve.Host.Tests --slices 1,30 --count 32 --parallel 2" }
+          - { name: "host tests 3/16", artifact: "host-3", data: runtime, run: "--project Eve.Host.Tests --slices 2,29 --count 32 --parallel 2" }
+          - { name: "host tests 4/16", artifact: "host-4", data: runtime, run: "--project Eve.Host.Tests --slices 3,28 --count 32 --parallel 2" }
+          - { name: "host tests 5/16", artifact: "host-5", data: runtime, run: "--project Eve.Host.Tests --slices 4,27 --count 32 --parallel 2" }
+          - { name: "host tests 6/16", artifact: "host-6", data: runtime, run: "--project Eve.Host.Tests --slices 5,26 --count 32 --parallel 2" }
+          - { name: "host tests 7/16", artifact: "host-7", data: runtime, run: "--project Eve.Host.Tests --slices 6,25 --count 32 --parallel 2" }
+          - { name: "host tests 8/16", artifact: "host-8", data: runtime, run: "--project Eve.Host.Tests --slices 7,24 --count 32 --parallel 2" }
+          - { name: "host tests 9/16", artifact: "host-9", data: runtime, run: "--project Eve.Host.Tests --slices 8,23 --count 32 --parallel 2" }
+          - { name: "host tests 10/16", artifact: "host-10", data: runtime, run: "--project Eve.Host.Tests --slices 9,22 --count 32 --parallel 2" }
+          - { name: "host tests 11/16", artifact: "host-11", data: runtime, run: "--project Eve.Host.Tests --slices 10,21 --count 32 --parallel 2" }
+          - { name: "host tests 12/16", artifact: "host-12", data: runtime, run: "--project Eve.Host.Tests --slices 11,20 --count 32 --parallel 2" }
+          - { name: "host tests 13/16", artifact: "host-13", data: runtime, run: "--project Eve.Host.Tests --slices 12,19 --count 32 --parallel 2" }
+          - { name: "host tests 14/16", artifact: "host-14", data: runtime, run: "--project Eve.Host.Tests --slices 13,18 --count 32 --parallel 2" }
+          - { name: "host tests 15/16", artifact: "host-15", data: runtime, run: "--project Eve.Host.Tests --slices 14,17 --count 32 --parallel 2" }
+          - { name: "host tests 16/16", artifact: "host-16", data: runtime, run: "--project Eve.Host.Tests --slices 15,16 --count 32 --parallel 2" }
+          - { name: "other tests 1/3", artifact: "other-1", data: runtime-and-reference, run: "--other-projects --index 0 --count 3 --parallel 2" }
+          - { name: "other tests 2/3", artifact: "other-2", data: runtime-and-reference, run: "--other-projects --index 1 --count 3 --parallel 2" }
+          - { name: "other tests 3/3", artifact: "other-3", data: runtime-and-reference, run: "--other-projects --index 2 --count 3 --parallel 2" }
     env:
-      EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve
-      DOTNET_CLI_USE_MSBUILD_SERVER: "0"
+      EVE_PG_URL: Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;Database=eve
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/static-database
+        with:
+          variant: ${{ matrix.shard.data }}
       - uses: actions/setup-dotnet@349aa191ae05aee6d53db4bcba37bd6980e812fe # v6 with skip-lts-prepass
         with:
           dotnet-version: 10.0.401
           skip-lts-prepass: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('dotnet/Directory.Packages.props', 'dotnet/**/*.csproj', 'dotnet/**/*.props', 'dotnet/**/*.targets') }}
-          restore-keys: nuget-${{ runner.os }}-
-      # the static data is loaded into PostgreSQL by the Rust tool, as the server does on its first start
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # some tests read the SDE's own files
       - id: sde-build
         run: echo "build=$(sed -n 's/^PINNED_BUILD=//p' sde/fetch.sh)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/sde
           key: sde-${{ steps.sde-build.outputs.build }}-${{ hashFiles('sde/lock.json') }}
-      - name: Load the static data into PostgreSQL
-        run: |
-          cargo run -q -p eve-sde -- ensure --pg "$EVE_PG_URL"
-          cargo run -q -p eve-sde -- ensure --missions --pg "$EVE_PG_URL"
-      - if: matrix.shard.only == ''
+      - if: matrix.shard.data == 'runtime-and-reference'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/sde-reference
           key: sde-reference-${{ hashFiles('sde/lock.json') }}
-      - name: Load the reference SDE into its own schema
-        if: matrix.shard.only == ''
-        run: cargo run -q -p eve-sde -- ensure --reference --pg "$EVE_PG_URL"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dotnet-build
-          path: dotnet
+          name: dotnet-tests
+          path: ${{ runner.temp }}
+      - name: Unpack the test projects
+        run: zstd -q -dc --long=27 "$RUNNER_TEMP/dotnet-tests.tar.zst" | tar -xf -
       - name: Test
-        working-directory: dotnet
-        env:
-          EVE_PG_URL: Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;Database=eve
-          ONLY: ${{ matrix.shard.only }}
-          SHARD_INDEX: ${{ matrix.shard.index }}
-          SHARD_COUNT: ${{ matrix.shard.count }}
-          SHARD_STRIDE: ${{ matrix.shard.stride }}
-          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          status=0
-          if [ "$ONLY" = "Eve.Host.Tests" ] || [ "$ONLY" = "Eve.Services.Space.Tests" ]; then
-            proj="tests/$ONLY/$ONLY.csproj"
-            test_list="$RUNNER_TEMP/$ONLY.txt"
-            dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --list-tests > "$test_list"
-            run_slice() {
-              local index="$1" filter report="$ONLY-$1.trx"
-              filter="$(python3 ../tools/dev/shard-dotnet-tests.py "$test_list" "$index" "$SHARD_COUNT" --split-methods)" || return 1
-              dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --blame --filter "$filter" --results-directory test-results --logger "trx;LogFileName=$report" || return 1
-              if [ ! -s "test-results/$report" ]; then
-                echo "Missing test report: $report" >&2
-                return 1
-              fi
-            }
-            if [ "$ONLY" = "Eve.Services.Space.Tests" ]; then
-              pg=(docker exec "$POSTGRES_CONTAINER" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1)
-              for ((index=SHARD_INDEX; index<SHARD_COUNT; index+=SHARD_STRIDE)); do
-                database="eve_space_$index"
-                "${pg[@]}" -c "CREATE DATABASE $database TEMPLATE eve STRATEGY FILE_COPY"
-                EVE_PG_URL="Host=127.0.0.1;Port=5432;Username=postgres;Password=postgres;Database=$database" run_slice "$index" || status=1
-                "${pg[@]}" -c "DROP DATABASE $database WITH (FORCE)"
-              done
-            else
-              run_slice "$SHARD_INDEX" || status=1
-            fi
-          else
-            projects="$(python3 ../tools/dev/shard-dotnet-projects.py "$SHARD_INDEX" "$SHARD_COUNT" tests/*/*.csproj)"
-            for name in $projects; do
-              [ "$name" = "Eve.Services.Space.Tests" ] && continue
-              [ "$name" = "Eve.Host.Tests" ] && continue
-              proj="tests/$name/$name.csproj"
-              dotnet test "$proj" -c Release --no-build -nologo --verbosity minimal -nodeReuse:false --results-directory test-results --logger "trx;LogFileName=$name.trx" || status=1
-            done
-          fi
-          exit $status
-      - name: Verify every test shard executed tests
-        working-directory: dotnet
-        run: |
-          python3 - <<'PYTEST'
-          from pathlib import Path
-          from xml.etree import ElementTree
-
-          namespace = {"trx": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
-          reports = sorted(Path("test-results").glob("*.trx"))
-          if not reports:
-              raise SystemExit("No TRX test reports were produced")
-          empty = []
-          for report in reports:
-              root = ElementTree.parse(report).getroot()
-              counters = root.find("trx:ResultSummary/trx:Counters", namespace)
-              executed = int(counters.attrib["executed"]) if counters is not None else 0
-              if executed == 0:
-                  empty.append(str(report))
-          if empty:
-              raise SystemExit("No tests executed in: " + ", ".join(empty))
-          PYTEST
+        run: python3 tools/dev/run-dotnet-shard.py ${{ matrix.shard.run }}
       - name: Upload test timing results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -321,9 +251,6 @@ jobs:
           name: dotnet-test-results-${{ matrix.shard.artifact }}
           path: dotnet/test-results/*.trx
           if-no-files-found: ignore
-      - name: Shut down build servers
-        if: always()
-        run: dotnet build-server shutdown
 
   python:
     name: Python client (golden and mock-server tests)
@@ -373,54 +300,41 @@ jobs:
           python3 tools/dev/test_gen_project_map.py
           python3 tools/dev/gen_project_map.py --check
 
+  stack:
+    name: Build the server stack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'live')) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/build-server-stack
+
   live:
     name: End to end (server stack + headless client, ${{ matrix.lane }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: ${{ github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'live')) }}
+    needs: [stack, static-data]
+    if: ${{ always() && github.event_name != 'schedule' && needs.stack.result == 'success' && needs.static-data.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || contains(inputs.jobs, 'live')) }}
     strategy:
       fail-fast: false
       matrix:
+        # the slowest tests have lanes of their own; every lane has its own server
         include:
           - { lane: runtime, sde: runtime }
+          - { lane: runtime-market, sde: runtime }
+          - { lane: runtime-trace-replay, sde: runtime }
           - { lane: runtime-structures, sde: runtime }
           - { lane: runtime-structure-lifecycle, sde: runtime }
+          - { lane: runtime-control-tower, sde: runtime }
           - { lane: reference, sde: reference }
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: eve
-          # the Host tests open many pools at once; the default of 100 connections runs out (53300)
-          POSTGRES_INITDB_ARGS: "-c max_connections=400 -c shared_buffers=512MB -c fsync=off -c full_page_writes=off -c synchronous_commit=off"
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d eve"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
       EVE_PG_URL: postgres://postgres:postgres@127.0.0.1:5432/eve
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-dotnet@349aa191ae05aee6d53db4bcba37bd6980e812fe # v6 with skip-lts-prepass
+      - uses: ./.github/actions/static-database
         with:
-          dotnet-version: 10.0.401
-          skip-lts-prepass: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('dotnet/Directory.Packages.props') }}
-          restore-keys: nuget-${{ runner.os }}-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
+          variant: ${{ matrix.sde }}
+      - uses: ./.github/actions/use-server-stack
       - id: sde-build
         run: |
           if [ "${{ matrix.sde }}" = reference ]; then
@@ -434,17 +348,11 @@ jobs:
         with:
           path: ${{ steps.sde-build.outputs.cache }}
           key: ${{ matrix.sde == 'reference' && 'sde-reference' || format('sde-{0}', steps.sde-build.outputs.build) }}-${{ hashFiles('sde/lock.json') }}
-      - name: Load the static data into PostgreSQL
+      - name: Find the SDE export the simulation reads
         run: |
-          dir="$(cargo run -q -p eve-sde -- ensure --build "${{ steps.sde-build.outputs.build }}" --cache "${{ steps.sde-build.outputs.cache }}" --pg "$EVE_PG_URL")"
+          dir="$(target/release/eve-sde ensure --build "${{ steps.sde-build.outputs.build }}" --cache "${{ steps.sde-build.outputs.cache }}" --pg "$EVE_PG_URL")"
           dir="$(realpath -e "$dir")"
           echo "EVE_SDE_DIR=$dir" >> "$GITHUB_ENV"
-      - name: Install the headless client
-        run: |
-          python3 -m venv tools/headless-client/.venv
-          tools/headless-client/.venv/bin/pip install -q -r tools/headless-client/requirements-dev.txt
-      - name: A PostgreSQL client for the harness (it drops its scratch schemas)
-        run: command -v psql >/dev/null || sudo apt-get install -y --no-install-recommends postgresql-client
       - name: Run the server stack and the fast live tests
         env:
           LIVE_LANE: ${{ matrix.lane }}
@@ -452,13 +360,22 @@ jobs:
           KEEP_LOGS: "1"
         run: |
           report=(--junitxml="$EVE_LIVE_LOG_DIR/pytest.xml" --durations=20 -vv)
+          tower=tests/test_structures.py::test_a_corporation_unanchors_and_scoops_its_control_tower
           case "$LIVE_LANE" in
+            # what the other runtime lanes run is left out here, and a new test file of the default suite runs here
             runtime)
-              tools/dev/run-eve-live.sh "${report[@]}" -m 'not reference_sde' --deselect=tests/test_structures.py ;;
+              tools/dev/run-eve-live.sh "${report[@]}" -m 'not reference_sde' --deselect=tests/test_structures.py \
+                --deselect=tests/test_market.py --deselect=tests/test_trace_replay.py ;;
+            runtime-market)
+              tools/dev/run-eve-live.sh -- tests/test_market.py "${report[@]}" -m 'not reference_sde' ;;
+            runtime-trace-replay)
+              tools/dev/run-eve-live.sh -- tests/test_trace_replay.py "${report[@]}" -m 'not reference_sde' ;;
             runtime-structures)
               tools/dev/run-eve-live.sh -- tests/test_structures.py "${report[@]}" -m 'not reference_sde and not structure_lifecycle' ;;
             runtime-structure-lifecycle)
-              tools/dev/run-eve-live.sh -- tests/test_structures.py "${report[@]}" -m 'not reference_sde and structure_lifecycle' ;;
+              tools/dev/run-eve-live.sh -- tests/test_structures.py "${report[@]}" -m 'not reference_sde and structure_lifecycle' --deselect="$tower" ;;
+            runtime-control-tower)
+              tools/dev/run-eve-live.sh -- "$tower" "${report[@]}" ;;
             reference)
               tools/dev/run-eve-live.sh "${report[@]}" -m reference_sde ;;
             *) echo "Unknown live lane: $LIVE_LANE" >&2; exit 1 ;;
@@ -487,7 +404,7 @@ jobs:
     name: Required CI gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [rust-fmt, rust-test, dotnet-build, dotnet, python, fixtures, live, windows]
+    needs: [rust-fmt, rust-test, static-data, dotnet-build, dotnet, python, fixtures, stack, live, windows]
     steps:
       - name: Require all selected jobs to succeed
         env:

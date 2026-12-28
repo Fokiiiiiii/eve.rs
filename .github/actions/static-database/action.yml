@@ -1,0 +1,65 @@
+name: PostgreSQL 18 with the static data
+description: >-
+  Starts PostgreSQL 18 on 127.0.0.1:5432 with the pinned SDE already loaded. The loaded cluster is kept in the Actions cache, so a job
+  unpacks it in seconds instead of importing the SDE again; when the cache has none, the data is loaded and saved here.
+inputs:
+  variant:
+    description: >-
+      runtime (the server's build and the missions), runtime-and-reference (that, and the recording's build in sde_reference) or
+      reference (the recording's build in place of the server's, and the missions)
+    required: false
+    default: runtime
+  prepare-only:
+    description: "true: only make sure the cache holds the cluster, and start nothing"
+    required: false
+    default: "false"
+  max-wal:
+    description: max_wal_size of the running server
+    required: false
+    default: 1GB
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cluster
+      with:
+        path: .cache/static-database.tar.zst
+        # what decides the loaded data: the SDE pins, the loader, and how this action builds the cluster
+        key: static-database-${{ inputs.variant }}-${{ hashFiles('sde/lock.json', 'sde/fetch.sh', 'crates/eve-sde/**', '.github/actions/static-database/cluster.sh') }}
+        lookup-only: ${{ inputs.prepare-only == 'true' }}
+    # on a miss the Rust tool loads the data, as the server does on its first start
+    - if: steps.cluster.outputs.cache-hit != 'true'
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master as of 2026-10-19
+      with:
+        toolchain: ${{ env.RUST_TOOLCHAIN }}
+    - if: steps.cluster.outputs.cache-hit != 'true'
+      id: builds
+      shell: bash
+      run: echo "runtime=$(jq -er .pinned sde/lock.json)" >> "$GITHUB_OUTPUT"
+    - if: steps.cluster.outputs.cache-hit != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/sde
+        key: sde-${{ steps.builds.outputs.runtime }}-${{ hashFiles('sde/lock.json') }}
+    - if: steps.cluster.outputs.cache-hit != 'true' && inputs.variant != 'runtime'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/sde-reference
+        key: sde-reference-${{ hashFiles('sde/lock.json') }}
+    - if: steps.cluster.outputs.cache-hit != 'true'
+      name: Load the static data and pack the cluster
+      shell: bash
+      env:
+        VARIANT: ${{ inputs.variant }}
+      run: .github/actions/static-database/cluster.sh build "$VARIANT"
+    - if: steps.cluster.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/static-database.tar.zst
+        key: ${{ steps.cluster.outputs.cache-primary-key }}
+    - if: inputs.prepare-only != 'true'
+      name: Start PostgreSQL
+      shell: bash
+      env:
+        MAX_WAL: ${{ inputs.max-wal }}
+      run: .github/actions/static-database/cluster.sh start "$MAX_WAL"

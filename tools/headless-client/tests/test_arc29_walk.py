@@ -167,6 +167,8 @@ def session(character: int, ship: int, step: Step, where: str):
         print("ARC29 selected", character, step.mission, step.in_space, sql(f"SELECT solar_system_id, station_id FROM {schema('CHARACTERS')}.characters WHERE id = {character}"), str(answer)[:120])
         wait_quietly(who, 1.0)
         yield who
+        # a pilot who logs off in combat leaves the ship in space, and the next seed_place overwrites the row by which the server would take it out
+        sql(f"UPDATE {schema('CRIMEWATCH')}.combat_state SET pvp_until_ms = 0, npc_until_ms = 0 WHERE character_id = {character}")
 
 def fit_smartbomb(character: int, ship: int) -> int:
     """The Cockroach's QA Smartbombs in its free high slots (dbseed.seed_qa_arsenal: the SDE's slot, the red safety and the Polaris skill that

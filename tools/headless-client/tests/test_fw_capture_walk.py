@@ -132,7 +132,7 @@ def test_a_pilot_takes_a_scout_complex_in_space_and_captures_it_for_its_faction(
         warp_to_gate(who, ballpark, gate)
         until_stopped(who)
         activate_gate(who, gate)
-        wait_quietly(who, 8.0)
+        until_stopped(who)  # a course asked for during the warp into the room is refused
 
         # 18 km from the gate or more, still inside the complex's 30 km presence: the pilot flies 35 s towards the site
         who.call_bound(ballpark[0], "CmdGotoDirection", -1.0, 0.0, 0.0)

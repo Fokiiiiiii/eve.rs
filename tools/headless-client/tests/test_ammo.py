@@ -36,7 +36,7 @@ pytestmark = [
 ]
 
 RAILGUN, ANTIMATTER, IRON = 10678, 222, 215
-RAILGUN_MULTIPLIER = 2.31  # the railgun's attribute 64 in the recorded GetAllInfo
+RAILGUN_MULTIPLIER = 2.3100000000000005  # 2.1 * 1.1 as a double: the railgun's attribute 64 in the recorded GetAllInfo
 AFTERBURNER, GATLING, MINER = 21857, 3638, 3651  # the modules the server fits the character's Ibis with (in the recorded slots 19, 27 and 28)
 HULLS = (601, dbseed.COCKROACH)  # the recording's Ibis and the test ship: a hull's own entry is the hull's and is not compared
 # the gun's range and capacitor need: the test ship's hull scales them (to 5/6 of the recording's Ibis), so they are not compared (DEVIATIONS #59)

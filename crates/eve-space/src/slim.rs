@@ -38,7 +38,7 @@ fn identity(body: &Body) -> Entries {
         ("itemID", id(body.id)),
         ("typeID", int(i64::from(body.type_id))),
         ("ownerID", id(body.owner_id)),
-        ("name", text(body.name.clone())),
+        ("name", crate::wire::slim_name(body.name.clone())),
         ("groupID", int(i64::from(body.group_id))),
         ("categoryID", int(i64::from(body.category_id))),
     ]
@@ -298,7 +298,7 @@ fn drone_entries(spec: &ShipSpec, link: &DroneLink) -> Entries {
         ("itemID", id(spec.ship_id)),
         ("typeID", int(i64::from(spec.type_id))),
         ("ownerID", int(spec.owner_id)),
-        ("name", text(spec.name.clone())),
+        ("name", crate::wire::slim_name(spec.name.clone())),
         ("groupID", int(i64::from(spec.group_id))),
         ("categoryID", int(i64::from(spec.category_id))),
         ("graphicID", int(i64::from(link.graphic_id))),
@@ -372,7 +372,7 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
         ("itemID", id(spec.ship_id)),
         ("typeID", int(i64::from(spec.type_id))),
         ("ownerID", id(spec.owner_id)),
-        ("name", text(spec.name.clone())),
+        ("name", crate::wire::slim_name(spec.name.clone())),
         ("groupID", int(i64::from(spec.group_id))),
         ("categoryID", int(i64::from(spec.category_id))),
         ("corpID", id(i64::from(spec.corporation_id))),
@@ -501,7 +501,7 @@ mod tests {
         let value = |key: &str| entries.iter().find(|(name, _)| *name == key).unwrap().1.clone();
         assert_eq!(value("itemID"), id(4_200_000_000_000_000));
         assert_eq!((value("ownerID"), value("corpID"), value("charID")), (id(0), id(0), id(0)));
-        assert_eq!(value("name"), text("Ibis"));
+        assert_eq!(value("name"), crate::wire::slim_name("Ibis"));
         assert_eq!(value("modules"), list([]));
     }
 

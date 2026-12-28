@@ -259,7 +259,7 @@ fn a_drone_is_told_to_its_controller_as_the_reference_tells_it_and_circles_the_s
     let entry = |name: &str| {
         entries.iter().find(|(k, _)| matches!(k, Value::Str(n) if n == name)).map(|(_, v)| v.clone())
     };
-    assert_eq!(entry("name"), Some(Value::Str("Hobgoblin I".into())));
+    assert_eq!(entry("name"), Some(Value::WString("Hobgoblin I".into())));
     assert_eq!(
         (entry("graphicID"), entry("activityState"), entry("categoryID")),
         (Some(Value::Int(1_099)), Some(Value::Int(0)), Some(Value::Int(18)))

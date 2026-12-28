@@ -324,7 +324,13 @@ pub(crate) fn ball_harmonic(role: &Role) -> IdRef {
 fn slim_dict(deployable: &Deployable, category: i32) -> Value {
     let mut pairs: Vec<(Value, Value)> =
         slim_entries(deployable, category).into_iter().map(|(k, v)| (word(k), v)).collect();
-    pairs.extend(deployable.slim_fields.iter().map(|(name, value)| (text(name.clone()), slim_value(value))));
+    pairs.extend(deployable.slim_fields.iter().map(|(name, value)| {
+        let value = match (name.as_str(), value) {
+            ("name", SlimValue::Text(label)) => crate::wire::slim_name(label.clone()),
+            _ => slim_value(value),
+        };
+        (text(name.clone()), value)
+    }));
     Value::Dict(pairs)
 }
 
@@ -374,7 +380,7 @@ fn slim_entries(deployable: &Deployable, category: i32) -> Vec<(&'static str, Va
         ("itemID", id(deployable.id)),
         ("typeID", int(i64::from(deployable.spec.charge_type_id))),
         ("ownerID", id(deployable.owner_id)),
-        ("name", text(deployable.spec.name.clone())),
+        ("name", crate::wire::slim_name(deployable.spec.name.clone())),
         ("groupID", int(i64::from(deployable.spec.group_id))),
         ("categoryID", int(i64::from(category))),
     ];

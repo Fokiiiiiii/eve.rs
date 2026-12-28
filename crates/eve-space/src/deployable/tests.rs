@@ -103,6 +103,49 @@ fn refused_with(out: &[Out], reason: &str) -> bool {
 }
 
 #[test]
+fn deployable_and_ship_names_are_unicode_on_the_wire() {
+    let mut depot = Deployable {
+        id: 42,
+        spec: Spec { charge_type_id: 33_159, group_id: 1250, name: "Mobile Depot".into(), radius: 1.0 },
+        role: Role::MobileUtility { active: false, range: 0.0 },
+        position: eve_destiny::Vec3::ZERO,
+        ends_at: i64::MAX,
+        launcher: 0,
+        ship_id: 0,
+        owner_id: 0,
+        corporation_id: 0,
+        alliance_id: 0,
+        module_id: 0,
+        module_type: 0,
+        watchers: Default::default(),
+        slim_fields: Default::default(),
+    };
+    let ship = crate::ship::Ship::new(
+        spec(),
+        eve_destiny::Vec3::ZERO,
+        eve_destiny::Vec3::ZERO,
+        eve_destiny::Vec3::new(1.0, 0.0, 0.0),
+        0.0,
+        crate::ship::Course::Stop,
+        0,
+    );
+    let check = |value: Value, expected: &str| {
+        let bytes = eve_marshal::encode(&value).unwrap();
+        let decoded = eve_marshal::decode(&bytes).unwrap();
+        let Value::Dict(entries) = decoded else { panic!("expected slim dictionary") };
+        let names: Vec<_> =
+            entries.iter().filter(|(key, _)| *key == word("name")).map(|(_, value)| value).collect();
+        assert!(names.iter().any(|value| **value == Value::WString(expected.to_string().into())));
+        assert!(names.iter().all(|value| matches!(value, Value::WString(_))));
+    };
+    check(slim_dict(&depot, category_of(&depot)), "Mobile Depot");
+    let ship_name = ship.spec.name.clone();
+    check(crate::wire::dict(crate::slim::ship_entries(&ship)), &ship_name);
+    depot.slim_fields.insert("name".into(), SlimValue::Text("Renamed Depot".into()));
+    check(slim_dict(&depot, category_of(&depot)), "Renamed Depot");
+}
+
+#[test]
 fn a_bubble_holds_the_ships_in_its_range_and_lets_the_others_warp() {
     let (mut scene, t) = crowd();
     let started = scene.activate(A, module(MODULE, Action::WarpBubble { range: 16_000.0 }, 30_000.0), t);

@@ -6,7 +6,7 @@ use eve_destiny::{BallEntity, IdRef, Kind, Vec3};
 use eve_marshal::Value;
 
 use crate::scene::TICKS_PER_SECOND;
-use crate::wire::{id, int, list, real, text, tuple};
+use crate::wire::{id, int, list, real, tuple};
 
 /// The group of the wrecks, and their category (`Celestial`).
 pub const WRECK_GROUP: i32 = 186;
@@ -139,7 +139,7 @@ impl Asteroid {
             ("itemID", id(self.id)),
             ("typeID", int(i64::from(self.type_id))),
             ("ownerID", id(0)),
-            ("name", text(self.name.clone())),
+            ("name", crate::wire::slim_name(self.name.clone())),
             ("groupID", int(i64::from(self.group_id))),
             ("categoryID", int(i64::from(self.category_id))),
             ("quantity", int(self.units_remaining)),
@@ -195,7 +195,7 @@ impl Wreck {
             ("itemID", id(self.id)),
             ("typeID", int(i64::from(self.kind.type_id))),
             ("ownerID", id(self.owner_id)),
-            ("name", text(self.kind.name.clone())),
+            ("name", crate::wire::slim_name(self.kind.name.clone())),
             ("groupID", int(i64::from(self.group_id))),
             ("categoryID", int(i64::from(WRECK_CATEGORY))),
         ];
@@ -374,7 +374,7 @@ mod tests {
         );
         let value =
             |key: &str| entries.iter().find(|(name, _)| *name == key).map(|(_, v)| v.clone()).unwrap();
-        assert_eq!(value("name"), text("Victim 1790793928".to_string()));
+        assert_eq!(value("name"), crate::wire::slim_name("Victim 1790793928".to_string()));
         assert_eq!(value("groupID"), int(14));
         assert_eq!(value("categoryID"), int(2));
         assert_eq!(value("dunRotation"), tuple([int(-55), int(0), int(0)]));

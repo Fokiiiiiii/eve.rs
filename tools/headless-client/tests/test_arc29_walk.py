@@ -269,19 +269,20 @@ def outcome_trace(character: int, step: Step) -> str:
         ]
     return "; ".join(f"{name} {sql(query)[:800]!r}" for name, query in queries)
 
-def fire(who, dogma, bomb: int, mission: int) -> None:
+def fire(who, dogma, bomb: int, mission: int) -> list:
     """One activation of the smartbomb. A refusal for range or lock waits and tries again (as in_range); any other refusal fails the walk
-    with what the server said."""
+    with what the server said. Returns what the pilot was told while it waited."""
+    seen: list = []
     for _ in range(60):
         try:
             who.call_bound(dogma[0], "Activate", bomb, "empWave", None, 1000)
-            return
+            return seen
         except packet.MachoError as error:
             if not any(text in repr(error.payload) for text in ("TargetNotWithinRange", "That target is not locked", "EffectAlreadyActive2")):
                 raise AssertionError(f"mission {mission}: the smartbomb refused: {describe(error.payload)}") from error
             # a cycle left running (the bomb repeats) is asked to stop; it stops at the end of its cycle, the next try lands then
             stop(who, dogma, bomb)
-            watch({"events": who}, 5.0)
+            seen += watch({"events": who}, 5.0)["events"]
     raise AssertionError(f"mission {mission}: the smartbomb stayed out of range")
 
 def fight(character: int, ship: int, step: Step, bomb: int) -> None:
@@ -313,8 +314,7 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             if done:
                 break
             take_gates(who, ballpark, gates, seen)
-            fire(who, dogma, bomb, step.mission)
-            seen = watch({"events": who}, 8.0)["events"]
+            seen = fire(who, dogma, bomb, step.mission) + watch({"events": who}, 8.0)["events"]
             if gone := [e for e in seen if removed(e, ship)]:
                 hits = sum(1 for e in seen if e["name"] == "OnDamageMessage")
                 row = sql(f"SELECT i.type_id, i.location_id, i.flag, c.ship_id FROM {schema('CHARACTERS')}.characters c "

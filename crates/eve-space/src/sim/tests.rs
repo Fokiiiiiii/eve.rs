@@ -4057,20 +4057,20 @@ fn secure_container_rename_updates_the_visible_slim_and_the_next_ballpark() {
     let Value::List(row) = &cache[1] else { panic!("no location row") };
     assert_eq!(row.len(), 7);
     assert_eq!(wire_integer(&row[0]), Some(id));
-    assert_eq!(wire_text(&row[1]).as_deref(), Some(label));
+    assert_eq!(row[1], Value::WString(label.into()));
     let changes = destiny_actions(&updates[1]);
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].0, "OnSlimItemChange");
     let args = &changes[0].1;
     assert_eq!(wire_integer(&args[0]), Some(id));
-    assert_eq!(object_field(&args[1], "name").and_then(wire_text).as_deref(), Some(label));
+    assert_eq!(object_field(&args[1], "name"), Some(&Value::WString(label.into())));
 
     let bound = sim.handle(Message::Bind { session_id: SESSION }, NOON + 2 * SECOND).unwrap();
     let state = destiny_actions(&bound[2]);
     assert_eq!(state[0].0, "SetState");
     let Some(Value::List(slims)) = object_field(&state[0].1[0], "slims") else { panic!("no slims") };
     let slim = slims.iter().find(|s| object_field(s, "itemID").and_then(wire_integer) == Some(id)).unwrap();
-    assert_eq!(object_field(slim, "name").and_then(wire_text).as_deref(), Some(label));
+    assert_eq!(object_field(slim, "name"), Some(&Value::WString(label.into())));
 }
 
 #[test]

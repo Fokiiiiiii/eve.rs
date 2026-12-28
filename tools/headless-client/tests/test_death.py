@@ -278,7 +278,8 @@ def pod_view(events: list) -> list:
             view.append((name, row["typeID"], row["groupID"], row["categoryID"], row["flagID"], place(row["locationID"]), tuple((k, place(v)) for k, v in changed.items())))
         elif name == "OnCfgDataChanged":
             table, values = event["args"]["$tuple"][1]["$tuple"][1]["$tuple"]
-            view.append((name, table, values[1], "space" if values[2] == SYSTEM else values[2], tuple(values[3:])))
+            label = values[1]["$unicode"] if isinstance(values[1], dict) else values[1]  # the reference sends the name as a byte string
+            view.append((name, table, label, "space" if values[2] == SYSTEM else values[2], tuple(values[3:])))
         else:
             view.append((name, event["idType"]))
     return view

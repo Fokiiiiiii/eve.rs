@@ -213,7 +213,7 @@ public class SpaceContainerTests
         Assert.Equal("evelocations", JsSemantics.StringValue(changed.Args[0]));
         var row = Assert.IsType<PyList>(changed.Args[1]).Items;
         Assert.Equal(7, row.Count);
-        Assert.Equal((can, label), (Events.Number(row[0]), JsSemantics.StringValue(row[1])));
+        Assert.Equal((can, label), (Events.Number(row[0]), Assert.IsType<PyWString>(row[1]).Value));
         Assert.Equal(new SimSetSlimField(can, "name", new SimSlimText(label)),
             Assert.Single(rig.Sim.Heard.Skip(heard).OfType<SimSetSlimField>()));
         Assert.Equal(label, JsSemantics.StringValue((await Locations())[1]));

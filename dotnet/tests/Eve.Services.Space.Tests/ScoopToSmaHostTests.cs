@@ -1,3 +1,4 @@
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Ships;
@@ -12,6 +13,17 @@ public sealed class ScoopToSmaHostTests
     {
         var scenario = await PrepareAsync();
         await using var rig = scenario.Rig;
+        long moduleId;
+        long chargeId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            moduleId = await rig.Items.CreateAsync(connection, transaction, new NewItem(
+                2048, scenario.PreviousOwnerId, scenario.TargetShipId, ItemFlags.LowSlot0, 1, Singleton: true));
+            chargeId = await rig.Items.CreateAsync(connection, transaction, new NewItem(
+                215, scenario.PreviousOwnerId, scenario.TargetShipId, ItemFlags.Cargo, 12, Singleton: false));
+            await transaction.CommitAsync();
+        }
         var sink = Assert.IsType<Sink>(scenario.CarrierSession.Sink);
         sink.Sent.Clear();
 
@@ -22,6 +34,12 @@ public sealed class ScoopToSmaHostTests
         Assert.Equal((scenario.CarrierCharacterId, scenario.CarrierShipId, CharacterShips.ShipMaintenanceBayFlag),
             (stored.OwnerId, stored.LocationId, stored.Flag));
         Assert.Null(await rig.SpaceItems.GetAsync(scenario.TargetShipId));
+        var fitted = (await rig.Items.GetAsync(moduleId))!;
+        Assert.Equal((scenario.CarrierCharacterId, scenario.TargetShipId, ItemFlags.LowSlot0),
+            (fitted.OwnerId, fitted.LocationId, fitted.Flag));
+        var charges = (await rig.Items.GetAsync(chargeId))!;
+        Assert.Equal((scenario.CarrierCharacterId, scenario.TargetShipId, ItemFlags.Cargo, 12L),
+            (charges.OwnerId, charges.LocationId, charges.Flag, charges.Quantity));
 
         var removal = Assert.Single(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>());
         Assert.Equal((scenario.TargetShipId, (long)scenario.SystemId), (removal.ShipId, (long)removal.Scene.LocationId));
@@ -90,6 +108,56 @@ public sealed class ScoopToSmaHostTests
             (target.OwnerId, target.LocationId, target.Flag));
         Assert.DoesNotContain(rig.Sim.Heard, message => message is SimRemoveUnpilotedShip);
         Assert.Empty(Events.Of(scenario.CarrierSession));
+    }
+
+    [PgFact]
+    public async Task A_maintenance_bay_launch_can_be_scooped_relaunched_and_restored_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.UseShipInventoryService();
+        var carrier = await rig.NewCharacterAsync(shipTypeId: 28_606);
+        var session = await rig.SessionAsync(carrier);
+        long hullId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            hullId = await rig.Items.CreateAsync(connection, transaction, new NewItem(
+                587, carrier.CharacterId, carrier.ShipId, CharacterShips.ShipMaintenanceBayFlag, 1, Singleton: true));
+            await transaction.CommitAsync();
+        }
+        var bound = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", bound, new PyLong(carrier.ShipId), PyBool.False);
+        bound = await rig.BindShipInSpaceAsync(session);
+        var systemId = checked((int)session.GetInt("solarsystemid")!.Value);
+
+        Task<PyValue> LaunchAsync() => rig.RegisteredCallAsync(session, bound, "LaunchFromContainer",
+            new PyLong(carrier.ShipId), new PyLong(hullId));
+        Task<PyValue> ScoopAsync() => rig.RegisteredCallAsync(session, bound, "ScoopToSMA", new PyLong(hullId));
+
+        await LaunchAsync();
+        Assert.Equal(SpaceItemKind.MaintenanceBayLaunchedShip, (await rig.SpaceItems.GetAsync(hullId))!.Kind);
+        rig.Sim.SpawnedShipRemoved = false;
+        await Assert.ThrowsAsync<MachoWrappedException>(ScoopAsync);
+        Assert.NotNull(await rig.SpaceItems.GetAsync(hullId));
+        Assert.Equal((long)systemId, (await rig.Items.GetAsync(hullId))!.LocationId);
+
+        rig.Sim.SpawnedShipRemoved = true;
+        await ScoopAsync();
+        var stored = (await rig.Items.GetAsync(hullId))!;
+        Assert.Equal((carrier.ShipId, CharacterShips.ShipMaintenanceBayFlag), (stored.LocationId, stored.Flag));
+        Assert.Null(await rig.SpaceItems.GetAsync(hullId));
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimRemoveSpawnedShip>().Count(remove => remove.ShipId == hullId));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveUnpilotedShip>(), remove => remove.ShipId == hullId);
+
+        await LaunchAsync();
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == hullId));
+        using var restarted = new Eve.Services.Space.SpaceContainers(
+            rig.Sim, rig.Ships, rig.Items, rig.SpaceItems, new PgWorkCycleLedger(rig.Source, rig.SpaceSchema),
+            new Eve.Services.Space.EventBusFacts(rig.Events), rig.Statics, rig.Space, () => rig.Now, source: rig.Source);
+        await restarted.RestoreAsync(systemId);
+        await restarted.RestoreAsync(systemId);
+        Assert.Equal(3, rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == hullId));
+        Assert.Single(await rig.SpaceItems.InSystemAsync(systemId), item => item.ItemId == hullId);
     }
 
     private static async Task<Scenario> PrepareAsync()

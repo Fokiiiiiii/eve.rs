@@ -161,6 +161,24 @@ public sealed class PgSpaceItemStore
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
+    internal async Task<bool> RemoveExpiredAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        SpaceItem current, CancellationToken cancellationToken)
+    {
+        await _wreckSalvage.DeleteAsync(connection, transaction, current.ItemId, cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            DELETE FROM {_schema}.space_items
+            WHERE item_id = $1 AND solar_system_id = $2 AND expires_at_ms = $3
+                AND kind = $4 AND group_id = $5 AND anchor_state = $6 AND moon_extraction_id = 0
+            """, connection, transaction);
+        command.Parameters.AddWithValue(current.ItemId);
+        command.Parameters.AddWithValue(current.SolarSystemId);
+        command.Parameters.AddWithValue(current.ExpiresAtMs);
+        command.Parameters.AddWithValue((int)current.Kind);
+        command.Parameters.AddWithValue(current.GroupId);
+        command.Parameters.AddWithValue((int)current.AnchorState);
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
     public async Task<SpaceItem?> GetAsync(long itemId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.space_items WHERE item_id = $1");

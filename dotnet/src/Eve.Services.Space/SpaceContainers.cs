@@ -1091,16 +1091,22 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 await _space.ExpireCombatLogoffShipAsync(due);
                 continue;
             }
-            if (IsSecureContainerGroup(due.GroupId) && _source is not null)
-            {
-                await ExpireSecureContainerAsync(due, nowUnixMs, cancellationToken);
-                continue;
-            }
-            await _ships.RemoveContainerAsync(due.ItemId, withContents: true);
-            await ForgetAsync(due.ItemId);
-            await _sim.QueueOneWayAsync(new SimRemoveWreck(due.ItemId, 0), cancellationToken);
+            if (await RemoveExpiredContainerAsync(due, nowUnixMs, cancellationToken))
+                await _sim.QueueOneWayAsync(new SimRemoveWreck(due.ItemId, 0), cancellationToken);
         }
         await ExpireDeployedAsync(nowUnixMs);
+    }
+
+    private async Task<bool> RemoveExpiredContainerAsync(SpaceItem due, long now, CancellationToken cancellationToken)
+    {
+        if (!await _ships.RemoveExpiredSpaceContainerAsync(_spaceItems, due, now,
+            (current, item) => IsSecureContainerGroup(current.GroupId) && ContainerRemainsInSpace(current, ContainerState(current, item), now),
+            cancellationToken))
+            return false;
+
+        _placed.TryRemove(due.ItemId, out _);
+        _abandonedLoot.TryRemove(due.ItemId, out _);
+        return true;
     }
 
     /// <summary>An item that is not in space any more is forgotten: its place is not kept and the simulation will not be given it again.</summary>
@@ -1239,6 +1245,11 @@ private void OnReceived(SimMessage message)
                     continue;
                 if (item.GroupId is MobileDepotGroup or TractorGroup)
                     continue; // Restored by the deployed record, never as a wreck.
+                if (item.Kind is SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip)
+                {
+                    await RestoreLaunchedShipAsync(item.ItemId, system);
+                    continue;
+                }
                 if (resourceIds is null && IsSecureContainerGroup(item.GroupId) && _source is not null)
                 {
                     await PublishContainerAnchorAsync(item.ItemId, system, CancellationToken.None);
@@ -1281,13 +1292,14 @@ private void OnReceived(SimMessage message)
                         await _space.ExpireCombatLogoffShipAsync(item);
                         continue;
                     }
-                    if (item.ExpiresAtMs <= now || stored is null)
+                    if (item.ExpiresAtMs <= now)
                     {
-                        // out of time, or the item is gone: the row goes (an expired one with what is in it)
-                        if (item.ExpiresAtMs <= now)
-                        {
-                            await _ships.RemoveContainerAsync(item.ItemId, withContents: true);
-                        }
+                        if (!await RemoveExpiredContainerAsync(item, now, CancellationToken.None) && !alreadyPlaced)
+                            _placed.TryRemove(item.ItemId, out _);
+                        continue;
+                    }
+                    if (stored is null)
+                    {
                         await ForgetAsync(item.ItemId);
                         continue;
                     }
@@ -1330,23 +1342,6 @@ private void OnReceived(SimMessage message)
                     }
                     if (type is not null && _statics.CategoryName(type.CategoryId) == "Ship")
                     {
-                        if (item.Kind is SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip)
-                        {
-                            var boardable = item.SourceContainerId > 0 || item.Kind == SpaceItemKind.MaintenanceBayLaunchedShip;
-                            if (boardable &&
-                                await _ships.CharacterAsync(stored.OwnerId) is { ShipId: var activeShipId, SolarSystemId: var activeSystem } &&
-                                activeShipId == stored.Id && activeSystem == system)
-                            {
-                                // The character entry hook restores this hull as its active ship.
-                                _placed.TryRemove(item.ItemId, out _);
-                                continue;
-                            }
-                            if (!await _space.PlaceLaunchedShipAsync(
-                                    stored.Id, stored.OwnerId, system, type, item.Position, item.Direction, CancellationToken.None,
-                                    boardable: boardable))
-                                _placed.TryRemove(item.ItemId, out _);
-                            continue;
-                        }
                         // An active ship is restored by its character session, and a ship wreck remains a wreck.
                         if (item.GroupId != WreckGroup)
                         {

@@ -5,12 +5,15 @@ using Eve.Characters;
 using Eve.Data;
 using Eve.Dogma;
 using Eve.Events;
+using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Marshal;
 using Eve.Scheduler;
 using Eve.Sde;
 using Eve.Services;
 using Eve.Services.Core;
+using Eve.Ships;
+using Eve.Skills;
 using Eve.Structures;
 using Npgsql;
 using Xunit;
@@ -23,7 +26,7 @@ public sealed class StructureDeliveryBackendTests
     private const long StructureID = 98_000_099;
     private const long CorporationID = 98_000_001;
 
-    [Fact]
+    [PgFact]
     public async Task Personal_delivery_moves_only_the_owned_hangar_subset_and_notifies_both_owners_after_commit()
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -39,15 +42,23 @@ public sealed class StructureDeliveryBackendTests
         var fitted = await fixture.GiveAsync("Damage Control II", fixture.ActorID, StructureID, ItemFlags.LowSlot0, singleton: true);
         var remote = await fixture.GiveAsync("Tritanium", fixture.ActorID, StructureID + 1, ItemFlags.Hangar);
         var assembled = await fixture.GiveAsync("Rifter", fixture.ActorID, StructureID, ItemFlags.Hangar, singleton: true);
+        var shipModule = await fixture.GiveAsync("Damage Control II", fixture.ActorID, assembled, ItemFlags.LowSlot0, singleton: true);
+        var shipCargo = await fixture.GiveAsync("Tritanium", fixture.ActorID, assembled, ItemFlags.Cargo, 4);
+        var cargoContainer = await fixture.GiveAsync("Small Standard Container", fixture.ActorID, assembled, ItemFlags.Cargo, singleton: true);
+        var nestedCargo = await fixture.GiveAsync("Tritanium", fixture.ActorID, cargoContainer, 0, 6);
         fixture.SenderSink.BeforeSend = recipientSink.BeforeSend = () =>
             Assert.Equal(fixture.RecipientID, fixture.Items.GetAsync(valid).GetAwaiter().GetResult()!.OwnerId);
 
         await fixture.Backend().DeliverAsync(fixture.Call("Deliver"), StructureID, fixture.RecipientID,
-            [valid, assembled, valid, foreign, fitted, remote, 0, -1]);
+            [valid, assembled, valid, foreign, fitted, remote, shipModule, nestedCargo, 0, -1]);
 
         await AssertItemAsync(fixture, valid, fixture.RecipientID, StructureID, 173, 12);
         await AssertItemAsync(fixture, assembled, fixture.RecipientID, StructureID, 173);
         Assert.True((await fixture.Items.GetAsync(assembled))!.Singleton);
+        await AssertItemAsync(fixture, shipModule, fixture.RecipientID, assembled, ItemFlags.LowSlot0);
+        await AssertItemAsync(fixture, shipCargo, fixture.RecipientID, assembled, ItemFlags.Cargo, 4);
+        await AssertItemAsync(fixture, cargoContainer, fixture.RecipientID, assembled, ItemFlags.Cargo);
+        await AssertItemAsync(fixture, nestedCargo, fixture.RecipientID, cargoContainer, 0, 6);
         await AssertItemAsync(fixture, foreign, fixture.RecipientID, StructureID, ItemFlags.Hangar);
         await AssertItemAsync(fixture, fitted, fixture.ActorID, StructureID, ItemFlags.LowSlot0);
         await AssertItemAsync(fixture, remote, fixture.ActorID, StructureID + 1, ItemFlags.Hangar);
@@ -67,6 +78,22 @@ public sealed class StructureDeliveryBackendTests
         await fixture.Bus.PumpAsync();
         Assert.Equal(2, fixture.MovedEvents.Count);
         Assert.Equal(3, recipientSink.Sent.Count);
+
+        var ships = await fixture.ClaimDeliveredShipAsync(assembled);
+        var claimed = Assert.IsType<ShipSnapshot>(await ships.LoadShipAsync(fixture.RecipientID, assembled));
+        Assert.Equal(shipModule, Assert.Single(claimed.Fitted).Id);
+        Assert.Equal(new[] { shipModule, shipCargo, cargoContainer },
+            (await fixture.Items.InLocationAsync(assembled, fixture.RecipientID)).Select(item => item.Id).Order().ToArray());
+
+        var repackaged = await ships.RepackageItemsAsync(fixture.RecipientID,
+            [new RepackageItemRequest(assembled, StructureID, fixture.RecipientID, StructureID, ItemFlags.Hangar)],
+            destroyable: false);
+        Assert.Single(repackaged.Changes);
+        Assert.False((await fixture.Items.GetAsync(assembled))!.Singleton);
+        await AssertItemAsync(fixture, shipModule, fixture.RecipientID, StructureID, ItemFlags.Hangar);
+        await AssertItemAsync(fixture, shipCargo, fixture.RecipientID, StructureID, ItemFlags.Hangar, 4);
+        await AssertItemAsync(fixture, cargoContainer, fixture.RecipientID, StructureID, ItemFlags.Hangar);
+        await AssertItemAsync(fixture, nestedCargo, fixture.RecipientID, cargoContainer, 0, 6);
     }
 
     [Fact]
@@ -444,7 +471,8 @@ public sealed class StructureDeliveryBackendTests
             var rules = await StructureRulesSource.LoadAsync(sde);
             var types = await sde.ReadTypeSummariesAsync();
             var suffix = Guid.NewGuid().ToString("N")[..12];
-            var schemas = new[] { "sd_i_" + suffix, "sd_s_" + suffix, "sd_c_" + suffix, "sd_q_" + suffix, "sd_e_" + suffix, "sd_n_" + suffix };
+            var schemas = new[] { "sd_i_" + suffix, "sd_s_" + suffix, "sd_c_" + suffix, "sd_q_" + suffix,
+                "sd_e_" + suffix, "sd_n_" + suffix, "sd_sk_" + suffix, "sd_fit_" + suffix };
             await PgItemStore.MigrateAsync(source, schemas[0]);
             await StructureStore.MigrateAsync(source, schemas[1]);
             await PgCharacterStore.MigrateAsync(source, schemas[2]);
@@ -529,6 +557,21 @@ public sealed class StructureDeliveryBackendTests
             await Structures.CreateAsync(connection, transaction,
                 new NewStructure(StructureID, TypeID(type), SystemID, 0, 0, 0, 0, CorporationID, 0, "Delivery Test", ""));
             await transaction.CommitAsync();
+        }
+
+        public async Task<CharacterShips> ClaimDeliveredShipAsync(long shipId)
+        {
+            await PgSkillStore.MigrateAsync(Source, _schemas[6]);
+            await PgModuleStateStore.MigrateAsync(Source, _schemas[7]);
+            var active = await GiveAsync("Rifter", RecipientID, StructureID, ItemFlags.Hangar, singleton: true);
+            await using var connection = await Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await _characters.SetStructureAsync(connection, transaction, RecipientID, StructureID);
+            await _characters.SetShipAsync(connection, transaction, RecipientID, active);
+            await Items.MoveAsync(connection, transaction, shipId, StructureID, ItemFlags.Hangar);
+            await transaction.CommitAsync();
+            return new CharacterShips(Source, _dogma, _characters, Items,
+                new PgSkillStore(Source, _schemas[6]), new PgModuleStateStore(Source, _schemas[7]));
         }
 
         public async Task<long> ActiveShipAsync()

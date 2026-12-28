@@ -64,6 +64,17 @@ public class FleetHangarInventoryTests
         var contents = (await rig.Ships.GrantAsync(guest.CharacterId, 34, 10, singleton: false))!.Single().After;
         Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(guest.CharacterId, contents.Id, Rig.Station, guest.ShipId, ItemFlags.Cargo, null));
         var privateCargo = await rig.GiveCargoAsync(owner.CharacterId, owner.ShipId);
+        long containerId;
+        long nestedId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            containerId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(3293, guest.CharacterId, guest.ShipId, ItemFlags.Cargo, 1, Singleton: true));
+            nestedId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(34, guest.CharacterId, containerId, CharacterShips.ContainerFlag, 1, Singleton: false));
+            await transaction.CommitAsync();
+        }
 
         var ownerSession = await rig.SessionAsync(owner, 1);
         var guestSession = await rig.SessionAsync(guest, 2);
@@ -97,6 +108,14 @@ public class FleetHangarInventoryTests
         Assert.Equal(PyBool.True, await rig.InventoryCallAsync(guestSession, "MultiAdd", own,
             [new PyList([InventoryWire.Id(contents.Id)]), InventoryWire.Id(owner.ShipId)], cargo));
         Assert.Equal(guest.CharacterId, (await rig.Items.GetAsync(contents.Id))!.OwnerId);
+
+        Assert.Equal(InventoryWire.Id(containerId), await rig.InventoryCallAsync(guestSession, "Add", shared,
+            [InventoryWire.Id(containerId), InventoryWire.Id(guest.ShipId)], fleet));
+        var nested = (await rig.Items.GetAsync(nestedId))!;
+        Assert.Equal((owner.CharacterId, containerId, CharacterShips.ContainerFlag), (nested.OwnerId, nested.LocationId, nested.Flag));
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(guestSession, "MultiAdd", own,
+            [new PyList([InventoryWire.Id(containerId)]), InventoryWire.Id(owner.ShipId)], cargo));
+        Assert.Equal(guest.CharacterId, (await rig.Items.GetAsync(nestedId))!.OwnerId);
 
         await settings.PatchAsync(owner.ShipId, null, null, false, null);
         Assert.Equal(PyNone.Instance, await rig.InventoryCallAsync(guestSession, "GetCapacity", shared, [], fleet));

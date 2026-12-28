@@ -282,11 +282,68 @@ public sealed partial class SpaceContainers
             await RemoveEmptyCanAsync(session, source, cancellationToken);
     }
 
+    internal async Task<ItemChanged> ScoopToMaintenanceBayAsync(ClientSession session, long itemId, CancellationToken token)
+    {
+        var gate = _launchItemGates[(int)((ulong)itemId % (uint)_launchItemGates.Length)];
+        await gate.WaitAsync(token);
+        try
+        {
+            var changed = await _space.ScoopToSMAAsync(session, itemId, token);
+            _placed.TryRemove(itemId, out _);
+            return changed;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task RestoreLaunchedShipAsync(long itemId, int system)
+    {
+        var gate = _launchItemGates[(int)((ulong)itemId % (uint)_launchItemGates.Length)];
+        await gate.WaitAsync();
+        try
+        {
+            if (_placed.ContainsKey(itemId) || await _spaceItems.GetAsync(itemId) is not
+                    { Kind: SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip } placement ||
+                placement.SolarSystemId != system)
+                return;
+            var now = _nowUnixMs();
+            if (placement.ExpiresAtMs <= now)
+            {
+                await RemoveExpiredContainerAsync(placement, now, CancellationToken.None);
+                return;
+            }
+            if (await _items.GetAsync(itemId) is not { } ship)
+            {
+                await ForgetAsync(itemId);
+                return;
+            }
+            if (ship.LocationId != system || ship.Flag != CharacterShips.InSpaceFlag || ship.RunSpaceProvenance is not null)
+                return;
+            await _statics.EnsureTypesAsync([ship.TypeId]);
+            if (_statics.Type(ship.TypeId) is not { CategoryId: 6 } type)
+                return;
+
+            var boardable = placement.SourceContainerId > 0 || placement.Kind == SpaceItemKind.MaintenanceBayLaunchedShip;
+            if (boardable && await _ships.CharacterAsync(ship.OwnerId) is { ShipId: var activeId, SolarSystemId: var activeSystem }
+                && activeId == itemId && activeSystem == system)
+                return; // The character entry hook restores the active ship.
+
+            await EnsureLaunchedItemPlacedAsync(ship, placement, type, CancellationToken.None, boardable);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private async Task<bool> EnsureLaunchedItemPlacedAsync(
         Item item,
         SpaceItem spaceItem,
         TypeDef type,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool boardable = true)
     {
         if (IsSecureContainer(type) && _source is not null)
             return await PublishContainerAnchorAsync(item.Id, spaceItem.SolarSystemId, cancellationToken);
@@ -300,7 +357,7 @@ public sealed partial class SpaceContainers
             {
                 if (!await _space.PlaceLaunchedShipAsync(item.Id, item.OwnerId, spaceItem.SolarSystemId, type,
                         spaceItem.Position, spaceItem.Direction, cancellationToken,
-                        boardable: true))
+                        boardable: boardable))
                 {
                     _placed.TryRemove(item.Id, out _);
                     return false;

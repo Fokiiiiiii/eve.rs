@@ -168,6 +168,32 @@ public sealed partial class CharacterShips
         return container;
     }
 
+    /// <summary>Removes a due placement and its inventory together, after checking the current placement under the inventory lock.</summary>
+    public async Task<bool> RemoveExpiredSpaceContainerAsync(PgSpaceItemStore spaceItems, SpaceItem due, long now,
+        Func<SpaceItem, Item, bool> remainsInSpace, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var item = await items.LockAndGetAsync(connection, transaction, due.ItemId, cancellationToken);
+        var current = await spaceItems.GetAsync(connection, transaction, due.ItemId, cancellationToken);
+        if (current is null || current.SolarSystemId != due.SolarSystemId || current.Kind != due.Kind ||
+            current.MoonExtractionId != 0 || current.ExpiresAtMs > now)
+            return false;
+
+        if (item is not null && item.LocationId == current.SolarSystemId && item.Flag == InSpaceFlag)
+        {
+            if (remainsInSpace(current, item))
+                return false;
+            await RemoveContainerAsync(connection, transaction, item.Id, withContents: true, cancellationToken);
+        }
+
+        // The guarded delete takes the placement lock in the usual removal order. Roll back if the placement changed.
+        if (!await spaceItems.RemoveExpiredAsync(connection, transaction, current, cancellationToken))
+            return false;
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
     private async Task RemoveContainerContentsAsync(
         Npgsql.NpgsqlConnection connection,
         Npgsql.NpgsqlTransaction transaction,
@@ -587,7 +613,7 @@ public sealed partial class CharacterShips
         IReadOnlyList<long> itemIds, long fromId, long owner, int destinationFlag, long? quantity, Func<Item, bool> mayMove,
         CancellationToken cancellationToken,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool fromWreck = false,
-        Item? storage = null, bool transferContainerContents = false)
+        Item? storage = null, bool transferContainerContents = false, bool transferOwnedContents = false)
     {
         var ship = destination.Ship;
         var destinationId = storage?.Id ?? ship.Id;
@@ -668,6 +694,8 @@ public sealed partial class CharacterShips
                 {
                     if (transferContainerContents && item.OwnerId != owner && item.Singleton)
                         await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
+                    if (transferOwnedContents)
+                        await items.TransferOwnedContentsAsync(connection, transaction, item, owner, cancellationToken);
                     await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
                 }
                 moved = item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag };

@@ -3054,6 +3054,36 @@ fn an_npc_the_host_asks_for_comes_into_the_scene_of_the_system_and_is_answered_w
 }
 
 #[test]
+fn a_launched_inventory_hull_is_removed_as_a_spawn_and_can_be_placed_again() {
+    let mut sim = undocked();
+    let at = beside_the_player(&mut sim);
+    let ship_id = 980_050_000_007;
+    let scene = SceneKey::solar_system(SYSTEM);
+
+    for request_id in [1, 4] {
+        let Message::Spawn(mut hull) = spawn(request_id, SYSTEM, ship_id, at) else { unreachable!() };
+        hull.ship.category_id = 6;
+        hull.identity = crate::ship::NpcIdentity { hull: true, ..Default::default() };
+        let launched = sim.handle(Message::Spawn(hull), NOON).unwrap();
+        assert!(matches!(launched.first(), Some(Message::SpawnReply { outcome: Ok(_), .. })));
+        assert!(sim.scenes[&scene].session_of(ship_id).is_some());
+
+        let wrong_kind = sim.handle(
+            Message::RemoveUnpilotedShip { request_id: request_id + 1, scene, ship_id },
+            NOON,
+        ).unwrap();
+        assert!(matches!(wrong_kind.first(), Some(Message::RemoveUnpilotedShipReply { outcome: Ok(false), .. })));
+        let recovered = sim.handle(
+            Message::RemoveSpawnedShip { request_id: request_id + 2, solar_system_id: SYSTEM, ship_id },
+            NOON,
+        ).unwrap();
+        assert!(matches!(recovered.last(), Some(Message::RemoveSpawnedShipReply { removed: true, .. })));
+        assert_eq!(sim.scenes[&scene].session_of(ship_id), None);
+        assert!(!recovered.iter().any(|message| matches!(message, Message::Destroyed { .. })));
+    }
+}
+
+#[test]
 fn removing_a_spawned_ship_notifies_each_observer_and_only_changes_its_system() {
     let mut other_system = big_station();
     other_system.id = SYSTEM + 1;

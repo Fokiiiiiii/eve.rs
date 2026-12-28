@@ -286,7 +286,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         ulong? StructureControlSessionId = null,
         long OwnerAllianceId = 0,
         long OwnerWarFactionId = 0,
-        bool CombatLogoff = false);
+        bool CombatLogoff = false,
+        bool SpawnedHull = false);
     private readonly ConcurrentDictionary<long, EjectedShip> _ejectedShips = new();
     private readonly CombatLogoffLocks _combatLogoffGates = new();
 

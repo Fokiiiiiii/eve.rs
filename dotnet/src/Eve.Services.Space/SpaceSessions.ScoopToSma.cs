@@ -60,8 +60,23 @@ public sealed partial class SpaceSessions
         {
             outcome = await _ships.ScoopShipToMaintenanceBayAsync(
                 characterId, pilot.ShipId, systemId, targetShipId,
-                async token =>
+                async (connection, transaction, token) =>
                 {
+                    if (!_ejectedShips.TryGetValue(targetShipId, out var current) || !ReferenceEquals(current, abandoned))
+                        return false;
+                    if (abandoned.SpawnedHull)
+                    {
+                        if (_spaceItems is null ||
+                            await _spaceItems.GetAsync(connection, transaction, targetShipId, token) is not
+                                { Kind: SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip } placement ||
+                            placement.SolarSystemId != systemId ||
+                            !await _spaceItems.RemoveAsync(connection, transaction, targetShipId, token))
+                            return false;
+                        var spawned = await _sim.RemoveSpawnedShipAsync(
+                            new SimRemoveSpawnedShip(SimClient.NextRequestId(), systemId, targetShipId), token);
+                        return spawned.Removed;
+                    }
+
                     var reply = await _sim.RemoveUnpilotedShipAsync(
                         new SimRemoveUnpilotedShip(SimClient.NextRequestId(), SimSceneKey.SolarSystem(systemId), targetShipId), token);
                     return reply.Removed && reply.Error is null;

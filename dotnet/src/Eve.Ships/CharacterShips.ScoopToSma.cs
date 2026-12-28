@@ -14,7 +14,7 @@ public sealed partial class CharacterShips
         long expectedShipId,
         int solarSystemId,
         long targetShipId,
-        Func<CancellationToken, Task<bool>> removeFromScene,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>> removeFromScene,
         CancellationToken cancellationToken = default)
     {
         if (characterId <= 0 || expectedShipId <= 0 || solarSystemId <= 0 || targetShipId <= 0)
@@ -30,7 +30,8 @@ public sealed partial class CharacterShips
 
         var item = await items.LockAndGetAsync(connection, transaction, targetShipId, cancellationToken);
         if (item is null || item.Id == expectedShipId || item.LocationId != solarSystemId || item.Flag != InSpaceFlag ||
-            !item.Singleton || item.Quantity != 1 || item.OwnerId <= 0)
+            !item.Singleton || item.Quantity != 1 || item.OwnerId <= 0 ||
+            (await characters.GetAsync(item.OwnerId, cancellationToken))?.ShipId == item.Id)
             return new NothingHappened();
 
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
@@ -43,11 +44,12 @@ public sealed partial class CharacterShips
         if (await RefuseWhatDoesNotFitAsync(snapshot, item, 1, ShipMaintenanceBayFlag, cancellationToken) is { } full)
             return full;
 
+        await items.TransferOwnedContentsAsync(connection, transaction, item, characterId, cancellationToken);
         await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, snapshot.Ship.Id, ShipMaintenanceBayFlag, cancellationToken);
-        if (!await removeFromScene(cancellationToken))
+        if (!await removeFromScene(connection, transaction, cancellationToken))
             return new NothingHappened();
 
-        await transaction.CommitAsync(cancellationToken);
+        await transaction.CommitAsync(CancellationToken.None);
         var changed = item with { OwnerId = characterId, LocationId = snapshot.Ship.Id, Flag = ShipMaintenanceBayFlag };
         return new ShipChanged(item.Id, snapshot.Ship.Id, [], [], [new ItemChanged(changed, item.LocationId, item.Flag, item.Quantity, item.OwnerId)]);
     }

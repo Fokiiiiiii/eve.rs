@@ -4,10 +4,10 @@ use super::*;
 /// Until when the protection spares a ship from every station, and the station it is still leaving (a ship that undocked: `leaving_station`).
 pub(super) type Spare = (i64, Option<i64>);
 
-/// Whether a station spares the ship: a protected ship is spared by every station, a ship that is leaving one by that station alone (the
+/// Whether a station or structure spares the ship: a protected ship is spared by every one, a ship that is leaving one by that one alone (the
 /// reference's ships fly out of their station's sphere without being bumped; the undock point lies inside it).
 pub(super) fn spares(spare: Spare, body: &crate::world::Body, now: i64) -> bool {
-    body.kind == BodyKind::Station && (spare.0 > now || spare.1 == Some(body.id))
+    super::docking::is_dock_body(body) && (spare.0 > now || spare.1 == Some(body.id))
 }
 
 impl Scene {

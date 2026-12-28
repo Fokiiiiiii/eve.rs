@@ -694,6 +694,28 @@ fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
 }
 
 #[test]
+fn a_ship_leaving_a_structure_is_not_bumped_out_of_its_sphere() {
+    let mut scene = scene();
+    let mut keepstar = structure_placement(&scene, NOON);
+    keepstar.type_id = 35_834;
+    keepstar.radius = 150_000.0;
+    keepstar.position = [0.0, 0.0, 5.0e9];
+    scene.place_structure(keepstar, NOON);
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    let (door, _) = super::docking::undock_place(body, 25);
+    for (leaving, bumped) in [(Some(STRUCTURE), false), (None, true)] {
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.protected_until = 0;
+        pilot.leaving_station = leaving;
+        pilot.ship.position = door;
+        pilot.ship.velocity = Vec3::ZERO;
+        pilot.ship.course = Course::Stop;
+        scene.settle_all(NOON);
+        assert_eq!(scene.pilots[&SESSION].ship.position != door, bumped);
+    }
+}
+
+#[test]
 fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
     let mut scene = scene();
     let station = scene.system.body(STATION).unwrap().clone();

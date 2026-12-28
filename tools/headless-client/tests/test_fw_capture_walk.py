@@ -27,6 +27,7 @@ from evecli import packet
 from evecli.describe import describe
 from evecli.observe import wait_quietly
 from tests import fw_complex_live as fw
+from tests import gm
 from tests import test_login_to_character as base
 from tests.test_death import DEATH
 from tests.test_fw_complex_walk import _states
@@ -37,6 +38,7 @@ from tests.test_undock import STATION, SYSTEM, arrive, outcome
 
 SDE_DIR = os.environ.get("EVE_SDE_DIR", "")
 SCOUT_VICTORY_POINTS = 50
+RIFTER = 587  # the gate of a scout complex takes only the standard frigates
 OPEN_LIMIT_S = 180.0  # the first tick after the start opens the complexes; a fresh server needs a few seconds
 DEFENDERS_LIMIT_S = 900.0  # the smartbomb clears the defenders (the room's waves)
 CAPTURE_LIMIT_S = 1200.0  # the capture timer: 300 s of the pilot alone in the complex, ticked every 10 s
@@ -110,7 +112,7 @@ def test_a_pilot_takes_a_scout_complex_in_space_and_captures_it_for_its_faction(
     race = plain_race(DEATH["races"][0], "victim")
     with base.connect(f"walk-fw-capture-{run}") as who:
         character, ship_id, _, _ = arrive(who, race, run)
-        bomb = seed_cockroach(ship_id)
+        bomb = seed_cockroach(ship_id, RIFTER)
         _, error = outcome(lambda: who.call("facWarMgr", "JoinFactionAsCharacter", enemy))
         assert error is None, f"enlisting in the enemy faction {enemy}: {base.brief(error)}"
         service = who.call("ship", "MachoBindObject", (STATION, 15), None)
@@ -132,9 +134,11 @@ def test_a_pilot_takes_a_scout_complex_in_space_and_captures_it_for_its_faction(
         activate_gate(who, gate)
         wait_quietly(who, 8.0)
 
-        # 18 km from the gate or more, still inside the complex's 30 km presence: the pilot flies 12 s towards the site
+        # 18 km from the gate or more, still inside the complex's 30 km presence: the pilot flies 35 s towards the site
         who.call_bound(ballpark[0], "CmdGotoDirection", -1.0, 0.0, 0.0)
-        wait_quietly(who, 12.0)  # about 15 km at the ship's 1,265 m/s: from 15 km out to about 4 km out, inside the 30 km presence and 18 km from the gate
+        for _ in range(7):
+            gm.heal(who)  # the defenders shoot, and a frigate does not last as the test ship does
+            wait_quietly(who, 5.0)  # in all about 12 km at the Rifter's 365 m/s: from 15 km out to about 4 km out, inside the 30 km presence and 18 km from the gate
         who.call_bound(ballpark[0], "CmdStop")
         until_stopped(who)
 
@@ -147,6 +151,7 @@ def test_a_pilot_takes_a_scout_complex_in_space_and_captures_it_for_its_faction(
         seen: list[dict] = []
         progress, closed = fw.complex_progress(complex_id)
         while progress == 0 and closed is None and time.time() - started < DEFENDERS_LIMIT_S:
+            gm.heal(who)
             seen += watch({"events": who}, 8.0)["events"]
             progress, closed = fw.complex_progress(complex_id)
         assert progress != 0 or closed is not None, f"the defenders were not cleared in {int(time.time() - started)} s: {fw.site_state(instance)}"

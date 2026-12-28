@@ -125,8 +125,8 @@ def journal_of(ship_id: int) -> list[str]:
     owner = sql(f"SELECT owner_id FROM {os.environ['EVE_INVENTORY_SCHEMA']}.items WHERE id = {ship_id}").split()[0]
     return sql(f"SELECT action FROM {os.environ['EVE_AGENTS_SCHEMA']}.journal WHERE character_id = {owner} ORDER BY id").split()
 
-def seed_cockroach(ship_id: int) -> int:
-    """A fixture, not a server path: the character's ship row in the run's inventory schema takes the Cockroach's type, and QA Smartbombs
+def seed_cockroach(ship_id: int, hull: int = COCKROACH) -> int:
+    """A fixture, not a server path: the character's ship row in the run's inventory schema takes the Cockroach's type (or `hull`), and QA Smartbombs
     are fitted in its free high slots (dbseed.seed_qa_arsenal). Returns the first one's item id. The live run exports EVE_INVENTORY_SCHEMA and EVE_PSQL_URL."""
     schema, url = os.environ["EVE_INVENTORY_SCHEMA"], os.environ["EVE_PSQL_URL"]
 
@@ -141,7 +141,7 @@ def seed_cockroach(ship_id: int) -> int:
     sql(f"INSERT INTO {os.environ['EVE_SKILLS_SCHEMA']}.character_skills (character_id, type_id, level, skill_points) "
         f"VALUES ({owner}, {POLARIS}, 5, {POLARIS_LEVEL5_POINTS}) ON CONFLICT (character_id, type_id) DO UPDATE SET level = 5, skill_points = {POLARIS_LEVEL5_POINTS}")
     # psql -c prints the rows and then the command tag ("UPDATE 1"): the first token is the answer
-    assert sql(f"UPDATE {schema}.items SET type_id = {COCKROACH} WHERE id = {ship_id} RETURNING id").split()[0] == str(ship_id), \
+    assert sql(f"UPDATE {schema}.items SET type_id = {hull} WHERE id = {ship_id} RETURNING id").split()[0] == str(ship_id), \
         f"the ship row {ship_id} was not found in {schema}"
     from tests import dbseed  # the SDE high slots of the ship (smartbomb: hiPower), the bombs of the arsenal; the walk activates the first
     return dbseed.seed_qa_arsenal(ship_id)[0]

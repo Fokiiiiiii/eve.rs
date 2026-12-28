@@ -84,6 +84,10 @@ def character_with_rorqual(client, run: str, *, fit_clone_vat_bay: bool) -> tupl
     )
     dbseed.set_isk(character, 2_000_000)
     if module is not None:
+        dbseed.sql(  # the skill the bay needs to be online: Cloning Facility Operation 1 (rank 10)
+            f"insert into {dbseed.schema('SKILLS')}.character_skills (character_id, type_id, level, skill_points) "
+            f"values ({character}, 24606, 1, 2500) on conflict (character_id, type_id) do update set level = 1, skill_points = 2500"
+        )
         assert dbseed.location_of(module) == ship and dbseed.flag_of(module) == HIGH_SLOT_ZERO
     client.notifications.clear()
     client.call("charUnboundMgr", "SelectCharacterID", charID=character, secondChoiceID=None, skipTutorial=False)

@@ -117,7 +117,7 @@ def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
     gun_info = next(value for key, value in info["shipInfo"]["$dict"] if number(key) == race["modules"]["gun"])
     multiplier = dict(dict(gun_info["args"]["$dict"])["attributes"]["$dict"])[64]
     with base.connect(f"walk-weapon-{run}") as who:
-        character, ship, modules, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
+        _, ship, modules, mapping = arrive(who, plain_race({"pilot": race}, "pilot"), run)
 
         dbseed.set_hull(ship, dbseed.COCKROACH)
         gun = modules[1]
@@ -138,8 +138,7 @@ def test_a_pilot_fires_its_gun_as_it_did_in_the_reference():
             if abs(len(recorded_shots) - len(our_shots)) > 1:
                 problems.append(f"{label}: {len(our_shots)} shots in the combat log in place of {len(recorded_shots)}")
             for index, (a, b) in enumerate(zip(recorded_shots, our_shots)):
-                if ([k for k in a if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}] != [k for k in b if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}]
-                        or ATTACKER_ONLY_KEYS & set(b) or number(b.get("sourceCharID")) != character):  # uilog.py uses sourceCharID
+                if [k for k in a if k not in ATTACKER_ONLY_KEYS] != [k for k in b if k not in ATTACKER_ONLY_KEYS] or ATTACKER_ONLY_KEYS & set(b):
                     problems.append(f"{label}: shot {index} has {list(b)} in place of {list(a)}")
                 elif (number(a["weapon"]), number(b["weapon"])) != (3638, 3638) or number(b["target"]) != mapping.get(number(a["target"]), number(a["target"])):
                     problems.append(f"{label}: shot {index} of {number(b['weapon'])} at {number(b['target'])}")

@@ -313,8 +313,12 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             take_gates(who, ballpark, gates, seen)
             fire(who, dogma, bomb, step.mission)
             seen = watch({"events": who}, 8.0)["events"]
-            if any(removed(e, ship) for e in seen):
-                raise AssertionError(f"mission {step.mission}: the pilot's ship was destroyed")
+            if gone := [e for e in seen if removed(e, ship)]:
+                hits = sum(1 for e in seen if e["name"] == "OnDamageMessage")
+                row = sql(f"SELECT i.type_id, i.location_id, i.flag, c.ship_id FROM {schema('CHARACTERS')}.characters c "
+                          f"LEFT JOIN {schema('INVENTORY')}.items i ON i.id = {ship} WHERE c.id = {character}")
+                raise AssertionError(f"mission {step.mission}: the pilot's ship {ship} was destroyed ({hits} damage messages in 8 s; gates taken {gates}; "
+                                     f"its row and the active ship {row!r}): {str(gone[0])[:1500]}")
         else:
             alive = sql(f"SELECT count(*) FROM {schema('SPACE')}.dungeon_wave_npcs") if _has_table("SPACE", "dungeon_wave_npcs") else "n/a"
             contents = sql(f"SELECT kind, state, count(*) FROM {schema('CONTENT')}.instances GROUP BY kind, state") if _has_table("CONTENT", "instances") else "n/a"

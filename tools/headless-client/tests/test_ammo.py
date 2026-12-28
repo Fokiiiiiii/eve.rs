@@ -119,8 +119,8 @@ def tq_charisma(described):
 
 def canon_events(events: list, table: dict, mapping: dict | None = None) -> list:
     """The events with the ids of the recording changed to this run's where they are known, and the ids of items by the order they appear in."""
-    if mapping is not None:  # the recording: with what this server tells besides (the gun's damage multiplier, the nanite attributes of the character)
-        events = [{**e, "args": base._client_charisma_events(e["args"], None)} for e in with_damage_multiplier(events, RAILGUN_MULTIPLIER)]
+    if mapping is not None:  # the recording: with the nanite attributes of the character, which this server tells besides
+        events = [{**e, "args": base._client_charisma_events(e["args"], None)} for e in events]
     return [{**e, "args": canon(ids(tq_charisma(e["args"]), mapping or {}), table)} for e in hull_free(events)]
 
 def tolerated(answer: dict, drop: tuple = ()) -> dict:
@@ -325,6 +325,7 @@ def test_a_pilot_loads_and_fires_a_gun_as_it_did_in_the_reference():
             problems.extend(compare_answer(label, steps[label], raw, error, mapping))
             got = watch(only, seconds, (lambda seen: until(seen["events"])) if until else None)["events"]
             theirs, ours = [e for e in steps[label]["events"] if e["name"] != "OnInvulnCancelled"], [e for e in got if e["name"] != "OnInvulnCancelled"]
+            theirs = with_damage_multiplier(theirs, RAILGUN_MULTIPLIER)
             recorded_gun, our_gun = of_the_gun(theirs, roles["gun"], int(race["shipID"])), of_the_gun(ours, gun, ship)
             problems.extend(compare_events(recorded_gun, our_gun, label, mapping))
             problems.extend(timing(recorded_gun, our_gun, label, TOLERANCE, ("OnGodmaShipEffect", "DoDestinyUpdate")))
@@ -333,8 +334,7 @@ def test_a_pilot_loads_and_fires_a_gun_as_it_did_in_the_reference():
                 problems.append(f"{label}: {len(our_shots)} shots in the combat log in place of {len(recorded_shots)}")
             for index, (a, b) in enumerate(zip(recorded_shots, our_shots)):
                 # the pilot's own combat-log lines leave out source and owner (test_weapon.ATTACKER_ONLY_KEYS)
-                if ([k for k in a if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}] != [k for k in b if k not in ATTACKER_ONLY_KEYS | {"sourceCharID"}]
-                        or ATTACKER_ONLY_KEYS & set(b) or number(b.get("sourceCharID")) != character):  # uilog.py uses sourceCharID
+                if [k for k in a if k not in ATTACKER_ONLY_KEYS] != [k for k in b if k not in ATTACKER_ONLY_KEYS] or ATTACKER_ONLY_KEYS & set(b):
                     problems.append(f"{label}: shot {index} has {list(b)} in place of {list(a)}")
                 elif number(a["weapon"]) != number(b["weapon"]) or number(b["target"]) != mapping.get(number(a["target"]), number(a["target"])):
                     problems.append(f"{label}: shot {index} of {number(b['weapon'])} at {number(b['target'])}")

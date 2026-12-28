@@ -356,6 +356,9 @@ sealed class PersistenceInsuranceWriteModel(
                 return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
             var lossOwnerId = request.FinalOwnerId > 0 ? request.FinalOwnerId : request.FinalOwnerCorporationId;
             var ownerId = lossOwnerId > 0 ? lossOwnerId : ship?.OwnerId ?? 0;
+            // A corporation's policy pays the corporation that lost the hull, not the pilot named with it.
+            if (contract is { OwnerKind: InsuranceOwnerKind.Corporation } && contract.OwnerId == request.FinalOwnerCorporationId)
+                ownerId = contract.OwnerId;
             if (contract is not null && (contract.OwnerId != ownerId || ship is not null &&
                 (ship.OwnerId != contract.OwnerId ||
                  !CorrectHangar(contract.OwnerKind == InsuranceOwnerKind.Corporation, ship.Flag))))

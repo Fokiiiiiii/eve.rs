@@ -149,6 +149,7 @@ public sealed class InsuranceRpcHostWireTests : IAsyncLifetime
             await transaction.CommitAsync();
             var session = new ClientSession(new Sink()) { CharacterId = id };
             session.Set("charid", new PyLong(id));
+            session.Set("corpid", new PyInt(1000044));
             session.Set("stationid", new PyLong(station.Id));
             session.Set("solarsystemid2", new PyInt(station.SolarSystemId));
             return (id, session);

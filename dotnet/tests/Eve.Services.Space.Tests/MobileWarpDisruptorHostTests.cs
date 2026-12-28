@@ -284,6 +284,7 @@ public class MobileWarpDisruptorHostTests
         var depotType = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
         var tractorType = (await rig.Statics.TypesInGroupsAsync(["Mobile Tractor Unit"])).Single(row => row.Name == "Mobile Tractor Unit");
         var (session, depot) = await PilotWithDisruptorAsync(rig, typeId: depotType.TypeId);
+        session.Set("solarsystemid2", new PyInt(rig.Space.SolarSystemOf(session)!.Value));
         var ship = session.GetInt("shipid")!.Value;
         var owner = session.CharacterId!.Value;
         var stacks = new List<long>();

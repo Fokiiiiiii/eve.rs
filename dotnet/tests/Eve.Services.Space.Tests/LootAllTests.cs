@@ -111,8 +111,11 @@ public class LootAllTests
 
         Assert.False(await rig.Containers.MayTakeFromAsync(f.Session, npcCorp, default));
         Assert.False(await rig.Space.MayPullAsync!(characterId, npcCorp.Id, default));
-        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default))).Name);
+        var (refusal, refusalValues) = UserError(await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default)));
+        Assert.Equal("LootTheftDeniedSafetyPreventsSuspect", refusal);
+        Assert.Equal(new long[] { 4, npcCorp.TypeId },
+            Assert.IsType<PyTuple>(refusalValues["containerName"]).Items.Select(Events.Number));
         Assert.True(await rig.Containers.MayTakeFromAsync(f.Session, fleet, default));
         Assert.True(await rig.Space.MayPullAsync!(characterId, fleet.Id, default));
         Assert.True(await rig.Containers.MoveAllAsync(f.Session, [f.Second], fleet.Id, f.Character.ShipId, default));

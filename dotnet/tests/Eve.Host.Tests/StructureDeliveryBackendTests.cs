@@ -614,7 +614,7 @@ public sealed class StructureDeliveryBackendTests
             await _scheduler.StopAsync();
             await using (var connection = await Source.OpenConnectionAsync())
                 foreach (var schema in _schemas.Reverse())
-                    await Sql.ExecuteAsync(connection, null, "DROP SCHEMA " + schema + " CASCADE", CancellationToken.None);
+                    await Sql.ExecuteAsync(connection, null, "DROP SCHEMA IF EXISTS " + schema + " CASCADE", CancellationToken.None);
             await Source.DisposeAsync();
         }
     }

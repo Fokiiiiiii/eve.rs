@@ -654,7 +654,7 @@ public class PlayerDeathTests
 
         var sim = restart ? new FakeSim() : rig.Sim;
         using var restarted = restart ? new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
-            () => rig.Now, spaceItems: rig.SpaceItems) { RookieShipOfRace = rig.Space.RookieShipOfRace, Events = rig.Bus } : null;
+            () => rig.Now, spaceItems: rig.SpaceItems) { RookieShipOfRace = rig.Space.RookieShipOfRace, Events = rig.RestartBus() } : null;
         var space = restarted ?? rig.Space;
         if (restart)
             rig.Space.Dispose();
@@ -705,7 +705,8 @@ public class PlayerDeathTests
         await containers.RestoreAsync(system);
         await containers.RestoreAsync(system);
 
-        var restored = Assert.Single(sim.Heard.OfType<SimPlaceWreck>());
+        // the wreck of the ship the pilot lost before its capsule comes back as well
+        var restored = Assert.Single(sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == corpse.WreckId);
         Assert.Equal((corpse.WreckId, corpse.GroupId, corpse.Kind), (restored.WreckId, restored.GroupId, restored.Kind));
         Assert.Equal(Place, restored.Position);
         Assert.Equal(Facing, restored.Direction);

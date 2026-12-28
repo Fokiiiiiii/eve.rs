@@ -695,9 +695,9 @@ public class SchedulerTests
         rig.Now = t + 1000;
         await rig.Scheduler.RunDueAsync();                     // try 2: the last one
         var job = (await rig.Scheduler.FindAsync("t.rf", "k"))!;
-        Assert.Equal(("pending", 0, t + 11_000), (job.State, job.Attempts, job.RunAtMs));   // a period after the retry that was due at t + 1000
+        Assert.Equal(("pending", 0, t + 10_000), (job.State, job.Attempts, job.RunAtMs));   // a period after the run that was due at t: a retry does not move the next one
         Assert.Equal("down", job.LastError);
-        rig.Now = t + 11_000;
+        rig.Now = t + 10_000;
         await rig.Scheduler.RunDueAsync();
         Assert.Equal(3, tries);
     }

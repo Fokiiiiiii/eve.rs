@@ -799,6 +799,7 @@ public class SpaceServiceTests
         rig.Sim.PositionAnswers[shipId] = position;
         rig.Sim.PositionDirectionAnswers[shipId] = direction;
         await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive((ulong)session.SessionId));
+        rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         var oid = await rig.BindShipInSpaceAsync(session);
         await rig.ShipCallAsync(session, "Eject", oid);
         var capsule = session.GetInt("shipid")!.Value;
@@ -812,7 +813,7 @@ public class SpaceServiceTests
 
         var sim = new FakeSim();
         using var restarted = new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
-            () => rig.Now, localTimers: timers, spaceItems: rig.SpaceItems);
+            () => rig.Now, localTimers: timers, spaceItems: rig.SpaceItems) { LifecycleBlockers = rig.Space.LifecycleBlockers };
         using var containers = new SpaceContainers(sim, rig.Ships, rig.Items, rig.SpaceItems,
             new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, restarted, () => rig.Now);
         await containers.RestoreAsync(system);

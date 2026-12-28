@@ -1648,7 +1648,8 @@ public class CorporationProtocolTests
                 "022_vote_resolution_details",
                 "023_fractional_contact_standings",
                 "024_corporation_projects",
-                "024_pending_corporation_kicks", "025_freelance_projects", "026_freelance_delivery_item_change"
+                "024_pending_corporation_kicks", "025_freelance_projects", "026_freelance_delivery_item_change",
+                "027_member_audit"
             },applied);
 
             await using var read = await rig.Source.OpenConnectionAsync();

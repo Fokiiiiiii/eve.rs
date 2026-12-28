@@ -895,7 +895,7 @@ public class SpaceContainerTests
     [PgFact]
     public async Task Integrated_mining_scan_requires_an_online_chipset_and_returns_only_live_in_range_resources()
     {
-        const int venture = 32880, chipset = 444, veldspar = 1230, iceType = 16262, cloudType = 30370, gasYieldType = 62399;
+        const int venture = 32880, chipset = 444, veldspar = 1230, iceType = 16262, cloudType = 30370;
         const double radius = 25;
 
         await using var rig = await Rig.CreateAsync();
@@ -938,7 +938,7 @@ public class SpaceContainerTests
             await transaction.CommitAsync();
         }
 
-        Assert.Equal(new PyList([Row(gas, gasYieldType, 71), Row(ice, iceType, 8), Row(ore, veldspar, 42)]),
+        Assert.Equal(new PyList([Row(gas, cloudType, 71), Row(ice, iceType, 8), Row(ore, veldspar, 42)]),
             await ScanAsync());
         Assert.Equal(91L, (await rig.Items.GetAsync(beyond))!.Quantity);
         Assert.Equal(0L, (await rig.Items.GetAsync(depleted))!.Quantity);

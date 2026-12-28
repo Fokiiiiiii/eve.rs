@@ -453,8 +453,21 @@ public sealed class ShipScoopingHostTests
             [new PyLong(depotId), new PyInt(0)]));
         var cargo = Eve.Services.Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
         var inv = await OpenInventory();
-        Assert.Equal(newContentId, Events.Number(await rig.InventoryCallAsync(session, "Add", inv,
-            [new PyLong(newContentId), new PyLong(shipId)], cargo)));
+        var added = await rig.InventoryCallAsync(session, "Add", inv, [new PyLong(newContentId), new PyLong(shipId)], cargo);
+        if (kind == "mobile_tractor_unit")
+        {
+            // A pilot cannot put cargo into a tractor unit: it fills its hold with what it collects.
+            Assert.Same(PyNone.Instance, added);
+            Assert.Equal(shipId, (await rig.Items.GetAsync(newContentId))!.LocationId);
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await rig.Items.MoveAsync(connection, transaction, newContentId, depotId, CharacterShips.CargoFlag);
+            await transaction.CommitAsync();
+        }
+        else
+        {
+            Assert.Equal(newContentId, Events.Number(added));
+        }
         Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(newContentId))!.Flag);
         var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", await OpenInventory(), [], cargo));
         Assert.Equal(new[] { contentId, newContentId }.Order(),

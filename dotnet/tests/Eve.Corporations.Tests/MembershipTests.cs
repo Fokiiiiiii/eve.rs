@@ -352,7 +352,7 @@ public class MembershipTests
     }
 
     [PgFact]
-public async Task Potential_ceo_query_returns_all_member_character_ids()
+public async Task Potential_ceo_query_returns_the_members_other_than_the_ceo()
 {
     await using var rig = await Rig.CreateAsync();
     var founder = await rig.CharacterAsync("Founder One");
@@ -373,6 +373,7 @@ public async Task Potential_ceo_query_returns_all_member_character_ids()
         .Select(value => Assert.IsType<Eve.Marshal.PyInt>(value).Value)
         .Order()
         .ToArray();
-    Assert.Equal(new[] { founder, member }.Order().ToArray(), characterIds);
+    // base_corporation.py ResignFromCEO counts who could take over from the CEO that asks
+    Assert.Equal([member], characterIds);
 }
 }

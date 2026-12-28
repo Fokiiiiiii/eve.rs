@@ -265,15 +265,19 @@ public sealed partial class PgItemStore
     public async Task<IReadOnlyList<SecureContainerLog>> ReadSecureLogAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long id, long? fromMs, long? fromId, bool forward, CancellationToken token)
     {
-        var comparison = forward ? ">=" : "<=";
-        var dateComparison = forward ? ">=" : "<=";
+        var idComparison = forward ? ">=" : "<=";
+        var dateCursorComparison = forward ? ">" : "<";
         var order = forward ? "ASC" : "DESC";
         await using var command = Sql.Command(connection, transaction, $"""
             SELECT id, time_ms, inventory_location_id, location_id, flag, actor_id, action, arg1, arg2, success
             FROM {_schema}.secure_container_log
-            WHERE item_id = $1 AND (NOT $2 OR time_ms {dateComparison} $3) AND (NOT $4 OR id {comparison} $5)
+            WHERE item_id = $1 AND CASE
+                WHEN $2 THEN (time_ms, id) {dateCursorComparison} ($3, $4)
+                WHEN $4 > 0 THEN id {idComparison} $4
+                ELSE true
+            END
             ORDER BY id {order} LIMIT 50
-            """, id, fromMs.HasValue, fromMs.GetValueOrDefault(), fromId.HasValue, fromId.GetValueOrDefault());
+            """, id, fromMs.HasValue, fromMs.GetValueOrDefault(), Math.Max(0, fromId.GetValueOrDefault()));
         var logs = new List<SecureContainerLog>();
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))

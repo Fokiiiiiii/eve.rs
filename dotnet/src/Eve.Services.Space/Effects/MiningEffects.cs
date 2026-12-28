@@ -28,7 +28,7 @@ internal sealed class MiningLaserEffect : ShipEffect
 
 /// <summary>
 /// The gas harvester (<c>miningClouds</c>): the cycle of a harvestable gas cloud (<see cref="MiningTargets"/>), the lasers' own cycle with the gas family. The
-/// cloud yields its compressed gas, and the host settles it as it settles a rock.
+/// host settles the harvested gas through the mining cycle.
 /// </summary>
 internal sealed class GasHarvesterEffect : ShipEffect
 {

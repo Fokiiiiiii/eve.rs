@@ -272,14 +272,18 @@ public sealed class DogmaStatic
     }
 
     /// <summary>
-    /// The type a harvestable gas cloud yields: its material in the SDE (<c>typeMaterials</c>), else the compressed gas it is named for (<c>Compressed &lt;name&gt;</c>
-    /// in the Compressed Gas group). Null when neither exists. A cloud type must be loaded (<see cref="EnsureTypesAsync"/> first).
+    /// The harvested type of a gas cloud. Compressible clouds already represent the raw gas.
+    /// For other loaded cloud types, resolve their material or named product if present.
     /// </summary>
     public async Task<int?> GasYieldTypeAsync(int cloudTypeId, CancellationToken cancellationToken = default)
     {
         if (_sde is null || Type(cloudTypeId) is not { } cloud)
         {
             return null;
+        }
+        if (await CompressedTypeOfAsync(cloudTypeId, cancellationToken) is not null)
+        {
+            return cloudTypeId;
         }
         foreach (var row in await _sde.ReadAsync("typeMaterials", [(long)cloudTypeId], cancellationToken))
         {

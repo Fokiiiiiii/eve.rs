@@ -755,6 +755,35 @@ public sealed partial class SpaceSessions
             ? _sim.QueueOneWayAsync(new SimCommand((ulong)session.SessionId, code, args), cancellationToken)
             : Task.CompletedTask;
 
+    internal async Task FollowForFleetRegroupAsync(ClientSession session, long targetShipId, CancellationToken cancellationToken)
+    {
+        const double approachRange = 50;
+        double[] follow = [targetShipId, approachRange];
+        try
+        {
+            if (!CanSendCommand(session, SimCommands.FollowBall, follow))
+                return;
+        }
+        catch (MachoWrappedException)
+        {
+            // An unavailable follower does not prevent other members from regrouping.
+            return;
+        }
+
+        var reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.FollowBall, follow, cancellationToken);
+        if (reply.Accepted)
+        {
+            try
+            {
+                await QueueCommandAsync(session, SimCommands.SetSpeedFraction, cancellationToken, 1);
+            }
+            catch (MachoWrappedException)
+            {
+                // The follower changed state while the simulation processed the approach.
+            }
+        }
+    }
+
     private bool CanSendCommand(ClientSession session, byte code, double[] args)
     {
         RequirePublicMoveSettled(session);

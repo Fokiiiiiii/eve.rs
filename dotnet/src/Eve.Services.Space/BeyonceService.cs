@@ -409,6 +409,34 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
         return None;
     }
 
+    [Method("CmdFleetRegroup")]
+    public async ValueTask<PyValue> CmdFleetRegroup(ServiceCall call)
+    {
+        var commander = call.Session;
+        if (!_binding.Owns(call) || commander.CharacterId is not { } characterId ||
+            sessionForCharacter is null || fleetStore is null || !space.IsInSpace(commander) ||
+            space.ShipIdOf(commander) is not { } shipId || space.IsCloaked(commander) ||
+            await fleetStore.FleetIdForCharacterAsync(characterId, call.Cancellation) is not { } fleetId ||
+            await fleetStore.SnapshotAsync(fleetId, call.Cancellation) is not { } fleet ||
+            fleet.Members.FirstOrDefault(member => member.CharacterId == characterId) is not { } issuer ||
+            issuer.Role is not (FleetStore.Leader or FleetStore.WingCommander or FleetStore.SquadCommander))
+            return None;
+
+        var isOnGrid = await space.GridRecipientsAsync(commander, call.Cancellation);
+        foreach (var member in fleet.Members)
+        {
+            if (space.ShipIdOf(commander) != shipId || space.IsCloaked(commander) || !space.IsInSpace(commander))
+                break;
+            if (!member.AcceptsFleetRegroups || !FleetStore.IsInCommandChain(issuer, member) ||
+                sessionForCharacter(member.CharacterId) is not { } follower || follower.CharacterId != member.CharacterId ||
+                !isOnGrid(follower))
+                continue;
+
+            await space.FollowForFleetRegroupAsync(follower, shipId, call.Cancellation);
+        }
+        return None;
+    }
+
     [Method("CmdFleetTagTarget")]
     public async ValueTask<PyValue> CmdFleetTagTarget(ServiceCall call)
     {
@@ -926,7 +954,10 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
                 }
                 if (accepted && recipient.Member.CharacterId != characterId)
                 {
-                    List<System.Collections.Generic.KeyValuePair<PyValue, PyValue>> warpInfo = [];
+                    List<System.Collections.Generic.KeyValuePair<PyValue, PyValue>> warpInfo =
+                    [
+                        new(new PyStr("leader"), Py.Tuple(new PyInt(2), new PyLong(characterId)))
+                    ];
                     if (targetId > 0)
                         warpInfo.Add(new(new PyStr("celestialID"), new PyLong(targetId)));
                     session.SendNotification("OnRemoteMessage", "clientID", new PyStr("FleetWarp"), new PyDict(warpInfo));

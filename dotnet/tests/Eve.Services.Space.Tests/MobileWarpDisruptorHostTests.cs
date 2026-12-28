@@ -278,6 +278,67 @@ public class MobileWarpDisruptorHostTests
     }
 
     [PgFact]
+    public async Task Depot_MultiAdd_persists_and_announces_a_batch_and_tractor_Add_leaves_the_ship_cargo_untouched()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var depotType = (await rig.Statics.TypesInGroupsAsync(["Mobile Depot"])).Single(row => row.Name == "Mobile Depot");
+        var tractorType = (await rig.Statics.TypesInGroupsAsync(["Mobile Tractor Unit"])).Single(row => row.Name == "Mobile Tractor Unit");
+        var (session, depot) = await PilotWithDisruptorAsync(rig, typeId: depotType.TypeId);
+        var ship = session.GetInt("shipid")!.Value;
+        var owner = session.CharacterId!.Value;
+        var stacks = new List<long>();
+        long tractor;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            tractor = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(tractorType.TypeId, owner, ship, CharacterShips.CargoFlag, 1, Singleton: false));
+            foreach (var typeId in new[] { 34, 35 })
+                stacks.Add(await rig.Items.CreateAsync(connection, transaction,
+                    new Eve.Inventory.NewItem(typeId, owner, ship, CharacterShips.CargoFlag, 10, Singleton: false)));
+            await transaction.CommitAsync();
+        }
+        Assert.Equal(depot, await rig.Containers.LaunchFromShipAsync(session, depot, CancellationToken.None));
+        Assert.Equal(tractor, await rig.Containers.LaunchFromShipAsync(session, tractor, CancellationToken.None));
+        rig.Now += 60_000;
+        await rig.Scheduler.RunDueAsync();
+
+        async Task<string> OpenAsync(long id) => Rig.OidOf(await rig.InventoryCallAsync(
+            session, "GetInventoryFromId", null, [new PyLong(id), new PyInt(0)]));
+        var depotInventory = await OpenAsync(depot);
+        var tractorInventory = await OpenAsync(tractor);
+        var cargo = Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
+        Events.Of(session);
+        Assert.Same(PyNone.Instance, await rig.InventoryCallAsync(session, "Add", tractorInventory,
+            [new PyLong(stacks[0]), new PyLong(ship)], cargo));
+        Assert.Equal(ship, (await rig.Items.GetAsync(stacks[0]))!.LocationId);
+        Assert.DoesNotContain(Events.Of(session), entry => entry.Name == "OnItemChange");
+
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(session, "MultiAdd", depotInventory,
+            [new PyList(stacks.Select(id => (PyValue)new PyLong(id)).ToArray()), new PyLong(ship)], cargo));
+        Assert.Equal(stacks.Order(), (await rig.Items.InContainerAsync(depot)).Select(item => item.Id).Order());
+        Assert.All(await rig.Items.InContainerAsync(depot), item =>
+            Assert.Equal((owner, CharacterShips.CargoFlag, 10L), (item.OwnerId, item.Flag, item.Quantity)));
+        var changes = Events.Of(session).Where(entry => entry.Name == "OnItemChange")
+            .Select(entry => Assert.IsType<PyPackedRow>(entry.Args[0]));
+        Assert.Equal(stacks.Order(), changes.Select(row => Events.Number(row.Values[0])).Order());
+
+        await rig.Containers.DepotDamageAsync(new SimStructureDamaged(depot, 1, false,
+            new SimStructureAttack(42, 210, 0.25, 1, 1)), CancellationToken.None);
+        var shipInventory = await OpenAsync(ship);
+        await rig.InventoryCallAsync(session, "Add", shipInventory, [new PyLong(stacks[0]), new PyLong(depot)], cargo);
+        Assert.Equal(ship, (await rig.Items.GetAsync(stacks[0]))!.LocationId);
+        Assert.Same(PyNone.Instance, await rig.InventoryCallAsync(session, "Add", depotInventory,
+            [new PyLong(stacks[0]), new PyLong(ship)], cargo));
+        Assert.Equal(ship, (await rig.Items.GetAsync(stacks[0]))!.LocationId);
+
+        rig.Now = (await rig.Deployed.GetAsync(depot))!.ExpiresAtMs;
+        await rig.Containers.SweepAsync();
+        Assert.Null(await rig.Items.GetAsync(depot));
+        Assert.Null(await rig.Items.GetAsync(stacks[1]));
+    }
+
+    [PgFact]
     public async Task Depot_refits_recheck_the_bound_inventory_at_the_range_boundary_and_during_reinforcement()
     {
         await using var rig = await Rig.CreateAsync();

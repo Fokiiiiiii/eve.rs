@@ -3369,6 +3369,23 @@ public class SpaceServiceTests
                     WarpCommandsSince(index).Select(command => command.SessionId).OrderBy(id => id));
             }
 
+            Assert.NotNull(await store.SetMemberOptionsAsync(fleetId, optOutMember.CharacterId, acceptsFleetRegroups: false));
+            var commanderShip = rig.Space.ShipIdOf(wingSession)!.Value;
+            rig.Sim.VisibleShipIds =
+            [
+                rig.Space.ShipIdOf(memberSession)!.Value,
+                rig.Space.ShipIdOf(optOutSession)!.Value, rig.Space.ShipIdOf(otherWingSession)!.Value
+            ];
+            var beforeRegroup = rig.Sim.Heard.Count;
+            Assert.Equal(PyNone.Instance, await rig.BeyonceCallAsync(memberSession, "CmdFleetRegroup", bounds[squadMember.CharacterId]));
+            Assert.Equal(PyNone.Instance, await rig.BeyonceCallAsync(wingSession, "CmdFleetRegroup", bounds[wingCommander.CharacterId]));
+            Assert.Single(rig.Sim.Heard.Skip(beforeRegroup).OfType<SimGetVisibleShips>(), request => request.SameGrid);
+            var regroupCommands = rig.Sim.Heard.Skip(beforeRegroup).OfType<SimCommand>()
+                .Where(command => command.Code is SimCommands.FollowBall or SimCommands.SetSpeedFraction).ToArray();
+            Assert.Collection(regroupCommands,
+                command => Assert.Equal(Describe(new SimCommand((ulong)memberSession.SessionId, SimCommands.FollowBall, [commanderShip, 50])), Describe(command)),
+                command => Assert.Equal(Describe(new SimCommand((ulong)memberSession.SessionId, SimCommands.SetSpeedFraction, [1])), Describe(command)));
+
             var beforeSolo = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(leaderSession, new PyLong(90_001), null));
             AssertWarpSessions(beforeSolo, leaderSession);
@@ -3380,6 +3397,10 @@ public class SpaceServiceTests
             Assert.Equal("FleetWarp", JsSemantics.StringValue(fleetWarpMessage.Args[0]));
             Assert.Contains(Assert.IsType<PyDict>(fleetWarpMessage.Args[1]).Entries,
                 entry => JsSemantics.StringValue(entry.Key) == "celestialID" && entry.Value == new PyLong(90_002));
+
+            var leaderArgument = Assert.Single(Assert.IsType<PyDict>(fleetWarpMessage.Args[1]).Entries,
+                entry => JsSemantics.StringValue(entry.Key) == "leader").Value;
+            Assert.Equal(new PyValue[] { new PyInt(2), new PyLong(leader.CharacterId) }, Assert.IsType<PyTuple>(leaderArgument).Items);
 
             var beforeWing = rig.Sim.Heard.Count;
             Assert.Equal(PyNone.Instance, await Warp(wingSession, new PyLong(90_003), true));

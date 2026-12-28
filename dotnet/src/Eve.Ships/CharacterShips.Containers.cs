@@ -542,7 +542,8 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
         CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false,
+        Func<Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeDepotDeposit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -560,6 +561,16 @@ public sealed partial class CharacterShips
                 || container.LocationId != ship.LocationId)
                 return new NothingHappened();
             await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
+            if (authorizeDepotDeposit is not null)
+            {
+                if (container.OwnerId != characterId || container.Flag != InSpaceFlag ||
+                    statics.Type(container.TypeId)?.GroupId != 1246 ||
+                    !await authorizeDepotDeposit(container, connection, transaction, cancellationToken))
+                    return new NothingHappened();
+                return await MoveSpaceHoldBatchAsync(connection, transaction, snapshot, itemIds, ship.Id,
+                    characterId, CargoFlag, quantity, item => item.OwnerId == characterId && IsJettisonable(item.Flag),
+                    cancellationToken, storage: container);
+            }
             fromWreck = IsWreck(container);
         }
         var destinationFlag = requestedFlag ?? CargoFlag;
@@ -616,7 +627,8 @@ public sealed partial class CharacterShips
             var type = statics.Type(storage.TypeId)!;
             // Corporate divisions share capacity. Each pilot's personal hangar and each charge bay have their own.
             var storageFlag = PosStorageFlag(type);
-            var contents = storageFlag == ItemFlags.CorpSAG1
+            var isDepot = type.GroupId == 1246;
+            var contents = storageFlag == ItemFlags.CorpSAG1 || isDepot
                 ? await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken)
                 : await items.LockInLocationFlagRangeAsync(connection, transaction, storage.Id, owner, destinationFlag, destinationFlag, cancellationToken);
             if (storageFlag == ItemFlags.HiSlot0)
@@ -630,6 +642,9 @@ public sealed partial class CharacterShips
             }
             full = await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId, type.Attributes.GetValueOrDefault(AmmoRules.CapacityAttribute),
                 contents, movingBatch, destinationFlag, cancellationToken);
+            if (isDepot && full is not null)
+                return new ShipRefused(ShipRefusal.NoSpaceForThat, ModuleTypeId: full.ModuleTypeId,
+                    Available: full.Available, Volume: full.Volume);
         }
         if (full is not null)
             return full;

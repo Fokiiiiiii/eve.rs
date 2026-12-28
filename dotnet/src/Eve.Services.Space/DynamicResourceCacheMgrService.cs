@@ -17,13 +17,20 @@ public sealed class DynamicResourceCacheMgrService(
 {
     private static readonly (string Name, double Value)[] DefaultSettings =
     [
-        ("minOutput", 1.0), ("maxOutput", 2.0), ("equilibriumValue", 1.5),
-        ("timeIntervalSeconds", 86400), ("bountiesCut", 0.4), ("mainBankPayRatio", 0.975),
-        ("autopaymentIntervalSeconds", 9900), ("bufferTimeSeconds", 360),
-        ("reservePulseIntervalSeconds", 60), ("reserveBankMaxPayout", EssRules.ReserveBankMaxPayout),
-        ("reserveBankTimeAccessFactor", 3), ("reserveWindowAccessFactor", 1.5),
-        ("reservePayoutExponentLead", 2), ("reservePayoutExponentTail", 2),
-        ("reservePayoutPaddingValue", 0), ("earlyPayoutThresholdFactor", 2d / 3),
+        ("minOutput", (double)DynamicBountyRules.MinOutput),
+        ("maxOutput", (double)DynamicBountyRules.MaxOutput),
+        ("equilibriumValue", (double)DynamicBountyRules.Equilibrium),
+        ("timeIntervalSeconds", DynamicBountyRules.TimeIntervalMs / 1000d),
+        ("bountiesCut", (double)EssRules.MainBankShare), ("mainBankPayRatio", 0.975),
+        ("autopaymentIntervalSeconds", EssRules.AutoPayIntervalMs / 1000d),
+        ("bufferTimeSeconds", EssRules.LinkDurationMs / 1000d),
+        ("reservePulseIntervalSeconds", EssRules.PulseIntervalMs / 1000d),
+        ("reserveBankMaxPayout", EssRules.ReserveBankMaxPayout),
+        ("reserveBankTimeAccessFactor", 3), ("reserveWindowAccessFactor", EssRules.ReserveWindowAccessFactor),
+        ("reservePayoutExponentLead", EssRules.ReservePayoutExponentLead),
+        ("reservePayoutExponentTail", EssRules.ReservePayoutExponentTail),
+        ("reservePayoutPaddingValue", EssRules.ReservePayoutPaddingValue),
+        ("earlyPayoutThresholdFactor", 2d / 3),
         ("latePayoutThresholdFactor", 1d / 3),
     ];
 

@@ -255,7 +255,7 @@ impl Scene {
                         crate::wire::text("evelocations"),
                         crate::wire::list([
                             id(item_id),
-                            crate::wire::text(name),
+                            crate::wire::slim_name(name),
                             id(i64::from(self.solar_system_id())),
                             real(position.x),
                             real(position.y),

@@ -152,13 +152,15 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
     /// <summary>The active plan of the character (Guid.Empty when none is active).</summary>
     public async Task<Guid> ActiveAsync(long characterId, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"SELECT plan_id FROM {_schema}.skill_plan_active WHERE character_id = $1");
+        await using var command = _source.CreateCommand(
+            $"SELECT COALESCE(plan_id, certified_plan_id) FROM {_schema}.skill_plan_active WHERE character_id = $1");
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });
         return await command.ExecuteScalarAsync(cancellationToken) is Guid id ? id : Guid.Empty;
     }
 
-    /// <summary>Tracks a personal plan or a plan from the character's corporation. Guid.Empty clears it.</summary>
-    public async Task SetActiveAsync(long characterId, Guid planId, CancellationToken cancellationToken = default, long? corporationId = null)
+    /// <summary>Tracks a personal, corporation or SDE-certified plan. Guid.Empty clears it.</summary>
+    public async Task SetActiveAsync(long characterId, Guid planId, CancellationToken cancellationToken = default,
+        long? corporationId = null, IReadOnlySet<Guid>? certifiedPlans = null)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -166,7 +168,10 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
         if (_ownerColumn != "character_id")
             throw new InvalidOperationException("Only the character skill plan store can set the active plan.");
         Guid? active = null;
-        if (planId != Guid.Empty)
+        Guid? certified = null;
+        if (planId != Guid.Empty && certifiedPlans?.Contains(planId) == true)
+            certified = planId;
+        else if (planId != Guid.Empty)
         {
             await using var plan = new NpgsqlCommand($"""
                 SELECT plan_id FROM {_schema}.skill_plans
@@ -180,9 +185,16 @@ public sealed partial class PgSkillPlanStore(NpgsqlDataSource source, string sch
                 throw new SkillPlanException(SkillPlanError.NotFound, "Skill plan not found");
             active = planId;
         }
-        await ExecuteAsync(connection, transaction,
-            $"INSERT INTO {_schema}.skill_plan_active (character_id, plan_id) VALUES ($1, $2) ON CONFLICT (character_id) DO UPDATE SET plan_id = EXCLUDED.plan_id",
-            [characterId, active], cancellationToken);
+        await using var write = new NpgsqlCommand($"""
+            INSERT INTO {_schema}.skill_plan_active (character_id, plan_id, certified_plan_id)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (character_id) DO UPDATE
+                SET plan_id = EXCLUDED.plan_id, certified_plan_id = EXCLUDED.certified_plan_id
+            """, connection, transaction);
+        write.Parameters.Add(new NpgsqlParameter { Value = characterId });
+        write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)active ?? DBNull.Value });
+        write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Uuid, Value = (object?)certified ?? DBNull.Value });
+        await write.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 

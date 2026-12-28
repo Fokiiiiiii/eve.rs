@@ -171,7 +171,7 @@ public sealed class ConfigServiceTests
             ["locationID", "locationName", "solarSystemID", "x", "y", "z", "locationNameID"]));
 
         Assert.Equal(structureId, Integer(row[0]));
-        Assert.Equal("Stored Fortizar", Text(row[1]));
+        Assert.Equal("Stored Fortizar", Assert.IsType<PyWString>(row[1]).Value);
         Assert.Same(PyNone.Instance, row[2]);
         Assert.Equal(0d, Assert.IsType<PyReal>(row[3]).Value);
         Assert.Equal(0d, Assert.IsType<PyReal>(row[4]).Value);
@@ -264,14 +264,14 @@ public sealed class ConfigServiceTests
         Assert.Equal(PyNone.Instance, rows[0][6]);
         var station = stations.Get(60000004)!;
         var stationRow = rows[1];
-        Assert.Equal(station.Name, Text(stationRow[1]));
+        Assert.Equal(station.Name, Assert.IsType<PyWString>(stationRow[1]).Value);
         Assert.Equal(station.SolarSystemId, Integer(stationRow[2]));
         Assert.Equal(station.X, Assert.IsType<PyReal>(stationRow[3]).Value);
         Assert.Equal(station.Y, Assert.IsType<PyReal>(stationRow[4]).Value);
         Assert.Equal(station.Z, Assert.IsType<PyReal>(stationRow[5]).Value);
         Assert.NotEqual(0d, station.X);
         var systemRow = rows[2];
-        Assert.Equal(solarSystems.Get(30002780)!.Name, Text(systemRow[1]));
+        Assert.Equal(solarSystems.Get(30002780)!.Name, Assert.IsType<PyWString>(systemRow[1]).Value);
         Assert.Equal(0d, Assert.IsType<PyReal>(systemRow[3]).Value);
     }
 
@@ -379,7 +379,7 @@ public sealed class ConfigServiceTests
                 ["locationID", "locationName", "solarSystemID", "x", "y", "z", "locationNameID"]);
             var dynamicRow = Assert.Single(dynamicRows);
             Assert.Equal(ownedShipId, Integer(dynamicRow[0]));
-            Assert.Equal("Cache Ship", Text(dynamicRow[1]));
+            Assert.Equal("Cache Ship", Assert.IsType<PyWString>(dynamicRow[1]).Value);
             Assert.Equal(30100032, Integer(dynamicRow[2]));
 
             long[] corporationIds = [1000002, 1000006, 1000046, 1000063, 1000094];
@@ -416,10 +416,10 @@ public sealed class ConfigServiceTests
             {
                 var station = locationRows.Single(row => Integer(row[0]) == stationId);
                 Assert.Equal(systemId, Integer(station[2]));
-                Assert.DoesNotContain("Station ", Text(station[1]), StringComparison.Ordinal);
+                Assert.DoesNotContain("Station ", Assert.IsType<PyWString>(station[1]).Value, StringComparison.Ordinal);
                 var system = locationRows.Single(row => Integer(row[0]) == systemId);
                 Assert.Equal(systemId, Integer(system[2]));
-                Assert.DoesNotContain("System ", Text(system[1]), StringComparison.Ordinal);
+                Assert.DoesNotContain("System ", Assert.IsType<PyWString>(system[1]).Value, StringComparison.Ordinal);
             }
         }
         finally

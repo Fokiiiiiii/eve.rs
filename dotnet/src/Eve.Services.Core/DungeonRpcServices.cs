@@ -9,7 +9,11 @@ public sealed record DungeonEditorDungeon(
     long? DungeonNameId,
     string DungeonName,
     long? FactionId,
-    long? ArchetypeId);
+    long? ArchetypeId)
+{
+    public IReadOnlyDictionary<string, string> LocalizedNames { get; init; } =
+        new Dictionary<string, string>();
+}
 
 public sealed record DungeonEditorOption(string Name, long Id);
 

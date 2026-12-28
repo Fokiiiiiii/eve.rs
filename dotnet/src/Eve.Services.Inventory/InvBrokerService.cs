@@ -1675,7 +1675,7 @@ public sealed partial class InvBrokerService(
 
     private static void PublishItemLabel(ClientSession session, Item item) =>
         session.SendNotification("OnCfgDataChanged", "charid", new PyStr("evelocations"),
-            new PyList([InventoryWire.Id(item.Id), new PyStr(item.CustomName!), PyNone.Instance,
+            new PyList([InventoryWire.Id(item.Id), new PyWString(item.CustomName!), PyNone.Instance,
                 new PyReal(0), new PyReal(0), new PyReal(0), PyNone.Instance]));
 
 [Method("MultiMerge")]
@@ -2134,6 +2134,13 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         }
         if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
             return refitted;
+        if (context.Kind == Kind.Container && flag is CharacterShips.CargoFlag or CharacterShips.ContainerFlag &&
+            space?.IsInSpace(call.Session) == true &&
+            context.SpaceContainerAtBind is { } depot && statics.Type(depot.TypeId)?.GroupId == MobileDepotGroup)
+        {
+            return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) == true
+                ? PyBool.True : None;
+        }
         if (flag != 0 && !CharacterShips.IsShipHoldFlag((int)flag) && !corporationDestination && !personalHangarDestination && !bayDestination)
             return None;
 

@@ -295,7 +295,7 @@ fn the_slim_item_and_the_launch_are_what_the_client_was_sent() {
     );
     let entries = missile.slim_entries();
     assert_eq!(entries[1].1, int(266));
-    assert_eq!(entries[3].1, text("Scourge Rocket"));
+    assert_eq!(entries[3].1, crate::wire::slim_name("Scourge Rocket"));
     assert_eq!((entries[4].1.clone(), entries[5].1.clone()), (int(387), int(8)));
     assert_eq!(entries[7].1, list([id(9_988_400_003_586)]));
     let actions = launch_actions(1_790_937_646, &missile, 50.0).unwrap();

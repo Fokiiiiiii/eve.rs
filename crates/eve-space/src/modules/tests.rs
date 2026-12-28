@@ -1394,6 +1394,162 @@ fn mutadaptive_remote_repair_waits_for_host_amount_on_every_cycle_and_marks_the_
 }
 
 #[test]
+fn releasing_structure_control_delivers_the_due_shot_settlement_once() {
+    let controller = B + 1;
+    for lethal in [false, true] {
+        let (mut scene, now) = reaching(2_000.0);
+        let placement = crate::scene::tests::structure_placement(&scene, now);
+        let system_id = placement.solar_system_id;
+        let structure_id = placement.structure_id;
+        scene.place_structure(placement, now);
+        assert!(
+            scene
+                .control_structure(controller, system_id, structure_id, 42, true, 1, now)
+                .iter()
+                .any(|out| matches!(out, Out::Accepted { session, .. } if *session == controller))
+        );
+
+        let effect = Effect {
+            module_type: spec().modules[0].type_id,
+            duration_ms: 2_000.0,
+            repeat: 2,
+            capacitor_need: 0.0,
+            action: None,
+            turret: Some(crate::weapons::Turret {
+                weapon_type_id: spec().modules[0].type_id,
+                fx: "effects.Laser".into(),
+                raw_damage: [0.0, 10.0, 0.0, 0.0],
+                optimal_range: 10_000.0,
+                falloff: 5_000.0,
+                tracking_speed: 5.0,
+                signature_resolution: 40.0,
+                charge: Some(crate::weapons::Charge {
+                    type_id: 222,
+                    flag: spec().modules[0].flag,
+                    rounds: 2,
+                    per_cycle: 1,
+                    reloads: false,
+                    crystal_wear: None,
+                }),
+                missile: None,
+                spool: None,
+                aoe: None,
+                arc: None,
+                requires_gunnery: true,
+            }),
+            ..projected(Remote::Repair { layer: Layer::Armor, amount: 0.0 }, Applies::CycleEnd, partner())
+        };
+        let started = scene.activate(A, effect, now);
+        assert_eq!(
+            started
+                .iter()
+                .filter(|out| matches!(
+                    out,
+                    Out::ChargeSpent { session: A, module_id: MODULE, rounds_left: 1, .. }
+                ))
+                .count(),
+            1,
+            "{started:?}"
+        );
+
+        if lethal {
+            let victim = &mut scene.pilots.get_mut(&B).unwrap().ship;
+            let vitals = crate::health::Vitals { structure_hp: 1.0, ..Default::default() };
+            victim.health = crate::health::Health::new(vitals, 0.0, crate::health::Condition::FULL, now);
+        }
+
+        let boundary = now + 2 * SECOND;
+        assert!(!scene.poll(boundary - 1).iter().any(|out| matches!(out, Out::ChargeSpent { .. })));
+        let released = scene.control_structure(controller, system_id, structure_id, 42, false, 2, boundary);
+        let events: Vec<_> = released
+            .iter()
+            .filter_map(|out| match out {
+                Out::Destroyed { session: B, ship_id, .. } if *ship_id == partner() => Some("destroyed"),
+                Out::ChargeSpent { session: A, module_id: MODULE, rounds_left: 0, .. } => Some("spent"),
+                Out::ModuleEnded { session: A, module_id: MODULE, .. } => Some("module ended"),
+                Out::Accepted { session, command: crate::link::COMMAND_STRUCTURE_CONTROL, .. }
+                    if *session == controller =>
+                {
+                    Some("released")
+                }
+                _ => None,
+            })
+            .collect();
+        let expected: &[_] = if lethal {
+            &["spent", "module ended", "destroyed", "released"]
+        } else {
+            &["spent", "module ended", "released"]
+        };
+        assert_eq!(events, expected, "{released:?}");
+        assert_eq!(scene.pilots.contains_key(&B), !lethal);
+        assert!(
+            !scene
+                .poll(boundary + SECOND)
+                .iter()
+                .any(|out| matches!(out, Out::ChargeSpent { .. } | Out::Destroyed { .. }))
+        );
+    }
+}
+
+#[test]
+fn overheat_waits_for_a_new_cycle_while_mutadaptive_repair_is_parked() {
+    use crate::scene::{HeatModuleProfile, HeatProfile, HeatRack};
+
+    let (mut scene, now) = reaching(10_000.0);
+    hurt_partner(&mut scene, now);
+    let before = partner_layers(&scene, now).armor;
+    scene
+        .set_heat_profile(
+            A,
+            HeatProfile {
+                thermodynamics_level: 1,
+                modules: vec![HeatModuleProfile {
+                    module_id: MODULE,
+                    flag: spec().modules[0].flag,
+                    structure_hp: 40.0,
+                    damage_hp: 0.0,
+                    heat_damage_hp: 4.0,
+                    heat_absorption_rate: 0.01,
+                    overload_effect_id: 3175,
+                    heat_immune: false,
+                    online: true,
+                }],
+                ..HeatProfile::default()
+            },
+            now,
+        )
+        .unwrap();
+    let mut effect = projected(
+        Remote::MutadaptiveRepair { layer: Layer::Armor, amount: 10.0, bonus_per_cycle: 0.1, bonus_max: 1.5 },
+        Applies::CycleEnd,
+        partner(),
+    );
+    effect.duration_ms = 6_000.0;
+    effect.capacitor_need = 0.0;
+    effect.repeat = 3;
+    assert!(matches!(scene.activate(A, effect, now).first(), Some(Out::Accepted { command: 17, .. })));
+    assert!(scene.set_module_overheat(A, MODULE, true, now + SECOND).unwrap().is_empty());
+    let first = scene.poll(now + 6 * SECOND);
+    let (cycle_id, number, _, _, _) = remote_repair_cycle_request(&first);
+    let requests =
+        |out: &[Out]| out.iter().filter(|item| matches!(item, Out::RemoteRepairCycle { .. })).count();
+    assert_eq!((requests(&first), number), (1, 1));
+
+    let second_boundary = now + 12 * SECOND;
+    assert_eq!(requests(&scene.poll(second_boundary)), 0);
+    assert_eq!(scene.rack_heat_level(A, HeatRack::Medium), Some(0.0));
+    assert_eq!(partner_layers(&scene, second_boundary).armor, before);
+    assert!(scene.remote_repair_cycle_result(A, MODULE, partner(), cycle_id + 1, true, 11.0).is_empty());
+    scene.remote_repair_cycle_result(A, MODULE, partner(), cycle_id, true, 11.0);
+    assert!((partner_layers(&scene, second_boundary).armor - (before + 11.0)).abs() < 1e-3);
+
+    let second = scene.poll(second_boundary + 1);
+    let (next_id, number, _, _, _) = remote_repair_cycle_request(&second);
+    assert_ne!(next_id, cycle_id);
+    assert_eq!((requests(&second), number), (1, 2));
+}
+
+#[test]
 fn deactivation_during_a_pending_mutadaptive_cycle_finishes_that_cycle_before_stopping() {
     let (mut scene, t) = reaching(10_000.0);
     hurt_partner(&mut scene, t);

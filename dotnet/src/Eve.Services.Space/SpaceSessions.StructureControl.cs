@@ -13,9 +13,15 @@ public sealed partial class SpaceSessions
     private readonly ConcurrentDictionary<ulong, ClientSession> _structureObservers = new();
 
     public Func<ClientSession, bool, CancellationToken, ValueTask>? StructureControlLeavingAsync { get; set; }
+    public Func<ClientSession, long, Task>? StructureFightersEntered { get; set; }
+    public Func<int, CancellationToken, Task>? RestoreStructuresAsync { get; set; }
 
     public bool IsStructureObserver(ClientSession session) =>
         _structureObservers.TryGetValue((ulong)session.SessionId, out var observer) && ReferenceEquals(observer, session);
+
+    public ClientSession? StructureFighterPilotOf(long structureId) =>
+        _structureObservers.Values.FirstOrDefault(observer => !observer.IsClosed
+            && observer.GetInt("shipid") == structureId && observer.GetInt("structureControlLeaseGeneration") > 0);
 
     public bool StructureControlSessionClosed(ClientSession session) => session.GetInt("structureControlClosed") == 1;
 
@@ -77,8 +83,17 @@ public sealed partial class SpaceSessions
             if (active && StructureControlLeaseGenerationOf is { } readLease
                 && await readLease(session, structureId, token) != controlLeaseGeneration)
                 throw new InvalidOperationException("The structure control lease changed before attachment.");
-            var refusal = await _sim.ControlStructureAsync(
-                new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration), token);
+            if (active && !wasObserver && controllerShipId is { } boardingShip && IsInSpace(session))
+                await RecordBoardingPlaceAsync(session, boardingShip, token);
+            var control = new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration);
+            var refusal = await _sim.ControlStructureAsync(control, token);
+            if (active && refusal == "NO_SCENE" && RestoreStructuresAsync is { } restore)
+            {
+                // nobody has flown in this system since the simulation started, so it does not have the structure yet
+                SystemEntered?.Invoke(solarSystemId);
+                await restore(solarSystemId, token);
+                refusal = await _sim.ControlStructureAsync(control, token);
+            }
             if (refusal is not null) throw Notify($"Structure control was refused: {refusal}");
             session.Set("structureControlLeaseGeneration", active ? new PyLong(controlLeaseGeneration) : None);
             if (active) return;
@@ -169,10 +184,13 @@ public sealed partial class SpaceSessions
                     currentPilot.StructureControlCapsuleDirection = null;
                 }
 
-                if (controllerShipId is { } oldShipId
-                    && _ejectedShips.TryGetValue(oldShipId, out var abandonedShip)
-                    && abandonedShip.StructureControlSessionId == id)
-                    _ejectedShips.TryRemove(oldShipId, out _);
+                if (controllerShipId is { } oldShipId)
+                {
+                    if (wasObserver && _spaceItems is not null && session.CharacterId is { } ownerId)
+                        await _spaceItems.RemoveBoardingPlaceAsync(oldShipId, ownerId, CancellationToken.None);
+                    if (_ejectedShips.TryGetValue(oldShipId, out var abandonedShip) && abandonedShip.StructureControlSessionId == id)
+                        _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(oldShipId, abandonedShip));
+                }
                 _structureObservers.TryRemove(id, out _);
             }
             catch

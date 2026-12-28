@@ -1938,6 +1938,7 @@ fn message_of(case: &Value) -> Message {
             modules: structure_modules(case),
             closest_moon_id: wide(case, "closestMoonId"),
             jump_bridge_destination: case["jumpBridgeDestination"].as_i64().unwrap_or(0) as i32,
+            yaw: case["yaw"].as_f64().unwrap_or(0.0),
             condition: None,
             checkpoint: None,
         })),

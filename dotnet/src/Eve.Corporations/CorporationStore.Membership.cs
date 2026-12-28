@@ -160,11 +160,11 @@ public sealed partial class CorporationStore
                 DO UPDATE SET text=$3,updated_ms=$5
                 """;
             await using var command = Command(connection,tx,$"""
-                INSERT INTO {_schema}.applications(corporation_id,character_id,text,status,created_ms,updated_ms,invitation_id)
-                VALUES($1,$2,$3,$4,$5,$5,{invitationIdSql})
+                INSERT INTO {_schema}.applications(corporation_id,character_id,text,status,created_ms,updated_ms,invitation_id,submitted_by_applicant)
+                VALUES($1,$2,$3,$4,$5,$5,{invitationIdSql},$6)
                 {conflictSql}
                 RETURNING {ApplicationColumns},invitation_id
-                """,corporation,character,text,invitation ? 8 : 0,now);
+                """,corporation,character,text,invitation ? 8 : 0,now,!invitation);
             await using var reader = await command.ExecuteReaderAsync(token);
             if (!await reader.ReadAsync(token)) throw new InvalidOperationException("Application insert returned no row.");
             var invitationOrdinal = reader.GetOrdinal("invitation_id");
@@ -303,9 +303,19 @@ public sealed partial class CorporationStore
                 """,corp.Id,successor,actor,CorporationRoles.Director);
             var affected = await update.ExecuteNonQueryAsync(token);
             if (affected != 2) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            await RecordCeoTransitionAsync(connection,tx,corp.Id,actor,successor,_now(),token);
             if (_events is not null)
                 await _events.PublishAsync(connection, tx, CeoChangedTopic, new CeoChange(corp.Id, actor), $"corp:{corp.Id}", token);
             return 0;
         },token);
 
+    private async Task RecordCeoTransitionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporation, long formerCeo, long newCeo, long changedMs, CancellationToken token)
+    {
+        await using var command = Command(connection,transaction,$"""
+            INSERT INTO {_schema}.ceo_transitions(corporation_id,former_ceo_id,new_ceo_id,changed_ms)
+            VALUES ($1,$2,$3,$4)
+            """,corporation,formerCeo,newCeo,changedMs);
+        await command.ExecuteNonQueryAsync(token);
+    }
 }

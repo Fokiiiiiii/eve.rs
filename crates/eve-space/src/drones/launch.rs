@@ -11,7 +11,7 @@ impl Scene {
         flight: DroneFlight,
         now: i64,
     ) -> Result<(SessionId, Vec<Out>), &'static str> {
-        self.launch_companion(None, controller, spec, flight, now)
+        self.launch_companion(None, controller, None, spec, flight, now)
     }
 
     /// A fighter squadron comes into space beside the ship of `controller` (see `fighters.rs`): the same companion as a drone, without its drone notices.
@@ -19,6 +19,7 @@ impl Scene {
         &mut self,
         squadron: Option<crate::ship::Squadron>,
         controller: SessionId,
+        home_structure: Option<i64>,
         spec: ShipSpec,
         flight: DroneFlight,
         now: i64,
@@ -46,10 +47,24 @@ impl Scene {
             flight;
         self.settle_pilot(controller, now);
         let index = self.drones_of(controller).len();
-        let (controller_ship, owner_character_id, position, direction, controller_radius) = {
-            let ship = &self.pilots.get(&controller).ok_or("NO_CONTROLLER")?.ship;
-            (ship.spec.ship_id, ship.spec.character_id, ship.position, ship.direction, ship.spec.radius)
-        };
+        let (controller_ship, owner_character_id, position, direction, controller_radius) =
+            if let Some(structure_id) = home_structure {
+                let body = self.structure_body(structure_id).ok_or("NO_CONTROLLER")?;
+                let crate::world::Detail::Structure { yaw, .. } = body.detail else {
+                    return Err("NO_CONTROLLER");
+                };
+                let direction = Vec3::new(yaw.sin(), 0.0, yaw.cos());
+                (
+                    structure_id,
+                    self.controlled_structures[&controller].character_id,
+                    body.position,
+                    direction,
+                    body.radius,
+                )
+            } else {
+                let ship = &self.pilots.get(&controller).ok_or("NO_CONTROLLER")?.ship;
+                (ship.spec.ship_id, ship.spec.character_id, ship.position, ship.direction, ship.spec.radius)
+            };
         // The launch profile also feeds SetSpeedFraction directly, outside the ball encoder.
         let cruise_fraction = finite_or(cruise_fraction, 0.0).clamp(0.0, 1.0);
         let orbit_distance = finite_or(orbit_distance, 0.0).clamp(500.0, 5_000.0);
@@ -127,16 +142,22 @@ impl Scene {
         );
 
         // the others who see the drone are sent it as they are sent any ship; its controller is told as the reference tells it
-        let mut out: Vec<Out> =
-            self.announce_arrival(session, now).into_iter().filter(|o| o.session() != controller).collect();
+        let mut out: Vec<Out> = self
+            .announce_arrival(session, now)
+            .into_iter()
+            .filter(|o| home_structure.is_some() || o.session() != controller)
+            .collect();
         let stamp = self.next_stamp(now);
         let drone_id = self.ship_id_of(session);
         let circling = vec![
             payload::action(stamp, "Orbit", [id(drone_id), id(controller_ship), int(orbit_distance as i64)]),
             payload::action(stamp, "SetSpeedFraction", [id(drone_id), real(cruise_fraction)]),
         ];
-        let others: Vec<SessionId> =
-            self.observers_of(session).into_iter().filter(|o| *o != controller).collect();
+        let others: Vec<SessionId> = self
+            .observers_of(session)
+            .into_iter()
+            .filter(|o| home_structure.is_some() || *o != controller)
+            .collect();
         out.extend(others.into_iter().map(|other| Self::update(other, circling.clone())));
         if self.pilots.get(&controller).is_some_and(|c| c.bound)
             && let Ok(added) = payload::add_ship(stamp, &self.pilots[&session].ship, now)

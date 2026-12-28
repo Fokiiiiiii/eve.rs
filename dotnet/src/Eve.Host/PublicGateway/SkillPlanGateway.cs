@@ -15,7 +15,7 @@ internal static class SkillPlanGateway
     private const string MilestonePrefix = "eve_public.character.skill.plan.milestone.";
 
     public static IReadOnlyDictionary<string, GatewayHandler> Handlers(PgSkillPlanStore store, SkillCatalog catalog,
-        PgCharacterStore characters)
+        PgCharacterStore characters, IReadOnlySet<Guid> certifiedPlans)
     {
         var handlers = new Dictionary<string, GatewayHandler>(StringComparer.Ordinal);
 
@@ -89,7 +89,7 @@ internal static class SkillPlanGateway
             var characterId = request.CharacterId!.Value;
             var id = IdentifierField(request.Payload);
             var corporation = id == Guid.Empty ? null : (await characters.GetAsync(characterId, ct))?.CorporationId;
-            await store.SetActiveAsync(characterId, id, ct, corporation);
+            await store.SetActiveAsync(characterId, id, ct, corporation, certifiedPlans);
             return [];
         });
 
@@ -122,6 +122,24 @@ internal static class SkillPlanGateway
         });
 
         return handlers;
+    }
+
+    internal static async Task<IReadOnlySet<Guid>> LoadCertifiedPlanIdsAsync(Eve.Sde.SdeReader sde)
+    {
+        if (!await sde.HasTableAsync("skillPlans"))
+            return new HashSet<Guid>();
+
+        var rows = await sde.ReadAsync("skillPlans");
+        return rows.Where(row => row.Key > 0).Select(row => CertifiedPlanId(row.Key)).ToHashSet();
+    }
+
+    private static Guid CertifiedPlanId(long key)
+    {
+        // The client uses uuid.UUID(int=skillPlanID) for the integer SDE key.
+        Span<byte> bytes = stackalloc byte[16];
+        bytes[..8].Clear();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(bytes[8..], key);
+        return new Guid(bytes, bigEndian: true);
     }
 
     /// <summary>The uuid of the identifier in field 1 of a request (a plan or a milestone); Guid.Empty when the request names none.</summary>

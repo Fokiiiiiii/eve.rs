@@ -182,8 +182,15 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             var batch=await CandidateBatchAsync(c,tx,typeId,buying,priceLimit,venue.RegionId,time,cursor,stationId,token);
             Interlocked.Add(ref _candidateRowsLocked,batch.Count);
             var goods=buying ? await EscrowedGoodsAsync(c,tx,batch,token) : null;
+            // Biomass takes the book lock to close bids. Acquiring character locks here
+            // would reverse that order.
+            var liveBuyerIds=buying ? null : (await characters.GetLiveManyAsync(c,tx,batch
+                .Where(order => !order.Row.IsNpc && order.Wallet.OwnerId != order.Actor)
+                .Select(order => order.Actor),token,forShare:false)).Select(character => character.Id).ToHashSet();
             foreach (var order in batch)
             {
+                if (liveBuyerIds is not null && !order.Row.IsNpc && order.Wallet.OwnerId != order.Actor && !liveBuyerIds.Contains(order.Actor))
+                    continue;
                 // A sell order without its goods cannot deliver; it must not keep the buyer from the sellers behind it.
                 if (goods is not null && !order.Row.IsNpc && !HoldsGoods(order,goods.GetValueOrDefault(order.ItemId ?? 0))) continue;
                 var locationId=order.Row.Location.StationId;
@@ -676,7 +683,9 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 await save.ExecuteNonQueryAsync(token);
                 return receipt;
             }
-            if (current.State != 0 || order.Row.VolumeRemaining <= 0)
+            if (current.State != 0 || order.Row.VolumeRemaining <= 0 ||
+                order.Row.Bid && order.Wallet.OwnerId != order.Actor &&
+                (await characters.GetLiveManyAsync(c,tx,[order.Actor],token,forShare:false)).Count == 0)
                 return await Save(new(operationKey,orderId,0,0m,[],[]));
             if ((decimal)order.Row.IssuedMs+order.Row.Duration*86400000L<=time)
                 throw new MarketError("MARKET_ORDER_NOT_ACTIVE");
@@ -1031,7 +1040,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
     /// </summary>
     public async Task<int> CloseAtGoneStructureAsync(NpgsqlConnection c,NpgsqlTransaction tx,long structureId,CancellationToken token = default)
     {
-        var orders=await OpenOrdersAsync(c,tx,"station_id",structureId,token);
+        var orders=await OpenOrdersAsync(c,tx,"station_id=$1",structureId,token);
         var closed=await CloseOrphansAsync(c,tx,orders,token);
         if (ReturnFromGoneStructure is { } returnGoods)
             foreach (var owner in closed.Where(order => !order.Row.Bid).Select(order => order.SourceOwner).Distinct().Order())
@@ -1039,35 +1048,40 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
         return closed.Count;
     }
 
-    /// <summary>Closes every open order of a pilot (not those placed for the corporation), in the transaction that deletes the pilot: ISK and goods are back before they are settled.</summary>
+    /// <summary>Closes personal orders and bids delivering to the pilot inside the deletion transaction.</summary>
     public async Task<int> CloseOfDeletedPilotAsync(NpgsqlConnection c,NpgsqlTransaction tx,long characterId,CancellationToken token = default) =>
-        (await CloseOrphansAsync(c,tx,await OpenOrdersAsync(c,tx,"wallet_owner_id",characterId,token),token)).Count;
+        (await CloseOrphansAsync(c,tx,await OpenOrdersAsync(c,tx,"(wallet_owner_id=$1 OR (bid AND actor_id=$1))",characterId,token),
+            token,requireCorporateBidRefund:true)).Count;
 
-    private async Task<List<(long Id,long IssuedMs)>> OpenOrdersAsync(NpgsqlConnection c,NpgsqlTransaction tx,string column,long value,CancellationToken token)
+    private async Task<List<(long Id,long IssuedMs)>> OpenOrdersAsync(NpgsqlConnection c,NpgsqlTransaction tx,string predicate,long value,CancellationToken token)
     {
-        await using var command=Command(c,tx,$"SELECT id,issued_ms FROM {Schema}.orders WHERE {column}=$1 AND NOT is_npc AND state=0 ORDER BY id",value);
+        await using var command=Command(c,tx,$"SELECT id,issued_ms FROM {Schema}.orders WHERE {predicate} AND NOT is_npc AND state=0 ORDER BY id",value);
         await using var r=await command.ExecuteReaderAsync(token);
         var orders=new List<(long,long)>();
         while (await r.ReadAsync(token)) orders.Add((r.GetInt64(0),r.GetInt64(1)));
         return orders;
     }
 
-    private async Task<List<HeldOrder>> CloseOrphansAsync(NpgsqlConnection c,NpgsqlTransaction tx,IReadOnlyList<(long Id,long IssuedMs)> orders,CancellationToken token)
+    private async Task<List<HeldOrder>> CloseOrphansAsync(NpgsqlConnection c,NpgsqlTransaction tx,
+        IReadOnlyList<(long Id,long IssuedMs)> orders,CancellationToken token,bool requireCorporateBidRefund = false)
     {
         const string savepoint="market_orphan";
         var closed=new List<HeldOrder>();
         foreach (var (id,issued) in orders)
         {
             await tx.SaveAsync(savepoint,token);
+            var mustRefund=false;
             try
             {
                 var order=(await GetOrder(c,tx,id,false,token))!.Value.Order;
+                mustRefund=requireCorporateBidRefund && order.Row.Bid && order.Wallet.OwnerId != order.Actor;
                 if (await CloseWithinTransactionAsync(c,tx,0,id,ExpiryKey(id,issued),CloseCause.Orphaned,returnFromGone:false,token) is not null)
                     closed.Add(order);
             }
-            catch (Exception error) when (error is MarketError or MoneyLimitException)
+            catch (Exception error) when (error is MarketError { Code: "MARKET_ORDER_NOT_ACTIVE" } ||
+                !mustRefund && error is (MarketError or MoneyLimitException))
             {
-                // The order stays open with its escrow; its expiry tries again.
+                // If the order is still open, its expiry retries with the escrow intact.
                 await tx.RollbackAsync(savepoint,token);
                 OnProblem?.Invoke($"order {id} was not closed with its structure or pilot: {error.Message}");
             }

@@ -50,6 +50,19 @@ internal sealed partial class CharacterServicesComposition
                     characterId, cancellationToken: call.Cancellation);
                 return Py.Rowset(["fromID", "rank"], standings.Select(row => (PyValue)Py.Tuple(
                     new PyInt(row.Subject), new PyReal(row.Value / 10))).ToArray());
+            case "GetConstellationLPData":
+            {
+                var constellationId = PositiveMapRpcId(call.Arg(0));
+                var occupied = constellationId > 0
+                    ? await factionWarfare.OccupiedSystemsAsync(call.Cancellation)
+                    : [];
+                var rows = occupied
+                    .Where(system => system.SolarSystemId is > 0 and <= int.MaxValue &&
+                        solarSystems.Get((int)system.SolarSystemId)?.ConstellationId == constellationId)
+                    .Select(system => (PyValue)Py.Tuple(Py.Number(system.SolarSystemId), Py.Number(system.LpPool)))
+                    .ToArray();
+                return Py.Rowset(["solarSystemID", "loyaltyPoints"], rows);
+            }
             case "GetSolarSystemVisits":
                 return mapTelemetry?.ReadVisits(call.Session.CharacterId ?? 0) ?? MapTelemetryState.CharacterVisits(null);
             case "GetHistory":

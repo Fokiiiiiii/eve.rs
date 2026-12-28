@@ -288,27 +288,55 @@ public sealed partial class SpaceSessions
         }
 
         var position = await PositionOfAsync(session, pilot.ShipId, cancellationToken);
-        if (position is not { } place)
+        if (position is not { } place || place.SolarSystemId != pilot.SolarSystemId)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
+
+        double[] coordinates = [place.X, place.Y, place.Z];
+        var direction = place.Direction ?? [1d, 0d, 0d];
+        var shipType = _statics.Type(fitting.Ship.TypeId);
+        var pose = new SpaceItem(pilot.ShipId, pilot.SolarSystemId, coordinates, direction,
+            Math.Max(1d, place.Radius ?? shipType?.Attributes.GetValueOrDefault(162) ?? 0),
+            shipType?.GroupId ?? 0, 0, pilot.CharacterId, fitting.Character.CorporationId,
+            fitting.Character.AllianceId ?? 0, fitting.Character.FactionId ?? 0, long.MaxValue, Kind: SpaceItemKind.EjectedShip);
 
         var simulationFailed = false;
         PyValue? activationState = null;
         using var locationChange = session.BeginLocationChange();
         await _charges.FlushAllAsync(id).WaitAsync(cancellationToken);
+        using var hullGate = await _combatLogoffGates.AcquireAsync(pilot.ShipId, cancellationToken);
+        if (!_pilots.TryGetValue(id, out var current) || !ReferenceEquals(current, pilot))
+            throw MachoErrors.ThrowUserError("DeniedShipChanged");
         var transition = await _transitions.ExecuteAsync(
-            token => _ships.EjectAsync(pilot.CharacterId, pilot.ShipId, token),
+            token => _ships.EjectAsync(pilot.CharacterId, pilot.ShipId, token, _spaceItems is null ? null : pose),
             result => result is not null,
-            async (result, token) =>
+            async (result, _) =>
             {
                 var ejected = result!;
-                await CancelRepairsAsync(pilot, token);
-                await _charges.CloseAsync(id);
-                foreach (var moduleId in ejected.ModulesToStop)
-                    await _sim.OfflineModuleAsync(id, moduleId, token);
-                _sim.ShipChanged(
-                    id,
-                    await PilotShipSpecAsync(ejected.EjectedSnapshot, token));
-                _sim.Leave(id, LeaveWhy.Ejected);
+                var token = CancellationToken.None;
+                var abandoned = new EjectedShip(pilot.CharacterId, fitting.Character.CorporationId,
+                    ejected.Ship.TypeId, pilot.SolarSystemId, OwnerAllianceId: fitting.Character.AllianceId ?? 0,
+                    OwnerWarFactionId: fitting.Character.FactionId ?? 0);
+                _ejectedShips[ejected.Ship.Id] = abandoned;
+                try
+                {
+                    await CancelRepairsAsync(pilot, token);
+                    await _charges.CloseAsync(id);
+                    foreach (var moduleId in ejected.ModulesToStop)
+                        await _sim.OfflineModuleAsync(id, moduleId, token);
+                    _sim.ShipChanged(id, await PilotShipSpecAsync(ejected.EjectedSnapshot, token));
+                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, LeaveWhy.Ejected), token))
+                        throw new SimUnavailableException("The simulation did not accept the ejection departure.");
+                }
+                catch
+                {
+                    _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(ejected.Ship.Id, abandoned));
+                    session.Close();
+                    throw;
+                }
+                finally
+                {
+                    hullGate.Dispose();
+                }
                 if (ejected.HullCollapsed)
                 {
                     _sim.Destroy(ejected.Ship.Id,
@@ -327,8 +355,8 @@ public sealed partial class SpaceSessions
                 var refusal = await _sim.RespawnAsync(new SimRespawn(
                     id,
                     await PilotShipSpecAsync(capsule, token),
-                    [place.X, place.Y, place.Z],
-                    [1.0, 0.0, 0.0]), token);
+                    coordinates,
+                    direction), token);
                 if (refusal is not null)
                 {
                     _log?.Invoke($"the simulation did not take the capsule of character {pilot.CharacterId} after ejecting: {refusal}");
@@ -346,10 +374,6 @@ public sealed partial class SpaceSessions
                     return Task.FromResult(false);
 
                 var ejected = result!;
-                _ejectedShips[ejected.Ship.Id] = new EjectedShip(
-                    pilot.CharacterId, fitting.Character.CorporationId, ejected.Ship.TypeId, pilot.SolarSystemId,
-                    OwnerAllianceId: fitting.Character.AllianceId ?? 0,
-                    OwnerWarFactionId: fitting.Character.FactionId ?? 0);
                 EndTetherPilot(pilot);
                 pilot.End();
                 var capsulePilot = new Pilot(
@@ -457,6 +481,7 @@ public sealed partial class SpaceSessions
             || currentPilot.ShipId != currentShipId)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         if (!_ejectedShips.TryGetValue(shipId, out var abandoned)
+            || abandoned.CombatLogoff || abandoned.StructureControlSessionId is not null
             || abandoned.ShipTypeId == CharacterShips.CapsuleTypeId
             || abandoned.SolarSystemId != currentPilot.SolarSystemId)
             throw Notify("That ship is not available to board.");
@@ -484,9 +509,12 @@ public sealed partial class SpaceSessions
         PyValue? activationState = null;
         using var boardingChange = session.BeginLocationChange();
         await _charges.FlushAllAsync(id).WaitAsync(cancellationToken);
+        using var hullClaim = await _combatLogoffGates.AcquireAsync(shipId, cancellationToken);
+        if (!_ejectedShips.TryGetValue(shipId, out var available) || !ReferenceEquals(available, abandoned))
+            throw Notify("That ship is not available to board.");
         var transition = await _transitions.ExecuteAsync(
             token => _ships.BoardInSpaceAsync(
-                characterId, currentPilot.SolarSystemId, currentShipId, shipId, token),
+                characterId, currentPilot.SolarSystemId, currentShipId, shipId, abandoned.OwnerCharacterId, token, _spaceItems),
             result => result is not null,
             async (result, callerCancellation) =>
             {
@@ -512,7 +540,6 @@ public sealed partial class SpaceSessions
                     if (refusal is not null)
                         throw new InvalidOperationException(refusal);
 
-                    _ejectedShips.TryRemove(shipId, out _);
                     nextShipTypeId = fitting.Ship.TypeId;
                     activationState = new Eve.Services.Dogma.DogmaInfo(_statics).ActivationState(fitting, FileTimeNow());
                 }
@@ -521,6 +548,10 @@ public sealed partial class SpaceSessions
                     _log?.Invoke($"the simulation did not take ship {shipId} after boarding: {error.Message}");
                     simulationFailed = true;
                     session.Close();
+                }
+                finally
+                {
+                    _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(shipId, abandoned));
                 }
             },
             async (result, _) =>
@@ -571,6 +602,7 @@ public sealed partial class SpaceSessions
 
         if (transition is null || simulationFailed || activationState is null)
             throw Notify("Unable to board this ship.");
+        hullClaim.Dispose();
         await NotifyPilotEnteredSystemAsync(characterId, id, currentPilot.SolarSystemId);
         return activationState;
     }
@@ -754,6 +786,35 @@ public sealed partial class SpaceSessions
         CanSendCommand(session, code, args)
             ? _sim.QueueOneWayAsync(new SimCommand((ulong)session.SessionId, code, args), cancellationToken)
             : Task.CompletedTask;
+
+    internal async Task FollowForFleetRegroupAsync(ClientSession session, long targetShipId, CancellationToken cancellationToken)
+    {
+        const double approachRange = 50;
+        double[] follow = [targetShipId, approachRange];
+        try
+        {
+            if (!CanSendCommand(session, SimCommands.FollowBall, follow))
+                return;
+        }
+        catch (MachoWrappedException)
+        {
+            // An unavailable follower does not prevent other members from regrouping.
+            return;
+        }
+
+        var reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.FollowBall, follow, cancellationToken);
+        if (reply.Accepted)
+        {
+            try
+            {
+                await QueueCommandAsync(session, SimCommands.SetSpeedFraction, cancellationToken, 1);
+            }
+            catch (MachoWrappedException)
+            {
+                // The follower changed state while the simulation processed the approach.
+            }
+        }
+    }
 
     private bool CanSendCommand(ClientSession session, byte code, double[] args)
     {

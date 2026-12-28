@@ -56,6 +56,10 @@ public sealed partial class CharacterShips(
             ship.OwnerId == characterId && ship.LocationId == systemId && ship.Flag == InSpaceFlag;
     }
 
+    /// <summary>Reads the selected hull ID without loading fitting or inventory state.</summary>
+    public async Task<long?> SelectedShipIdAsync(long characterId, CancellationToken cancellationToken) =>
+        (await characters.GetAsync(characterId, cancellationToken).ConfigureAwait(false))?.ShipId;
+
     /// <summary>The character's active ship, or null when it has none. What the character's training has finished is settled into its skills first.</summary>
     public Task<ShipSnapshot?> LoadAsync(long characterId, CancellationToken cancellationToken = default) =>
         LoadSelectedShipAsync(characterId, null, cancellationToken);

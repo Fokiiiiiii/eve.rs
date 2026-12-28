@@ -18,7 +18,14 @@ public sealed class DynamicResourceCacheMgrTests
 
         var settings = Assert.IsType<PyDict>(await Call(service, session, "GetDynamicResourceSettings"));
         Assert.Equal(17, settings.Entries.Count);
-        Assert.Equal(new PyInt(9900), Value(settings, "autopaymentIntervalSeconds"));
+        Assert.Equal(Py.Number((double)DynamicBountyRules.MinOutput), Value(settings, "minOutput"));
+        Assert.Equal(Py.Number((double)DynamicBountyRules.MaxOutput), Value(settings, "maxOutput"));
+        Assert.Equal(Py.Number((double)DynamicBountyRules.Equilibrium), Value(settings, "equilibriumValue"));
+        Assert.Equal(new PyInt(DynamicBountyRules.TimeIntervalMs / 1000), Value(settings, "timeIntervalSeconds"));
+        Assert.Equal(Py.Number((double)EssRules.MainBankShare), Value(settings, "bountiesCut"));
+        Assert.Equal(new PyInt(EssRules.AutoPayIntervalMs / 1000), Value(settings, "autopaymentIntervalSeconds"));
+        Assert.Equal(new PyInt(EssRules.LinkDurationMs / 1000), Value(settings, "bufferTimeSeconds"));
+        Assert.Equal(new PyInt(EssRules.PulseIntervalMs / 1000), Value(settings, "reservePulseIntervalSeconds"));
         Assert.Equal(new PyReal(0.975), Value(settings, "mainBankPayRatio"));
         Assert.Equal(new PyDict([]), await Call(service, session, "GetDBSMapData"));
         Assert.Equal(new PyDict([]), await Call(service, session, "GetESSAgencyData"));

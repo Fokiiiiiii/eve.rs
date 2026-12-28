@@ -39,8 +39,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     /// <summary>A squadron that is out in space: the item it is, the character and ship that launched it, the tube it came from and the pilot to tell.</summary>
     private sealed record Launched(
-        long FighterId, int TypeId, long CharacterId, long CorporationId, long AllianceId, long WarFactionId,
-        long ShipId, int SolarSystemId, int TubeFlag, ClientSession Pilot, ulong? SquadronSession = null);
+        long FighterId, int TypeId, long CharacterId, long OwnerId, long CorporationId, long AllianceId, long WarFactionId,
+        long ShipId, int SolarSystemId, int TubeFlag, ClientSession Pilot, ulong? SquadronSession = null)
+    {
+        public bool IsStructure => OwnerId != CharacterId;
+    }
 
     /// <summary>The members of each squadron out in space now (what its abilities land per member), and the state of its ability slots.</summary>
     private readonly ConcurrentDictionary<long, int> _sizes = new();
@@ -54,9 +57,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     private readonly Func<long, ClientSession?>? _sessionOfCharacter;
     private readonly Action<ClientSession>? _requireMoveSettled;
     private readonly Action<string>? _log;
+    private readonly Func<ClientSession, FighterHostResolver?>? _structureHostOf;
+    private readonly Func<long, long, int, FighterHostResolver>? _structureRecoveryOf;
+    private readonly Func<long, ClientSession?>? _sessionOfStructure;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<long, Launched> _launched = new();
     private readonly ConcurrentDictionary<long, Launched> _recalling = new();
+    private readonly SemaphoreSlim _structureRebuildGate = new(1);
+    private readonly ConcurrentDictionary<long, (long HostId, Task Completion)> _structureLandings = new();
     /// <summary>The squadrons let go in space: their items stay there until they are scooped back or destroyed (the simulation keeps them).</summary>
     private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private sealed class Refuel(long shipId, int tubeFlag)
@@ -78,7 +86,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
 
     public SpaceFighters(ISimulation? sim, CharacterShips ships, DogmaStatic statics, Func<ClientSession, int?> solarSystemOf, Action<string>? log = null,
         Func<int, double?>? securityOf = null, Action<ClientSession>? requireMoveSettled = null,
-        Func<long, ClientSession?>? sessionOfCharacter = null, TimeProvider? timeProvider = null)
+        Func<long, ClientSession?>? sessionOfCharacter = null, TimeProvider? timeProvider = null,
+        Func<ClientSession, FighterHostResolver?>? structureHostOf = null,
+        Func<long, long, int, FighterHostResolver>? structureRecoveryOf = null, Func<long, ClientSession?>? sessionOfStructure = null)
     {
         _sim = sim;
         _timerToken = _timers.Token;
@@ -90,6 +100,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         _securityOf = securityOf;
         _sessionOfCharacter = sessionOfCharacter;
         _requireMoveSettled = requireMoveSettled;
+        _structureHostOf = structureHostOf;
+        _structureRecoveryOf = structureRecoveryOf;
+        _sessionOfStructure = sessionOfStructure;
         if (_sim is not null)
         {
             _sim.Received += OnReceived;
@@ -121,14 +134,30 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             throw MachoErrors.ThrowUserError(NoShipText);
         }
+        if (_structureHostOf?.Invoke(call.Session) is not { } resolve)
+            return await FighterStateAsync(call, characterId, shipId, characterId);
+
+        var structure = await _ships.ReadFighterHostAsync(resolve, call.Cancellation);
+        if (structure is null || structure.HostId != shipId)
+            throw MachoErrors.ThrowUserError(NoShipText);
+        if (structure.CanLaunch)
+            await RebuildStructureAsync(call.Session, structure, call.Cancellation);
+        return await _ships.WithFighterHostAsync(resolve, host => host is null || host.HostId != shipId
+            ? throw MachoErrors.ThrowUserError(NoShipText)
+            : FighterStateAsync(call, characterId, shipId, host.OwnerId), call.Cancellation);
+    }
+
+    private async ValueTask<PyValue> FighterStateAsync(ServiceCall call, long characterId, long shipId, long ownerId)
+    {
         var inTubes = (await _ships.FightersOfShipAsync(shipId, call.Cancellation))
-            .Where(i => FighterTubes.IsTube(i.Flag))
+            .Where(i => i.OwnerId == ownerId && FighterTubes.IsTube(i.Flag))
             .OrderBy(i => i.Flag)
             .ToList();
         var system = _solarSystemOf(call.Session);
         var inSpace = new List<PyValue>();
         var slotStates = new List<KeyValuePair<PyValue, PyValue>>();
-        foreach (var flight in _launched.Values.Where(s => s.CharacterId == characterId && s.ShipId == shipId && s.SolarSystemId == system)
+        foreach (var flight in _launched.Values.Where(s => s.CharacterId == characterId && s.OwnerId == ownerId && s.ShipId == shipId && s.SolarSystemId == system
+                     && (!s.IsStructure || ReferenceEquals(s.Pilot, call.Session)))
                      .OrderBy(s => s.TubeFlag))
         {
             if (!FighterTubes.IsTube(flight.TubeFlag) || !_sizes.TryGetValue(flight.FighterId, out var members)) continue;
@@ -160,12 +189,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     public async ValueTask<PyValue> LoadFightersToTubeAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
+        await FighterOwnerAsync(session, characterId, call.Cancellation);
         var tubeFlag = (int)IdOf(call.Arg(1));
         if (_launched.Values.Any(l => l.ShipId == shipId && l.TubeFlag == tubeFlag))
         {
             throw MachoErrors.ThrowUserError(StillOutText);
         }
-        var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, IdOf(call.Arg(0)), tubeFlag, call.Cancellation);
+        var move = await _ships.LoadFighterToTubeAsync(characterId, shipId, IdOf(call.Arg(0)), tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
             throw MachoErrors.ThrowUserError(MessageOf(move));
@@ -181,8 +211,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     public async ValueTask<PyValue> UnloadTubeToFighterBayAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
+        await FighterOwnerAsync(session, characterId, call.Cancellation);
         var tubeFlag = (int)IdOf(call.Arg(0));
-        var move = await _ships.UnloadTubeToBayAsync(characterId, shipId, tubeFlag, call.Cancellation);
+        var move = await _ships.UnloadTubeToBayAsync(characterId, shipId, tubeFlag, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
             throw MachoErrors.ThrowUserError(MessageOf(move));
@@ -202,11 +233,21 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     public async ValueTask<PyValue> LaunchFightersFromTubesAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
+        var structure = await AuthorizedStructureAsync(session, call.Cancellation);
+        if (structure is null)
+            return await LaunchTubesAsync(call, session, characterId, shipId, null);
+        await _structureRebuildGate.WaitAsync(call.Cancellation);
+        try { return await LaunchTubesAsync(call, session, characterId, shipId, structure); }
+        finally { _structureRebuildGate.Release(); }
+    }
+
+    private async ValueTask<PyValue> LaunchTubesAsync(ServiceCall call, ClientSession session, long characterId, long shipId, FighterHost? structure)
+    {
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var tube in IdsOf(call.Arg(0)))
         {
             var tubeFlag = (int)tube;
-            var refusal = await LaunchFromTubeAsync(session, characterId, shipId, tubeFlag, call.Cancellation);
+            var refusal = await LaunchFromTubeAsync(session, characterId, shipId, structure, tubeFlag, call.Cancellation);
             if (refusal is not null)
             {
                 entries.Add(new(new PyInt(tubeFlag), MachoErrors.UserErrorPayload(refusal)));
@@ -218,12 +259,13 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// <summary>The squadrons out in space come back to their tubes: each that the simulation takes is told RECALLING; one that is not out is refused.</summary>
     public async ValueTask<PyValue> RecallFightersToTubesAsync(ServiceCall call)
     {
-        var (session, characterId, _) = Pilot(call);
+        var (session, characterId, shipId) = Pilot(call);
+        var ownerId = await FighterOwnerAsync(session, characterId, call.Cancellation);
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         var sent = new List<long>();
         var ids = IdsOf(call.Arg(0));
         HashSet<long> local = _solarSystemOf(session) is { } system
-            ? await _ships.FightersInSpaceByIdAsync(characterId, system, ids, call.Cancellation) : [];
+            ? await _ships.FightersInSpaceByIdAsync(ownerId, shipId, system, ids, call.Cancellation) : [];
         foreach (var id in ids)
         {
             if (!local.Contains(id))
@@ -261,9 +303,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// Starts an ability slot of each squadron the pilot names (EVE.js <c>activateAbilitySlots</c>: the fighters, the slot and the target). Each is answered
     /// with what it did: nothing when it started, else the reason as a user error. The notice that it is running is queued after the answer.
     /// </summary>
-    public async ValueTask<PyValue> CmdActivateAbilitySlotsAsync(ServiceCall call)
+    public ValueTask<PyValue> CmdActivateAbilitySlotsAsync(ServiceCall call) =>
+        WithFighterControlAsync(call, (session, characterId) => ActivateAbilitySlotsAsync(call, session, characterId));
+
+    private async ValueTask<PyValue> ActivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId)
     {
-        var (session, characterId, _) = Pilot(call);
         var slot = (int)IdOf(call.Arg(1));
         // a point-targeted ability (a LaunchBomb) names a point, any other names a target (the client's ActivateAbilitySlotsAtPoint and OnTarget)
         var point = PointOf(call.Arg(2));
@@ -278,9 +322,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     }
 
     /// <summary>Stops an ability slot that is running on each squadron the pilot names; the notice that it stopped is queued after the answer.</summary>
-    public async ValueTask<PyValue> CmdDeactivateAbilitySlotsAsync(ServiceCall call)
+    public ValueTask<PyValue> CmdDeactivateAbilitySlotsAsync(ServiceCall call) =>
+        WithFighterControlAsync(call, (session, characterId) => DeactivateAbilitySlotsAsync(call, session, characterId));
+
+    private async ValueTask<PyValue> DeactivateAbilitySlotsAsync(ServiceCall call, ClientSession session, long characterId)
     {
-        var (session, characterId, _) = Pilot(call);
         var slot = (int)IdOf(call.Arg(1));
         var entries = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var id in IdsOf(call.Arg(0)))
@@ -301,7 +347,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             return NoSimulationText;
         }
-        if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.CharacterId != characterId || squadron.SquadronSession is not { } squadronSession)
+        if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.CharacterId != characterId || squadron.ShipId != ShipOf(session)
+            || squadron.IsStructure && !ReferenceEquals(squadron.Pilot, session) || squadron.SquadronSession is not { } squadronSession)
         {
             return NotInSpaceText;
         }
@@ -354,7 +401,10 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         state.Started(now, effect.DurationMs, entry.CooldownSeconds);
         ScheduleChargeUpdate(squadron, entry, state);
-        Keep(squadron);
+        if (squadron.IsStructure)
+            await _ships.SetSquadronSlotsAsync(squadron.OwnerId, squadron.FighterId, StoredSlots(squadron));
+        else
+            Keep(squadron);
         var pilot = squadron.Pilot;
         session.AfterResponse(() => pilot.SendNotification("OnFighterAbilitySlotActivated", "clientID",
             InventoryWire.Id(fighterId), new PyInt(slot), state.ChargesLeftValue is { } left ? new PyInt(left) : PyNone.Instance,
@@ -386,7 +436,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             return NoSimulationText;
         }
-        if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.CharacterId != characterId || squadron.SquadronSession is not { } squadronSession)
+        if (!_launched.TryGetValue(fighterId, out var squadron) || squadron.CharacterId != characterId || squadron.ShipId != ShipOf(session)
+            || squadron.IsStructure && !ReferenceEquals(squadron.Pilot, session) || squadron.SquadronSession is not { } squadronSession)
         {
             return NotInSpaceText;
         }
@@ -601,10 +652,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// <summary>The squadrons out in space are given the movement order: stop, orbit, follow or fly to a point.</summary>
     public async ValueTask<PyValue> ExecuteMovementCommandOnFightersAsync(ServiceCall call)
     {
-        var (session, characterId, _) = Pilot(call);
+        var (session, characterId, shipId) = Pilot(call);
+        var ownerId = await FighterOwnerAsync(session, characterId, call.Cancellation);
         var ids = IdsOf(call.Arg(0));
         var local = ids.Count > 0 && _solarSystemOf(session) is { } system
-            ? await _ships.FightersInSpaceByIdAsync(characterId, system, ids, call.Cancellation) : [];
+            ? await _ships.FightersInSpaceByIdAsync(ownerId, shipId, system, ids, call.Cancellation) : [];
         var inSpace = ids.Where(local.Contains).ToArray();
         if (inSpace.Length == 0)
         {
@@ -673,8 +725,18 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     public async ValueTask<PyValue> CmdAbandonFighterAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
+        var ownerId = await FighterOwnerAsync(session, characterId, call.Cancellation);
+        if (ownerId == characterId)
+            return await AbandonFighterAsync(call, session, characterId, ownerId, shipId);
+        await _structureRebuildGate.WaitAsync(call.Cancellation);
+        try { return await AbandonFighterAsync(call, session, characterId, ownerId, shipId); }
+        finally { _structureRebuildGate.Release(); }
+    }
+
+    private async ValueTask<PyValue> AbandonFighterAsync(ServiceCall call, ClientSession session, long characterId, long ownerId, long shipId)
+    {
         var id = IdOf(call.Arg(0));
-        if (await SquadronInSpaceAsync(session, characterId, id, call.Cancellation) is null)
+        if (await SquadronInSpaceAsync(session, ownerId, id, call.Cancellation) is null)
         {
             throw MachoErrors.ThrowUserError(NotInSpaceText);
         }
@@ -684,10 +746,16 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             throw MachoErrors.ThrowUserError(reason);
         }
-        if (_launched.TryGetValue(id, out var squadron))
+        if (ownerId != characterId)
+        {
+            await _ships.SetSquadronAbandonedAsync(ownerId, id, shipId);
+            if (_launched.TryGetValue(id, out var flight))
+                DetachStructureFighter(flight);
+        }
+        else if (_launched.TryGetValue(id, out var squadron))
             await ReleaseAsync(squadron);
         else if (!_abandoned.ContainsKey(id))
-            await _ships.SetSquadronAbandonedAsync(characterId, id, shipId);
+            await _ships.SetSquadronAbandonedAsync(ownerId, id, shipId);
         return PyBool.True;
     }
 
@@ -695,6 +763,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     public async ValueTask<PyValue> CmdScoopAbandonedFighterFromSpaceAsync(ServiceCall call)
     {
         var (session, characterId, shipId) = Pilot(call);
+        var ownerId = await FighterOwnerAsync(session, characterId, call.Cancellation);
         var flag = (int)IdOf(call.Arg(1));
         if (flag is not (CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag or CharacterShips.FighterBayFlag)
             && !FighterTubes.IsTube(flag))
@@ -714,15 +783,16 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             throw MachoErrors.ThrowUserError(NoSolarSystemText);
         }
-        if (squadron.SolarSystemId != system)
+        if (squadron.SolarSystemId != system || (squadron.IsStructure || ownerId != characterId)
+            && (squadron.ShipId != shipId || squadron.OwnerId != ownerId))
             throw MachoErrors.ThrowUserError(NotInSpaceText);
 
-        var move = await _ships.ScoopFighterAsync(characterId, shipId, id, squadron.CharacterId, system, flag, async () =>
+        var move = await _ships.ScoopFighterAsync(characterId, shipId, id, squadron.OwnerId, system, flag, async () =>
         {
             var reason = ReasonOf(await OrderAsync(session, SimFighterOrders.Scoop, 0, 0, [id], CancellationToken.None), id);
             if (reason is null || reason.Length > 0)
                 throw MachoErrors.ThrowUserError(reason ?? NoSimulationText);
-        }, call.Cancellation);
+        }, call.Cancellation, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
             if (move.Refusal == FighterMoveRefusal.BayFull && flag is CharacterShips.CargoFlag or CharacterShips.FleetHangarFlag)
@@ -743,8 +813,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
     /// Takes a squadron out of its tube and sends it out into space: the database moves it first, then the simulation launches it; a launch the simulation
     /// refuses is put back in its tube. Null when the squadron went out, else the reason it did not.
     /// </summary>
-    private async Task<string?> LaunchFromTubeAsync(ClientSession session, long characterId, long shipId, int tubeFlag, CancellationToken cancellationToken)
+    private async Task<string?> LaunchFromTubeAsync(ClientSession session, long characterId, long shipId, FighterHost? structure, int tubeFlag, CancellationToken cancellationToken)
     {
+        var ownerId = structure?.OwnerId ?? characterId;
+        if (structure is { CanLaunch: false })
+            return NoShipText;
         if (_sim is null)
         {
             return NoSimulationText;
@@ -753,10 +826,12 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             return "That is not a fighter launch tube.";
         }
-        if ((await _ships.FightersOfShipAsync(shipId, cancellationToken)).FirstOrDefault(i => i.Flag == tubeFlag) is not { } inTube)
+        if ((await _ships.FightersOfShipAsync(shipId, cancellationToken)).FirstOrDefault(i => i.Flag == tubeFlag && i.OwnerId == ownerId) is not { } inTube)
         {
             return EmptyTubeText;
         }
+        if (structure is not null && _structureLandings.TryGetValue(inTube.Id, out var landing))
+            await landing.Completion.WaitAsync(cancellationToken);
         lock (_refuelGate)
         {
             RestoreRefuel(session, inTube);
@@ -767,17 +842,18 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             return NoSolarSystemText;
         }
-        var move = await _ships.LaunchFighterFromTubeAsync(characterId, shipId, tubeFlag, system, cancellationToken);
+        var move = await _ships.LaunchFighterFromTubeAsync(characterId, shipId, tubeFlag, system, cancellationToken, _structureHostOf?.Invoke(session));
         if (!move.Accepted)
         {
             return MessageOf(move);
         }
         var squadron = move.Change!.After;
         // The inventory move is committed, so settle the launch or return the item even if the RPC disconnects.
-        var snapshot = await _ships.LoadAsync(characterId, CancellationToken.None);
+        var snapshot = structure?.Snapshot ?? await _ships.LoadAsync(characterId, CancellationToken.None);
         if (snapshot is null || _statics.Type(squadron.TypeId) is not { } type)
         {
-            await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system);
+            await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system,
+                resolveHost: RecoveryOf(session, characterId, ownerId, shipId, system));
             return NoShipText;
         }
 
@@ -786,6 +862,10 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         // its points run out, and tells the size)
         var members = SquadronMembers(squadron, type);
         var hull = FighterHull(snapshot, squadron, type, members);
+        var launching = new Launched(squadron.Id, squadron.TypeId, characterId, squadron.OwnerId,
+            character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0, shipId, system, tubeFlag, session);
+        var state = FighterFlightState.Read(squadron.CustomInfo);
+        if (structure is not null) BeginStructureFlight(launching, members);
         SimSpawnReply? reply = null;
         try
         {
@@ -797,18 +877,23 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         if (reply?.Session is null)
         {
+            if (structure is not null)
+                CancelStructureFlight(launching);
             _log?.Invoke($"fighters: the simulation did not launch fighter {squadron.Id}: {reply?.Error ?? "no answer"}");
-            await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system);
+            await _ships.TakeFighterIntoTubeAsync(characterId, shipId, squadron.Id, tubeFlag, system,
+                resolveHost: RecoveryOf(session, characterId, ownerId, shipId, system));
             return reply?.Error ?? NoSimulationText;
         }
 
-        var launched = new Launched(
-            squadron.Id, squadron.TypeId, characterId,
-            character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0,
-            shipId, system, tubeFlag, session, reply.Session);
-        _launched[squadron.Id] = launched;
-        _sizes[squadron.Id] = members;
-        var slotStates = Resume(launched, FighterFlightState.Read(squadron.CustomInfo));
+        var launched = launching with { SquadronSession = reply.Session };
+        if (structure is not null && !_launched.TryUpdate(squadron.Id, launched, launching))
+            return null;
+        if (structure is null)
+        {
+            _launched[squadron.Id] = launched;
+            _sizes[squadron.Id] = members;
+        }
+        var slotStates = Resume(launched, state);
         ShipNotifications.SendItemChange(session, move.Change!, RowOf);
         // the order of the reference: the tube is empty, the squadron is added to its controller, and the tube is in space
         session.SendNotification("OnFighterTubeContentEmpty", "clientID", new PyInt(tubeFlag));
@@ -825,13 +910,14 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             switch (message)
             {
-                case SimFighterLanded landed when _launched.TryRemove(landed.FighterId, out var squadron):
-                    _recalling.TryRemove(landed.FighterId, out _);
-                    var remaining = _sizes.GetValueOrDefault(landed.FighterId);
-                    Background(() => LandAsync(squadron, remaining), $"fighter {squadron.FighterId} landing");
+                case SimFighterLanded landed:
+                    QueueLanding(landed);
                     break;
                 case SimFighterReleased released when _launched.TryGetValue(released.FighterId, out var squadron):
-                    Background(() => ReleaseAsync(squadron), $"fighter {squadron.FighterId} release");
+                    if (!squadron.IsStructure)
+                        Background(() => ReleaseAsync(squadron), $"fighter {squadron.FighterId} release");
+                    else if ((ulong)squadron.Pilot.SessionId == released.SessionId)
+                        DetachStructureFighter(squadron);
                     break;
                 case SimFighterSize size when _launched.TryGetValue(size.FighterId, out var squadron):
                     _sizes[size.FighterId] = size.Size;
@@ -840,7 +926,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
                 // a squadron let go loses members too: its item keeps the size it has now (nobody is told, as nobody controls it)
                 case SimFighterSize size when _abandoned.TryGetValue(size.FighterId, out var abandoned):
                     _sizes[size.FighterId] = size.Size;
-                    Background(() => _ships.SetSquadronSizeAsync(abandoned.CharacterId, size.FighterId, size.Size), $"fighter {size.FighterId} size");
+                    Background(() => _ships.SetSquadronSizeAsync(abandoned.OwnerId, size.FighterId, size.Size), $"fighter {size.FighterId} size");
                     break;
                 case SimModuleEnded ended when _launched.ContainsKey(ended.ModuleId / 8) && ended.ModuleId % 8 is >= 0 and <= 7:
                     OnAbilityEnded(ended.ModuleId / 8, (int)(ended.ModuleId % 8));
@@ -857,6 +943,66 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         {
             _log?.Invoke($"fighters: a message of the simulation could not be handled: {error}");
         }
+    }
+
+    private void QueueLanding(SimFighterLanded landed)
+    {
+        var id = landed.FighterId;
+        while (_launched.TryGetValue(id, out var squadron))
+        {
+            if (squadron.IsStructure && (ulong)squadron.Pilot.SessionId != landed.SessionId)
+                return;
+            var completion = squadron.IsStructure
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            // Publish the reservation before removing the active flight so rebuild cannot spawn it again.
+            if (completion is not null && !_structureLandings.TryAdd(id, (squadron.ShipId, completion.Task)))
+                return;
+            void Settled()
+            {
+                if (completion is null) return;
+                completion.TrySetResult();
+                _structureLandings.TryRemove(new KeyValuePair<long, (long, Task)>(id, (squadron.ShipId, completion.Task)));
+            }
+            if (!_launched.TryRemove(new KeyValuePair<long, Launched>(id, squadron)))
+            {
+                Settled();
+                continue;
+            }
+            _recalling.TryRemove(id, out _);
+            var remaining = _sizes.GetValueOrDefault(id);
+            Background(async () =>
+            {
+                try { await LandAsync(squadron, remaining, Settled); }
+                finally { Settled(); }
+            }, $"fighter {id} landing");
+            return;
+        }
+    }
+
+    private void DetachStructureFighter(Launched squadron)
+    {
+        if (!_launched.TryRemove(new KeyValuePair<long, Launched>(squadron.FighterId, squadron))) return;
+        _recalling.TryRemove(squadron.FighterId, out _);
+        _abandoned[squadron.FighterId] = squadron;
+        if (squadron.SquadronSession is not null && IsCurrentPilot(squadron))
+            ReleasedTo(squadron);
+    }
+
+    private bool IsCurrentPilot(Launched flight) =>
+        !flight.IsStructure || (ShipOf(flight.Pilot) == flight.ShipId && !flight.Pilot.IsClosed
+            && (_sessionOfStructure is null || ReferenceEquals(_sessionOfStructure(flight.ShipId), flight.Pilot)));
+
+    private void BeginStructureFlight(Launched flight, int members)
+    {
+        _sizes[flight.FighterId] = members;
+        _launched[flight.FighterId] = flight;
+    }
+
+    private void CancelStructureFlight(Launched flight)
+    {
+        if (_launched.TryRemove(new KeyValuePair<long, Launched>(flight.FighterId, flight))
+            && !_abandoned.ContainsKey(flight.FighterId))
+            Forget(flight.FighterId);
     }
 
     /// <summary>The simulation lost: the squadrons out in space are no longer its (their items stay in space, as the drones' do).</summary>
@@ -896,7 +1042,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
 
     /// <summary>Keeps the squadron's state on its item, so that a restart does not refill its charges or lift its cooldowns.</summary>
     private void Keep(Launched squadron) =>
-        Background(() => _ships.SetSquadronSlotsAsync(squadron.CharacterId, squadron.FighterId, StoredSlots(squadron)), $"fighter {squadron.FighterId} state");
+        Background(() => _ships.SetSquadronSlotsAsync(squadron.OwnerId, squadron.FighterId, StoredSlots(squadron)), $"fighter {squadron.FighterId} state");
 
     /// <summary>The ability slots of a squadron as its item kept them (a cooldown that still runs is still running).</summary>
     private PyTuple Resume(Launched squadron, FighterFlightState? state)
@@ -963,6 +1109,12 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         {
             return;
         }
+        if (_structureHostOf?.Invoke(session) is { } resolver)
+        {
+            if (await _ships.ReadFighterHostAsync(resolver, CancellationToken.None) is { CanLaunch: true } structure)
+                await RebuildStructureAsync(session, structure, CancellationToken.None);
+            return;
+        }
         foreach (var squadron in await _ships.FightersInSpaceAsync(characterId, system))
         {
             if (_launched.ContainsKey(squadron.Id) || _abandoned.ContainsKey(squadron.Id))
@@ -973,10 +1125,36 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
-    private async Task RelaunchAsync(ClientSession session, long characterId, long shipId, int system, Item squadron)
+    private async Task RebuildStructureAsync(ClientSession session, FighterHost structure, CancellationToken token)
+    {
+        if (_sim is null || structure.Snapshot is not { } snapshot) return;
+        await _structureRebuildGate.WaitAsync(token);
+        try
+        {
+            await Task.WhenAll(_structureLandings.Values.Where(landing => landing.HostId == structure.HostId)
+                .Select(landing => landing.Completion)).WaitAsync(token);
+            if (ShipOf(session) != structure.HostId
+                || _sessionOfStructure is not null && !ReferenceEquals(_sessionOfStructure(structure.HostId), session))
+                return;
+            foreach (var item in await _ships.FightersInSpaceAsync(structure.OwnerId, structure.SolarSystemId, token, structure.HostId))
+            {
+                if (_launched.ContainsKey(item.Id) || _structureLandings.ContainsKey(item.Id))
+                    continue;
+                var current = await _ships.ItemAsync(item.Id, token);
+                if (current is not { Flag: CharacterShips.InSpaceFlag } || current.OwnerId != structure.OwnerId
+                    || current.LocationId != structure.SolarSystemId || FighterFlightState.Read(current.CustomInfo) is not { } flight
+                    || flight.Ship != structure.HostId || flight.Abandoned && _abandoned.ContainsKey(item.Id))
+                    continue;
+                await RelaunchAsync(session, snapshot.Character.Id, structure.HostId, structure.SolarSystemId, current, snapshot);
+            }
+        }
+        finally { _structureRebuildGate.Release(); }
+    }
+
+    private async Task RelaunchAsync(ClientSession session, long characterId, long shipId, int system, Item squadron, ShipSnapshot? structure = null)
     {
         await _statics.EnsureTypesAsync([squadron.TypeId]);
-        if (_statics.Type(squadron.TypeId) is not { } type || await _ships.LoadAsync(characterId) is not { } snapshot)
+        if (_statics.Type(squadron.TypeId) is not { } type || (structure ?? await _ships.LoadAsync(characterId)) is not { } snapshot)
         {
             return;
         }
@@ -984,25 +1162,40 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var state = FighterFlightState.Read(squadron.CustomInfo);
         var controlled = state is { Abandoned: false } && state.Ship == shipId;
         var hull = FighterHull(snapshot, squadron, type, members, controlled);
+        var tube = state?.Tube ?? 0;
+        var launching = new Launched(
+            squadron.Id, squadron.TypeId, characterId, squadron.OwnerId,
+            snapshot.Character.CorporationId, snapshot.Character.AllianceId ?? 0, snapshot.Character.FactionId ?? 0,
+            state?.Ship ?? shipId, system, tube, session);
+        var pending = structure is not null && controlled;
+        if (pending) BeginStructureFlight(launching, members);
         SimSpawnReply? reply = null;
         try
         {
             reply = await _sim!.LaunchFighterAsync(new SimLaunchFighter(SimClient.NextRequestId(), (ulong)session.SessionId, hull, type.GraphicId, 1.0, members));
         }
-        catch (SimUnavailableException error)
+        catch (Exception error) when (error is SimUnavailableException or SimDuplicateRequestException)
         {
             _log?.Invoke($"fighters: {error.Message}");
         }
         if (reply?.Session is null)
         {
+            if (pending) CancelStructureFlight(launching);
             _log?.Invoke($"fighters: fighter {squadron.Id} was not taken up again: {reply?.Error ?? "no answer"}");
             return;
         }
-        var tube = state?.Tube ?? 0;
-        var launched = new Launched(
-            squadron.Id, squadron.TypeId, characterId,
-            snapshot.Character.CorporationId, snapshot.Character.AllianceId ?? 0, snapshot.Character.FactionId ?? 0,
-            state?.Ship ?? shipId, system, tube, session, reply.Session);
+        var launched = launching with { SquadronSession = reply.Session };
+        if (pending)
+        {
+            if (_launched.TryUpdate(squadron.Id, launched, launching))
+            {
+                _abandoned.TryRemove(squadron.Id, out _);
+                var slotStates = Resume(launched, state);
+                session.SendNotification("OnFighterAddedToController", "clientID", InventoryWire.Id(squadron.Id),
+                    new PyInt(squadron.TypeId), new PyInt(tube), new PyInt(members), slotStates);
+            }
+            return;
+        }
         _sizes[squadron.Id] = members;
         if (controlled)
         {
@@ -1029,7 +1222,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         var character = snapshot.Character;
         var hull = SimShips.OfType(squadron.Id, type) with
         {
-            OwnerId = character.Id,
+            OwnerId = squadron.OwnerId,
             CorporationId = (int)character.CorporationId,
             AllianceId = (int)(character.AllianceId ?? 0),
             WarFactionId = (int)(character.FactionId ?? 0),
@@ -1058,7 +1251,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     /// <summary>A squadron out in space lost members: the item keeps the members it has, and the pilot is told the size (the reference's notice).</summary>
     private async Task ResizeAsync(Launched squadron, int size)
     {
-        if (await _ships.SetSquadronSizeAsync(squadron.CharacterId, squadron.FighterId, size).ConfigureAwait(false)
+        if (await _ships.SetSquadronSizeAsync(squadron.OwnerId, squadron.FighterId, size).ConfigureAwait(false)
             && _launched.GetValueOrDefault(squadron.FighterId) == squadron && _sizes.GetValueOrDefault(squadron.FighterId) == size)
             squadron.Pilot.SendNotification("OnInSpaceSquadronSizeChanged", "clientID", InventoryWire.Id(squadron.FighterId), new PyInt(size));
     }
@@ -1072,10 +1265,11 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         _abandoned.TryRemove(squadron.FighterId, out _);
         _recalling.TryRemove(squadron.FighterId, out _);
         Forget(squadron.FighterId);
-        if (await _ships.RemoveFighterAsync(squadron.CharacterId, squadron.FighterId).ConfigureAwait(false) is not { } removed)
+        if (await _ships.RemoveFighterAsync(squadron.OwnerId, squadron.FighterId).ConfigureAwait(false) is not { } removed)
         {
             return;
         }
+        if (!IsCurrentPilot(squadron)) return;
         await _statics.EnsureTypesAsync([removed.TypeId]).ConfigureAwait(false);
         ShipNotifications.SendItemChange(squadron.Pilot, new ItemChanged(removed with { LocationId = Junkyard }, removed.LocationId, removed.Flag, removed.Quantity), RowOf);
         // a squadron that was let go was already removed from its controller and its tube is already empty
@@ -1140,7 +1334,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
     }
 
     /// <summary>A landed squadron can launch again when its type's refuelling interval expires.</summary>
-    private async Task LandAsync(Launched squadron, int remainingMembers)
+    private async Task LandAsync(Launched squadron, int remainingMembers, Action settled)
     {
         var duration = _statics.AttributeId("fighterRefuelingTime") is { } id
             ? (long)(_statics.Type(squadron.TypeId)?.Attributes.GetValueOrDefault(id) ?? 0) : 0;
@@ -1149,7 +1343,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             lock (_refuelGate) _refuels[squadron.FighterId] = window;
         try
         {
-            await LandAndRefuelAsync(squadron, remainingMembers, window, duration);
+            await LandAndRefuelAsync(squadron, remainingMembers, window, duration, settled);
         }
         finally
         {
@@ -1159,17 +1353,19 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
     }
 
-    private async Task LandAndRefuelAsync(Launched squadron, int remainingMembers, Refuel window, long duration)
+    private async Task LandAndRefuelAsync(Launched squadron, int remainingMembers, Refuel window, long duration, Action settled)
     {
         var start = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         var timestamp = _timeProvider.GetTimestamp();
         var move = await _ships.TakeFighterIntoTubeAsync(squadron.CharacterId, squadron.ShipId, squadron.FighterId, squadron.TubeFlag,
-            squadron.SolarSystemId, remainingMembers: remainingMembers, refuelStartedMs: start, refuelUntilMs: start + duration);
+            squadron.SolarSystemId, remainingMembers: remainingMembers, refuelStartedMs: start, refuelUntilMs: start + duration,
+            resolveHost: RecoveryOf(squadron.Pilot, squadron.CharacterId, squadron.OwnerId, squadron.ShipId, squadron.SolarSystemId));
         if (!move.Accepted)
         {
             // the tube is not free, so the squadron stays out, and the pilot may recall it again
             _log?.Invoke($"fighters: fighter {squadron.FighterId} did not land: {MessageOf(move)}");
-            _launched[squadron.FighterId] = squadron;
+            if (!squadron.IsStructure)
+                _launched[squadron.FighterId] = squadron;
             return;
         }
         lock (_refuelGate)
@@ -1181,30 +1377,41 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
                 window.Timestamp = timestamp;
                 window.Duration = TimeSpan.FromMilliseconds(duration);
             }
-            var pilot = squadron.Pilot;
-            NotifyTubeState(pilot, squadron.TubeFlag, "LANDING");
-            ShipNotifications.SendItemChange(pilot, move.Change!, RowOf);
-            NotifyRemoved(squadron);
-            NotifyTubeContent(pilot, squadron.TubeFlag, move.Change!.After);
-            if (duration > 0) NotifyRefuel(pilot, squadron.TubeFlag, window);
-            else NotifyTubeState(pilot, squadron.TubeFlag, "READY");
+            if (IsCurrentPilot(squadron))
+            {
+                var pilot = squadron.Pilot;
+                NotifyTubeState(pilot, squadron.TubeFlag, "LANDING");
+                ShipNotifications.SendItemChange(pilot, move.Change!, RowOf);
+                if (!squadron.IsStructure || squadron.SquadronSession is not null)
+                    NotifyRemoved(squadron);
+                NotifyTubeContent(pilot, squadron.TubeFlag, move.Change!.After);
+                if (duration > 0) NotifyRefuel(pilot, squadron.TubeFlag, window);
+                else NotifyTubeState(pilot, squadron.TubeFlag, "READY");
+            }
         }
+        if (squadron.IsStructure)
+        {
+            _abandoned.TryRemove(squadron.FighterId, out _);
+            Forget(squadron.FighterId);
+        }
+        settled();
         if (duration > 0)
-            await FinishRefuelAsync(squadron.FighterId, squadron.CharacterId, squadron.Pilot, window);
+            await FinishRefuelAsync(squadron.FighterId, squadron.OwnerId, squadron.Pilot, window);
     }
 
-    private async Task FinishRefuelAsync(long fighterId, long characterId, ClientSession original, Refuel window)
+    private async Task FinishRefuelAsync(long fighterId, long ownerId, ClientSession original, Refuel window)
     {
         TimeSpan remaining;
         while ((remaining = window.Remaining(_timeProvider)) > TimeSpan.Zero)
             await Task.Delay(remaining, _timeProvider, _timerToken);
         _timerToken.ThrowIfCancellationRequested();
-        await _ships.ClearFighterRefuelAsync(characterId, fighterId, window.Start, window.End);
+        await _ships.ClearFighterRefuelAsync(ownerId, fighterId, window.Start, window.End);
         lock (_refuelGate)
         {
             if (_refuels.GetValueOrDefault(fighterId) != window) return;
             _refuels.Remove(fighterId);
-            var pilot = _sessionOfCharacter is null ? original : _sessionOfCharacter(characterId);
+            var pilot = ownerId != original.CharacterId ? _sessionOfStructure?.Invoke(window.ShipId) ?? original
+                : _sessionOfCharacter is not null && original.CharacterId is { } characterId ? _sessionOfCharacter(characterId) : original;
             if (window.TubeFlag is { } tube && pilot is { IsClosed: false } && ShipOf(pilot) == window.ShipId)
                 NotifyTubeState(pilot, tube, "READY");
         }
@@ -1212,7 +1419,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
 
     private async Task ReleaseAsync(Launched squadron)
     {
-        await _ships.SetSquadronAbandonedAsync(squadron.CharacterId, squadron.FighterId, squadron.ShipId);
+        await _ships.SetSquadronAbandonedAsync(squadron.OwnerId, squadron.FighterId, squadron.ShipId);
         if (!_launched.TryRemove(new KeyValuePair<long, Launched>(squadron.FighterId, squadron))) return;
         _recalling.TryRemove(squadron.FighterId, out _);
         _abandoned[squadron.FighterId] = squadron;
@@ -1287,14 +1494,15 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             : null;
 
     /// <summary>The squadron as the database has it when it is the pilot's and out in the pilot's solar system (else null).</summary>
-    private async Task<Item?> SquadronInSpaceAsync(ClientSession session, long characterId, long fighterId, CancellationToken cancellationToken)
+    private async Task<Item?> SquadronInSpaceAsync(ClientSession session, long ownerId, long fighterId, CancellationToken cancellationToken)
     {
         if (_solarSystemOf(session) is not { } system || await _ships.ItemAsync(fighterId, cancellationToken) is not { } item)
         {
             return null;
         }
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
-        return item.OwnerId == characterId && item.LocationId == system && item.Flag == CharacterShips.InSpaceFlag
+        return item.OwnerId == ownerId && item.LocationId == system && item.Flag == CharacterShips.InSpaceFlag
+            && ShipOf(session) is { } shipId && FighterFlightState.Read(item.CustomInfo)?.IsAssignedTo(shipId) == true
             && _statics.Type(item.TypeId)?.CategoryId == CharacterShips.FighterCategory
             ? item
             : null;
@@ -1309,6 +1517,28 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
         return (call.Session, characterId, shipId);
     }
+
+    private async ValueTask<PyValue> WithFighterControlAsync(ServiceCall call, Func<ClientSession, long, ValueTask<PyValue>> order)
+    {
+        var (session, characterId, _) = Pilot(call);
+        if (_structureHostOf?.Invoke(session) is not { } resolve)
+            return await order(session, characterId);
+        return await _ships.WithFighterHostAsync(resolve, host => host is null
+            ? throw MachoErrors.ThrowUserError(NoShipText) : order(session, characterId), call.Cancellation);
+    }
+
+    private async ValueTask<long> FighterOwnerAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        (await AuthorizedStructureAsync(session, cancellationToken))?.OwnerId ?? characterId;
+
+    private async ValueTask<FighterHost?> AuthorizedStructureAsync(ClientSession session, CancellationToken cancellationToken)
+    {
+        if (_structureHostOf?.Invoke(session) is not { } resolve)
+            return null;
+        return await _ships.ReadFighterHostAsync(resolve, cancellationToken) ?? throw MachoErrors.ThrowUserError(NoShipText);
+    }
+
+    private FighterHostResolver? RecoveryOf(ClientSession pilot, long characterId, long ownerId, long hostId, int system) =>
+        ownerId == characterId ? null : _structureRecoveryOf?.Invoke(hostId, ownerId, system) ?? _structureHostOf?.Invoke(pilot);
 
     private static long? ShipOf(ClientSession session) => session.GetInt("shipid");
 

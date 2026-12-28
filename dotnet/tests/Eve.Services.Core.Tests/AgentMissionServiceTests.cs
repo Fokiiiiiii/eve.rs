@@ -623,6 +623,7 @@ public sealed class AgentMissionServiceTests
         Assert.Equal(new PyInt(6000032), DictField(keywords, "objectiveDestinationID"));
         Assert.Equal(new PyInt(1500), DictField(keywords, "rewardQuantity"));
         Assert.Equal(new PyInt(93032), DictField(briefing, "Mission Title ID"));
+        Assert.Equal(new PyInt(missionId), DictField(briefing, "ContentID"));
         Assert.Equal(new PyLong(acceptedAt.ToFileTime()), DictField(briefing, "AcceptTimestamp"));
         Assert.Equal(new PyLong(expiration.ToFileTime()), DictField(briefing, "Expiration Time"));
         Assert.Equal(PyNone.Instance, DictField(briefing, "Decline Time"));
@@ -973,9 +974,23 @@ public sealed class AgentMissionServiceTests
 
         var result = Assert.IsType<PyDict>(await service.CallAsync(call));
         Assert.Equal(new PyInt(owner + 1000), DictField(result, "contentID"));
+
+        async ValueTask<PyValue> ReadContent(PyValue contentId) => await service.CallAsync(new ServiceCall
+        {
+            Method = method, Session = session, BoundObjectId = oid,
+            Args = keyword ? [] : [new PyLong(owner), contentId],
+            Kwargs = keyword ? Py.Dict(("charID", new PyLong(owner)), ("contentID", contentId)) : PyNone.Instance,
+        });
+
+        Assert.Equal(result, await ReadContent(new PyLong(owner + 1000)));
+        Assert.Equal(result, await ReadContent(new PyStr("1102")));
+        Assert.Same(PyNone.Instance, await ReadContent(new PyInt(owner + 999)));
+        Assert.Same(PyNone.Instance, await ReadContent(new PyInt(0)));
+
         sameFleet = false;
-        Assert.Equal(PyNone.Instance, await service.CallAsync(call));
-        Assert.Equal(new[] { owner }, reads);
+        Assert.Same(PyNone.Instance, await service.CallAsync(call));
+        Assert.Same(PyNone.Instance, await ReadContent(new PyLong(owner + 1000)));
+        Assert.Equal(new[] { owner, owner, owner, owner }, reads);
     }
 
     private static ValueTask<IReadOnlyList<AgentMissionAgentData>> MissionAgents(long agent) =>

@@ -698,6 +698,9 @@ private readonly Dictionary<long, ClientSession> _fleetSessions = new();
         Space.Events = Bus;
     }
 
+    /// <summary>The bus of a restarted host: it goes on with the events and cursors of <see cref="UseBusAsync"/> and has none of its subscribers.</summary>
+    public Eve.Events.EventBus RestartBus() => new(Source, new Eve.Scheduler.DurableScheduler(Source, () => Now, null, $"sc_{_suffix}"), null, $"ev_{_suffix}");
+
     /// <summary>Makes a test's own scratch schemas on this rig's source: they are dropped with the rig.</summary>
     public void KeepSchemas(params string[] schemas) => _extraSchemas.AddRange(schemas);
 

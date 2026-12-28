@@ -437,7 +437,7 @@ private sealed record ShipHoldRule(
             return new(false, "NO_TARGET", 0, 0, false, null);
         await statics.EnsureTypesAsync([asteroid.TypeId], cancellationToken);
         var type = statics.Type(asteroid.TypeId);
-        // a gas cloud yields its compressed gas, and its units are that gas's (MiningTargets)
+        // Measure the cloud's units in the gas type actually delivered by the harvester.
         var gas = type is not null && MiningTargets.IsGasCloud(statics, type);
         var yieldTypeId = gas ? (await statics.GasYieldTypeAsync(asteroid.TypeId, cancellationToken) ?? 0) : asteroid.TypeId;
         if (yieldTypeId > 0)

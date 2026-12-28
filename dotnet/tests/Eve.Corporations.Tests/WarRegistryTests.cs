@@ -456,6 +456,34 @@ public sealed class WarRegistryTests
         Assert.Equal(0m, await rig.BalanceAsync(new WalletAccount(Bystander)));
     }
 
+    [PgFact]
+    public async Task Wars_requiring_assistance_exclude_mutual_and_finished_wars()
+    {
+        await using var rig = await WarRig.CreateAsync();
+        var finish = rig.NowMs + 1_000;
+        var open = await rig.DeclareAsync(Declarer, Defender, mutual: false, openForAllies: true, finishAtMs: finish);
+        var other = await rig.DeclareAsync(Defender, Bystander, mutual: false, openForAllies: true);
+        await rig.DeclareAsync(Declarer, Bystander, mutual: true, openForAllies: true);
+        await rig.DeclareAsync(Bystander, Defender, mutual: false);
+
+        var service = rig.InfoService();
+        async Task<PyValue[]> Requests(params PyValue[] args)
+        {
+            var result = await service.GetWarsRequiringAssistance(new ServiceCall
+            {
+                Method = "GetWarsRequiringAssistance", Args = args, Session = Session(Bystander),
+            });
+            return Assert.IsType<PyList>(result).Items.Select(row => Field(row, "warID")).ToArray();
+        }
+
+        Assert.Equal(new[] { InventoryWire.Id(open), InventoryWire.Id(other) }, await Requests());
+        Assert.Equal(InventoryWire.Id(open), Assert.Single(await Requests(new PyLong(Defender))));
+
+        rig.NowMs = finish;
+        Assert.Equal(InventoryWire.Id(other), Assert.Single(await Requests()));
+        Assert.Empty(await Requests(new PyLong(Defender)));
+    }
+
     private static ClientSession Session(long corporationId, int accountKey = 1000)
     {
         var session = new ClientSession { CharacterId = corporationId + 1000 };
@@ -559,8 +587,11 @@ public sealed class WarRegistryTests
         public Task<IReadOnlyList<Eve.Corporations.PeaceTreatyRecord>> PeaceTreatiesAsync(long ownerId, long nowFiletime) =>
             new Eve.Corporations.WarNegotiationStore(_source, _schemas[3]).PeaceTreatiesForOwnerAsync(ownerId, nowFiletime);
 
+        public WarsInfoMgrService InfoService() => new(_relations, () => NowMs);
+
         /// <summary>Declares a war as the declarer does (the relation the war is kept in), with its attributes.</summary>
-        public async Task<long> DeclareAsync(long declarer, long against, bool mutual)
+        public async Task<long> DeclareAsync(long declarer, long against, bool mutual,
+            bool openForAllies = false, long? finishAtMs = null)
         {
             var filetime = Py.FileTimeFromUnixMs(NowMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
             await using var connection = await _source.OpenConnectionAsync();
@@ -570,7 +601,8 @@ public sealed class WarRegistryTests
                 timeDeclared = filetime,
                 timeStarted = filetime,
                 mutual = mutual ? 1 : 0,
-                openForAllies = 0,
+                openForAllies = openForAllies ? 1 : 0,
+                timeFinished = finishAtMs is { } finish ? Py.FileTimeFromUnixMs(finish) : (long?)null,
             }, null, default);
             await transaction.CommitAsync();
             var relation = await _relations.GetAsync("war", declarer, against);

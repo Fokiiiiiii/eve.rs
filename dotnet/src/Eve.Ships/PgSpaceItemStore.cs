@@ -12,6 +12,7 @@ public enum SpaceItemKind
     MaintenanceBayLaunchedShip = 4,
     CombatLogoffShip = 5,
     ForceField = 6,
+    EjectedShip = 7,
 }
 
 public enum ContainerAnchorState
@@ -161,6 +162,34 @@ public sealed class PgSpaceItemStore
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
+    internal async Task<bool> RemoveExpiredAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        SpaceItem current, CancellationToken cancellationToken)
+    {
+        await _wreckSalvage.DeleteAsync(connection, transaction, current.ItemId, cancellationToken);
+        await using var command = new NpgsqlCommand($"""
+            DELETE FROM {_schema}.space_items
+            WHERE item_id = $1 AND solar_system_id = $2 AND expires_at_ms = $3
+                AND kind = $4 AND group_id = $5 AND anchor_state = $6 AND moon_extraction_id = 0
+            """, connection, transaction);
+        command.Parameters.AddWithValue(current.ItemId);
+        command.Parameters.AddWithValue(current.SolarSystemId);
+        command.Parameters.AddWithValue(current.ExpiresAtMs);
+        command.Parameters.AddWithValue((int)current.Kind);
+        command.Parameters.AddWithValue(current.GroupId);
+        command.Parameters.AddWithValue((int)current.AnchorState);
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task RemoveBoardingPlaceAsync(long itemId, long characterId, CancellationToken cancellationToken)
+    {
+        await using var command = _source.CreateCommand(
+            $"DELETE FROM {_schema}.space_items WHERE item_id = $1 AND character_id = $2 AND kind = $3");
+        command.Parameters.AddWithValue(itemId);
+        command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue((int)SpaceItemKind.ActiveShip);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<SpaceItem?> GetAsync(long itemId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.space_items WHERE item_id = $1");
@@ -169,9 +198,15 @@ public sealed class PgSpaceItemStore
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;
     }
 
-    public async Task<SpaceItem?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long itemId, CancellationToken cancellationToken = default)
+    public async Task<SpaceItem?> GetAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long itemId,
+        CancellationToken cancellationToken = default, bool forUpdate = false)
     {
-        await using var command = new NpgsqlCommand($"SELECT {Columns} FROM {_schema}.space_items WHERE item_id = $1", connection, transaction);
+        // Removal takes the salvage row before the placement row, while the caller holds the inventory row.
+        if (forUpdate)
+            await _wreckSalvage.GetAsync(connection, transaction, itemId, cancellationToken);
+        var rowLock = forUpdate ? " FOR UPDATE" : "";
+        await using var command = new NpgsqlCommand(
+            $"SELECT {Columns} FROM {_schema}.space_items WHERE item_id = $1{rowLock}", connection, transaction);
         command.Parameters.Add(new NpgsqlParameter { Value = itemId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? Read(reader) : null;

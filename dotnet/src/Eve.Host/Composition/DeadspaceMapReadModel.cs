@@ -10,12 +10,13 @@ internal sealed class DeadspaceMapReadModel(
     Func<int, CancellationToken, Task<IReadOnlyList<SiteRecord>>> readSites,
     SiteTemplates templates,
     ProbeScanWarpAuthority scans,
-    Func<long> now)
+    Func<long> now,
+    Func<CancellationToken, ValueTask<DungeonEditorCatalog>> readDungeonCatalog)
 {
     private const int SiteRefreshMs = 5_000;
     private readonly Dictionary<int, (long Until, Task<IReadOnlyList<SiteRecord>> Rows)> _siteCache = [];
 
-    public async ValueTask<PyValue> ComplexesAsync(ClientSession session, CancellationToken token)
+    public async ValueTask<PyValue> ComplexesAsync(ClientSession session, string language, CancellationToken token)
     {
         if (session.CharacterId is not > 0)
             return PyNone.Instance;
@@ -24,6 +25,7 @@ internal sealed class DeadspaceMapReadModel(
         if (currentSystem is > 0 and <= int.MaxValue)
             systems.Add((int)currentSystem);
 
+        DungeonEditorCatalog? catalog = null;
         var result = new List<PyValue>();
         foreach (var system in systems.Where(id => MapTelemetryState.IsPublicSystem(id)).Order())
         {
@@ -34,9 +36,14 @@ internal sealed class DeadspaceMapReadModel(
                     (site.IsAnomaly ? system != currentSystem :
                         !scans.KnowsSignature(session, system, site.Code, site.InstanceId, site.Position)) ||
                     templates.ById(site.TemplateId) is not { IsWormhole: false, Family: "combat", Rating: >= 1 and <= 10 } template ||
-                    template.DungeonId <= 0 || template.Name.Length == 0)
+                    template.DungeonId <= 0)
                     continue;
-                result.Add(Row(system, template.DungeonId, new PyInt(template.Rating.Value), template.Name));
+
+                catalog ??= await readDungeonCatalog(token);
+                var dungeon = catalog.Dungeons.FirstOrDefault(dungeon => dungeon.DungeonId == template.DungeonId);
+                var name = DungeonName(dungeon, language) ?? template.Name;
+                if (!string.IsNullOrWhiteSpace(name))
+                    result.Add(Row(system, template.DungeonId, new PyInt(template.Rating.Value), name));
             }
         }
         return Rows(result);
@@ -58,10 +65,9 @@ internal sealed class DeadspaceMapReadModel(
     }
 
     internal static PyValue Agents(IReadOnlyList<AgentMissionAgentData> agents, DungeonEditorCatalog catalog,
-        Func<AgentMissionAgentData, string?>? localizedAgentName = null)
+        string language, Func<AgentMissionAgentData, string?> localizedAgentName)
     {
-        var names = catalog.Dungeons.Where(dungeon => !string.IsNullOrWhiteSpace(dungeon.DungeonName))
-            .ToDictionary(dungeon => dungeon.DungeonId, dungeon => dungeon.DungeonName);
+        var dungeons = catalog.Dungeons.ToDictionary(dungeon => dungeon.DungeonId);
         var rows = agents.Where(agent => agent.IsInSpace && agent.DungeonId is > 0 &&
                 agent.SolarSystemId is { } system && MapTelemetryState.IsPublicSystem(system))
             .GroupBy(agent => (System: agent.SolarSystemId!.Value, Dungeon: agent.DungeonId!.Value))
@@ -69,13 +75,25 @@ internal sealed class DeadspaceMapReadModel(
         var result = new List<PyValue>();
         foreach (var group in rows)
         {
-            var name = names.GetValueOrDefault(group.Key.Dungeon)
-                ?? group.Select(agent => localizedAgentName?.Invoke(agent) ?? agent.AgentName)
+            var name = DungeonName(dungeons.GetValueOrDefault(group.Key.Dungeon), language)
+                ?? group.Select(agent =>
+                {
+                    var localized = localizedAgentName(agent);
+                    return string.IsNullOrWhiteSpace(localized) ? agent.AgentName : localized;
+                })
                     .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
             if (name is not null)
                 result.Add(Row(group.Key.System, group.Key.Dungeon, PyNone.Instance, name));
         }
         return Rows(result);
+    }
+
+    private static string? DungeonName(DungeonEditorDungeon? dungeon, string language)
+    {
+        if (dungeon is null)
+            return null;
+        return dungeon.LocalizedNames.GetValueOrDefault(language)
+            ?? (string.IsNullOrWhiteSpace(dungeon.DungeonName) ? null : dungeon.DungeonName);
     }
 
     private static PyValue Row(long system, long dungeon, PyValue difficulty, string name) =>

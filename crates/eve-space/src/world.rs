@@ -86,6 +86,7 @@ pub enum Detail {
         /// The moon the Standup Moon Drill aims at, zero when no refinery profile exists.
         closest_moon_id: i64,
         jump_bridge_destination: i32,
+        yaw: f64,
         /// The dynamic slim-item fields the host set (`SetSlimField`), by name.
         slim_fields: std::collections::BTreeMap<String, crate::link::SlimValue>,
     },

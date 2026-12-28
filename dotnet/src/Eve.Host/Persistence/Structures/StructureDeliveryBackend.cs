@@ -119,13 +119,18 @@ public sealed class StructureDeliveryBackend(
             if (structure is not null) await dogma.EnsureTypesAsync([structure.TypeId], call.Cancellation);
             if (SizeOf(structure) is not { } size || size == StructureSize.Flex)
                 throw Notify("That structure cannot accept personal deliveries.");
-            var locked = await LockItemsAsync(connection, transaction, ids, call.Cancellation);
+            // Only hangar roots may participate in the batch. Lock their descendants through each root.
+            var candidates = await items.GetManyAsync(connection, transaction, ids, forUpdate: false, call.Cancellation);
+            var rootIds = candidates.Where(item => item.OwnerId == characterID && item.LocationId == structureID &&
+                item.Flag == ItemFlags.Hangar).Select(item => item.Id).ToArray();
+            var locked = await LockItemsAsync(connection, transaction, rootIds, call.Cancellation);
             RequireDocked(call, characterID, structureID);
             foreach (var id in ids)
             {
                 if (!locked.TryGetValue(id, out var item) || !ValidItem(item) ||
                     item.OwnerId != characterID || item.LocationId != structureID || item.Flag != ItemFlags.Hangar)
                     continue;
+                await items.TransferOwnedContentsAsync(connection, transaction, item, recipientCharacterID, call.Cancellation);
                 changes.Add(await MoveAsync(connection, transaction, item, characterID,
                     recipientCharacterID, structureID, DeliveriesFlag, call.Cancellation));
             }

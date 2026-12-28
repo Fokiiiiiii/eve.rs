@@ -530,7 +530,8 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
     {
         if (corporationId <= 0 || await GetAsync(connection,tx,corporationId,true,token) is null) return;
         if (actorId is { } actor && !await CanViewVotesAsync(connection,tx,corporationId,actor,token)) return;
-        var now = checked(VoteFiletimeEpoch + _now() * 10_000L);
+        var nowMs = _now();
+        var now = checked(VoteFiletimeEpoch + nowMs * 10_000L);
         var due = new List<(long Id,int Type,long Creator,long? Parameter,long? Parameter1,long? Parameter2,int OptionCount)>();
         await using (var command = Command(connection,tx,$"""
             SELECT v.id,v.vote_type,v.creator_id,v.parameter,v.parameter1,v.parameter2,v.option_count
@@ -621,6 +622,7 @@ private Task<bool> ResolveExpiredVotesAsync(long corporationId,CancellationToken
                             """,corporationId,creatorId,oldCeoId,CorporationRoles.Director))
                             if (await director.ExecuteNonQueryAsync(token) == 0)
                                 throw new CorporationError("CORPORATION_MEMBER_NOT_FOUND");
+                        await RecordCeoTransitionAsync(connection,tx,corporationId,oldCeoId,creatorId,nowMs,token);
                         await DeleteVoteMemberRoleSnapshotAsync(connection,tx,voteId,oldCeoId,token);
                         var formerAfter = await MemberAsync(connection,tx,oldCeoId,token);
                         var formerBefore = formerAfter is null ? null : formerAfter with { Masks=oldMasks,TitleMask=oldTitleMask };

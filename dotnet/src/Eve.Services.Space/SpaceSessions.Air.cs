@@ -125,7 +125,7 @@ public sealed partial class SpaceSessions
         if (from is not { } a || to is not { } b || a.SolarSystemId != b.SolarSystemId ||
             Math.Pow(a.X - b.X, 2) + Math.Pow(a.Y - b.Y, 2) + Math.Pow(a.Z - b.Z, 2) > 6500d * 6500d)
             throw MachoErrors.ThrowUserError("GenericTooFarAway");
-        if (await _ships.BoardInSpaceAsync(pilot.CharacterId, pilot.SolarSystemId, current, hull, ct) is null)
+        if (await _ships.BoardInSpaceAsync(pilot.CharacterId, pilot.SolarSystemId, current, hull, pilot.CharacterId, ct) is null)
             throw MachoErrors.ThrowUserError("DeniedShipChanged");
         try
         {

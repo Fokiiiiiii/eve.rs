@@ -4768,6 +4768,66 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     }
 
     [PgFact]
+    public async Task Account_plex_remains_withdrawable_after_biomass_and_restart()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var depositor = await rig.CreateCharacterAsync();
+        var recipient = await rig.CreateCharacterAsync();
+        await rig.Characters.SetCorporationAsync(depositor, await rig.FirstNpcCorporationIdAsync());
+        await rig.FundAsync(depositor, 0);
+        await rig.FundAsync(recipient, 0);
+        var stack = await PutItemAsync(rig, depositor, 44992, rig.Station, ItemFlags.Hangar, 100, singleton: false);
+
+        Task<PyValue> Transfer(long character, string method, int callId, params PyValue[] args)
+        {
+            var inventory = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+            var session = new ClientSession { CharacterId = character, UserId = 1, SessionId = 202 };
+            session.Set("stationid", new PyLong(rig.Station));
+            return inventory.CallAsync(new ServiceCall
+            {
+                Method = method, Args = args, Session = session, CallId = new PyInt(callId),
+            }).AsTask();
+        }
+
+        Task<PyValue> Withdraw(long character, int callId) =>
+            Transfer(character, "WithdrawPlexFromVault", callId, new PyInt(100), new PyLong(rig.Station),
+                new PyStr("VaultToInventory"), new PyInt(ItemFlags.Hangar), PyNone.Instance);
+
+        var deposit = Assert.IsType<PyStr>(await Transfer(depositor, "DepositPlexToVault", 10,
+            new PyLong(rig.Station), new PyLong(stack), new PyInt(100), new PyStr("InventoryToVault")));
+        await DeleteCharacterNowAsync(rig, depositor);
+        await rig.RestartAsync();
+        Assert.Equal(recipient, Assert.Single(await rig.Characters.ForAccountAsync(1)).Id);
+
+        const string balanceRequest = "eve_public.plex.vault.api.BalanceRequest";
+        var answer = await rig.Gateway.Handlers[balanceRequest](
+            new Eve.Host.PublicGateway.GatewayRequest([], balanceRequest, [], null) { AuthenticatedAccountId = 1 },
+            CancellationToken.None);
+        Assert.Equal(200u, answer.StatusCode);
+        var currency = Eve.Host.PublicGateway.ProtoReader.Fields(answer.Payload).Single(f => f.Number == 1).Bytes;
+        Assert.Equal(20_000UL, Eve.Host.PublicGateway.ProtoReader.Fields(currency).Single(f => f.Number == 1).Scalar);
+
+        await Withdraw(depositor, 11);
+        var withdrawal = Assert.IsType<PyStr>(await Withdraw(recipient, 12));
+        var wallet = new PgWalletStore(rig.Source, rig.WalletSchema);
+        var logIds = await wallet.ReadPlexLogIdsAsync(1);
+        Assert.Equal(2, logIds.Count);
+        Assert.Equal((100L, 100L), await ReadEntryAsync(deposit));
+        Assert.Equal((-100L, 0L), await ReadEntryAsync(withdrawal));
+        Assert.Equal(0L, await wallet.ReadPlexVaultBalanceAsync([depositor, recipient]));
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
+        var delivered = Assert.Single(await items.InLocationAsync(rig.Station, recipient), item => item.TypeId == 44992);
+        Assert.Equal(100L, delivered.Quantity);
+
+        async Task<(long Amount, long ResultingBalance)> ReadEntryAsync(PyStr receipt)
+        {
+            var id = long.Parse(receipt.Value, System.Globalization.CultureInfo.InvariantCulture);
+            var entry = Assert.IsType<PlexVaultEntry>(await wallet.ReadPlexLogAsync(1, id));
+            return (entry.Amount, entry.ResultingBalance);
+        }
+    }
+
+    [PgFact]
     public async Task Clear_charges_requires_gml_and_removes_only_the_bound_slots_charge()
     {
         await using var rig = await CharacterHostRig.CreateAsync();

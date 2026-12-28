@@ -19,9 +19,18 @@ public sealed partial class CorpMgrService(
     IReadOnlyDictionary<long, long>? npcCharacterCorporations = null,
     Func<long,CancellationToken,ValueTask<bool>>? readWarEligibility = null)
 {
-    private async Task<Corporation?> Resolve(ServiceCall call) =>
-        await store.GetAsync(call.Arg(0) is PyInt id && id.Value > 0 ? id.Value :
-            call.Session.CharacterId is { } character ? (await characters.GetAsync(character,call.Cancellation))?.CorporationId ?? 0 : 0,call.Cancellation);
+    private async Task<Corporation?> Resolve(ServiceCall call)
+    {
+        var corporationId = call.Arg(0) switch
+        {
+            PyInt id when id.Value > 0 => id.Value,
+            PyLong id when id.Value > 0 => id.Value,
+            _ => 0,
+        };
+        if (corporationId == 0 && call.Session.CharacterId is { } characterId)
+            corporationId = (await characters.GetAsync(characterId, call.Cancellation))?.CorporationId ?? 0;
+        return await store.GetAsync(corporationId, call.Cancellation);
+    }
     [Method("GetPublicInfo")]
     public async ValueTask<PyValue> GetPublicInfo(ServiceCall call) => await Resolve(call) is { } c
         ? CorporationWire.PublicInfo(c,await store.MemberCountAsync(c.Id,call.Cancellation),

@@ -1022,6 +1022,13 @@ pub(crate) struct PendingUpdate {
 }
 
 impl Running {
+    fn waiting_for_host(&self) -> bool {
+        self.pending_structure_damage.is_some()
+            || self.pending_work.is_some()
+            || self.pending_remote_repair.is_some()
+            || self.pending_reload
+    }
+
     pub(crate) fn telemetry_rounds(&self) -> Option<i64> {
         self.rounds
     }
@@ -1106,6 +1113,14 @@ impl Modules {
     /// The effects that run, with the moment the cycle each is in began.
     pub(crate) fn running_effects(&self) -> impl Iterator<Item = (&Effect, i64)> {
         self.running.iter().map(|run| (&run.effect, run.cycle_start))
+    }
+
+    /// Cycles still scheduled to end, excluding modules parked on a Host response.
+    pub(crate) fn timed_cycle_effects(&self) -> impl Iterator<Item = (&Effect, i64)> {
+        self.running
+            .iter()
+            .filter(|run| !run.waiting_for_host() && !matches!(run.effect.action, Some(Action::Cloak { .. })))
+            .map(|run| (&run.effect, run.cycle_start))
     }
 
     pub(crate) fn blocks_jump(&self, ship_id: i64) -> bool {

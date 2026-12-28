@@ -31,6 +31,57 @@ public sealed class ShipScoopingHostTests
         Assert.Equal("OnItemChange", Assert.Single(Events.Of(session)).Name);
     }
 
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_loaded_container_scooped_before_expiry_keeps_its_contents(bool restore)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, _, can, cargo, system, owner, ship) = await MakeSpaceCanAsync(rig, withCargo: true, shipTypeId: 28606);
+        rig.Now = (await rig.SpaceItems.GetAsync(can))!.ExpiresAtMs;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var scooping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commitScoop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scoop = rig.Ships.ScoopSpaceItemToShipHoldAsync(owner, ship, system, can, CharacterShips.CargoFlag,
+            rig.SpaceItems, removeFromScene: async token =>
+            {
+                scooping.SetResult();
+                await commitScoop.Task.WaitAsync(token);
+                return true;
+            }, cancellationToken: timeout.Token);
+        Task expiry = Task.CompletedTask;
+        try
+        {
+            await scooping.Task.WaitAsync(timeout.Token);
+            expiry = restore ? rig.Containers.RestoreAsync(system) : rig.Containers.ExpireDueAsync(rig.Now, timeout.Token);
+
+            // Expiry has read the old placement once it is waiting on the scoop's inventory lock.
+            await using var waiting = rig.Source.CreateCommand("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE wait_event_type = 'Lock' AND query LIKE $1
+                )
+                """);
+            waiting.Parameters.AddWithValue($"%FROM {rig.InventorySchema}.items WHERE id=$1 FOR UPDATE%");
+            while (!(bool)(await waiting.ExecuteScalarAsync(timeout.Token))!)
+                await Task.Delay(10, timeout.Token);
+        }
+        finally
+        {
+            commitScoop.SetResult();
+            await Task.WhenAll(scoop, expiry);
+        }
+
+        Assert.IsType<ShipChanged>(await scoop);
+        var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(can));
+        Assert.Equal((owner, ship, CharacterShips.CargoFlag), (recovered.OwnerId, recovered.LocationId, recovered.Flag));
+        var contents = Assert.Single(await rig.Items.InContainerAsync(can));
+        Assert.Equal((cargo, owner, 5L), (contents.Id, contents.OwnerId, contents.Quantity));
+        Assert.Null(await rig.SpaceItems.GetAsync(can));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimRemoveWreck>(), message => message.WreckId == can);
+    }
+
     [PgFact]
     public async Task Scoop_returns_the_client_typed_range_error_without_mutating_a_distant_target()
     {
@@ -402,8 +453,21 @@ public sealed class ShipScoopingHostTests
             [new PyLong(depotId), new PyInt(0)]));
         var cargo = Eve.Services.Py.Dict(("flag", new PyInt(CharacterShips.CargoFlag)));
         var inv = await OpenInventory();
-        Assert.Equal(newContentId, Events.Number(await rig.InventoryCallAsync(session, "Add", inv,
-            [new PyLong(newContentId), new PyLong(shipId)], cargo)));
+        var added = await rig.InventoryCallAsync(session, "Add", inv, [new PyLong(newContentId), new PyLong(shipId)], cargo);
+        if (kind == "mobile_tractor_unit")
+        {
+            // A pilot cannot put cargo into a tractor unit: it fills its hold with what it collects.
+            Assert.Same(PyNone.Instance, added);
+            Assert.Equal(shipId, (await rig.Items.GetAsync(newContentId))!.LocationId);
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await rig.Items.MoveAsync(connection, transaction, newContentId, depotId, CharacterShips.CargoFlag);
+            await transaction.CommitAsync();
+        }
+        else
+        {
+            Assert.Equal(newContentId, Events.Number(added));
+        }
         Assert.Equal(CharacterShips.CargoFlag, (await rig.Items.GetAsync(newContentId))!.Flag);
         var rows = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", await OpenInventory(), [], cargo));
         Assert.Equal(new[] { contentId, newContentId }.Order(),

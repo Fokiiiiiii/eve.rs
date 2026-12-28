@@ -26,7 +26,7 @@ use crate::payload;
 use crate::scene::{Out, Scene, SessionId, TICKS_PER_SECOND};
 use crate::visibility::{Presence, can_see};
 use crate::weapons::{Aggression, Kinematics, MISSILE_RANGE_GRACE};
-use crate::wire::{id, int, list, text, tuple, word};
+use crate::wire::{id, int, list, tuple, word};
 
 /// The id of the first missile a scene makes (the reference's runtime ids; the first one recorded is `4200000000000000`).
 pub const MISSILE_ID_BASE: i64 = 4_200_000_000_000_000;
@@ -298,7 +298,7 @@ impl MissileEntity {
             ("itemID", id(self.id)),
             ("typeID", int(i64::from(self.spec.charge_type_id))),
             ("ownerID", id(self.shooter.owner_id)),
-            ("name", text(self.spec.name.clone())),
+            ("name", crate::wire::slim_name(self.spec.name.clone())),
             ("groupID", int(i64::from(self.spec.group_id))),
             ("categoryID", int(i64::from(CHARGE_CATEGORY))),
             ("sourceShipID", id(self.shooter.ship_id)),

@@ -3,7 +3,7 @@ using Eve.Dogma;
 namespace Eve.Ships;
 
 /// <summary>
-/// What a mining cycle can take: an asteroid (its ore or ice) or a harvestable gas cloud (its compressed gas, CCP's Harvestable Cloud group). One rule for the
+/// What a mining cycle can take: an asteroid (its ore or ice) or a harvestable gas cloud (CCP's Harvestable Cloud group). One rule for the
 /// drone and the module cycle, the target checks and the spawn of the belt.
 /// </summary>
 public static class MiningTargets

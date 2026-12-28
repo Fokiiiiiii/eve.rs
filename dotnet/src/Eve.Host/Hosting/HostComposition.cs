@@ -202,10 +202,11 @@ internal static class HostComposition
                 raffleStore.RegisterScheduler(foundations.Scheduler);
                 await raffleStore.ScheduleExistingAsync();
             }
-            var contractExpiryJobs = new Eve.Host.Persistence.ContractExpiryJobs(source, contractItems, contractWallets,
+            var contractCustodyItems = new PgItemStore(source, inventorySchema);
+            var contractExpiryJobs = new Eve.Host.Persistence.ContractExpiryJobs(source, contractCustodyItems, contractWallets,
                 foundations.Scheduler, contractSchema, foundations.Events);
             contractExpiryJobs.Register();
-            var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractItems, contractWallets,
+            var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractCustodyItems, contractWallets,
                 clock, contractSchema, contractExpiryJobs, foundations.Events,
                 new Eve.Corporations.CorporationOfficeStore(source, Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema)),
                 hangarAccess: HostInventoryServiceFactory.HangarAccessOf(contractCorporations), characters: contractCharacters);
@@ -237,7 +238,7 @@ internal static class HostComposition
                 receiveModGame: game => modGame = game,
                 raffles: raffleProxyStore, configuredGmAccounts: configuredGmAccounts,
                 receiveSkyhookGateway: value => skyhookGateway = value, shipLogos: shipLogos, catalogs: settings.Catalogs,
-                milestoneElapsedMs: clockOverride);
+                milestoneElapsedMs: clockOverride, contractInventory: contractCustodyItems);
             if (characterSessions is not null && raffleProxyStore is { } composedRaffleStore)
             {
                 composedRaffleStore.SetCharacterSessions(characterSessions);
@@ -412,7 +413,10 @@ internal static class HostComposition
                 .ToDictionary(type => type.Name, type => type.TypeId, StringComparer.Ordinal);
             var skinrSkills = new Eve.Skills.PgSkillStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema));
             var skillCatalog = settings.Catalogs?.Loaded(clientBuild)?.Skills ?? await Eve.Skills.SkillCatalog.LoadAsync(sde);
-            foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(new Eve.Skills.PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema)), skillCatalog, contractCharacters))
+            var certifiedPlans = await PublicGateway.SkillPlanGateway.LoadCertifiedPlanIdsAsync(sde);
+            foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(
+                new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema)),
+                skillCatalog, contractCharacters, certifiedPlans))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.CorporationSkillPlanGateway.Handlers(
                 new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema), corporationPlans: true),
@@ -444,11 +448,9 @@ internal static class HostComposition
             var skinrSessions = characterSessions ?? new CharacterSessions();
             // The login token names an account; character requests may only act for its members.
             var gatewayCharacters = new Eve.Characters.PgCharacterStore(source, Env("EVE_CHARACTERS_SCHEMA", Eve.Characters.PgCharacterStore.DefaultSchema));
-            async Task<long[]> PlexOwners(long account, CancellationToken token) =>
-                (await gatewayCharacters.ForAccountAsync(checked((int)account), token)).Select(character => character.Id).ToArray();
             var skinrGateway = new PublicGateway.ShipSkinrSequencingGateway(source, skinrStore, skinrCatalog,
                 skinrSkills, skinrSkillTypeIds, contractItems, Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema),
-                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, gatewayCharacters.IdsForAccountAsync,
+                skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, gatewayCharacters.PlexOwnerIdsAsync,
                 (character, token) => space is not null && skinrSessions.Of(character) is { } session
                     ? space.VisibleShipIdsAsync(session, token)
                     : Task.FromResult<IReadOnlyList<long>>([]));
@@ -480,7 +482,7 @@ internal static class HostComposition
             foreach (var (name, handler) in localChat.Handlers())
                 gateway[name] = handler;
             gateway["eve_public.plex.vault.api.BalanceRequest"] = PublicGateway.ClientReadGateway.PlexBalance(async (account, token) =>
-                await skinrWallets.ReadPlexVaultBalanceAsync(await PlexOwners(account, token), token));
+                await skinrWallets.ReadPlexVaultBalanceAsync(await gatewayCharacters.PlexOwnerIdsAsync(checked((int)account), token), token));
             foreach (var (name, handler) in PublicGateway.PlexVaultGateway.HistoryHandlers(skinrWallets))
                 gateway[name] = handler;
             var authority = new PublicGateway.GatewayAuthority(

@@ -58,6 +58,32 @@ public class ItemMutationStoreTests : IAsyncLifetime
         BitConverter.DoubleToInt64Bits(expected) == BitConverter.DoubleToInt64Bits(actual);
 
     [PgFact]
+    public async Task Secure_audit_log_uses_the_row_id_to_break_date_ties()
+    {
+        var source = Source();
+        var schema = NewSchema();
+        await PgItemStore.MigrateAsync(source, schema);
+        var store = new PgItemStore(source, schema);
+        const long container = 1000;
+        const long date = 1_800_000_000_000;
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        foreach (var time in new[] { date + 1, date, date, date, date - 1 })
+        {
+            await store.AppendSecureLogAsync(connection, transaction, container,
+                new SecureContainerLog(0, time, 60015249, 60015249, ItemFlags.Hangar, Character, 5, 1, 0, true), default);
+        }
+        var all = await store.ReadSecureLogAsync(connection, transaction, container, null, 1, true, default);
+        Assert.Equal(5, all.Count);
+        var cursor = all[2].Id;
+
+        var next = await store.ReadSecureLogAsync(connection, transaction, container, date, cursor, true, default);
+        var previous = await store.ReadSecureLogAsync(connection, transaction, container, date, cursor, false, default);
+        Assert.Equal(new[] { all[0].Id, all[3].Id }, next.Select(row => row.Id));
+        Assert.Equal(new[] { all[4].Id, all[1].Id }, previous.Select(row => row.Id));
+    }
+
+    [PgFact]
     public async Task Multiple_inventory_roots_read_once_in_requested_order_and_exclude_other_owners()
     {
         var source = Source();

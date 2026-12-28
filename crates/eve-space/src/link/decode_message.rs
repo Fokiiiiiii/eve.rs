@@ -1874,7 +1874,8 @@ impl Message {
                 let modules = read_structure_modules(&mut r)?;
                 let closest_moon_id = r.i64()?;
                 let jump_bridge_destination = r.i32()?;
-                if !(radius.is_finite() && radius >= 0.0)
+                let yaw = r.f64()?;
+                if !(yaw.is_finite() && radius.is_finite() && radius >= 0.0)
                     || structure_id <= 0
                     || solar_system_id <= 0
                     || type_id <= 0
@@ -1904,6 +1905,7 @@ impl Message {
                     modules,
                     closest_moon_id,
                     jump_bridge_destination,
+                    yaw,
                     condition: if matches!(r.data.len(), 0 | CHECKPOINT_BYTES) {
                         None
                     } else {

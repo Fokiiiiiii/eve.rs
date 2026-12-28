@@ -51,7 +51,8 @@ public sealed partial class SpaceSessions
                 type.TypeId,
                 solarSystemId,
                 OwnerAllianceId: owner.AllianceId ?? 0,
-                OwnerWarFactionId: owner.FactionId ?? 0);
+                OwnerWarFactionId: owner.FactionId ?? 0,
+                SpawnedHull: true);
         }
         return true;
     }

@@ -348,6 +348,26 @@ public sealed partial class PgItemStore
         return items;
     }
 
+    /// <summary>Transfers the former owner's contents of a locked item without changing their compartments.</summary>
+    public async Task TransferOwnedContentsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item root, long ownerId, CancellationToken cancellationToken)
+    {
+        if (!root.Singleton || root.OwnerId == ownerId)
+            return;
+
+        var tree = await TreeAsync(connection, transaction, root.Id, cancellationToken);
+        var ownedParents = new HashSet<long> { root.Id };
+        await using var secureWrite = AuthorizeServerSecureContainerItems(connection, transaction);
+        foreach (var child in tree)
+        {
+            if (child.Id != root.Id && child.OwnerId == root.OwnerId && ownedParents.Contains(child.LocationId))
+            {
+                await MoveToOwnerAsync(connection, transaction, child.Id, ownerId, child.LocationId, child.Flag, cancellationToken);
+                ownedParents.Add(child.Id);
+            }
+        }
+    }
+
     public async Task MoveToOwnerAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long id, long ownerId, long locationId, int flag, CancellationToken cancellationToken = default)
     {
         var item = await LockAndGetAsync(connection, transaction, id, cancellationToken);

@@ -540,6 +540,22 @@ public sealed partial class CorporationStore
         new Migration("026_freelance_delivery_item_change", """
             ALTER TABLE project_deliveries ADD COLUMN item_type_id integer, ADD COLUMN previous_quantity bigint;
             """),
+        // Archived applications predating invitation IDs cannot be reliably distinguished from invitations.
+        new Migration("027_member_audit", """
+            ALTER TABLE applications ADD COLUMN submitted_by_applicant boolean NOT NULL DEFAULT false;
+            UPDATE applications SET submitted_by_applicant=true
+                WHERE NOT archived AND invitation_id IS NULL AND status IN (0,1,5,6);
+
+            CREATE TABLE ceo_transitions (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                corporation_id bigint NOT NULL REFERENCES corporations(id),
+                former_ceo_id bigint NOT NULL,
+                new_ceo_id bigint NOT NULL CHECK (new_ceo_id <> former_ceo_id),
+                changed_ms bigint NOT NULL
+            );
+            CREATE INDEX ceo_transitions_former ON ceo_transitions(corporation_id, former_ceo_id, changed_ms);
+            CREATE INDEX ceo_transitions_new ON ceo_transitions(corporation_id, new_ceo_id, changed_ms);
+            """),
     ];
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
@@ -729,20 +745,54 @@ public sealed partial class CorporationStore
         return await ReadEmploymentAsync(command,token);
     }
 
-    public async Task<IReadOnlyList<Employment>> EmploymentJoinsAsync(long corporation,long character,long fromMs,long toMs,
-        int limit,CancellationToken token = default)
+    public enum MemberAuditKind
+    {
+        Applied,
+        Joined,
+        Left,
+        BecameCeo,
+        LeftCeo,
+    }
+
+    public async Task<IReadOnlyList<(long SourceId, long TimeMs, MemberAuditKind Kind)>> MemberAuditEventsAsync(
+        long corporation, long character, long fromMs, long toMs, int limit, CancellationToken token = default)
     {
         await using var command = _source.CreateCommand($"""
-            SELECT id,character_id,corporation_id,started_ms,ended_ms,deleted FROM {_schema}.employment
-            WHERE character_id=$1 AND corporation_id=$2 AND started_ms >= $3 AND started_ms < $4
-            ORDER BY started_ms DESC,id DESC LIMIT $5
+            SELECT source_id, time_ms, kind
+            FROM (
+                SELECT id AS source_id, transition.time_ms, transition.kind
+                FROM {_schema}.employment
+                CROSS JOIN LATERAL (VALUES
+                    (started_ms, {(int)MemberAuditKind.Joined}), (ended_ms, {(int)MemberAuditKind.Left})
+                ) AS transition(time_ms, kind)
+                WHERE corporation_id=$1 AND character_id=$2
+                UNION ALL
+                SELECT id, created_ms, {(int)MemberAuditKind.Applied}
+                FROM {_schema}.applications
+                WHERE corporation_id=$1 AND character_id=$2 AND submitted_by_applicant
+                UNION ALL
+                SELECT id, changed_ms, {(int)MemberAuditKind.BecameCeo}
+                FROM {_schema}.ceo_transitions
+                WHERE corporation_id=$1 AND new_ceo_id=$2
+                UNION ALL
+                SELECT id, changed_ms, {(int)MemberAuditKind.LeftCeo}
+                FROM {_schema}.ceo_transitions
+                WHERE corporation_id=$1 AND former_ceo_id=$2
+            ) AS audit
+            WHERE time_ms >= $3 AND time_ms < $4
+            ORDER BY time_ms DESC, kind DESC, source_id DESC
+            LIMIT $5
             """);
-        command.Parameters.Add(new NpgsqlParameter { Value = character });
-        command.Parameters.Add(new NpgsqlParameter { Value = corporation });
-        command.Parameters.Add(new NpgsqlParameter { Value = fromMs });
-        command.Parameters.Add(new NpgsqlParameter { Value = toMs });
-        command.Parameters.Add(new NpgsqlParameter { Value = limit });
-        return await ReadEmploymentAsync(command,token);
+        command.Parameters.AddWithValue(corporation);
+        command.Parameters.AddWithValue(character);
+        command.Parameters.AddWithValue(fromMs);
+        command.Parameters.AddWithValue(toMs);
+        command.Parameters.AddWithValue(limit);
+        var events = new List<(long SourceId, long TimeMs, MemberAuditKind Kind)>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            events.Add((reader.GetInt64(0), reader.GetInt64(1), (MemberAuditKind)reader.GetInt32(2)));
+        return events;
     }
 
     private static async Task<IReadOnlyList<Employment>> ReadEmploymentAsync(NpgsqlCommand command,CancellationToken token)

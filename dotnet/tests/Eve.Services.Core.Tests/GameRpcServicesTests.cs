@@ -193,10 +193,12 @@ public sealed class GameRpcServicesTests
         Assert.Equal(new PyToken("solarsysteminterference.solarsystemInterferenceState.SolarsystemInterferenceState"), header.Items[0]);
         var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Equal(6, fields.Items.Count);
-        Assert.Equal(new PyInt(80), fields.Items[0]);
+        // on the client's scale (solarsysteminterference.const): 80 of 100 is 8,000 of 10,000, falling 2,800 every 25,200 s
+        Assert.Equal(new PyInt(8_000), fields.Items[0]);
         Assert.Equal(new PyLong(nowFiletime), fields.Items[1]);
-        Assert.Equal(new PyReal(90_000), fields.Items[3]);
-        Assert.Equal(new PyReal(100), fields.Items[4]);
+        Assert.Equal(new PyInt(2_800), fields.Items[2]);
+        Assert.Equal(new PyReal(25_200), fields.Items[3]);
+        Assert.Equal(new PyReal(10_000), fields.Items[4]);
     }
 
     [Fact]

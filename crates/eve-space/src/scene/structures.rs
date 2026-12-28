@@ -285,6 +285,7 @@ impl Scene {
                 modules: placement.modules,
                 closest_moon_id: placement.closest_moon_id,
                 jump_bridge_destination: placement.jump_bridge_destination,
+                yaw: placement.yaw,
                 slim_fields: std::collections::BTreeMap::new(),
             },
         };
@@ -312,10 +313,11 @@ impl Scene {
         let Some(index) = self.structure_index(structure_id) else { return Vec::new() };
         let audience = self.structure_audience();
         let mut out = self.break_structure_tethers(structure_id, at);
-        if let Some(controller) = self.controller_of_structure(structure_id)
-            && let Some(released) = self.release_controlled_structure(controller, structure_id, at)
-        {
-            out.extend(released);
+        if let Some(controller) = self.controller_of_structure(structure_id) {
+            out.extend(self.release_structure_fighters(controller, false, at));
+            if let Some(released) = self.release_controlled_structure(controller, structure_id, at) {
+                out.extend(released);
+            }
         }
         Arc::make_mut(&mut self.system).bodies.remove(index);
         self.pending_structure_damage.remove(&structure_id);
@@ -341,6 +343,9 @@ impl Scene {
             return Vec::new();
         }
         let body = &self.system.bodies[index];
+        let power_lost = matches!(&body.detail, Detail::Structure { status: previous, .. }
+            if previous.upkeep_state == crate::fighters::STRUCTURE_FULL_POWER
+                && status.upkeep_state != crate::fighters::STRUCTURE_FULL_POWER);
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
             && body.group_id == MOBILE_DEPOT_GROUP
@@ -385,6 +390,9 @@ impl Scene {
             .into_iter()
             .map(|session| Self::update(session, vec![change.clone()]))
             .collect();
+        if power_lost && let Some(controller) = self.controller_of_structure(structure_id) {
+            out.extend(self.release_structure_fighters(controller, true, at));
+        }
         if restored && let Some(subject) = self.subject(structure_id, at) {
             out.extend(self.announce_damage_state(&subject, at));
         }

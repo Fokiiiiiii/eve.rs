@@ -170,31 +170,6 @@ public sealed partial class SpaceContainers
         return placed;
     }
 
-    private async Task ExpireSecureContainerAsync(SpaceItem due, long now, CancellationToken token)
-    {
-        if (_source is null)
-            return;
-
-        await using var connection = await _source.OpenConnectionAsync(token);
-        await using var transaction = await connection.BeginTransactionAsync(token);
-        var item = await _items.LockAndGetAsync(connection, transaction, due.ItemId, token);
-        var current = await _spaceItems.GetAsync(connection, transaction, due.ItemId, token);
-        if (current is null || current.ExpiresAtMs > now)
-            return;
-
-        if (item is not null && item.Flag == CharacterShips.InSpaceFlag && item.LocationId == current.SolarSystemId)
-        {
-            if (ContainerRemainsInSpace(current, ContainerState(current, item), now))
-                return;
-            await _ships.RemoveContainerAsync(connection, transaction, due.ItemId, withContents: true, token);
-        }
-        await _spaceItems.RemoveAsync(connection, transaction, due.ItemId, token);
-        await transaction.CommitAsync(token);
-        _placed.TryRemove(due.ItemId, out _);
-        _abandonedLoot.TryRemove(due.ItemId, out _);
-        await _sim.QueueOneWayAsync(new SimRemoveWreck(due.ItemId, 0), token);
-    }
-
     private Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? ExtendAnchoredContainerLife(
         Item container, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit)
     {

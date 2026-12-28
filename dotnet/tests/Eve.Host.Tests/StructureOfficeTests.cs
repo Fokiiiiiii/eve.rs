@@ -484,7 +484,7 @@ public sealed class StructureOfficeTests : IAsyncLifetime
             {
                 var payload = Assert.IsType<PyTuple>(await config.CallAsync(Call(pilot, "GetMultiLocationsEx", 6, ids)));
                 return Assert.IsType<PyTuple>(payload.Items[1]).Items
-                    .Select(row => Assert.IsType<PyStr>(Assert.IsType<PyTuple>(row).Items[1]).Value).ToArray();
+                    .Select(row => Assert.IsType<PyWString>(Assert.IsType<PyTuple>(row).Items[1]).Value).ToArray();
             }
             Assert.Equal(new[] { "Office Hull", "Personal Hull", "Office Structure" }, await Names(session));
             Assert.Equal(new[] { "Office Structure" }, await Names(PilotAtStructure(denied, Outsider)));

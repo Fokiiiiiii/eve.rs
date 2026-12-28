@@ -34,6 +34,35 @@ public sealed class CorporationSkillPlanStoreTests
     }
 
     [PgFact]
+    public async Task Certified_plan_tracking_survives_reopen_and_can_be_replaced_or_cleared()
+    {
+        await using var schema = await PgSchema.CreateAsync();
+        const long character = 90_000_001;
+        const long otherCharacter = 90_000_002;
+        var certified = new Guid("00000000-0000-0000-0000-000000000004");
+        var unknown = new Guid("00000000-0000-0000-0000-000000000005");
+        var store = new PgSkillPlanStore(schema.Source, schema.Name);
+        var personal = await store.CreateAsync(character, "Personal", "", []);
+        await store.SetActiveAsync(character, personal);
+
+        await store.SetActiveAsync(character, certified, certifiedPlans: new HashSet<Guid> { certified });
+        var reopened = new PgSkillPlanStore(schema.Source, schema.Name);
+        Assert.Equal(certified, await reopened.ActiveAsync(character));
+        Assert.Equal(Guid.Empty, await reopened.ActiveAsync(otherCharacter));
+        Assert.Equal([personal], await reopened.ListAsync(character));
+        Assert.Null(await reopened.GetAsync(character, certified));
+        await Assert.ThrowsAsync<SkillPlanException>(() =>
+            reopened.SetActiveAsync(character, unknown, certifiedPlans: new HashSet<Guid> { certified }));
+        Assert.Equal(certified, await reopened.ActiveAsync(character));
+
+        await reopened.SetActiveAsync(character, personal);
+        Assert.Equal(personal, await store.ActiveAsync(character));
+        await reopened.SetActiveAsync(character, certified, certifiedPlans: new HashSet<Guid> { certified });
+        await reopened.SetActiveAsync(character, Guid.Empty);
+        Assert.Equal(Guid.Empty, await store.ActiveAsync(character));
+    }
+
+    [PgFact]
     public async Task Corporation_plans_share_storage_but_keep_ownership_and_milestones_separate()
     {
         await using var schema = await PgSchema.CreateAsync();

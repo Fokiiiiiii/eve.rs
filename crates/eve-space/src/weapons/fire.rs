@@ -479,12 +479,7 @@ impl Scene {
             }
         };
         let spool_update = spool.and_then(|spool| self.spool_advance(session, effect.module_id, spool, at));
-        let structure_arc = self.controlled_structure_id(session).is_some()
-            && self
-                .controlled_structure_id(session)
-                .is_some_and(|structure_id| self.control_lease_generation(session, structure_id).is_some())
-            && turret.aoe.is_some()
-            && turret.arc.is_some();
+        let structure_arc = self.controlled_structure_vorton_arc(session, turret);
 
         // correlated Host authorization on each link before applying its secondary damage.
         let arc_victims = match (turret.aoe, turret.arc, structure_arc) {
@@ -546,6 +541,14 @@ impl Scene {
             }
         }
         out
+    }
+
+    pub(crate) fn controlled_structure_vorton_arc(&self, session: SessionId, turret: &Turret) -> bool {
+        turret.aoe.is_some()
+            && turret.arc.is_some()
+            && self
+                .controlled_structure_id(session)
+                .is_some_and(|structure_id| self.control_lease_generation(session, structure_id).is_some())
     }
 
     /// A turret's shot at a structure of the system (a FOB, an Upwell structure): rolled against the structure's body as against a ship, and a hit takes the

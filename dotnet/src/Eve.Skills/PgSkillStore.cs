@@ -167,6 +167,11 @@ public sealed class PgSkillStore
                 CREATE INDEX skill_plans_corporation ON skill_plans (corporation_id, created_seq)
                     WHERE corporation_id IS NOT NULL;
                 """),
+            new Migration("0012_certified_skill_plan_tracking", """
+                ALTER TABLE skill_plan_active
+                    ADD COLUMN certified_plan_id uuid,
+                    ADD CHECK (plan_id IS NULL OR certified_plan_id IS NULL);
+                """),
         ];
 
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>

@@ -28,6 +28,7 @@ fn messages() -> [Message; 6] {
             modules: vec![module.clone()],
             closest_moon_id: moon_id,
             jump_bridge_destination: 0,
+            yaw: 0.0,
             condition: None,
             checkpoint: None,
         })),

@@ -211,9 +211,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
 
     public async ValueTask<long> GetPlexBalanceAsync(long authenticatedUserId, CancellationToken cancellationToken)
     {
-        var accountCharacters = await characters.ForAccountAsync(checked((int)authenticatedUserId), cancellationToken);
-        return await plexWallets.ReadPlexVaultBalanceAsync(
-            accountCharacters.Select(character => character.Id).ToArray(), cancellationToken);
+        var ownerIds = await characters.PlexOwnerIdsAsync(checked((int)authenticatedUserId), cancellationToken);
+        return await plexWallets.ReadPlexVaultBalanceAsync(ownerIds, cancellationToken);
     }
 
     public async ValueTask<PyValue> GetRedeemTokensAsync(

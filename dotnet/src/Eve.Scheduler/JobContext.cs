@@ -20,7 +20,7 @@ public sealed class JobContext
         Kind = job.Kind;
         Key = job.Key;
         PayloadJson = job.PayloadJson;
-        ScheduledForMs = job.RunAtMs;
+        ScheduledForMs = job.ScheduledForMs;
         Attempt = job.Attempts;
         MaxAttempts = job.MaxAttempts;
         NowMs = nowMs;
@@ -83,4 +83,4 @@ public sealed class JobContext
         _scheduler.ScheduleAsync(Connection, Transaction, spec, cancellationToken);
 }
 
-internal sealed record ClaimedJob(long Id, string Kind, string? Key, string PayloadJson, long RunAtMs, int Attempts, int MaxAttempts, long? EveryMs);
+internal sealed record ClaimedJob(long Id, string Kind, string? Key, string PayloadJson, long RunAtMs, int Attempts, int MaxAttempts, long? EveryMs, long ScheduledForMs, string? LastError);

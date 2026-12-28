@@ -598,8 +598,11 @@ public sealed partial class PersistenceContractWriteModel(
             if (expiredStatus != 0 || expired < rejectedAt || !assignedToActor)
                 throw new ContractUserErrorException("ConContractNotAvailable");
             await using (var command = new NpgsqlCommand($"""
-                UPDATE {_schema}.contract_records SET status = 6, date_completed_filetime = $2
-                WHERE contract_id = $1 AND status = 0
+                UPDATE {_schema}.contract_records AS c SET status = 6, date_completed_filetime = $2
+                WHERE c.contract_id = $1 AND c.status = 0
+                  AND (c.contract_type <> 2 OR NOT EXISTS (
+                      SELECT 1 FROM {_schema}.contract_bids AS b
+                      WHERE b.contract_id = c.contract_id AND NOT b.is_refunded))
                 """, connection, transaction))
             {
                 command.Parameters.AddWithValue(contractId);

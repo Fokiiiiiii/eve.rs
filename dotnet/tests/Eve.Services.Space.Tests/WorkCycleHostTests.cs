@@ -617,9 +617,7 @@ public class WorkCycleHostTests
         Assert.True(general.HasValue);
         Assert.Equal(0d, specialized.Value.Capacity);
         Assert.True(general.Value.Capacity > 0);
-        var yieldTypeId = yieldKind == "gas"
-            ? (await rig.Statics.GasYieldTypeAsync(asteroidTypeId) ?? throw new InvalidOperationException("gas cloud has no SDE yield type"))
-            : asteroidTypeId;
+        var yieldTypeId = asteroidTypeId;
         await rig.Statics.EnsureTypesAsync([yieldTypeId]);
         var unitVolume = rig.Statics.Type(yieldTypeId)!.Attributes[rig.Statics.AttributeId("volume")!.Value];
         var facts = await MiningFactsAsync(rig);

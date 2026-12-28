@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using Eve.Characters;
+using Eve.Content;
 using Eve.Data;
 using Eve.Host;
 using Eve.Identity;
@@ -57,15 +58,7 @@ internal sealed partial class CharacterServicesComposition
             },
             SalvageDataError = message => Console.Error.WriteLine($"eve-host: ships: {message}"),
         };
-        // the simulation starts empty with this host: a ship that a host which stopped without closing its sessions left in space is put back where its character last was
-        stranded = await ships.RecoverAllFromSpaceAsync(
-            id => stations.Get(id) is { } station ? (station.SolarSystemId, station.ConstellationId, station.RegionId) : null,
-            shouldRecover: async (characterId, cancellationToken) =>
-            {
-                var character = await characters.GetAsync(characterId, cancellationToken);
-                return character?.ShipId is not { } shipId ||
-                       await spaceItemStore.GetAsync(shipId, cancellationToken) is null;
-            });
+        await RecoverStrandedShipsAsync();
         if (stranded > 0)
         {
             Console.Error.WriteLine($"eve-host: {stranded} ship(s) left in space by the last host were put back in their stations");
@@ -74,5 +67,34 @@ internal sealed partial class CharacterServicesComposition
             characterSessions = new CharacterSessions((characterId, isOnline, recipients) =>
                 onlineStatusNotifications?.Enqueue(characterId, isOnline, recipients));
             signalTrackerRegistrationProvider = new Eve.Host.SignalTrackerRegistrationProvider(characterSessions);
+    }
+
+    private async Task RecoverStrandedShipsAsync()
+    {
+        var abyssalParticipants = new HashSet<(long CharacterId, int SolarSystemId)>();
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var pending = await new AbyssalStartupReadModel(foundations.ContentSchema).ReadAsync(connection, transaction);
+            foreach (var instance in pending)
+            {
+                var run = instance.Data<AbyssalRunData>()
+                    ?? throw new InvalidDataException($"Abyssal ContentRuntime instance {instance.Id} has no saved run data.");
+                foreach (var participant in run.Participants.Where(participant => !AbyssalParticipantSettled(participant)))
+                    abyssalParticipants.Add((participant.CharacterId, run.SpaceLocationId));
+            }
+        }
+
+        stranded = await ships.RecoverAllFromSpaceAsync(
+            id => stations.Get(id) is { } station ? (station.SolarSystemId, station.ConstellationId, station.RegionId) : null,
+            shouldRecover: async (characterId, cancellationToken) =>
+            {
+                var character = await characters.GetAsync(characterId, cancellationToken);
+                if (character?.ShipId is not { } shipId)
+                    return true;
+                // A pending death can already have replaced the original hull with a capsule in the same run.
+                return !abyssalParticipants.Contains((characterId, character.SolarSystemId)) &&
+                       await spaceItemStore.GetAsync(shipId, cancellationToken) is null;
+            });
     }
 }

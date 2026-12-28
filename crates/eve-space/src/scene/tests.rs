@@ -694,6 +694,28 @@ fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
 }
 
 #[test]
+fn a_ship_leaving_a_structure_is_not_bumped_out_of_its_sphere() {
+    let mut scene = scene();
+    let mut keepstar = structure_placement(&scene, NOON);
+    keepstar.type_id = 35_834;
+    keepstar.radius = 150_000.0;
+    keepstar.position = [0.0, 0.0, 5.0e9];
+    scene.place_structure(keepstar, NOON);
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    let (door, _) = super::docking::undock_place(body, 25);
+    for (leaving, bumped) in [(Some(STRUCTURE), false), (None, true)] {
+        let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+        pilot.protected_until = 0;
+        pilot.leaving_station = leaving;
+        pilot.ship.position = door;
+        pilot.ship.velocity = Vec3::ZERO;
+        pilot.ship.course = Course::Stop;
+        scene.settle_all(NOON);
+        assert_eq!(scene.pilots[&SESSION].ship.position != door, bumped);
+    }
+}
+
+#[test]
 fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
     let mut scene = scene();
     let station = scene.system.body(STATION).unwrap().clone();
@@ -4102,6 +4124,7 @@ pub(crate) fn structure_placement(scene: &Scene, at: i64) -> crate::link::Struct
         modules: Vec::new(),
         closest_moon_id: 0,
         jump_bridge_destination: 0,
+        yaw: 0.0,
         condition: None,
         checkpoint: None,
         vitals: crate::health::Vitals {
@@ -4341,6 +4364,32 @@ fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crat
 fn structure_field(scene: &Scene, name: &str) -> Option<Value> {
     let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
     crate::slim::body_entries(&scene.system, body).into_iter().find(|(key, _)| *key == name).map(|(_, v)| v)
+}
+
+#[test]
+fn structure_yaw_turns_the_model_and_the_keepstar_door_ships_leave_through() {
+    // the client's `large01` door of a Keepstar is at the back of the model: (22900, -3900, -27277), facing -z
+    for (yaw, x, z, facing, degrees) in [
+        (0.0_f64, 22_900.0, -27_277.0, [0.0, -1.0], 0),
+        (std::f64::consts::FRAC_PI_2, -27_277.0, -22_900.0, [-1.0, 0.0], 90),
+        (std::f64::consts::PI, -22_900.0, 27_277.0, [0.0, 1.0], 180),
+    ] {
+        let mut scene = scene();
+        let mut keepstar = structure_placement(&scene, NOON);
+        keepstar.type_id = 35_834;
+        keepstar.yaw = yaw;
+        scene.place_structure(keepstar, NOON);
+        let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+        assert_eq!(
+            structure_field(&scene, "dunRotation"),
+            Some(crate::wire::tuple([crate::wire::int(degrees), crate::wire::int(0), crate::wire::int(0),]))
+        );
+        let (at, direction) = super::docking::undock_place(body, 27);
+        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        assert!(near(at.x - body.position.x, x) && near(at.z - body.position.z, z), "{at:?}");
+        assert!(near(at.y - body.position.y, -3_900.0), "{at:?}");
+        assert!(direction.x * facing[0] + direction.z * facing[1] > 0.999, "{direction:?}");
+    }
 }
 
 #[test]
@@ -5022,8 +5071,30 @@ fn a_docked_controller_observes_the_real_structure_and_is_released_when_it_is_re
 #[test]
 fn boarding_a_structure_preserves_the_physical_ship_and_release_rebinds_it() {
     let mut scene = scene();
+    let mut original = spec();
+    original.alliance_id = 97_000_001;
+    original.war_faction_id = 500_001;
+    original.security_status = -1.5;
+    scene.respec(SESSION, original.clone(), NOON);
     scene.bind(SESSION, NOON);
-    let ship_id = scene.pilots[&SESSION].ship.spec.ship_id;
+    let ship_id = original.ship_id;
+
+    let observer = SESSION + 1;
+    let mut observer_ship = spec();
+    observer_ship.ship_id += 100;
+    observer_ship.character_id += 100;
+    observer_ship.modules.clear();
+    let position = scene.pilots[&SESSION].ship.position;
+    scene
+        .enter_in_space(
+            observer,
+            observer_ship,
+            [position.x + 2_000.0, position.y, position.z],
+            [1.0, 0.0, 0.0],
+            NOON,
+        )
+        .unwrap();
+    scene.bind(observer, NOON);
     let placement = structure_placement(&scene, NOON);
     scene.place_structure(placement, NOON);
 
@@ -5049,10 +5120,83 @@ fn boarding_a_structure_preserves_the_physical_ship_and_release_rebinds_it() {
     assert!(detached.iter().any(|out| matches!(out,
         Out::Accepted { session, command: crate::link::COMMAND_STRUCTURE_CONTROL, .. } if *session == SESSION)));
     assert!(scene.controlled_structure_id(SESSION).is_none());
-    assert_eq!(scene.pilots[&SESSION].ship.spec.ship_id, ship_id);
+    assert_eq!(scene.pilots[&SESSION].ship.spec, original);
     assert_eq!(scene.pilots[&SESSION].ship.position, position_at_release);
     assert!(!scene.unpiloted.contains_key(&ship_id));
     assert_eq!(ego_in_state(&scene.bind(SESSION, NOON + SECOND)), Some(crate::wire::id(ship_id)));
+
+    let package = detached
+        .iter()
+        .find_map(|out| {
+            let Out::Notify { session, name: "DoDestinyUpdate", args, .. } = out else { return None };
+            if *session != observer {
+                return None;
+            }
+            let Some(Value::List(actions)) = args.first() else { return None };
+            actions.iter().find_map(|action| {
+                let Value::Tuple(pair) = action else { return None };
+                let Value::Tuple(inner) = &pair[1] else { return None };
+                match inner.as_slice() {
+                    [Value::Str(name), Value::Buffer(bytes)] if name == "PackagedAction" => Some(bytes),
+                    _ => None,
+                }
+            })
+        })
+        .expect("the observer receives the returned hull");
+    let Value::Tuple(actions) = eve_marshal::decode_exact(package).unwrap() else { panic!() };
+    let Value::Tuple(pair) = &actions[0] else { panic!() };
+    let Value::Tuple(action) = &pair[1] else { panic!() };
+    let has_name = |key: &Value, name: &str| match key {
+        Value::Str(key) => key == name,
+        Value::Bytes(key) => key.as_ref() == name.as_bytes(),
+        _ => false,
+    };
+    assert!(has_name(&action[0], "AddBalls2"), "{action:?}");
+    let Value::Tuple(args) = &action[1] else { panic!() };
+    let Value::Tuple(add) = &args[0] else { panic!() };
+    let Value::List(extras) = &add[1] else { panic!() };
+    let Value::Tuple(slim_and_damage) = &extras[0] else { panic!() };
+    let Value::Dict(slim) = &slim_and_damage[0] else { panic!() };
+    for (name, value) in [
+        ("itemID", id(ship_id)),
+        ("charID", id(original.character_id)),
+        ("corpID", id(i64::from(original.corporation_id))),
+        ("allianceID", id(i64::from(original.alliance_id))),
+        ("warFactionID", id(i64::from(original.war_faction_id))),
+        ("securityStatus", real(original.security_status)),
+    ] {
+        assert!(slim.iter().any(|(key, found)| has_name(key, name) && found == &value), "{slim:?}");
+    }
+
+    let tower_id = STRUCTURE + 1;
+    scene
+        .place_force_field(
+            crate::link::ForceFieldPlacement {
+                field_id: tower_id + 1,
+                tower_id,
+                solar_system_id: scene.solar_system_id(),
+                type_id: 16_000,
+                group_id: 411,
+                display_name: "Force Field".into(),
+                position: [0.0; 3],
+                radius: 100.0,
+            },
+            NOON + SECOND,
+        )
+        .unwrap();
+    scene.set_force_field_access(
+        tower_id,
+        super::force_field::Access {
+            corporation_id: original.corporation_id,
+            alliance_id: 0,
+            allow_corporation: true,
+            allow_alliance: false,
+        },
+    );
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = Vec3::ZERO;
+    let correction = scene.enforce_force_fields(SESSION, Vec3::new(-500.0, 0.0, 0.0), false);
+    assert!(correction.is_none());
+    assert_eq!(scene.force_field_harmonics.get(&SESSION), Some(&tower_id));
 }
 
 #[test]

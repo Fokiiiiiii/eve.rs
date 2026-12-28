@@ -168,6 +168,46 @@ public sealed partial class CharacterShips
         return container;
     }
 
+    /// <summary>Removes a due placement and its inventory together after locking both rows.</summary>
+    public async Task<bool> RemoveExpiredSpaceContainerAsync(PgSpaceItemStore spaceItems, SpaceItem due, long now,
+        Func<SpaceItem, Item, bool> remainsInSpace, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var item = await items.LockAndGetAsync(connection, transaction, due.ItemId, cancellationToken);
+        var current = await spaceItems.GetAsync(connection, transaction, due.ItemId, cancellationToken, forUpdate: true);
+        if (current is null || current.SolarSystemId != due.SolarSystemId || current.Kind != due.Kind ||
+            current.MoonExtractionId != 0 || current.ExpiresAtMs > now)
+            return false;
+
+        if (item is { Flag: InSpaceFlag, RunSpaceProvenance: null } && item.LocationId == current.SolarSystemId)
+        {
+            await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
+            var type = statics.Type(item.TypeId);
+            if (type is null)
+                return false;
+            if (type.CategoryId != 6)
+            {
+                if (remainsInSpace(current, item))
+                    return false;
+                await RemoveContainerAsync(connection, transaction, item.Id, withContents: true, cancellationToken);
+            }
+            else if (current.CharacterId == item.OwnerId && current.LauncherId == 0 &&
+                await characters.HasActiveShipAsync(connection, transaction, item.Id, cancellationToken))
+            {
+                await spaceItems.SaveAsync(connection, transaction,
+                    current with { Kind = SpaceItemKind.ActiveShip, ExpiresAtMs = long.MaxValue }, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
+        }
+
+        if (!await spaceItems.RemoveExpiredAsync(connection, transaction, current, cancellationToken))
+            return false;
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
     private async Task RemoveContainerContentsAsync(
         Npgsql.NpgsqlConnection connection,
         Npgsql.NpgsqlTransaction transaction,
@@ -542,7 +582,8 @@ public sealed partial class CharacterShips
     /// </summary>
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
         CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,
-        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false)
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false,
+        Func<Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeDepotDeposit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -560,6 +601,16 @@ public sealed partial class CharacterShips
                 || container.LocationId != ship.LocationId)
                 return new NothingHappened();
             await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
+            if (authorizeDepotDeposit is not null)
+            {
+                if (container.OwnerId != characterId || container.Flag != InSpaceFlag ||
+                    statics.Type(container.TypeId)?.GroupId != 1246 ||
+                    !await authorizeDepotDeposit(container, connection, transaction, cancellationToken))
+                    return new NothingHappened();
+                return await MoveSpaceHoldBatchAsync(connection, transaction, snapshot, itemIds, ship.Id,
+                    characterId, CargoFlag, quantity, item => item.OwnerId == characterId && IsJettisonable(item.Flag),
+                    cancellationToken, storage: container);
+            }
             fromWreck = IsWreck(container);
         }
         var destinationFlag = requestedFlag ?? CargoFlag;
@@ -576,7 +627,7 @@ public sealed partial class CharacterShips
         IReadOnlyList<long> itemIds, long fromId, long owner, int destinationFlag, long? quantity, Func<Item, bool> mayMove,
         CancellationToken cancellationToken,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool fromWreck = false,
-        Item? storage = null, bool transferContainerContents = false)
+        Item? storage = null, bool transferContainerContents = false, bool transferOwnedContents = false)
     {
         var ship = destination.Ship;
         var destinationId = storage?.Id ?? ship.Id;
@@ -616,7 +667,8 @@ public sealed partial class CharacterShips
             var type = statics.Type(storage.TypeId)!;
             // Corporate divisions share capacity. Each pilot's personal hangar and each charge bay have their own.
             var storageFlag = PosStorageFlag(type);
-            var contents = storageFlag == ItemFlags.CorpSAG1
+            var isDepot = type.GroupId == 1246;
+            var contents = storageFlag == ItemFlags.CorpSAG1 || isDepot
                 ? await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken)
                 : await items.LockInLocationFlagRangeAsync(connection, transaction, storage.Id, owner, destinationFlag, destinationFlag, cancellationToken);
             if (storageFlag == ItemFlags.HiSlot0)
@@ -630,6 +682,9 @@ public sealed partial class CharacterShips
             }
             full = await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId, type.Attributes.GetValueOrDefault(AmmoRules.CapacityAttribute),
                 contents, movingBatch, destinationFlag, cancellationToken);
+            if (isDepot && full is not null)
+                return new ShipRefused(ShipRefusal.NoSpaceForThat, ModuleTypeId: full.ModuleTypeId,
+                    Available: full.Available, Volume: full.Volume);
         }
         if (full is not null)
             return full;
@@ -653,6 +708,8 @@ public sealed partial class CharacterShips
                 {
                     if (transferContainerContents && item.OwnerId != owner && item.Singleton)
                         await TransferContainerContentsAsync(connection, transaction, item.Id, owner, cancellationToken);
+                    if (transferOwnedContents)
+                        await items.TransferOwnedContentsAsync(connection, transaction, item, owner, cancellationToken);
                     await items.MoveToOwnerAsync(connection, transaction, item.Id, owner, destinationId, destinationFlag, cancellationToken);
                 }
                 moved = item with { OwnerId = owner, LocationId = destinationId, Flag = destinationFlag };

@@ -1,3 +1,4 @@
+using Eve.Fitting;
 using Eve.Ships;
 using Eve.Space;
 
@@ -24,37 +25,42 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private async Task<CombatLogoffLocks.Lease?> BeginCombatLogoffEntryAsync(
-        SpaceItem state,
-        CancellationToken cancellationToken)
+    private async Task<(ShipSnapshot? Snapshot, CombatLogoffLocks.Lease? Gate)> LockSelectedShipForRestoreAsync(
+        long characterId, CancellationToken cancellationToken)
     {
-        if (state.Kind != SpaceItemKind.CombatLogoffShip || _spaceItems is null)
-            return null;
-
-        var gate = await _combatLogoffGates.AcquireAsync(state.ItemId, cancellationToken).ConfigureAwait(false);
-        try
+        while (await _ships.SelectedShipIdAsync(characterId, cancellationToken).ConfigureAwait(false) is { } shipId)
         {
-            var current = await _spaceItems.GetAsync(state.ItemId, cancellationToken).ConfigureAwait(false);
-            if (current is not { Kind: SpaceItemKind.CombatLogoffShip })
+            var gate = await _combatLogoffGates.AcquireAsync(shipId, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (await _ships.SelectedShipIdAsync(characterId, cancellationToken).ConfigureAwait(false) == shipId)
+                {
+                    var snapshot = await _ships.LoadAsync(characterId, cancellationToken).ConfigureAwait(false);
+                    if (snapshot is null || snapshot.Ship.Id == shipId)
+                        return (snapshot, gate);
+                }
+            }
+            catch
             {
                 gate.Dispose();
-                return null;
+                throw;
             }
-
-            var removed = await _sim.RemoveUnpilotedShipAsync(
-                new SimRemoveUnpilotedShip(NextSpawnRequest(), SimSceneKey.SolarSystem(current.SolarSystemId), current.ItemId),
-                cancellationToken).ConfigureAwait(false);
-            // A simulation restart drops its in-memory scenes. There cannot be an unpiloted ball to remove until
-            // the subsequent SimEnter rebuilds that scene from this durable pose.
-            if (removed.Error is not null && !removed.Error.Equals("SCENE_NOT_LOADED", StringComparison.Ordinal))
-                throw new InvalidOperationException($"The simulation could not restore the combat-logoff hull: {removed.Error}.");
-            return gate;
-        }
-        catch
-        {
             gate.Dispose();
-            throw;
         }
+        return (null, null);
+    }
+
+    private async Task DetachCombatLogoffShipForEntryAsync(SpaceItem state, CancellationToken cancellationToken)
+    {
+        if (state.Kind != SpaceItemKind.CombatLogoffShip)
+            return;
+
+        var removed = await _sim.RemoveUnpilotedShipAsync(
+            new SimRemoveUnpilotedShip(NextSpawnRequest(), SimSceneKey.SolarSystem(state.SolarSystemId), state.ItemId),
+            cancellationToken).ConfigureAwait(false);
+        // After a simulation restart, the subsequent SimEnter rebuilds the scene from the saved pose.
+        if (removed.Error is not null && !removed.Error.Equals("SCENE_NOT_LOADED", StringComparison.Ordinal))
+            throw new InvalidOperationException($"The simulation could not restore the combat-logoff hull: {removed.Error}.");
     }
 
     internal async Task ExpireCombatLogoffShipAsync(SpaceItem due)
@@ -104,7 +110,7 @@ public sealed partial class SpaceSessions
             if (persisted is null)
                 return false;
 
-            var stagingSessionId = CombatLogoffRestorationSessionId(persisted.ItemId);
+            var stagingSessionId = UnpilotedRestorationSessionId(persisted.ItemId);
             // A Host can stop between the synthetic entry and its Ejected leave. Finish that transition first;
             // if it had already completed, the simulator treats this as an unknown session.
             _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
@@ -119,63 +125,108 @@ public sealed partial class SpaceSessions
                 snapshot.Ship.Flag != CharacterShips.InSpaceFlag)
                 return false;
 
-            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
-            var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
-            string? refusal;
-            try
-            {
-                await PrepareSolarSystemAsync(persisted.SolarSystemId, cancellationToken).ConfigureAwait(false);
-                refusal = await _sim.EnterAsync(new SimEnter(
-                    stagingSessionId,
-                    SimSceneKey.SolarSystem(persisted.SolarSystemId),
-                    EnterHow.InSpace,
-                    0,
-                    ship,
-                    persisted.Position,
-                    persisted.Direction), cancellationToken).ConfigureAwait(false);
-            }
-            catch (SimUnavailableException error)
-            {
-                _log?.Invoke($"combat-logoff ship {persisted.ItemId} could not be restored to the simulation: {error.Message}");
-                return false;
-            }
-
-            if (refusal is not null)
-            {
-                if (refusal.StartsWith("ALREADY_IN_SPACE", StringComparison.Ordinal))
-                {
-                    _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
-                    return true;
-                }
-                _log?.Invoke($"combat-logoff ship {persisted.ItemId} could not be restored to the simulation: {refusal}");
-                return false;
-            }
-
-            TellEnteredBuffs(stagingSessionId, persisted.ItemId, _nowUnixMs());
-            try
-            {
-                await _sim.SetHeatProfileAsync(
-                    stagingSessionId,
-                    SimShips.HeatProfileOf(snapshot, _statics),
-                    cancellationToken).ConfigureAwait(false);
-            }
-            catch (SimUnavailableException error)
-            {
-                _log?.Invoke($"heat profile restore for combat-logoff ship {persisted.ItemId}: {error.Message}");
-            }
-            finally
-            {
-                _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
-            }
-            return true;
+            return await EnterUnpilotedHullAsync(persisted, snapshot, stagingSessionId, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private static ulong CombatLogoffRestorationSessionId(long shipId)
+    internal async Task RestoreEjectedHullAsync(SpaceItem state, CancellationToken cancellationToken)
+    {
+        using var claim = await _combatLogoffGates.AcquireAsync(state.ItemId, cancellationToken).ConfigureAwait(false);
+        if (_spaceItems is null ||
+            await _spaceItems.GetAsync(state.ItemId, cancellationToken).ConfigureAwait(false) is not
+                { Kind: SpaceItemKind.EjectedShip } persisted || persisted.SolarSystemId != state.SolarSystemId ||
+            await LoadEjectedHullAsync(persisted, cancellationToken).ConfigureAwait(false) is not { } snapshot)
+            return;
+
+        var stagingSessionId = UnpilotedRestorationSessionId(persisted.ItemId);
+        _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
+        var abandoned = EjectedHullOwner(persisted, snapshot);
+        if (_ejectedShips.ContainsKey(persisted.ItemId) &&
+            _pilots.Values.FirstOrDefault(pilot => pilot.SolarSystemId == persisted.SolarSystemId) is { } observer &&
+            await PositionOfAsync(observer.Session, persisted.ItemId, cancellationToken).ConfigureAwait(false) is not null)
+            return;
+
+        FittingRules.RemovePilotModifiersAndRevalidate(snapshot.World, _statics, persisted.CharacterId, persisted.ItemId,
+            snapshot.Skills.Select(skill => ShipSnapshot.SkillItemId(persisted.CharacterId, skill.TypeId)),
+            snapshot.Fitted.Select(module => module.Id));
+        _ejectedShips[persisted.ItemId] = abandoned;
+        var entered = false;
+        try
+        {
+            entered = await EnterUnpilotedHullAsync(persisted, snapshot, stagingSessionId, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!entered)
+                _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(persisted.ItemId, abandoned));
+        }
+    }
+
+    private async Task<ShipSnapshot?> LoadEjectedHullAsync(SpaceItem state, CancellationToken cancellationToken)
+    {
+        var snapshot = await _ships.LoadShipAsync(state.CharacterId, state.ItemId, cancellationToken).ConfigureAwait(false);
+        return snapshot is not null && snapshot.Character.ShipId != state.ItemId &&
+               snapshot.Ship.OwnerId == state.CharacterId && snapshot.Ship.LocationId == state.SolarSystemId &&
+               snapshot.Ship.Flag == CharacterShips.InSpaceFlag && _statics.Type(snapshot.Ship.TypeId)?.CategoryId == 6
+            ? snapshot : null;
+    }
+
+    private static EjectedShip EjectedHullOwner(SpaceItem state, ShipSnapshot snapshot) =>
+        new(state.CharacterId, state.CorporationId, snapshot.Ship.TypeId, state.SolarSystemId,
+            OwnerAllianceId: state.AllianceId, OwnerWarFactionId: state.WarFactionId);
+
+    private async Task<bool> EnterUnpilotedHullAsync(
+        SpaceItem persisted, ShipSnapshot snapshot, ulong stagingSessionId, CancellationToken cancellationToken)
+    {
+        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken).ConfigureAwait(false);
+        var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
+        string? refusal;
+        try
+        {
+            await PrepareSolarSystemAsync(persisted.SolarSystemId, cancellationToken).ConfigureAwait(false);
+            refusal = await _sim.EnterAsync(new SimEnter(
+                stagingSessionId, SimSceneKey.SolarSystem(persisted.SolarSystemId), EnterHow.InSpace, 0,
+                ship, persisted.Position, persisted.Direction), cancellationToken).ConfigureAwait(false);
+        }
+        catch (SimUnavailableException error)
+        {
+            _log?.Invoke($"unpiloted ship {persisted.ItemId} could not be restored to the simulation: {error.Message}");
+            return false;
+        }
+
+        if (refusal is not null)
+        {
+            if (refusal.StartsWith("ALREADY_IN_SPACE", StringComparison.Ordinal))
+            {
+                _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
+                return true;
+            }
+            _log?.Invoke($"unpiloted ship {persisted.ItemId} could not be restored to the simulation: {refusal}");
+            return false;
+        }
+
+        try
+        {
+            TellEnteredBuffs(stagingSessionId, persisted.ItemId, _nowUnixMs());
+            await _sim.SetHeatProfileAsync(stagingSessionId,
+                SimShips.HeatProfileOf(snapshot, _statics), cancellationToken).ConfigureAwait(false);
+        }
+        catch (SimUnavailableException error)
+        {
+            _log?.Invoke($"heat profile restore for unpiloted ship {persisted.ItemId}: {error.Message}");
+        }
+        finally
+        {
+            _sim.Leave(stagingSessionId, LeaveWhy.Ejected);
+        }
+        return true;
+    }
+
+    private static ulong UnpilotedRestorationSessionId(long shipId)
     {
         const ulong stagingRange = 1UL << 60;
         if (shipId <= 0 || (ulong)shipId >= stagingRange)
-            throw new ArgumentOutOfRangeException(nameof(shipId), "combat-logoff ship id is outside its reserved simulation session range");
+            throw new ArgumentOutOfRangeException(nameof(shipId), "unpiloted ship id is outside its reserved simulation session range");
         return SimUnpilotedSessionBase + stagingRange + (ulong)shipId;
     }
 }

@@ -8,6 +8,14 @@ internal sealed class FakeSim : ISimulation
     public bool IsConnected { get; set; } = true;
 
     public bool DropPublicMoveReply { get; set; }
+    public IReadOnlyList<long> VisibleShipIds { get; set; } = [];
+
+    public Task<SimGetVisibleShipsReply> GetVisibleShipsAsync(SimGetVisibleShips request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Heard.Enqueue(request);
+        return Task.FromResult(new SimGetVisibleShipsReply(request.RequestId, VisibleShipIds));
+    }
 
     public bool FailNextSlimField { get; set; }
     public Func<CancellationToken, Task>? TetherAdmission { get; set; }

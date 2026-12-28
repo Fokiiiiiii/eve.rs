@@ -98,7 +98,7 @@ public partial class HostServerTests
             header.Items[0]);
         var fields = Assert.IsType<PyTuple>(header.Items[1]);
         Assert.Equal(6, fields.Items.Count);
-        Assert.Equal(new PyInt(80), fields.Items[0]);
+        Assert.Equal(new PyInt(8000), fields.Items[0]);
         Assert.Equal(new PyLong(nowFiletime), fields.Items[1]);
     }
 

@@ -95,6 +95,9 @@ public sealed class CharacterCreation(
             return new CreationRefused(CreationRefusal.SlotsFull);
         }
 
+        var plexOwners = startingWallet.Plex > 0
+            ? await characters.PlexOwnerIdsAsync(request.AccountId, cancellationToken, connection, transaction)
+            : [];
         long characterId;
         var tutorialEntryMode = newCharacterExperienceMode switch
         {
@@ -137,7 +140,7 @@ public sealed class CharacterCreation(
         var starting = skillCatalog.StartingSet(race.Id)
             ?? throw new InvalidOperationException($"race {race.Id} starts with a skill that is not in the skill catalog: the static data does not agree with itself");
         await skills.GrantStartingSkillsAsync(connection, transaction, characterId, starting, cancellationToken);
-        await wallet.OpenWithStartingGrantsAsync(connection, transaction, characterId, request.AccountId, existingCharacterIds,
+        await wallet.OpenWithStartingGrantsAsync(connection, transaction, characterId, request.AccountId, plexOwners,
             startingWallet.Isk, startingWallet.Plex, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new Created(characterId, shipId);

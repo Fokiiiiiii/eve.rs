@@ -1409,7 +1409,7 @@ public sealed record SimPlaceStructure(
     long StructureId, int SolarSystemId, string Name, int TypeId, int GroupId, IReadOnlyList<double> Position, double Radius, long OwnerId, int CorporationId,
     int AllianceId, SimStructureHealth Health, SimStructureStatus Status, long PlanetId = 0,
     IReadOnlyList<SimStructureModule>? Modules = null, long ClosestMoonId = 0, int JumpBridgeDestination = 0, SimCondition? Condition = null,
-    SimStructureCheckpoint? Checkpoint = null) : SimMessage;
+    SimStructureCheckpoint? Checkpoint = null, double Yaw = 0) : SimMessage;
 
 /// <summary>Updates the client-visible fitted modules and target moon on an Upwell structure already in the scene.</summary>
 public sealed record SimSetStructureMoonMiningState(int SolarSystemId, long StructureId, long ClosestMoonId, IReadOnlyList<SimStructureModule> Modules) : SimMessage;

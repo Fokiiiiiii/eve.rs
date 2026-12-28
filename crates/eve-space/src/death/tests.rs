@@ -122,7 +122,7 @@ fn the_wreck_is_sent_after_the_explosion_with_the_slim_item_the_reference_gives_
         entries.iter().find(|(k, _)| matches!(k, Value::Str(n) if n == key)).map(|(_, v)| v.clone())
     };
     assert_eq!(entry("typeID"), Some(Value::Int(26_506)));
-    assert_eq!(entry("name"), Some(Value::Str("Caldari Frigate Wreck".into())));
+    assert_eq!(entry("name"), Some(Value::WString("Caldari Frigate Wreck".into())));
     assert_eq!(entry("groupID"), Some(Value::Int(186)));
     assert_eq!(entry("launcherID"), Some(Value::Long(RAT_SHIP)));
     assert_eq!(scene.wrecks.len(), 1);

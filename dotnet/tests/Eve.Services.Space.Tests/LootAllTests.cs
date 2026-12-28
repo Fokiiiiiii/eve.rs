@@ -111,8 +111,11 @@ public class LootAllTests
 
         Assert.False(await rig.Containers.MayTakeFromAsync(f.Session, npcCorp, default));
         Assert.False(await rig.Space.MayPullAsync!(characterId, npcCorp.Id, default));
-        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default))).Name);
+        var (refusal, refusalValues) = UserError(await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Containers.MoveAsync(f.Session, f.First, npcCorp.Id, f.Character.ShipId, null, default)));
+        Assert.Equal("LootTheftDeniedSafetyPreventsSuspect", refusal);
+        Assert.Equal(new long[] { 4, npcCorp.TypeId },
+            Assert.IsType<PyTuple>(refusalValues["containerName"]).Items.Select(Events.Number));
         Assert.True(await rig.Containers.MayTakeFromAsync(f.Session, fleet, default));
         Assert.True(await rig.Space.MayPullAsync!(characterId, fleet.Id, default));
         Assert.True(await rig.Containers.MoveAllAsync(f.Session, [f.Second], fleet.Id, f.Character.ShipId, default));
@@ -549,9 +552,19 @@ public class LootAllTests
 
         Task<long?> Move(long item) => rig.Containers.MoveAsync(f.Session, item, wreck, f.Character.ShipId, null, CancellationToken.None);
         Task<bool?> MoveAll(params long[] items) => rig.Containers.MoveAllAsync(f.Session, items, wreck, f.Character.ShipId, CancellationToken.None);
-        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => Move(f.First))).Name);
-        Assert.Equal("SafetyActivated", UserError(await Assert.ThrowsAsync<MachoWrappedException>(() => MoveAll(f.First, f.Second))).Name);
+        var singleRefused = await Assert.ThrowsAsync<MachoWrappedException>(() => Move(f.First));
+        var batchRefused = await Assert.ThrowsAsync<MachoWrappedException>(() => MoveAll(f.First, f.Second));
+        foreach (var refused in new[] { singleRefused, batchRefused })
+        {
+            var (name, values) = UserError(refused);
+            Assert.Equal("LootTheftDeniedSafetyPreventsSuspect", name);
+            var containerName = Assert.IsType<PyTuple>(values["containerName"]);
+            Assert.Equal(new long[] { 4, wreckType }, containerName.Items.Select(Events.Number));
+        }
+        Assert.False((await store.StateOfAsync(character)).IsSuspect(rig.Now));
+        Assert.Empty(synced);
         Assert.Equal(wreck, (await rig.Items.GetAsync(f.First))!.LocationId);
+        Assert.Equal(wreck, (await rig.Items.GetAsync(f.Second))!.LocationId);
 
         await store.SetSafetyAsync(character, Eve.Crimewatch.SafetyLevel.Partial, rig.Now);
         Assert.Null(await Move(wreck));

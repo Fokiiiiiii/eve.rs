@@ -49,7 +49,7 @@ internal sealed partial class CharacterServicesComposition
 
     internal static async Task<(IReadOnlyList<IService> Services, SpaceSessions? Space, SimClient? Simulation, Eve.Services.Crimewatch.CrimewatchRuntime? Crimewatch, Eve.Calendar.ICalendarStore? CalendarStore, Eve.Calendar.ICalendarAudienceReader? CalendarAudience, Eve.Services.Core.CalendarCspaBilling? CalendarCspaBilling, Eve.Services.Core.GameRpcCallbacks? GameRpcCallbacks, Eve.Services.Core.KeeperRpcCallbacks? KeeperRpcCallbacks, CharacterSessions? CharacterSessions, OnlineStatusNotifications? OnlineStatusNotifications, Func<long, long, CancellationToken, ValueTask<decimal>>? ContractBrokerFeeAdjustment, Func<long, long, CancellationToken, ValueTask<bool>>? HasContractManagerRole, Func<long, long, short, CancellationToken, ValueTask<bool>>? CanManageCalendarGroupEvent, Func<long, CancellationToken, ValueTask<(long CorporationId, long AllianceId)>>? ReadCurrentCalendarGroups, Eve.Services.Core.ReadDynamicBountyCallback? ReadDynamicBounty, Func<long, long, int, CancellationToken, ValueTask<bool>>? CanTakeCorporateWalletDivision)> CharacterServicesAsync(NpgsqlDataSource source, PgAccountDirectory accounts, OnlineCharacters online, Func<long> now, Foundations foundations, PersistenceStore mailStore, OwnerSession mailStoreOwner, GameStoreCache mailCache, string newCharacterExperienceMode, IOmegaAccountStore omegaAccounts, ConnectedSessions connected, PublicGateway.NoticeHub notices, Action<List<ICharacterEntryHook>>? receiveEntryHooks = null, Action<SpaceContainers?>? receiveSpaceContainers = null, Action<CharacterShips>? receiveTournamentShips = null, ClusterOptions? clusterOptions = null, Action<Eve.FactionWarfare.FwService>? receiveFactionWarfare = null, Action<PublicGateway.SovHubGateway>? receiveSovHubGateway = null, Action<DailyGoals.DailyGoalService>? receiveDailyGoals = null, Action<MercenaryDens.MercenaryDenService?>? receiveMercenaryDens = null, Action<Eve.Market.IndustryCostIndexCache>? receiveIndustryCostIndexCache = null, Action<Modding.ModGame>? receiveModGame = null, Eve.Host.Persistence.RaffleProxyStore? raffles = null, Action<Eve.Corporations.CorporationStore>? receiveProjects = null, IReadOnlySet<long>? configuredGmAccounts = null, Action<PublicGateway.SkyhookGateway?>? receiveSkyhookGateway = null,
         Persistence.PgShipLogoStore? shipLogos = null, Action<SovDevelopmentIndex>? receiveDevelopmentIndex = null,
-        StaticCatalogCache? catalogs = null, Func<long>? milestoneElapsedMs = null)
+        StaticCatalogCache? catalogs = null, Func<long>? milestoneElapsedMs = null, PgItemStore? contractInventory = null)
     {
         var composition = new CharacterServicesComposition(source, accounts, online, now, foundations, mailStore, mailStoreOwner, mailCache,
             newCharacterExperienceMode, omegaAccounts, connected, notices, clusterOptions);
@@ -60,6 +60,8 @@ internal sealed partial class CharacterServicesComposition
         composition.catalogCache = catalogs;
         composition.milestoneElapsedMs = milestoneElapsedMs;
         var result = await composition.RunAsync();
+        if (contractInventory is not null)
+            contractInventory.ShipInsuranceInvalidator = composition.insuranceWriteModel;
         if (result.Services.Count != 0)
         {
             receiveEntryHooks?.Invoke(composition.characterEntryHooks);

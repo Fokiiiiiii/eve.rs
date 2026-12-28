@@ -544,12 +544,25 @@ public sealed class TradeAuthority
         {
             var item = await _items.LockAndGetAsync(connection, transaction, staged.ItemId, cancellationToken)
                 ?? throw new InvalidOperationException("a staged item vanished");
+            var location = staged.OriginLocationId;
+            var flag = staged.OriginFlag;
+            if (location != view.LocationId)
+            {
+                // Trash and inventory moves hold the same row lock while changing the original container.
+                var origin = await _items.LockAndGetAsync(connection, transaction, location, cancellationToken);
+                if (origin is not { Singleton: true, Quantity: 1 } || origin.OwnerId != staged.OriginOwnerId ||
+                    await _items.IsInCustodyAsync(connection, transaction, origin, cancellationToken))
+                {
+                    location = view.LocationId;
+                    flag = ItemFlags.Hangar;
+                }
+            }
+
             await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
-            // first out of the custody, whose items nothing may change, then into the stack it was split from
-            await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, staged.OriginLocationId, staged.OriginFlag, cancellationToken);
-            var merged = staged.SourceItemId is { } source
+            await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, location, flag, cancellationToken);
+            var merged = location == staged.OriginLocationId && staged.SourceItemId is { } source
                 ? await _items.MergeAsync(connection, transaction, item.Id, source, item.Quantity, staged.OriginOwnerId,
-                    staged.OriginLocationId, staged.OriginLocationId, cancellationToken)
+                    location, location, cancellationToken)
                 : null;
             if (merged is not null)
             {

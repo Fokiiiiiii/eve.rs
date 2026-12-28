@@ -626,7 +626,7 @@ internal sealed partial class CharacterServicesComposition
         }, () => foundations.Scheduler.Now, SovDevelopmentIndexRates.FromEnvironment(Environment.GetEnvironmentVariable), sovereigntySchema);
         developmentIndex.Attach(foundations.Events);
         sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex,
-            systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
+            systemId => mercenaryDens?.WorkforceBySkyhook(systemId), () => foundations.Scheduler.Now);
     }
 
     private void NotifyDeliveredSafetyWrap(ClientSession? actor, ItemChanged change, bool corporation)

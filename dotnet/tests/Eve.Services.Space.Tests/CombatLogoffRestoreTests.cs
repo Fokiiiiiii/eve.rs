@@ -125,6 +125,74 @@ public sealed class CombatLogoffRestoreTests
     }
 
     [PgFact]
+    public async Task Destruction_during_combat_disconnect_settles_once_before_reentry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, gun) = await AmmoHostTests.ArmedInSpaceAsync(rig, loaded: true);
+        var systemId = checked((int)session.GetInt("solarsystemid")!.Value);
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(
+            new Eve.Crimewatch.CombatState(0, rig.Now + 60_000, 0, 0, Eve.Crimewatch.Flag.None, 0, systemId));
+        var losses = new List<ShipLoss>();
+        rig.Space.ShipLost += losses.Add;
+        var writerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writerGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Space.ChargeWriter = async (owner, module, rounds) =>
+        {
+            writerStarted.SetResult();
+            await writerGate.Task;
+            await rig.Ships.SpendChargeAsync(owner, module, rounds);
+        };
+        rig.Sim.Say(new SimChargeSpent((ulong)session.SessionId, gun, 70));
+        var destroyed = new SimDestroyed((ulong)session.SessionId, character.ShipId, 0,
+            [120d, 240d, 360d], [0d, 0d, 1d], 47, 0, new SimWreckKind(26506, "Caldari Frigate Wreck", 3117));
+        Task<IReadOnlyList<(string Name, PyValue Value)>>? selecting = null;
+        try
+        {
+            await writerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            session.Close();
+            await Rig.UntilAsync(() => !rig.Space.IsInSpace(session));
+            rig.Sim.Deliver(destroyed);
+            rig.Sim.Deliver(destroyed);
+            var reentering = await rig.SessionAsync(character, 2);
+            selecting = rig.Space.GetSessionAttributesAsync(reentering, character.CharacterId, CancellationToken.None).AsTask();
+        }
+        finally
+        {
+            writerGate.TrySetResult();
+        }
+        var selected = await selecting!.WaitAsync(TimeSpan.FromSeconds(10));
+        await rig.Space.QuiesceAsync();
+
+        Assert.Contains(("stationid", PyNone.Instance), selected);
+        Assert.Equal(character.ShipId, Assert.Single(losses).ShipId);
+        var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Null(await rig.Items.GetAsync(character.ShipId));
+        Assert.Null(await rig.SpaceItems.GetAsync(character.ShipId));
+        var replacement = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(character.CharacterId));
+        Assert.Equal(CharacterShips.CapsuleTypeId, replacement.Ship.TypeId);
+        Assert.Contains(selected, attribute => attribute == ("shipid", new PyLong(replacement.Ship.Id)));
+        var pose = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(replacement.Ship.Id));
+        Assert.Equal(destroyed.Position, pose.Position);
+        Assert.Equal(systemId, pose.SolarSystemId);
+
+        rig.Space.Dispose();
+        var freshSim = new FakeSim();
+        using var restarted = new SpaceSessions(freshSim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, spaceItems: rig.SpaceItems);
+        freshSim.Deliver(destroyed with { SessionId = (1UL << 61) + 1 });
+        await restarted.QuiesceAsync();
+        Assert.Equal(replacement.Ship.Id, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+        Assert.NotNull(await rig.SpaceItems.GetAsync(wreck.WreckId));
+        Assert.Empty(freshSim.Heard.OfType<SimPlaceWreck>());
+
+        var returned = await rig.SessionAsync(character, 3);
+        returned.Change([.. await restarted.GetSessionAttributesAsync(returned, character.CharacterId, CancellationToken.None)]);
+        await restarted.OnCharacterEnteredAsync(returned, character.CharacterId, CancellationToken.None);
+        Assert.Equal(replacement.Ship.Id, Assert.Single(freshSim.Heard.OfType<SimEnter>()).Ship.ShipId);
+        Assert.Equal(replacement.Ship.Id, returned.GetInt("shipid"));
+    }
+
+    [PgFact]
     public async Task A_combat_logoff_ship_destroyed_after_a_host_restart_is_settled_as_a_ship_loss()
     {
         await using var rig = await Rig.CreateAsync();

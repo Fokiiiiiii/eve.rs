@@ -1837,6 +1837,7 @@ impl Message {
                 put_structure_modules(&mut out, &structure.modules);
                 out.extend_from_slice(&structure.closest_moon_id.to_le_bytes());
                 out.extend_from_slice(&structure.jump_bridge_destination.to_le_bytes());
+                out.extend_from_slice(&structure.yaw.to_le_bytes());
                 if let Some(condition) = &structure.condition {
                     put_condition(&mut out, condition);
                 }

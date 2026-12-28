@@ -125,7 +125,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
 
             var accountId = checked((int)payerAccountId);
             await PgCharacterStore.LockAccountAsync(connection, transaction, accountId, cancellationToken).ConfigureAwait(false);
-            var accountCharacterIds = await characters.IdsForAccountAsync(connection, transaction, accountId, cancellationToken).ConfigureAwait(false);
+            var accountCharacterIds = await characters.PlexOwnerIdsAsync(
+                accountId, cancellationToken, connection, transaction, payerId).ConfigureAwait(false);
             if (!accountCharacterIds.Contains(payerId))
                 return PyNone.Instance;
             if (totalCost > 0)

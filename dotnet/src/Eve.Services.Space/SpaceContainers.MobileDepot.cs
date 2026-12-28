@@ -55,6 +55,29 @@ public sealed partial class SpaceContainers
         return null;
     }
 
+    private async Task<long?> DepositIntoDepotAsync(ClientSession session, long owner, Item depot,
+        IReadOnlyList<long> itemIds, long? quantity, CancellationToken cancellationToken)
+    {
+        switch (await _ships.MoveAllInSpaceAsync(owner, itemIds, depot.Id, CargoFlag, cancellationToken,
+            quantity, authorizeDepotDeposit: async (item, connection, transaction, token) =>
+            {
+                if (_deployed is null ||
+                    await _deployed.LockAndGetAsync(connection, transaction, item.Id, token) is not { Kind: MobileDepotKind } record)
+                    return false;
+                var now = _nowUnixMs();
+                return record.ReinforcedUntilMs <= now && AvailableStorage(record, (int)item.LocationId, owner, now);
+            }))
+        {
+            case ShipChanged { Stacks: { } stacks } changed:
+                SendContainerItemChanges(session, stacks, depot.Id);
+                return changed.ItemId;
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, _statics);
+            default:
+                return null;
+        }
+    }
+
     private async Task<long> DropUtilityAsync(ClientSession session, Item item, DeployedRecord record, CancellationToken ct)
     {
         var system = record.SolarSystemId;

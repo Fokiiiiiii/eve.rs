@@ -195,7 +195,6 @@ public sealed class StructureControlBackend
                 }
             }
             var originalShip = owned?.OriginalShipId ?? session.GetInt("shipid") ?? 0;
-            if (owned is null && fromSpace) await _space.RecordBoardingPlaceAsync(session, originalShip, call.Cancellation);
             if (owned is null) await PhysicalShipAsync(session, originalShip, fromSpace, system, structureId, call.Cancellation);
             var request = new StructurePilotRequest(structureId, character, session.SessionId, originalShip,
                 owned?.OriginalLocationId ?? session.GetInt("locationid"), owned?.FromSpace ?? fromSpace);
@@ -233,6 +232,8 @@ public sealed class StructureControlBackend
                 _space.ApplyStructureControlSession(session, system, structureId, current.OriginalShipId, current.OriginalLocationId, current.FromSpace);
                 await _space.BindRetainedStructureBallparkAsync(session, system, call.Cancellation);
                 await _space.RefreshShipAsync(session, call.Cancellation);
+                if (_space.StructureFightersEntered is { } rebuildFighters)
+                    await rebuildFighters(session, character);
             }
             catch (Exception failure)
             {

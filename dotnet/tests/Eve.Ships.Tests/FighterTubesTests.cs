@@ -86,6 +86,18 @@ public class FighterTubesTests
     }
 
     [Fact]
+    public void Flight_assignment_requires_the_origin_host_and_tube_and_not_abandoned()
+    {
+        var flight = new FighterFlightState(100, 159, []);
+        Assert.True(flight.IsAssignedTo(100));
+        Assert.True(flight.IsAssignedTo(100, 159));
+        Assert.False(flight.IsAssignedTo(101));
+        Assert.False(flight.IsAssignedTo(100, 160));
+        Assert.False((flight with { Abandoned = true }).IsAssignedTo(100, 159));
+        Assert.True(FighterFlightState.Read(flight.Write())!.IsAssignedTo(100, 159));
+    }
+
+    [Fact]
     public void A_host_with_all_its_tubes_full_refuses_whatever_class_comes()
     {
         var five = new[] { FighterBroadClass.Support, FighterBroadClass.Support, FighterBroadClass.Heavy, FighterBroadClass.Heavy, FighterBroadClass.Light };

@@ -25,7 +25,8 @@ public sealed partial class SpaceSessions
 
         if (targetShipId == pilot.ShipId)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("You cannot recover a ship that is being piloted.")));
-        if (!_ejectedShips.TryGetValue(targetShipId, out var abandoned) || abandoned.SolarSystemId != systemId)
+        if (!_ejectedShips.TryGetValue(targetShipId, out var abandoned) || abandoned.SolarSystemId != systemId
+            || abandoned.CombatLogoff || abandoned.StructureControlSessionId is not null)
             throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That ship is not in space near you.")));
 
         await _statics.EnsureTypesAsync([abandoned.ShipTypeId], cancellationToken);
@@ -55,17 +56,36 @@ public sealed partial class SpaceSessions
                 ("actual", new PyInt((long)Math.Floor(distance + 0.5))),
                 ("typeID", new PyInt(abandoned.ShipTypeId)));
 
+        using var hullClaim = await _combatLogoffGates.AcquireAsync(targetShipId, cancellationToken);
+        if (!_ejectedShips.TryGetValue(targetShipId, out var available) || !ReferenceEquals(available, abandoned))
+            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That ship is not in space near you.")));
+
         ShipOutcome outcome;
         try
         {
             outcome = await _ships.ScoopShipToMaintenanceBayAsync(
-                characterId, pilot.ShipId, systemId, targetShipId,
-                async token =>
+                characterId, pilot.ShipId, systemId, targetShipId, abandoned.OwnerCharacterId,
+                async (connection, transaction, token) =>
                 {
+                    if (!_ejectedShips.TryGetValue(targetShipId, out var current) || !ReferenceEquals(current, abandoned))
+                        return false;
+                    if (abandoned.SpawnedHull)
+                    {
+                        if (_spaceItems is null ||
+                            await _spaceItems.GetAsync(connection, transaction, targetShipId, token) is not
+                                { Kind: SpaceItemKind.LaunchedShip or SpaceItemKind.MaintenanceBayLaunchedShip } placement ||
+                            placement.SolarSystemId != systemId ||
+                            !await _spaceItems.RemoveAsync(connection, transaction, targetShipId, token))
+                            return false;
+                        var spawned = await _sim.RemoveSpawnedShipAsync(
+                            new SimRemoveSpawnedShip(SimClient.NextRequestId(), systemId, targetShipId), token);
+                        return spawned.Removed;
+                    }
+
                     var reply = await _sim.RemoveUnpilotedShipAsync(
                         new SimRemoveUnpilotedShip(SimClient.NextRequestId(), SimSceneKey.SolarSystem(systemId), targetShipId), token);
                     return reply.Removed && reply.Error is null;
-                }, cancellationToken);
+                }, cancellationToken, _spaceItems);
         }
         catch (SimUnavailableException error)
         {
@@ -76,7 +96,7 @@ public sealed partial class SpaceSessions
         switch (outcome)
         {
             case ShipChanged { Stacks: { Count: 1 } stacks }:
-                _ejectedShips.TryRemove(targetShipId, out _);
+                _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(targetShipId, abandoned));
                 return stacks[0];
             case ShipRefused refused:
                 throw ShipErrors.Of(refused, _statics);

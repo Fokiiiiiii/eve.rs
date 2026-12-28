@@ -33,6 +33,7 @@ public sealed partial class CharacterShips
             return new NothingHappened();
         return await MoveSpaceHoldBatchAsync(connection, transaction, destination, itemIds,
             deposit ? activeShipId : shared.Id, deposit ? owner : characterId, flag, quantity,
-            item => deposit ? item.OwnerId == characterId && IsShipHoldFlag(item.Flag) : item.Flag == FleetHangarFlag, token);
+            item => deposit ? item.OwnerId == characterId && IsShipHoldFlag(item.Flag) : item.Flag == FleetHangarFlag,
+            token, transferOwnedContents: true);
     }
 }

@@ -54,6 +54,7 @@ public sealed class SpaceStructures
         _sim.Received += OnReceived;
         _sim.Lost += () => _previousLinkWrites = _damage.DrainAsync();
         _space.SystemEntered += SystemEntered;
+        _space.RestoreStructuresAsync = RestoreAsync;
     }
 
     /// <summary>Subscribes to the structures' state and name changes before the foundations start.</summary>
@@ -254,7 +255,7 @@ public sealed class SpaceStructures
             JumpBridgeDestination: record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId
                 ? StructureStore.JumpBridgeDestination(record.Doc)
                 : 0,
-            Checkpoint: record.Doc["damageCheckpoint"]?.Deserialize<SimStructureCheckpoint>());
+            Checkpoint: record.Doc["damageCheckpoint"]?.Deserialize<SimStructureCheckpoint>(), Yaw: record.Yaw);
     }
 
     /// <summary>The structure's operating state and timers as shown on its slim item.</summary>

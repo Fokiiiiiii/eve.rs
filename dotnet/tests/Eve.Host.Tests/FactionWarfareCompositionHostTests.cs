@@ -4,6 +4,7 @@ using Eve.Events;
 using Eve.FactionWarfare;
 using Eve.Host;
 using Eve.Identity;
+using Eve.Marshal;
 using Eve.Services;
 using Eve.Services.Space;
 using Npgsql;
@@ -115,6 +116,73 @@ public sealed class FactionWarfareCompositionHostTests : IAsyncLifetime
         {
             if (host is not null)
                 await host.ShutdownAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Constellation_lp_map_reads_only_the_requested_constellations_current_pools()
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(url));
+        var host = await HostComposition.BuildAsync(Settings(), () => Now);
+        try
+        {
+            var map = Assert.IsAssignableFrom<IService>(host.Registry.Lookup("map"));
+            var station = Assert.IsAssignableFrom<IService>(host.Registry.Lookup("stationSvc"));
+            var session = new ClientSession();
+            var system = FwWarzones.Headquarters.Single(entry => entry.Faction == FwFactions.AmarrEmpire).System;
+            var outside = FwWarzones.Headquarters.Single(entry => entry.Faction == FwFactions.GallenteFederation).System;
+            var constellation = await ConstellationOfAsync(system);
+            Assert.NotEqual(constellation, await ConstellationOfAsync(outside));
+
+            var before = await ReadPoolsAsync(constellation);
+            var initial = Assert.IsType<PyTuple>(Assert.Single(before.Items,
+                row => Assert.IsType<PyTuple>(row).Items[0] == Py.Number(system)));
+            Assert.Equal(Py.Number(0), initial.Items[1]);
+
+            await using var change = source.CreateCommand(
+                $"UPDATE {Schema("EVE_FACTIONWARFARE_SCHEMA")}.fw_systems SET lp_pool = $1 WHERE solar_system_id IN ($2, $3)");
+            change.Parameters.AddWithValue(42L);
+            change.Parameters.AddWithValue(system);
+            change.Parameters.AddWithValue(outside);
+            Assert.Equal(2, await change.ExecuteNonQueryAsync());
+
+            var after = await ReadPoolsAsync(constellation);
+            Assert.Contains(Py.Tuple(Py.Number(system), Py.Number(42)), after.Items);
+            Assert.DoesNotContain(after.Items, row => Assert.IsType<PyTuple>(row).Items[0] == Py.Number(outside));
+            Assert.Empty((await ReadPoolsAsync(new PyInt(0))).Items);
+
+            async ValueTask<PyValue> ConstellationOfAsync(long systemId)
+            {
+                var result = Assert.IsType<PyObject>(await station.CallAsync(new ServiceCall
+                {
+                    Session = session,
+                    Method = "GetSolarSystem",
+                    Args = [Py.Number(systemId)],
+                }));
+                return Field(result, "constellationID");
+            }
+
+            async Task<PyList> ReadPoolsAsync(PyValue constellationId)
+            {
+                var result = Assert.IsType<PyObject>(await map.CallAsync(new ServiceCall
+                {
+                    Session = session,
+                    Method = "GetConstellationLPData",
+                    Args = [constellationId],
+                }));
+                Assert.Equal(new PyStr("eve.common.script.sys.rowset.Rowset"), result.Name);
+                Assert.Equal(new PyValue[] { new PyStr("solarSystemID"), new PyStr("loyaltyPoints") },
+                    Assert.IsType<PyList>(Field(result, "header")).Items);
+                return Assert.IsType<PyList>(Field(result, "lines"));
+            }
+
+            static PyValue Field(PyObject obj, string name) =>
+                Assert.IsType<PyDict>(obj.Args).Entries.Single(entry => entry.Key == new PyStr(name)).Value;
+        }
+        finally
+        {
+            await host.ShutdownAsync();
         }
     }
 

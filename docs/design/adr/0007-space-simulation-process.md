@@ -239,7 +239,7 @@ In version 107, `RemoveSpawnedShip` (195) carries a request ID (`u64`), solar sy
   the ship's spec carries the shield recharge (the damage state shows a fifth of it) and a 64-bit owner; the 1 Hz tick
   became "time comes with each call" plus a poll, because the reference itself sends the state as it is at the moment of
   the call. The undock place was ours at first and is now the reference's: the sim takes the first undock point of the
-  station type's table that suits the ship (`crates/eve-space/data/undock_points.json`, from the reference's static tables;
+  station type's table that suits the ship (`crates/eve-space/data/undock_points.json`, from the client's `graphicLocations`;
   `docs/reference/compat/DEVIATIONS.md` #15).
 
 - 2026-10-02, version 3, cans: a pilot who jettisons cargo makes a can (an item of the host's) that the scene puts in space. `PlaceContainer` (28: `session u64`, `container_id i64`,

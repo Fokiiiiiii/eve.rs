@@ -354,9 +354,14 @@ sealed class PersistenceInsuranceWriteModel(
             var typeId = ship?.TypeId ?? (request.ShipTypeId > 0 ? request.ShipTypeId : contract?.TypeId ?? 0);
             if (typeId <= 0)
                 return new(Result(Eve.Services.Core.InsuranceMutationStatus.NotEligible));
-            if (contract is not null && ship is not null &&
+            var lossOwnerId = request.FinalOwnerId > 0 ? request.FinalOwnerId : request.FinalOwnerCorporationId;
+            var ownerId = lossOwnerId > 0 ? lossOwnerId : ship?.OwnerId ?? 0;
+            // A corporation's policy pays the corporation that lost the hull, not the pilot named with it.
+            if (contract is { OwnerKind: InsuranceOwnerKind.Corporation } && contract.OwnerId == request.FinalOwnerCorporationId)
+                ownerId = contract.OwnerId;
+            if (contract is not null && (contract.OwnerId != ownerId || ship is not null &&
                 (ship.OwnerId != contract.OwnerId ||
-                 !CorrectHangar(contract.OwnerKind == Eve.Services.Core.InsuranceOwnerKind.Corporation, ship.Flag)))
+                 !CorrectHangar(contract.OwnerKind == InsuranceOwnerKind.Corporation, ship.Flag))))
                 contract = null;
             var defaultPayout = contract is null || request.IsConcordDestruction ||
                 !ActiveAt(contract, request.LossDateFileTime);
@@ -369,8 +374,6 @@ sealed class PersistenceInsuranceWriteModel(
                 payoutCents = Eve.Services.Core.InsuranceQuotes.PayoutForLoss(
                     fullPayoutCents, contract, request.LossDateFileTime, request.IsConcordDestruction);
             }
-            var ownerId = ship?.OwnerId ?? (defaultPayout ? null : contract?.OwnerId) ??
-                (request.FinalOwnerId > 0 ? request.FinalOwnerId : request.FinalOwnerCorporationId);
             var notificationCharacterId = request.FinalOwnerId > 0 ? request.FinalOwnerId :
                 contract?.OwnerKind == Eve.Services.Core.InsuranceOwnerKind.Character ? contract.OwnerId : 0;
             if (payoutCents > 0 && ownerId <= 0)
@@ -441,7 +444,8 @@ sealed class PersistenceInsuranceWriteModel(
         };
         if (itemId <= 0 || insuranceReason is not { } mappedReason) return;
 
-        await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
+        // The inventory mutation already holds the item row lock. Avoid taking the
+        // policy counter lock while the caller may still need to lock more items.
         await InvalidateShipInTransactionAsync(
             connection,
             transaction,
@@ -529,6 +533,7 @@ sealed class PersistenceInsuranceWriteModel(
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await items.LockAndGetAsync(connection, transaction, request.ShipId, cancellationToken);
             await LockInsuranceContractsAsync(connection, transaction, cancellationToken);
             var result = await InvalidateShipInTransactionAsync(connection, transaction, request, cancellationToken);
             if (result.Status == Eve.Services.Core.InsuranceMutationStatus.Applied)

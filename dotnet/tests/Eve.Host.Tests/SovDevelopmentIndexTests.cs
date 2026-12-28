@@ -46,6 +46,7 @@ public sealed class SovDevelopmentIndexTests
                   "30000001":{"solarSystemID":30000001,"allianceID":99000001,"infrastructureHubID":7,"devIndices":{"militaryPoints":100,"industrialPoints":0,"claimedForDays":3}},
                   "30000002":{"solarSystemID":30000002,"allianceID":null,"infrastructureHubID":null}}}
                 """)!.AsObject();
+            table["systems"]!["30000001"]!["claimTime"] = DateTimeOffset.FromUnixTimeMilliseconds(Eleven - 3 * Day).ToFileTime();
             Task<JsonObject> Read(string name, CancellationToken token) => Task.FromResult(table);
             var index = new SovDevelopmentIndex(source, Read, (_, _) => Task.FromResult(0.1), () => now, new SovDevelopmentIndexRates(), schema);
             index.Attach(bus);
@@ -64,7 +65,8 @@ public sealed class SovDevelopmentIndexTests
             var points = Assert.Single(await index.ReadAsync());
             Assert.Equal(30_000_001, points.Key);
             Assert.Equal((80_100, 4_000_000), (points.Value.Military, points.Value.Industrial));
-            var model = new PersistenceSovFwReadModel(Read, (_, _) => throw new InvalidOperationException(), index);
+            var model = new PersistenceSovFwReadModel(Read, (_, _) => throw new InvalidOperationException(), index,
+                nowUnixMs: () => now);
             var all = await model.ReadAllDevelopmentIndicesAsync(CancellationToken.None);
             Assert.Equal([(30_000_001L, 80_100L, 4_000_000L), (30_000_002L, 0L, 0L)], all.Select(row => (row.SolarSystemId, row.MilitaryPoints, row.IndustrialPoints)));
             var one = await model.ReadDevelopmentIndicesForSystemAsync(30_000_001, CancellationToken.None);
@@ -78,7 +80,7 @@ public sealed class SovDevelopmentIndexTests
             Assert.False(await index.BoostAsync(30_000_002, default));
             Assert.True(await index.BoostAsync(30_000_001, default));
             var boosted = await model.ReadDevelopmentIndicesForSystemAsync(30_000_001, default);
-            Assert.Equal([SovIndexRules.MaxPoints, SovIndexRules.MaxPoints, 3 * 86_400L], boosted.Select(row => row.Points));
+            Assert.Equal([SovIndexRules.MaxPoints, SovIndexRules.MaxPoints, 4 * 86_400L], boosted.Select(row => row.Points));
         }
         finally
         {

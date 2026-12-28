@@ -528,12 +528,16 @@ public sealed class StructureControlBackendTests
         f.Sim.PositionAnswer = [45_000d + 50d + 2_000d, 0d, 0d];
         await f.Backend.BoardStructureAsync(f.Call(session), Structure);
         Assert.Equal(Structure, session.GetInt("structureid"));
+        var spaceItems = new PgSpaceItemStore(f.Source, f.SpaceSchema!);
+        var saved = Assert.IsType<SpaceItem>(await spaceItems.GetAsync(ship));
+        Assert.Equal((SpaceItemKind.ActiveShip, long.MaxValue), (saved.Kind, saved.ExpiresAtMs));
         f.Sim.RefusePositions = true;
 
         await f.Backend.EjectFromStructureAsync(f.Call(session), ship);
 
         Assert.Null(await f.OwnerAsync());
         Assert.Equal(ship, session.GetInt("shipid"));
+        Assert.Null(await spaceItems.GetAsync(ship));
     }
 
     /// <summary>A return to the pilot's original ship restores that ship even when it is beyond structure boarding range.</summary>

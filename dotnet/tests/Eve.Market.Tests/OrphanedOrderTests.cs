@@ -1,5 +1,7 @@
+using Eve.Corporations;
 using Eve.Inventory;
 using Eve.Market;
+using Eve.Wallet;
 using Npgsql;
 using Xunit;
 
@@ -116,6 +118,74 @@ public sealed class OrphanedOrderTests
 
         Assert.Equal(before + 1000m, (await rig.WalletStore.GetAsync(pilot))!.Isk);
         Assert.Equal(rig.Station.Id, (await rig.Items.GetAsync(stack))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Biomass_refunds_the_corporate_buy_order_and_prevents_delivery_to_the_deleted_trader()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        await rig.Corporations.SeedNpcAsync(new Eve.Sde.SdeReader(rig.Source));
+        var founder = await rig.Actor(10_000_000m);
+        var pilot = await rig.Actor();
+        var survivor = await rig.Actor();
+        var seller = await rig.Actor();
+        var corporation = await rig.Corporations.CreateAsync(founder, new("Market Biomass", "MKBM", "", "", 0), "corp");
+        var legacyPilot = await rig.Actor();
+        foreach (var member in new[] { pilot, survivor, legacyPilot })
+        {
+            var application = await rig.Corporations.ApplyAsync(member, corporation.Id, "Market regression");
+            await rig.Corporations.RespondAsync(founder, application, 6, "Market regression", "Welcome");
+            await rig.Corporations.RespondAsync(member, application, 2, "Market regression", "Accepted");
+            await rig.Corporations.UpdateMemberAsync(founder,
+                (await rig.Corporations.MemberAsync(member))! with
+                {
+                    Masks = new RoleMasks(CorporationRoles.Trader | CorporationRoles.WalletTakeRole(1006)),
+                });
+            await rig.Corporations.SetAccountKeyAsync(member, 1006);
+        }
+        var account = new WalletAccount(corporation.Id, 1006);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Wallets.TransferAsync(connection, transaction, new WalletAccount(founder), account,
+                2_000m, 10, "Fund market division", rig.Now, "fund", "test");
+            await transaction.CommitAsync();
+        }
+
+        var legacyBuy = await rig.Trading.PlaceAsync(rig.Buy(legacyPilot, 6m, 100, 1, corp: true), "legacy orphan bid");
+        var buy = await rig.Trading.PlaceAsync(rig.Buy(pilot, 5m, 100, 1, corp: true), "deleted trader bid");
+        var survivingBuy = await rig.Trading.PlaceAsync(rig.Buy(survivor, 4m, 100, 1, corp: true), "surviving trader bid");
+        var reserved = (await rig.Wallets.AccountBalanceAsync(account, CancellationToken.None))!.Value;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(rig.Now);
+        Assert.True(await rig.Characters.SetDeletePrepareAsync(pilot, 1, now));
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await rig.Characters.MarkDeletedAsync(connection, transaction, pilot, 1, now, CancellationToken.None));
+            Assert.Equal(1, await rig.Trading.CloseOfDeletedPilotAsync(connection, transaction, pilot));
+            await transaction.CommitAsync();
+        }
+
+        // Before biomass closed corporate bids, a deleted trader's bid could survive a restart.
+        Assert.True(await rig.Characters.SetDeletePrepareAsync(legacyPilot, 1, now));
+        Assert.True(await rig.Characters.MarkDeletedAsync(legacyPilot, 1, now));
+        await rig.Restart();
+        Assert.Equal(reserved + 500m, await rig.Wallets.AccountBalanceAsync(account, CancellationToken.None));
+        Assert.Equal(2, (await rig.Trading.ExpiryStateAsync(buy.OrderId!.Value))!.Value.State);
+        Assert.Equal(0, (await rig.Trading.ExpiryStateAsync(survivingBuy.OrderId!.Value))!.Value.State);
+        rig.Now += MarketRules.ModificationDelayMs;
+        var staleEdit = await rig.Trading.ModifyAsync(survivor, legacyBuy.OrderId!.Value, 7m, "reprice after biomass");
+        Assert.Empty(staleEdit.ChangedWallets);
+        Assert.Equal(reserved + 500m, await rig.Wallets.AccountBalanceAsync(account, CancellationToken.None));
+        var sale = await rig.Trading.PlaceAsync(rig.Sell(seller, await rig.Stock(seller, 10), 4m, 10), "fill after biomass");
+        Assert.Equal(10, sale.FilledQuantity);
+        Assert.Empty(await rig.Items.OwnedByAsync(pilot));
+        Assert.Equal(10, Assert.Single(await rig.Items.OwnedByAsync(survivor)).Quantity);
+        Assert.Empty(await rig.Items.OwnedByAsync(legacyPilot));
+        var beforeExpiry = await rig.Wallets.AccountBalanceAsync(account, CancellationToken.None);
+        rig.Now += 2 * DayMs;
+        Assert.Contains(await rig.Trading.ExpireDueAsync(), receipt => receipt.OrderId == legacyBuy.OrderId);
+        Assert.Equal(beforeExpiry!.Value + 600m + 360m, await rig.Wallets.AccountBalanceAsync(account, CancellationToken.None));
     }
 
     private static async Task<long> StructureTrader(TradeRig rig)

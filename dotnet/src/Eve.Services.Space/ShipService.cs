@@ -374,7 +374,9 @@ public sealed partial class ShipService(
     {
         if (!_binding.Owns(call) || IdOf(call.Arg(0)) is not { } shipId || shipId <= 0 || rowOf is null || call.Session.CharacterId is null)
             return None;
-        var changed = await space.ScoopToSMAAsync(call.Session, shipId, call.Cancellation);
+        var changed = containers is SpaceContainers spaceContainers
+            ? await spaceContainers.ScoopToMaintenanceBayAsync(call.Session, shipId, call.Cancellation)
+            : await space.ScoopToSMAAsync(call.Session, shipId, call.Cancellation);
         ShipNotifications.SendItemChange(call.Session, changed, rowOf);
         return None;
     }

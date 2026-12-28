@@ -421,6 +421,35 @@ public sealed class TradeAuthorityTests
     }
 
     [PgFact]
+    public async Task Abort_and_recovery_return_goods_to_the_hangar_if_the_original_container_was_trashed()
+    {
+        await using var rig = await RigWithTwoPilotsAsync();
+        foreach (var recover in new[] { false, true })
+        {
+            var view = await rig.Trades.InitiateAsync(Alice, Bob, TradeRig.Station, 30000142);
+            var container = await rig.CreateItemAsync(Alice, TradeRig.Station, TradeRig.Hangar, singleton: true, typeId: 3293);
+            var child = await rig.CreateItemAsync(Alice, container, flag: 0, quantity: 9);
+            await rig.Trades.StageAsync(view.TradeId, Alice, child, 0, container, 0);
+
+            Assert.Empty(await rig.Items.InContainerAsync(container));
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await rig.Items.DeleteAsync(connection, transaction, container);
+                await transaction.CommitAsync();
+            }
+
+            var change = recover
+                ? Assert.Single(await rig.Trades.RecoverOpenAsync())
+                : Assert.IsType<TradeChange>(await rig.Trades.AbortAsync(view.TradeId));
+            var returned = Assert.Single(await rig.Items.InContainerAsync(TradeRig.Station), item => item.Id == child);
+            Assert.Equal((Alice, TradeRig.Hangar, 9L), (returned.OwnerId, returned.Flag, returned.Quantity));
+            Assert.Contains(change.Moves, move => move.After.Id == child && move.PreviousLocationId == view.TradeId);
+            Assert.Equal("aborted", (await rig.Trades.ViewAsync(view.TradeId))!.Status);
+        }
+    }
+
+    [PgFact]
     public async Task Concurrent_acceptance_completes_once_and_moves_the_item_once()
     {
         await using var rig = await RigWithTwoPilotsAsync();

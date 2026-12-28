@@ -94,8 +94,10 @@ public sealed partial class WarsInfoMgrService
         }
 
         var wars = await WarsAsync(call.Cancellation);
+        var now = Py.FileTimeFromUnixMs(_nowUnixMs());
         return new Eve.Marshal.PyList([.. wars
-            .Where(war => (allDefenders || war.AgainstId == ownerId) && war.OpenForAllies)
+            .Where(war => (allDefenders || war.AgainstId == ownerId) && war.OpenForAllies &&
+                !war.Mutual && (war.TimeFinished is null || war.TimeFinished > now))
             .OrderBy(war => war.WarId)
             .Select(Payload)]);
     }

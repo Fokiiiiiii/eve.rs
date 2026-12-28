@@ -114,9 +114,10 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
         return PyNone.Instance;
     }
     [Method("GetMember")]
-    public async ValueTask<PyValue> GetMember(ServiceCall call) => call.Arg(0) is PyInt id &&
-        await Current(call) is { } c && await store.MemberAsync(id.Value,call.Cancellation) is { } m && m.CorporationId == c.Id
-            ? CorporationWire.Member(m,(await characters.GetAsync(m.CharacterId,call.Cancellation))!.Name) : PyNone.Instance;
+    public async ValueTask<PyValue> GetMember(ServiceCall call) => PositiveId(call.Arg(0)) is { } id &&
+        await Current(call) is { } c && await store.MemberAsync(id,call.Cancellation) is { } m && m.CorporationId == c.Id &&
+        await characters.GetAsync(m.CharacterId,call.Cancellation) is { } member
+            ? CorporationWire.Member(m,member.Name) : PyNone.Instance;
 
     [Method("MoveCompanyShares")]
     public ValueTask<PyValue> MoveCompanyShares(ServiceCall call) => MoveShareholding(call,true);
@@ -366,10 +367,18 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     public async ValueTask<PyValue> GetNumberOfPotentialCEOs(ServiceCall call)
     {
         var corporation = await Current(call);
-        if (corporation is null)
-            return Py.List([]);
-        var members = await store.MembersAsync(corporation.Id,call.Cancellation);
-        return Py.List([.. members.Select(member => (PyValue)new PyInt(member.CharacterId))]);
+        return corporation is { IsNpc: false, Deleted: false }
+            ? await CeoCandidatesAsync(corporation, call.Cancellation)
+            : new PyList([]);
+    }
+
+    private async Task<PyList> CeoCandidatesAsync(Corporation corporation, CancellationToken cancellationToken)
+    {
+        var members = await store.MembersAsync(corporation.Id, cancellationToken);
+        var memberIds = members.Select(member => member.CharacterId).Where(id => id != corporation.CeoId).ToArray();
+        var candidates = await characters.ForCorporationByIdsAsync(corporation.Id, memberIds, cancellationToken);
+        return new PyList([.. candidates.OrderBy(character => character.Id)
+            .Select(character => CorporationWire.Id(character.Id))]);
     }
     [Method("GetMembersByIds")]
     public async ValueTask<PyValue> GetMembersByIds(ServiceCall call)
@@ -394,7 +403,12 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
     [Method("GetMembersPaged")]
     public async ValueTask<PyValue> GetMembersPaged(ServiceCall call)
     {
-        var page = call.Arg(0) is PyInt n ? Math.Max(1,n.Value) : 1;
+        var page = call.Arg(0) switch
+        {
+            PyInt number => Math.Max(1, number.Value),
+            PyLong number => Math.Max(1, number.Value),
+            _ => 1,
+        };
         const int perPage = 50;
         var pageOffset = page - 1;
         var skip = pageOffset > long.MaxValue / perPage ? long.MaxValue : pageOffset * perPage;
@@ -788,9 +802,16 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 lastOnline = new PyInt(-1);
             else if (character.LastLogoffAt is { } lastLogoff)
                 lastOnline = new PyInt(Math.Max(0,(nowFileTime-lastLogoff.ToFileTime())/fileTimeTicksPerHour));
-            PyValue shipTypeId = PyValue.None;
-            if (character.ShipId is { } shipId && shipsById?.TryGetValue(shipId,out var ship) == true)
-                shipTypeId = new PyInt(ship.TypeId);
+            var ship = character.ShipId is { } shipId ? shipsById?.GetValueOrDefault(shipId) : null;
+            var shipTypeId = ship is null ? PyValue.None : new PyInt(ship.TypeId);
+            var dockedLocation = session?.DockedLocationId;
+            if (includePrivateDetails && session is null)
+            {
+                dockedLocation = character.StructureId;
+                if (dockedLocation is null && ship?.LocationId == character.StationId)
+                    dockedLocation = character.StationId;
+            }
+            var locationId = dockedLocation is > 0 ? dockedLocation.Value : character.SolarSystemId;
             var masks = EffectiveMemberMasks(corporation,member,titles);
 
             rows.Add([
@@ -799,7 +820,7 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
                 CorporationWire.Id(member.BaseId),CorporationWire.Time(member.StartedMs),
                 includePrivateDetails && session?.CharacterEnteredFiletime is { } entered ? new PyLong(entered) : PyValue.None,
                 includePrivateDetails && character.LastLogoffAt is { } ended ? new PyLong(ended.ToFileTime()) : PyValue.None,lastOnline,
-                includePrivateDetails && character.SolarSystemId > 0 ? new PyLong(character.SolarSystemId) : PyValue.None,shipTypeId,
+                includePrivateDetails && locationId > 0 ? new PyLong(locationId) : PyValue.None,shipTypeId,
                 VisibleRole(masks.AtHq),VisibleRole(masks.GrantableHq),
                 VisibleRole(masks.AtBase),VisibleRole(masks.GrantableBase),
                 VisibleRole(masks.AtOther),VisibleRole(masks.GrantableOther),
@@ -1306,9 +1327,8 @@ public sealed partial class CorpRegistryService(CorporationStore store,PgCharact
             await RefreshRoleSessionsAsync([actor,successor],call);
             return PyNone.Instance;
         }
-        var members = await store.MembersAsync(corp.Id,call.Cancellation);
-        if (members.Count <= 1) return PyNone.Instance;
-        return new PyList([.. members.Where(m => m.CharacterId != actor).Select(m => (PyValue)new PyInt(m.CharacterId))]);
+        var candidates = await CeoCandidatesAsync(corp, call.Cancellation);
+        return candidates.Items.Count == 0 ? PyNone.Instance : candidates;
     }
 
     [Method("UpdateMember")]

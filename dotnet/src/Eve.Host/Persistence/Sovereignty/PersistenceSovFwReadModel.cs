@@ -39,8 +39,12 @@ public sealed class PersistenceSovFwReadModel(
     Func<string, CancellationToken, Task<JsonObject>> readTable,
     Func<long, CancellationToken, Task<Eve.Relations.Affiliation>> affiliationOf,
     SovDevelopmentIndex? developmentIndex = null,
-    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null)
+    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null,
+    Func<long>? nowUnixMs = null)
 {
+    private const long MaxStrategicIndexDays = 100; // devIndexUtil.GetTimeIndexLevels
+    private readonly Func<long> _nowUnixMs = nowUnixMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
     public async ValueTask<IReadOnlyList<Eve.Host.DevelopmentIndexRecord>> ReadAllDevelopmentIndicesAsync(
         CancellationToken cancellationToken)
     {
@@ -51,6 +55,7 @@ public sealed class PersistenceSovFwReadModel(
 
         var gained = developmentIndex is null ? null : await developmentIndex.ReadAsync(cancellationToken);
         var records = new List<Eve.Host.DevelopmentIndexRecord>(systems.Count);
+        var nowFileTime = Py.FileTimeFromUnixMs(_nowUnixMs());
         foreach (var (key, node) in systems)
         {
             if (node is not JsonObject system)
@@ -69,7 +74,7 @@ public sealed class PersistenceSovFwReadModel(
                 systemId,
                 points?.Military ?? Positive(Integer(indices?["militaryPoints"])),
                 points?.Industrial ?? Positive(Integer(indices?["industrialPoints"])),
-                Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]))));
+                ReadStrategicClaimDays(system, nowFileTime)));
         }
         return records.OrderBy(record => record.SolarSystemId).ToArray();
     }
@@ -82,7 +87,7 @@ public sealed class PersistenceSovFwReadModel(
             return [];
 
         var state = await readTable("sovereignty", cancellationToken);
-        JsonObject? indices = null;
+        JsonObject? system = null;
         if (state["systems"] is JsonObject systems)
         {
             foreach (var (key, node) in systems)
@@ -96,12 +101,13 @@ public sealed class PersistenceSovFwReadModel(
                     continue;
                 if (candidateId == solarSystemId)
                 {
-                    indices = candidate["devIndices"] as JsonObject;
+                    system = candidate;
                     break;
                 }
             }
         }
-        var claimedForDays = Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]));
+        var indices = system?["devIndices"] as JsonObject;
+        var claimedForDays = ReadStrategicClaimDays(system, Py.FileTimeFromUnixMs(_nowUnixMs()));
         SovIndexPoints? points = developmentIndex is not null && (await developmentIndex.ReadAsync(cancellationToken)).TryGetValue(solarSystemId, out var found) ? found : null;
         const long militaryAttributeId = 1583;
         const long industrialAttributeId = 1584;
@@ -115,6 +121,19 @@ public sealed class PersistenceSovFwReadModel(
                 points is { } industrial ? developmentIndex!.Increasing(industrial.IndustrialGained) : Truthy(indices?["industrialIncreasing"])),
             new(sovereigntyAttributeId, checked(claimedForDays * secondsPerDay), false),
         ];
+    }
+
+    private static long ReadStrategicClaimDays(JsonObject? system, long nowFileTime)
+    {
+        var indices = system?["devIndices"] as JsonObject;
+        var savedDays = Positive(Integer(indices?["claimedForDays"] ?? indices?["claimedFor"]));
+        var claimTime = Integer(system?["claimTime"]);
+        if (claimTime <= 0 || claimTime > nowFileTime ||
+            Integer(system?["allianceID"]) <= 0 || Integer(system?["infrastructureHubID"]) <= 0)
+            return savedDays;
+
+        var elapsedDays = (nowFileTime - claimTime) / TimeSpan.TicksPerDay;
+        return Math.Max(savedDays, Math.Min(elapsedDays, MaxStrategicIndexDays));
     }
 
     public async ValueTask<Eve.Services.Core.SovFwReadSnapshot> ReadSnapshotAsync(

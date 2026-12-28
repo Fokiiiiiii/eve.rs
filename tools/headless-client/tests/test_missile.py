@@ -206,7 +206,10 @@ def test_a_pilot_fires_a_launcher_and_sees_its_missiles_as_it_did_in_the_referen
             if list(a["slim"]) != list(b["slim"]):
                 problems.append(f"{where}: slim item has {list(b['slim'])} in place of {list(a['slim'])}")
             for key in ("typeID", "name", "groupID", "categoryID"):
-                if a["slim"].get(key) != b["slim"].get(key):
+                told = b["slim"].get(key)
+                if key == "name" and isinstance(told, dict):
+                    told = told["$unicode"]  # the reference sends the name as a byte string
+                if a["slim"].get(key) != told:
                     problems.append(f"{where}: slim {key} {b['slim'].get(key)!r} in place of {a['slim'].get(key)!r}")
             mapped = lambda value: mapping.get(value, value)  # noqa: E731
             if b["slim"]["sourceShipID"] != ship or b["slim"]["launchModules"] != [launcher] or b["slim"]["ownerID"] != mapped(a["slim"]["ownerID"]):

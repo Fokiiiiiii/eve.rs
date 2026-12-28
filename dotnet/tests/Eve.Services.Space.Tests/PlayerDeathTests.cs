@@ -628,6 +628,90 @@ public class PlayerDeathTests
         Assert.Equal((c.CharacterId, capsule, 670), (kill.CharacterId, kill.ShipId, kill.ShipTypeId));
     }
 
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_offline_active_capsule_is_settled_once_even_after_host_restart(bool restart)
+    {
+        var (rig, character, session, capsule) = await InCapsuleAsync();
+        await using var _ = rig;
+        await rig.UseBusAsync();
+        const int implantType = 13166;
+        long implantId;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            implantId = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(implantType, character.CharacterId, character.CharacterId, PilotAugmentations.ImplantFlag, 1, true));
+            await transaction.CommitAsync();
+        }
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(
+            new Eve.Crimewatch.CombatState(0, rig.Now + 60_000, 0, 0, Eve.Crimewatch.Flag.None, 0, system));
+        session.Close();
+        await rig.Space.QuiesceAsync();
+        Assert.Equal(SpaceItemKind.CombatLogoffShip, (await rig.SpaceItems.GetAsync(capsule))?.Kind);
+
+        var sim = restart ? new FakeSim() : rig.Sim;
+        using var restarted = restart ? new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, spaceItems: rig.SpaceItems) { RookieShipOfRace = rig.Space.RookieShipOfRace, Events = rig.Bus } : null;
+        var space = restarted ?? rig.Space;
+        if (restart)
+            rig.Space.Dispose();
+
+        var destroyed = Destroyed(session, capsule, null) with { SessionId = (1UL << 61) + 1 };
+        sim.Deliver(destroyed);
+        sim.Deliver(destroyed);
+        await space.QuiesceAsync();
+        await rig.Bus!.PumpAsync();
+
+        var woke = Assert.IsType<ShipSnapshot>(await rig.Ships.LoadAsync(character.CharacterId));
+        Assert.NotEqual(capsule, woke.Ship.Id);
+        Assert.Equal((Rig.Station, ItemFlags.Hangar), (woke.Ship.LocationId, woke.Ship.Flag));
+        Assert.Null(await rig.Items.GetAsync(capsule));
+        Assert.Null(await rig.SpaceItems.GetAsync(capsule));
+        Assert.Null(await rig.Items.GetAsync(implantId));
+        var corpse = Assert.Single(sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal(14, corpse.GroupId);
+        Assert.NotNull(await rig.Items.GetAsync(corpse.WreckId));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(corpse.WreckId));
+        var report = Assert.Single(rig.Announced, e => e.Topic == ShipKillmailEvent.Topic);
+        var kill = System.Text.Json.JsonSerializer.Deserialize<ShipKillmailEvent>(report.Json,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        Assert.Equal(capsule, kill.ShipId);
+        Assert.Equal(implantType, Assert.Single(kill.Items!).TypeId);
+    }
+
+    [PgFact]
+    public async Task A_capsule_corpse_is_restored_when_no_placement_write_ran_after_death()
+    {
+        var (rig, _, session, capsule) = await InCapsuleAsync();
+        await using var dispose = rig;
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        rig.Containers.Dispose();
+
+        rig.Sim.Deliver(Destroyed(session, capsule, null));
+        await rig.Space.QuiesceAsync();
+        var corpse = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
+        var expiration = rig.Now + (long)SpaceContainers.CanLifetime.TotalMilliseconds;
+        Assert.Equal(expiration, (await rig.SpaceItems.GetAsync(corpse.WreckId))?.ExpiresAtMs);
+        rig.Space.Dispose();
+
+        var sim = new FakeSim();
+        using var restarted = new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, spaceItems: rig.SpaceItems);
+        using var containers = new SpaceContainers(sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, restarted, () => rig.Now);
+        await containers.RestoreAsync(system);
+        await containers.RestoreAsync(system);
+
+        var restored = Assert.Single(sim.Heard.OfType<SimPlaceWreck>());
+        Assert.Equal((corpse.WreckId, corpse.GroupId, corpse.Kind), (restored.WreckId, restored.GroupId, restored.Kind));
+        Assert.Equal(Place, restored.Position);
+        Assert.Equal(Facing, restored.Direction);
+        Assert.Equal(expiration, (await rig.SpaceItems.GetAsync(corpse.WreckId))?.ExpiresAtMs);
+    }
+
     [PgFact]
     public async Task A_pod_shot_dead_by_another_pilot_carries_destroyed_implants_in_its_loss_record()
     {

@@ -998,11 +998,21 @@ public sealed partial class AbyssalHostFlowTests
 
         var failed = await rig.CreateRun();
         var expired = await rig.CreateRun();
-        var active = await rig.CreateRun(enter: false);
+        rig.Now += 10_000;
+        var active = await rig.CreateRun();
+        var unentered = await rig.CreateRun(enter: false);
+        var intermediate = await rig.CreateRun();
         var p = Assert.Single(failed.Data.Participants);
+        var capsulePilot = Assert.Single(intermediate.Data.Participants);
         await rig.Transaction(async (c, tx) =>
             await rig.Runtime.ParticipantDestroyedAsync(c, tx,
                 new AbyssalParticipantDestroyedRequest(failed.InstanceId, p.CharacterId, p.ShipId, "test-destruction")));
+        await rig.Transaction(async (c, tx) =>
+            await rig.Runtime.ParticipantDestroyedAsync(c, tx,
+                new AbyssalParticipantDestroyedRequest(intermediate.InstanceId, capsulePilot.CharacterId, capsulePilot.ShipId, "test-destruction")));
+        var intermediateLoss = await rig.Ships.DestroyShipAsync(capsulePilot.CharacterId, capsulePilot.ShipId, null, "test-intermediate-capsule");
+        var capsule = Assert.IsType<Item>(intermediateLoss?.Capsule);
+
         rig.Now = expired.Data.RunExpiresAtMs!.Value + 1;
         await rig.Transaction(async (c, tx) => await rig.Runtime.ExpireIfDueAsync(c, tx, expired.InstanceId));
         await rig.Transaction(async (c, tx) =>
@@ -1013,12 +1023,26 @@ public sealed partial class AbyssalHostFlowTests
             Assert.Contains(rows, row => row.Id == failed.InstanceId && row.State == "failed");
             Assert.Contains(rows, row => row.Id == expired.InstanceId && row.State == "expired");
         });
-        await rig.Invoke("ReconcileAbyssalStartupAsync", CancellationToken.None);
-        foreach (var id in new[] { failed.InstanceId, expired.InstanceId })
+        await rig.Invoke("RecoverStrandedShipsAsync");
+        foreach (var run in new[] { active, failed, expired, intermediate })
         {
-            var state = await rig.State(id);
-            Assert.DoesNotContain(state.Participants, value => value.ReturnReason == "server-restart");
-            Assert.All(state.Participants, value => Assert.NotNull(value.DeathSettlementKey));
+            var participant = Assert.Single(run.Data.Participants);
+            var shipId = run.InstanceId == intermediate.InstanceId ? capsule.Id : participant.ShipId;
+            var ship = Assert.IsType<Item>(await rig.Items.GetAsync(shipId));
+            Assert.Equal(((long)run.Data.SpaceLocationId, CharacterShips.InSpaceFlag), (ship.LocationId, ship.Flag));
+        }
+        var publicCharacter = (await rig.Characters.GetAsync(unentered.Data.CreatorCharacterId))!;
+        var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(unentered.Data.CreatorShipId));
+        Assert.Equal((publicCharacter.HomeStationId, (int)ItemFlags.Hangar), (recovered.LocationId, (int)recovered.Flag));
+
+        await rig.Invoke("ReconcileAbyssalStartupAsync", CancellationToken.None);
+        await rig.Drain();
+        Assert.Equal(AbyssalParticipantStatus.Returned, Assert.Single((await rig.State(active.InstanceId)).Participants).Status);
+        foreach (var id in new[] { failed.InstanceId, expired.InstanceId, intermediate.InstanceId })
+        {
+            var participant = Assert.Single((await rig.State(id)).Participants);
+            Assert.NotNull(participant.DeathSettlementKey);
+            Assert.NotNull(participant.DeathSettlementReceiptAtMs);
         }
     }
 

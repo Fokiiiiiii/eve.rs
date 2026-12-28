@@ -1502,7 +1502,7 @@ impl Scene {
         let retained = self
             .controlled_structures
             .get(&deployable.launcher)
-            .and_then(|observer| observer.previous_ship_id);
+            .and_then(|observer| observer.previous_ship_id());
         let mut candidate_ids: Vec<i64> = self
             .ships_in_area(centre, *blast_radius, Some(own_ship), now)
             .into_iter()
@@ -1631,7 +1631,7 @@ impl Scene {
                 let retained = self
                     .controlled_structures
                     .get(&deployable.launcher)
-                    .and_then(|observer| observer.previous_ship_id);
+                    .and_then(|observer| observer.previous_ship_id());
                 let mut out = Vec::new();
                 for target in self.ships_in_area(centre, *blast_radius, Some(own_ship), at) {
                     if Some(target.1) == retained

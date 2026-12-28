@@ -561,6 +561,53 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Expired_legacy_boarding_poses_preserve_docked_hulls_fittings_and_cargo()
+    {
+        using var timers = Rig.CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: timers);
+        var cases = new List<(long Hull, int System, long[] Contents)>();
+        for (var index = 0; index < 2; index++)
+        {
+            var character = await rig.NewCharacterAsync($"Expiry fixture {index}", account: index + 1);
+            var session = await rig.SessionAsync(character, index + 1);
+            var bound = await rig.BindShipAsync(session);
+            await rig.ShipCallAsync(session, "Undock", bound, new PyLong(character.ShipId), PyBool.False);
+            var system = checked((int)session.GetInt("solarsystemid")!.Value);
+            await rig.GiveCargoAsync(character.CharacterId, character.ShipId);
+            var contents = await rig.Items.InContainerAsync(character.ShipId);
+            Assert.Contains(contents, item => item.Flag == CharacterShips.CargoFlag);
+            Assert.Contains(contents, item => item.Flag != CharacterShips.CargoFlag);
+            cases.Add((character.ShipId, system, contents.Select(item => item.Id).ToArray()));
+
+            rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+            await rig.Space.DockAsync(session, Rig.Station, CancellationToken.None);
+            rig.Sim.Say(new SimDocked((ulong)session.SessionId, Rig.Station, SimCondition.Full));
+            await rig.Space.QuiesceAsync();
+            Assert.Equal(Rig.Station, session.GetInt("stationid"));
+
+            // This is the row a previous Host could leave behind after returning to its ship and docking.
+            await rig.SpaceItems.SaveAsync(new SpaceItem(character.ShipId, system, [0, 0, 0], [1, 0, 0],
+                0, 0, 0, character.CharacterId, 0, 0, 0, Rig.ClockMs + 86_400_000 + index));
+        }
+
+        rig.Now = Rig.ClockMs + 86_400_000;
+        await rig.Containers.ExpireDueAsync(rig.Now);
+        Assert.Null(await rig.SpaceItems.GetAsync(cases[0].Hull));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(cases[1].Hull));
+        rig.Now++;
+        await rig.Containers.RestoreAsync(cases[1].System);
+
+        foreach (var entry in cases)
+        {
+            var hull = Assert.IsType<Item>(await rig.Items.GetAsync(entry.Hull));
+            Assert.Equal((Rig.Station, ItemFlags.Hangar), (hull.LocationId, hull.Flag));
+            Assert.Null(await rig.SpaceItems.GetAsync(entry.Hull));
+            foreach (var itemId in entry.Contents)
+                Assert.Equal(entry.Hull, (await rig.Items.GetAsync(itemId))!.LocationId);
+        }
+    }
+
+    [PgFact]
     public async Task A_password_protected_container_and_its_locked_contents_expire_in_space()
     {
         await using var rig = await Rig.CreateAsync();

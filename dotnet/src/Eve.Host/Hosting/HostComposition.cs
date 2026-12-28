@@ -413,7 +413,10 @@ internal static class HostComposition
                 .ToDictionary(type => type.Name, type => type.TypeId, StringComparer.Ordinal);
             var skinrSkills = new Eve.Skills.PgSkillStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema));
             var skillCatalog = settings.Catalogs?.Loaded(clientBuild)?.Skills ?? await Eve.Skills.SkillCatalog.LoadAsync(sde);
-            foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(new Eve.Skills.PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", Eve.Skills.PgSkillStore.DefaultSchema)), skillCatalog, contractCharacters))
+            var certifiedPlans = await PublicGateway.SkillPlanGateway.LoadCertifiedPlanIdsAsync(sde);
+            foreach (var (name, handler) in PublicGateway.SkillPlanGateway.Handlers(
+                new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema)),
+                skillCatalog, contractCharacters, certifiedPlans))
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.CorporationSkillPlanGateway.Handlers(
                 new PgSkillPlanStore(source, Env("EVE_SKILLS_SCHEMA", PgSkillStore.DefaultSchema), corporationPlans: true),

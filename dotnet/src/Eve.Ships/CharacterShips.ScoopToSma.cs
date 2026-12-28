@@ -14,8 +14,10 @@ public sealed partial class CharacterShips
         long expectedShipId,
         int solarSystemId,
         long targetShipId,
+        long expectedOwnerId,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>> removeFromScene,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        PgSpaceItemStore? spaceItems = null)
     {
         if (characterId <= 0 || expectedShipId <= 0 || solarSystemId <= 0 || targetShipId <= 0)
             return new NothingHappened();
@@ -30,8 +32,8 @@ public sealed partial class CharacterShips
 
         var item = await items.LockAndGetAsync(connection, transaction, targetShipId, cancellationToken);
         if (item is null || item.Id == expectedShipId || item.LocationId != solarSystemId || item.Flag != InSpaceFlag ||
-            !item.Singleton || item.Quantity != 1 || item.OwnerId <= 0 ||
-            (await characters.GetAsync(item.OwnerId, cancellationToken))?.ShipId == item.Id)
+            !item.Singleton || item.Quantity != 1 || expectedOwnerId <= 0 || item.OwnerId != expectedOwnerId ||
+            await characters.HasActiveShipAsync(connection, transaction, targetShipId, cancellationToken))
             return new NothingHappened();
 
         await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
@@ -44,10 +46,17 @@ public sealed partial class CharacterShips
         if (await RefuseWhatDoesNotFitAsync(snapshot, item, 1, ShipMaintenanceBayFlag, cancellationToken) is { } full)
             return full;
 
+        if (spaceItems is not null &&
+            await spaceItems.GetAsync(connection, transaction, targetShipId, cancellationToken, forUpdate: true) is { } placement &&
+            placement.SolarSystemId != solarSystemId)
+            return new NothingHappened();
+
         await items.TransferOwnedContentsAsync(connection, transaction, item, characterId, cancellationToken);
         await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, snapshot.Ship.Id, ShipMaintenanceBayFlag, cancellationToken);
         if (!await removeFromScene(connection, transaction, cancellationToken))
             return new NothingHappened();
+        if (spaceItems is not null)
+            await spaceItems.RemoveAsync(connection, transaction, targetShipId, cancellationToken);
 
         await transaction.CommitAsync(CancellationToken.None);
         var changed = item with { OwnerId = characterId, LocationId = snapshot.Ship.Id, Flag = ShipMaintenanceBayFlag };

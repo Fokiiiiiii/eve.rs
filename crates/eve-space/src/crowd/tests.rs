@@ -939,7 +939,7 @@ fn expiring_a_wreck_removes_it_from_pilot_structure_and_widow_views() {
         crate::scene::ControlledStructureObserver {
             structure_id: 60_000_001,
             character_id: 1,
-            previous_ship_id: None,
+            previous_ship: None,
             needs_initial_ballpark: false,
             bound: true,
             sees: Default::default(),

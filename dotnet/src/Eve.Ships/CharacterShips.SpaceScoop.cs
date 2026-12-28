@@ -52,7 +52,7 @@ public sealed partial class CharacterShips
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         if (item is null || item.LocationId != solarSystemId || item.Flag != InSpaceFlag || !item.Singleton || item.Quantity != 1)
             return new NothingHappened();
-        var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken);
+        var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken, forUpdate: true);
         if (spaceItem is null ? !starbase : spaceItem.SolarSystemId != solarSystemId)
             return new NothingHappened();
         if (authorizeContainerScoop is not null &&
@@ -208,7 +208,7 @@ public sealed partial class CharacterShips
             return new NothingHappened();
         }
 
-        var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken);
+        var spaceItem = await spaceItems.GetAsync(connection, transaction, itemId, cancellationToken, forUpdate: true);
         if (spaceItem is null || spaceItem.ItemId != item.Id || spaceItem.SolarSystemId != solarSystemId)
         {
             return new NothingHappened();

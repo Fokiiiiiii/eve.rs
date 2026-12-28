@@ -168,26 +168,40 @@ public sealed partial class CharacterShips
         return container;
     }
 
-    /// <summary>Removes a due placement and its inventory together, after checking the current placement under the inventory lock.</summary>
+    /// <summary>Removes a due placement and its inventory together after locking both rows.</summary>
     public async Task<bool> RemoveExpiredSpaceContainerAsync(PgSpaceItemStore spaceItems, SpaceItem due, long now,
         Func<SpaceItem, Item, bool> remainsInSpace, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var item = await items.LockAndGetAsync(connection, transaction, due.ItemId, cancellationToken);
-        var current = await spaceItems.GetAsync(connection, transaction, due.ItemId, cancellationToken);
+        var current = await spaceItems.GetAsync(connection, transaction, due.ItemId, cancellationToken, forUpdate: true);
         if (current is null || current.SolarSystemId != due.SolarSystemId || current.Kind != due.Kind ||
             current.MoonExtractionId != 0 || current.ExpiresAtMs > now)
             return false;
 
-        if (item is not null && item.LocationId == current.SolarSystemId && item.Flag == InSpaceFlag)
+        if (item is { Flag: InSpaceFlag, RunSpaceProvenance: null } && item.LocationId == current.SolarSystemId)
         {
-            if (remainsInSpace(current, item))
+            await statics.EnsureTypesAsync([item.TypeId], cancellationToken);
+            var type = statics.Type(item.TypeId);
+            if (type is null)
                 return false;
-            await RemoveContainerAsync(connection, transaction, item.Id, withContents: true, cancellationToken);
+            if (type.CategoryId != 6)
+            {
+                if (remainsInSpace(current, item))
+                    return false;
+                await RemoveContainerAsync(connection, transaction, item.Id, withContents: true, cancellationToken);
+            }
+            else if (current.CharacterId == item.OwnerId && current.LauncherId == 0 &&
+                await characters.HasActiveShipAsync(connection, transaction, item.Id, cancellationToken))
+            {
+                await spaceItems.SaveAsync(connection, transaction,
+                    current with { Kind = SpaceItemKind.ActiveShip, ExpiresAtMs = long.MaxValue }, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return false;
+            }
         }
 
-        // The guarded delete takes the placement lock in the usual removal order. Roll back if the placement changed.
         if (!await spaceItems.RemoveExpiredAsync(connection, transaction, current, cancellationToken))
             return false;
         await transaction.CommitAsync(cancellationToken);

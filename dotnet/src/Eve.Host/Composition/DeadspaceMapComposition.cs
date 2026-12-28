@@ -17,14 +17,14 @@ internal sealed partial class CharacterServicesComposition
             return PyNone.Instance;
         DeadspaceMapReadModel model;
         lock (deadspaceMapGate)
-            model = deadspaceMap ??= new(sites.ActiveAsync, sites.Templates, space.WarpAuthority, now);
-        return await model.ComplexesAsync(call.Session, call.Cancellation);
+            model = deadspaceMap ??= new(sites.ActiveAsync, sites.Templates, space.WarpAuthority, now,
+                dungeonReadModel.ReadEditorCatalogAsync);
+        return await model.ComplexesAsync(call.Session, DeadspaceMapLanguage(call), call.Cancellation);
     }
 
     private async ValueTask<PyValue> ReadDeadspaceAgentsAsync(ServiceCall call)
     {
-        var requested = JsSemantics.StringValue(call.Arg(0));
-        var language = requested is "de" or "es" or "fr" or "ja" or "ko" or "ru" or "zh" ? requested : "en";
+        var language = DeadspaceMapLanguage(call);
         Task<PyValue> rows;
         lock (deadspaceMapGate)
         {
@@ -32,6 +32,12 @@ internal sealed partial class CharacterServicesComposition
                 deadspaceAgentRows[language] = rows = LoadDeadspaceAgentsAsync(language);
         }
         return await rows.WaitAsync(call.Cancellation);
+    }
+
+    private static string DeadspaceMapLanguage(ServiceCall call)
+    {
+        var requested = JsSemantics.StringValue(call.Arg(0));
+        return requested is "de" or "es" or "fr" or "ja" or "ko" or "ru" or "zh" ? requested : "en";
     }
 
     private async Task<PyValue> LoadDeadspaceAgentsAsync(string language)
@@ -43,6 +49,6 @@ internal sealed partial class CharacterServicesComposition
                     ? name.GetString() : null);
         return DeadspaceMapReadModel.Agents(agentMissionAgentRows,
             await dungeonReadModel.ReadEditorCatalogAsync(CancellationToken.None),
-            agent => localized.GetValueOrDefault(agent.AgentId));
+            language, agent => localized.GetValueOrDefault(agent.AgentId));
     }
 }

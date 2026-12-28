@@ -822,25 +822,11 @@ impl Scene {
         }
         out.extend(self.act(session, &effect, Applies::CycleStart, now));
         out.extend(self.jam_told(session, &effect, now, Jam::Start));
-        if !self.fire_cycle_weapon(session, &effect, now, &mut out) {
+        let Some(goes_on) =
+            self.fire_cycle_and_spend_round(session, &effect, charged_this_cycle, now, &mut out)
+        else {
             return out;
-        }
-        if self.pilots.get(&session).is_some_and(|pilot| {
-            pilot
-                .modules
-                .running
-                .iter()
-                .any(|run| run.effect.module_id == effect.module_id && run.pending_structure_damage.is_some())
-        }) {
-            return out;
-        }
-        // A controlled structure's area strike spends its first charge only after the Host authorizes pulse 0.
-        if self.defer_structure_damage_charge(session, &effect, charged_this_cycle) {
-            return out;
-        }
-        // the round of the first shot is spent after the shot; a turret that has no round for the next cycle stops
-        let (spent, goes_on) = self.spend_round(session, effect.module_id, now);
-        out.extend(spent);
+        };
         if let Some(burst) = effect.command_burst(charged_this_cycle) {
             out.extend(self.park_work_cycle(session, effect.module_id, burst, now));
             return out;
@@ -1110,6 +1096,57 @@ impl Scene {
             .iter()
             .find(|run| run.effect.module_id == module_id)
             .map(|run| run.spool)
+    }
+
+    pub(super) fn fire_cycle_and_spend_round(
+        &mut self,
+        session: SessionId,
+        effect: &Effect,
+        charged_this_cycle: bool,
+        at: i64,
+        out: &mut Vec<Out>,
+    ) -> Option<bool> {
+        let waits_for_authorization = |scene: &Self| {
+            scene.defer_structure_damage_charge(session, effect, charged_this_cycle)
+                || scene.pilots.get(&session).is_some_and(|pilot| {
+                    pilot.modules.running.iter().any(|run| {
+                        run.effect.module_id == effect.module_id && run.pending_structure_damage.is_some()
+                    })
+                })
+        };
+
+        // A lethal shot clears the target lock and removes this running effect. Spend its round while
+        // the effect still exists so the Host can settle it before forgetting the running module.
+        let paid = if let Some(turret) = &effect.turret
+            && turret.missile.is_none()
+            && !self.controlled_structure_vorton_arc(session, turret)
+            && !waits_for_authorization(self)
+        {
+            Some(self.spend_round(session, effect.module_id, at))
+        } else {
+            None
+        };
+        let shot_output = out.len();
+        if !self.fire_cycle_weapon(session, effect, at, out) {
+            return None;
+        }
+        let (spent, goes_on) = if let Some(paid) = paid {
+            paid
+        } else {
+            if waits_for_authorization(self) {
+                return None;
+            }
+            self.spend_round(session, effect.module_id, at)
+        };
+        if !spent.is_empty() {
+            let before_stop = out[shot_output..].iter().position(|event| {
+                matches!(event, Out::ModuleEnded { session: source, module_id, .. }
+                    if *source == session && *module_id == effect.module_id)
+            });
+            let index = before_stop.map_or(out.len(), |offset| shot_output + offset);
+            drop(out.splice(index..index, spent));
+        }
+        Some(goes_on)
     }
 
     pub(super) fn spend_round(&mut self, session: SessionId, module_id: i64, at: i64) -> (Vec<Out>, bool) {
@@ -1552,9 +1589,7 @@ impl Scene {
                         == Some(pending.control_lease_generation);
                 let next_at = if lease_is_current { pending.sent_at + WORK_RESEND_TICKS } else { now };
                 consider(next_at, Moment::StructureDamageResend(index));
-                continue;
-            }
-            if let Some(pending) = run.pending_work {
+            } else if let Some(pending) = run.pending_work {
                 // parked on the host's answer: no cycle is timed; the same id is sent again after a while, and the effect stops when its target is gone
                 let target_ok = if pending.fuel {
                     self.cycle_target_ok(session, &run.effect, run.charged_this_cycle)
@@ -1566,10 +1601,8 @@ impl Scene {
                 } else {
                     consider(now, Moment::WorkStop(index));
                 }
-                continue;
             }
-            // parked on a reload: no cycle is timed until the host's load answers it
-            if run.pending_remote_repair.is_some() || run.pending_reload {
+            if run.waiting_for_host() {
                 continue;
             }
             if let Some(Action::Doomsday { delay_ms, .. }) = run.effect.action.as_ref()

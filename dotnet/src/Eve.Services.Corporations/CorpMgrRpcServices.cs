@@ -110,10 +110,19 @@ public sealed partial class CorpMgrService
 
         IReadOnlyList<CorpMgrAuditEvent> auditEvents = readAuditEvents is not null
             ? await readAuditEvents(corporationId, memberId, fromFiletime, toFiletime, pageSize, call.Cancellation)
-            : (await store.EmploymentJoinsAsync(corporationId, memberId, AuditBound(fromFiletime, long.MinValue),
+            : (await store.MemberAuditEventsAsync(corporationId, memberId, AuditBound(fromFiletime, long.MinValue),
                 AuditBound(toFiletime, long.MaxValue), pageSize, call.Cancellation))
-                .Select(entry => new CorpMgrAuditEvent(entry.Id, Py.FileTimeFromUnixMs(entry.StartedMs), 44,
-                    entry.CharacterId, entry.CorporationId)).ToArray();
+                .Select(entry => new CorpMgrAuditEvent(
+                    checked(entry.SourceId * 8 + (int)entry.Kind),
+                    Py.FileTimeFromUnixMs(entry.TimeMs), entry.Kind switch
+                    {
+                        CorporationStore.MemberAuditKind.Joined => 44,
+                        CorporationStore.MemberAuditKind.Left => 14,
+                        CorporationStore.MemberAuditKind.Applied => 15,
+                        CorporationStore.MemberAuditKind.BecameCeo => 16,
+                        CorporationStore.MemberAuditKind.LeftCeo => 17,
+                        _ => throw new ArgumentOutOfRangeException(nameof(entry.Kind)),
+                    }, memberId, corporationId)).ToArray();
 
         var eventRows = auditEvents
             .Where(entry => entry.CharacterId == memberId &&

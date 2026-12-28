@@ -5071,8 +5071,30 @@ fn a_docked_controller_observes_the_real_structure_and_is_released_when_it_is_re
 #[test]
 fn boarding_a_structure_preserves_the_physical_ship_and_release_rebinds_it() {
     let mut scene = scene();
+    let mut original = spec();
+    original.alliance_id = 97_000_001;
+    original.war_faction_id = 500_001;
+    original.security_status = -1.5;
+    scene.respec(SESSION, original.clone(), NOON);
     scene.bind(SESSION, NOON);
-    let ship_id = scene.pilots[&SESSION].ship.spec.ship_id;
+    let ship_id = original.ship_id;
+
+    let observer = SESSION + 1;
+    let mut observer_ship = spec();
+    observer_ship.ship_id += 100;
+    observer_ship.character_id += 100;
+    observer_ship.modules.clear();
+    let position = scene.pilots[&SESSION].ship.position;
+    scene
+        .enter_in_space(
+            observer,
+            observer_ship,
+            [position.x + 2_000.0, position.y, position.z],
+            [1.0, 0.0, 0.0],
+            NOON,
+        )
+        .unwrap();
+    scene.bind(observer, NOON);
     let placement = structure_placement(&scene, NOON);
     scene.place_structure(placement, NOON);
 
@@ -5098,10 +5120,83 @@ fn boarding_a_structure_preserves_the_physical_ship_and_release_rebinds_it() {
     assert!(detached.iter().any(|out| matches!(out,
         Out::Accepted { session, command: crate::link::COMMAND_STRUCTURE_CONTROL, .. } if *session == SESSION)));
     assert!(scene.controlled_structure_id(SESSION).is_none());
-    assert_eq!(scene.pilots[&SESSION].ship.spec.ship_id, ship_id);
+    assert_eq!(scene.pilots[&SESSION].ship.spec, original);
     assert_eq!(scene.pilots[&SESSION].ship.position, position_at_release);
     assert!(!scene.unpiloted.contains_key(&ship_id));
     assert_eq!(ego_in_state(&scene.bind(SESSION, NOON + SECOND)), Some(crate::wire::id(ship_id)));
+
+    let package = detached
+        .iter()
+        .find_map(|out| {
+            let Out::Notify { session, name: "DoDestinyUpdate", args, .. } = out else { return None };
+            if *session != observer {
+                return None;
+            }
+            let Some(Value::List(actions)) = args.first() else { return None };
+            actions.iter().find_map(|action| {
+                let Value::Tuple(pair) = action else { return None };
+                let Value::Tuple(inner) = &pair[1] else { return None };
+                match inner.as_slice() {
+                    [Value::Str(name), Value::Buffer(bytes)] if name == "PackagedAction" => Some(bytes),
+                    _ => None,
+                }
+            })
+        })
+        .expect("the observer receives the returned hull");
+    let Value::Tuple(actions) = eve_marshal::decode_exact(package).unwrap() else { panic!() };
+    let Value::Tuple(pair) = &actions[0] else { panic!() };
+    let Value::Tuple(action) = &pair[1] else { panic!() };
+    let has_name = |key: &Value, name: &str| match key {
+        Value::Str(key) => key == name,
+        Value::Bytes(key) => key.as_ref() == name.as_bytes(),
+        _ => false,
+    };
+    assert!(has_name(&action[0], "AddBalls2"), "{action:?}");
+    let Value::Tuple(args) = &action[1] else { panic!() };
+    let Value::Tuple(add) = &args[0] else { panic!() };
+    let Value::List(extras) = &add[1] else { panic!() };
+    let Value::Tuple(slim_and_damage) = &extras[0] else { panic!() };
+    let Value::Dict(slim) = &slim_and_damage[0] else { panic!() };
+    for (name, value) in [
+        ("itemID", id(ship_id)),
+        ("charID", id(original.character_id)),
+        ("corpID", id(i64::from(original.corporation_id))),
+        ("allianceID", id(i64::from(original.alliance_id))),
+        ("warFactionID", id(i64::from(original.war_faction_id))),
+        ("securityStatus", real(original.security_status)),
+    ] {
+        assert!(slim.iter().any(|(key, found)| has_name(key, name) && found == &value), "{slim:?}");
+    }
+
+    let tower_id = STRUCTURE + 1;
+    scene
+        .place_force_field(
+            crate::link::ForceFieldPlacement {
+                field_id: tower_id + 1,
+                tower_id,
+                solar_system_id: scene.solar_system_id(),
+                type_id: 16_000,
+                group_id: 411,
+                display_name: "Force Field".into(),
+                position: [0.0; 3],
+                radius: 100.0,
+            },
+            NOON + SECOND,
+        )
+        .unwrap();
+    scene.set_force_field_access(
+        tower_id,
+        super::force_field::Access {
+            corporation_id: original.corporation_id,
+            alliance_id: 0,
+            allow_corporation: true,
+            allow_alliance: false,
+        },
+    );
+    scene.pilots.get_mut(&SESSION).unwrap().ship.position = Vec3::ZERO;
+    let correction = scene.enforce_force_fields(SESSION, Vec3::new(-500.0, 0.0, 0.0), false);
+    assert!(correction.is_none());
+    assert_eq!(scene.force_field_harmonics.get(&SESSION), Some(&tower_id));
 }
 
 #[test]

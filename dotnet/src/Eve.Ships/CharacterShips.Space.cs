@@ -473,7 +473,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     /// so that a character never wakes up in a ship the simulation does not have. Returns whether anything was moved.
     /// </summary>
     /// <summary>Ejects the pilot into a newly-created capsule while leaving the owned hull in its solar system.</summary>
-    public async Task<ShipEjection?> EjectAsync(long characterId, long shipId, CancellationToken cancellationToken = default)
+    public async Task<ShipEjection?> EjectAsync(long characterId, long shipId, CancellationToken cancellationToken = default,
+        SpaceItem? abandonedPose = null)
     {
         var fitting = await LoadAsync(characterId, cancellationToken);
         if (fitting is null || fitting.Ship.Id != shipId || fitting.Ship.TypeId == CapsuleTypeId
@@ -560,6 +561,19 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             capsule = new Item(capsuleId, CapsuleTypeId, characterId, ship.LocationId, InSpaceFlag, 1, true, null);
             await characters.SetShipAsync(connection, transaction, characterId, capsuleId, cancellationToken);
         }
+        if (abandonedPose is not null)
+            await _wreckSpaceItems.SaveAsync(connection, transaction, abandonedPose with
+            {
+                ItemId = ship.Id,
+                SolarSystemId = character.SolarSystemId,
+                CharacterId = character.Id,
+                CorporationId = character.CorporationId,
+                AllianceId = character.AllianceId ?? 0,
+                WarFactionId = character.FactionId ?? 0,
+                Kind = SpaceItemKind.EjectedShip,
+                ExpiresAtMs = long.MaxValue,
+            }, cancellationToken);
+
         var nextShipId = escapeShip?.Id ?? capsule?.Id ?? 0;
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("eject", characterId, ship.Id, nextShipId, ship.LocationId, ship.Flag,
@@ -575,9 +589,10 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         category is EffectDef.Activation or EffectDef.Target or EffectDef.Overload;
 
     /// <summary>Boards an unpiloted ship in the same solar system and transfers its hull and contents to the pilot.</summary>
-    public async Task<ShipBoarding?> BoardInSpaceAsync(long characterId, int solarSystemId, long currentShipId, long shipId, CancellationToken cancellationToken = default)
+    public async Task<ShipBoarding?> BoardInSpaceAsync(long characterId, int solarSystemId, long currentShipId, long shipId, long expectedOwnerId,
+        CancellationToken cancellationToken = default, PgSpaceItemStore? spaceItems = null)
     {
-        if (currentShipId <= 0 || shipId <= 0 || currentShipId == shipId)
+        if (currentShipId <= 0 || shipId <= 0 || currentShipId == shipId || expectedOwnerId <= 0)
             return null;
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -589,11 +604,18 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             || await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken) is not { } current
             || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } next
             || current.OwnerId != characterId || current.LocationId != solarSystemId || current.Flag != InSpaceFlag || current.TypeId != CapsuleTypeId
-            || next.LocationId != solarSystemId || next.Flag != InSpaceFlag || !next.Singleton || next.TypeId == CapsuleTypeId)
+            || next.LocationId != solarSystemId || next.Flag != InSpaceFlag || !next.Singleton || next.TypeId == CapsuleTypeId
+            || next.OwnerId != expectedOwnerId
+            || await characters.HasActiveShipAsync(connection, transaction, shipId, cancellationToken))
             return null;
 
         await statics.EnsureTypesAsync([current.TypeId, next.TypeId], cancellationToken);
         if (statics.Type(current.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId)?.CategoryId != 6)
+            return null;
+
+        if (spaceItems is not null &&
+            await spaceItems.GetAsync(connection, transaction, shipId, cancellationToken, forUpdate: true) is { } placement &&
+            placement.SolarSystemId != solarSystemId)
             return null;
 
         var previousOwnerId = next.OwnerId;
@@ -605,6 +627,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         }
         await items.MoveToOwnerAsync(connection, transaction, next.Id, characterId, solarSystemId, InSpaceFlag, cancellationToken);
         await characters.SetShipAsync(connection, transaction, characterId, next.Id, cancellationToken);
+        if (spaceItems is not null)
+            await spaceItems.RemoveAsync(connection, transaction, next.Id, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("board-in-space", characterId, next.Id, currentShipId,
                 current.LocationId, current.Flag, next.LocationId, next.Flag), cancellationToken);

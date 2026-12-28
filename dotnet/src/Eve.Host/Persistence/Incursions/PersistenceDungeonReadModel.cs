@@ -216,7 +216,10 @@ public sealed class PersistenceDungeonReadModel(
                 OptionalInteger(row.Doc, "dungeonNameID"),
                 English(row.Doc, "name"),
                 OptionalInteger(row.Doc, "factionID"),
-                OptionalInteger(row.Doc, "archetypeID")))
+                OptionalInteger(row.Doc, "archetypeID"))
+            {
+                LocalizedNames = ReadLocalizedNames(row.Doc),
+            })
             .Where(dungeon => dungeon.DungeonId > 0)
             .ToDictionary(dungeon => dungeon.DungeonId);
         var archetypes = archetypesTask.Result
@@ -270,6 +273,16 @@ public sealed class PersistenceDungeonReadModel(
         {
             return null;
         }
+    }
+
+    private static IReadOnlyDictionary<string, string> ReadLocalizedNames(JsonElement document)
+    {
+        if (!document.TryGetProperty("name", out var names) || names.ValueKind != JsonValueKind.Object)
+            return new Dictionary<string, string>();
+
+        return names.EnumerateObject()
+            .Where(entry => entry.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(entry.Value.GetString()))
+            .ToDictionary(entry => entry.Name, entry => entry.Value.GetString()!, StringComparer.Ordinal);
     }
 
     private static string English(JsonElement document, string property) =>

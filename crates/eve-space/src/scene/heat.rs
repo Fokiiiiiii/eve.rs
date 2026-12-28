@@ -267,7 +267,7 @@ impl Scene {
         self.pilots
             .values()
             .flat_map(|pilot| {
-                pilot.modules.running_effects().filter_map(move |(effect, cycle_start)| {
+                pilot.modules.timed_cycle_effects().filter_map(move |(effect, cycle_start)| {
                     let module = pilot.heat.modules.get(&effect.module_id)?;
                     if !module.overloaded() && module.pending_overload.is_none() {
                         return None;
@@ -473,7 +473,7 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
 
     let active: BTreeMap<i64, ActiveHeatCycle> = pilot
         .modules
-        .running_effects()
+        .timed_cycle_effects()
         .filter_map(|(effect, cycle_start)| {
             Some((
                 effect.module_id,
@@ -493,7 +493,11 @@ pub(super) fn prepare_pilot_heat(pilot: &mut Pilot, session: SessionId, now: i64
             runtime.cycle_start = None;
             runtime.next_cycle_at = None;
             runtime.completed_cycles = 0;
-            settlement.effects.extend(runtime.settle_cycle_boundary(session, &pilot.ship.spec, now));
+            if runtime.pending_overload.is_some()
+                && !pilot.modules.running_effects().any(|(effect, _)| effect.module_id == *module_id)
+            {
+                settlement.effects.extend(runtime.settle_cycle_boundary(session, &pilot.ship.spec, now));
+            }
         }
     }
 

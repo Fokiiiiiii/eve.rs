@@ -206,21 +206,30 @@ impl Scene {
         if self.pilots.contains_key(&session) {
             self.settle_pilot(session, now);
         }
-        let (previous_ship_id, bound) = self
-            .pilots
-            .get(&session)
-            .map(|pilot| (Some(pilot.ship.spec.ship_id), pilot.bound))
-            .unwrap_or((None, false));
-        if previous_ship_id.is_some() {
+        let (previous_ship, bound) = if let Some(pilot) = self.pilots.get(&session) {
+            let spec = &pilot.ship.spec;
+            let bound = pilot.bound;
+            let hull = StructureControlHull {
+                ship_id: spec.ship_id,
+                character_id: spec.character_id,
+                corporation_id: spec.corporation_id,
+                alliance_id: spec.alliance_id,
+                war_faction_id: spec.war_faction_id,
+                security_status: spec.security_status,
+            };
             out.extend(self.leave(session, Departure::Boarded, now).unwrap_or_default());
-        }
+            let previous_ship = self.unpiloted.get(&hull.ship_id).map(|&fake_session| (fake_session, hull));
+            (previous_ship, bound)
+        } else {
+            (None, false)
+        };
         self.control_lease_generations.insert(structure_id, control_lease_generation);
         self.controlled_structures.insert(
             session,
             ControlledStructureObserver {
                 structure_id,
                 character_id,
-                previous_ship_id,
+                previous_ship,
                 needs_initial_ballpark: !bound,
                 bound: false,
                 sees: BTreeSet::new(),
@@ -247,17 +256,23 @@ impl Scene {
         if observer.structure_id != structure_id {
             return None;
         }
-        let previous_ship_id = observer.previous_ship_id;
+        let previous_ship = observer.previous_ship;
         let mut out = self.teardown_controlled_structure(session, structure_id, now);
         self.controlled_structures.remove(&session);
-        if let Some(ship_id) = previous_ship_id
-            && let Some(fake_session) = self.unpiloted.get(&ship_id).copied()
+        if let Some((fake_session, hull)) = previous_ship
+            && self.unpiloted.get(&hull.ship_id) == Some(&fake_session)
         {
             if self.pilots.contains_key(&fake_session) {
                 self.settle_pilot(fake_session, now);
-                out.extend(self.announce_departure(fake_session, ship_id, now));
-                self.unpiloted.remove(&ship_id);
+                out.extend(self.announce_departure(fake_session, hull.ship_id, now));
+                self.unpiloted.remove(&hull.ship_id);
                 let mut pilot = self.pilots.remove(&fake_session)?;
+                let spec = &mut pilot.ship.spec;
+                spec.character_id = hull.character_id;
+                spec.corporation_id = hull.corporation_id;
+                spec.alliance_id = hull.alliance_id;
+                spec.war_faction_id = hull.war_faction_id;
+                spec.security_status = hull.security_status;
                 if let Some(widow) = self.widowed.remove(&session) {
                     pilot.bound = widow.bound;
                     pilot.sees = widow.sees;
@@ -273,7 +288,7 @@ impl Scene {
                 out.extend(self.announce_arrival(session, now));
                 return Some(out);
             }
-            self.unpiloted.remove(&ship_id);
+            self.unpiloted.remove(&hull.ship_id);
         }
         // A lost retained hull keeps its respawn context across control restoration and retry.
         Some(out)
@@ -289,14 +304,13 @@ impl Scene {
             return Vec::new();
         }
         let mut out = self.release_structure_fighters(session, true, now);
-        self.settle_modules(now);
-        out.extend(self.with_controlled_structure_modules(now, |scene| {
+        out.extend(self.settle_modules(now));
+        self.with_controlled_structure_modules(now, |scene| {
             let held = scene.pilots.get(&session).map(|pilot| pilot.targeting.clone()).unwrap_or_default();
-            let mut out = scene.stop_controlled_structure_modules(session, now);
+            out.extend(scene.stop_controlled_structure_modules(session, now));
             out.extend(scene.clear_locks(session, true, now));
             out.extend(scene.drop_targeting(structure_id, &held, None, now));
-            out
-        }));
+        });
         out
     }
 

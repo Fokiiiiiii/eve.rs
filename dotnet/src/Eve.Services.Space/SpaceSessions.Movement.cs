@@ -180,7 +180,7 @@ public sealed partial class SpaceSessions
     /// <summary>
     /// answers the pilot of a ship only and the return to the ship asks for the place later (<see cref="ScenePositionOfAsync"/>). Called while the session still pilots it.
     /// </summary>
-    public async Task RecordBoardingPlaceAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
+    private async Task RecordBoardingPlaceAsync(ClientSession session, long shipId, CancellationToken cancellationToken)
     {
         if (_spaceItems is null || SolarSystemOf(session) is not { } system ||
             await PositionOfAsync(session, shipId, cancellationToken) is not { } at || at.SolarSystemId != system)
@@ -188,10 +188,10 @@ public sealed partial class SpaceSessions
             return;
         }
         var existing = await _spaceItems.GetAsync(shipId, cancellationToken);
-        var expiresAtMs = _nowUnixMs() + 86_400_000L;
         await _spaceItems.SaveAsync(new SpaceItem(
-            shipId, system, [at.X, at.Y, at.Z], [1d, 0d, 0d], existing?.Radius ?? 0, existing?.GroupId ?? 0, existing?.LauncherId ?? 0,
-            session.CharacterId ?? 0, session.GetInt("corpid") ?? 0, session.GetInt("allianceid") ?? 0, 0, expiresAtMs), cancellationToken);
+            shipId, system, [at.X, at.Y, at.Z], at.Direction ?? [1d, 0d, 0d], at.Radius ?? existing?.Radius ?? 0, existing?.GroupId ?? 0, 0,
+            session.CharacterId ?? 0, session.GetInt("corpid") ?? 0, session.GetInt("allianceid") ?? 0, 0, long.MaxValue,
+            Kind: SpaceItemKind.ActiveShip), cancellationToken);
     }
 
     /// <summary>

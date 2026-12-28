@@ -5,6 +5,11 @@ namespace Eve.Services.Core;
 
 public sealed record SolarSystemInterferenceReading(double Level, long UpdatedAtMs, double Maximum, double FullDecaySeconds)
 {
+    // The client state uses the scale and tick from solarsysteminterference.const.
+    internal const double ClientMaximum = 10_000;
+    private const double ClientDecayTickSeconds = 25_200;
+    internal const double ClientFullDecaySeconds = ClientMaximum * ClientDecayTickSeconds / 2_800;
+
     public SolarSystemInterferenceReading At(long nowMs)
     {
         var elapsedSeconds = Math.Max(0, nowMs - UpdatedAtMs) / 1000d;
@@ -18,8 +23,9 @@ public sealed record SolarSystemInterferenceReading(double Level, long UpdatedAt
     public PyValue ToClientValue() => new PyObjectEx(
         ObjectExKind.Ex1,
         Py.Tuple(new PyToken("solarsysteminterference.solarsystemInterferenceState.SolarsystemInterferenceState"), Py.Tuple(
-            Py.Number(Level), Py.FileTimeLong(Py.FileTimeFromUnixMs(UpdatedAtMs)),
-            Py.Number(Maximum), new PyReal(FullDecaySeconds), new PyReal(Maximum), new PyInt(0))),
+            Py.Number(Level * ClientMaximum / Maximum), Py.FileTimeLong(Py.FileTimeFromUnixMs(UpdatedAtMs)),
+            Py.Number(ClientMaximum * ClientDecayTickSeconds / FullDecaySeconds),
+            new PyReal(ClientDecayTickSeconds), new PyReal(ClientMaximum), new PyInt(0))),
         [], []);
 }
 
@@ -37,7 +43,9 @@ public sealed partial class SolarSystemInterferenceMgrService(
             : null;
         var now = Now();
         var reading = readings?.GetValueOrDefault((int)system);
-        return (reading ?? new SolarSystemInterferenceReading(0, now, 1, 1)).At(now).ToClientValue();
+        return (reading ?? new SolarSystemInterferenceReading(
+            0, now, SolarSystemInterferenceReading.ClientMaximum, SolarSystemInterferenceReading.ClientFullDecaySeconds))
+            .At(now).ToClientValue();
     }
 
     [Method("GetAllInterferenceBands")]

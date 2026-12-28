@@ -3068,15 +3068,19 @@ fn a_launched_inventory_hull_is_removed_as_a_spawn_and_can_be_placed_again() {
         assert!(matches!(launched.first(), Some(Message::SpawnReply { outcome: Ok(_), .. })));
         assert!(sim.scenes[&scene].session_of(ship_id).is_some());
 
-        let wrong_kind = sim.handle(
-            Message::RemoveUnpilotedShip { request_id: request_id + 1, scene, ship_id },
-            NOON,
-        ).unwrap();
-        assert!(matches!(wrong_kind.first(), Some(Message::RemoveUnpilotedShipReply { outcome: Ok(false), .. })));
-        let recovered = sim.handle(
-            Message::RemoveSpawnedShip { request_id: request_id + 2, solar_system_id: SYSTEM, ship_id },
-            NOON,
-        ).unwrap();
+        let wrong_kind = sim
+            .handle(Message::RemoveUnpilotedShip { request_id: request_id + 1, scene, ship_id }, NOON)
+            .unwrap();
+        assert!(matches!(
+            wrong_kind.first(),
+            Some(Message::RemoveUnpilotedShipReply { outcome: Ok(false), .. })
+        ));
+        let recovered = sim
+            .handle(
+                Message::RemoveSpawnedShip { request_id: request_id + 2, solar_system_id: SYSTEM, ship_id },
+                NOON,
+            )
+            .unwrap();
         assert!(matches!(recovered.last(), Some(Message::RemoveSpawnedShipReply { removed: true, .. })));
         assert_eq!(sim.scenes[&scene].session_of(ship_id), None);
         assert!(!recovered.iter().any(|message| matches!(message, Message::Destroyed { .. })));

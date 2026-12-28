@@ -64,7 +64,7 @@ public static class MissionViews
     [
         Field("Mission Keywords", Keywords(agent, view)),
         Field("Mission Title ID", MissionTitle(view)),
-        Field("ContentID", PyNone.Instance),
+        Field("ContentID", IdOrNone(view.Record.Content.MissionId)),
         Field("Mission Image", MissionImage(view)),
         Field("Decline Time", view.Record.State == AgentMissionState.Accepted
             ? PyNone.Instance

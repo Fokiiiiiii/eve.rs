@@ -1082,19 +1082,24 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     internal async Task ExpireDueAsync(long nowUnixMs, CancellationToken cancellationToken = default)
     {
         foreach (var due in await _spaceItems.DueAsync(nowUnixMs, cancellationToken))
-        {
-            // The extraction's durable job removes the complete moon field and publishes its asteroid removal wire.
-            if (due.MoonExtractionId > 0)
-                continue;
-            if (due.Kind == SpaceItemKind.CombatLogoffShip)
-            {
-                await _space.ExpireCombatLogoffShipAsync(due);
-                continue;
-            }
-            if (await RemoveExpiredContainerAsync(due, nowUnixMs, cancellationToken))
-                await _sim.QueueOneWayAsync(new SimRemoveWreck(due.ItemId, 0), cancellationToken);
-        }
+            await ExpireSpaceItemAsync(due, nowUnixMs, cancellationToken);
         await ExpireDeployedAsync(nowUnixMs);
+    }
+
+    private async Task ExpireSpaceItemAsync(SpaceItem due, long now, CancellationToken cancellationToken)
+    {
+        // The extraction's durable job removes the complete moon field and publishes its asteroid removal wire.
+        if (due.MoonExtractionId > 0)
+            return;
+        if (due.Kind == SpaceItemKind.CombatLogoffShip)
+        {
+            await _space.ExpireCombatLogoffShipAsync(due);
+            return;
+        }
+        if (await RemoveExpiredContainerAsync(due, now, cancellationToken))
+        {
+            await _sim.QueueOneWayAsync(new SimRemoveWreck(due.ItemId, 0), cancellationToken);
+        }
     }
 
     private async Task<bool> RemoveExpiredContainerAsync(SpaceItem due, long now, CancellationToken cancellationToken)
@@ -1166,10 +1171,11 @@ private void OnReceived(SimMessage message)
         }
     }
 
-    private void WreckPlaced(SimPlaceWreck wreck)
+    private void WreckPlaced(SimPlaceWreck wreck, bool persisted)
     {
         _placed[wreck.WreckId] = 0;
-        _space.Background(() => KeepAsync(wreck));
+        if (!persisted)
+            _space.Background(() => KeepAsync(wreck));
     }
 
     private async Task PlacePersistedWreckAsync(SimPlaceWreck wreck, CancellationToken cancellationToken)
@@ -1250,6 +1256,12 @@ private void OnReceived(SimMessage message)
                     await RestoreLaunchedShipAsync(item.ItemId, system);
                     continue;
                 }
+                if (item.Kind == SpaceItemKind.EjectedShip)
+                {
+                    if (resourceIds is null)
+                        await _space.RestoreEjectedHullAsync(item, CancellationToken.None);
+                    continue;
+                }
                 if (resourceIds is null && IsSecureContainerGroup(item.GroupId) && _source is not null)
                 {
                     await PublishContainerAnchorAsync(item.ItemId, system, CancellationToken.None);
@@ -1278,29 +1290,17 @@ private void OnReceived(SimMessage message)
                         if (query.Present)
                             continue;
                     }
-                    if (item.MoonExtractionId > 0 && item.ExpiresAtMs <= now)
+                    if (item.ExpiresAtMs <= now)
                     {
+                        await ExpireSpaceItemAsync(item, now, CancellationToken.None);
+                        _placed.TryRemove(item.ItemId, out _);
                         continue;
                     }
                     var stored = await _items.GetAsync(item.ItemId);
-                    if (stored is null && item.MoonExtractionId > 0)
-                    {
-                        continue;
-                    }
-                    if (item.ExpiresAtMs <= now && stored is not null && item.Kind == SpaceItemKind.CombatLogoffShip)
-                    {
-                        await _space.ExpireCombatLogoffShipAsync(item);
-                        continue;
-                    }
-                    if (item.ExpiresAtMs <= now)
-                    {
-                        if (!await RemoveExpiredContainerAsync(item, now, CancellationToken.None) && !alreadyPlaced)
-                            _placed.TryRemove(item.ItemId, out _);
-                        continue;
-                    }
                     if (stored is null)
                     {
-                        await ForgetAsync(item.ItemId);
+                        if (item.MoonExtractionId == 0)
+                            await ForgetAsync(item.ItemId);
                         continue;
                     }
                     // Private-run items are restored/settled by their exact durable run scope, never as public solar-system balls.

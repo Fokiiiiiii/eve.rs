@@ -415,7 +415,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public Func<long, long, int, CancellationToken, Task<ContrabandPenalty?>>? ApplyContrabandPenaltyAsync { get; set; }
 
     /// <summary>The host put the wreck of a destroyed ship (or the corpse of a pilot) in space.</summary>
-    public event Action<SimPlaceWreck>? WreckPlaced;
+    public event Action<SimPlaceWreck, bool>? WreckPlaced;
 
     // NPC death finishers run on separate tasks; keep synchronous event subscribers serialized.
     private readonly object _npcDestroyedGate = new();
@@ -495,10 +495,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private void PlaceWreck(SimPlaceWreck wreck)
+    private void PlaceWreck(SimPlaceWreck wreck, bool persisted = false)
     {
         _sim.PlaceWreck(wreck);
-        WreckPlaced?.Invoke(wreck);
+        WreckPlaced?.Invoke(wreck, persisted);
     }
 
     /// <summary>The service registry the bound objects of a session are released from when it leaves a place (set once the registry exists).</summary>
@@ -840,7 +840,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public async ValueTask<IReadOnlyList<(string Name, PyValue Value)>> GetSessionAttributesAsync(
         ClientSession session, long characterId, CancellationToken cancellationToken)
     {
-        if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
+        var (snapshot, gate) = await LockSelectedShipForRestoreAsync(characterId, cancellationToken).ConfigureAwait(false);
+        using var restoreGate = gate;
+        if (snapshot is null)
             return [];
 
         var character = snapshot.Character;
@@ -852,6 +854,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         [
             ("shipTypeID", new PyInt(ship.TypeId)),
             ("shipName", new PyStr(ship.CustomName ?? type?.Name ?? "Ship")),
+            ("shipid", new PyLong(ship.Id)),
         ];
 
         if (IsStoredInPublicSpace(character, ship))
@@ -902,6 +905,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             type = _statics.Type(ship.TypeId);
             attributes[0] = ("shipTypeID", new PyInt(ship.TypeId));
             attributes[1] = ("shipName", new PyStr(ship.CustomName ?? type?.Name ?? "Ship"));
+            attributes[2] = ("shipid", new PyLong(ship.Id));
         }
 
         var dockedStructureId = character.StructureId ?? character.StationId;
@@ -979,7 +983,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         if (isSpaceSession && WaitForDroneScoopsAsync is { } waitForDroneScoops)
             await waitForDroneScoops(characterId, cancellationToken).ConfigureAwait(false);
 
-        if (await _ships.LoadAsync(characterId, cancellationToken) is not { } snapshot)
+        var (snapshot, gate) = await LockSelectedShipForRestoreAsync(characterId, cancellationToken).ConfigureAwait(false);
+        using var restoreGate = gate;
+        if (snapshot is null)
         {
             _log?.Invoke($"space login for character {characterId} has no persisted ship restore state");
             throw new InvalidOperationException("Space login has no persisted ship restore state.");
@@ -1002,78 +1008,74 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             throw new InvalidOperationException("Space login cannot restore a ship without a valid persisted pose.");
         }
 
-        var combatLogoffGate = await BeginCombatLogoffEntryAsync(state, cancellationToken).ConfigureAwait(false);
+        await DetachCombatLogoffShipForEntryAsync(state, cancellationToken).ConfigureAwait(false);
+        var systemId = state.SolarSystemId;
+        await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
+        var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
+        string? refusal;
         try
         {
-            var systemId = state.SolarSystemId;
-            await SyncBuffsAsync(snapshot.World, snapshot.Ship.Id, cancellationToken);
-            var ship = await PilotShipSpecAsync(snapshot, cancellationToken);
-            string? refusal;
-            try
-            {
-                await PrepareSolarSystemAsync(systemId, cancellationToken);
-                refusal = await _sim.EnterAsync(
-                    new SimEnter(
-                        sessionId,
-                        SimSceneKey.SolarSystem(systemId),
-                        EnterHow.InSpace,
-                        0,
-                        ship,
-                        state.Position,
-                        state.Direction),
-                    cancellationToken);
-            }
-            catch (SimUnavailableException error)
-            {
-                refusal = error.Message;
-            }
-            if (refusal is not null)
-            {
-                _log?.Invoke($"space login for character {characterId} was refused: {refusal}");
-                throw new InvalidOperationException("The simulation refused to restore the ship for space login.");
-            }
-            TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
-
-            try
-            {
-                await _sim.SetHeatProfileAsync(
+            await PrepareSolarSystemAsync(systemId, cancellationToken);
+            refusal = await _sim.EnterAsync(
+                new SimEnter(
                     sessionId,
-                    SimShips.HeatProfileOf(snapshot, _statics),
-                    cancellationToken);
-            }
-            catch (SimUnavailableException error)
-            {
-                _log?.Invoke($"heat profile restore for character {characterId}: {error.Message}");
-            }
-
-            _pilots[sessionId] = new Pilot(
-                session, characterId, snapshot.Ship.Id, snapshot.Ship.TypeId,
-                systemId, FileTimeNow(), snapshot.Character.StationId);
-            _log?.Invoke($"pilot {characterId} entered space in system {systemId} (session {sessionId})");
-            await RefreshTetherPolicyAsync(session, cancellationToken);
-            if (PilotEntered is { } entered)
-            {
-                try
-                {
-                    await entered(session, characterId);
-                }
-                catch (Exception error) when (error is not OperationCanceledException)
-                {
-                    _log?.Invoke($"space login for character {characterId}: the squadrons in space could not be taken up: {error.Message}");
-                }
-            }
-            WatchPilotSession(session);
-            await spaceItems.RemoveAsync(snapshot.Ship.Id, cancellationToken);
-            if (combatLogoffGate is not null)
-                _ejectedShips.TryRemove(snapshot.Ship.Id, out _);
-            SystemEntered?.Invoke(systemId);
-            await ReplayProbesAsync(session);
-            await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
+                    SimSceneKey.SolarSystem(systemId),
+                    EnterHow.InSpace,
+                    0,
+                    ship,
+                    state.Position,
+                    state.Direction),
+                cancellationToken);
         }
-        finally
+        catch (SimUnavailableException error)
         {
-            combatLogoffGate?.Dispose();
+            refusal = error.Message;
         }
+        if (refusal is not null)
+        {
+            _log?.Invoke($"space login for character {characterId} was refused: {refusal}");
+            throw new InvalidOperationException("The simulation refused to restore the ship for space login.");
+        }
+        TellEnteredBuffs(sessionId, snapshot.Ship.Id, _nowUnixMs());
+
+        try
+        {
+            await _sim.SetHeatProfileAsync(
+                sessionId,
+                SimShips.HeatProfileOf(snapshot, _statics),
+                cancellationToken);
+        }
+        catch (SimUnavailableException error)
+        {
+            _log?.Invoke($"heat profile restore for character {characterId}: {error.Message}");
+        }
+
+        _pilots[sessionId] = new Pilot(
+            session, characterId, snapshot.Ship.Id, snapshot.Ship.TypeId,
+            systemId, FileTimeNow(), snapshot.Character.StationId);
+        if (session.GetInt("shipid") != snapshot.Ship.Id)
+            session.Change(("shipid", new PyLong(snapshot.Ship.Id)), ("shipTypeID", new PyInt(snapshot.Ship.TypeId)),
+                ("shipName", new PyStr(snapshot.Ship.CustomName ?? _statics.Type(snapshot.Ship.TypeId)?.Name ?? "Ship")));
+        _log?.Invoke($"pilot {characterId} entered space in system {systemId} (session {sessionId})");
+        await RefreshTetherPolicyAsync(session, cancellationToken);
+        if (PilotEntered is { } entered)
+        {
+            try
+            {
+                await entered(session, characterId);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                _log?.Invoke($"space login for character {characterId}: the squadrons in space could not be taken up: {error.Message}");
+            }
+        }
+        WatchPilotSession(session);
+        await spaceItems.RemoveAsync(snapshot.Ship.Id, cancellationToken);
+        if (state.Kind == SpaceItemKind.CombatLogoffShip)
+            _ejectedShips.TryRemove(snapshot.Ship.Id, out _);
+        SystemEntered?.Invoke(systemId);
+        await ReplayProbesAsync(session);
+        await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
     }
 
     private static bool IsStoredInPublicSpace(Character character, Item ship) =>
@@ -1506,7 +1508,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 case SimDestroyed destroyed when _abyssalRewardCaches.TryGetValue(destroyed.ShipId, out var cache):
                     Background(() => FinishAbyssalRewardCacheDestroyedAsync(cache, destroyed));
                     break;
-                case SimDestroyed destroyed when _pilots.TryGetValue(destroyed.SessionId, out var victim) && victim.ShipId == destroyed.ShipId:
+                case SimDestroyed destroyed when _pilots.TryGetValue(destroyed.SessionId, out var victim) && victim.ShipId == destroyed.ShipId
+                    && !_ejectedShips.ContainsKey(destroyed.ShipId):
                     _warping.TryRemove(destroyed.SessionId, out _);
                     Interlocked.Increment(ref victim.LinkInterruptions);
                     EndTetherPilot(victim);
@@ -1517,7 +1520,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     else if (victim.SimulationScene.InstanceId > 0 && victim.AbyssalContentId is not null)
                         Background(() => FinishAbyssalParticipantDeathAsync(victim, null, destroyed));
                     else
-                        Background(() => FinishDeathAsync(victim, destroyed));
+                        QueuePublicHullDeath(victim.CharacterId, destroyed);
                     break;
                 case SimDestroyed destroyed
                     when _abyssalOfflineResidents.TryGetValue(destroyed.ShipId, out var offline)
@@ -1527,9 +1530,21 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     ForgetLockedTarget(destroyed.ShipId);
                     Background(() => FinishAbyssalParticipantDeathAsync(null, offline, destroyed));
                     break;
-                case SimDestroyed destroyed when _ejectedShips.TryRemove(destroyed.ShipId, out var abandoned):
+                case SimDestroyed destroyed when _ejectedShips.TryGetValue(destroyed.ShipId, out var abandoned):
                 {
                     ForgetLockedTarget(destroyed.ShipId);
+                    if (abandoned.CombatLogoff)
+                    {
+                        QueuePublicHullDeath(abandoned.OwnerCharacterId, destroyed);
+                        break;
+                    }
+                    if (abandoned.StructureControlSessionId is null)
+                    {
+                        QueuePublicHullDeath(abandoned.OwnerCharacterId, destroyed, abandoned);
+                        break;
+                    }
+                    if (!_ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(destroyed.ShipId, abandoned)))
+                        break;
                     TaskCompletionSource? completion = null;
                     if (abandoned.StructureControlSessionId is { } controllerSessionId
                         && _pilots.TryGetValue(controllerSessionId, out var controller))
@@ -1555,7 +1570,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 }
                 case SimDestroyed destroyed
                     when destroyed.SessionId >= SimUnpilotedSessionBase && destroyed.SessionId < SimNpcSessionBase:
-                    Background(() => FinishPersistedCombatLogoffShipDeathAsync(destroyed));
+                    QueuePublicHullDeath(null, destroyed);
                     break;
                 case SimDestroyed destroyed when _npcShips.TryGetValue(destroyed.ShipId, out var dyingNpc):
                     if (!_pendingNpcKills.TryAdd(destroyed.ShipId, dyingNpc.SiteId))
@@ -2069,10 +2084,34 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             return;
         }
         var combatLogoffUntil = abyssalResident ? null : await CombatLogoffUntilAsync(currentPilot.CharacterId).ConfigureAwait(false);
-        if (!((ICollection<KeyValuePair<ulong, Pilot>>)_pilots).Remove(new(id, currentPilot)))
+        using var hullGate = abyssalResident
+            ? null
+            : await _combatLogoffGates.AcquireAsync(currentPilot.ShipId, CancellationToken.None).ConfigureAwait(false);
+        if (!_pilots.TryGetValue(id, out var pilot) || !ReferenceEquals(pilot.Session, session))
             return;
-        var pilot = currentPilot;
+        if (!ReferenceEquals(pilot, currentPilot))
+        {
+            hullGate?.Dispose();
+            await OnSessionClosedAsync(session).ConfigureAwait(false);
+            return;
+        }
+
         var conduitArrival = Volatile.Read(ref pilot.ConduitArrival);
+        var retainForCombatLogoff = conduitArrival is null && combatLogoffUntil is { } until && until > _nowUnixMs();
+        EjectedShip? retained = null;
+        if (retainForCombatLogoff)
+        {
+            // SimDestroyed may still carry the old session ID while the charge writer drains.
+            retained = new EjectedShip(pilot.CharacterId, session.GetInt("corpid") ?? 0, pilot.TypeId, pilot.SolarSystemId,
+                OwnerAllianceId: session.GetInt("allianceid") ?? 0, OwnerWarFactionId: WarFactionOf(session), CombatLogoff: true);
+            _ejectedShips[pilot.ShipId] = retained;
+        }
+        if (!_pilots.TryRemove(new KeyValuePair<ulong, Pilot>(id, pilot)))
+        {
+            if (retained is not null)
+                _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(pilot.ShipId, retained));
+            return;
+        }
         conduitArrival?.Receipt.TrySetResult(null);
         FlushProjectHits(pilot.ShipId);
         await EndActiveModuleCombatActivitiesAsync(pilot).ConfigureAwait(false);
@@ -2110,21 +2149,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             }
 
             // A conduit with an unresolved arrival may already be in the other scene. Keep the committed location.
-            var retainForCombatLogoff = conduitArrival is null && combatLogoffUntil is { } until && until > _nowUnixMs();
             var spaceStateSaved = conduitArrival is null && chargesSaved && !abyssalResident && await SaveSpaceStateAsync(
                 pilot,
                 retainForCombatLogoff ? combatLogoffUntil!.Value : long.MaxValue,
                 retainForCombatLogoff ? SpaceItemKind.CombatLogoffShip : SpaceItemKind.ActiveShip).ConfigureAwait(false);
-            if (retainForCombatLogoff)
-            {
-                _ejectedShips[pilot.ShipId] = new EjectedShip(
-                    pilot.CharacterId,
-                    pilot.Session.GetInt("corpid") ?? 0,
-                    pilot.TypeId,
-                    pilot.SolarSystemId,
-                    OwnerAllianceId: pilot.Session.GetInt("allianceid") ?? 0,
-                    CombatLogoff: true);
-            }
             if (abyssalResident)
             {
                 if (pilot.AbyssalContentId is not { } contentId || AbyssalParticipantDisconnectedAsync is not { } disconnected)
@@ -2154,9 +2182,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         {
             if (!abyssalResident)
             {
-                _sim.Leave(id, conduitArrival is null && combatLogoffUntil is { } until && until > _nowUnixMs()
-                    ? LeaveWhy.CombatLogoff
-                    : LeaveWhy.LoggedOff);
+                _sim.Leave(id, retainForCombatLogoff ? LeaveWhy.CombatLogoff : LeaveWhy.LoggedOff);
             }
         }
     }

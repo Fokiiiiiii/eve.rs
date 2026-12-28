@@ -84,6 +84,65 @@ public sealed class OperationalRpcServiceTests
     }
 
     [Fact]
+    public async Task Development_index_rpcs_read_the_age_of_the_current_claim()
+    {
+        const long systemId = 30000142;
+        var capturedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var now = capturedAt.AddDays(12).AddMilliseconds(-1).ToUnixTimeMilliseconds();
+        var system = new JsonObject
+        {
+            ["allianceID"] = 99000001,
+            ["infrastructureHubID"] = 100000000001,
+            ["claimTime"] = capturedAt.ToFileTime(),
+            ["devIndices"] = new JsonObject
+            {
+                ["militaryPoints"] = 600,
+                ["industrialPoints"] = 1200,
+                ["claimedForDays"] = 3,
+            },
+        };
+        var state = new JsonObject { ["systems"] = new JsonObject { ["30000142"] = system } };
+        var readModel = new PersistenceSovFwReadModel(
+            (_, _) => Task.FromResult(state),
+            (_, _) => throw new InvalidOperationException("affiliation is not used for this read"),
+            nowUnixMs: () => now);
+        IService service = new DevIndexManagerRpcService(
+            readModel.ReadAllDevelopmentIndicesAsync, readModel.ReadDevelopmentIndicesForSystemAsync);
+
+        await AssertAgeAsync(11);
+        now++;
+        await AssertAgeAsync(12);
+        now = capturedAt.AddDays(150).ToUnixTimeMilliseconds();
+        await AssertAgeAsync(100);
+        system.Remove("claimTime");
+        await AssertAgeAsync(3);
+        system["claimTime"] = DateTimeOffset.FromUnixTimeMilliseconds(now).ToFileTime();
+        await AssertAgeAsync(3);
+
+        async Task AssertAgeAsync(long days)
+        {
+            var rows = Assert.IsType<PyList>(await service.CallAsync(Call("GetAllDevelopmentIndices")));
+            var row = Assert.Single(rows.Items);
+            Assert.Equal(new PyInt(systemId), Field(row, "solarSystemID"));
+            Assert.Equal(new PyInt(600), Field(row, "militaryPoints"));
+            Assert.Equal(new PyInt(1200), Field(row, "industrialPoints"));
+            Assert.Equal(new PyInt(days), Field(row, "claimedFor"));
+
+            var indices = Assert.IsType<PyDict>(
+                await service.CallAsync(Call("GetDevelopmentIndicesForSystem", Session(), new PyInt(systemId))));
+            var strategic = Assert.Single(indices.Entries, pair => pair.Key == new PyInt(1615)).Value;
+            Assert.Equal(new PyInt(days * (TimeSpan.TicksPerDay / TimeSpan.TicksPerSecond)), Field(strategic, "points"));
+            Assert.Equal(PyBool.False, Field(strategic, "increasing"));
+        }
+
+        static PyValue Field(PyValue row, string name)
+        {
+            var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(row).Args);
+            return Assert.Single(fields.Entries, pair => pair.Key == new PyStr(name)).Value;
+        }
+    }
+
+    [Fact]
     public async Task Launch_from_wreck_forwards_source_and_item_then_returns_none()
     {
         long? forwardedSource = null;

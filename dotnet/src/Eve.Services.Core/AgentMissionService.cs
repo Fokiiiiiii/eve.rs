@@ -173,7 +173,15 @@ public sealed class AgentMissionService(
         if (ownerId == 0 || (ownerId != characterId &&
             (rpcCallbacks.AreFleetMates is not { } areFleetMates || !await areFleetMates(characterId, ownerId, call.Cancellation))))
             return PyNone.Instance;
-        return await readHeld(ownerId, agentId, call.Cancellation) is { } view ? answer(view) : PyNone.Instance;
+        var content = call.Kwarg("contentID") ?? call.Arg(1);
+        var contentId = JsSemantics.StringValue(content) is { } text ? PositiveString(text) : Positive(content);
+        if (content is not PyNone && contentId == 0)
+            return PyNone.Instance;
+
+        var view = await readHeld(ownerId, agentId, call.Cancellation);
+        return view is not null && (content is PyNone || view.Record.Content.MissionId == contentId)
+            ? answer(view)
+            : PyNone.Instance;
     }
 
     private async ValueTask<PyValue> ReadMissionBriefingInfoAsync(ServiceCall call)

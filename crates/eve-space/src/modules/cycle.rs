@@ -226,22 +226,11 @@ impl Scene {
             }
             return out;
         }
-        // a turret shoots, spends its round and then is told to have begun another cycle (the recording of the reference's gun); one that is out of rounds stops
-        if !self.fire_cycle_weapon(session, &next.effect, at, &mut out) {
+        let Some(goes_on) =
+            self.fire_cycle_and_spend_round(session, &next.effect, next.charged_this_cycle, at, &mut out)
+        else {
             return out;
-        }
-        if self.pilots.get(&session).is_some_and(|pilot| {
-            pilot.modules.running.iter().any(|run| {
-                run.effect.module_id == next.effect.module_id && run.pending_structure_damage.is_some()
-            })
-        }) {
-            return out;
-        }
-        if self.defer_structure_damage_charge(session, &next.effect, next.charged_this_cycle) {
-            return out;
-        }
-        let (spent, goes_on) = self.spend_round(session, next.effect.module_id, at);
-        out.extend(spent);
+        };
         if goes_on {
             // a launcher is not told again each cycle: the recording of the reference's launcher has the effect told on at its start and off at its end, with the rounds between
             if next.effect.turret.as_ref().is_none_or(|turret| turret.missile.is_none()) {

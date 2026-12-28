@@ -783,6 +783,57 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task An_ejected_hull_and_its_contents_can_be_boarded_after_host_and_simulation_restart()
+    {
+        using var timers = new Eve.Scheduler.LocalTimers(delay: (_, _) => Task.CompletedTask);
+        var (rig, character, session) = await DockedAsync(localTimers: timers);
+        await using var _ = rig;
+        await TrainBoardingSkillsAsync(rig, character.CharacterId, Rig.Cockroach);
+        await InSpaceAsync(rig, session);
+        var shipId = character.ShipId;
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        var contents = await rig.Items.InContainerAsync(shipId);
+        Assert.NotEmpty(contents);
+        double[] position = [120d, 240d, 360d];
+        double[] direction = [0d, 0d, 1d];
+        rig.Sim.PositionAnswers[shipId] = position;
+        rig.Sim.PositionDirectionAnswers[shipId] = direction;
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive((ulong)session.SessionId));
+        var oid = await rig.BindShipInSpaceAsync(session);
+        await rig.ShipCallAsync(session, "Eject", oid);
+        var capsule = session.GetInt("shipid")!.Value;
+        Assert.NotEqual(shipId, capsule);
+        session.Close();
+        await rig.Space.QuiesceAsync();
+        var pose = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(shipId));
+        Assert.Equal(long.MaxValue, pose.ExpiresAtMs);
+        rig.Containers.Dispose();
+        rig.Space.Dispose();
+
+        var sim = new FakeSim();
+        using var restarted = new SpaceSessions(sim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, localTimers: timers, spaceItems: rig.SpaceItems);
+        using var containers = new SpaceContainers(sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, restarted, () => rig.Now);
+        await containers.RestoreAsync(system);
+        var restored = Assert.Single(sim.Heard.OfType<SimEnter>(), enter => enter.Ship.ShipId == shipId);
+        Assert.Equal(position, restored.Position);
+        Assert.Equal(direction, restored.Direction);
+        Assert.Contains(sim.Heard.OfType<SimLeave>(), leave =>
+            leave.SessionId == restored.SessionId && leave.Why == LeaveWhy.Ejected);
+
+        var returned = await rig.SessionAsync(character, 2);
+        returned.Change([.. await restarted.GetSessionAttributesAsync(returned, character.CharacterId, CancellationToken.None)]);
+        await restarted.OnCharacterEnteredAsync(returned, character.CharacterId, CancellationToken.None);
+        await restarted.QuiesceAsync();
+        Assert.Equal(capsule, returned.GetInt("shipid"));
+        Assert.IsType<PyTuple>(await restarted.BoardAsync(returned, shipId, capsule, CancellationToken.None));
+        Assert.Equal(shipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+        Assert.Null(await rig.SpaceItems.GetAsync(shipId));
+        Assert.Equal(contents.OrderBy(item => item.Id), (await rig.Items.InContainerAsync(shipId)).OrderBy(item => item.Id));
+    }
+
+    [PgFact]
     public async Task A_failed_board_acknowledgement_does_not_leave_the_previous_hull_controllable()
     {
         var (rig, character, session) = await DockedAsync();
@@ -920,7 +971,24 @@ public class SpaceServiceTests
 
         var lost = new TaskCompletionSource<ShipLoss>(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Space.ShipLost += loss => lost.TrySetResult(loss);
-        Assert.IsType<PyTuple>(await rig.Space.EjectAsync(session, CancellationToken.None));
+        var respawnGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Sim.RespawnGate = respawnGate;
+        var ejecting = rig.Space.EjectAsync(session, CancellationToken.None).AsTask();
+        ShipLoss loss;
+        try
+        {
+            await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimRespawn>().Any());
+            var destroyed = new SimDestroyed((1UL << 61) + 1, shipId, 0, [0, 0, 0], [1, 0, 0], 1, 0);
+            rig.Sim.Report(destroyed);
+            rig.Sim.Report(destroyed);
+            loss = await lost.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            respawnGate.TrySetResult();
+        }
+        Assert.IsType<PyTuple>(await ejecting);
+        await rig.Space.QuiesceAsync();
         var capsuleId = (await rig.Characters.GetAsync(character.CharacterId))!.ShipId!.Value;
 
         var heard = rig.Sim.Heard.ToArray();
@@ -932,11 +1000,10 @@ public class SpaceServiceTests
         Assert.Equal(baseHull, changed.Ship.Vitals!.StructureHp);
         Assert.True(changed.Ship.Condition!.Damage * changed.Ship.Vitals.StructureHp >= changed.Ship.Vitals.StructureHp);
 
-        rig.Sim.Report(new SimDestroyed((ulong)session.SessionId, shipId, 0, [0, 0, 0], [1, 0, 0], 1, 0));
-        var loss = await lost.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(shipId, loss.ShipId);
-        Assert.Equal(capsuleId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
+        Assert.Equal(capsuleId, session.GetInt("shipid"));
         Assert.Null(await rig.Items.GetAsync(shipId));
+        Assert.Null(await rig.SpaceItems.GetAsync(shipId));
     }
 
     [PgFact]

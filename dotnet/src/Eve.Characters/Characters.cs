@@ -535,6 +535,14 @@ public sealed partial class PgCharacterStore
         }
     }
 
+    public async Task<bool> HasActiveShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction,
+            $"SELECT EXISTS (SELECT 1 FROM {_schema}.characters WHERE ship_id = $1)", shipId);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     public async Task SetShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long shipId, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand($"UPDATE {_schema}.characters SET ship_id = $1 WHERE id = $2", connection, transaction)

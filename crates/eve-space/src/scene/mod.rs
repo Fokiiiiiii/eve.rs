@@ -1088,13 +1088,30 @@ pub struct Traveller {
 pub(crate) struct ControlledStructureObserver {
     pub(crate) structure_id: i64,
     pub(crate) character_id: i64,
-    pub(crate) previous_ship_id: Option<i64>,
+    pub(crate) previous_ship: Option<(SessionId, StructureControlHull)>,
     pub(crate) needs_initial_ballpark: bool,
     pub(crate) bound: bool,
     pub(crate) sees: BTreeSet<SessionId>,
     pub(crate) sees_wrecks: BTreeSet<i64>,
     pub(crate) sees_abyssal_traces: BTreeSet<i64>,
     pub(crate) sees_asteroids: BTreeSet<i64>,
+}
+
+impl ControlledStructureObserver {
+    pub(crate) fn previous_ship_id(&self) -> Option<i64> {
+        self.previous_ship.map(|(_, hull)| hull.ship_id)
+    }
+}
+
+/// Identity of the pilot whose hull remains in space during a structure control lease.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StructureControlHull {
+    ship_id: i64,
+    character_id: i64,
+    corporation_id: i32,
+    alliance_id: i32,
+    war_faction_id: i32,
+    security_status: f64,
 }
 
 /// State owned by a structure, retained while control changes hands.

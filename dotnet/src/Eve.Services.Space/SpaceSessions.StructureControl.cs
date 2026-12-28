@@ -83,6 +83,8 @@ public sealed partial class SpaceSessions
             if (active && StructureControlLeaseGenerationOf is { } readLease
                 && await readLease(session, structureId, token) != controlLeaseGeneration)
                 throw new InvalidOperationException("The structure control lease changed before attachment.");
+            if (active && !wasObserver && controllerShipId is { } boardingShip && IsInSpace(session))
+                await RecordBoardingPlaceAsync(session, boardingShip, token);
             var control = new SimControlStructure(id, solarSystemId, active ? structureId : 0, active ? characterId : 0, active, controlLeaseGeneration);
             var refusal = await _sim.ControlStructureAsync(control, token);
             if (active && refusal == "NO_SCENE" && RestoreStructuresAsync is { } restore)
@@ -182,10 +184,13 @@ public sealed partial class SpaceSessions
                     currentPilot.StructureControlCapsuleDirection = null;
                 }
 
-                if (controllerShipId is { } oldShipId
-                    && _ejectedShips.TryGetValue(oldShipId, out var abandonedShip)
-                    && abandonedShip.StructureControlSessionId == id)
-                    _ejectedShips.TryRemove(oldShipId, out _);
+                if (controllerShipId is { } oldShipId)
+                {
+                    if (wasObserver && _spaceItems is not null && session.CharacterId is { } ownerId)
+                        await _spaceItems.RemoveBoardingPlaceAsync(oldShipId, ownerId, CancellationToken.None);
+                    if (_ejectedShips.TryGetValue(oldShipId, out var abandonedShip) && abandonedShip.StructureControlSessionId == id)
+                        _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(oldShipId, abandonedShip));
+                }
                 _structureObservers.TryRemove(id, out _);
             }
             catch

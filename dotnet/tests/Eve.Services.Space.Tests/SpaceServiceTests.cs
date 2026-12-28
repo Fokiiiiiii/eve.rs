@@ -1371,6 +1371,14 @@ public class SpaceServiceTests
         return undocked;
     }
 
+    /// <summary>In space with the session change timer over. <see cref="CooldownElapsedTimers"/> ends it on another thread, and a dock or jump asked before that is refused.</summary>
+    private static async Task<(string Oid, PyValue Answer)> InSpaceSettledAsync(Rig rig, ClientSession session)
+    {
+        var undocked = await InSpaceAsync(rig, session);
+        await Rig.UntilAsync(() => !rig.Space.Transitions.SessionChangeActive((ulong)session.SessionId));
+        return undocked;
+    }
+
     [PgFact]
     public async Task Undock_with_a_stale_ship_id_leaves_the_active_ship_docked()
     {
@@ -2956,7 +2964,7 @@ public class SpaceServiceTests
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
         await ShipAsync(rig, character);
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !timers.IsSet($"space.transition.session-change:{session.SessionId}"));
         rig.Sim.DockAnswer = new CommandReply(false, 0, "DOCKING_DISALLOWED_BY_MODULE");
         var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Space.DockAsync(session, Rig.Station, CancellationToken.None));
@@ -4051,7 +4059,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         Events.Of(session);
@@ -4102,7 +4110,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         Events.Of(session);
@@ -4129,7 +4137,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         var from = (int)session.GetInt("solarsystemid2")!.Value;
@@ -4186,7 +4194,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         Events.Of(session);
@@ -4246,7 +4254,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var lifetime = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         var from = (int)session.GetInt("solarsystemid2")!.Value;
@@ -4315,7 +4323,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         var from = (int)session.GetInt("solarsystemid2")!.Value;
@@ -4419,7 +4427,7 @@ public class SpaceServiceTests
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
         var from = (int)session.GetInt("solarsystemid2")!.Value;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         await JumpAsync(rig, session, oid, character.ShipId);
@@ -4701,7 +4709,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, _, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
 
@@ -4745,7 +4753,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, _, session) = await DockedAsync(localTimers: timers);
         await using var _ = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         var oid = await rig.BindBeyonceAsync(session);
 
         async Task<MachoWrappedException> Asked(double distance)
@@ -4894,7 +4902,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var lifetime = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         var from = (int)session.GetInt("solarsystemid2")!.Value;
         var occupied = rig.Stations.All.Select(station => station.SolarSystemId).ToHashSet();
         var destination = rig.Systems.Systems.First(system => !occupied.Contains(system.Id)).Id;
@@ -4937,7 +4945,7 @@ public class SpaceServiceTests
         using var timers = CooldownElapsedTimers();
         var (rig, character, session) = await DockedAsync(localTimers: timers);
         await using var lifetime = rig;
-        await InSpaceAsync(rig, session);
+        await InSpaceSettledAsync(rig, session);
         await Rig.UntilAsync(() => !rig.Space.IsSessionChanging(session));
         var oid = await rig.BindBeyonceAsync(session);
         AssertJumpReturnsNone(await JumpAsync(rig, session, oid, character.ShipId));

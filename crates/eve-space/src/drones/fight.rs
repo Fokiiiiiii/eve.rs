@@ -40,10 +40,17 @@ impl Scene {
                 ai.next_remote = now;
             }
             out.extend(self.told_state(session));
+            if wanted == PURSUIT
+                && let Some(movement) = self.drones.get(&session).map(|ai| ai.movement_range)
+            {
+                out.extend(self.circle(session, target, movement, 1.0, now));
+            }
         }
         if wanted != COMBAT {
+            out.extend(self.fly_into_range(session, target, apart, now));
             return out;
         }
+        out.extend(self.hold_combat_orbit(session, target, now));
         // the weapon and the remote effect each run on their own clocks
         let (next_shot, next_remote) =
             self.drones.get(&session).map_or((i64::MAX, i64::MAX), |ai| (ai.next_shot, ai.next_remote));
@@ -92,12 +99,14 @@ impl Scene {
         let apart = crate::weapons::surface_distance(&attacker, &structure);
         let mut out = Vec::new();
         if apart > engagement + 1.0 {
+            out.extend(self.fly_into_range(session, target, apart, now));
             return out;
         }
         if self.activity_of(session) != COMBAT {
             self.set_activity(session, COMBAT);
             out.extend(self.told_state(session));
         }
+        out.extend(self.hold_combat_orbit(session, target, now));
         let next_shot = self.drones.get(&session).map_or(i64::MAX, |ai| ai.next_shot);
         if now >= next_shot
             && let Some(effect) = self.drone_effect(session, target)
@@ -109,6 +118,46 @@ impl Scene {
             out.extend(self.fire_turret(session, &effect, now));
         }
         out
+    }
+
+    /// The last stretch to a target is flown straight at it, at full speed. A fast drone cannot turn as tightly as the orbit it was ordered into: at 4,200 m/s
+    /// a Warrior I (attack range 2,800 m) settles some 3,300 m off its target and would circle there without ever firing.
+    fn fly_into_range(&mut self, session: SessionId, target: i64, apart: f64, now: i64) -> Vec<Out> {
+        let Some((engagement, movement)) =
+            self.drones.get(&session).map(|ai| (ai.engagement_range, ai.movement_range))
+        else {
+            return Vec::new();
+        };
+        let following = matches!(
+            self.pilots.get(&session).map(|pilot| pilot.ship.course),
+            Some(Course::Follow { target: followed, .. }) if followed == target
+        );
+        if following || apart > engagement * CLOSING_RANGE {
+            return Vec::new();
+        }
+        self.follow(session, target, movement, now)
+    }
+
+    /// A drone that fights circles its target at its orbit speed (`entityCruiseSpeed`), as the reference tells the client right after the first shot
+    /// (`drone_flight.json`: `SetSpeedFraction` 660 / 2,800); full speed is for the chase.
+    fn hold_combat_orbit(&mut self, session: SessionId, target: i64, now: i64) -> Vec<Out> {
+        let Some(movement) = self.drones.get(&session).map(|ai| ai.movement_range) else { return Vec::new() };
+        let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        let Some(link) = pilot.ship.npc.as_ref().and_then(|npc| npc.drone.as_ref()) else {
+            return Vec::new();
+        };
+        // a type without an orbit speed of its own keeps its full speed
+        let speed = if link.cruise_fraction > 0.0 { link.cruise_fraction } else { 1.0 };
+        if !matches!(pilot.ship.course, Course::Orbit { target: circled, .. } if circled == target) {
+            return self.circle(session, target, movement, speed, now);
+        }
+        if pilot.ship.speed_fraction == speed {
+            return Vec::new();
+        }
+        pilot.ship.speed_fraction = speed;
+        let drone_id = pilot.ship.spec.ship_id;
+        let stamp = self.next_stamp(now);
+        self.tell_all(session, vec![payload::action(stamp, "SetSpeedFraction", [id(drone_id), real(speed)])])
     }
 
     pub(crate) fn drone_is_attacking(&self, session: SessionId) -> bool {

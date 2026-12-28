@@ -2047,3 +2047,149 @@ fn a_drone_sent_at_a_distant_structure_approaches_until_its_weapon_can_fire() {
         "the approaching drone should enter range and damage the structure: {told:?}"
     );
 }
+
+/// A Warrior I by the SDE: 4,200 m/s (`maxVelocity`), 900 m/s in orbit (`entityCruiseSpeed`), 4,000 kg with an inertia of 100, shooting out to 2,800 m (`entityAttackRange`).
+fn launch_warrior(scene: &mut Scene, ship_id: i64) -> SessionId {
+    let mut warrior = hobgoblin();
+    warrior.ship_id = ship_id;
+    warrior.type_id = 2486;
+    warrior.max_velocity = 4_200.0;
+    warrior.mass = 4_000.0;
+    let mut weapon = laser();
+    weapon.module_id = ship_id;
+    weapon.turret.weapon_type_id = 2486;
+    weapon.turret.raw_damage = [0.0, 0.0, 0.0, 26.0];
+    weapon.turret.tracking_speed = 2.7;
+    let flight = DroneFlight {
+        weapon: Some(weapon),
+        graphic_id: 1_099,
+        orbit_distance: 500.0,
+        attack_range: 2_800.0,
+        cruise_fraction: 900.0 / 4_200.0,
+        work: DroneWorkProfile::default(),
+        effect: None,
+    };
+    scene.launch_drone(PLAYER, warrior, flight, LATER).unwrap().0
+}
+
+/// The controller holds its place, so that only the drones and their target move.
+fn hold_the_controller(scene: &mut Scene) -> Vec3 {
+    let ship = &mut scene.pilots.get_mut(&PLAYER).unwrap().ship;
+    ship.velocity = Vec3::ZERO;
+    ship.course = Course::Stop;
+    ship.spec.max_velocity = 0.0;
+    ship.position
+}
+
+#[test]
+fn fast_drones_fight_a_rat_that_circles_their_controller_whatever_its_speed() {
+    // the nightly Abyssal run: a Lucifer Echo at some 1,000 m/s, 8 km off the pilot, had five Warriors circle it out of range for four minutes without a shot
+    for rat_speed in [550.0, 1_009.0, 2_000.0, 4_125.0] {
+        let mut scene = scene_with_a_player();
+        hold_the_controller(&mut scene);
+        let mut rat = rat_spec();
+        rat.max_velocity = rat_speed;
+        rat.mass = 1_000_000.0;
+        rat.agility = 3.0;
+        rat.signature_radius = 80.0;
+        rat.vitals.shield_capacity = 1e9;
+        let place = place_near(&mut scene, 9_000.0);
+        let (rat, _) = scene.spawn_npc(rat, rat_identity(0.0), place, LATER);
+        let controller_ship = scene.pilots[&PLAYER].ship.spec.ship_id;
+        let ship = &mut scene.pilots.get_mut(&rat).unwrap().ship;
+        ship.course = Course::Orbit { target: controller_ship, distance: 8_000.0 };
+        ship.speed_fraction = 1.0;
+
+        let ids: Vec<i64> = (0..5).map(|n| DRONE_SHIP + n).collect();
+        let drones: Vec<SessionId> = ids.iter().map(|id| launch_warrior(&mut scene, *id)).collect();
+        // the pilot sends them again every half minute, as the walk does
+        let mut told = Vec::new();
+        for step in 0..240 {
+            let now = LATER + step * SECOND / 4;
+            if step % 120 == 0 {
+                scene.drone_command(PLAYER, &ids, DroneCommand::Engage { target: RAT_SHIP }, now);
+            }
+            told.extend(for_the_player(&scene.poll(now + SECOND / 8)));
+        }
+        for (id, drone) in ids.iter().zip(&drones) {
+            let shots = notified(&told, "OnDamageMessage")
+                .iter()
+                .filter(|args| {
+                    let Some(Value::Dict(fields)) = args.first() else { return false };
+                    fields.iter().any(|(k, v)| {
+                        matches!(k, Value::Str(name) if name == "source") && *v == Value::Long(*id)
+                    })
+                })
+                .count();
+            // a shot every four seconds is fifteen a minute; the flight there and the chase of a rat as fast as the drone take some of them
+            let least = if rat_speed < 2_500.0 { 10 } else { 5 };
+            assert!(
+                shots >= least,
+                "drone {id} fired {shots} times in a minute at a rat of {rat_speed} m/s, {:?} m off it",
+                scene.apart(*drone, rat)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drone_slows_to_its_orbit_speed_once_it_fights_and_chases_at_full_speed() {
+    let mut scene = scene_with_a_player();
+    let here = hold_the_controller(&mut scene);
+    let mut still = rat_spec();
+    still.vitals.shield_capacity = 1e9;
+    let place = place_near(&mut scene, 9_000.0);
+    let (rat, _) = scene.spawn_npc(still, rat_identity(0.0), place, LATER);
+    let drone = launch_warrior(&mut scene, DRONE_SHIP);
+    let sent = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: RAT_SHIP }, LATER);
+    // `drone_flight.json`: the order is an orbit of the target at full speed
+    assert_eq!(actions_named(&for_the_player(&sent), "SetSpeedFraction")[0][1], Value::Real(1.0));
+
+    let told = run(&mut scene, LATER, 15);
+    assert_eq!(scene.activity_of(drone), COMBAT);
+    // and once it fights the client is told the speed it orbits at (660 / 2,800 for the recorded Hobgoblin)
+    assert_eq!(
+        actions_named(&told, "SetSpeedFraction").last().unwrap()[..],
+        [Value::Long(DRONE_SHIP), Value::Real(900.0 / 4_200.0)]
+    );
+    assert!(
+        matches!(scene.pilots[&drone].ship.course, Course::Orbit { target: RAT_SHIP, distance } if distance == 500.0)
+    );
+    let apart = scene.apart(drone, rat).unwrap();
+    assert!(apart < 2_100.0, "it fights inside its optimal range: {apart} m");
+
+    // sent at the same target again it keeps its orbit speed
+    let again = LATER + 16 * SECOND;
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: RAT_SHIP }, again);
+    run(&mut scene, again, 2);
+    assert_eq!(scene.pilots[&drone].ship.speed_fraction, 900.0 / 4_200.0);
+
+    // a target that gets away is chased at full speed, and caught
+    scene.pilots.get_mut(&rat).unwrap().ship.position = Vec3::new(here.x - 15_000.0, here.y, here.z);
+    let away = LATER + 20 * SECOND;
+    let told = run(&mut scene, away, 1);
+    assert_eq!(states(&told), [PURSUIT as i64]);
+    assert_eq!(scene.pilots[&drone].ship.speed_fraction, 1.0);
+    run(&mut scene, away + SECOND, 15);
+    assert_eq!(scene.activity_of(drone), COMBAT);
+}
+
+#[test]
+fn a_fast_drone_reaches_a_small_structure_and_keeps_firing_at_it() {
+    const STRUCTURE_ID: i64 = 98_100_022;
+    let mut scene = scene_with_a_player();
+    let here = hold_the_controller(&mut scene);
+    launch_warrior(&mut scene, DRONE_SHIP);
+    let mut placement = crate::scene::tests::structure_placement(&scene, LATER);
+    placement.structure_id = STRUCTURE_ID;
+    placement.radius = 100.0;
+    placement.position = [here.x + 9_000.0, here.y, here.z];
+    placement.vitals =
+        Vitals { shield_capacity: 1e6, armor_hp: 500.0, structure_hp: 300.0, ..Default::default() };
+    placement.limits = crate::health::StructureLimits { per_second: [1e9; 3], repair_pause: [0.0; 3] };
+    scene.place_structure(placement, LATER);
+    scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: STRUCTURE_ID }, LATER);
+    let told = run(&mut scene, LATER, 60);
+    let shots = notified(&told, "OnDamageMessage").len();
+    assert!(shots >= 10, "{shots} shots in a minute");
+}

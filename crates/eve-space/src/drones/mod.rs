@@ -42,6 +42,9 @@ const LAUNCH_OFFSET: f64 = 75.0;
 /// How far from its controller a drone may be sent at a target it finds by itself or takes up on its own (the reference's base drone control range: 20 km).
 const CONTROL_RANGE: f64 = 20_000.0;
 
+/// How near its target, in multiples of its engagement range, a drone stops spiralling in on its orbit and flies straight at it.
+const CLOSING_RANGE: f64 = 2.0;
+
 const DRONE_RECONNECT_RANGE: f64 = 250_000.0;
 
 /// How long a drone remembers who attacked its controller (the reference's `DRONE_AGGRESSION_THREAT_RETENTION_MS`: 30 s), in ticks.

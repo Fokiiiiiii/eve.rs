@@ -888,7 +888,7 @@ def _kill_summary(target, target_type, shot_events, separations, started, motion
     ]
     return {
         "target": target, "typeID": target_type, "seconds": round(time.monotonic() - started),
-        "shots": len(shots), "hits": sum(1 for fields in shots if (fields.get("damage") or 0) > 0),
+        "shots": len(shots), "drone_shots": sum(1 for fields in shots if _integer(fields.get("weapon")) == COMBAT_DRONE_TYPE_ID), "hits": sum(1 for fields in shots if (fields.get("damage") or 0) > 0),
         "surface_m": sorted(separations)[len(separations) // 2] if separations else None,
         "surface_m_range": [min(separations), max(separations)] if separations else None,
         "pilot_mps": _speeds(list(motion), 1), "target_mps": _speeds(list(motion), 2), "drones": len(drones),

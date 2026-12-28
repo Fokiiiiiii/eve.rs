@@ -79,5 +79,6 @@ def test_a_clone_jump_moves_the_pilot_swaps_the_bodies_and_charges_once_then_the
             client.call_bound(clones, "CloneJump", START_STATION, replacement, float(CLONE_JUMP_FEE), False)
         label, arguments = _label_and_arguments(refused.value)
         assert label == "CustomNotify"
-        assert arguments["notify"] == COOLDOWN_LABEL
+        # (UE_LOC, label): localization translates a label only behind that type (const.py UE_LOC = 101)
+        assert arguments["notify"] == {"$tuple": [101, COOLDOWN_LABEL]}
         assert dbseed.isk_of(character) == isk_before - CLONE_JUMP_FEE

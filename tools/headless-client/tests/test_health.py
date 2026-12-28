@@ -236,6 +236,7 @@ def test_a_ship_is_damaged_flown_hurt_and_mended_as_it_was_in_the_reference():
                     if actual_attributes != wanted_attributes or len(actual_batches) != 1:
                         problems.append(f"{label}: character training attributes {actual_attributes} in place of {wanted_attributes}")
                     if not base.REFERENCE:
+                        theirs = base._client_charisma_events(theirs, int(race["characterID"]))  # with the nanite attributes this server tells besides
                         theirs = reference_character_training_attributes(theirs, int(race["characterID"]))
                         actual_events = reference_character_training_attributes(actual_events, character)
                 problems.extend(compare_events(theirs, actual_events, label, mapping))

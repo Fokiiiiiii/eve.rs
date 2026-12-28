@@ -104,6 +104,14 @@ def user_error(payload: dict | None):
         return None
     return name, {k: v for k, v in values["$dict"]}
 
+def reworded(described, recorded: str, ours: str):
+    """The described payload with one text of the recording in this server's words."""
+    if isinstance(described, dict):
+        return {key: reworded(value, recorded, ours) for key, value in described.items()}
+    if isinstance(described, list):
+        return [reworded(value, recorded, ours) for value in described]
+    return ours if described == recorded else described
+
 def compare_answer(label: str, recorded: dict, got: dict | None, error: dict | None, mapping: dict, exact: tuple = ()) -> list[str]:
     """What the call answered: the same shape, or the same user error with the same values where a value is the same on every server."""
     if "error" in recorded:
@@ -149,6 +157,11 @@ def test_a_ship_locks_others_as_it_did_in_the_reference():
     run = uuid.uuid4().hex[:10]
     problems: list[str] = []
     steps = {step["label"]: step for step in race["steps"]}
+    if not base.REFERENCE:
+        # a target is invulnerable for more than its undocking (P.A.N.I.C., a structure's timers), so the refusal does not name the undocking as the reference's does
+        label = "the actor locks itself while it is protected"
+        steps[label] = {**steps[label], "error": reworded(
+            steps[label]["error"], "You cannot lock that target while it is still invulnerable after undocking.", "You cannot lock that target while it is invulnerable.")}
     planet = race["planetID"]
     with base.connect(f"walk-target-a-{run}") as a, base.connect(f"walk-target-b-{run}") as b:
         _, a_ship, _, a_mapping = arrive(a, plain_race(race, "watcher"), run, skip_tutorial=base.REFERENCE)

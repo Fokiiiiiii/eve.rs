@@ -241,7 +241,7 @@ def test_a_pilot_who_destroys_its_own_ship_is_left_in_a_capsule_as_in_the_refere
                 problems.append(f"{pod_label}: answered {m_text(raw)!r} in place of {pod_step['ok']!r}")
         pod = watch(both, 8.0, until=lambda seen: len(seen["seen"]) >= 2 and len(seen["events"]) >= 4)
         watch(both, 1.0)
-        mine, theirs = pod_view(pod["events"]), pod_view(pod_step["events"])
+        mine, theirs = pod_view(pod["events"]), with_the_ship_it_wakes_in(pod_view(pod_step["events"]))
         if mine != theirs:
             problems.append(f"{pod_label}: the victim was told {mine} in place of {theirs}")
         mine = [names(e) for e in pod["seen"] if not set(names(e)) <= KEEP_ALIVE]
@@ -258,6 +258,13 @@ def _row(event: dict) -> dict:
 # eve.rs also tells the pilot whose capsule dies OnPlayerPodDeath (V24 evespacescene/playerdeath.py) and OnPodKilled
 # (V24 gameui.py OnPodKilled); the reference sends neither.
 POD_DEATH_NOTICES = {"OnPlayerPodDeath", "OnPodKilled"}
+
+IBIS, IBIS_GROUP = 601, 237  # the rookie ship of the recorded pilot, and the group of rookie ships
+
+def with_the_ship_it_wakes_in(view: list) -> list:
+    """The recorded view with the item of the rookie ship told before the session changes to it. The reference changes the session to a ship the
+    client was never told of; this server tells the item first (SpaceSessions.NotifyPodReplacementShip), assembled in the hangar of the home station."""
+    return [("OnItemChange", IBIS, IBIS_GROUP, 6, 4, STATION, ((3, 0),)), *view]
 
 def pod_view(events: list) -> list:
     """What a pilot whose capsule is destroyed was told, with what is per run made the same: the session change by the names it changes, the items by what they

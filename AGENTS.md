@@ -27,6 +27,7 @@ The end-to-end client-visible flow behaves correctly, including wire shape, stat
 ## Testing
 - On the local machine, limit verification to compile-checks for touched projects (`dotnet build` for changed .NET projects and `cargo check` for changed Rust projects) plus the single focused test for the change. Do not run full suites or the full live headless suite locally.
 - Run broader selected checks on GitHub Actions with `.github/workflows/agent-test.yml`, or use the push-triggered `.github/workflows/ci.yml` gate. The extended slow-live, benchmark, Windows, skill-training-speed and RPC-fuzz checks run through `.github/workflows/ci-nightly.yml`.
+- When you change anything, bring every related test in line with it in the same change: expected values, steps, fixtures and seeds, across .NET, Rust and headless-client tests, including the slow nightly walks. Run all of them before merging. Take expected values from the client or reference data, never from whatever the server now returns; if the test was right, fix the server.
 - A skipped test is not a pass. Report skips separately, and inspect and fix failed Actions runs at their root cause as soon as they appear.
 
 Report in Japanese, separating verified statements from the ones that were not checked.

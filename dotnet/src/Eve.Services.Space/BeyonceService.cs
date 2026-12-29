@@ -589,6 +589,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
         var coordinateSubject = type is "position" or "coords";
         var coordinate = coordinateSubject ? Coordinates(call.Arg(1)) : null;
+        var ownerOnly = false;
 
         var scanCode = type == "scan" ? JsSemantics.StringValue(call.Arg(1)) : null;
         var requestedTarget = coordinateSubject || scanCode is not null || activity is not null ? null : Number(call.Arg(1));
@@ -726,16 +727,28 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             }
             var destination = space.WarpAuthority.ResolveDestination(call.Session, scanSystem,
                 scanCode ?? targetId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            if (destination is { Position: var place, SiteId: var siteId })
+            if (destination is { Position: var place, SiteId: var siteId, OwnerOnly: var privateSignature })
             {
                 if (siteId is { } site)
                 {
-                    if (ScanSites is { } scanSites &&
-                        !(await scanSites.SitesInAsync(scanSystem, call.Cancellation)).Any(candidate =>
-                            candidate.TargetId == site && string.Equals(candidate.Code, scanCode?.Trim(), StringComparison.OrdinalIgnoreCase)))
-                        throw WarpRefusal();
-                    if (RestoreScanSiteContainersAsync is { } restore)
-                        await restore(scanSystem, site, call.Cancellation);
+                    ownerOnly = privateSignature;
+                    if (ownerOnly)
+                    {
+                        if (space.ProbeScans is not { } scans ||
+                            !(await scans.ReadPrivateSitesAsync(scanSystem, call.Session.CharacterId ?? 0, call.Cancellation))
+                                .Any(candidate => candidate.IsSignature && candidate.TargetId == site &&
+                                    string.Equals(candidate.Code, scanCode?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                            throw WarpRefusal();
+                    }
+                    else
+                    {
+                        if (ScanSites is { } scanSites &&
+                            !(await scanSites.SitesInAsync(scanSystem, call.Cancellation)).Any(candidate =>
+                                candidate.TargetId == site && string.Equals(candidate.Code, scanCode?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                            throw WarpRefusal();
+                        if (RestoreScanSiteContainersAsync is { } restore)
+                            await restore(scanSystem, site, call.Cancellation);
+                    }
                 }
                 coordinate = new WarpCoordinates(scanSystem, place[0], place[1], place[2]);
             }
@@ -750,6 +763,15 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
             {
                 targetId = entrance.ItemId ?? targetId;
                 coordinate = entrance.Point;
+            }
+            else if (space.ProbeScans is { } missionScans &&
+                (await missionScans.ReadPrivateSitesAsync(scanSystem, call.Session.CharacterId ?? 0, call.Cancellation))
+                    .FirstOrDefault(site => !site.IsSignature && (scanCode is null ? site.TargetId == targetId
+                        : string.Equals(site.Code, scanCode.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    is { Position: [var x, var y, var z] })
+            {
+                coordinate = new WarpCoordinates(scanSystem, x, y, z);
+                ownerOnly = true;
             }
             else
             {
@@ -788,7 +810,7 @@ public sealed partial class BeyonceService(SpaceSessions space, Func<long> nowUn
 
         if (call.Session.GetInt("shipid") != callerShip || space.SolarSystemOf(call.Session) != callerSystem)
             throw WarpRefusal();
-        if (!fleetWarp)
+        if (!fleetWarp || ownerOnly)
         {
             return coordinate is { } destinationPoint
                 ? await space.WarpToPointAsync(call.Session, destinationPoint.X, destinationPoint.Y, destinationPoint.Z, range, call.Cancellation)

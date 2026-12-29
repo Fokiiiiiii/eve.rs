@@ -694,6 +694,10 @@ internal sealed partial class CharacterServicesComposition
             scanBookmarkSites = scanSites;
             var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), foundations.Scheduler, probes, now,
                 sites: scanSites);
+            var missionScanner = new MissionScannerSites(agentMissionStore, foundations.Content, dungeonCatalog, DungeonNameIdsAsync, now,
+                ReadMissionCharacterAsync, id => mailCache.Read("dungeonRuntimeState",
+                    FormattableString.Invariant($"/instancesByID/{id}")).Data as JsonObject);
+            probeScans.PrivateMissionSites = missionScanner.ReadAsync;
             // a signature counts once in a period, however often it is scanned
             probeScans.SignatureResolved = (character, system, signature, type) =>
                 _ = dailyGoals.RecordScanAsync(corporations, character, system, signature, type);

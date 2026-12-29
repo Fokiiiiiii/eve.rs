@@ -121,7 +121,7 @@ public sealed class PersistenceDungeonReadModel(
         {
             foreach (var (key, node) in instancesById)
             {
-                if (node is not JsonObject source)
+                if (node is not JsonObject source || MissionScannerSites.IsPrivateLegacy(source))
                     continue;
                 var instance = (JsonObject)source.DeepClone();
                 if (instance["instanceID"] is null &&

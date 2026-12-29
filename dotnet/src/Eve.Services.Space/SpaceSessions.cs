@@ -629,6 +629,9 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     public long? ShipIdOf(ClientSession session) =>
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) ? pilot.ShipId : null;
 
+    /// <summary>Primes client ship appearance before the simulation's ballpark update is forwarded.</summary>
+    public Action<ClientSession, long>? BeforeShipsVisible { get; set; }
+
     public async Task<IReadOnlyList<long>> VisibleShipIdsAsync(ClientSession session, CancellationToken cancellationToken)
     {
         var sessionId = (ulong)session.SessionId;
@@ -1768,8 +1771,52 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             session.SendNotification(notify.Name, notify.IdType, [ClientDamageMessage(damage)]);
             return;
         }
+        if (trackTarget && BeforeShipsVisible is { } prime)
+            PrimeVisibleShips(session, notify.Name, args, prime);
         session.SendNotification(notify.Name, notify.IdType, [.. args]);
         if (!IsStructureObserver(session) && (notify.Name == "SetState" || notify.Name == "DoDestinyUpdate" && args.Any(HasBallparkState))) ReplayTetherFx(session);
+    }
+
+    private static void PrimeVisibleShips(ClientSession session, string name, IReadOnlyList<PyValue> args,
+        Action<ClientSession, long> prime)
+    {
+        if (name == "SetState" && args is [PyObject { Args: PyDict state }])
+            PrimeSnapshot(state);
+        else if (name == "DoDestinyUpdate" && args.Count > 0 && args[0] is PyList actions)
+            foreach (var action in actions.Items)
+            {
+                if (action is not PyTuple { Items: [_, PyTuple { Items: [var method, PyTuple { Items: [var argument] }] }] })
+                    continue;
+                switch (JsSemantics.StringValue(method))
+                {
+                    case "SetState" when argument is PyObject { Args: PyDict snapshot }:
+                        PrimeSnapshot(snapshot);
+                        break;
+                    case "AddBalls2" when argument is PyTuple { Items: [_, PyList slims] }:
+                        foreach (var slim in slims.Items)
+                            PrimeSlim(slim is PyTuple { Items: [var row, _] } ? row : slim);
+                        break;
+                }
+            }
+
+        void PrimeSnapshot(PyDict snapshot)
+        {
+            if (Field(snapshot, "slims") is PyList slims)
+                foreach (var slim in slims.Items)
+                    if (slim is PyObject { Args: PyDict row })
+                        PrimeSlim(row);
+        }
+
+        void PrimeSlim(PyValue value)
+        {
+            const int shipCategory = 6;
+            if (value is PyDict slim && Field(slim, "categoryID") is { } category && ReadEffectInteger(category) == shipCategory &&
+                Field(slim, "itemID") is { } id && ReadEffectInteger(id) is > 0 and var shipId)
+                prime(session, shipId);
+        }
+
+        static PyValue? Field(PyDict row, string name) =>
+            row.Entries.FirstOrDefault(entry => JsSemantics.StringValue(entry.Key) == name).Value;
     }
 
     // The killmail and combat timer handlers receive the original simulation payload.

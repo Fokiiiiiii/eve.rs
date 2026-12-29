@@ -1688,22 +1688,30 @@ public class SkillHandlerTests
         var container = await rig.CreateItemAsync(new(23, character, 60_000_001, 4, 1, true));
         var book = await rig.CreateItemAsync(new(3301, character, container, 64, 1, true));
         var revision = Guid.NewGuid();
-        await using (var seed = rig.Source.CreateCommand($"""
-            INSERT INTO {rig.SchemaForTest}i.secure_containers(item_id) VALUES ($1);
-            INSERT INTO {rig.SchemaForTest}i.secure_container_passwords(item_id, password_type, verifier, revision, password_owner_id)
-            VALUES ($1, 1, decode(repeat('00', 48), 'hex'), $2, $3)
-            """))
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
         {
-            seed.Parameters.Add(new NpgsqlParameter { Value = container });
-            seed.Parameters.Add(new NpgsqlParameter { Value = revision });
-            seed.Parameters.Add(new NpgsqlParameter { Value = character });
-            await seed.ExecuteNonQueryAsync();
+            await Sql.ExecuteAsync(connection, transaction, $"""
+                INSERT INTO {rig.SchemaForTest}i.secure_containers(item_id) VALUES ($1)
+                """, default, container);
+            await Sql.ExecuteAsync(connection, transaction, $"""
+                INSERT INTO {rig.SchemaForTest}i.secure_container_passwords(item_id, password_type, verifier, revision, password_owner_id)
+                VALUES ($1, 1, decode(repeat('00', 48), 'hex'), $2, $3)
+                """, default, container, revision, character);
+            await transaction.CommitAsync();
         }
         var error = await Assert.ThrowsAsync<PostgresException>(() =>
             Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
         Assert.Equal(Eve.Inventory.PgItemStore.SecurePasswordRequired, error.SqlState);
         Assert.NotNull(await rig.ItemStore.GetAsync(book));
         Assert.DoesNotContain(await rig.Store.ForCharacterAsync(character), skill => skill.TypeId == 3301);
+        session.GrantSecureContainerAccess(container, 1, Guid.NewGuid());
+        var stale = await Assert.ThrowsAsync<PostgresException>(() =>
+            Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal(Eve.Inventory.PgItemStore.SecurePasswordRequired, stale.SqlState);
+        Assert.NotNull(await rig.ItemStore.GetAsync(book));
+        Assert.DoesNotContain(await rig.Store.ForCharacterAsync(character), skill => skill.TypeId == 3301);
+
         session.GrantSecureContainerAccess(container, 1, revision);
         var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
         Assert.Equal([new PyInt(3301)], result.Items);

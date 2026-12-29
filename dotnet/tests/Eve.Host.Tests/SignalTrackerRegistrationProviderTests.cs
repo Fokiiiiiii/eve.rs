@@ -37,6 +37,55 @@ public sealed class SignalTrackerRegistrationProviderTests
         Assert.Empty(Assert.IsType<PyList>(args[2]).Items);
     }
 
+    [Fact]
+    public async Task Mission_site_registration_and_updates_go_only_to_its_owner_in_the_same_system()
+    {
+        const long system = 30_000_142;
+        const long owner = 42;
+        var sessions = new CharacterSessions();
+        var ownerSink = new RecordingSink();
+        var otherSink = new RecordingSink();
+        var ownerSession = CreateSession(sessions, owner, system, ownerSink);
+        var otherSession = CreateSession(sessions, 43, system, otherSink);
+        var shared = FullStateWithStructures(null);
+        var instance = new PyLong(6_000_000_000);
+        var anomaly = Py.KeyVal(("targetID", new PyStr("AAA-123")));
+        var signature = Py.KeyVal(("targetID", new PyStr("BBB-123")));
+        var privateState = new PyList([
+            new PyDict([new(instance, anomaly)]), new PyDict([new(new PyLong(instance.Value + 1), signature)]),
+            new PyDict([]), new PyDict([]),
+        ]);
+        var active = true;
+        var provider = new SignalTrackerRegistrationProvider(sessions)
+        {
+            ReadFullState = (_, _) => ValueTask.FromResult<PyValue>(shared),
+            ReadPrivateState = (character, _, _) => ValueTask.FromResult<PyList?>(active && character == owner ? privateState : null),
+        };
+        await provider.RegisterAsync(RegisterCall(ownerSession), provider.ReadFullState);
+        await provider.RegisterAsync(RegisterCall(otherSession), provider.ReadFullState);
+        ownerSession.RunAfterResponse();
+        otherSession.RunAfterResponse();
+        var initial = AssertSignalTrackerNotification(Assert.Single(ownerSink.Packets), system, null);
+        Assert.Equal(instance, Assert.Single(Assert.IsType<PyDict>(initial.Items[0]).Entries).Key);
+        Assert.Equal(new PyLong(instance.Value + 1), Assert.Single(Assert.IsType<PyDict>(initial.Items[1]).Entries).Key);
+        Assert.Equal(shared, AssertSignalTrackerNotification(Assert.Single(otherSink.Packets), system, null));
+
+        active = false;
+        await provider.RefreshAsync();
+        var removed = DeltaArguments(ownerSink.Packets[1], "OnSignalTrackerAnomalyUpdate");
+        Assert.Equal(instance, Assert.Single(Assert.IsType<PyList>(removed[2]).Items));
+        Assert.Empty(Assert.IsType<PyDict>(removed[1]).Entries);
+        Assert.Equal(new PyLong(instance.Value + 1), Assert.Single(Assert.IsType<PyList>(
+            DeltaArguments(ownerSink.Packets[2], "OnSignalTrackerSignatureUpdate")[2]).Items));
+        Assert.Single(otherSink.Packets);
+
+        active = true;
+        await provider.RefreshAsync();
+        var added = DeltaArguments(ownerSink.Packets[3], "OnSignalTrackerAnomalyUpdate");
+        Assert.Equal(instance, Assert.Single(Assert.IsType<PyDict>(added[1]).Entries).Key);
+        Assert.Single(otherSink.Packets);
+    }
+
     private static PyList FullStateWithStructures(long? structureId)
     {
         var structures = new List<KeyValuePair<PyValue, PyValue>>();
@@ -188,12 +237,24 @@ public sealed class SignalTrackerRegistrationProviderTests
             ["solarSystemID"] = systemId, ["siteID"] = 201, ["targetID"] = "ABC-123",
             ["lifecycleState"] = "active", ["siteKind"] = "anomaly",
         };
+        instances["102"] = new JsonObject
+        {
+            ["solarSystemID"] = systemId, ["siteID"] = 202, ["targetID"] = "DEF-456",
+            ["lifecycleState"] = "active", ["siteKind"] = "anomaly",
+            ["ownership"] = new JsonObject { ["visibilityScope"] = "private", ["missionOwnerCharacterID"] = 42 },
+        };
+        instances["103"] = new JsonObject
+        {
+            ["solarSystemID"] = systemId, ["siteID"] = 203, ["targetID"] = "GHI-789",
+            ["lifecycleState"] = "active", ["siteKind"] = "anomaly", ["instanceScope"] = "character",
+            ["ownerCharacterID"] = 42,
+        };
         await provider.RefreshAsync();
 
         Assert.Equal(3, reads);
         Assert.Equal(2, firstSink.Packets.Count);
-        var notification = Assert.IsType<Eve.Macho.MachoPacket>(Eve.Macho.MachoPacket.Decode(firstSink.Packets[1]));
-        Assert.Equal("OnSignalTrackerAnomalyUpdate", notification.Dest.BroadcastId);
+        var update = DeltaArguments(firstSink.Packets[1], "OnSignalTrackerAnomalyUpdate");
+        Assert.Equal(new PyInt(201), Assert.Single(Assert.IsType<PyDict>(update[1]).Entries).Key);
         Assert.Single(secondSink.Packets);
     }
 

@@ -105,24 +105,27 @@ public sealed class DungeonRpcServiceTests
     }
 
     [Fact]
-    public async Task Ore_counts_in_range_exclude_unreachable_systems()
+    public async Task Ore_counts_in_range_include_the_current_system_and_sites_up_to_five_jumps_away()
     {
         var snapshot = DungeonCacheSnapshot.Empty with
         {
-            OreAnomalySpawnCountsBySystem = new Dictionary<long, int> { [100] = 2, [101] = 3, [999] = 4 },
+            OreAnomalySpawnCountsBySystem = new Dictionary<long, int> { [100] = 2, [105] = 3, [106] = 4, [999] = 5 },
         };
-        var graph = new Eve.Universe.StargateGraph([(100, 101), (999, 998)]);
+        var graph = new Eve.Universe.StargateGraph([(100, 101), (101, 102), (102, 103), (103, 104), (104, 105), (105, 106)]);
         var service = new DungeonInstanceCacheMgrService(_ => ValueTask.FromResult(snapshot), stargateGraph: graph);
         var call = Request("GetOreAnomaliesCountInRange");
+
+        Assert.Empty(Assert.IsType<PyDict>(await service.CallAsync(call)).Entries);
         call.Session.Set("solarsystemid2", new PyInt(100));
         var result = Assert.IsType<PyDict>(await service.CallAsync(call));
+        Assert.Equal([100L, 105L], result.Entries.Select(entry => Integer(entry.Key)));
         Assert.Equal(2L, Count(result, 100));
-        Assert.Equal(3L, Count(result, 101));
-        Assert.DoesNotContain(result.Entries, entry => Integer(entry.Key) == 999);
+        Assert.Equal(3L, Count(result, 105));
+
         call.Session.Set("solarsystemid2", new PyInt(999));
         var moved = Assert.IsType<PyDict>(await service.CallAsync(call));
-        Assert.Equal(4L, Count(moved, 999));
-        Assert.DoesNotContain(moved.Entries, entry => Integer(entry.Key) == 100);
+        Assert.Single(moved.Entries);
+        Assert.Equal(5L, Count(moved, 999));
     }
 
     [Fact]

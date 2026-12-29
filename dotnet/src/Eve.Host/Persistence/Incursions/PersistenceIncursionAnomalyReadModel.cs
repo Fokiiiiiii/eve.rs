@@ -69,6 +69,7 @@ public sealed class PersistenceIncursionAnomalyReadModel(
         var instances = dungeonState["instancesByID"] as JsonObject;
         var bySystem = (instances ?? new JsonObject())
             .Where(entry => entry.Value is JsonObject node &&
+                !MissionScannerSites.IsPrivateLegacy(node) &&
                 ActiveDungeonStates.Contains(Text(node["lifecycleState"])) &&
                 string.Equals(Text(node["siteKind"]), "anomaly", StringComparison.OrdinalIgnoreCase))
             .ToLookup(entry => Positive(Integer(entry.Value!["solarSystemID"])));

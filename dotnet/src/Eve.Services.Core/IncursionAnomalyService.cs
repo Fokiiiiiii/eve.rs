@@ -25,6 +25,7 @@ public sealed class IncursionAnomalyService : IService
     /// <summary>The probe scan's answers on the scan manager (<c>RequestScans</c>, <c>SetActivityState</c>): given the method's name and the call.</summary>
     private readonly Func<string, ServiceCall, ValueTask<PyValue>>? _probeScans;
     private readonly Func<long, CancellationToken, ValueTask<PyDict>>? _readSignatures;
+    private readonly Func<long, long, CancellationToken, ValueTask<PyList?>>? _readPrivateSites;
 
     /// <summary>The structures of a system, one JSON row each (structureID, typeID, groupID, categoryID, position, targetID). Absent: no structures.</summary>
     private readonly Func<long, CancellationToken, ValueTask<IReadOnlyList<JsonObject>>>? _readStructures;
@@ -39,11 +40,13 @@ public sealed class IncursionAnomalyService : IService
         Func<ClientSession, long, CancellationToken, ValueTask>? recallProbe = null,
         Func<string, ServiceCall, ValueTask<PyValue>>? probeScans = null,
         Func<long, CancellationToken, ValueTask<PyDict>>? readSignatures = null,
-        Func<long, CancellationToken, ValueTask<IReadOnlyList<JsonObject>>>? readStructures = null)
+        Func<long, CancellationToken, ValueTask<IReadOnlyList<JsonObject>>>? readStructures = null,
+        Func<long, long, CancellationToken, ValueTask<PyList?>>? readPrivateSites = null)
     {
         _recallProbe = recallProbe;
         _probeScans = probeScans;
         _readSignatures = readSignatures;
+        _readPrivateSites = readPrivateSites;
         _readStructures = readStructures;
         if (serviceName is not (MapName or TaleManagerName or ScanManagerName))
             throw new ArgumentOutOfRangeException(nameof(serviceName), serviceName, "Unsupported incursion/anomaly service.");
@@ -146,8 +149,26 @@ public sealed class IncursionAnomalyService : IService
         return new PyList([]);
     }
 
-    private ValueTask<PyValue> GetFullStateAsync(ServiceCall call) =>
-        ReadFullStateForSystemAsync(ResolveSystemId(call.Session), call.Cancellation);
+    private async ValueTask<PyValue> GetFullStateAsync(ServiceCall call)
+    {
+        var system = ResolveSystemId(call.Session);
+        var shared = await ReadFullStateForSystemAsync(system, call.Cancellation);
+        return call.Session.CharacterId is > 0 and var character && _readPrivateSites is { } read
+            ? MergePrivateSites(shared, await read(character, system, call.Cancellation))
+            : shared;
+    }
+
+    public static PyValue MergePrivateSites(PyValue shared, PyList? privateSites)
+    {
+        if (shared is not PyList { Items: [PyDict anomalies, PyDict signatures, var landmarks, var structures] } ||
+            privateSites is not { Items: [PyDict privateAnomalies, PyDict privateSignatures, _, _] })
+            return shared;
+
+        return new PyList([Merge(anomalies, privateAnomalies), Merge(signatures, privateSignatures), landmarks, structures]);
+
+        static PyDict Merge(PyDict sharedSites, PyDict ownSites) =>
+            new([.. sharedSites.Entries, .. ownSites.Entries.Where(own => !sharedSites.Entries.Any(site => Equals(site.Key, own.Key)))]);
+    }
 
     public ValueTask<PyValue> ReadFullStateForSystemAsync(long systemId, CancellationToken cancellationToken) =>
         ReadFullStateForSystemAsync(systemId, _readAnomalies, cancellationToken);
@@ -327,7 +348,7 @@ public sealed class IncursionAnomalyService : IService
         session.SendNotification("OnTaleData", "solarsystemid2", Py.Number(systemId), new PyDict(entries));
     }
 
-    private static PyValue BuildAnomalyInfo(JsonObject site, long systemId, long overlayId)
+    public static PyValue BuildAnomalyInfo(JsonObject site, long systemId, long overlayId)
     {
         return Py.KeyVal(
             ("position", MarshalRealVector(site["position"])),

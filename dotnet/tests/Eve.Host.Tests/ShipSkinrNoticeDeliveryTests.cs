@@ -161,6 +161,17 @@ public sealed class ShipSkinrNoticeDeliveryTests
             await using var restarted = new GameStoreCache(persistence, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
             await restarted.LoadAsync("shipCosmetics");
             Assert.Equal(hex, restarted.Read("shipCosmetics", $"/ships/{shipId}").Data?["skinHex"]?.GetValue<string>());
+            var restartedGateway = new ShipSkinrSequencingGateway(source, store, catalog, null!, new Dictionary<string, int>(),
+                items, itemSchema, null!, null!, notices, sessions, restarted);
+            await restartedGateway.LoadVisibleLayoutsAsync();
+            var viewer = new ClientSession { UserId = 2, CharacterId = 21 };
+            var viewerStream = notices.Subscribe(2);
+            viewerStream.Character = 21;
+            restartedGateway.PrimeVisibleShip(viewer, shipId);
+            Assert.True(viewerStream.Frames.Reader.TryRead(out var visibilityFrame));
+            Assert.Equal("eve_public.cosmetic.ship.api.SetNotice", NoticeType(visibilityFrame));
+            Assert.Equal(NoticePayload(frame).ToArray(), NoticePayload(visibilityFrame).ToArray());
+            Assert.False(stream.Frames.Reader.TryRead(out _));
             Assert.Equal(200u, (await gateway.Handlers()[api + "ApplyRequest"](request, CancellationToken.None)).StatusCode);
             var unapply = new GatewayRequest(Guid.NewGuid().ToByteArray(bigEndian: true), GatewayEnvelope.TypeUrlPrefix + api + "UnapplyRequest", payload.ToArray(), character);
             Assert.Equal(200u, (await gateway.Handlers()[api + "UnapplyRequest"](unapply, CancellationToken.None)).StatusCode);

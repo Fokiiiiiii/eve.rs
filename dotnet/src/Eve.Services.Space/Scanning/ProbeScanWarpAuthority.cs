@@ -9,7 +9,7 @@ namespace Eve.Services.Space.Scanning;
 /// </summary>
 public sealed class ProbeScanWarpAuthority
 {
-    internal sealed record Destination(double[] Position, long? SiteId);
+    internal sealed record Destination(double[] Position, long? SiteId, bool OwnerOnly = false);
 
     private sealed record Completed(int SolarSystemId, IReadOnlyDictionary<string, Destination> Places);
 
@@ -23,7 +23,8 @@ public sealed class ProbeScanWarpAuthority
     private const int MaxCachedSignatureSystems = 50;
     private readonly ConditionalWeakTable<ClientSession, PilotScans> _bySession = new();
 
-    public void Record(ClientSession session, int solarSystemId, IEnumerable<ScanResultRow> results, IReadOnlySet<long>? liveSignatureIds = null)
+    public void Record(ClientSession session, int solarSystemId, IEnumerable<ScanResultRow> results,
+        IReadOnlySet<long>? liveSignatureIds = null, IReadOnlySet<long>? privateSignatureIds = null)
     {
         var scans = _bySession.GetValue(session, _ => new PilotScans());
         lock (scans)
@@ -45,7 +46,7 @@ public sealed class ProbeScanWarpAuthority
             foreach (var result in results.Where(result => result.Perfect))
             {
                 if (result.Code is { } code)
-                    signatures[code] = new Destination(result.Position, result.Id);
+                    signatures[code] = new Destination(result.Position, result.Id, privateSignatureIds?.Contains(result.Id) == true);
                 else
                     numeric[result.Key] = new Destination(result.Position, null);
             }

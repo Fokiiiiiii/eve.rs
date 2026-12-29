@@ -67,6 +67,16 @@ public sealed class SpaceProbeScans
     /// <summary>A pilot scanned a cosmic signature down to 100%: the character, the system and the signature's target id.</summary>
     public Action<long, int, long, int>? SignatureResolved { get; set; }
 
+    public Func<int, long, CancellationToken, Task<IReadOnlyList<ScanTargetSite>>>? PrivateMissionSites { get; set; }
+
+    public Task<IReadOnlyList<ScanTargetSite>> ReadPrivateSitesAsync(int system, long character, CancellationToken token) =>
+        system > 0 && character > 0 && PrivateMissionSites is { } read
+            ? read(system, character, token)
+            : Task.FromResult<IReadOnlyList<ScanTargetSite>>([]);
+
+    private async Task<IReadOnlyList<ScanTargetSite>> SignaturesForPilotAsync(int system, long character, CancellationToken token) =>
+        [.. await _sites.SitesInAsync(system, token), .. (await ReadPrivateSitesAsync(system, character, token)).Where(site => site.IsSignature)];
+
     public SpaceProbeScans(
         SpaceSessions space, ISimulation sim, DogmaStatic statics, PgProbeStore store, DurableScheduler scheduler,
         SpaceProbes probes, Func<long> nowUnixMs, ICosmicSiteSource? sites = null, Random? random = null)
@@ -106,7 +116,11 @@ public sealed class SpaceProbeScans
         if (solarSystemId is <= 0 or > int.MaxValue)
             return new PyDict([]);
 
-        var sites = await _sites.SitesInAsync((int)solarSystemId, cancellationToken);
+        return SignalTrackerSignatures(await _sites.SitesInAsync((int)solarSystemId, cancellationToken));
+    }
+
+    public static PyDict SignalTrackerSignatures(IEnumerable<ScanTargetSite> sites)
+    {
         const double deviation = 4 * ProbeScanMath.AuMeters;
         return new PyDict([.. sites.Where(site => site.IsSignature && site.TargetId > 0).Select(site =>
             new KeyValuePair<PyValue, PyValue>(
@@ -145,12 +159,12 @@ public sealed class SpaceProbeScans
         if (_space.SolarSystemOf(session) is not { } system)
             return new PyList([]);
 
-        var sites = (await _sites.SitesInAsync(system, cancellationToken)).Where(site => site.IsSignature).ToArray();
+        var sites = await SignaturesForPilotAsync(system, session.CharacterId ?? 0, cancellationToken);
         var keys = ReadSiteKeys(siteIDs);
         return new PyList([.. sites
-            .Where(site => keys.Count == 0
+            .Where(site => site.IsSignature && (keys.Count == 0
                 || keys.Contains(site.TargetId.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                || site.Code is { } code && keys.Contains(code.Trim().ToUpperInvariant()))
+                || site.Code is { } code && keys.Contains(code.Trim().ToUpperInvariant())))
             .Select(site => (PyValue)ResultRow(new ScanResultRow(
                 site.TargetId, site.ScanGroupId, site.GroupId, site.TypeId, site.StrengthAttributeId, site.TargetId, 1,
                 site.Position, 0, true, site.Code, site.DungeonId, site.DungeonNameId, site.ArchetypeId, site.FactionId, site.Difficulty)))]);
@@ -171,7 +185,8 @@ public sealed class SpaceProbeScans
         if (systemId > 0)
         {
             var sites = await _sites.SitesInAsync(systemId, call.Cancellation);
-            if (sites.FirstOrDefault(site => site.TargetId == numericSiteID) is { } site)
+            var privateSites = await ReadPrivateSitesAsync(systemId, call.Session.CharacterId ?? 0, call.Cancellation);
+            if (sites.Concat(privateSites).FirstOrDefault(site => site.TargetId == numericSiteID) is { } site)
                 return new PyStr(site.Code?.Trim().ToUpperInvariant() ?? "");
         }
         return new PyStr(EncodeTargetID(systemId, seedID));
@@ -418,8 +433,11 @@ public sealed class SpaceProbeScans
         {
             targets.AddRange(await SimulationTargetsAsync(session, cancellationToken));
         }
-        var signatures = hasProbes ? await _sites.SitesInAsync(request.SolarSystemId, cancellationToken) : [];
+        var signatures = hasProbes && session is not null ? await _sites.SitesInAsync(request.SolarSystemId, cancellationToken) : [];
+        var privateSignatures = hasProbes && session is not null
+            ? (await ReadPrivateSitesAsync(request.SolarSystemId, request.CharacterId, cancellationToken)).Where(site => site.IsSignature).ToArray() : [];
         targets.AddRange(signatures);
+        targets.AddRange(privateSignatures);
 
         var outcome = ProbeScanEngine.Compute(scanned, targets, _random);
         if (session is null || !ReferenceEquals(session, ScanSessionOf(request)))
@@ -429,9 +447,11 @@ public sealed class SpaceProbeScans
         if (hasProbes)
         {
             _space.WarpAuthority.Record(session, request.SolarSystemId, outcome.Results,
-                signatures.Select(site => site.TargetId).ToHashSet());
+                signatures.Concat(privateSignatures).Select(site => site.TargetId).ToHashSet(),
+                privateSignatures.Select(site => site.TargetId).ToHashSet());
         }
-        foreach (var found in outcome.Results.Where(result => result.Perfect && signatures.Any(site => site.IsSignature && site.TargetId == result.Id)))
+        foreach (var found in outcome.Results.Where(result => result.Perfect &&
+            signatures.Concat(privateSignatures).Any(site => site.IsSignature && site.TargetId == result.Id)))
         {
             SignatureResolved?.Invoke(request.CharacterId, request.SolarSystemId, found.Id, found.StrengthAttributeId);
         }

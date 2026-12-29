@@ -462,6 +462,11 @@ internal static class HostComposition
                     ? space.VisibleShipIdsAsync(session, token)
                     : Task.FromResult<IReadOnlyList<long>>([]),
                 connected, space is null ? null : space.GridRecipientsAsync, legacy?.Store, legacy?.Owner);
+            if (space is not null)
+            {
+                await skinrGateway.LoadVisibleLayoutsAsync();
+                space.BeforeShipsVisible = skinrGateway.PrimeVisibleShip;
+            }
             foreach (var (name, handler) in skinrGateway.Handlers())
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.TitleGateway.Handlers(titleStore, titles, notices))

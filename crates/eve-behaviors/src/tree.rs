@@ -1090,52 +1090,41 @@ impl TaskCtx<'_, '_> {
         }
     }
 
-    pub fn required_address(&mut self, name: &str) -> Option<Address> {
-        let value = self.required(name)?;
-        let address = Address::from_value(&value);
-        if address.is_none() {
+    /// Convert a borrowed attribute without cloning the dynamic value first.
+    fn required_typed<T>(
+        &mut self,
+        name: &str,
+        expected: &str,
+        convert: impl FnOnce(&Value) -> Option<T>,
+    ) -> Option<T> {
+        let Some(value) = self.cx.core.slots[self.id].attributes.get(name) else {
+            self.raise(BehaviorError::TaskAttributeMissing(name.to_string()));
+            return None;
+        };
+        let converted = convert(value);
+        if converted.is_none() {
             self.raise(BehaviorError::Authoring(format!(
-                "attribute {name} of {} is not a blackboard address",
+                "attribute {name} of {} is not {expected}",
                 self.task_name()
             )));
         }
-        address
+        converted
+    }
+
+    pub fn required_address(&mut self, name: &str) -> Option<Address> {
+        self.required_typed(name, "a blackboard address", Address::from_value)
     }
 
     pub fn required_float(&mut self, name: &str) -> Option<f64> {
-        let value = self.required(name)?;
-        let number = value.as_float();
-        if number.is_none() {
-            self.raise(BehaviorError::Authoring(format!(
-                "attribute {name} of {} is not a number",
-                self.task_name()
-            )));
-        }
-        number
+        self.required_typed(name, "a number", Value::as_float)
     }
 
     pub fn required_int(&mut self, name: &str) -> Option<i64> {
-        let value = self.required(name)?;
-        let number = value.as_int();
-        if number.is_none() {
-            self.raise(BehaviorError::Authoring(format!(
-                "attribute {name} of {} is not a whole number",
-                self.task_name()
-            )));
-        }
-        number
+        self.required_typed(name, "a whole number", Value::as_int)
     }
 
     pub fn required_string(&mut self, name: &str) -> Option<String> {
-        let value = self.required(name)?;
-        let text = value.as_str().map(str::to_string);
-        if text.is_none() {
-            self.raise(BehaviorError::Authoring(format!(
-                "attribute {name} of {} is not text",
-                self.task_name()
-            )));
-        }
-        text
+        self.required_typed(name, "text", |value| value.as_str().map(str::to_string))
     }
 
     /// `self.GetLastBlackboardValue(self.attributes.<attribute>)`: the last value on the channel the attribute addresses (raises when the attribute is
@@ -1923,6 +1912,64 @@ pub(crate) mod tests {
         rig.tick().unwrap();
         assert!(rig.tree.has_reset_request(), "the request waits");
         assert_eq!(rig.tree.status_of(blocker), Status::Blocking, "and nothing was cleaned up");
+    }
+
+    #[test]
+    fn typed_attributes_keep_owned_results_and_raise_the_same_first_fault() {
+        let mut rig = Rig::new();
+        let id = rig.leaf("reader", Status::Success, 0);
+        let mut cx = Cx {
+            core: &mut rig.tree.core,
+            ctx: &mut rig.ctx,
+            shared: &mut rig.shared,
+            world: &mut rig.world,
+        };
+        let mut t = TaskCtx { cx: &mut cx, id };
+        let original = Address::new(ScopeType::EntityGroup, "channel");
+        t.set_attribute("address", original.to_value());
+        t.set_attribute("text", "hello");
+        t.set_attribute("boolean", true);
+        t.set_attribute("number", Value::Float(7.0));
+        t.set_attribute("fraction", Value::Float(7.5));
+        t.set_attribute("none", Value::None);
+
+        let mut address = t.required_address("address").unwrap();
+        address.name.push_str(" changed");
+        assert_eq!(t.required_address("address"), Some(original.clone()));
+        assert_eq!(t.required("address"), Some(original.to_value()));
+        let mut text = t.required_string("text").unwrap();
+        text.push_str(" changed");
+        assert_eq!(t.required_string("text").as_deref(), Some("hello"));
+        assert_eq!(t.required_int("boolean"), Some(1));
+        assert_eq!(t.required_float("boolean"), Some(1.0));
+        assert_eq!(t.required_int("number"), Some(7));
+        assert_eq!(t.required_float("fraction"), Some(7.5));
+        assert!(!t.faulted());
+
+        assert!(t.required_address("missing").is_none());
+        assert!(t.required_int("fraction").is_none());
+        assert_eq!(t.cx.core.fault.take(), Some(BehaviorError::TaskAttributeMissing("missing".to_string())));
+
+        assert!(t.required_address("text").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::Authoring("attribute text of Leaf is not a blackboard address".to_string()))
+        );
+        assert!(t.required_int("fraction").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::Authoring("attribute fraction of Leaf is not a whole number".to_string()))
+        );
+        assert!(t.required_float("none").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::Authoring("attribute none of Leaf is not a number".to_string()))
+        );
+        assert!(t.required_string("address").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::Authoring("attribute address of Leaf is not text".to_string()))
+        );
     }
 
     #[test]

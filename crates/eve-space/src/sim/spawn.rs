@@ -851,10 +851,10 @@ impl Sim {
         {
             return vec![reply(Err("BAD_PUBLIC_PARTICIPANT_MOVE".to_string()))];
         }
-        if self.public_enters.contains_key(&operation_id) {
+        if self.public_enters.contains_key(operation_id.as_str()) {
             return vec![reply(Err("PUBLIC_MOVE_OPERATION_CONFLICT".to_string()))];
         }
-        if let Some(previous) = self.public_moves.get(&operation_id) {
+        if let Some(previous) = self.public_moves.get(operation_id.as_str()) {
             if previous != &fingerprint {
                 return vec![reply(Err("PUBLIC_MOVE_OPERATION_CONFLICT".to_string()))];
             }
@@ -916,7 +916,7 @@ impl Sim {
         match moved {
             Ok(told) => {
                 self.sessions.insert(session_id, destination_key);
-                self.public_moves.insert(operation_id, fingerprint);
+                self.public_moves.insert(operation_id.into_boxed_str(), fingerprint);
                 let mut messages = vec![reply(Ok(()))];
                 messages.extend(Self::messages(told));
                 messages
@@ -1089,7 +1089,7 @@ impl Sim {
         {
             return vec![reply(Err("BAD_PUBLIC_ENTRY".to_string()))];
         }
-        if let Some(previous) = self.public_enters.get(&operation_id) {
+        if let Some(previous) = self.public_enters.get(operation_id.as_str()) {
             if previous.as_ref() != enter.as_ref() {
                 return vec![reply(Err("PUBLIC_ENTRY_OPERATION_CONFLICT".to_string()))];
             }
@@ -1101,7 +1101,7 @@ impl Sim {
             }
             return vec![reply(Err("PUBLIC_ENTRY_REPLAY_RESIDENT_MISMATCH".to_string()))];
         }
-        if self.public_moves.contains_key(&operation_id) {
+        if self.public_moves.contains_key(operation_id.as_str()) {
             return vec![reply(Err("PUBLIC_ENTRY_OPERATION_CONFLICT".to_string()))];
         }
         let mut result = self.enter(enter.as_ref().clone(), now);
@@ -1110,7 +1110,7 @@ impl Sim {
             _ => unreachable!(),
         };
         if outcome.is_ok() {
-            self.public_enters.insert(operation_id, enter);
+            self.public_enters.insert(operation_id.into_boxed_str(), enter);
         }
         let mut messages = vec![reply(outcome)];
         messages.extend(result);

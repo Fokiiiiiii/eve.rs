@@ -968,7 +968,7 @@ fn public_moves_keep_live_condition_and_replay_only_matching_operation() {
     let before = sim.scenes.get_mut(&source).unwrap().condition(SESSION, NOON);
     let request = Message::MovePublicParticipant {
         request_id: 100,
-        operation_id: "00000000-0000-0000-0000-000000000001".to_string(),
+        operation_id: "00000000-0000-0000-0000-00000000000A".to_string(),
         session_id: SESSION,
         ship_id,
         source,
@@ -977,8 +977,15 @@ fn public_moves_keep_live_condition_and_replay_only_matching_operation() {
         position: [100.0, 200.0, 300.0],
         direction: [1.0, 0.0, 0.0],
     };
-    assert_eq!(Message::decode(&request.payload()).unwrap(), request);
-    let moved = sim.handle(request.clone(), NOON).unwrap();
+    let decoded = Message::decode(&request.payload()).unwrap();
+    assert_eq!(decoded, request);
+    let Message::MovePublicParticipant { operation_id, .. } = &decoded else { unreachable!() };
+    assert_eq!(operation_id.len(), operation_id.capacity());
+    let key_allocation = operation_id.as_ptr();
+    let moved = sim.handle(decoded, NOON).unwrap();
+    let (stored_key, _) = sim.public_moves.get_key_value("00000000-0000-0000-0000-00000000000A").unwrap();
+    assert_eq!(stored_key.as_ptr(), key_allocation);
+    assert!(!sim.public_moves.contains_key("00000000-0000-0000-0000-00000000000a"));
     assert!(matches!(moved.first(), Some(Message::MovePublicParticipantReply { outcome: Ok(()), .. })));
     assert_eq!(before, sim.scenes.get_mut(&destination).unwrap().condition(SESSION, NOON));
     assert!(sim.scenes[&source].session_of(ship_id).is_none());
@@ -1040,7 +1047,11 @@ fn public_entry_receipt_retains_original_box_and_exact_replay_semantics() {
     let wire = request(100, original.clone());
     let decoded = Message::decode(&wire.payload()).unwrap();
     assert_eq!(decoded, wire);
-    let Message::EnterPublicParticipant { enter, .. } = &decoded else { panic!("entry fixture") };
+    let Message::EnterPublicParticipant { enter, operation_id: decoded_id, .. } = &decoded else {
+        panic!("entry fixture")
+    };
+    assert_eq!(decoded_id.len(), decoded_id.capacity());
+    let key_allocation = decoded_id.as_ptr();
     let received = enter.as_ref() as *const Enter;
     let first = sim.handle(decoded, NOON).unwrap();
     assert!(matches!(
@@ -1048,7 +1059,8 @@ fn public_entry_receipt_retains_original_box_and_exact_replay_semantics() {
         Some(Message::EnterPublicParticipantReply { request_id: 100, outcome: Ok(()) })
     ));
     assert_eq!(sim.ships(), 1);
-    let receipt = sim.public_enters.get(&operation_id).unwrap();
+    let (stored_key, receipt) = sim.public_enters.get_key_value(operation_id.as_str()).unwrap();
+    assert_eq!(stored_key.as_ptr(), key_allocation);
     assert!(std::ptr::eq(receipt.as_ref(), received));
     assert_eq!(receipt.as_ref(), &original);
 
@@ -1096,7 +1108,7 @@ fn public_entry_receipt_retains_original_box_and_exact_replay_semantics() {
         }]
     );
     assert_eq!(sim.ships(), 0);
-    let receipt = sim.public_enters.get(&operation_id).unwrap();
+    let receipt = sim.public_enters.get(operation_id.as_str()).unwrap();
     assert!(std::ptr::eq(receipt.as_ref(), received));
     assert_eq!(receipt.as_ref(), &original);
 }

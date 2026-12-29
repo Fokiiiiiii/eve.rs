@@ -129,3 +129,27 @@ fn late_saved_scalars_publish_their_value_and_preserve_reference_order() {
     }
     assert_eq!(encode(&decoded).unwrap(), encode(&Value::List(expanded)).unwrap());
 }
+
+#[test]
+fn string_table_keeps_every_index_and_skips_only_impossible_long_matches() {
+    use eve_marshal::{STRING_TABLE, op};
+    for (offset, text) in STRING_TABLE.iter().enumerate() {
+        let first = STRING_TABLE[..=offset].iter().position(|entry| entry == text).unwrap();
+        let wire = encode(&Value::Str((*text).into())).unwrap();
+        assert_eq!(&wire[5..], &[op::STRING_TABLE_ITEM, (first + 1) as u8], "entry {offset}");
+    }
+    let longest = STRING_TABLE.iter().map(|entry| entry.len()).max().unwrap();
+    let missing_lengths = (2..=longest).filter(|&len| STRING_TABLE.iter().all(|entry| entry.len() != len));
+    for len in missing_lengths.chain([longest + 1, 254, 255, 4096]) {
+        let text = "x".repeat(len);
+        let mut expected = vec![0x7e, 0, 0, 0, 0, op::LONG_STRING];
+        if len < 255 {
+            expected.push(len as u8);
+        } else {
+            expected.push(0xff);
+            expected.extend_from_slice(&(len as u32).to_le_bytes());
+        }
+        expected.extend_from_slice(text.as_bytes());
+        assert_eq!(encode(&Value::Str(text.into())).unwrap(), expected);
+    }
+}

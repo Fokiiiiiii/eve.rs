@@ -59,7 +59,34 @@ impl Hasher for Fnv {
 
 type TableIndex = HashMap<&'static str, u8, BuildHasherDefault<Fnv>>;
 
+const STRING_TABLE_MAX_BYTES: usize = {
+    let mut maximum = 0;
+    let mut index = 0;
+    while index < STRING_TABLE.len() {
+        let length = STRING_TABLE[index].len();
+        if length > maximum {
+            maximum = length;
+        }
+        index += 1;
+    }
+    maximum
+};
+
+const STRING_TABLE_LENGTHS: [bool; STRING_TABLE_MAX_BYTES + 1] = {
+    let mut lengths = [false; STRING_TABLE_MAX_BYTES + 1];
+    let mut index = 0;
+    while index < STRING_TABLE.len() {
+        lengths[STRING_TABLE[index].len()] = true;
+        index += 1;
+    }
+    lengths
+};
+
 fn string_table_index(text: &str) -> Option<u8> {
+    // Neither oversized strings nor lengths absent from the table can match.
+    if !STRING_TABLE_LENGTHS.get(text.len()).copied().unwrap_or(false) {
+        return None;
+    }
     static INDEX: OnceLock<TableIndex> = OnceLock::new();
     INDEX
         .get_or_init(|| {

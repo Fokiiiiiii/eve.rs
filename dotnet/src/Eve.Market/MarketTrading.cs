@@ -1103,12 +1103,14 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
 
     // The order remains terminal under the book and row locks, even if the expiry job runs again.
     // Placement keys have no equivalent guard, and an unacknowledged receipt is still an outbox entry.
+    // The prefix prefilter is implied by the exact key and enables the partial cleanup index.
     public async Task PurgeExpiryReceiptsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long beforeMs, CancellationToken token)
     {
         await using var command = Command(connection, transaction, $"""
             DELETE FROM {Schema}.commands c USING {Schema}.orders o
             WHERE c.time_ms < $1 AND NOT c.expiry_notice_pending
+              AND c.operation_key LIKE 'expiry:%'
               AND o.state = 2 AND NOT o.is_npc
               AND c.operation_key = 'expiry:' || o.id || ':' || o.issued_ms
               AND c.result->>'OrderId' = o.id::text

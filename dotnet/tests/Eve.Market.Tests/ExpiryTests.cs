@@ -1,6 +1,7 @@
 using Eve.Corporations;
 using Eve.Services.Market;
 using Eve.Wallet;
+using Npgsql;
 
 namespace Eve.Market.Tests;
 
@@ -84,6 +85,46 @@ public class ExpiryTests
         Assert.Null(await r.Trading.ExpireOrderAsync(id));
         Assert.Equal(id, (await r.Trading.PlaceAsync(request, "keep-placement")).OrderId);
         Assert.Equal(refunded, (await r.WalletStore.GetAsync(actor))!.Isk);
+    }
+
+    [PgFact]
+    public async Task Receipt_cleanup_preserves_every_noneligible_receipt()
+    {
+        await using var r = await TradeRig.Create();
+        await using var connection = await r.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        const long cutoff = 1000;
+        await using (var index = new NpgsqlCommand($"SELECT to_regclass('{r.MarketSchema}.commands_expiry_cleanup') IS NOT NULL", connection, transaction))
+            Assert.Equal(true, await index.ExecuteScalarAsync());
+        await using (var seed = new NpgsqlCommand($$"""
+            INSERT INTO {{r.MarketSchema}}.orders
+                (id,type_id,bid,price,vol_remaining,vol_entered,min_volume,range_value,station_id,solar_system_id,
+                 constellation_id,region_id,issued_ms,duration_days,is_npc,actor_id,wallet_owner_id,account_key,state)
+            SELECT i,34,false,1,0,1,1,0,10,20,30,40,1234,1,i=100005,100,100,1000,
+                   CASE WHEN i=100006 THEN 0 ELSE 2 END
+            FROM generate_series(100001,100007) i;
+            INSERT INTO {{r.MarketSchema}}.commands(operation_key,fingerprint,time_ms,result,expiry_notice_pending) VALUES
+                ('expiry:100001:1234','eligible',999,'{"OrderId":100001}',false),
+                ('expiry:100002:1234','pending',999,'{"OrderId":100002}',true),
+                ('expiry:100003:1234','cutoff',1000,'{"OrderId":100003}',false),
+                ('expiry:100004:1235','issuance',999,'{"OrderId":100004}',false),
+                ('expiry:100005:1234','npc',999,'{"OrderId":100005}',false),
+                ('expiry:100006:1234','active',999,'{"OrderId":100006}',false),
+                ('expiry:100007:1234','wrong-id',999,'{"OrderId":999999}',false),
+                ('place:fixture','placement',999,'{"OrderId":100001}',false),
+                ('expiry:100001:1234%','not-exact',999,'{"OrderId":100001}',false);
+            """, connection, transaction))
+            await seed.ExecuteNonQueryAsync();
+
+        await r.Trading.PurgeExpiryReceiptsAsync(connection, transaction, cutoff, CancellationToken.None);
+        var retained = new List<string>();
+        await using (var query = new NpgsqlCommand($"SELECT fingerprint FROM {r.MarketSchema}.commands", connection, transaction))
+        await using (var reader = await query.ExecuteReaderAsync())
+            while (await reader.ReadAsync()) retained.Add(reader.GetString(0));
+
+        Assert.Equal(new[] { "active", "cutoff", "issuance", "not-exact", "npc", "pending", "placement", "wrong-id" },
+            retained.Order(StringComparer.Ordinal));
+        await transaction.RollbackAsync();
     }
 
     [PgFact]

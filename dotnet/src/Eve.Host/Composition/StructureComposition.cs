@@ -460,7 +460,7 @@ internal sealed partial class CharacterServicesComposition
             structureTimers,
             serviceFuelRules,
             new InventoryStructureFuelBay(items, dogma, foundations.Events),
-            structureModuleStates);
+            structureModuleStates, SettleAutoMoonCyclesAsync);
         structureFuel.Register();
         structureServiceModuleAuthority = new StructureServiceModuleAuthority(
             source, structureStore, structurePilots, structureControlReadModel, items, modules, dogma, structureFuel, ships);

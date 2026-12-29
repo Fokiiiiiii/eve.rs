@@ -153,6 +153,7 @@ public sealed class StructureFuel
     private readonly IServiceFuelRules _rules;
     private readonly IStructureFuelBay _bay;
     private readonly IStructureServiceModuleStates? _moduleStates;
+    private readonly Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, long, double, double, CancellationToken, Task<long>>? _settleAutoMoonCycles;
 
     public StructureFuel(
         StructureStore store,
@@ -160,7 +161,8 @@ public sealed class StructureFuel
         StructureTimers timers,
         IServiceFuelRules rules,
         IStructureFuelBay bay,
-        IStructureServiceModuleStates? moduleStates = null)
+        IStructureServiceModuleStates? moduleStates = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, long, double, double, CancellationToken, Task<long>>? settleAutoMoonCycles = null)
     {
         _store = store;
         _scheduler = scheduler;
@@ -168,6 +170,7 @@ public sealed class StructureFuel
         _rules = rules;
         _bay = bay;
         _moduleStates = moduleStates;
+        _settleAutoMoonCycles = settleAutoMoonCycles;
     }
 
     /// <summary>Service ids provided by the SDE type of a fitted module.</summary>
@@ -376,6 +379,38 @@ public sealed class StructureFuel
             .ToArray();
         if (dueServices.Length == 0 && dueModules.Length == 0)
         {
+            await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
+            return;
+        }
+        var autoModule = dueModules.Where(module => module.Cycle.ServiceIds.Contains(StructureServiceIds.AutoMoonMining)).ToArray();
+        var autoService = dueServices.Where(service => service.ServiceId == StructureServiceIds.AutoMoonMining).ToArray();
+        if (autoModule.Length + autoService.Length > 0)
+        {
+            // Metenox has one built-in service. Reject conflicting cycle rows rather than charging twice.
+            if (autoModule.Length + autoService.Length != 1 || serviceCycles.Count(service => service.State == ServiceState.Online && service.NextFuelCycleMs > 0 &&
+                    _rules.RuleOf(service.ServiceId) is not null) + moduleCycles.Count != 1 ||
+                _settleAutoMoonCycles is null)
+                throw new InvalidOperationException("Auto moon mining has no unique fuel cycle settlement.");
+            var first = autoModule.Length == 1 ? autoModule[0].Cycle.NextFuelCycleMs : autoService[0].NextFuelCycleMs;
+            var rate = autoModule.Length == 1 ? autoModule[0].Rule.FuelPerHour : autoService[0].Rule!.FuelPerHour;
+            var remainder = autoModule.Length == 1 ? autoModule[0].Cycle.FuelRemainder : 0;
+            var due = CyclesThrough(first, now);
+            var paid = await _settleAutoMoonCycles(connection, transaction, record, due, rate, remainder, cancellationToken);
+            if (paid < 0 || paid > due)
+                throw new InvalidOperationException("Invalid auto moon mining settlement cycle count.");
+            if (paid < due)
+            {
+                await FuelOutAsync(connection, transaction, structureId, moduleCycles, checked(first + paid * HourMs), cancellationToken);
+                return;
+            }
+            if (autoModule.Length == 1)
+            {
+                var exact = rate * paid + remainder;
+                await _store.AdvanceServiceModuleFuelCycleAsync(connection, transaction, structureId, autoModule[0].Cycle.ModuleId,
+                    paid, Math.Max(0, exact - WholeFuel(exact)), cancellationToken);
+            }
+            else
+                await _store.AdvanceFuelCycleAsync(connection, transaction, structureId, StructureServiceIds.AutoMoonMining, paid, cancellationToken);
             await ScheduleNextHourAsync(connection, transaction, structureId, cancellationToken);
             return;
         }

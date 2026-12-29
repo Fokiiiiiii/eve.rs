@@ -15,6 +15,7 @@ public class StructureFuelTests
             StructureServiceIds.CynoJammer => new ServiceFuelRule(StructureServiceIds.CynoJammer, 40, 2880),
             StructureServiceIds.Reprocessing => new ServiceFuelRule(StructureServiceIds.Reprocessing, 10, 720),
             StructureServiceIds.Market => new ServiceFuelRule(StructureServiceIds.Market, 2, 144),
+            StructureServiceIds.AutoMoonMining => new ServiceFuelRule(StructureServiceIds.AutoMoonMining, 5, 1000),
             _ => null,
         };
 
@@ -140,6 +141,78 @@ public class StructureFuelTests
         rig.Now += 3_600_000;
         await rig.Tick();
         Assert.Equal(ServiceState.Offline, (await Services(rig, Structure))[StructureServiceIds.Market]);
+    }
+
+    [PgFact]
+    public async Task Auto_moon_settlement_and_fuel_clock_are_committed_or_retried_together()
+    {
+        await using var rig = await Rig.Create();
+        var bay = new FakeBay { Stock = { [Structure] = 20 } };
+        var fail = true;
+        var paid = 1L;
+        var calls = 0;
+        StructureFuel MakeFuel()
+        {
+            var fuel = new StructureFuel(rig.Store, rig.Scheduler, rig.Timers, new FakeRules(), bay,
+                settleAutoMoonCycles: async (connection, transaction, structure, due, rate, remainder, token) =>
+                {
+                    calls++;
+                    Assert.Equal(1L, due);
+                    Assert.Equal(5d, rate);
+                    Assert.Equal(0d, remainder);
+                    if (paid > 0)
+                        await rig.Store.SetDescriptionAsync(connection, transaction, structure.Snapshot.StructureId,
+                            structure.Bio + "paid", token);
+                    if (fail) throw new InvalidOperationException("rollback settlement");
+                    return paid;
+                });
+            fuel.Register();
+            return fuel;
+        }
+        var fuel = MakeFuel();
+        var first = rig.Now + HourMs;
+        await rig.Commit(async (connection, transaction) =>
+        {
+            Assert.True(await rig.Store.CreateAsync(connection, transaction,
+                new NewStructure(Structure, 81_826, 30_000_142, 0, 0, 0, 0, 98_000_001, 0, "Metenox", "")));
+            var structure = (await rig.Store.GetAsync(connection, transaction, Structure, true))!;
+            await rig.Store.SaveAsync(connection, transaction, structure.Snapshot with
+            {
+                State = StructureState.ShieldVulnerable, Upkeep = UpkeepState.FullPower,
+                StateStartedMs = rig.Now, CoreInstalled = true,
+            });
+            await rig.Store.SetServiceAsync(connection, transaction, Structure, StructureServiceIds.AutoMoonMining, ServiceState.Online, rig.Now);
+            return await fuel.EnsureScheduledAsync(connection, transaction);
+        });
+        rig.Now = first;
+        await rig.Tick();
+        Assert.Equal(1, calls);
+        Assert.Equal("", (await rig.Store.GetAsync(Structure))!.Bio);
+        Assert.Equal(first, await Next());
+        var retry = Assert.IsType<Eve.Scheduler.JobInfo>(await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"));
+        Assert.Contains("rollback settlement", retry.LastError);
+        fail = false;
+        rig.Now = retry.RunAtMs;
+        await rig.Tick();
+        Assert.Equal(2, calls);
+        Assert.Equal("paid", (await rig.Store.GetAsync(Structure))!.Bio);
+        Assert.Equal(first + HourMs, await Next());
+        await rig.Restart();
+        fuel = MakeFuel();
+        await rig.Tick();
+        Assert.Equal(2, calls);
+        Assert.Equal("paid", (await rig.Store.GetAsync(Structure))!.Bio);
+        paid = 0;
+        rig.Now = first + HourMs;
+        await rig.Tick();
+        Assert.Equal(3, calls);
+        Assert.Equal("paid", (await rig.Store.GetAsync(Structure))!.Bio);
+        Assert.Equal(20, bay.Stock[Structure]); // special settlement must never also charge the generic bay.
+        Assert.Equal(ServiceState.Offline, (await Services(rig, Structure))[StructureServiceIds.AutoMoonMining]);
+        Assert.Equal(0L, await Next());
+
+        Task<long> Next() => rig.Commit(async (c, t) =>
+            Assert.Single(await rig.Store.ServiceFuelCyclesAsync(c, t, Structure)).NextFuelCycleMs);
     }
 
     [PgFact]

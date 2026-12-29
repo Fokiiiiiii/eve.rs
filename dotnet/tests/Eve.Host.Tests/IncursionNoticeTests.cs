@@ -32,16 +32,16 @@ public sealed class IncursionNoticeTests
         await notices.OnChangedAsync([system], null, CancellationToken.None);
         reports[0]["hasFinalEncounter"] = true;
         await notices.OnChangedAsync([system], null, CancellationToken.None);
-        Assert.Empty(otherPackets.Packets);
+        Assert.Equal(Enumerable.Repeat("OnInfluenceUpdate", 3), otherPackets.Packets.Select(NotificationName));
 
         other.ChangeLocally(("solarsystemid2", new PyInt(system)));
-        Assert.Equal("OnTaleData", NotificationName(Assert.Single(otherPackets.Packets)));
+        Assert.Equal("OnTaleData", NotificationName(otherPackets.Packets[^1]));
         reports = [];
         await notices.OnChangedAsync([system], 12, CancellationToken.None);
 
         Assert.Equal(["OnTaleData", "OnInfluenceUpdate", "OnInfluenceUpdate", "OnTaleData", "OnInfluenceUpdate", "OnTaleRemove"],
             localPackets.Packets.Select(NotificationName));
-        Assert.Equal(["OnTaleData", "OnTaleRemove"], otherPackets.Packets.Select(NotificationName));
+        Assert.Equal(["OnInfluenceUpdate", "OnInfluenceUpdate", "OnInfluenceUpdate", "OnTaleData", "OnTaleRemove"], otherPackets.Packets.Select(NotificationName));
         var progress = NotificationArguments(localPackets.Packets[2]);
         Assert.Equal(12, Assert.IsType<PyInt>(progress[0]).Value);
         var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(progress[1]).Args).Entries;

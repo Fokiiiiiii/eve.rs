@@ -48,7 +48,8 @@ public sealed class SovDevelopmentIndexTests
                 """)!.AsObject();
             table["systems"]!["30000001"]!["claimTime"] = DateTimeOffset.FromUnixTimeMilliseconds(Eleven - 3 * Day).ToFileTime();
             Task<JsonObject> Read(string name, CancellationToken token) => Task.FromResult(table);
-            var index = new SovDevelopmentIndex(source, Read, (_, _) => Task.FromResult(0.1), () => now, new SovDevelopmentIndexRates(), schema);
+            var notified = new List<int>();
+            var index = new SovDevelopmentIndex(source, Read, (_, _) => Task.FromResult(0.1), () => now, new SovDevelopmentIndexRates(), schema, notified.Add);
             index.Attach(bus);
             await bus.PumpAsync();
             Task KillAsync(int system, long pilot, decimal bounty) =>
@@ -62,6 +63,7 @@ public sealed class SovDevelopmentIndexTests
             await bus.PublishAsync(OreMinedEvent.Topic, new OreMinedEvent(9, 1, 30_000_001, 5, 1, 1, 1, default, 1230, "ore", 2_000_000, 0, 0));
             await bus.PumpAsync();
 
+            Assert.Equal([30_000_001, 30_000_001, 30_000_001], notified);
             var points = Assert.Single(await index.ReadAsync());
             Assert.Equal(30_000_001, points.Key);
             Assert.Equal((80_100, 4_000_000), (points.Value.Military, points.Value.Industrial));

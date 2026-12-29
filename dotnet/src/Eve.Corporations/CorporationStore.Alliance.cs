@@ -630,6 +630,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 validAfter = reader.GetInt64(2);
             }
 
+            var original = current;
             var now = VoteNowFiletime;
             if (soleSystemId is > 0)
             {
@@ -656,6 +657,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     alliance, current);
                 await update.ExecuteNonQueryAsync(token);
             }
+            await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return (current, pending, validAfter);
         }, token);
 
@@ -685,6 +687,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 validAfter = reader.GetInt64(2);
             }
 
+            var original = current;
             var now = VoteNowFiletime;
             if (soleSystemId is > 0)
             {
@@ -700,16 +703,22 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     pending = null;
                     validAfter = 0;
                 }
-                if (pending == solarSystemId || (current == solarSystemId && pending is null && validAfter == 0))
+                // A due transition can have been settled in this same transaction. Do
+                // not return before persisting that settlement when setting the same system.
+                if (pending != solarSystemId && (current != solarSystemId || pending is not null || validAfter != 0))
+                {
+                    pending = solarSystemId;
+                    validAfter = checked(now + 7 * VoteTicksPerDay);
+                }
+                else if (current == original)
                     return true;
-                pending = solarSystemId;
-                validAfter = checked(now + 7 * VoteTicksPerDay);
             }
 
             await using var update = Command(connection, tx,
                 $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
                 alliance, current, pending, validAfter);
             await update.ExecuteNonQueryAsync(token);
+            await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return true;
         }, token);
     }
@@ -737,6 +746,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 validAfter = reader.GetInt64(2);
             }
 
+            var original = current;
             if (soleSystemId is > 0)
             {
                 current = soleSystemId;
@@ -763,8 +773,20 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
                 alliance, current, pending, validAfter);
             await update.ExecuteNonQueryAsync(token);
+            await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return true;
         }, token);
+    }
+
+    public const string AllianceCapitalChangedTopic = "corporation.alliance.capital.changed";
+    public sealed record AllianceCapitalChanged(long AllianceId, long? OldSystemId, long? NewSystemId);
+
+    private async Task PublishCapitalChangeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long alliance,
+        long? previous, long? current, CancellationToken token)
+    {
+        if (_events is not null && previous != current)
+            await _events.PublishAsync(connection, transaction, AllianceCapitalChangedTopic,
+                new AllianceCapitalChanged(alliance, previous, current), token);
     }
 
     private static async Task<bool> SolarSystemExistsAsync(

@@ -740,7 +740,14 @@ internal sealed partial class CharacterServicesComposition
         {
             await dogma.EnsureTypesAsync([typeId], token);
             return dogma.AttributeId("volume") is { } volume ? dogma.Type(typeId)?.Attributes.GetValueOrDefault(volume) ?? 0 : 0;
-        }, () => foundations.Scheduler.Now, SovDevelopmentIndexRates.FromEnvironment(Environment.GetEnvironmentVariable), sovereigntySchema);
+        }, () => foundations.Scheduler.Now, SovDevelopmentIndexRates.FromEnvironment(Environment.GetEnvironmentVariable), sovereigntySchema,
+            systemId =>
+            {
+                foreach (var session in characterSessions.All())
+                    if (!session.IsClosed && session.CharacterId.HasValue &&
+                        (session.GetInt("solarsystemid2") ?? session.GetInt("solarsystemid")) == systemId)
+                        session.SendNotification("OnSolarSystemDevIndexChanged", "clientID", Py.Number(systemId));
+            });
         developmentIndex.Attach(foundations.Events);
         sovereigntyReadModel = new PersistenceSovFwReadModel(ReadGameStoreTableAsync, AffiliationOfAsync, developmentIndex,
             systemId => mercenaryDens?.WorkforceBySkyhook(systemId), () => foundations.Scheduler.Now);

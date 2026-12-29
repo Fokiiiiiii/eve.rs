@@ -810,11 +810,24 @@ public class AllianceTests
     {
         await using var rig = await Rig.CreateAsync();
         var schema = "alliance_capital_" + Guid.NewGuid().ToString("N")[..12];
+        var schedulerSchema = schema + "_s";
+        var eventsSchema = schema + "_e";
         try
         {
             await CorporationStore.MigrateAsync(rig.Source,schema);
 
-            var store = new CorporationStore(rig.Source,rig.Characters,rig.Wallets,rig.Transactions,rig.Skills,() => rig.Now,schema);
+            await Eve.Scheduler.DurableScheduler.MigrateAsync(rig.Source, schedulerSchema);
+            await Eve.Events.EventBus.MigrateAsync(rig.Source, eventsSchema);
+            await using var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: schedulerSchema);
+            var bus = new Eve.Events.EventBus(rig.Source, scheduler, schema: eventsSchema);
+            var changes = new List<CorporationStore.AllianceCapitalChanged>();
+            bus.Subscribe("test.capital.changed", [CorporationStore.AllianceCapitalChangedTopic], (context, _) =>
+            {
+                changes.Add(context.Event.Payload<CorporationStore.AllianceCapitalChanged>()!);
+                return Task.CompletedTask;
+            });
+            await bus.PumpAsync();
+            var store = new CorporationStore(rig.Source,rig.Characters,rig.Wallets,rig.Transactions,rig.Skills,() => rig.Now,schema, events: bus);
             var actor = await rig.CharacterAsync("Capital Executor",2_000_000_000m);
             await store.CreateAsync(actor,new("Capital Executor Corporation","CAPEX","","",0),"capital-corp-"+actor);
             await using (var connection = await rig.Source.OpenConnectionAsync())
@@ -871,6 +884,9 @@ public class AllianceTests
                 Assert.Equal(0L,reader.GetInt64(2));
             }
 
+            await bus.PumpAsync();
+            Assert.Empty(changes);
+
             sov = new Eve.Services.Corporations.AllianceSovSnapshot(
                 new Dictionary<long,long?> { [30000142] = alliance.Id },
                 new Dictionary<long,(long? AllianceId,long? HubId)> { [30000142] = (alliance.Id,90001) },
@@ -897,11 +913,26 @@ public class AllianceTests
                 null);
             await Assert.ThrowsAnyAsync<Exception>(() =>
                 service.CallAsync(Call("SetCapitalSystem",new Eve.Marshal.PyLong(999999999))).AsTask());
+            await bus.PumpAsync();
+            Assert.Equal(new CorporationStore.AllianceCapitalChanged(alliance.Id, null, 30000142), Assert.Single(changes));
+            await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000144)));
+            await bus.PumpAsync();
+            Assert.Single(changes);
+            rig.Now += 7 * 86_400_000L;
+            // Settling through a read must emit once, even when another read follows.
+            Assert.Equal(30000144L, (await store.AllianceCapitalSystemAsync(alliance.Id)).CurrentSystemId);
+            await store.AllianceCapitalSystemAsync(alliance.Id);
+            await bus.PumpAsync();
+            Assert.Equal(new CorporationStore.AllianceCapitalChanged(alliance.Id, 30000142, 30000144), changes[1]);
+            Assert.Equal(2, changes.Count);
         }
         finally
         {
-            await using var cleanup = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
-            await cleanup.ExecuteNonQueryAsync();
+            foreach (var name in new[] { eventsSchema, schedulerSchema, schema })
+            {
+                await using var cleanup = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {name} CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
         }
     }
 

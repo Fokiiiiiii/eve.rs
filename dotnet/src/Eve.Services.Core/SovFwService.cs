@@ -127,10 +127,7 @@ private readonly SovHubWriteOperations? _writeOperations;
     public async ValueTask<PyValue> GetSystemSovereigntyInfo(ServiceCall call)
     {
         var snapshot = await _readSnapshot(call);
-        return snapshot.ClaimsBySolarSystemId.TryGetValue(SovFwService.PositiveInteger(call.Arg(0)), out var claim)
-            ? ObjectEx1("sovereignty.data_types.SovClaimInfo",
-                NullableId(claim.ClaimStructureId), NullableId(claim.CorporationId), NullableId(claim.AllianceId))
-            : PyNone.Instance;
+        return ClaimInfo(snapshot, SovFwService.PositiveInteger(call.Arg(0)));
     }
 
     [Method("GetInfrastructureHubInfo")]
@@ -394,7 +391,13 @@ private readonly SovHubWriteOperations? _writeOperations;
         return found;
     }
 
-    private static PyValue StructureList(SovFwReadSnapshot snapshot, long systemId) =>
+    public static PyValue ClaimInfo(SovFwReadSnapshot snapshot, long systemId) =>
+        snapshot.ClaimsBySolarSystemId.TryGetValue(systemId, out var claim)
+            ? ObjectEx1("sovereignty.data_types.SovClaimInfo",
+                NullableId(claim.ClaimStructureId), NullableId(claim.CorporationId), NullableId(claim.AllianceId))
+            : PyNone.Instance;
+
+    public static PyValue StructureList(SovFwReadSnapshot snapshot, long systemId) =>
         snapshot.StructuresBySolarSystemId.TryGetValue(systemId, out var structures)
             ? Py.List([.. structures.Select(StructurePayload)])
             : Py.List();

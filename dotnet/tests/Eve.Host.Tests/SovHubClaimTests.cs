@@ -148,6 +148,54 @@ public sealed class SovHubClaimTests
             global::Eve.Services.Space.SpaceSovHubs.HubOf(snapshot, checked((int)SystemId)));
     }
 
+    [Fact]
+    public async Task Committed_sovereignty_claim_announces_the_actual_read_model_to_the_client()
+    {
+        var (writer, saved) = WriterOver(Table(owner: null));
+        Assert.True(await writer.ClaimCapturedHubAsync(SystemId, HubId, Corporation, Alliance, FileTime));
+        Task<JsonObject> Read(string name, CancellationToken _) =>
+            Task.FromResult(name == "sovereignty" ? saved() : new JsonObject());
+        var read = new PersistenceSovFwReadModel(Read,
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(Corporation, Alliance, null)));
+        var snapshot = await read.ReadSnapshotAsync(CancellationToken.None);
+        var sink = new ClaimSink();
+        var session = new ClientSession(sink);
+        session.Set("charid", new PyInt(90000001));
+        session.Set("solarsystemid2", new PyInt(SystemId));
+        var sessions = new CharacterSessions();
+        sessions.Enter(90000001, session);
+        CharacterServicesComposition.PublishSovereigntyClaim(sessions, snapshot, SystemId);
+        Assert.Equal(2, sink.Packets.Count);
+        var status = DecodeNotice(sink.Packets[0]);
+        var structures = DecodeNotice(sink.Packets[1]);
+        Assert.Equal("ProcessSovStatusChanged", status.Name);
+        Assert.Equal("OnSolarSystemSovStructuresUpdated", structures.Name);
+        Assert.Equal(2, status.Arguments.Count);
+        Assert.Equal(2, structures.Arguments.Count);
+        Assert.Equal(SystemId, (long)Eve.Macho.JsSemantics.NumberValue(status.Arguments[0]));
+        Assert.Equal(SystemId, (long)Eve.Macho.JsSemantics.NumberValue(structures.Arguments[0]));
+        var claim = Assert.IsType<PyObjectEx>(status.Arguments[1]);
+        Assert.Equal(new PyToken("sovereignty.data_types.SovClaimInfo"), Assert.IsType<PyTuple>(claim.Header).Items[0]);
+        Assert.NotEmpty(Assert.IsType<PyList>(structures.Arguments[1]).Items);
+    }
+
+    private static (string Name, IReadOnlyList<PyValue> Arguments) DecodeNotice(PyValue packet)
+    {
+        var message = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(packet).Args);
+        var destination = Assert.IsType<PyTuple>(Assert.IsType<PyObject>(message.Items[2]).Args);
+        var name = Eve.Macho.JsSemantics.StringValue(destination.Items[1])!;
+        var envelope = Assert.IsType<PyTuple>(message.Items[4]);
+        var payload = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(envelope.Items[0]).Items[1]);
+        var call = Assert.IsType<PyTuple>(MarshalCodec.DecodeExact(payload.Value));
+        return (name, Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(call.Items[1]).Items[1]).Items);
+    }
+
+    private sealed class ClaimSink : IPacketSink
+    {
+        public List<PyValue> Packets { get; } = [];
+        public void Send(PyValue packet) => Packets.Add(packet);
+    }
+
     /// <summary>
     /// ST-17 a: a hub destroyed by its command node stage leaves the sovereignty records (EVE.js commitSovereigntyHubCampaignOutcome, attacker result): the system
     /// loses its owner and hub pointer, the hub's row and record leave. A repeat, or a system the destroyed hub no longer holds, is answered as done and changes nothing.

@@ -223,19 +223,19 @@ internal sealed class PersistenceShipKillmailRecorder(
                 return Task.CompletedTask;
             });
 
-            var finalBlowCharacterId = finalCharacter?.Id ?? 0;
-            if (finalBlowCharacterId > 0 && finalBlowCharacterId != victimCharacterId)
+        }
+        var finalBlowCharacterId = finalCharacter?.Id ?? 0;
+        if (finalBlowCharacterId > 0 && finalBlowCharacterId != occurred.CharacterId)
+        {
+            var finalBlowData = (JsonObject)notificationData.DeepClone();
+            finalBlowData["victimID"] = Positive(occurred.CharacterId ?? 0);
+            await mailbox.WriteNotificationsAsync(ConcordCorporationId, 141, 8, [finalBlowCharacterId],
+                $"killmail:finalblow:{killId}", finalBlowData, cancellationToken, context, killTime);
+            context.AfterCommit(_ =>
             {
-                var finalBlowData = (JsonObject)notificationData.DeepClone();
-                finalBlowData["victimID"] = victimCharacterId;
-                await mailbox.WriteNotificationsAsync(ConcordCorporationId, 141, 8, [finalBlowCharacterId],
-                    $"killmail:finalblow:{killId}", finalBlowData, cancellationToken, context, killTime);
-                context.AfterCommit(_ =>
-                {
-                    sendNotification(finalBlowCharacterId, "OnKillNotification", "charid", []);
-                    return Task.CompletedTask;
-                });
-            }
+                sendNotification(finalBlowCharacterId, "OnKillNotification", "charid", []);
+                return Task.CompletedTask;
+            });
         }
     }
 

@@ -199,6 +199,23 @@ internal sealed partial class CharacterServicesComposition
             corporations, characters, foundations.Scheduler, foundations.Relations, foundations.Events,
             allianceAffiliationNotify, characterSessions, ReadWarEligibilityAsync);
         await allianceDue.RegisterAsync();
+        foundations.Events.Subscribe("corporation.alliance.capital.notify", [Eve.Corporations.CorporationStore.AllianceCapitalChangedTopic],
+            (context, _) =>
+            {
+                var change = context.Event.Payload<Eve.Corporations.CorporationStore.AllianceCapitalChanged>()
+                    ?? throw new InvalidOperationException("Alliance capital change event has no payload");
+                context.AfterCommit(_ =>
+                {
+                    var data = Py.Tuple(Py.Number(change.AllianceId),
+                        change.OldSystemId is { } previous ? Py.Number(previous) : PyNone.Instance,
+                        change.NewSystemId is { } current ? Py.Number(current) : PyNone.Instance);
+                    foreach (var session in characterSessions.All())
+                        if (!session.IsClosed && session.CharacterId.HasValue)
+                            session.SendNotification("OnCapitalSystemChanged", "clientID", data);
+                    return Task.CompletedTask;
+                });
+                return Task.CompletedTask;
+            });
         SubscribeWarEligibilityChanges(foundations.Events, structureStore, PrepareWarEligibilityNotificationAsync);
         var officeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
         var warInheritance = new Eve.Services.Corporations.AllianceWarInheritanceWorker(

@@ -71,7 +71,23 @@ internal sealed partial class CharacterServicesComposition
             throw new InvalidOperationException($"The claim of hub {captured.HubId} has no claim time in the records; its notices are tried again.");
         }
         await sovClaimNotifications.WriteAsync(captured.HubId, claimedAt, executor, captured.AllianceId, cancellationToken);
+        // The authoritative claim has been flushed and read back. Reuse the RPC result shapes
+        // to prime the client's sovereignty and structure caches.
+        PublishSovereigntyClaim(characterSessions, snapshot, captured.SolarSystemId);
         return EntosisHandover.Claimed;
+    }
+
+    internal static void PublishSovereigntyClaim(CharacterSessions sessions, Eve.Services.Core.SovFwReadSnapshot snapshot, long systemId)
+    {
+        var claim = Eve.Services.Core.SovMgrService.ClaimInfo(snapshot, systemId);
+        var structures = Eve.Services.Core.SovMgrService.StructureList(snapshot, systemId);
+        foreach (var session in sessions.All())
+        {
+            if (session.IsClosed || !session.CharacterId.HasValue)
+                continue;
+            session.SendNotification("ProcessSovStatusChanged", "clientID", Py.Number(systemId), claim);
+            session.SendNotification("OnSolarSystemSovStructuresUpdated", "clientID", Py.Number(systemId), structures);
+        }
     }
 
     /// <summary>

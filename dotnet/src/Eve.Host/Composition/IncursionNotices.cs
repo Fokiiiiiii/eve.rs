@@ -49,20 +49,34 @@ internal sealed class IncursionNotices(
         return ValueTask.CompletedTask;
     }
 
-    public async Task OnChangedAsync(IReadOnlyList<int> affectedSystems, long? endedTale, CancellationToken cancellationToken)
+    public async Task OnChangedAsync(IReadOnlyList<int> affectedSystems, long? endedTale, CancellationToken cancellationToken, bool influenceChanged = true)
     {
         var affected = affectedSystems.ToHashSet();
         var recipients = sessions.All()
             .Select(session => (Session: session, Character: session.CharacterId, System: SystemOf(session)))
-            .Where(recipient => recipient.Character.HasValue && affected.Contains(recipient.System)).ToArray();
+            .Where(recipient => recipient.Character.HasValue && !recipient.Session.IsClosed).ToArray();
         if (recipients.Length == 0)
             return;
         var version = Interlocked.Increment(ref _version);
         var reports = await readActive(null, cancellationToken);
         var bySystem = reports.SelectMany(report => report["incursedSystems"]!.AsArray()
             .Select(system => (System: (int)system!.GetValue<long>(), Report: report))).ToLookup(entry => entry.System);
-        foreach (var (session, character, system) in recipients)
-            Publish(session, character!.Value, system, version, bySystem[system].Select(entry => entry.Report).FirstOrDefault(), endedTale, invalidateAgency: true);
+        foreach (var (session, character, system) in recipients.Where(r => affected.Contains(r.System)))
+            Publish(session, character!.Value, system, version, bySystem[system].Select(entry => entry.Report).FirstOrDefault(), endedTale, sendInfluence: false);
+
+        // Agency lists incursions globally, whereas the tale and penalty projections remain system-local.
+        if (!influenceChanged)
+            return;
+        var changedReports = affected.SelectMany(system => bySystem[system]).Select(entry => entry.Report)
+            .DistinctBy(report => report["taleID"]!.GetValue<long>());
+        foreach (var report in changedReports)
+        {
+            var taleId = report["taleID"]!.GetValue<long>();
+            var data = IncursionAnomalyService.BuildInfluenceData(report);
+            foreach (var (session, character, _) in recipients)
+                if (!session.IsClosed && session.CharacterId == character)
+                    session.SendNotification("OnInfluenceUpdate", "charid", Py.Number(taleId), data);
+        }
     }
 
     private void OnAttributesChanged(ClientSession session, IReadOnlyList<string> changed)
@@ -80,7 +94,7 @@ internal sealed class IncursionNotices(
         try
         {
             var reports = await readActive(system, cancellationToken);
-            Publish(session, characterId, system, version, reports.FirstOrDefault(), null, invalidateAgency: false);
+            Publish(session, characterId, system, version, reports.FirstOrDefault(), null, sendInfluence: true);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -88,7 +102,7 @@ internal sealed class IncursionNotices(
         }
     }
 
-    private void Publish(ClientSession session, long characterId, int system, long version, JsonObject? report, long? endedTale, bool invalidateAgency)
+    private void Publish(ClientSession session, long characterId, int system, long version, JsonObject? report, long? endedTale, bool sendInfluence)
     {
         if (session.IsClosed || !_projections.TryGetValue(session, out var projection))
             return;
@@ -114,7 +128,7 @@ internal sealed class IncursionNotices(
                 if (needsFullTale)
                     IncursionAnomalyService.PublishTaleData(session, system, [report!]);
                 // Agency refreshes its list on influence changes, including when the final encounter becomes available.
-                if (!needsFullTale || invalidateAgency)
+                if (sendInfluence && !needsFullTale)
                     session.SendNotification("OnInfluenceUpdate", "charid", Py.Number(next.Id), IncursionAnomalyService.BuildInfluenceData(report!));
             }
             projection.Tale = next;

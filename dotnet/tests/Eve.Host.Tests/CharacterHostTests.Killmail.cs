@@ -309,4 +309,43 @@ public sealed partial class CharacterHostTests
             new PyInt(25), new PyInt(0)));
         Assert.Single(recent.Items);
     }
+    [PgFact]
+    public async Task Final_blow_without_a_victim_character_still_receives_the_persisted_report()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var attackerId = await rig.CreateCharacterAsync();
+        var attacker = (await rig.Characters.GetAsync(attackerId))!;
+        const long victimShipId = 2_800_000_005L;
+        const long attackerShipId = 2_800_000_006L;
+        var occurredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var kill = new ShipKillmailEvent(null, 0, 0, 0, victimShipId, 587,
+            attacker.SolarSystemId, occurredAt, 44.5, attackerShipId,
+            [new ShipKillmailAttacker(attackerId, 0, 0, 0, attackerShipId, 587, 216, 44.5, null, 1)], []);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await rig.Events.PublishOnceInTransactionAsync(connection, tx, ShipKillmailEvent.Topic, kill, $"ship:{victimShipId}");
+            await tx.CommitAsync();
+        }
+        JsonObject? notice = null;
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            notice = (await NoticesAsync(rig, attackerId)).FirstOrDefault(value => (int?)value["typeID"] == 141);
+            if (notice is not null)
+                break;
+            await Task.Delay(50);
+        }
+        Assert.NotNull(notice);
+        var data = Assert.IsType<JsonObject>(notice["data"]);
+        Assert.True(data.ContainsKey("victimID"));
+        Assert.Null(data["victimID"]);
+        Assert.Equal(587, (int?)data["victimShipTypeID"]);
+        var killId = data["killMailID"]!.GetValue<long>();
+        var persisted = await ReadGameStoreTableAsync(rig, "killmails");
+        var record = Assert.IsType<JsonObject>(persisted["records"]?[killId.ToString()]);
+        Assert.Equal(attackerId, (long?)record["finalCharacterID"]);
+        Assert.Null(record["victimCharacterID"]);
+    }
+
 }

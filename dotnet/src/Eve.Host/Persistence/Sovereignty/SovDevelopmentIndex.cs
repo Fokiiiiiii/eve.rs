@@ -70,7 +70,8 @@ public static class SovIndexRules
 /// </summary>
 public sealed class SovDevelopmentIndex(
     NpgsqlDataSource source, Func<string, CancellationToken, Task<JsonObject>> readTable, Func<int, CancellationToken, Task<double>> volumeOf,
-    Func<long> nowMs, SovDevelopmentIndexRates rates, string schema = SovDevelopmentIndex.DefaultSchema)
+    Func<long> nowMs, SovDevelopmentIndexRates rates, string schema = SovDevelopmentIndex.DefaultSchema,
+    Action<int>? notifyChanged = null)
 {
     public const string DefaultSchema = "sovereignty";
     public const string SubscriberName = "sovereignty.development-index";
@@ -136,11 +137,19 @@ public sealed class SovDevelopmentIndex(
             await reader.ReadAsync(cancellationToken);
             points = PointsOf(reader);
         }
+        var previous = points;
         points = SovIndexRules.Add(SovIndexRules.Settle(points, nowMs(), rates.Decay), military, industrial);
+        if (points == previous)
+            return;
         await Sql.ExecuteAsync(context.Connection, context.Transaction, Q("""
             UPDATE {schema}.development_indices
             SET military_points = $2, industrial_points = $3, military_gained = $4, industrial_gained = $5, settled_ms = $6 WHERE solar_system_id = $1
             """), cancellationToken, solarSystemId, points.Military, points.Industrial, points.MilitaryGained, points.IndustrialGained, points.SettledMs);
+        context.AfterCommit(_ =>
+        {
+            notifyChanged?.Invoke(solarSystemId);
+            return Task.CompletedTask;
+        });
     }
 
     private const string Select =

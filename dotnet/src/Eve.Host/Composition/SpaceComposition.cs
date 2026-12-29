@@ -842,7 +842,7 @@ internal sealed partial class CharacterServicesComposition
             foundations.Scheduler.Register(refreshPenalties, (_, token) =>
                 incursions.ApplyPenaltiesAsync(spaceSessions.OccupiedSystems(), sim.SetIncursionPenalty, token));
             await foundations.Scheduler.EnsureRecurringAsync(refreshPenalties, "decay", TimeSpan.FromMinutes(1));
-            spaceContainers.SiteBeaconsChangedAsync = (systems, token) => incursionNotices.OnChangedAsync(systems, null, token);
+            spaceContainers.SiteBeaconsChangedAsync = (systems, token) => incursionNotices.OnChangedAsync(systems, null, token, influenceChanged: false);
             spaceSessions.ReadIncursionBountyMultiplierAsync = incursions.BountyMultiplierAsync;
             spaceSessions.NpcDeathSettlingAsync = incursions.OnNpcDeathAsync;
             if (cosmicSites is { } sitesOfWaves)

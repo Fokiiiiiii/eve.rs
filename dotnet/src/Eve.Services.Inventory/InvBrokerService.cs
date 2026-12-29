@@ -26,6 +26,8 @@ public sealed partial class InvBrokerService(
     CharacterSessions? characterSessions = null,
     Func<long, long, CancellationToken, ValueTask<NpcCorporationOffice?>>? readNpcCorporationOffice = null) : IBoundObjectReleaseHandler, IContractInventoryReader, IShipInventoryBinding
 {
+    public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, long, long, long, int, CancellationToken, Task<bool>>? LockCorporationHangarTakeAsync { get; init; }
+
     /// <summary>The container the client asks for to get the hangar of the station it is docked at.</summary>
     public const int ContainerHangar = 10004;
     public const int ContainerCorpMarket = 10012;
@@ -1990,18 +1992,25 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             && !await IsDockedShipContextAsync(call.Session, character, context.ItemId, call.Cancellation))
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
         (long StationId, int Flag)? officeSource = fromOffice ? (office!.StationId, item.Flag) : null;
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake =
+            sourceOwnerId is { } owner && baySourceFlag is null
+                ? (connection, transaction, token) => AuthorizeCorporateSourceAsync(connection, transaction, character, owner,
+                    dockedLocation, itemId, fromOffice ? office : null, token)
+                : null;
         ShipOutcome outcome;
         if (context.Kind == Kind.Container)
         {
             outcome = await ships.MoveContainerAsync(character, itemId, source, context.ItemId, quantity, flag,
-                call.Cancellation, sourceOwnerId, destinationOwnerId, structureSourceFlag: baySourceFlag, officeSource: officeSource);
+                call.Cancellation, sourceOwnerId, destinationOwnerId, structureSourceFlag: baySourceFlag, officeSource: officeSource,
+                authorizeOfficeTake: authorizeOfficeTake);
         }
         else
         {
             var destination = context.Kind == Kind.CorporationOffice ? office!.StationId : context.ItemId;
             outcome = await ships.MoveAsync(character, itemId, source, destination, flag, quantity,
                 call.Cancellation, sourceOwnerId, destinationOwnerId,
-                structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource);
+                structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource,
+                authorizeOfficeTake: authorizeOfficeTake);
         }
         switch (outcome)
         {
@@ -2014,6 +2023,22 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             default:
                 throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
+    }
+
+    private async Task<bool> AuthorizeCorporateSourceAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        long character, long corporation, long location, long itemId, NpcCorporationOffice? office, CancellationToken token)
+    {
+        if (LockCorporationHangarTakeAsync is not { } check) return false;
+        var current = await items.LockAndGetAsync(connection, transaction, itemId, token);
+        var visited = new HashSet<long>();
+        while (current is not null && current.OwnerId == corporation && visited.Add(current.Id))
+        {
+            if (office is not null ? office.Contains(current.LocationId) : current.LocationId == location)
+                return ItemFlags.IsCorporationHangar(current.Flag) &&
+                    await check(connection, transaction, character, corporation, location, current.Flag, token);
+            current = await items.LockAndGetAsync(connection, transaction, current.LocationId, token);
+        }
+        return false;
     }
 
     /// <summary>
@@ -2282,12 +2307,19 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             }
             var itemSource = fromOffice ? item.LocationId : source;
             (long StationId, int Flag)? officeSource = fromOffice ? (office!.StationId, item.Flag) : null;
+            Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake =
+                sourceOwnerId is { } owner && baySourceFlag is null
+                    ? (connection, transaction, token) => AuthorizeCorporateSourceAsync(connection, transaction, character, owner,
+                        dockedLocation, itemId, fromOffice ? office : null, token)
+                    : null;
             var outcome = context.Kind == Kind.Container
                 ? await ships.MoveContainerAsync(character, itemId, itemSource, destinationId, quantity, (int)flag,
-                    call.Cancellation, sourceOwnerId, destinationOwnerId, structureSourceFlag: baySourceFlag, officeSource: officeSource)
+                    call.Cancellation, sourceOwnerId, destinationOwnerId, structureSourceFlag: baySourceFlag, officeSource: officeSource,
+                    authorizeOfficeTake: authorizeOfficeTake)
                 : await ships.MoveAsync(character, itemId, itemSource, destinationId, (int)flag, quantity,
                     call.Cancellation, sourceOwnerId, destinationOwnerId,
-                    structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource);
+                    structureHull: bayHull, structureSourceFlag: baySourceFlag, officeSource: officeSource,
+                    authorizeOfficeTake: authorizeOfficeTake);
             switch (outcome)
             {
                 case ShipChanged changed:

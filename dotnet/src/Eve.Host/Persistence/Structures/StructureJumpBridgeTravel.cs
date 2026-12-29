@@ -56,7 +56,7 @@ internal sealed class StructureJumpBridgeTravel(
     internal const string RefundJobKind = "space.ansiblex.refund";
 
     private sealed record ReservedFuel(long ItemId, long OwnerId, long Quantity);
-    private sealed record Reservation(long StructureId, long CharacterId, long CorporationId, decimal Fee, ReservedFuel[] Fuel);
+    private sealed record Reservation(long StructureId, long CharacterId, long CorporationId, decimal Fee, ReservedFuel[] Fuel, bool FeeEscrowed = false);
 
     public void RegisterRecovery() => scheduler.Register(RefundJobKind, RefundAsync);
 
@@ -65,7 +65,8 @@ internal sealed class StructureJumpBridgeTravel(
         var reservation = job.Payload<Reservation>() ?? throw new InvalidDataException("Missing Ansiblex payment.");
         if (job.Key is not { } refundKey ||
             reservation.StructureId <= 0 || reservation.CharacterId <= 0 || reservation.CorporationId <= 0 ||
-            reservation.Fee < 0 || reservation.Fuel is not { Length: > 0 } ||
+            reservation.Fee < 0 || reservation.Fuel is null ||
+            (reservation.Fuel.Length == 0 && (reservation.FeeEscrowed || reservation.Fee <= 0)) ||
             reservation.Fuel.Any(fuel => fuel.ItemId <= 0 || fuel.OwnerId <= 0 || fuel.Quantity <= 0))
             throw new InvalidDataException("Invalid Ansiblex payment.");
 
@@ -101,13 +102,31 @@ internal sealed class StructureJumpBridgeTravel(
             }
         }
 
-        var settlement = reservation.Fee > 0
-            ? await wallets.TransferAsync(job.Connection, job.Transaction,
-                new WalletAccount(reservation.CorporationId, CorporationWalletKey), new WalletAccount(reservation.CharacterId),
-                reservation.Fee, JournalRefType, "Ansiblex jump bridge refund", job.NowMs,
-                refundKey,
-                $"structure:{reservation.StructureId}", token, referenceId: reservation.StructureId)
-            : null;
+        WalletSettlement? settlement = null;
+        var deferredLegacyFee = false;
+        try
+        {
+            if (reservation.Fee > 0)
+                settlement = reservation.FeeEscrowed
+                    ? await wallets.AdjustAsync(job.Connection, job.Transaction, new WalletAccount(reservation.CharacterId),
+                        reservation.Fee, reservation.CorporationId, JournalRefType, "Ansiblex jump bridge refund", job.NowMs,
+                        refundKey, $"structure:{reservation.StructureId}", token, referenceId: reservation.StructureId)
+                    : await wallets.TransferAsync(job.Connection, job.Transaction,
+                        new WalletAccount(reservation.CorporationId, CorporationWalletKey), new WalletAccount(reservation.CharacterId),
+                        reservation.Fee, JournalRefType, "Ansiblex jump bridge refund", job.NowMs,
+                        refundKey, $"structure:{reservation.StructureId}", token, referenceId: reservation.StructureId);
+        }
+        catch (InsufficientFundsException) when (!reservation.FeeEscrowed && reservation.Fuel.Length > 0)
+        {
+            // Older reservations paid the corporation immediately. Return fuel now, and retain the
+            // unpaid fee as a separate durable job so a failed wallet debit cannot roll back the fuel.
+            await scheduler.ScheduleAsync(job.Connection, job.Transaction, new JobSpec(RefundJobKind, job.NowMs)
+            {
+                Key = refundKey + ":fee",
+                Payload = reservation with { Fuel = [] },
+            }, token);
+            deferredLegacyFee = true;
+        }
         if (changes.Count > 0)
             await events.PublishInTransactionAsync(job.Connection, job.Transaction, StructureFuelBayNotifications.Topic,
                 new StructureFuelBayItemsChanged(reservation.StructureId, changes), $"structure:{reservation.StructureId}", token);
@@ -115,6 +134,7 @@ internal sealed class StructureJumpBridgeTravel(
         {
             Announce(settlement);
             events.Wake();
+            if (deferredLegacyFee) scheduler.Wake();
             space?.ExpireJumpReservation(reservation.CharacterId, refundKey);
             return Task.CompletedTask;
         });
@@ -261,6 +281,7 @@ internal sealed class StructureJumpBridgeTravel(
 
         var key = $"ansiblex:{Guid.NewGuid():N}";
         var refundKey = key + ":refund";
+        WalletSettlement? arrivalSettlement = null;
         async ValueTask Reserve(CancellationToken cancellationToken)
         {
             var remaining = ozoneRequired;
@@ -303,7 +324,7 @@ internal sealed class StructureJumpBridgeTravel(
             WalletSettlement? settlement = null;
             if (fee > 0)
             {
-                settlement = await wallets.TransferAsync(connection, transaction, characterWallet, corporationWallet, fee,
+                settlement = await wallets.AdjustAsync(connection, transaction, characterWallet, -fee, corporationWallet.OwnerId,
                     JournalRefType, FeeReason, now(), key, $"structure:{structureId}", cancellationToken,
                     referenceId: structureId);
             }
@@ -311,7 +332,7 @@ internal sealed class StructureJumpBridgeTravel(
                 new JobSpec(RefundJobKind, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
                 {
                     Key = refundKey,
-                    Payload = new Reservation(structureId, characterId, corporationWallet.OwnerId, fee, reservedFuel.ToArray()),
+                    Payload = new Reservation(structureId, characterId, corporationWallet.OwnerId, fee, reservedFuel.ToArray(), FeeEscrowed: true),
                 }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             Announce(settlement);
@@ -320,7 +341,15 @@ internal sealed class StructureJumpBridgeTravel(
 
         var result = await space.StructureJumpAsync(call.Session, structureId, destination.SolarSystemId,
             destination.Snapshot.StructureId, null, call.Cancellation, Reserve,
-            (db, tx, token) => scheduler.CancelAsync(db, tx, RefundJobKind, refundKey, token), refundKey);
+            async (db, tx, token) =>
+            {
+                if (!await scheduler.CancelAsync(db, tx, RefundJobKind, refundKey, token))
+                    return false;
+                if (fee > 0)
+                    arrivalSettlement = await wallets.AdjustAsync(db, tx, corporationWallet, fee, characterId,
+                        JournalRefType, FeeReason, now(), key + ":arrival", $"structure:{structureId}", token, referenceId: structureId);
+                return true;
+            }, refundKey, afterCommit: () => Announce(arrivalSettlement));
         sessionJump.Accepted = new AcceptedJump(structureId, result);
         return result;
     }

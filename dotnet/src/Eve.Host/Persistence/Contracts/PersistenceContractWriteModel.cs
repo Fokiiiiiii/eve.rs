@@ -144,7 +144,7 @@ public sealed partial class PersistenceContractWriteModel(
                 offered.Quantity <= 0 || item.Singleton && offered.Quantity != 1)
                 throw new ContractUserErrorException("ConNotInStation");
 
-            if (item.LocationId != request.StartStationId || division == ItemFlags.CorpDeliveries)
+            if (request.IsCorporationIssued || item.LocationId != request.StartStationId || division == ItemFlags.CorpDeliveries)
             {
                 canTakeOfficeItems ??= hangarAccess is not null && await hangarAccess(request.IssuerCharacterId,
                     ownerId, request.StartStationId, division, Eve.Services.Inventory.CorporationHangarOperation.Take, cancellationToken);
@@ -658,7 +658,8 @@ public sealed partial class PersistenceContractWriteModel(
         var actorIsIssuer = isCorporationIssued ? corporationId == issuerCorporationId && hasCorpContractManager : characterId == issuerId;
         var deadline = checked(acceptedAt + (long)numDays * TimeSpan.TicksPerDay);
         if (targetStatus == 4 && !actorIsAcceptor) throw new ContractUserErrorException("ConContractNotAvailable");
-        if (targetStatus == 7 && !actorIsAcceptor && !(actorIsIssuer && nowFileTime > deadline))
+        if (targetStatus == 7 && !(actorIsAcceptor && (!acceptorIsCorporation || hasCorpContractManager))
+            && !(actorIsIssuer && nowFileTime > deadline))
             throw new ContractUserErrorException("ConContractNotAvailable");
         var wrap = await items.LockAndGetAsync(connection, transaction, wrapItemId, cancellationToken);
         if (wrap is not null && (wrap.TypeId != ItemVolumes.PlasticWrapTypeId || wrap.OwnerId != acceptorId))

@@ -336,7 +336,7 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
         SessionRoles? corporationRoles=null;
         if(request.UseCorporation)
         {
-            var authority=await corporations.MarketAuthorityAsync(c,tx,actor.Id,null,request.StationId,token);
+            var authority=await corporations.MarketAuthorityAsync(c,tx,actor.Id,null,request.StationId,token,requireWalletTake:true);
             account=authority.Wallet;
             corporationRoles=authority.Roles;
         }
@@ -666,7 +666,7 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
             var first=initial.Order;
             if (first.Row.IsNpc) throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
             if (first.Wallet.OwnerId != first.Actor &&
-                (await corporations.MarketAuthorityAsync(c,tx,actorId,first.Wallet.AccountKey,first.Row.Location.StationId,token)).Wallet != first.Wallet)
+                (await corporations.MarketAuthorityAsync(c,tx,actorId,first.Wallet.AccountKey,first.Row.Location.StationId,token,requireWalletTake:true)).Wallet != first.Wallet)
                 throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
             if (first.Wallet.OwnerId == first.Actor && actor.Id != first.Actor) throw new MarketError("MARKET_ORDER_ACCESS_DENIED");
             await using (var bookLock=Command(c,tx,"SELECT pg_advisory_xact_lock(hashtextextended($1,0))",$"market:{Schema}:book:{first.Row.Location.RegionId}:{first.Row.TypeId}"))

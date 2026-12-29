@@ -38,14 +38,25 @@ public class SpaceContainerTests
         }
         var service = new Eve.Services.Planets.PlanetMgrService(rig.Source, new PlanetStore(rig.Source, rig.InventorySchema),
             await PlanetCatalogLoader.LoadAsync(rig.Source), new DeterministicResourceField(), rig.Items, rig.WalletTransactions,
-            rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, rig.InventorySchema, rig.Sim);
+            rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask, _ => Task.CompletedTask, rig.InventorySchema, rig.Sim,
+            dogma: rig.Statics);
+        await rig.Statics.EnsureTypesAsync([Customs.OfficeTypeId]);
+        var officeType = Assert.IsType<Eve.Dogma.TypeDef>(rig.Statics.Type(Customs.OfficeTypeId));
+        var shield = officeType.Attributes[263];
+        var armor = officeType.Attributes[265];
+        var hull = officeType.Attributes[9];
+        Assert.True(shield > 0 && armor > 0 && hull > 0);
 
         await service.PlaceOfficesAsync(system);
 
         var placed = rig.Sim.Heard.OfType<SimPlaceStructure>().ToDictionary(p => p.StructureId);
         Assert.Equal(owners.Count, placed.Count);
         foreach (var (office, owner) in owners)
+        {
             Assert.Equal(owner, placed[office].OwnerId);
+            Assert.Equal((shield, armor, hull),
+                (placed[office].Health.ShieldCapacity, placed[office].Health.ArmorHp, placed[office].Health.StructureHp));
+        }
     }
 
     [PgFact]

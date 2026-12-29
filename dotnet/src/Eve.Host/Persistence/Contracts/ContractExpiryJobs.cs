@@ -93,6 +93,45 @@ public sealed class ContractExpiryJobs(
         return settled;
     }
 
+    private Task<WalletSettlement> RefundAuctionRewardAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long contractId, long owner, int walletKey, decimal reward, long nowMs, CancellationToken cancellationToken) =>
+        wallets.AdjustAsync(connection, transaction, new WalletAccount(owner, walletKey), reward, 0,
+            PersistenceContractWriteModel.ContractRewardRefundRef, "Auction contract reward returned", nowMs,
+            $"contract:{contractId}:auction:reward-return", $"contract:{contractId}", cancellationToken, referenceId: contractId);
+
+    public async Task RecoverCompletedAuctionRewardsAsync(long nowMs, CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            long contractId, owner;
+            int walletKey;
+            decimal reward;
+            await using (var command = new NpgsqlCommand($"""
+                SELECT contract_id, CASE WHEN is_corporation_issued THEN issuer_corporation_id ELSE issuer_id END,
+                       issuer_wallet_account_key, reward_escrow
+                FROM {_schema}.contract_records
+                WHERE contract_type = 2 AND status = 4 AND reward_escrow > 0
+                ORDER BY contract_id LIMIT 1 FOR UPDATE
+                """, connection, transaction))
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                if (!await reader.ReadAsync(cancellationToken)) return;
+                contractId = reader.GetInt64(0); owner = reader.GetInt64(1);
+                walletKey = reader.GetInt32(2); reward = reader.GetDecimal(3);
+            }
+            var settlement = await RefundAuctionRewardAsync(connection, transaction, contractId, owner, walletKey, reward, nowMs, cancellationToken);
+            await using (var update = new NpgsqlCommand($"UPDATE {_schema}.contract_records SET reward_escrow = 0 WHERE contract_id = $1", connection, transaction))
+            {
+                update.Parameters.AddWithValue(contractId);
+                await update.ExecuteNonQueryAsync(cancellationToken);
+            }
+            await transaction.CommitAsync(cancellationToken);
+            wallets.AnnounceSettlements([settlement]);
+        }
+    }
+
     public async Task<bool> ClaimAuctionAsync(long contractId, long nowMs, long characterId, long corporationId,
         bool isIssuer, bool hasCorpContractManager, CancellationToken cancellationToken)
     {
@@ -102,11 +141,11 @@ public sealed class ContractExpiryJobs(
         long issuerId, issuerCorporationId, stationId, expired;
         bool corporationIssued;
         int issuerWalletKey, issuerItemFlag, auctionAccountingLevel;
-        decimal deposit;
+        decimal deposit, rewardEscrow;
         await using (var command = new NpgsqlCommand($"""
             SELECT contract_type, status, issuer_id, issuer_corporation_id, is_corporation_issued,
                    start_station_id, date_expired_filetime, issuer_wallet_account_key,
-                   issuer_item_flag, deposit_isk, availability, auction_accounting_level
+                   issuer_item_flag, deposit_isk, availability, auction_accounting_level, reward_escrow
             FROM {_schema}.contract_records WHERE contract_id = $1 FOR UPDATE
             """, connection, transaction))
         {
@@ -119,7 +158,7 @@ public sealed class ContractExpiryJobs(
             corporationIssued = reader.GetBoolean(4); stationId = reader.GetInt64(5);
             expired = reader.GetInt64(6); issuerWalletKey = reader.GetInt32(7);
             issuerItemFlag = reader.GetInt32(8); deposit = reader.GetDecimal(9);
-            availability = reader.GetInt16(10); auctionAccountingLevel = reader.GetInt16(11);
+            availability = reader.GetInt16(10); auctionAccountingLevel = reader.GetInt16(11); rewardEscrow = reader.GetDecimal(12);
         }
         if (type != 2)
             throw new ContractUserErrorException("ConIllegalType");
@@ -248,12 +287,16 @@ public sealed class ContractExpiryJobs(
             await delivered.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        if (nextStatus == 4 && rewardEscrow > 0)
+            settlements.Add(await RefundAuctionRewardAsync(connection, transaction, contractId, issuerOwner, issuerWalletKey, rewardEscrow, nowMs, cancellationToken));
+
         await using (var update = new NpgsqlCommand($"""
             UPDATE {_schema}.contract_records
             SET status = $2, acceptor_id = $3, acceptor_is_corporation = $4, acceptor_wallet_account_key = $9,
                 date_completed_filetime = CASE WHEN $2 = 4 THEN $5 ELSE date_completed_filetime END,
                 deposit_isk = CASE WHEN $6 THEN 0 ELSE deposit_isk END,
-                sales_tax_isk = CASE WHEN $7 THEN $8 ELSE sales_tax_isk END
+                sales_tax_isk = CASE WHEN $7 THEN $8 ELSE sales_tax_isk END,
+                reward_escrow = CASE WHEN $2 = 4 THEN 0 ELSE reward_escrow END
             WHERE contract_id = $1
             """, connection, transaction))
         {

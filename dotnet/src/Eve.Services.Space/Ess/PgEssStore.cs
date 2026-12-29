@@ -508,12 +508,16 @@ public sealed class PgEssStore
             var linked = state.ReserveLinked.Order().ToList();
             if (payout > 0 && linked.Count > 0)
             {
-                var share = EssRules.Money(payout / linked.Count);
-                if (share > 0)
+                var cents = decimal.Truncate(payout * 100m);
+                var baseCents = decimal.Floor(cents / linked.Count);
+                var remainder = cents - baseCents * linked.Count;
                 {
                     var sharesByCorporation = new Dictionary<long, decimal>();
-                    foreach (var character in linked)
+                    for (var index = 0; index < linked.Count; index++)
                     {
+                        var character = linked[index];
+                        var share = (baseCents + (index < remainder ? 1m : 0m)) / 100m;
+                        if (share == 0) continue;
                         var corporationId = _corporationOf is null
                             ? throw new InvalidOperationException("ESS reserve payouts require the linked character's corporation")
                             : await _corporationOf(character, cancellationToken);
@@ -532,7 +536,7 @@ public sealed class PgEssStore
                         if (!settlement.Replayed)
                             walletBalances[account] = settlement.Entries.Single().Balance;
                     }
-                    state = state with { ReserveValue = state.ReserveValue - share * linked.Count };
+                    state = state with { ReserveValue = state.ReserveValue - payout };
                 }
             }
             state = state with

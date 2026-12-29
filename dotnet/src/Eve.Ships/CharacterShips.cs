@@ -223,7 +223,7 @@ public sealed partial class CharacterShips(
         int? replacementTypeId = null,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? lockStructure = null,
         Func<NpgsqlConnection, NpgsqlTransaction, Item, CancellationToken, Task>? removeServiceFitting = null,
-        bool depotRefit = false)
+        bool depotRefit = false, Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -247,6 +247,10 @@ public sealed partial class CharacterShips(
         {
             return new NothingHappened();
         }
+
+        if (sourceOwnerId is not null && structureSourceFlag is null && (authorizeOfficeTake is null ||
+            !await authorizeOfficeTake(connection, transaction, cancellationToken)))
+            return new NothingHappened();
 
         var activeShip = activeSnapshot.Ship;
         var station = activeShip.LocationId;

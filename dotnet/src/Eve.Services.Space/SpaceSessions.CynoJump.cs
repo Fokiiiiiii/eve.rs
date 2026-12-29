@@ -11,7 +11,7 @@ public sealed partial class SpaceSessions
     public const int StructureJumpRangeMeters = 2_500;
 
     private sealed record StructureJumpReservation(long SourceId, string? RefundKey,
-        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete)
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete, Action? AfterCommit)
     {
         public TaskCompletionSource<bool> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -29,7 +29,8 @@ public sealed partial class SpaceSessions
         Func<CancellationToken, ValueTask>? reserve = null,
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? complete = null,
         string? refundKey = null,
-        bool shipcaster = false)
+        bool shipcaster = false,
+        Action? afterCommit = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -41,7 +42,7 @@ public sealed partial class SpaceSessions
             throw MovementRefused(policy, "jump");
 
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
-        var reservation = new StructureJumpReservation(structureId, refundKey, complete);
+        var reservation = new StructureJumpReservation(structureId, refundKey, complete, afterCommit);
         if (Interlocked.CompareExchange(ref pilot.PendingStructureJump, reservation, null) is not null)
             throw JumpRefused("STARGATE_JUMP_IN_PROGRESS");
 

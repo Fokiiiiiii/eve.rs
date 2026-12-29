@@ -24,6 +24,69 @@ public sealed class IndustryFacilityHostFlowTests
     private const int BlueprintTypeId = 681;
 
     [PgFact]
+    public async Task Complete_many_delivers_501_corporation_jobs_from_multiple_installers()
+    {
+        await using var fixture = await CreateAsync();
+        var rig = fixture.Rig;
+        await rig.Scheduler.StopAsync();
+        await rig.Events.StopAsync();
+        var secondInstaller = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(secondInstaller);
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        var jobs = new List<long>();
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var index = 0; index < 501; index++)
+            {
+                var blueprint = await inventory.CreateAsync(connection, transaction, new NewItem(
+                    BlueprintTypeId, CorporationId, StructureId, ItemFlags.CorpSAG1,
+                    Singleton: true, BlueprintLocked: true));
+                await using var command = new NpgsqlCommand($$"""
+                    INSERT INTO {{rig.IndustrySchema}}.jobs
+                        (install_operation_id, install_request_fingerprint, activity_id, blueprint_item_id,
+                         blueprint_type_id, blueprint_copy, blueprint_location_id, blueprint_location_flag_id,
+                         facility_id, owner_id, installer_id, solar_system_id, input_location_id, input_flag_id,
+                         output_location_id, output_flag_id, status, start_date_filetime, end_date_filetime,
+                         runs, cost_isk, time_in_seconds, product_type_id, payment_owner_id,
+                         payment_account_key, activity_snapshot)
+                    VALUES ($1, $1, 1, $2, 681, false, $3, 115, $3, $4, $5, $6, $3, 115,
+                            $3, 115, 1, 0, 0, 1, 0, 0, 165, $4, 1000,
+                            '{"products":[{"typeID":165,"quantity":1,"probability":1}]}'::jsonb)
+                    RETURNING job_id
+                    """, connection, transaction);
+                command.Parameters.AddWithValue($"bulk-{index}");
+                command.Parameters.AddWithValue(blueprint);
+                command.Parameters.AddWithValue(StructureId);
+                command.Parameters.AddWithValue(CorporationId);
+                command.Parameters.AddWithValue(index % 2 == 0 ? fixture.CharacterId : secondInstaller);
+                command.Parameters.AddWithValue(SolarSystemId);
+                jobs.Add((long)(await command.ExecuteScalarAsync())!);
+            }
+            await transaction.CommitAsync();
+        }
+
+        var batch = new PyList(jobs.Select(id => (PyValue)new PyTuple(
+            [new PyLong(id), new PyLong(SolarSystemId)])).ToArray());
+        var response = await SendAsync(fixture, "industryManager", "CompleteManyJobs", [batch]);
+        Assert.Equal(MachoMessage.CallRsp, MachoPacket.Decode(response)?.Type);
+        Assert.Equal(501L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(*) FROM {rig.IndustrySchema}.jobs WHERE status = 101 AND cardinality(output_item_ids) = 1"));
+        Assert.Equal(501L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(*) FROM {rig.InventorySchema}.items WHERE type_id = 165 AND owner_id = {CorporationId} AND location_id = {StructureId} AND flag = {ItemFlags.CorpSAG1} AND quantity = 1"));
+        Assert.Equal(501L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(DISTINCT output_item_ids[1]) FROM {rig.IndustrySchema}.jobs WHERE status = 101"));
+        Assert.Equal(0L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(*) FROM {rig.InventorySchema}.items WHERE type_id = {BlueprintTypeId} AND blueprint_locked"));
+
+        await using var reconnected = await RebindAsync(fixture, fixture.Session.SessionId + 1);
+        var retry = await SendAsync(reconnected, "industryManager", "CompleteManyJobs", [batch]);
+        Assert.Equal(MachoMessage.CallRsp, MachoPacket.Decode(retry)?.Type);
+        Assert.Equal(501L, await ScalarLongAsync(rig.Source,
+            $"SELECT count(*) FROM {rig.InventorySchema}.items WHERE type_id = 165 AND owner_id = {CorporationId}"));
+    }
+
+    [PgFact]
     public async Task A_tenant_corporation_can_install_and_read_its_paused_job_at_a_foreign_structure()
     {
         await using var fixture = await CreateAsync();
@@ -1201,9 +1264,10 @@ public sealed class IndustryFacilityHostFlowTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Industry_delivery_uses_the_authorized_container_or_its_hangar_after_repackaging(bool repackage)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Industry_delivery_uses_the_authorized_container_or_its_hangar_after_repackaging(bool repackage, bool full)
     {
         await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
         await rig.AddStructureAsync(StructureId, FactoryServiceId);
@@ -1311,6 +1375,43 @@ public sealed class IndustryFacilityHostFlowTests
         {
             makeReady.Parameters.Add(new Npgsql.NpgsqlParameter { Value = installedId });
             Assert.Equal(1, await makeReady.ExecuteNonQueryAsync());
+        }
+        if (full)
+        {
+            var statics = await Eve.Dogma.DogmaStatic.LoadAsync(new Eve.Sde.SdeReader(rig.Source));
+            var existing = await inventory.InContainerAsync(containerId);
+            await statics.EnsureTypesAsync(existing.Select(item => item.TypeId).Append(IndustryContainerTypeId).Append(34));
+            var capacity = statics.Type(IndustryContainerTypeId)!.Attributes[statics.AttributeId("capacity")!.Value];
+            var volumeAttribute = statics.AttributeId("volume")!.Value;
+            double Volume(Item item)
+            {
+                var type = statics.Type(item.TypeId)!;
+                return ItemVolumes.Of(item, type.GroupId, type.Attributes.GetValueOrDefault(volumeAttribute), type.PackagedVolume);
+            }
+            var unit = Volume(new Item(0, 34, characterId, containerId, 64, 1, false, null));
+            var amount = checked((long)Math.Floor((capacity - existing.Sum(Volume)) / unit));
+            Assert.True(amount > 0);
+            long filler;
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                filler = await inventory.CreateAsync(connection, transaction, new NewItem(34, characterId, containerId, 64, amount));
+                await transaction.CommitAsync();
+            }
+            var failed = MachoPacket.Decode(await SendAsync(fixture, "industryManager", "CompleteJob",
+                [new PyLong(installedId), new PyLong(SolarSystemId)]));
+            Assert.Equal(MachoMessage.ErrorResponse, failed?.Type);
+            var error = new Eve.Services.MachoError(MachoErrorType.WrappedException,
+                Assert.IsType<PySubStream>(Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(failed!.Payload).Items[2]).Items[0]).Decoded!);
+            Assert.Equal("NoSpaceForThat", error.UserErrorMessage);
+            Assert.Equal(1L, await ScalarLongAsync(rig.Source,
+                $"SELECT status FROM {rig.IndustrySchema}.jobs WHERE job_id = {installedId}"));
+            Assert.True((await inventory.GetAsync(blueprintId))!.BlueprintLocked);
+            Assert.DoesNotContain(await inventory.InContainerAsync(containerId), item => item.TypeId == 165);
+            await using var clearConnection = await rig.Source.OpenConnectionAsync();
+            await using var clearTransaction = await clearConnection.BeginTransactionAsync();
+            await inventory.DeleteAsync(clearConnection, clearTransaction, filler);
+            await clearTransaction.CommitAsync();
         }
         Assert.IsType<PyNone>(await CallAsync(fixture, "industryManager", "CompleteJob",
             new PyLong(installedId), new PyLong(SolarSystemId)));

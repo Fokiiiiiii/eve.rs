@@ -116,8 +116,10 @@ public sealed class SpaceMoonFields(
             return null;
         }
 
-        var structure = await _structures.GetAsync(connection, transaction, extraction.StructureId, forUpdate: false, cancellationToken)
+        var structure = await _structures.GetAsync(connection, transaction, extraction.StructureId, forUpdate: true, cancellationToken)
             ?? throw new InvalidDataException($"moon extraction {ended.ExtractionId} has no refinery");
+        if (structure.Snapshot.DestroyedMs > 0)
+            return null;
         if (structure.SolarSystemId != extraction.SolarSystemId || structure.OwnerCorporationId <= 0)
         {
             throw new InvalidDataException($"moon extraction {ended.ExtractionId} has an invalid refinery");

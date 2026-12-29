@@ -318,28 +318,38 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
 
         // where the yield goes: the sample item's place by default, else a place of the caller's in this station
         var sample = plan.Lines[0].Item;
-        if ((requestedOwner == 0 || requestedOwner == character) && requestedLocation is { } personalLocation && personalLocation != station
+        var outputOwner = requestedOwner == 0 ? sample.OwnerId : requestedOwner;
+        if (outputOwner == character && requestedLocation is { } personalLocation && personalLocation != station
             && (sample.OwnerId != character || sample.LocationId != personalLocation || sample.Flag != requestedFlag))
             throw Notify("Choose a supported personal output location.");
         var outputLocation = requestedLocation ?? sample.LocationId;
         var outputFlag = (int)(requestedFlag ?? (requestedLocation is null ? sample.Flag : ItemFlags.Hangar));
-        var outputOwner = character;
         CorporationOffice? outputOffice = null;
         Item? outputPlace = null;
-        if (requestedOwner > 0 && requestedOwner != character)
+        if (outputOwner != character)
         {
-            if (corporations is null || offices is null)
+            if (corporations is null || offices is null || plan.InputOffice?.CorporationId != outputOwner)
                 throw Notify("You cannot use that corporation hangar.");
-            if (outputFlag is < 115 or > 121
-                || !await corporations.HasHangarAccessAsync(connection, transaction, character, requestedOwner, station, outputFlag,
-                    take: false, token: call.Cancellation).ConfigureAwait(false))
-                throw Notify("You cannot use that corporation hangar.");
-            outputOffice = await offices.GetAsync(connection, transaction, requestedOwner, station, forUpdate: true,
+            outputOffice = await offices.GetAsync(connection, transaction, outputOwner, station, forUpdate: true,
                 cancellationToken: call.Cancellation).ConfigureAwait(false);
-            if (outputOffice is null || !outputOffice.HoldsLocation(outputLocation))
+            if (outputOffice is null)
                 throw Notify("You cannot use that corporation hangar.");
-            outputLocation = outputOffice.HangarLocationId;
-            outputOwner = requestedOwner;
+            if (outputOffice.HoldsLocation(outputLocation))
+            {
+                if (outputFlag is < 115 or > 121 ||
+                    !await corporations.HasHangarAccessAsync(connection, transaction, character, outputOwner, station, outputFlag,
+                        take: false, token: call.Cancellation).ConfigureAwait(false))
+                    throw Notify("You cannot use that corporation hangar.");
+                outputLocation = outputOffice.HangarLocationId;
+            }
+            else
+            {
+                if (outputLocation != sample.LocationId || outputFlag != sample.Flag || sample.OwnerId != outputOwner ||
+                    await items.LockAndGetAsync(connection, transaction, outputLocation, call.Cancellation).ConfigureAwait(false) is not { } place ||
+                    !await RootAtFacilityAsync(connection, transaction, place, station, character, outputOwner, outputOffice, null, call.Cancellation).ConfigureAwait(false))
+                    throw Notify("You cannot use that corporation hangar.");
+                outputPlace = place;
+            }
         }
         else if (outputLocation != station)
         {
@@ -669,30 +679,24 @@ public sealed partial class ReprocessingService(NpgsqlDataSource source, PgItemS
         CorporationOffice? corporationRoot = null;
         if (item.OwnerId != character)
         {
-            if (corporationId <= 0 || item.OwnerId != corporationId || office is null || corporations is null || item.Flag is < 115 or > 121)
+            if (corporationId <= 0 || item.OwnerId != corporationId || office is null || corporations is null)
                 return false;
-            if (corporationTakeAccess is not null)
-            {
-                if (!corporationTakeAccess.TryGetValue(item.Flag, out var mayTake))
-                {
-                    mayTake = await corporations.HasHangarAccessAsync(connection, transaction, character, corporationId, facility, item.Flag,
-                        take: true, token: cancellationToken).ConfigureAwait(false);
-                    corporationTakeAccess[item.Flag] = mayTake;
-                }
-                if (!mayTake) return false;
-            }
-            else if (!await corporations.HasHangarAccessAsync(connection, transaction, character, corporationId, facility, item.Flag,
-                         take: true, token: cancellationToken).ConfigureAwait(false))
-            {
-                return false;
-            }
             corporationRoot = office;
         }
         var current = item;
         for (var depth = 0; depth < MaxLocationDepth; depth++)
         {
             if (corporationRoot is { } allowedOffice ? IsOfficeRoot(allowedOffice, current.LocationId) : current.LocationId == facility)
-                return true;
+            {
+                if (corporationRoot is null) return true;
+                if (current.Flag is < 115 or > 121) return false;
+                if (corporationTakeAccess is not null && corporationTakeAccess.TryGetValue(current.Flag, out var cached))
+                    return cached;
+                var mayTake = await corporations!.HasHangarAccessAsync(connection, transaction, character, corporationId, facility, current.Flag,
+                    take: true, token: cancellationToken).ConfigureAwait(false);
+                if (corporationTakeAccess is not null) corporationTakeAccess[current.Flag] = mayTake;
+                return mayTake;
+            }
             if (parents is null || !parents.TryGetValue(current.LocationId, out var parent))
             {
                 parent = forUpdate ? await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken)

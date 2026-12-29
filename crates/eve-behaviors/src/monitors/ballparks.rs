@@ -24,9 +24,26 @@ pub(crate) fn item_subject(value: &Value) -> Subject {
     Subject::Item(value.as_int().unwrap_or(i64::MIN))
 }
 
-/// The whole numbers of an authored list attribute (none for one that is not there).
-pub(crate) fn int_list(t: &mut TaskCtx<'_, '_>, name: &str) -> Vec<i64> {
-    t.attribute(name).items().unwrap_or(&[]).iter().filter_map(Value::as_int).collect()
+/// Membership in the whole numbers of an authored list attribute, without materializing that list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntListMembership {
+    Empty,
+    NotListed,
+    Listed,
+}
+
+fn int_list_membership(t: &TaskCtx<'_, '_>, name: &str, wanted: Option<i64>) -> IntListMembership {
+    let Some(items) = t.attribute_ref(name).and_then(Value::items) else {
+        return IntListMembership::Empty;
+    };
+    let mut membership = IntListMembership::Empty;
+    for id in items.iter().filter_map(Value::as_int) {
+        if Some(id) == wanted {
+            return IntListMembership::Listed;
+        }
+        membership = IntListMembership::NotListed;
+    }
+    membership
 }
 
 const HANDLER_PROXIMITY: u16 = 0;
@@ -341,20 +358,17 @@ impl MonitorProximitySensors {
 
     fn is_valid_target(&self, t: &mut TaskCtx<'_, '_>, item_id: i64) -> bool {
         let Some(slim) = t.world().slim_item(item_id) else { return false };
-        let included = int_list(t, "includedCategories");
-        if !included.is_empty() && !included.contains(&slim.category_id) {
+        if int_list_membership(t, "includedCategories", Some(slim.category_id)) == IntListMembership::NotListed
+        {
             return false;
         }
-        let excluded = int_list(t, "excludedGroups");
-        if !excluded.is_empty() && excluded.contains(&slim.group_id) {
+        if int_list_membership(t, "excludedGroups", Some(slim.group_id)) == IntListMembership::Listed {
             return false;
         }
-        let valid_owners = int_list(t, "validOwnerIds");
-        if !valid_owners.is_empty() && !slim.owner_id.is_some_and(|o| valid_owners.contains(&o)) {
+        if int_list_membership(t, "validOwnerIds", slim.owner_id) == IntListMembership::NotListed {
             return false;
         }
-        let invalid_owners = int_list(t, "invalidOwnerIds");
-        if !invalid_owners.is_empty() && slim.owner_id.is_some_and(|o| invalid_owners.contains(&o)) {
+        if int_list_membership(t, "invalidOwnerIds", slim.owner_id) == IntListMembership::Listed {
             return false;
         }
         !is_ball_cloaked(t, item_id)
@@ -702,6 +716,64 @@ mod tests {
         tell(&mut rig, Subject::Item(5), ON_PROXIMITY, &[Value::Int(33), Value::Bool(false)]);
         rig.shared.fire_due_calls();
         assert_eq!(rig.shared.pending.len(), 1);
+    }
+
+    #[test]
+    fn proximity_filters_keep_integer_coercion_missing_owners_and_delayed_events() {
+        let attrs = Attrs::new()
+            .with("objectListAddress", item("Objects"))
+            .with("includedCategories", Value::List(vec![Value::from("ignored"), Value::Float(6.0)]))
+            .with("excludedGroups", Value::Tuple(vec![Value::Float(25.0)]))
+            .with("validOwnerIds", Value::Set(vec![Value::Bool(true), Value::Float(8.0)]))
+            .with("invalidOwnerIds", Value::List(vec![Value::Int(1)]));
+        let mut rig = rig_in_bubble(3);
+        for (id, category, group, owner) in [
+            (30, 6, 1, Some(8)),
+            (31, 5, 1, Some(8)),
+            (32, 6, 25, Some(8)),
+            (33, 6, 1, Some(1)),
+            (34, 6, 1, None),
+            (35, 6, 1, Some(8)),
+            (36, 6, 1, Some(9)),
+            (38, 6, 1, Some(8)),
+        ] {
+            rig.world.add_ball(id, [0.0; 3], 1);
+            let slim = rig.world.slims.get_mut(&id).unwrap();
+            slim.category_id = category;
+            slim.group_id = group;
+            slim.owner_id = owner;
+        }
+        rig.world.cloaked.insert(35);
+        rig.world.sensors.push((
+            ProximitySensor { item_id: 5, bubble_id: 3, ball_ids_in_range: (30..=37).collect() },
+            vec![],
+        ));
+        rig.run(Box::new(MonitorProximitySensors::default()), attrs);
+        assert!(rig.last_error.is_none());
+        assert_eq!(rig.last(ScopeType::Item, "Objects"), Value::Set(vec![Value::Int(30)]));
+        for ball in [34, 38, 35] {
+            tell(&mut rig, Subject::Item(5), ON_PROXIMITY, &[Value::Int(ball), Value::Bool(true)]);
+        }
+        rig.shared.fire_due_calls();
+        for delivery in std::mem::take(&mut rig.shared.pending) {
+            rig.tree.deliver(&mut rig.ctx, &mut rig.shared, &mut rig.world, &delivery).unwrap();
+        }
+        assert_eq!(rig.last(ScopeType::Item, "Objects"), Value::Set(vec![Value::Int(30), Value::Int(38)]));
+
+        let mut rig = rig_in_bubble(3);
+        rig.world.add_ball(40, [0.0; 3], 1);
+        rig.world.sensors.push((
+            ProximitySensor { item_id: 5, bubble_id: 3, ball_ids_in_range: vec![40] },
+            vec![],
+        ));
+        let attrs = Attrs::new()
+            .with("objectListAddress", item("Objects"))
+            .with("includedCategories", Value::List(vec![Value::Float(1.5), Value::from("ignored")]))
+            .with("validOwnerIds", Value::None)
+            .with("invalidOwnerIds", Value::List(vec![Value::Int(0)]));
+        rig.run(Box::new(MonitorProximitySensors::default()), attrs);
+        assert!(rig.last_error.is_none());
+        assert_eq!(rig.last(ScopeType::Item, "Objects"), Value::Set(vec![Value::Int(40)]));
     }
 
     #[test]

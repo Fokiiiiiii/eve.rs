@@ -220,6 +220,7 @@ dependencies = [
 name = "eve-sde"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "postgres",
  "serde",
  "serde_json",

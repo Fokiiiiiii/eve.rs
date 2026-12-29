@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+memchr = "2"
 postgres = { version = "0.19", features = ["with-serde_json-1"] }
 serde = "1"
 serde_json = "1"

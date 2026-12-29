@@ -68,22 +68,49 @@ where
     let mut line_number = 0u64;
     let mut count = 0;
     loop {
-        // Ordinary records reuse the input allocation; do not pin an exceptional large line.
-        if line.capacity() > 16 * 1024 {
-            line = String::new();
-        } else {
-            line.clear();
-        }
-        if reader.read_line(&mut line).map_err(|error| E::from(JsonlError::Io(error)))? == 0 {
+        // Borrow complete records directly from the buffered input; fall back
+        // to read_line when a record spans a refill or is the final unterminated line.
+        let buffered = loop {
+            match reader.fill_buf() {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => break result.map_err(|error| E::from(JsonlError::Io(error)))?,
+            }
+        };
+        if buffered.is_empty() {
             break;
         }
-        line_number += 1;
-        let text = line.trim();
-        if text.is_empty() {
-            continue;
+        if let Some(end) = memchr::memchr(b'\n', buffered) {
+            let consumed = end + 1;
+            let text = std::str::from_utf8(&buffered[..consumed]).map_err(|_| {
+                E::from(JsonlError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8",
+                )))
+            })?.trim();
+            line_number += 1;
+            if !text.is_empty() {
+                on_line(line_number, text)?;
+                count += 1;
+            }
+            reader.consume(consumed);
+        } else {
+            if line.capacity() > 16 * 1024 {
+                line = String::new();
+            } else {
+                line.clear();
+            }
+            if reader.read_line(&mut line).map_err(|error| E::from(JsonlError::Io(error)))? == 0 {
+                break;
+            }
+            line_number += 1;
+            let text = line.trim();
+            if !text.is_empty() {
+                on_line(line_number, text)?;
+                count += 1;
+            }
+            if line.capacity() > 16 * 1024 {
+                line = String::new();
+            }
         }
-        on_line(line_number, text)?;
-        count += 1;
     }
     Ok(count)
 }
@@ -207,6 +234,67 @@ mod validation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_lines_match_read_line_at_boundaries_and_errors() {
+        fn owned_lines(path: &Path, mut visit: impl FnMut(u64, &str) -> Result<(), JsonlError>)
+            -> Result<u64, JsonlError>
+        {
+            let mut reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
+            let mut line = String::new();
+            let mut ordinal = 0;
+            let mut count = 0;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)? == 0 { break; }
+                ordinal += 1;
+                let text = line.trim();
+                if !text.is_empty() {
+                    visit(ordinal, text)?;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+
+        let path = std::env::temp_dir().join(format!("eve-sde-line-parity-{}.jsonl", std::process::id()));
+        let mut cases = vec![
+            vec![], b"\n\r\n \n\t\n".to_vec(), b"one\r\n\n\t two \r\nthree\r".to_vec(),
+            b"ok\n\xff\n".to_vec(), b"ok\n\xff".to_vec(), "\u{200b}\r\n".as_bytes().to_vec(),
+        ];
+        for offset in [65532, 65533, 65534, 65535, 65536, 65537, 131071, 131072] {
+            for tail in ["界\r\n\nfinal", "\r\n\nfinal", "\nfinal", "界", "\n", "\r"] {
+                let mut bytes = vec![b'x'; offset];
+                bytes.extend_from_slice(tail.as_bytes());
+                cases.push(bytes);
+            }
+            for tail in [b"\xff\nmore".as_slice(), b"\n\xff\nmore".as_slice()] {
+                let mut bytes = vec![b'x'; offset];
+                bytes.extend_from_slice(tail);
+                cases.push(bytes);
+            }
+        }
+        for bytes in cases {
+            std::fs::write(&path, &bytes).unwrap();
+            let mut expected = Vec::new();
+            let mut actual = Vec::new();
+            let legacy = owned_lines(&path, |ordinal, text| {
+                expected.push((ordinal, text.to_owned()));
+                Ok(())
+            }).map_err(|error| error.to_string());
+            let borrowed = for_each_line::<JsonlError>(&path, |ordinal, text| {
+                actual.push((ordinal, text.to_owned()));
+                Ok(())
+            }).map_err(|error| error.to_string());
+            assert_eq!(borrowed, legacy, "length {}", bytes.len());
+            assert_eq!(actual, expected, "length {}", bytes.len());
+        }
+        std::fs::write(&path, b"\nfirst\n\xff\n").unwrap();
+        let legacy = owned_lines(&path, |line, _| Err(JsonlError::MissingKey { line }));
+        let borrowed = for_each_line::<JsonlError>(&path, |line, _| Err(JsonlError::MissingKey { line }));
+        assert_eq!(borrowed.unwrap_err().to_string(), legacy.unwrap_err().to_string());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn buffered_records_cross_read_boundaries_without_changing_line_errors() {

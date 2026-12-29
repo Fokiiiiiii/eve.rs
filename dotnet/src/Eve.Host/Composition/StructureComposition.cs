@@ -373,12 +373,19 @@ internal sealed partial class CharacterServicesComposition
             source, structureStore, structurePilots, structureControlReadModel, items, modules, dogma, structureFuel, ships);
         SetupStructureCynoBeaconRuntime();
 
-        new Eve.Host.Persistence.Structures.StructureCynoJammerNotifications(JammerStateAsync, characterSessions).Subscribe(foundations.Events);
+        new Eve.Host.Persistence.Structures.StructureCynoJammerNotifications(JammerStateAsync, characterSessions,
+            async (connection, transaction, systemId, token) =>
+                await structureStore.OnlineSinceAsync(connection, transaction, checked((int)systemId),
+                    Eve.Structures.StructureServiceIds.CynoJammer, token) is { } since
+                    ? Eve.Structures.StructureJammer.StateAt(since, now()) : null).Subscribe(foundations.Events);
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
             var scheduled = await structureTimers.EnsureScheduledAsync(connection, transaction);
+            var fuelScheduled = await structureFuel.EnsureScheduledAsync(connection, transaction);
             await transaction.CommitAsync();
+            if (fuelScheduled > 0)
+                Console.Error.WriteLine($"eve-host: {fuelScheduled} structure fuel deadline(s) scheduled");
             if (scheduled > 0)
                 Console.Error.WriteLine($"eve-host: {scheduled} structure deadline(s) scheduled");
         }

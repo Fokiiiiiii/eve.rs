@@ -54,6 +54,7 @@ public sealed class StructureAnchorTests
         public NpgsqlDataSource Source { get; }
         public PgItemStore Items { get; }
         public StructureStore Structures { get; }
+        public string StructureSchema => _schemas[1];
         public DurableScheduler Scheduler { get; }
         public EventBus Bus { get; }
         public StructureAnchorAuthority Authority { get; }
@@ -66,6 +67,7 @@ public sealed class StructureAnchorTests
         public IReadOnlyList<StructureProfileRecord> Profiles { get; set; } = [new(41, "Test default", "", true)];
         public SovFwReadSnapshot SovSnapshot { get; set; } = SovFwReadSnapshot.Empty;
         public IReadOnlyList<DevelopmentIndexRecord> DevelopmentIndices { get; set; } = [];
+        public Func<CancellationToken, Task>? BeforeDeploymentBalls { get; set; }
 
         public static async Task<Route> CreateAsync(string pgUrl, bool enableAnchorDuration = false, SolarSystemCatalog? systems = null)
         {
@@ -101,7 +103,13 @@ public sealed class StructureAnchorTests
                 id2 => { placed.Add(id2); return Task.CompletedTask; },
                 (_, _) => ValueTask.FromResult(route.Profiles),
                 _ => ValueTask.FromResult((route.SovSnapshot, route.DevelopmentIndices)),
-                anchorWithDuration, systems: systems);
+                anchorWithDuration,
+                readDeploymentBalls: async (_, token) =>
+                {
+                    if (route.BeforeDeploymentBalls is { } before)
+                        await before(token);
+                    return [];
+                }, systems: systems);
             route = new Route(schemas, source, items, structures, scheduler, bus, authority, placed, new Sink());
             bus.Subscribe("anchor.collector", [StructureAnchorAuthority.AnchoredTopic], (context, _) =>
             {
@@ -527,6 +535,62 @@ public sealed class StructureAnchorTests
         var job = await route.Scheduler.FindAsync(StructureTimers.JobKind, $"structure:{item}");
         Assert.NotNull(job);
         Assert.Equal(Now + StructureTimes.RepairMs, job!.RunAtMs);
+    }
+
+    [PgFact]
+    public async Task Concurrent_structure_deployments_at_the_same_location_serialize_the_placement_check()
+    {
+        await using var route = await Route.CreateAsync(PgUrl());
+        var first = await route.GiveAsync(Astrahus, Ship);
+        var second = await route.GiveAsync(Astrahus, Ship);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondScanned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        route.BeforeDeploymentBalls = async token =>
+        {
+            if (Interlocked.Increment(ref reads) == 1)
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }
+            else
+                secondScanned.TrySetResult();
+        };
+        var firstTask = route.Authority.AnchorAsync(Call(route.Pilot()), Route.Request(first, x: 0, z: 0));
+        Task? secondTask = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            secondTask = route.Authority.AnchorAsync(Call(route.Pilot()), Route.Request(second, x: 0, z: 0));
+            await using var connection = await route.Source.OpenConnectionAsync();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var waiting = false;
+            while (!secondScanned.Task.IsCompleted && !waiting && DateTime.UtcNow < deadline)
+            {
+                await using var command = new NpgsqlCommand(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = $1::oid AND objid = $2::oid AND NOT granted)",
+                    connection);
+                command.Parameters.AddWithValue(StructureAnchorAuthority.PlacementLockNamespace);
+                command.Parameters.AddWithValue(Tanoo);
+                waiting = (bool)(await command.ExecuteScalarAsync())!;
+                if (!waiting)
+                    await Task.Delay(20);
+            }
+            Assert.True(waiting || secondScanned.Task.IsCompleted, "The second placement did not reach the lock or scan.");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await firstTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.NotNull(secondTask);
+        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(async () => await secondTask.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal("CantDeployBlocked", Refusal(refusal).Name);
+        var restartedStore = new StructureStore(route.Source, route.StructureSchema);
+        Assert.NotNull(await restartedStore.GetAsync(first));
+        Assert.Null(await restartedStore.GetAsync(second));
+        Assert.NotNull(await route.Items.GetAsync(second));
     }
 
     [PgFact]

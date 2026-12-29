@@ -33,8 +33,11 @@ fn put_wreck_placement(out: &mut Vec<u8>, placement: &WreckPlacement) {
     put_credit(out, &placement.credit);
     out.push(u8::from(placement.is_empty));
     out.extend_from_slice(&placement.loot_fleet_id.to_le_bytes());
-    if placement.anchor != ContainerAnchor::Unspecified {
+    if placement.anchor != ContainerAnchor::Unspecified || placement.persistent {
         out.push(placement.anchor as u8);
+    }
+    if placement.persistent {
+        out.push(1);
     }
 }
 
@@ -1161,8 +1164,12 @@ impl Message {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&tower_id.to_le_bytes());
                 if let Some((cycle, damage)) = shot {
+                    assert!(damage.iter().all(|value| value.is_finite() && *value >= 0.0));
                     out.extend_from_slice(&cycle.to_le_bytes());
-                    out.extend_from_slice(&damage.to_le_bytes());
+                    out.extend_from_slice(&damage.iter().sum::<f64>().to_le_bytes());
+                    for value in damage {
+                        out.extend_from_slice(&value.to_le_bytes());
+                    }
                 }
             }
             Self::SentryPilot {

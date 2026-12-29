@@ -797,8 +797,10 @@ private static void WriteStructureDamageCorrelation(
         WriteCredit(w, m.Credit);
         w.U8((byte)(m.IsEmpty ? 1 : 0));
         w.I64(m.LootFleetId);
-        if (m.Anchor != SimContainerAnchor.Unspecified)
+        if (m.Anchor != SimContainerAnchor.Unspecified || m.Persistent)
             w.U8((byte)m.Anchor);
+        if (m.Persistent)
+            w.U8(1);
     }
 
     private static void WriteShip(Writer w, SimShip s)
@@ -1684,7 +1686,16 @@ private static void WriteStructureDamageCorrelation(
                 break;
             case SimSentryBattery m:
                 w.U8(Kind.SentryBattery); w.I64(m.BatteryId); w.I32(m.SolarSystemId); w.I64(m.TowerId);
-                if (m.CycleMs > 0) { w.F64(m.CycleMs); w.F64(m.Damage); }
+                if (m.CycleMs > 0)
+                {
+                    w.F64(m.CycleMs); w.F64(m.Damage);
+                    if (m.DamageComponents is { } components)
+                    {
+                        if (components.Count != 4 || components.Any(value => !double.IsFinite(value) || value < 0))
+                            throw new ArgumentException("Sentry damage must have four finite nonnegative components.", nameof(m));
+                        foreach (var component in components) w.F64(component);
+                    }
+                }
                 break;
             case SimSentryPilot m:
                 if (!double.IsFinite(m.Standing)) throw new ArgumentException("The sentry standing must be finite.", nameof(m));

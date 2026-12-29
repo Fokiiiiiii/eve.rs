@@ -87,6 +87,7 @@ public sealed partial class SpaceContainers
                     var cycle = type.Attributes.GetValueOrDefault(51, 5000);
                     var multiplier = type.Attributes.GetValueOrDefault(64, 1);
                     var damage = 0d;
+                    double[]? components = null;
                     if (batteryOnline)
                     {
                         var contents = await _items.InContainerAsync(module.DeployableId, cancellationToken);
@@ -94,10 +95,14 @@ public sealed partial class SpaceContainers
                         var ammo = contents.Where(item => item.Flag == ItemFlags.HiSlot0 && item.OwnerId == module.OwnerId)
                             .Select(item => _statics.Type(item.TypeId)).FirstOrDefault(row => CharacterShips.BatteryAccepts(_statics, type, row));
                         if (ammo is not null)
-                            damage = multiplier * new[] { 114, 116, 117, 118 }.Sum(attribute => ammo.Attributes.GetValueOrDefault(attribute));
+                        {
+                            components = new[] { 114, 118, 117, 116 }
+                                .Select(attribute => multiplier * ammo.Attributes.GetValueOrDefault(attribute)).ToArray();
+                            damage = components.Sum();
+                        }
                     }
                     if (!await _sim.QueueOneWayAsync(new SimSentryBattery(module.DeployableId, system, batteryOnline ? towerId : 0,
-                        damage > 0 ? cycle : 0, damage), cancellationToken).ConfigureAwait(false))
+                        damage > 0 ? cycle : 0, damage, damage > 0 ? components : null), cancellationToken).ConfigureAwait(false))
                         return;
                 }
                 finally

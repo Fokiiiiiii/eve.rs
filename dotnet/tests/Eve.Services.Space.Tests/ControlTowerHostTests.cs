@@ -1740,6 +1740,24 @@ public class ControlTowerHostTests
         host.Session.Set("corpid", new PyLong(TestCorporation + 1));
         await Assert.ThrowsAsync<MachoWrappedException>(() => host.BoundCallAsync(inventory, "List"));
         Assert.Equal(array, (await rig.Items.GetAsync(storedShip))!.LocationId);
+
+        rig.Sim.PositionAnswers[shipId] = position;
+        await using var holder = await rig.Source.OpenConnectionAsync();
+        await using var holderTransaction = await holder.BeginTransactionAsync();
+        Assert.NotNull(await rig.Deployed.LockAndGetAsync(holder, holderTransaction, array, CancellationToken.None));
+        var launch = rig.Containers.LaunchFromContainerAsync(session, array, storedShip, CancellationToken.None);
+        await Task.Delay(300);
+        Assert.False(launch.IsCompleted);
+        await using var probe = await rig.Source.OpenConnectionAsync();
+        await using var probeTransaction = await probe.BeginTransactionAsync();
+        await using (var timeout = new NpgsqlCommand("SET LOCAL lock_timeout = '300ms'", probe, probeTransaction))
+            await timeout.ExecuteNonQueryAsync();
+        var blocked = await Record.ExceptionAsync(() => rig.Deployed.LockAndGetAsync(probe, probeTransaction, tower, CancellationToken.None));
+        Assert.NotNull(blocked);
+        Assert.Contains("lock timeout", blocked.Message);
+        await holderTransaction.RollbackAsync();
+        await launch.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(LowSecSystem, (await rig.Items.GetAsync(storedShip))!.LocationId);
     }
 
     [PgFact]
@@ -1885,7 +1903,13 @@ public class ControlTowerHostTests
 
         Assert.Equal(compatible, Events.Number(await rig.InventoryCallAsync(session, "Add", inventory,
             [new PyLong(compatible), new PyLong(ship)], flag)));
-        Assert.Equal(432d, rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery).Damage);
+        var sentry = rig.Sim.Heard.OfType<SimSentryBattery>().Last(frame => frame.BatteryId == battery);
+        Assert.Equal(432d, sentry.Damage);
+        await rig.Statics.EnsureTypesAsync([230, 16690], CancellationToken.None);
+        var ammoType = rig.Statics.Type(230)!;
+        var multiplier = rig.Statics.Type(16690)!.Attributes.GetValueOrDefault(64, 1);
+        Assert.Equal(new[] { 114, 118, 117, 116 }.Select(attribute => multiplier * ammoType.Attributes.GetValueOrDefault(attribute)),
+            Assert.IsAssignableFrom<IReadOnlyList<double>>(sentry.DamageComponents));
         var overflow = await CreateStorageStackAsync(rig, 230, pilot, ship, ItemFlags.Cargo, 9593);
         await Assert.ThrowsAsync<MachoWrappedException>(() => rig.InventoryCallAsync(session, "Add", inventory,
             [new PyLong(overflow), new PyLong(ship)], flag).AsTask());
@@ -3653,6 +3677,50 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task Concurrent_control_towers_serialize_anchoring_at_the_same_moon()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, towers) = await PilotWithItemsAsync(rig, [ControlTower, ControlTower], LowSecSystem);
+        var position = await MoonWarpPointAsync(rig, session);
+        foreach (var tower in towers)
+        {
+            Assert.Equal(tower, await rig.Containers.LaunchFromShipAsync(session, tower, CancellationToken.None));
+            var record = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(tower));
+            await rig.Deployed.SaveAsync(record with { Position = position });
+            rig.Sim.PositionAnswers[tower] = position;
+        }
+        rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = position;
+
+        await using var holder = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await holder.BeginTransactionAsync();
+        await using var guard = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended('eve.rs:control-tower-moon:' || key, 0)) " +
+            "FROM sde.\"mapMoons\" WHERE (doc->>'solarSystemID')::int = $1 ORDER BY key LIMIT 1", holder, transaction);
+        guard.Parameters.AddWithValue(LowSecSystem);
+        await guard.ExecuteNonQueryAsync();
+
+        var first = Record.ExceptionAsync(() => rig.Containers.AnchorControlTowerAsync(session, towers[0], [0, 0, 0]));
+        var second = Record.ExceptionAsync(() => rig.Containers.AnchorControlTowerAsync(session, towers[1], [0, 0, 0]));
+        await Task.Delay(1000);
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        await transaction.CommitAsync();
+
+        var outcomes = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Single(outcomes, error => error is null);
+        Assert.Single(outcomes, error => error is not null);
+        var states = await Task.WhenAll(towers.Select(id => rig.Deployed.TowerStateAsync(id)));
+        Assert.Single(states, state => state == SpaceContainers.TowerAnchoring);
+        Assert.Single(states, state => state == SpaceContainers.TowerUnanchored);
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
+            () => rig.Now, deployed: rig.Deployed, scheduler: rig.Scheduler, source: rig.Source);
+        await restarted.RestoreDeployedAsync((int)LowSecSystem);
+        var restoredStates = await Task.WhenAll(towers.Select(id => rig.Deployed.TowerStateAsync(id)));
+        Assert.Equal(states, restoredStates);
+    }
+
+    [PgFact]
     public async Task A_starbase_module_outlives_its_unanchored_tower_offline_and_still_names_it()
     {
         // EveJS keeps an anchored module with its stored tower, and the V24.01 client shows a module whose tower is gone as an orphan it can unanchor;
@@ -3686,6 +3754,28 @@ public class ControlTowerHostTests
         var orphan = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(battery));
         Assert.Equal("offline", await rig.Deployed.TowerStateAsync(battery));
         Assert.Equal(tower, orphan.ControlTowerId);
+
+        rig.Sim.MeasureAnswer = 0;
+        await rig.Characters.SetCorporationAsync(session.CharacterId!.Value, TestCorporation);
+        var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "ship", "MachoBindObject",
+            [Py.Tuple(new PyInt(LowSecSystem), new PyInt(5)), PyNone.Instance]));
+        Assert.IsType<PyNone>(await rig.WireCallAsync(session, "ship", "Scoop", [InventoryWire.Id(tower)],
+            Rig.OidOf(bound.Items[0])));
+        Assert.Null(await rig.Deployed.GetAsync(tower));
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
+            () => rig.Now, deployed: rig.Deployed, scheduler: rig.Scheduler, source: rig.Source);
+        await restarted.RestoreDeployedAsync((int)LowSecSystem);
+        rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = position;
+        await restarted.UnanchorControlTowerAsync(session, battery);
+        Assert.Equal(SpaceContainers.TowerUnanchoring, await rig.Deployed.TowerStateAsync(battery));
+        await restarted.CompleteControlTowerUnanchorAsync(battery);
+        var unanchored = Assert.IsType<DeployedRecord>(await rig.Deployed.GetAsync(battery));
+        Assert.Equal(0, unanchored.ControlTowerId);
+        Assert.Equal(SpaceContainers.TowerUnanchored, await rig.Deployed.TowerStateAsync(battery));
+        Assert.IsType<PyNone>(await rig.WireCallAsync(session, "ship", "Scoop", [InventoryWire.Id(battery)],
+            Rig.OidOf(bound.Items[0])));
+        Assert.Null(await rig.Deployed.GetAsync(battery));
     }
 
     [PgFact]

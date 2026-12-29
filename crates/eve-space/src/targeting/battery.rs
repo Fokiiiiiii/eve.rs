@@ -26,7 +26,7 @@ pub(crate) struct Battery {
     pub(super) targeting: Targeting,
     /// The target the battery fires at (protocol 104); always one of its locked targets.
     pub(super) firing: Option<i64>,
-    pub(crate) shot: Option<(f64, f64)>,
+    pub(crate) shot: Option<(f64, [f64; 4])>,
     next_shot: i64,
     /// The tower whose sentry policy drives the battery while no pilot holds it (protocol 106); `None` when it is not a sentry.
     pub(super) sentry_tower: Option<i64>,
@@ -517,14 +517,7 @@ impl Scene {
         for (id, target, damage) in shots {
             let Some(session) = self.session_of(target) else { continue };
             let weapon = self.deployables[&id].spec.charge_type_id;
-            out.extend(self.damage_ship_from_structure(
-                None,
-                id,
-                weapon,
-                (session, target),
-                [damage * 0.25; 4],
-                now,
-            ));
+            out.extend(self.damage_ship_from_structure(None, id, weapon, (session, target), damage, now));
         }
         out
     }

@@ -24,7 +24,8 @@ internal sealed record SovWorkforce(string Mode, long? Destination, ulong Amount
 internal sealed class SovHubGateway(
     IReadOnlyDictionary<int, SovHubUpgradeDefinition> definitions,
     Func<SovHubCommand, CancellationToken, Task<SovHubResult>> execute,
-    Func<long, long, bool>? mayDiagnose = null, Func<long, SovWorkforce?>? readWorkforce = null)
+    Func<long, long, bool>? mayDiagnose = null, Func<long, SovWorkforce?>? readWorkforce = null,
+    Func<long, long, bool>? mayReadAccount = null)
 {
     private const string Prefix = "eve_public.sovereignty.hub.";
     private const string UpgradeApi = Prefix + "upgrade.api.";
@@ -55,11 +56,13 @@ internal sealed class SovHubGateway(
         [WorkforceApi + "GetStateRequest"] = Workforce(true),
     };
 
-    private GatewayHandler Workforce(bool state) => (request, _) =>
+    private GatewayHandler Workforce(bool state) => async (request, token) =>
     {
-        if (request.AuthenticatedAccountId is not > 0 || request.CharacterId is not > 0 ||
-            mayDiagnose?.Invoke(request.AuthenticatedAccountId.Value, request.CharacterId.Value) != true)
-            return Task.FromResult(Error(403, "workforce diagnostics require PROGRAMMER"));
+        if (request.AuthenticatedAccountId is not > 0 || request.CharacterId is not > 0)
+            return Error(403, "workforce diagnostics require PROGRAMMER");
+        var diagnostic = mayDiagnose?.Invoke(request.AuthenticatedAccountId.Value, request.CharacterId.Value) == true;
+        if (!diagnostic && mayReadAccount?.Invoke(request.AuthenticatedAccountId.Value, request.CharacterId.Value) != true)
+            return Error(403, "workforce diagnostics require PROGRAMMER");
         long hub;
         try
         {
@@ -67,10 +70,16 @@ internal sealed class SovHubGateway(
         }
         catch (Exception error) when (error is FormatException or OverflowException or ArgumentOutOfRangeException)
         {
-            return Task.FromResult(Error(400, "invalid hub"));
+            return Error(400, "invalid hub");
         }
-        if (hub <= 0) return Task.FromResult(Error(400, "invalid hub"));
-        if (readWorkforce?.Invoke(hub) is not { } view) return Task.FromResult(Error(404, "hub not found"));
+        if (hub <= 0) return Error(400, "invalid hub");
+        if (!diagnostic)
+        {
+            var access = await execute(new(SovHubAction.ReadResources, request.CharacterId.Value, hub, [], [], 0, 0), token);
+            if (access.Status != 200)
+                return Error(access.Status, access.Error);
+        }
+        if (readWorkforce?.Invoke(hub) is not { } view) return Error(404, "hub not found");
         var mode = new ProtoWriter();
         if (view.Mode == "import")
         {
@@ -115,7 +124,7 @@ internal sealed class SovHubGateway(
         var response = new ProtoWriter();
         response.Message(1, mode.ToArray());
         var type = WorkforceApi + (state ? "GetStateResponse" : "GetConfigurationResponse");
-        return Task.FromResult(new GatewayAnswer(200, "", type, response.ToArray()));
+        return new GatewayAnswer(200, "", type, response.ToArray());
     };
 
     private GatewayHandler Handle(SovHubAction action, string responseType) => async (request, token) =>

@@ -717,6 +717,7 @@ fn abyssal_rebind_combat_death_loot_return_cleanup_retires_only_scene_projectile
         is_empty: false,
         loot_fleet_id: 0,
         anchor: crate::link::ContainerAnchor::Unspecified,
+        persistent: false,
     };
     let loot_request = Message::EnsureAbyssalLootContainer {
         request_id: 9,
@@ -803,6 +804,7 @@ fn abyssal_confirmed_loot_upsert_preserves_live_state_and_does_not_resurrect_rem
         is_empty: false,
         loot_fleet_id: 0,
         anchor: crate::link::ContainerAnchor::Unspecified,
+        persistent: false,
     };
     let request = Message::EnsureAbyssalLootContainer {
         request_id: 1,
@@ -3432,7 +3434,25 @@ fn wreck_placement(system: i32, id: i64, at: [f64; 3]) -> Message {
         is_empty: false,
         loot_fleet_id: 0,
         anchor: crate::link::ContainerAnchor::Unspecified,
+        persistent: false,
     }))
+}
+
+#[test]
+fn persistent_structure_drops_survive_the_wreck_lifetime() {
+    let mut sim = undocked();
+    let scene = SceneKey::solar_system(SYSTEM);
+    let id = 8_900_101_111;
+    let mut placement = wreck_placement(SYSTEM, id, [100.0, 200.0, 300.0]);
+    if let Message::PlaceWreck(ref mut wreck) = placement {
+        wreck.persistent = true;
+    } else {
+        panic!("expected wreck placement");
+    }
+    assert_eq!(Message::decode(&placement.payload()).unwrap(), placement);
+    sim.handle(placement, NOON).unwrap();
+    sim.scenes.get_mut(&scene).unwrap().expire_wrecks(NOON + crate::wreck::WRECK_LIFETIME + SECOND);
+    assert_eq!(sim.scenes[&scene].wreck(id).unwrap().expires_at, i64::MAX);
 }
 
 #[test]

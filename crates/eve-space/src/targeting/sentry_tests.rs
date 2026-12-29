@@ -45,7 +45,7 @@ fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
         },
         now,
     );
-    scene.batteries.get_mut(&BATTERY).unwrap().shot = Some((5000.0, 40.0));
+    scene.batteries.get_mut(&BATTERY).unwrap().shot = Some((5000.0, [10.0, 20.0, 30.0, 40.0]));
     scene.set_sentry_policy(policy(None, None));
     let mut attacker = pilot(ship_id(B), 0.0);
     attacker.retaliate_until = now + 210 * SECOND;
@@ -53,7 +53,8 @@ fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
     let first = settle_twice(&mut scene, now);
     let at = now + 200 * SECOND;
     let left = scene.pilots[&B].ship.health.state_at(at).shield;
-    assert!(left < 1.0);
+    // The target fixture has 220 shield and resonances [0, 0.8, 0.6, 0.5]: this hit removes 54 points.
+    assert!((left - 166.0 / 220.0).abs() < 0.000001);
     assert_eq!(scene.pilots[&A].ship.health.state_at(at).shield, 1.0);
     assert!(first.iter().any(|out| matches!(out, Out::Notify { session: B, name: "OnDamageMessage", .. })));
     scene.settle_batteries(at + SECOND);

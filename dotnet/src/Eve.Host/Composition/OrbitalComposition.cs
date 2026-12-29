@@ -50,6 +50,10 @@ internal sealed partial class CharacterServicesComposition
             SaveSkyhookRecordAsync, NotifyOrbitalAsync)
         {
             DeploymentGate = orbitalDeploymentGate,
+            SovereigntyGate = sovereigntyWriteGate,
+            StageProductionAsync = (connection, transaction, before, after, at, token) =>
+                (skyhookAccounting ?? throw new InvalidOperationException("Sovereignty hub accounting is unavailable."))
+                    .StageSkyhookProductionAsync(connection, transaction, before, after, at, token),
             OnliningMs = Milliseconds("EVE_SKYHOOK_ACTIVATION_SECONDS", 1_800),
             Reagents = reagentDefinitions,
             Timers = foundations.LocalTimers,

@@ -6,6 +6,8 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private PersistenceSovHubGateway? skyhookAccounting;
+
     private async Task<SovHubGateway> CreateSovHubGatewayAsync()
     {
         var definitions = await PersistenceSovHubGateway.LoadDefinitionsAsync(sde);
@@ -23,7 +25,8 @@ internal sealed partial class CharacterServicesComposition
                     return;
                 foreach (var change in changes)
                     ShipNotifications.SendItemChange(session, change, item => StructureFuelBayNotifications.RowOf(item, dogma));
-            }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId));
+            }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId), foundations.Events);
+        skyhookAccounting = persistence;
         if (definitions.Count != 0)
         {
             await persistence.InitializeFuelAccountingAsync();
@@ -58,7 +61,8 @@ internal sealed partial class CharacterServicesComposition
         return new SovHubGateway(definitions, persistence.ExecuteAsync,
             (account, character) => characterSessions.Of(character) is { } session && session.UserId == account &&
                 Eve.Services.GameMasterRoles.Has(session, Eve.Services.GameMasterRoles.Programmer),
-            persistence.ReadWorkforce);
+            persistence.ReadWorkforce,
+            (account, character) => characterSessions.Of(character) is { } session && !session.IsClosed && session.UserId == account);
     }
 
     private async ValueTask<bool> HasHubFuelAccessAsync(long character, long corporation, long? group, CancellationToken token)

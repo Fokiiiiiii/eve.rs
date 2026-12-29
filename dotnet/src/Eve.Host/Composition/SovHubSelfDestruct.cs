@@ -20,7 +20,8 @@ internal sealed class SovHubSelfDestruct(
     NpgsqlDataSource source, CorporationStore corporations, PgItemStore items, StructureStore structures,
     PersistenceStore store, OwnerSession owner, GameStoreCache cache, SemaphoreSlim sovereigntyGate,
     DurableScheduler scheduler, EventBus events, ISimulation sim, SpaceSessions space,
-    StructureDestructionLootAuthority loot, StructureTimers? timers = null, EntosisCaptureService? entosis = null)
+    StructureDestructionLootAuthority loot, StructureTimers? timers = null, EntosisCaptureService? entosis = null,
+    Func<PersistenceSovHubGateway?>? hubGateway = null)
 {
     internal const string JobKind = "sovereignty.hub.self-destruct";
     internal const string ChangedTopic = "sovereignty.hub.self-destruct-changed";
@@ -158,8 +159,8 @@ internal sealed class SovHubSelfDestruct(
                 return;
 
             var hub = await LockRowAsync(connection, transaction, Hubs, Key(itemId), token);
-            var record = await structures.GetAsync(connection, transaction, itemId, true, token);
             var item = await items.LockAndGetAsync(connection, transaction, itemId, token);
+            var record = await structures.GetAsync(connection, transaction, itemId, true, token);
             if (corporation is not { IsNpc: false, Deleted: false } || corporation.AllianceId != allianceId ||
                 !IsCurrentHub(system, systemId, itemId, corporationId, allianceId) ||
                 !IsLive(hub, record, item, systemId, itemId, corporationId, allianceId))
@@ -176,6 +177,10 @@ internal sealed class SovHubSelfDestruct(
                 item?.CustomName ?? "", "", 0, new JsonObject(), 0);
             if (record is not null && timers?.ReleaseHeldItemsAsync is { } release)
                 await release(connection, transaction, live, token);
+            var accounting = hubGateway?.Invoke();
+            if (accounting is null && system!["hubUpgradeConfiguration"] is JsonArray { Count: > 0 })
+                throw new InvalidOperationException("Sovereignty hub fuel accounting is unavailable.");
+            accounting?.ReadView(itemId, systemId, system!, timer.DueMs);
             var recovered = PersistenceSovHubGateway.RollDestructionLoot(system!, hub, timer.Generation);
             var drop = await loot.CompleteSovereigntyHubAsync(connection, transaction, live, recovered, token);
             if (record is not null)

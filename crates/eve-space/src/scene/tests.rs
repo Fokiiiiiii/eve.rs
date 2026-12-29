@@ -4422,6 +4422,37 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
 }
 
 #[test]
+fn skyhook_partial_damage_is_checkpointed_and_restored_in_each_vulnerable_layer() {
+    for (state, expected) in [(210, (0.9, 1.0, 1.0)), (212, (0.0, 0.8, 1.0)), (214, (0.0, 0.0, 0.666667))] {
+        let mut original = scene();
+        let mut placement = reinforced_once_placement(&original, 4_736, 81_080);
+        placement.status.state = state;
+        original.place_structure(placement.clone(), NOON);
+        let at = NOON + SECOND;
+        let (out, _) = original.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], at, 7);
+        let checkpoint = out
+            .iter()
+            .find_map(|event| match event {
+                Out::StructureDamaged { checkpoint: Some(saved), .. } => Some(*saved),
+                _ => None,
+            })
+            .expect("the hit carries its checkpoint");
+        let damaged = original.structure_health[&STRUCTURE].state_at(at);
+        assert!((damaged.shield - expected.0).abs() < 0.000001);
+        assert!((damaged.armor - expected.1).abs() < 0.000001);
+        assert!((damaged.structure - expected.2).abs() < 0.000001);
+        let mut restored = scene();
+        placement.checkpoint = Some(checkpoint);
+        restored.place_structure(placement, at);
+        let after = restored.structure_health[&STRUCTURE].state_at(at);
+        assert_eq!(
+            (after.shield, after.armor, after.structure),
+            (damaged.shield, damaged.armor, damaged.structure)
+        );
+    }
+}
+
+#[test]
 fn a_skyhook_is_reinforced_when_its_shield_is_empty_and_can_be_shot_afterwards() {
     let mut scene = scene();
     let placement = reinforced_once_placement(&scene, 4_736, 81_080);
@@ -4781,6 +4812,42 @@ fn a_moon_chunk_without_a_drill_is_placed_and_never_plays_a_drill_effect() {
     stasis.phase_started_filetime = NOON + 3 * SECOND;
     let updated = scene.upsert_moon_chunk(stasis, NOON + 4 * SECOND);
     assert!(updated.iter().all(|out| !action_names(out).contains(&"OnSpecialFX".to_string())));
+}
+
+#[test]
+fn upwell_reinforcement_rejects_damage_after_restore_and_vulnerability_allows_it() {
+    for state in [111, 113] {
+        let mut sim = scene();
+        let mut placement = structure_placement(&sim, NOON);
+        placement.status.state = state;
+        sim.place_structure(placement.clone(), NOON);
+        let initial = sim.structure_health[&STRUCTURE].state_at(NOON);
+        for at in [NOON, NOON + SECOND] {
+            let (events, applied) = sim.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], at, 7);
+            assert!(events.is_empty());
+            assert!(applied.is_none());
+            let condition = sim.structure_health[&STRUCTURE].state_at(at);
+            assert_eq!(condition.shield, initial.shield);
+            assert_eq!(condition.armor, initial.armor);
+            assert_eq!(condition.structure, initial.structure);
+        }
+        let mut restored = scene();
+        restored.place_structure(placement, NOON + 2 * SECOND);
+        let (_, applied) =
+            restored.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], NOON + 2 * SECOND, 7);
+        assert!(applied.is_none());
+        restored.set_structure_state(
+            STRUCTURE,
+            crate::world::StructureStatus {
+                state: if state == 111 { 112 } else { 114 },
+                ..Default::default()
+            },
+            NOON + 3 * SECOND,
+        );
+        let (_, applied) =
+            restored.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], NOON + 3 * SECOND, 7);
+        assert!(applied.is_some_and(|amount| amount > 0.0));
+    }
 }
 
 #[test]

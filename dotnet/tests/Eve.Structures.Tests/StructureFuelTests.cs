@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using static Eve.Structures.StructureFuel;
 
 namespace Eve.Structures.Tests;
@@ -103,6 +104,42 @@ public class StructureFuelTests
             return await fuel.EstimateExpiriesAsync(connection, transaction, types, stock, CancellationToken.None);
         });
         Assert.Equal(next + HourMs, expiries[Structure]);
+    }
+
+    [PgFact]
+    public async Task Imported_online_service_gets_a_fuel_job_and_recovers_it_after_restart()
+    {
+        await using var rig = await Rig.Create();
+        var bay = new FakeBay { Stock = { [Structure] = 4 } };
+        var fuel = Fuel(rig, bay);
+        var importedAt = rig.Now;
+        var legacy = new JsonObject
+        {
+            ["1001"] = new JsonObject
+            {
+                ["typeID"] = 35_832, ["solarSystemID"] = 30_000_142, ["ownerCorpID"] = 98_000_001,
+                ["state"] = StructureState.ShieldVulnerable, ["upkeepState"] = UpkeepState.FullPower,
+                ["services"] = new JsonObject { [StructureServiceIds.Market.ToString()] = ServiceState.Online },
+            },
+        };
+        await rig.Commit((c, t) => rig.Store.ImportAsync(c, t, legacy, importedAt));
+        Assert.Null(await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"));
+        Assert.Equal(1, await rig.Commit((c, t) => fuel.EnsureScheduledAsync(c, t)));
+        Assert.Equal(0, await rig.Commit((c, t) => fuel.EnsureScheduledAsync(c, t)));
+        Assert.Equal(importedAt + 3_600_000, (await rig.Scheduler.FindAsync(JobKind, $"structure:{Structure}"))!.RunAtMs);
+
+        rig.Now = importedAt + 3_600_000;
+        await rig.Tick();
+        Assert.Equal(2, bay.Stock[Structure]);
+        await rig.Restart();
+        fuel = Fuel(rig, bay);
+        Assert.Equal(0, await rig.Commit((c, t) => fuel.EnsureScheduledAsync(c, t)));
+        rig.Now += 3_600_000;
+        await rig.Tick();
+        Assert.Equal(0, bay.Stock[Structure]);
+        rig.Now += 3_600_000;
+        await rig.Tick();
+        Assert.Equal(ServiceState.Offline, (await Services(rig, Structure))[StructureServiceIds.Market]);
     }
 
     [PgFact]

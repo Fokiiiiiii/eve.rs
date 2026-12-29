@@ -10,8 +10,8 @@ use crate::link::{StructureAttack, StructurePlacement};
 use crate::payload;
 use crate::world::{
     ARMOR_REINFORCE, ARMOR_VULNERABLE, Body, BodyKind, DEPLOYABLE_CATEGORY, Detail, HULL_VULNERABLE,
-    MERCENARY_DEN_GROUP, MOBILE_DEPOT_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, SKYHOOK_SILO_TYPE,
-    STRUCTURE_CATEGORY, StructureStatus, reinforced_once,
+    MERCENARY_DEN_GROUP, MOBILE_DEPOT_GROUP, ORBITAL_CATEGORY, SHIELD_VULNERABLE, SKYHOOK_GROUP,
+    SKYHOOK_SILO_TYPE, STRUCTURE_CATEGORY, StructureStatus, reinforced_once,
 };
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
@@ -616,6 +616,14 @@ impl Scene {
         {
             return (Vec::new(), None);
         }
+        if body.category_id == STRUCTURE_CATEGORY
+            && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
+            && reinforced_state.is_none()
+            && !matches!(&body.detail, Detail::Structure { status, .. }
+                if matches!(status.state, 102 | 110 | 112 | 114 | 115 | 116))
+        {
+            return (Vec::new(), None);
+        }
         let Some(health) = self.structure_health.get_mut(&structure_id) else { return (Vec::new(), None) };
         if silo && health.state_at(now).shield <= 0.0 {
             return (Vec::new(), None);
@@ -631,10 +639,11 @@ impl Scene {
         };
         let durable_state = match &body.detail {
             Detail::Structure { status, .. }
-                if body.category_id == STRUCTURE_CATEGORY
-                    && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
-                    && reinforced_state.is_none()
-                    && !silo =>
+                if (body.group_id == SKYHOOK_GROUP && !silo)
+                    || (body.category_id == STRUCTURE_CATEGORY
+                        && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
+                        && reinforced_state.is_none()
+                        && !silo) =>
             {
                 Some(status.state)
             }

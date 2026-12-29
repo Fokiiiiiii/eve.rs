@@ -1291,7 +1291,7 @@ public sealed record SimRespawn(ulong SessionId, SimShip Ship, IReadOnlyList<dou
 /// </summary>
 public sealed record SimPlaceWreck(
     SimSceneKey Scene, long WreckId, int GroupId, SimWreckKind Kind, IReadOnlyList<double> Position, IReadOnlyList<double> Direction, double Radius, long LauncherId, SimCredit Credit,
-    bool IsEmpty, long LootFleetId = 0, SimContainerAnchor Anchor = SimContainerAnchor.Unspecified) : SimMessage;
+    bool IsEmpty, long LootFleetId = 0, SimContainerAnchor Anchor = SimContainerAnchor.Unspecified, bool Persistent = false) : SimMessage;
 
 public enum SimContainerAnchor : byte
 {
@@ -1356,7 +1356,8 @@ public sealed record SimShipForceFieldPassword(ulong SessionId, long TowerId, in
 public sealed record SimSentryPolicy(long TowerId, int SolarSystemId, bool Online, double? Standing, double? SecurityStatus, bool War, bool HighSecurity,
     long OwnerCorporationId, long OwnerAllianceId) : SimMessage;
 /// <summary>The host binds a battery to a tower's sentry policy; a tower id of 0 unbinds it (protocol 106). No answer.</summary>
-public sealed record SimSentryBattery(long BatteryId, int SolarSystemId, long TowerId, double CycleMs = 0, double Damage = 0) : SimMessage;
+public sealed record SimSentryBattery(long BatteryId, int SolarSystemId, long TowerId, double CycleMs = 0, double Damage = 0,
+    IReadOnlyList<double>? DamageComponents = null) : SimMessage;
 /// <summary>What the host knows of a pilot's ship toward a tower's policy (protocol 106); a ship id of 0 forgets every pilot of the tower. No answer.</summary>
 public sealed record SimSentryPilot(long TowerId, int SolarSystemId, long ShipId, long CorporationId, long AllianceId, double? SecurityStatus,
     double Standing, bool AtWar, long RetaliateUntil = 0) : SimMessage;

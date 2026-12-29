@@ -26,6 +26,7 @@ public sealed class StructureAnchorAuthority
 {
 
     public const string AnchoredTopic = "structure.anchored";
+    internal const int PlacementLockNamespace = 0x45565354;
 
     private const long DirectorRole = 1, StationManagerRole = 2048;
     private const long NpcCorporationFirst = 1_000_000, NpcCorporationLimit = 2_000_000;
@@ -186,6 +187,12 @@ public sealed class StructureAnchorAuthority
         if (Distance(x, y, z, shipAt.X, shipAt.Y, shipAt.Z) > MaximumDistanceFromShipM)
         {
             throw Notice("That structure is too far away to deploy.");
+        }
+        await using (var placementLock = new NpgsqlCommand("SELECT pg_advisory_xact_lock($1, $2)", connection, transaction))
+        {
+            placementLock.Parameters.AddWithValue(PlacementLockNamespace);
+            placementLock.Parameters.AddWithValue(systemId);
+            await placementLock.ExecuteNonQueryAsync(cancellationToken);
         }
         await RequireFreeSpaceAsync(connection, transaction, systemId, item.TypeId, x, y, z, cancellationToken);
         if (await IsTradeHubAsync(connection, transaction, systemId, cancellationToken))

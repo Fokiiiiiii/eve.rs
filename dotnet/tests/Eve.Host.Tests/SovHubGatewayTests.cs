@@ -11,6 +11,40 @@ namespace Eve.Host.Tests;
 public sealed class SovHubGatewayTests
 {
     [Fact]
+    public async Task Workforce_state_requires_an_authenticated_member_with_hub_access()
+    {
+        const string type = "eve_public.sovereignty.hub.workforce.api.GetStateRequest";
+        var checks = new List<SovHubCommand>();
+        var handlers = new SovHubGateway(new Dictionary<int, SovHubUpgradeDefinition>(), (command, _) =>
+        {
+            checks.Add(command);
+            return Task.FromResult(command.HubId == 7
+                ? new SovHubResult(200)
+                : new SovHubResult(403, "sovereignty hub access denied"));
+        }, readWorkforce: hub => hub == 7
+            ? new SovWorkforce("export", 42, 300, true, 125, new Dictionary<long, ulong>())
+            : null,
+            mayReadAccount: (account, character) => account == 1 && character == 42).Handlers();
+
+        Task<GatewayAnswer> Read(long account, long hub) => handlers[type](
+            new GatewayRequest([], type, Identifier(1, hub), 42) { AuthenticatedAccountId = account }, CancellationToken.None);
+        var accepted = await Read(1, 7);
+        Assert.Equal(200u, accepted.StatusCode);
+        Assert.Equal("eve_public.sovereignty.hub.workforce.api.GetStateResponse", accepted.ResponseTypeName);
+        var connected = Field(Field(Field(accepted.Payload, 1).Bytes, 3).Bytes, 5).Bytes;
+        Assert.Equal(125ul, Field(connected, 2).Scalar);
+        Assert.Equal(SovHubAction.ReadResources, Assert.Single(checks).Action);
+        const string configurationType = "eve_public.sovereignty.hub.workforce.api.GetConfigurationRequest";
+        var configuration = await handlers[configurationType](
+            new GatewayRequest([], configurationType, Identifier(1, 7), 42) { AuthenticatedAccountId = 1 }, CancellationToken.None);
+        Assert.Equal(200u, configuration.StatusCode);
+        Assert.Equal(300ul, Field(Field(Field(configuration.Payload, 1).Bytes, 3).Bytes, 2).Scalar);
+        Assert.Equal(403u, (await Read(2, 7)).StatusCode);
+        Assert.Equal(403u, (await Read(1, 8)).StatusCode);
+        Assert.Equal(3, checks.Count);
+    }
+
+    [Fact]
     public async Task Hub_gateway_uses_the_client_configuration_and_fuel_fields()
     {
         const long character = 90_000_001, hub = 10_200_002, source = 1_001_000_000_007;
@@ -131,6 +165,7 @@ public sealed class SovHubGatewayTests
         var suffix = Guid.NewGuid().ToString("N")[..10];
         var sovSchema = $"sov_hub_{suffix}";
         var inventorySchema = $"sov_items_{suffix}";
+        var eventsSchema = $"sov_events_{suffix}";
         const long character = 90_000_001, corporation = 98_000_001, hub = 10_200_002, system = 30_000_142;
         const long alliance = 98_000_002, peerHub = 10_200_005;
         const int peerSystem = (int)system + 1;
@@ -143,6 +178,18 @@ public sealed class SovHubGatewayTests
         {
             await PgItemStore.MigrateAsync(source, inventorySchema);
             await SovDevelopmentIndex.MigrateAsync(source, sovSchema);
+            await Eve.Events.EventBus.MigrateAsync(source, eventsSchema);
+            await Eve.Scheduler.DurableScheduler.MigrateAsync(source, eventsSchema);
+            await using var scheduler = new Eve.Scheduler.DurableScheduler(source, () => now, null, eventsSchema);
+            var bus = new Eve.Events.EventBus(source, scheduler, null, eventsSchema);
+            var suppressionChanges = new List<(long System, bool Online)>();
+            bus.Subscribe("test.suppression", [PersistenceSovHubGateway.CynoSuppressionChangedTopic], (context, _) =>
+            {
+                var change = context.Event.Payload<PersistenceSovHubGateway.CynoSuppressionChanged>()!;
+                suppressionChanges.Add((change.SolarSystemId, change.Online));
+                return Task.CompletedTask;
+            }, startAt: Eve.Events.StartAt.Beginning);
+            await bus.PumpAsync();
             var items = new PgItemStore(source, inventorySchema);
             await using var store = new PersistenceStore(source, sovSchema);
             await store.EnsureSchemaAsync();
@@ -199,7 +246,7 @@ public sealed class SovHubGatewayTests
                 (_, _, _, _) => ValueTask.FromResult(false),
                 (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
                 (_, changed) => changes.AddRange(changed),
-                denWorkforceOf: id => MercenaryDenRules.WorkforceBySkyhook(dens.All, id, now));
+                denWorkforceOf: id => MercenaryDenRules.WorkforceBySkyhook(dens.All, id, now), events: bus);
             SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, Hubs(snapshot).ExecuteAsync);
             var handlers = Gateway(cache).Handlers();
 
@@ -220,6 +267,16 @@ public sealed class SovHubGatewayTests
             var reorder = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
                 Join(Configuration(firstType, false), Configuration(secondType, true), Identifier(3, hub)));
             Assert.Equal(new long[] { firstType, secondType }, UpgradeTypes(reorder));
+            await bus.PumpAsync();
+            Assert.Equal([(system, true)], suppressionChanges);
+            Assert.Equal(200u, (await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Configuration(firstType, false), Configuration(secondType, false), Identifier(3, hub)))).StatusCode);
+            await bus.PumpAsync();
+            Assert.Equal([(system, true), (system, false)], suppressionChanges);
+            Assert.Equal(200u, (await Send(handlers, "upgrade.api.ProcessConfiguration", character,
+                Join(Configuration(firstType, false), Configuration(secondType, true), Identifier(3, hub)))).StatusCode);
+            await bus.PumpAsync();
+            Assert.Equal([(system, true), (system, false), (system, true)], suppressionChanges);
             var deposit = Join(Identifier(1, fuel), Varint(2, 15), Identifier(3, hub));
             Assert.Equal(403u, (await Send(handlers, "fuel.api.Add", character + 1, deposit)).StatusCode);
             Assert.Equal(400u, (await Send(handlers, "fuel.api.Add", character,
@@ -327,7 +384,7 @@ public sealed class SovHubGatewayTests
         finally
         {
             await using var connection = await source.OpenConnectionAsync();
-            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {sovSchema} CASCADE; DROP SCHEMA IF EXISTS {inventorySchema} CASCADE", connection);
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {sovSchema} CASCADE; DROP SCHEMA IF EXISTS {inventorySchema} CASCADE; DROP SCHEMA IF EXISTS {eventsSchema} CASCADE", connection);
             await command.ExecuteNonQueryAsync();
         }
     }

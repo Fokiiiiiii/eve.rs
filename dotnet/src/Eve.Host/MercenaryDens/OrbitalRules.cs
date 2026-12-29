@@ -27,6 +27,7 @@ public sealed record Skyhook(
     /// <summary>The state whose attack the owner was told of: one notice for each layer.</summary>
     public int AttackToldState { get; init; }
 
+    public Eve.Space.SimStructureCheckpoint? DamageCheckpoint { get; init; }
     public SkyhookReagentStock? ReagentStock { get; init; }
     public SkyhookSilo? Silo { get; init; }
     public bool? ProductionPaused { get; init; }
@@ -64,8 +65,9 @@ public static class SkyhookRules
         (OrbitalState.ShieldVulnerable, 1) => hook with
         {
             State = OrbitalState.ArmorReinforce, TimerStartMs = nowMs, TimerEndMs = ExitAt(nowMs, exitHour, roll), QuietSinceMs = nowMs,
+            DamageCheckpoint = null,
         },
-        (OrbitalState.ArmorVulnerable, 2) => hook with { State = OrbitalState.HullVulnerable, QuietSinceMs = nowMs },
+        (OrbitalState.ArmorVulnerable, 2) => hook with { State = OrbitalState.HullVulnerable, QuietSinceMs = nowMs, DamageCheckpoint = null },
         (OrbitalState.ShieldVulnerable or OrbitalState.ArmorVulnerable or OrbitalState.HullVulnerable, _) => hook with { QuietSinceMs = nowMs },
         _ => hook,
     };
@@ -74,11 +76,11 @@ public static class SkyhookRules
     public static Skyhook Advance(Skyhook hook, long nowMs)
     {
         if (hook.State == OrbitalState.Offline)
-            return hook.OnlineAtMs <= nowMs ? hook with { State = OrbitalState.ShieldVulnerable } : hook;
+            return hook.OnlineAtMs <= nowMs ? hook with { State = OrbitalState.ShieldVulnerable, DamageCheckpoint = null } : hook;
         if (hook.State == OrbitalState.ArmorReinforce && hook.TimerEndMs <= nowMs)
-            hook = hook with { State = OrbitalState.ArmorVulnerable, QuietSinceMs = hook.TimerEndMs, TimerStartMs = 0, TimerEndMs = 0 };
+            hook = hook with { State = OrbitalState.ArmorVulnerable, QuietSinceMs = hook.TimerEndMs, TimerStartMs = 0, TimerEndMs = 0, DamageCheckpoint = null };
         return hook.State is OrbitalState.ArmorVulnerable or OrbitalState.HullVulnerable && hook.QuietSinceMs + RepairMs <= nowMs
-            ? hook with { State = OrbitalState.ShieldVulnerable, AttackToldState = 0 }
+            ? hook with { State = OrbitalState.ShieldVulnerable, AttackToldState = 0, DamageCheckpoint = null }
             : hook;
     }
 }

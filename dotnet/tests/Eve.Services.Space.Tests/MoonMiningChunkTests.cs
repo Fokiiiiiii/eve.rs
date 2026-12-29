@@ -104,12 +104,31 @@ public sealed class MoonMiningChunkTests
         var extractionRow = Assert.IsType<MoonExtraction>(started);
         Assert.Equal(extractionRow.StartMs * 10_000 + 116_444_736_000_000_000L, tractor.PhaseStartedFileTime);
 
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var advanced = await extractions.AdminAdvanceAsync(connection, transaction, StructureId, "mid");
+            Assert.Equal(MoonExtractions.AdvanceOutcome.Advanced, advanced.Outcome);
+            extractionRow = Assert.IsType<MoonExtraction>(advanced.Extraction);
+            await transaction.CommitAsync();
+        }
+        var projectionCount = rig.Sim.Heard.OfType<SimUpsertMoonChunk>().Count();
+        await rig.Events.PumpAsync();
+        Assert.Equal(projectionCount + 1, rig.Sim.Heard.OfType<SimUpsertMoonChunk>().Count());
+        var midpoint = rig.Sim.Heard.OfType<SimUpsertMoonChunk>().Last();
+        Assert.Equal(tractor.ChunkId, midpoint.ChunkId);
+        await chunks.RestoreAsync(SolarSystemId);
+        var midpointRestored = rig.Sim.Heard.OfType<SimUpsertMoonChunk>().Last();
+        Assert.Equal(midpoint.Position, midpointRestored.Position);
+
         rig.Now = extractionRow.ChunkAvailableMs;
         await rig.Scheduler.RunDueAsync();
         await rig.Events.PumpAsync();
         var stasis = rig.Sim.Heard.OfType<SimUpsertMoonChunk>().Last();
         Assert.Equal(tractor.ChunkId, stasis.ChunkId);
         Assert.Equal("stasis_phase", stasis.Phase);
+        for (var index = 0; index < midpoint.Position.Count; index++)
+            Assert.InRange(Math.Abs((tractor.Position[index] + stasis.Position[index]) / 2 - midpoint.Position[index]), 0, 0.001);
         Assert.Equal(extractionRow.ChunkAvailableMs * 10_000 + 116_444_736_000_000_000L, stasis.PhaseStartedFileTime);
         var arrivedChunk = await rig.SpaceItems.GetAsync(stasis.ChunkId);
         Assert.NotNull(arrivedChunk);

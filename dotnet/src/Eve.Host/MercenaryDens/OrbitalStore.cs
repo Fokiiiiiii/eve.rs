@@ -44,8 +44,7 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
         try
         {
             await using var connection = await source.OpenConnectionAsync(cancellationToken);
-            await Sql.ExecuteAsync(connection, null, Sql.In(schema, $"INSERT INTO {{schema}}.{table} (item_id, solar_system_id, data) VALUES ($1, $2, $3::jsonb)"),
-                cancellationToken, row.ItemId, row.SolarSystemId, JsonSerializer.Serialize(row, Json));
+            await InsertAsync(connection, null, row, cancellationToken);
             _all[row.ItemId] = row;
         }
         finally
@@ -53,6 +52,12 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
             _gate.Release();
         }
     }
+
+    internal Task InsertAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, T row, CancellationToken cancellationToken) =>
+        Sql.ExecuteAsync(connection, transaction, Sql.In(schema, $"INSERT INTO {{schema}}.{table} (item_id, solar_system_id, data) VALUES ($1, $2, $3::jsonb)"),
+            cancellationToken, row.ItemId, row.SolarSystemId, JsonSerializer.Serialize(row, Json));
+
+    internal void RememberCommitted(T row) => _all[row.ItemId] = row;
 
     /// <summary>
     /// Changes a row, with what else belongs to the change in the same transaction (<paramref name="with"/>; false there undoes it). Answers the row before and after, or null when there

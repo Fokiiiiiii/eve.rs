@@ -448,7 +448,22 @@ public sealed class StructureFuel
                 moduleCycles, cancellationToken);
     }
 
-    private async Task ScheduleNextHourAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
+    public async Task<int> EnsureScheduledAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
+    {
+        var jobs = new List<JobSpec>();
+        foreach (var record in await _store.ListAsync(connection, transaction, false, cancellationToken))
+        {
+            if (record.Snapshot.DestroyedMs > 0)
+                continue;
+            var id = record.Snapshot.StructureId;
+            var due = await NextHourAsync(connection, transaction, id, cancellationToken);
+            if (due > 0)
+                jobs.Add(new JobSpec(JobKind, due) { Key = $"structure:{id}", Payload = new HourJob(id) });
+        }
+        return await _scheduler.EnsureOneShotsAsync(connection, transaction, jobs, cancellationToken);
+    }
+
+    private async Task<long> NextHourAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
     {
         await _store.InitializeFuelCyclesAsync(connection, transaction, structureId, _scheduler.Now, cancellationToken);
         var record = await _store.GetAsync(connection, transaction, structureId, false, cancellationToken);
@@ -463,6 +478,12 @@ public sealed class StructureFuel
             .Where(time => time > 0)
             .DefaultIfEmpty(0)
             .Min();
+        return due;
+    }
+
+    private async Task ScheduleNextHourAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
+    {
+        var due = await NextHourAsync(connection, transaction, structureId, cancellationToken);
         if (due == 0)
         {
             await _scheduler.CancelAsync(connection, transaction, JobKind, $"structure:{structureId}", cancellationToken);

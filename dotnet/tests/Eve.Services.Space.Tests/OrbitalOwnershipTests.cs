@@ -404,8 +404,21 @@ public sealed class OrbitalOwnershipTests
         await cache.LoadAsync("sovereignty");
         var systemKey = SystemId.ToString(CultureInfo.InvariantCulture);
         var hubKey = hubId.ToString(CultureInfo.InvariantCulture);
+        const int suppressionUpgrade = 81_619;
+        var definitions = await PersistenceSovHubGateway.LoadDefinitionsAsync(new Eve.Sde.SdeReader(rig.Source));
+        var definition = definitions[suppressionUpgrade];
+        Assert.True(definition.HourlyFuel > 0);
+        Assert.True(definition.Power <= Eve.Services.Core.SovUpgradeBudget.FallbackStarPower);
+        Assert.True(definition.Workforce <= 8_860);
+        var fuelCheckpoint = rig.Now - 20 * 3_600_000;
+        var startingFuel = checked((long)definition.HourlyFuel * 10);
         Assert.True(cache.Write("sovereignty", null, new JsonObject
         {
+            ["skyhooks"] = new JsonObject
+            {
+                ["1"] = new JsonObject { ["itemID"] = 1, ["typeID"] = 81_080, ["solarSystemID"] = SystemId,
+                    ["productionActive"] = true, ["workforce"] = 8_860 },
+            },
             ["systems"] = new JsonObject
             {
                 [systemKey] = new JsonObject
@@ -413,7 +426,10 @@ public sealed class OrbitalOwnershipTests
                     ["infrastructureHubID"] = hubId, ["claimStructureID"] = hubId, ["solarSystemID"] = SystemId,
                     ["allianceID"] = alliance, ["corporationID"] = ownerCorp.Id,
                     ["currentData"] = new JsonArray(new JsonObject { ["infrastructureHubID"] = hubId }),
-                    ["hubReagents"] = new JsonObject { ["81143"] = 50_000 },
+                    ["hubReagents"] = new JsonObject { [definition.FuelTypeId.ToString(CultureInfo.InvariantCulture)] = startingFuel },
+                    ["hubReagentsSettledMs"] = fuelCheckpoint,
+                    ["hubStartupPaid"] = new JsonArray(JsonValue.Create(suppressionUpgrade)),
+                    ["hubUpgradeConfiguration"] = new JsonArray(new JsonObject { ["typeID"] = suppressionUpgrade, ["online"] = true }),
                     ["structures"] = new JsonArray(new JsonObject
                     {
                         ["itemID"] = hubId, ["typeID"] = hubType, ["ownerID"] = ownerCorp.Id,
@@ -533,9 +549,7 @@ public sealed class OrbitalOwnershipTests
         Assert.Null(await rig.Items.GetAsync(hubId));
         var containerId = destruction.UnanchorDrop!.FittingsContainerItemId;
         Assert.Equal(containerId, (await rig.Items.GetAsync(lootId))!.LocationId);
-        var fuel = Assert.Single(await rig.Items.InContainerAsync(containerId), item => item.TypeId == 81_143);
-        var seed = replay.RootElement.GetProperty("generation").GetGuid().ToString("N");
-        Assert.Equal(DeathOutcome.StackDropCounts(81_143, ItemFlags.Hangar, 50_000, seed).Dropped, fuel.Quantity);
+        Assert.DoesNotContain(await rig.Items.InContainerAsync(containerId), item => item.TypeId == definition.FuelTypeId);
         Assert.Empty(await entosis.LiveNodesAsync(SystemId, default));
         Assert.Empty(await restarted.ListAsync(EntosisCaptureService.NodeSpawnKind));
         var saved = await reopened.LoadTableAsync("sovereignty");
@@ -549,10 +563,15 @@ public sealed class OrbitalOwnershipTests
 
         SovHubSelfDestruct Register(GameStoreCache activeCache, Eve.Scheduler.DurableScheduler scheduler, Eve.Events.EventBus events)
         {
+            var accounting = new PersistenceSovHubGateway(rig.Source, store, storeOwner, activeCache, gate, rig.Items,
+                definitions, new Eve.Universe.StargateGraph([]), () => rig.Now,
+                (_, _) => ValueTask.FromResult((0L, 0L)), (_, _, _, _) => ValueTask.FromResult(false),
+                (_, _, _, _) => Task.FromResult(0L), (_, _) => { });
             var provider = new SovHubSelfDestruct(rig.Source, corporations, rig.Items, structures, store, storeOwner,
                 activeCache, gate, scheduler, events, rig.Sim, rig.Space, loot, entosis:
                 new EntosisCaptureService(rig.Source, scheduler, () => rig.Now,
-                    (_, _) => Task.FromResult<EntosisHubReading?>(null), schema: entosisSchema, events: events));
+                    (_, _) => Task.FromResult<EntosisHubReading?>(null), schema: entosisSchema, events: events),
+                hubGateway: () => accounting);
             provider.Register();
             rig.Beyonce.SetStructureSelfDestructAsync = provider.ChangeAsync;
             return provider;

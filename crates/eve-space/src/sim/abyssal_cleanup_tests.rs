@@ -14,6 +14,7 @@ fn loot(scene: SceneKey, id: i64) -> crate::link::WreckPlacement {
         is_empty: false,
         loot_fleet_id: 0,
         anchor: crate::link::ContainerAnchor::Unspecified,
+        persistent: false,
     }
 }
 

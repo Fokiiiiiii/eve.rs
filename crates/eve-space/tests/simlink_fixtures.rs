@@ -1836,6 +1836,7 @@ fn message_of(case: &Value) -> Message {
                 Some(4) => eve_space::link::ContainerAnchor::Unanchoring,
                 other => panic!("invalid container anchor in fixture: {other:?}"),
             },
+            persistent: case["persistent"].as_bool().unwrap_or(false),
         })),
         "PlaceContainer" => Message::PlaceContainer(Box::new(ContainerPlacement {
             session_id: session_id(),

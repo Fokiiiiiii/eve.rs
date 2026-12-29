@@ -165,8 +165,8 @@ public sealed class StructureUnanchorDropAuthority(
         return radius;
     }
 
-    private static bool IsRigFlag(int flag) => flag is >= 92 and <= 99;
+    internal static bool IsRigFlag(int flag) => flag is >= 92 and <= 99;
 
-    private static bool IsAttachedFlag(int flag) =>
+    internal static bool IsAttachedFlag(int flag) =>
         flag is >= 11 and <= 34 or >= 125 and <= 132 or >= 158 and <= 163 or >= 164 and <= 171 or StructureFuelBayFlag or ItemFlags.StructureDeed;
 }

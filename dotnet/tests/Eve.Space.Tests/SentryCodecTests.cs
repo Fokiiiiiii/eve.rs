@@ -34,6 +34,17 @@ public sealed class SentryCodecTests
     }
 
     [Fact]
+    public void Sentry_battery_roundtrips_individual_damage_components()
+    {
+        var sentry = new SimSentryBattery(1, 2, 3, 5000, 100, [10, 20, 30, 40]);
+        var decoded = Assert.IsType<SimSentryBattery>(SimCodec.Decode(SimCodec.Encode(sentry).AsMemory(4)));
+        Assert.Equal(100, decoded.Damage);
+        Assert.Equal(new double[] { 10, 20, 30, 40 }, decoded.DamageComponents);
+        var legacy = Assert.IsType<SimSentryBattery>(SimCodec.Decode(SimCodec.Encode(new SimSentryBattery(1, 2, 3, 5000, 100)).AsMemory(4)));
+        Assert.Null(legacy.DamageComponents);
+    }
+
+    [Fact]
     public void A_sentry_pilot_carries_its_standing_and_war_after_its_optional_security_status()
     {
         var pilot = new SimSentryPilot(1_050_000_099, 30_000_001, 1_790_646_377_000_016, 98_000_002, 0, -4.9, 0.0, true);

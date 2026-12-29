@@ -73,11 +73,13 @@ public sealed class OrbitalWorld(
     }
 
     /// <summary>Takes one of the item out of the ship's hold and into the system, for its owner. Answers the id of what is in space.</summary>
-    public async Task<long> DropAsync(ClientSession session, long itemId, long ownerId, CancellationToken cancellationToken)
+    public async Task<long> DropAsync(ClientSession session, long itemId, long ownerId, CancellationToken cancellationToken,
+        Func<NpgsqlConnection, NpgsqlTransaction, Item, Task>? persist = null, Action? committed = null)
     {
         var (character, ship, system) = Pilot(session);
-        if (await ships.DropDisruptorAsync(character, ship, itemId, system, cancellationToken, ownerId) is not { } dropped)
+        if (await ships.DropDisruptorAsync(character, ship, itemId, system, cancellationToken, ownerId, persist: persist) is not { } dropped)
             throw Refuse("That item is not in your ship's cargo hold.");
+        committed?.Invoke();
         foreach (var change in dropped.Changes)
             ShipNotifications.SendItemChange(session, change, RowOf);
         return dropped.Disruptor.Id;
@@ -95,7 +97,7 @@ public sealed class OrbitalWorld(
     /// <summary>Puts a body in space when a pilot is there to see it; whoever comes later brings it with the system.</summary>
     public async Task PlaceAsync(
         long itemId, int solarSystemId, int typeId, double[] position, long ownerId, long corporationId, long allianceId, long planetId, SimStructureStatus status,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, SimStructureCheckpoint? checkpoint = null)
     {
         if (!space.HasPilotsIn(solarSystemId))
             return;
@@ -106,7 +108,7 @@ public sealed class OrbitalWorld(
             itemId, solarSystemId, type.Name, typeId, type.GroupId, position, Attribute(RadiusAttribute), ownerId, (int)corporationId, (int)allianceId,
             new SimStructureHealth(Attribute(ShieldCapacity), Attribute(ArmorHitPoints, silo ? 1 : 0), Attribute(HullPoints, silo ? 1 : 0), [.. Resonances.Select(id => Math.Max(0, Attribute(id, 1)))],
                 silo ? 0 : Attribute(ShieldRechargeRate), [Attribute(ShieldDamageLimit), Attribute(ArmorDamageLimit), Attribute(HullDamageLimit)], [0, 0, 0]),
-            status, planetId), cancellationToken);
+            status, planetId, Checkpoint: checkpoint), cancellationToken);
     }
 
     /// <summary>Takes a destroyed orbital out of space with its item, and leaves its wreck.</summary>
@@ -162,6 +164,8 @@ public sealed class OrbitalWorld(
 public sealed class OrbitalHits
 {
     private readonly StructureDamagePersistence _writes = new();
+
+    public Task DrainAsync(long itemId) => _writes.DrainAsync(itemId);
 
     public OrbitalHits(ISimulation sim, Func<long, bool> mine, Func<SimStructureDamaged, Task> apply, Action<string> log) => sim.Received += message =>
     {

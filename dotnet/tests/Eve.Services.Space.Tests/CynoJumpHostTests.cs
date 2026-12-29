@@ -453,6 +453,67 @@ public class CynoJumpHostTests
         new PgJumpSpoolStore(rig.Source, rig.SpaceSchema), rig.Scheduler, Systems(), rig.Skills, rig.Source, rig.Space,
         rig.FleetStore, () => rig.Now, null, sessionOf);
 
+    [PgFact]
+    public async Task A_structure_beacon_bridge_rechecks_the_jammer_before_passenger_fuel()
+    {
+        using var localTimers = Rig.CooldownElapsedTimers();
+        await using var rig = await Rig.CreateAsync(localTimers: localTimers);
+        var (session, character, ship, _) = await JumperAsync(rig, fuel: 50_000, hull: Avatar,
+            fuelType: Helium, generator: PortalGenerator, strontium: 500);
+        await FleetOfAsync(rig, character.CharacterId);
+        var fleet = (await rig.FleetStore.FleetIdForCharacterAsync(character.CharacterId))!.Value;
+        var (passenger, member, _, bound) = await JumperAsync(rig, fuel: 0, hull: Ibis,
+            account: 2, name: nameof(CynoJumpHostTests), sessionId: 2);
+        var wing = await rig.FleetStore.CreateWingAsync(fleet, character.CharacterId);
+        var squad = await rig.FleetStore.CreateSquadAsync(fleet, character.CharacterId, wing);
+        Assert.True(await rig.FleetStore.InviteAsync(fleet, character.CharacterId, member.CharacterId,
+            wing, squad, Eve.Services.Space.FleetStore.Member));
+        Assert.NotNull(await rig.FleetStore.JoinAsync(fleet, member.CharacterId));
+
+        var bridge = Bridges(rig);
+        var online = true;
+        var jammerSince = rig.Now - Eve.Structures.StructureJammer.WarmupMs + 1_000;
+        bridge.StructureBeaconAsync = (_, _) => ValueTask.FromResult<StructureBeaconInfo?>(
+            new StructureBeaconInfo(PharoluxBeaconType, Destination, online));
+        rig.Space.CynoJammedAsync = (_, _) => ValueTask.FromResult(
+            Eve.Structures.StructureJammer.StateAt(jammerSince, rig.Now) == 0);
+        await bridge.OpenStructureAsync(session, StructureBeacon, PharoluxBeaconType, Destination, CancellationToken.None);
+        var initialFuel = await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium);
+
+        rig.Now += 1_000;
+        rig.Sim.Heard.Clear();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            bridge.JumpThroughAsync(passenger, ship, StructureBeacon, Destination, bound, CancellationToken.None));
+        Assert.Equal(initialFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+
+        online = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            bridge.JumpThroughAsync(passenger, ship, StructureBeacon, Destination, bound, CancellationToken.None));
+        Assert.Equal(initialFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+
+        online = true;
+        jammerSince = rig.Now - Eve.Structures.StructureJammer.WarmupMs + 1;
+        var checkedBeacon = false;
+        bridge.StructureBeaconAsync = (_, _) =>
+        {
+            if (checkedBeacon)
+                rig.Now++;
+            checkedBeacon = true;
+            return ValueTask.FromResult<StructureBeaconInfo?>(new StructureBeaconInfo(PharoluxBeaconType, Destination, true));
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            bridge.JumpThroughAsync(passenger, ship, StructureBeacon, Destination, bound, CancellationToken.None));
+        Assert.Equal(initialFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+
+        rig.Space.CynoJammedAsync = (_, _) => ValueTask.FromResult(false);
+        await bridge.JumpThroughAsync(passenger, ship, StructureBeacon, Destination, bound, CancellationToken.None);
+        Assert.True(await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium) < initialFuel);
+        Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+    }
+
     [PgTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]

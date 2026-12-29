@@ -111,22 +111,49 @@ public sealed partial class SkyhookService
 
     internal async Task<bool> SetProductionAsync(long itemId, bool active, CancellationToken cancellationToken)
     {
-        var changed = await _store.ChangeAsync(itemId, hook =>
+        var gate = _sources.SovereigntyGate;
+        var stage = _sources.StageProductionAsync;
+        if (stage is not null && gate is null)
+            throw new InvalidOperationException("Skyhook production requires the sovereignty write gate.");
+        if (gate is not null)
+            await gate.WaitAsync(cancellationToken);
+        (Skyhook Before, Skyhook After)? changed;
+        try
         {
-            if (!hook.Online || hook.Producing == active)
-                return hook;
-            var now = _world.Now;
-            var settled = ReagentSnapshot(hook, now);
-            return settled with
+            Skyhook? before = null;
+            Action? committed = null;
+            long at = 0;
+            changed = await _store.ChangeAsync(itemId, hook =>
             {
-                ProductionPaused = !active,
-                ReagentStock = settled.ReagentStock is { } stock && active ? stock with { CycleAtMs = now } : settled.ReagentStock,
-            };
-        }, cancellationToken: cancellationToken);
+                before = hook;
+                if (!hook.Online || hook.Producing == active)
+                    return hook;
+                at = _world.Now;
+                var settled = ReagentSnapshot(hook, at);
+                return settled with
+                {
+                    ProductionPaused = !active,
+                    ReagentStock = settled.ReagentStock is { } stock && active ? stock with { CycleAtMs = at } : settled.ReagentStock,
+                };
+            }, stage is null ? null : async (connection, transaction, after) =>
+            {
+                if (before is null || ReferenceEquals(before, after))
+                    return false;
+                committed = await stage(connection, transaction, before, after, at, cancellationToken);
+                return true;
+            }, cancellationToken);
+            if (changed is not null)
+                committed?.Invoke();
+        }
+        finally
+        {
+            gate?.Release();
+        }
         if (changed is not { } rows)
             return false;
 
         TellReagents(rows.After);
+        _sources.SystemChanged?.Invoke(rows.After.SolarSystemId);
         await UpdateWindowAsync(rows.After, cancellationToken);
         return true;
     }

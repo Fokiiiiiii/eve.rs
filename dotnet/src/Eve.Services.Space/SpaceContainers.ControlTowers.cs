@@ -222,7 +222,10 @@ public sealed partial class SpaceContainers
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not { Kind: ControlTowerKind } record)
+        var item = await _items.LockAndGetAsync(connection, transaction, towerId, cancellationToken);
+        if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not { Kind: ControlTowerKind } record ||
+            item is null || item.TypeId != record.TypeId || item.OwnerId != record.OwnerId ||
+            item.LocationId != record.SolarSystemId || item.Flag != CharacterShips.InSpaceFlag)
             throw Refuse("That control tower is not in space.");
         var state = await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken);
         await RequireTowerAccessUnderLockAsync(session, record, sight, requireConfigurationRole: false, operation: "anchor",
@@ -254,11 +257,16 @@ public sealed partial class SpaceContainers
             throw Refuse("A control tower must be anchored near a moon.");
         if (maximumDistance <= 0 || !double.IsFinite(nearest.Distance) || nearest.Distance > maximumDistance)
             throw Refuse("The control tower is too far from the nearest moon to anchor.");
-        foreach (var other in await _deployed.InSystemAsync(record.SolarSystemId, cancellationToken))
+        await using (var moonLock = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", connection, transaction))
+        {
+            moonLock.Parameters.AddWithValue($"eve.rs:control-tower-moon:{nearest.Moon.MoonId}");
+            await moonLock.ExecuteNonQueryAsync(cancellationToken);
+        }
+        foreach (var other in await _deployed.InSystemAsync(connection, transaction, record.SolarSystemId, cancellationToken))
         {
             if (other.DeployableId == towerId || other.Kind != ControlTowerKind || other.ActivateAtMs == NeverAnchored)
                 continue;
-            var otherState = await _deployed.TowerStateAsync(other.DeployableId, cancellationToken);
+            var otherState = await _deployed.TowerStateAsync(connection, transaction, other.DeployableId, cancellationToken);
             if (otherState is TowerUnanchored or TowerUnanchoring)
                 continue;
             if (NearestMoon(moons, other.Position)?.Moon.MoonId == nearest.Moon.MoonId)
@@ -1210,25 +1218,32 @@ public sealed partial class SpaceContainers
 
     private async Task UnanchorStarbaseModuleAsync(ClientSession session, DeployedRecord modulePreview, CancellationToken cancellationToken)
     {
-        if (_deployed is null || _source is null || modulePreview.ControlTowerId <= 0 ||
-            await _deployed.GetAsync(modulePreview.ControlTowerId, cancellationToken) is not { Kind: ControlTowerKind } towerPreview)
+        if (_deployed is null || _source is null || modulePreview.ControlTowerId <= 0)
             throw Refuse("That starbase structure is not associated with an available control tower.");
 
-        var sight = await PreflightControlTowerAccessAsync(session, towerPreview, requireAnchoringSkill: false, cancellationToken,
-            requireConfigurationRole: false, operation: "unanchor");
+        var towerPreview = await _deployed.GetAsync(modulePreview.ControlTowerId, cancellationToken);
+        if (towerPreview is not null && towerPreview.Kind != ControlTowerKind)
+            throw Refuse("That starbase structure is not associated with an available control tower.");
+        var orphaned = towerPreview is null;
+        var sight = await PreflightControlTowerAccessAsync(session, towerPreview ?? modulePreview, requireAnchoringSkill: false, cancellationToken,
+            requireConfigurationRole: orphaned, operation: "unanchor");
         if (await _space.PositionOfAsync(session, modulePreview.DeployableId, cancellationToken) is not { } position ||
-            position.SolarSystemId != towerPreview.SolarSystemId)
+            position.SolarSystemId != modulePreview.SolarSystemId)
             throw Refuse("The starbase structure is not visible in the current space scene.");
 
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        if (await _deployed.LockAndGetAsync(connection, transaction, towerPreview.DeployableId, cancellationToken) is not { Kind: ControlTowerKind } tower ||
+        var item = await _items.LockAndGetAsync(connection, transaction, modulePreview.DeployableId, cancellationToken);
+        var tower = await _deployed.LockAndGetAsync(connection, transaction, modulePreview.ControlTowerId, cancellationToken);
+        if ((tower is null) != orphaned || tower is not null && tower.Kind != ControlTowerKind ||
             await _deployed.LockAndGetAsync(connection, transaction, modulePreview.DeployableId, cancellationToken) is not { Kind: StarbaseModuleKind } module ||
-            module.ControlTowerId != tower.DeployableId || module.OwnerId != tower.OwnerId || module.CorporationId != tower.CorporationId ||
-            module.SolarSystemId != tower.SolarSystemId)
+            module.ControlTowerId != modulePreview.ControlTowerId || item is null || item.TypeId != module.TypeId ||
+            item.OwnerId != module.OwnerId || item.LocationId != module.SolarSystemId || item.Flag != CharacterShips.InSpaceFlag ||
+            tower is not null && (module.OwnerId != tower.OwnerId || module.CorporationId != tower.CorporationId ||
+                module.SolarSystemId != tower.SolarSystemId))
             throw Refuse("That starbase structure is not associated with an available control tower.");
 
-        await RequireTowerAccessUnderLockAsync(session, tower, sight, requireConfigurationRole: false, operation: "unanchor",
+        await RequireTowerAccessUnderLockAsync(session, tower ?? module, sight, requireConfigurationRole: orphaned, operation: "unanchor",
             connection, transaction, cancellationToken);
         var state = await _deployed.TowerStateAsync(connection, transaction, module.DeployableId, cancellationToken);
         if (state == TowerUnanchoring)
@@ -1285,13 +1300,13 @@ public sealed partial class SpaceContainers
             return;
         }
 
+        var hasItem = await _items.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not null;
         if (await _deployed.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not
                 { Kind: ControlTowerKind or StarbaseModuleKind } record ||
             await _deployed.TowerStateAsync(connection, transaction, towerId, cancellationToken) != TowerUnanchoring)
             return;
 
         var unanchored = record with { ControlTowerId = 0, ActivateAtMs = NeverAnchored };
-        var hasItem = await _items.LockAndGetAsync(connection, transaction, towerId, cancellationToken) is not null;
 
         if (record.Kind == ControlTowerKind)
         {

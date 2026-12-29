@@ -234,7 +234,10 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.JumpDrive = jumpDrive;
             var bridges = new Eve.Services.Space.SpaceBridges(
                 ships, modules, dogma, new Eve.Ships.PgDeployedStore(source, spaceSchema), new Eve.Ships.PgJumpFatigueStore(source, spaceSchema), spools, foundations.Scheduler, solarSystems, skills,
-                source, spaceSessions, fleetStore, now, message => Console.Error.WriteLine($"eve-host: jump bridge: {message}"), FleetSessionForCharacter);
+                source, spaceSessions, fleetStore, now, message => Console.Error.WriteLine($"eve-host: jump bridge: {message}"), FleetSessionForCharacter)
+            {
+                StructureBeaconAsync = StructureBeaconAsync,
+            };
             bridges.RegisterActivationRecovery();
             spaceSessions.Bridges = bridges;
             spaceSessions.Conduits = new Eve.Services.Space.SpaceConduits(

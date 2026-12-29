@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Host;
+using Eve.Host.Persistence.Structures;
 using Eve.Identity;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -557,9 +558,7 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
         if (includeDestroyed && !ejected)
             await RequeueDeliveredWrapsAsync(connection, transaction, structureId, ownerId, cancellationToken);
 
-        // Installed cores and delivered safety wraps do not go inside a new wrap.
-        var contents = (await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken))
-            .Where(item => item.LocationId != structureId || item.Flag != Eve.Inventory.ItemFlags.StructureDeed).ToArray();
+        var contents = (await LockItemTreeAsync(connection, transaction, structureId, ownerId, cancellationToken)).ToArray();
         contents = WithoutLockedTrees(contents, structureId, leaveLockedItems);
         var roots = contents.Where(i => i.LocationId == structureId && i.OwnerId == ownerId).ToArray();
         if (roots.Length == 0)
@@ -637,6 +636,8 @@ public sealed partial class PersistenceStructureAssetSafetyReadModel : Eve.Servi
             return item.Id;
         }
         var held = contents.Where(item => item.Flag == ItemFlags.AssetSafety
+            || item.LocationId == locationId &&
+                (StructureUnanchorDropAuthority.IsAttachedFlag(item.Flag) || StructureUnanchorDropAuthority.IsRigFlag(item.Flag))
             || leaveLockedItems && (item.BlueprintLocked || item.Flag == ItemFlags.RaffleEscrow)).Select(RootOf).ToHashSet();
         return held.Count == 0 ? contents : contents.Where(item => !held.Contains(RootOf(item))).ToArray();
     }

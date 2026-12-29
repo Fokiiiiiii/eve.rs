@@ -30,6 +30,25 @@ public sealed class MercenaryDenTests
         new(2, 85230, 30000021, 40, 11, 1, 140, 98, 0, [0, 0, 0], T0, 8_860, T0 + 6 * Hour) { ShieldAtMs = T0 };
 
     [Fact]
+    public async Task Damage_write_drain_waits_only_for_the_named_item()
+    {
+        var writes = new StructureDamagePersistence();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = writes.Enqueue(1, () =>
+        {
+            started.SetResult();
+            return release.Task;
+        });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(writes.DrainAsync(1).IsCompleted);
+        Assert.True(writes.DrainAsync(2).IsCompleted);
+        release.SetResult();
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(writes.DrainAsync(1).IsCompleted);
+    }
+
+    [Fact]
     public void A_skyhook_is_reinforced_once_and_repairs_itself_when_it_is_left_alone()
     {
         Assert.False(SkyhookRules.Advance(Hook(), T0 - 1).Online);
@@ -49,6 +68,9 @@ public sealed class MercenaryDenTests
         Assert.Equal(OrbitalState.HullVulnerable, hull.State);
         Assert.Same(hull, SkyhookRules.Advance(hull, hull.QuietSinceMs + SkyhookRules.RepairMs - 1));
         Assert.Equal(OrbitalState.ShieldVulnerable, SkyhookRules.Advance(hull, hull.QuietSinceMs + SkyhookRules.RepairMs).State);
+        var checkpoint = new SimStructureCheckpoint(OrbitalState.ShieldVulnerable, T0, new SimCondition(0, 0, 0.8, 1), 0, 0, 0);
+        Assert.Null(SkyhookRules.Hit(online with { DamageCheckpoint = checkpoint }, 1, T0, 12, 0.5).DamageCheckpoint);
+        Assert.Null(SkyhookRules.Advance(hull with { DamageCheckpoint = checkpoint }, hull.QuietSinceMs + SkyhookRules.RepairMs).DamageCheckpoint);
     }
 
     [Fact]
@@ -142,7 +164,7 @@ public sealed class MercenaryDenTests
     [PgFact]
     public async Task A_skyhook_and_a_den_live_from_the_hold_to_the_wreck()
     {
-        const int system = 30000021;
+        const int system = 30000021, peerSystem = system + 1;
         await using var rig = await Rig.CreateAsync();
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var (corporationSchema, sovereigntySchema) = ($"dc_{suffix}", $"ds_{suffix}");
@@ -185,14 +207,44 @@ public sealed class MercenaryDenTests
         var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
         var hookStore = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
         var denStore = new OrbitalStore<MercenaryDen>(rig.Source, sovereigntySchema, "mercenary_dens");
+        await using var projectionStore = new Eve.GameStore.PersistenceStore(rig.Source, sovereigntySchema);
+        await projectionStore.EnsureSchemaAsync();
+        await using var projectionOwner = await Eve.GameStore.OwnerSession.StartAsync(projectionStore, Eve.GameStore.PersistenceRoles.World, suffix);
+        await using var projectionCache = new Eve.GameStore.GameStoreCache(projectionStore, projectionOwner,
+            new Eve.GameStore.GameStoreCacheOptions { ProcessRole = Eve.GameStore.PersistenceRoles.World });
+        await projectionCache.LoadAsync("sovereignty");
+        Assert.True(projectionCache.Write("sovereignty", null, new JsonObject
+        {
+            ["skyhooks"] = new JsonObject(), ["systems"] = new JsonObject(),
+        }).Success);
+        await projectionCache.FlushTableAndWaitAsync("sovereignty");
+        using var sovereigntyGate = new SemaphoreSlim(1, 1);
+        var definitions = await PersistenceSovHubGateway.LoadDefinitionsAsync(new Eve.Sde.SdeReader(rig.Source));
+        var resourceChanges = new List<Eve.Host.PublicGateway.SovHubView>();
+        PersistenceSovHubGateway Accounting(Eve.GameStore.GameStoreCache snapshot) => new(rig.Source, projectionStore, projectionOwner, snapshot,
+            sovereigntyGate, rig.Items, definitions, new Eve.Universe.StargateGraph([(system, peerSystem)]), () => rig.Now,
+            (_, _) => ValueTask.FromResult((0L, 0L)), (_, _, _, _) => ValueTask.FromResult(false),
+            (_, _, _, _) => Task.FromResult(0L), (_, _) => { }, (_, _, view) => resourceChanges.Add(view), events: rig.Events);
+        var accounting = Accounting(projectionCache);
         var planet = new PlanetBody(40_001_415, 11, system, 6_000_000, 1, 1e11, 0, 0);
+        var failProduction = false;
         var skyhooks = new SkyhookService(hookStore, world, new SkyhookSources((_, _) => Task.FromResult<IReadOnlyList<PlanetBody>>([planet]), (_, _) => Task.FromResult(false),
             (_, _) => Task.FromResult<long?>(null), (_, _) => Task.FromResult(8_860L),
             (hook, destroyed, _) =>
             {
                 records.Add((hook.State, destroyed));
                 return Task.CompletedTask;
-            }, Notify));
+            }, Notify)
+        {
+            SovereigntyGate = sovereigntyGate,
+            StageProductionAsync = async (connection, transaction, before, after, at, token) =>
+            {
+                var committed = await accounting.StageSkyhookProductionAsync(connection, transaction, before, after, at, token);
+                if (failProduction)
+                    throw new InvalidOperationException();
+                return committed;
+            },
+        });
         var dens = new MercenaryDenService(denStore, world, skyhooks, new MercenaryDenSources(Operations,
             async (who, skill, token) =>
             {
@@ -214,7 +266,22 @@ public sealed class MercenaryDenTests
             await transaction.CommitAsync();
         }
         var corporation = await corporations.CreateAsync(character, new NewCorporation("Skyhook Test", "SKYT", "", "", 0), $"found:{character}");
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var reject = new Npgsql.NpgsqlCommand($"ALTER TABLE {sovereigntySchema}.skyhooks ADD CONSTRAINT reject_deployment CHECK (false) NOT VALID", connection))
+            await reject.ExecuteNonQueryAsync();
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => Launch(items[0]));
+        var retained = Assert.IsType<Eve.Inventory.Item>(await rig.Items.GetAsync(items[0]));
+        Assert.Equal((character, ship, CharacterShips.CargoFlag), (retained.OwnerId, retained.LocationId, retained.Flag));
+        var failedRestart = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await failedRestart.LoadAsync();
+        Assert.Null(failedRestart.Get(items[0]));
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var allow = new Npgsql.NpgsqlCommand($"ALTER TABLE {sovereigntySchema}.skyhooks DROP CONSTRAINT reject_deployment", connection))
+            await allow.ExecuteNonQueryAsync();
         var hookId = Assert.IsType<long>(await Launch(items[0]));
+        var deployedRestart = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await deployedRestart.LoadAsync();
+        Assert.Equal(corporation.Id, deployedRestart.Get(hookId)!.CorporationId);
         var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>(), body => body.StructureId == hookId);
         Assert.Equal((SkyhookRules.GroupId, corporation.Id, 45_000d, 0), (placed.GroupId, placed.OwnerId, placed.Radius, placed.Status.State));
         Assert.Equal([planet.X, 0, -2 * planet.Radius], placed.Position);
@@ -224,6 +291,118 @@ public sealed class MercenaryDenTests
         rig.Now += 1_800_000;
         await skyhooks.SettleAsync();
         Assert.Equal((OrbitalState.ShieldVulnerable, false), Assert.Single(records));
+        const int suppression = 81_619;
+        const long hubId = 1_000_200_001;
+        var upgrade = definitions[suppression];
+        Assert.True(upgrade.HourlyFuel > 0 && upgrade.Workforce <= 5_860 &&
+            upgrade.Power <= Eve.Services.Core.SovUpgradeBudget.FallbackStarPower);
+        var startingFuel = checked((long)upgrade.HourlyFuel * 10);
+        var hookKey = hookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var systemKey = system.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var fuelKey = upgrade.FuelTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(projectionCache.Write("sovereignty", $"/skyhooks/{hookKey}", new JsonObject
+        {
+            ["itemID"] = hookId, ["typeID"] = SkyhookRules.TypeId, ["solarSystemID"] = system,
+            ["corporationID"] = corporation.Id, ["productionActive"] = true, ["workforce"] = 8_860,
+        }).Success);
+        Assert.True(projectionCache.Write("sovereignty", $"/systems/{systemKey}", new JsonObject
+        {
+            ["infrastructureHubID"] = hubId, ["corporationID"] = corporation.Id, ["allianceID"] = 99_000_001,
+            ["workforceConfiguration"] = new JsonObject { ["mode"] = "export", ["destinationSystemID"] = peerSystem, ["amount"] = 3_000 },
+            ["hubReagents"] = new JsonObject { [fuelKey] = startingFuel },
+            ["hubReagentsSettledMs"] = rig.Now - Hour,
+            ["hubStartupPaid"] = new JsonArray(JsonValue.Create(suppression)),
+            ["hubUpgradeConfiguration"] = new JsonArray(new JsonObject { ["typeID"] = suppression, ["online"] = true }),
+        }).Success);
+        Assert.True(projectionCache.Write("sovereignty", $"/systems/{peerSystem}", new JsonObject
+        {
+            ["infrastructureHubID"] = hubId + 1, ["corporationID"] = corporation.Id, ["allianceID"] = 99_000_001,
+            ["workforceConfiguration"] = new JsonObject
+            {
+                ["mode"] = "import", ["sourceSystemIDs"] = new JsonArray(JsonValue.Create(system)),
+            },
+        }).Success);
+        await projectionCache.FlushTableAndWaitAsync("sovereignty");
+        var activationNotices = new NoticeHub();
+        var activationSubscriber = activationNotices.Subscribe(null);
+        activationSubscriber.Character = character;
+        var activationGateway = new SkyhookGateway(skyhooks, rig.CharacterSessions, 3_396_210, () => rig.Now, activationNotices, rig.Space);
+        var activationRoutes = new Dictionary<string, GatewayHandler>();
+        activationGateway.Register(activationRoutes);
+        var identifier = new ProtoWriter();
+        identifier.Message(1, SkillPlanWire.EncodeTypeId(hookId));
+        Task<GatewayAnswer> SwitchProduction(bool active)
+        {
+            var type = $"eve_public.sovereignty.skyhook.api.{(active ? "Activate" : "Deactivate")}Request";
+            return activationRoutes[type](new GatewayRequest([], type, identifier.ToArray(), character), CancellationToken.None);
+        }
+        Assert.True(projectionCache.Write("sovereignty", $"/skyhooks/{hookKey}/corporationID", JsonValue.Create(corporation.Id + 1)).Success);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SwitchProduction(false));
+        Assert.True(hookStore.Get(hookId)!.Producing);
+        Assert.True(projectionCache.Write("sovereignty", $"/skyhooks/{hookKey}/corporationID", JsonValue.Create(corporation.Id)).Success);
+        failProduction = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SwitchProduction(false));
+        var failedProductionRestart = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await failedProductionRestart.LoadAsync();
+        Assert.True(failedProductionRestart.Get(hookId)!.Producing);
+        Assert.True(projectionCache.Read("sovereignty", $"/skyhooks/{hookKey}/productionActive").Data!.GetValue<bool>());
+        await using (var failedProjection = new Eve.GameStore.GameStoreCache(projectionStore, projectionOwner,
+            new Eve.GameStore.GameStoreCacheOptions { ProcessRole = Eve.GameStore.PersistenceRoles.World }))
+        {
+            await failedProjection.LoadAsync("sovereignty");
+            Assert.True(failedProjection.Read("sovereignty", $"/skyhooks/{hookKey}/productionActive").Data!.GetValue<bool>());
+        }
+        Assert.Empty(resourceChanges);
+        failProduction = false;
+        Assert.Equal(200u, (await SwitchProduction(false)).StatusCode);
+        Assert.True(activationSubscriber.Frames.Reader.TryRead(out var deactivatedNotice));
+        Assert.NotNull(deactivatedNotice);
+        var deactivatedPayload = SkillPlanWire.Message(deactivatedNotice.AsMemory(5), 5)!.Value;
+        Assert.EndsWith("ActivationNotice", System.Text.Encoding.UTF8.GetString(SkillPlanWire.Message(deactivatedPayload, 1)!.Value.Span));
+        Assert.Equal(0, SkillPlanWire.VarintOf(SkillPlanWire.Message(deactivatedPayload, 2)!.Value, 4));
+        Assert.Equal(2, resourceChanges.Count);
+        Assert.Equal(Eve.Services.Core.SovUpgradeBudget.PowerStateLow,
+            Assert.Single(Assert.Single(resourceChanges, view => view.SystemId == system).Upgrades).PowerState);
+        Assert.Equal(0UL, Assert.Single(resourceChanges, view => view.SystemId == peerSystem).TotalWorkforce);
+        await using (var reopened = new Eve.GameStore.GameStoreCache(projectionStore, projectionOwner,
+            new Eve.GameStore.GameStoreCacheOptions { ProcessRole = Eve.GameStore.PersistenceRoles.World }))
+        {
+            await reopened.LoadAsync("sovereignty");
+            Assert.False(reopened.Read("sovereignty", $"/skyhooks/{hookKey}/productionActive").Data!.GetValue<bool>());
+            Assert.Equal(Eve.Services.Core.SovUpgradeBudget.PowerStateLow, Assert.Single(Accounting(reopened).ReadSystem(system)!.Upgrades).PowerState);
+            Assert.Equal(0UL, Accounting(reopened).ReadSystem(peerSystem)!.TotalWorkforce);
+            Assert.Equal(startingFuel - upgrade.HourlyFuel,
+                long.Parse(reopened.Read("sovereignty", $"/systems/{systemKey}/hubReagents/{fuelKey}").Data!.ToString(),
+                    System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var pausedRestart = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await pausedRestart.LoadAsync();
+        Assert.True(pausedRestart.Get(hookId)!.ProductionPaused);
+        rig.Now += Hour;
+        Assert.Equal(200u, (await SwitchProduction(true)).StatusCode);
+        Assert.True(activationSubscriber.Frames.Reader.TryRead(out var activatedNotice));
+        Assert.NotNull(activatedNotice);
+        var activatedPayload = SkillPlanWire.Message(activatedNotice.AsMemory(5), 5)!.Value;
+        Assert.EndsWith("ActivationNotice", System.Text.Encoding.UTF8.GetString(SkillPlanWire.Message(activatedPayload, 1)!.Value.Span));
+        Assert.Equal(1, SkillPlanWire.VarintOf(SkillPlanWire.Message(activatedPayload, 2)!.Value, 4));
+        Assert.Equal(4, resourceChanges.Count);
+        Assert.Equal(Eve.Services.Core.SovUpgradeBudget.PowerStateOnline,
+            Assert.Single(resourceChanges.Last(view => view.SystemId == system).Upgrades).PowerState);
+        Assert.Equal(3_000UL, resourceChanges.Last(view => view.SystemId == peerSystem).TotalWorkforce);
+        await using (var reopened = new Eve.GameStore.GameStoreCache(projectionStore, projectionOwner,
+            new Eve.GameStore.GameStoreCacheOptions { ProcessRole = Eve.GameStore.PersistenceRoles.World }))
+        {
+            await reopened.LoadAsync("sovereignty");
+            Assert.True(reopened.Read("sovereignty", $"/skyhooks/{hookKey}/productionActive").Data!.GetValue<bool>());
+            Assert.Equal(Eve.Services.Core.SovUpgradeBudget.PowerStateOnline, Assert.Single(Accounting(reopened).ReadSystem(system)!.Upgrades).PowerState);
+            Assert.Equal(3_000UL, Accounting(reopened).ReadSystem(peerSystem)!.TotalWorkforce);
+            Assert.Equal(startingFuel - upgrade.HourlyFuel,
+                long.Parse(reopened.Read("sovereignty", $"/systems/{systemKey}/hubReagents/{fuelKey}").Data!.ToString(),
+                    System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var resumedRestart = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+        await resumedRestart.LoadAsync();
+        Assert.False(resumedRestart.Get(hookId)!.ProductionPaused);
         var denId = Assert.IsType<long>(await Launch(items[1]));
         Assert.Null(await Launch(items[2]));
         var den = Assert.Single(dens.OwnedBy(character));
@@ -330,6 +509,32 @@ public sealed class MercenaryDenTests
         Assert.Empty(dens.OwnedBy(character));
         Assert.Contains(notices, notice => notice.Type == 286 && notice.To.SequenceEqual([character]));
         Assert.Contains(notices, notice => notice.Type == 281);
+
+        foreach (var (state, condition) in new[]
+        {
+            (OrbitalState.ShieldVulnerable, new SimCondition(0, 0, 0.8, 1)),
+            (OrbitalState.ArmorVulnerable, new SimCondition(0, 0.2, 0, 1)),
+            (OrbitalState.HullVulnerable, new SimCondition(0.3, 1, 0, 1)),
+        })
+        {
+            if (skyhooks.Get(hookId)!.State != state)
+                Assert.True(await skyhooks.SetStateAsync(hookId, state));
+            var checkpoint = new SimStructureCheckpoint(state, Eve.Services.Py.FileTimeFromUnixMs(rig.Now), condition, 0, 0, 0);
+            rig.Sim.Report(new SimStructureDamaged(hookId, 0, false, Checkpoint: checkpoint));
+            await skyhooks.RestoreAsync(system);
+            Assert.Equal(checkpoint, rig.Sim.Heard.OfType<SimPlaceStructure>().Last(body => body.StructureId == hookId).Checkpoint);
+            var restartedStore = new OrbitalStore<Skyhook>(rig.Source, sovereigntySchema, "skyhooks");
+            await restartedStore.LoadAsync();
+            Assert.Equal(checkpoint, restartedStore.Get(hookId)!.DamageCheckpoint);
+            var restartedSim = new FakeSim();
+            var restartedWorld = new OrbitalWorld(restartedSim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
+            var restartedSkyhooks = new SkyhookService(restartedStore, restartedWorld, new SkyhookSources(
+                (_, _) => Task.FromResult<IReadOnlyList<PlanetBody>>([planet]), (_, _) => Task.FromResult(false),
+                (_, _) => Task.FromResult<long?>(null), (_, _) => Task.FromResult(8_860L),
+                (_, _, _) => Task.CompletedTask, Notify));
+            await restartedSkyhooks.RestoreAsync(system);
+            Assert.Equal(checkpoint, Assert.Single(restartedSim.Heard.OfType<SimPlaceStructure>(), body => body.StructureId == hookId).Checkpoint);
+        }
         Assert.DoesNotContain(rig.Log, line => line.Contains("was not applied"));
     }
 }

@@ -100,7 +100,8 @@ internal sealed partial class CharacterServicesComposition
             {
                 var selfDestruct = new SovHubSelfDestruct(source, corporations, items, structureStore,
                     mailStore, mailStoreOwner, mailCache, sovereigntyWriteGate, foundations.Scheduler, foundations.Events,
-                    simulation, spaceSessions, CreateStructureDestructionLootAuthority(), structureTimers, entosisCaptureService);
+                    simulation, spaceSessions, CreateStructureDestructionLootAuthority(), structureTimers, entosisCaptureService,
+                    () => sovWriteOperations.HubGateway);
                 selfDestruct.Register();
                 beyonce.SetStructureSelfDestructAsync = selfDestruct.ChangeAsync;
             }

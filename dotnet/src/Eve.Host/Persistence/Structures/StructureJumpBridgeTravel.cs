@@ -28,7 +28,6 @@ internal sealed class StructureJumpBridgeTravel(
     SolarSystemCatalog systems,
     WalletTransactions wallets,
     EventBus events,
-    Func<long> now,
     DurableScheduler scheduler,
     Func<long, CancellationToken, Task<long?>>? fuelReturnStation)
 {
@@ -50,8 +49,6 @@ internal sealed class StructureJumpBridgeTravel(
     private const int JournalRefType = 140;
     private const double MaximumRangeLy = 5;
     private const double MaximumShipMassKg = 1_480_000_000;
-    private const decimal MaximumIskPerLiquidOzone = 2_000;
-    private const string FeeReason = "Ansiblex jump bridge activation";
     private const int CorporationWalletKey = 1_001;
     internal const string RefundJobKind = "space.ansiblex.refund";
 
@@ -244,23 +241,7 @@ internal sealed class StructureJumpBridgeTravel(
         if (availableOzone < ozoneRequired)
             throw Notify("That jump bridge does not have enough Liquid Ozone.");
 
-        var rate = Math.Clamp(travel.IskPerLiquidOzone, 0m, MaximumIskPerLiquidOzone);
-        var fee = decimal.Round(ozoneRequired * rate, 2, MidpointRounding.AwayFromZero);
-        var characterWallet = new WalletAccount(characterId);
-        // EVEJS credits a corporation wallet division (CORPORATION_WALLET_KEY_START), not the
-        // corporation's master wallet account.
-        var corporationWallet = new WalletAccount(sourceRecord.OwnerCorporationId, CorporationWalletKey);
-        if (fee > 0)
-        {
-            var balances = await wallets.LockBalancesAsync(connection, transaction, [characterWallet, corporationWallet], call.Cancellation);
-            if (!balances.TryGetValue(characterWallet, out var balance) || balance < fee)
-                throw MachoErrors.ThrowUserError("NotEnoughMoney",
-                    ("balance", new PyReal((double)(balances.GetValueOrDefault(characterWallet)))),
-                    ("amount", new PyReal((double)fee)));
-        }
-
-        var key = $"ansiblex:{Guid.NewGuid():N}";
-        var refundKey = key + ":refund";
+        var refundKey = $"ansiblex:{Guid.NewGuid():N}:refund";
         async ValueTask Reserve(CancellationToken cancellationToken)
         {
             var remaining = ozoneRequired;
@@ -300,21 +281,13 @@ internal sealed class StructureJumpBridgeTravel(
                         remainingByType.Select(pair => new StructureFuelRemaining(pair.Key, pair.Value)).ToArray()),
                     $"structure:{structureId}", cancellationToken);
 
-            WalletSettlement? settlement = null;
-            if (fee > 0)
-            {
-                settlement = await wallets.TransferAsync(connection, transaction, characterWallet, corporationWallet, fee,
-                    JournalRefType, FeeReason, now(), key, $"structure:{structureId}", cancellationToken,
-                    referenceId: structureId);
-            }
             await scheduler.ScheduleAsync(connection, transaction,
                 new JobSpec(RefundJobKind, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
                 {
                     Key = refundKey,
-                    Payload = new Reservation(structureId, characterId, corporationWallet.OwnerId, fee, reservedFuel.ToArray()),
+                    Payload = new Reservation(structureId, characterId, sourceRecord.OwnerCorporationId, 0m, reservedFuel.ToArray()),
                 }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            Announce(settlement);
             events.Wake();
         }
 

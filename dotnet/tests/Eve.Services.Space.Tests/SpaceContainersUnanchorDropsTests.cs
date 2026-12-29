@@ -44,6 +44,7 @@ public sealed class SpaceContainersUnanchorDropsTests
         var live = rig.Sim.Heard.OfType<SimPlaceWreck>().Where(message => message.WreckId == drops.HullId || message.WreckId == drops.FittingsId)
             .ToDictionary(message => message.WreckId);
         Assert.Equal(2, live.Count);
+        Assert.All(live.Values, message => Assert.True(message.Persistent));
         Assert.Equal(rig.Statics.Type(Astrahus)!.GroupId, live[drops.HullId].GroupId);
         Assert.Equal(306, live[drops.FittingsId].GroupId);
         Assert.Equal(StructureUnanchorDrop.FittingsContainerTypeId, live[drops.FittingsId].Kind.TypeId);
@@ -57,6 +58,84 @@ public sealed class SpaceContainersUnanchorDropsTests
         Assert.Equal(2, restored.Count);
         Assert.Equal(rig.Statics.Type(Astrahus)!.GroupId, restored[drops.HullId].GroupId);
         Assert.Equal(306, restored[drops.FittingsId].GroupId);
+    }
+
+    [PgFact]
+    public async Task Structure_drop_contents_can_be_listed_and_taken_through_bound_inventory()
+    {
+        await using var rig = await Rig.CreateAsync();
+        rig.Registry.Register(rig.Inventory);
+        await rig.Statics.EnsureTypesAsync([StructureUnanchorDrop.FittingsContainerTypeId, SmallShieldBooster]);
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var ship = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", ship, InventoryWire.Id(character.ShipId), PyBool.False);
+        await rig.BindBeyonceAsync(session);
+        var system = checked((int)session.GetInt("solarsystemid")!.Value);
+        rig.Sim.MeasureAnswer = 25;
+        var cargo = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(character.ShipId)]));
+        var type = rig.Statics.Type(StructureUnanchorDrop.FittingsContainerTypeId)!;
+
+        foreach (var (marker, restored) in new[]
+        {
+            (StructureUnanchorDrop.FittingsMarker(StructureId), false),
+            (StructureDestructionLoot.ContainerMarker(StructureId), false),
+            (StructureUnanchorDrop.FittingsMarker(StructureId), true),
+            (StructureDestructionLoot.ContainerMarker(StructureId), true),
+        })
+        {
+            var container = await AddDropAsync(rig, system, StructureId, type.TypeId, marker, "Structure drop", 306, type, character.CharacterId);
+            long content;
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                content = await rig.Items.CreateAsync(connection, transaction,
+                    new NewItem(SmallShieldBooster, character.CharacterId, container, ItemFlags.Hangar, 1, true));
+                await transaction.CommitAsync();
+            }
+            if (restored)
+                await rig.Containers.RestoreAsync(system);
+            var bound = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
+                [Py.Tuple(InventoryWire.Id(system), new PyInt(5)),
+                    Py.Tuple(new PyStr("GetInventoryFromId"), Py.Tuple(InventoryWire.Id(container), new PyInt(0)), PyNone.Instance)]));
+            var rows = Assert.IsType<PyList>(await rig.WireCallAsync(session, "invbroker", "List", [], Rig.OidOf(bound.Items[1])));
+            var id = Assert.IsType<PyPackedRow>(Assert.Single(rows.Items)).Values[0];
+            Assert.Equal(content, Events.Number(id));
+            var moved = await rig.WireCallAsync(session, "invbroker", "Add", [id, InventoryWire.Id(container)], cargo,
+                Py.Dict(("flag", new PyInt(ItemFlags.Cargo))));
+            Assert.Equal(content, Events.Number(moved));
+            Assert.Equal(character.ShipId, (await rig.Items.GetAsync(content))!.LocationId);
+        }
+    }
+
+    [PgFact]
+    public async Task Unanchor_drops_are_reconciled_when_the_scene_was_not_loaded()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Statics.EnsureTypesAsync([Astrahus, StructureUnanchorDrop.FittingsContainerTypeId]);
+        rig.Containers.SubscribeUnanchorDrops(rig.Events);
+        await rig.Events.PumpAsync();
+        var drops = await CreateArtifactsAsync(rig, SolarSystemId);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Events.PublishInTransactionAsync(connection, transaction, StructureTimers.StateChangedTopic,
+                new StructureStateChanged(StructureId, SolarSystemId, StructureState.Unanchored, UpkeepState.LowPower,
+                    new StructureTimerInfo(0, 0, 0), false, "unanchored",
+                    UnanchorDrop: new StructureUnanchorDrop(drops.HullId, drops.FittingsId)), $"structure:{StructureId}");
+            await transaction.CommitAsync();
+        }
+        await rig.Events.PumpAsync();
+        rig.Sim.Heard.Clear();
+        rig.Sim.WreckPresence = _ => false;
+        await rig.Containers.RestoreAsync(SolarSystemId);
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimPlaceWreck>().Count(message =>
+            message.WreckId == drops.HullId || message.WreckId == drops.FittingsId));
+
+        rig.Sim.Heard.Clear();
+        rig.Sim.WreckPresence = request => request.ItemId == drops.HullId || request.ItemId == drops.FittingsId;
+        await rig.Containers.RestoreAsync(SolarSystemId);
+        Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
     }
 
     [PgFact]

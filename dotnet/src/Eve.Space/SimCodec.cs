@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 131;
+    public const ushort ProtocolVersion = 132;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -97,11 +97,19 @@ public static partial class SimCodec
             _ => throw new SimLinkException(SimLinkError.BadValue, "bad is_empty"),
         };
         var fleet = r.I64();
-        var anchor = r.Remaining == 0 ? SimContainerAnchor.Unspecified : (SimContainerAnchor)r.U8();
+        var hasAnchor = r.Remaining != 0;
+        var anchor = hasAnchor ? (SimContainerAnchor)r.U8() : SimContainerAnchor.Unspecified;
         if (anchor > SimContainerAnchor.Unanchoring ||
             anchor != SimContainerAnchor.Unspecified && (group is not (340 or 448) || scene.InstanceId != 0))
             throw new SimLinkException(SimLinkError.BadValue, "bad container anchor state");
-        return new SimPlaceWreck(scene, wreckId, group, kind, position, direction, radius, launcher, credit, empty, fleet, anchor);
+        var persistent = r.Remaining == 0 ? false : r.U8() switch
+        {
+            1 when anchor == SimContainerAnchor.Unspecified && scene.InstanceId == 0 => true,
+            _ => throw new SimLinkException(SimLinkError.BadValue, "bad persistent wreck"),
+        };
+        if (hasAnchor && anchor == SimContainerAnchor.Unspecified && !persistent)
+            throw new SimLinkException(SimLinkError.BadValue, "bad container anchor state");
+        return new SimPlaceWreck(scene, wreckId, group, kind, position, direction, radius, launcher, credit, empty, fleet, anchor, persistent);
     }
 
     public static SimMessage Decode(ReadOnlyMemory<byte> payload)
@@ -1631,7 +1639,11 @@ public static partial class SimCodec
                 {
                     var battery = r.I64();
                     var solarSystem = r.I32();
-                    message = new SimSentryBattery(battery, solarSystem, r.I64(), r.Remaining == 0 ? 0 : r.F64(), r.Remaining == 0 ? 0 : r.F64());
+                    var tower = r.I64();
+                    var cycle = r.Remaining == 0 ? 0 : r.F64();
+                    var damage = r.Remaining == 0 ? 0 : r.F64();
+                    double[]? components = r.Remaining == 0 ? null : [r.F64(), r.F64(), r.F64(), r.F64()];
+                    message = new SimSentryBattery(battery, solarSystem, tower, cycle, damage, components);
                     break;
                 }
             case Kind.SentryPilot:

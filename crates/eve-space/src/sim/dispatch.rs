@@ -2106,7 +2106,7 @@ impl Sim {
                         anchor: placement.anchor,
                         pull: None,
                         velocity: eve_destiny::Vec3::ZERO,
-                        expires_at: if matches!(placement.group_id, 340 | 448) {
+                        expires_at: if placement.persistent || matches!(placement.group_id, 340 | 448) {
                             // The host expires launched secure containers using their persisted deadline.
                             i64::MAX
                         } else {

@@ -73,7 +73,8 @@ public sealed class StructureDestructionLootAuthority(
         var hadCore = coreTypeId > 0 && contents.Any(item =>
             item.Flag == ItemFlags.StructureDeed && item.TypeId == coreTypeId && item.Singleton && item.Quantity == 1);
 
-        await WrapOwnersAsync(connection, transaction, structure, contents, cancellationToken);
+        if (structure.Snapshot.Upkeep != UpkeepState.Abandoned)
+            await WrapOwnersAsync(connection, transaction, structure, contents, cancellationToken);
 
         return await DropAsync(connection, transaction, structure, hadCore ? 0 : coreTypeId, cancellationToken) is var containerId and > 0
             ? new StructureUnanchorDrop(0, containerId)

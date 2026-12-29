@@ -333,17 +333,22 @@ public sealed class StructureUnanchorDropTests
     }
 
     [PgFact]
-    public async Task Destruction_wrap_of_the_composition_is_the_real_asset_safety_read_model_and_wraps_the_corporation_before_the_loot()
+    public async Task Low_power_destruction_wraps_hangar_goods_and_drops_fittings_and_fuel()
     {
         await using var fixture = await Fixture.CreateAsync();
         var assets = await fixture.SeedAsync();
         var coreTypeId = (int)fixture.Statics.Type(Astrahus)!.Attributes[3101];
         long coreId;
+        long hangarId;
         await using (var connection = await fixture.Source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
+            var record = (await fixture.Structures.GetAsync(connection, transaction, StructureId, true))!;
+            await fixture.Structures.SaveAsync(connection, transaction, record.Snapshot with { Upkeep = UpkeepState.LowPower });
             coreId = await fixture.Items.CreateAsync(connection, transaction,
                 new NewItem(coreTypeId, CorporationId, StructureId, ItemFlags.StructureDeed, Singleton: true));
+            hangarId = await fixture.Items.CreateAsync(connection, transaction,
+                new NewItem(Tritanium, CorporationId, StructureId, ItemFlags.Hangar, Quantity: 10));
             await transaction.CommitAsync();
         }
         var (model, schemas) = await RealWrapAsync(fixture);
@@ -362,16 +367,101 @@ public sealed class StructureUnanchorDropTests
 
             Assert.Equal([Eve.Services.Core.AssetSafetyActionState.CorporationWrapCreated], states);
             Assert.NotNull(drop);
-            // the real wrap took the corporation's fitted module and fuel into its own container, not into the loot
             var fitted = Assert.IsType<Item>(await fixture.Items.GetAsync(assets.FittedModule));
             var fuel = Assert.IsType<Item>(await fixture.Items.GetAsync(assets.Fuel));
-            Assert.Equal(fitted.LocationId, fuel.LocationId);
-            Assert.NotEqual(StructureId, fitted.LocationId);
-            Assert.NotEqual(drop!.FittingsContainerItemId, fitted.LocationId);
-            Assert.Equal(CorporationId, (await fixture.Items.GetAsync(fitted.LocationId))!.OwnerId);
+            var hangar = Assert.IsType<Item>(await fixture.Items.GetAsync(hangarId));
+            Assert.Equal(drop!.FittingsContainerItemId, fitted.LocationId);
+            Assert.Equal(drop.FittingsContainerItemId, fuel.LocationId);
+            Assert.NotEqual(StructureId, hangar.LocationId);
+            Assert.NotEqual(drop.FittingsContainerItemId, hangar.LocationId);
+            Assert.Equal(CorporationId, (await fixture.Items.GetAsync(hangar.LocationId))!.OwnerId);
             Assert.Null(await fixture.Items.GetAsync(assets.Rig));
             var core = Assert.Single(await fixture.Items.InContainerAsync(drop.FittingsContainerItemId), item => item.TypeId == coreTypeId);
             Assert.Equal(coreId, core.Id);
+        }
+        finally
+        {
+            await using var connection = await fixture.Source.OpenConnectionAsync();
+            foreach (var schema in schemas)
+            {
+                await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE", connection);
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Abandoned_structure_destruction_drops_hangar_goods_without_wrapping_them()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedAsync();
+        long hangarId;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var record = (await fixture.Structures.GetAsync(connection, transaction, StructureId, true))!;
+            await fixture.Structures.SaveAsync(connection, transaction, record.Snapshot with { Upkeep = UpkeepState.Abandoned });
+            hangarId = await fixture.Items.CreateAsync(connection, transaction,
+                new NewItem(Tritanium, CorporationId, StructureId, ItemFlags.Hangar, Quantity: 10));
+            await transaction.CommitAsync();
+        }
+
+        var drop = await fixture.CompleteDestructionAsync((_, _, _, _, _, _, _) =>
+            throw new InvalidOperationException("Abandoned structures do not wrap assets."));
+
+        Assert.NotNull(drop);
+        Assert.Equal(drop.FittingsContainerItemId, (await fixture.Items.GetAsync(hangarId))!.LocationId);
+        Assert.Equal(UpkeepState.Abandoned, (await fixture.Structures.GetAsync(StructureId))!.Snapshot.Upkeep);
+    }
+
+    [PgFact]
+    public async Task Manual_corporation_safety_keeps_the_online_service_and_fuel_cycle()
+    {
+        const long director = 140_000_011;
+        const long started = 1_800_000_000_000;
+        await using var fixture = await Fixture.CreateAsync();
+        var assets = await fixture.SeedAsync();
+        var (model, schemas) = await RealWrapAsync(fixture);
+        try
+        {
+            long serviceModule;
+            long hangarItem;
+            await using (var connection = await fixture.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await using var corporation = new NpgsqlCommand(
+                    $"INSERT INTO {schemas[1]}.corporations (id, ceo_id) VALUES ($1, $2); INSERT INTO {schemas[1]}.members (corporation_id, character_id, roles) VALUES ($1, $2, 0)", connection, transaction);
+                corporation.Parameters.AddWithValue(CorporationId);
+                corporation.Parameters.AddWithValue(director);
+                await corporation.ExecuteNonQueryAsync();
+                serviceModule = await fixture.Items.CreateAsync(connection, transaction,
+                    new NewItem(35_892, CorporationId, StructureId, 164, Singleton: true));
+                hangarItem = await fixture.Items.CreateAsync(connection, transaction,
+                    new NewItem(Tritanium, CorporationId, StructureId, ItemFlags.Hangar, Quantity: 10));
+                await fixture.Structures.SetServiceModuleFuelCycleAsync(connection, transaction, StructureId,
+                    serviceModule, 35_892, [StructureServiceIds.Market], started, started + 3_600_000, 0);
+                await fixture.Structures.SetServiceAsync(connection, transaction, StructureId,
+                    StructureServiceIds.Market, ServiceState.Online, started, manageFuelCycle: false);
+                await transaction.CommitAsync();
+            }
+
+            var session = new ClientSession(new CorePacketSink()) { SessionId = 1, ClientId = 2, CharacterId = director };
+            session.Set("corpid", new PyLong(CorporationId));
+            var call = new ServiceCall { Method = "MoveCorpAssetsToSafety", Session = session, Args = [] };
+            var result = await model.MoveCorpAssetsToSafetyAsync(call, SolarSystemId, StructureId, CancellationToken.None);
+
+            Assert.Equal(Eve.Services.Core.AssetSafetyActionState.CorporationWrapCreated, result);
+            Assert.NotEqual(StructureId, (await fixture.Items.GetAsync(hangarItem))!.LocationId);
+            Assert.Equal((StructureId, 164), ((await fixture.Items.GetAsync(serviceModule))!.LocationId,
+                (await fixture.Items.GetAsync(serviceModule))!.Flag));
+            Assert.Equal(StructureId, (await fixture.Items.GetAsync(assets.Fuel))!.LocationId);
+            await using var check = await fixture.Source.OpenConnectionAsync();
+            var restartedStore = new StructureStore(fixture.Source, fixture.StructureSchema);
+            var cycle = Assert.Single(await restartedStore.ServiceFuelCyclesAsync(check, null, StructureId));
+            Assert.Equal((StructureServiceIds.Market, ServiceState.Online), (cycle.ServiceId, cycle.State));
+            var moduleCycle = await restartedStore.ServiceModuleFuelCycleAsync(check, null, StructureId, serviceModule);
+            Assert.NotNull(moduleCycle);
+            Assert.Equal(started + 3_600_000, moduleCycle.NextFuelCycleMs);
         }
         finally
         {
@@ -533,6 +623,7 @@ public sealed class StructureUnanchorDropTests
 
         public SdeReader Sde { get; }
         public string ItemSchema => _schemas[0];
+        public string StructureSchema => _schemas[2];
         public string SchedulerSchema => _schemas[3];
         public string EventSchema => _schemas[4];
 

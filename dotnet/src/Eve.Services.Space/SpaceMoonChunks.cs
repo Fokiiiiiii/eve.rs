@@ -64,7 +64,7 @@ public sealed class SpaceMoonChunks
 
     public void Subscribe(EventBus events) => events.Subscribe(
         SubscriberName,
-        [MoonExtractions.StartedTopic, MoonExtractions.ChunkArrivedTopic,
+        [MoonExtractions.StartedTopic, MoonExtractions.AdvancedTopic, MoonExtractions.ChunkArrivedTopic,
             MoonExtractions.FractureStartedTopic, MoonExtractions.ChunkExplodedTopic, MoonExtractions.EndedTopic],
         DispatchAsync);
 
@@ -73,12 +73,14 @@ public sealed class SpaceMoonChunks
         switch (context.Event.Topic)
         {
             case MoonExtractions.StartedTopic:
+            case MoonExtractions.AdvancedTopic:
             case MoonExtractions.ChunkArrivedTopic:
             case MoonExtractions.FractureStartedTopic:
             {
                 var extractionId = context.Event.Topic switch
                 {
                     MoonExtractions.StartedTopic => context.Event.Payload<MoonExtractionStarted>()?.ExtractionId,
+                    MoonExtractions.AdvancedTopic => context.Event.Payload<MoonExtractionAdvanced>()?.Extraction.ExtractionId,
                     MoonExtractions.ChunkArrivedTopic => context.Event.Payload<MoonChunkArrived>()?.ExtractionId,
                     MoonExtractions.FractureStartedTopic => context.Event.Payload<MoonFractureStarted>()?.ExtractionId,
                     _ => null,

@@ -285,6 +285,8 @@ public sealed class MoonExtractions
         if (e is null || e.State != "active" || e.ReadyNotifiedMs > 0)
             return;
         var now = _scheduler.Now;
+        if (e.NaturalDecayMs <= now)
+            return;
         if (e.ChunkAvailableMs > now)
         {
             job.RunAgainAt(e.ChunkAvailableMs, new ExtractionJob(id));

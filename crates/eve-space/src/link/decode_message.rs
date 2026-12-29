@@ -36,20 +36,30 @@ fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
         _ => return Err(DecodeError::BadValue("is_empty")),
     };
     let loot_fleet_id = r.i64()?;
-    let anchor = if r.data.is_empty() {
+    let has_anchor = !r.data.is_empty();
+    let anchor = if !has_anchor {
         ContainerAnchor::Unspecified
     } else {
-        if !matches!(group_id, 340 | 448) || scene.instance_id != 0 {
-            return Err(DecodeError::BadValue("container anchor state"));
-        }
         match r.u8()? {
-            1 => ContainerAnchor::Free,
-            2 => ContainerAnchor::Anchoring,
-            3 => ContainerAnchor::Anchored,
-            4 => ContainerAnchor::Unanchoring,
+            0 => ContainerAnchor::Unspecified,
+            1 if matches!(group_id, 340 | 448) && scene.instance_id == 0 => ContainerAnchor::Free,
+            2 if matches!(group_id, 340 | 448) && scene.instance_id == 0 => ContainerAnchor::Anchoring,
+            3 if matches!(group_id, 340 | 448) && scene.instance_id == 0 => ContainerAnchor::Anchored,
+            4 if matches!(group_id, 340 | 448) && scene.instance_id == 0 => ContainerAnchor::Unanchoring,
             _ => return Err(DecodeError::BadValue("container anchor state")),
         }
     };
+    let persistent = if r.data.is_empty() {
+        false
+    } else {
+        match r.u8()? {
+            1 if anchor == ContainerAnchor::Unspecified && scene.instance_id == 0 => true,
+            _ => return Err(DecodeError::BadValue("persistent wreck")),
+        }
+    };
+    if has_anchor && anchor == ContainerAnchor::Unspecified && !persistent {
+        return Err(DecodeError::BadValue("container anchor state"));
+    }
     Ok(WreckPlacement {
         scene,
         wreck_id,
@@ -63,6 +73,7 @@ fn read_wreck_placement(r: &mut Reader) -> Result<WreckPlacement, DecodeError> {
         is_empty,
         loot_fleet_id,
         anchor,
+        persistent,
     })
 }
 
@@ -3183,8 +3194,16 @@ impl Message {
                 let shot = if r.data.is_empty() {
                     None
                 } else {
-                    let (cycle, damage) = (r.f64()?, r.f64()?);
-                    if !cycle.is_finite() || cycle <= 0.0 || !damage.is_finite() || damage < 0.0 {
+                    let (cycle, total) = (r.f64()?, r.f64()?);
+                    if !cycle.is_finite() || cycle <= 0.0 || !total.is_finite() || total < 0.0 {
+                        return Err(DecodeError::BadValue("battery shot"));
+                    }
+                    let damage = if r.data.is_empty() {
+                        [total * 0.25; 4]
+                    } else {
+                        [r.f64()?, r.f64()?, r.f64()?, r.f64()?]
+                    };
+                    if damage.iter().any(|value| !value.is_finite() || *value < 0.0) {
                         return Err(DecodeError::BadValue("battery shot"));
                     }
                     Some((cycle, damage))

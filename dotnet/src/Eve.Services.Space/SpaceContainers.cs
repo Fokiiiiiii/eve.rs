@@ -9,6 +9,7 @@ using Eve.Services.Ships;
 using Eve.Ships;
 using Npgsql;
 using Eve.Space;
+using Eve.Structures;
 using Eve.Universe;
 
 namespace Eve.Services.Space;
@@ -150,6 +151,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
 
     private bool IsCan(Item container) => container.TypeId == CharacterShips.CargoContainerTypeId;
 
+    private static bool IsStructureDropContainer(Item item) =>
+        StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo) ||
+        StructureDestructionLoot.IsContainer(item.TypeId, item.CustomInfo);
+
     // ── opening ──────────────────────────────────────────────────────────────
 
     public async Task<Item?> OpenAsync(ClientSession session, long containerId, CancellationToken cancellationToken) =>
@@ -188,7 +193,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             await CheckPosShipMaintenanceInventoryAsync(session, item, cancellationToken);
             return (item, false);
         }
-        if (IsSiteContainerGroup(type.GroupId) && SiteContainers is { } siteStore
+        if (!IsStructureDropContainer(item) && IsSiteContainerGroup(type.GroupId) && SiteContainers is { } siteStore
             && await siteStore.GetAsync(containerId, cancellationToken) is { } site)
         {
             if (site.TypeId != item.TypeId || site.GroupId != type.GroupId || site.SolarSystemId != solarSystem)
@@ -211,7 +216,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         if (type.GroupId != CanGroup && type.GroupId != WreckGroup && type.GroupId != AnalysisBeaconGroup && type.GroupId != Customs.OfficeGroupId &&
             type.GroupId is not 340 and not 448 and not 649 and not MissionContainerGroup &&
             !groupName.Equals("Biomass", StringComparison.OrdinalIgnoreCase) &&
-            !Eve.Structures.StructureUnanchorDrop.IsFittingsContainer(item.TypeId, item.CustomInfo))
+            !IsStructureDropContainer(item))
             return null;
         if (type.GroupId == AnalysisBeaconGroup && item.CustomInfo != "analysis_beacon_wreck"
             && !HasAnalysisBeaconLootAccess(item, session.CharacterId)) return null;
@@ -284,7 +289,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
-        if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
+        if (!IsStructureDropContainer(container) && _statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
             return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
         return IsFreeSpaceLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
     }
@@ -308,13 +313,13 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     }
 
     private bool IsFreeSpaceLoot(ClientSession session, Item container) =>
-        (IsCan(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
+        (IsCan(container) || IsStructureDropContainer(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
         && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
         && _space.SolarSystemOf(session) is { } system && container.LocationId == system
         && _space.SecurityOfSystem(system) is { } security && Security.IsZeroSec(Security.ClassFromLevel(security));
 
     private int? SpaceLootTheftSystem(ClientSession session, Item container) =>
-        (IsCan(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
+        (IsCan(container) || IsStructureDropContainer(container) || _statics.Type(container.TypeId)?.GroupId == WreckGroup)
         && container.CustomInfo?.StartsWith("analysis_beacon_", StringComparison.Ordinal) != true
         && _space.SolarSystemOf(session) is { } system && container.LocationId == system
         && _space.SecurityOfSystem(system) is > 0
@@ -1354,12 +1359,15 @@ private void OnReceived(SimMessage message)
                         SimSceneKey.SolarSystem(system), item.ItemId, item.GroupId,
                         new SimWreckKind(stored.TypeId, stored.CustomName ?? type?.Name ?? "", type?.GraphicId ?? 0),
                         item.Position, item.Direction, item.Radius, item.LauncherId,
-                        new SimCredit(item.CharacterId, item.CorporationId, item.AllianceId, item.WarFactionId), empty, item.LootFleetId)))
+                        new SimCredit(item.CharacterId, item.CorporationId, item.AllianceId, item.WarFactionId), empty, item.LootFleetId,
+                        Persistent: item.ExpiresAtMs == long.MaxValue && (StructureUnanchorDrop.IsArtifact(stored.CustomInfo) ||
+                            StructureDestructionLoot.IsContainer(stored.TypeId, stored.CustomInfo)))))
                     {
                         _placed.TryRemove(item.ItemId, out _);
                         return;
                     }
-                    if (stored.TypeId == MobileStructureWreckType)
+                    if (stored.TypeId == MobileStructureWreckType || StructureUnanchorDrop.IsArtifact(stored.CustomInfo) ||
+                        StructureDestructionLoot.IsContainer(stored.TypeId, stored.CustomInfo))
                         _placed.TryUpdate(item.ItemId, PlacedStarbaseWreck, 0);
                 }
                 catch

@@ -56,7 +56,7 @@ internal sealed partial class CharacterServicesComposition
         Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null)
     {
         var travel = new StructureJumpBridgeTravel(database, structures, items, dogma, directory, space, systems,
-            wallets, events, now, scheduler, fuelReturnStation);
+            wallets, events, scheduler, fuelReturnStation);
         travel.RegisterRecovery();
         return new("structureJumpBridgeMgr", travel.TravelAsync,
             jumpBridgeDestination: directory.GetJbStructureDestinationAsync,

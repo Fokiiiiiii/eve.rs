@@ -59,10 +59,13 @@ public sealed class StructureCynoJammerNotificationTests
         var schema = "cyno_note_" + Guid.NewGuid().ToString("N")[..12];
         await EventBus.MigrateAsync(source, schema);
         await DurableScheduler.MigrateAsync(source, schema);
-        var bus = new EventBus(source, new DurableScheduler(source, () => StartMs, null, schema), null, schema);
+        await using var scheduler = new DurableScheduler(source, () => StartMs, null, schema);
+        var bus = new EventBus(source, scheduler, null, schema);
         var sessions = new CharacterSessions();
         long? state = null;
-        new StructureCynoJammerNotifications((_, _, _, _) => Task.FromResult(state), sessions).Subscribe(bus);
+        var onlineJammer = true;
+        new StructureCynoJammerNotifications((_, _, _, _) => Task.FromResult(state), sessions,
+            (_, _, _, _) => Task.FromResult(onlineJammer ? (long?)0 : null)).Subscribe(bus);
         await bus.PumpAsync();
         var inSystem = Pilot(sessions, 1, Jita);
         var elsewhere = Pilot(sessions, 2, Amarr);
@@ -87,5 +90,36 @@ public sealed class StructureCynoJammerNotificationTests
             new StructureServiceChanged(Structure, Jita, StructureServiceIds.CynoBeacon, ServiceState.Online, StartMs));
         await bus.PumpAsync();
         Assert.Equal(2, Names(inSystem).Count);
+
+        state = null;
+        onlineJammer = false;
+        await bus.PublishAsync(PersistenceSovHubGateway.CynoSuppressionChangedTopic,
+            new PersistenceSovHubGateway.CynoSuppressionChanged(Jita, false));
+        await bus.PumpAsync();
+        Assert.Equal(2, Names(inSystem).Count);
+        onlineJammer = true;
+        await bus.PublishAsync(PersistenceSovHubGateway.CynoSuppressionChangedTopic,
+            new PersistenceSovHubGateway.CynoSuppressionChanged(Jita, false));
+        var restarted = new EventBus(source, scheduler, null, schema);
+        new StructureCynoJammerNotifications((_, _, _, _) => Task.FromResult(state), sessions,
+            (_, _, _, _) => Task.FromResult(onlineJammer ? (long?)0 : null)).Subscribe(restarted);
+        await restarted.PumpAsync();
+        Assert.Equal(3, Names(inSystem).Count);
+        Assert.Equal("OnCynoJammerChanged", Names(inSystem).Last());
+        var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(inSystem.Packets.Last()));
+        var envelope = Assert.IsType<PyTuple>(packet.Payload);
+        var inner = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.Single(envelope.Items)).Items[1]);
+        Assert.Equal(MarshalCodec.Encode(new PyTuple([new PyInt(0),
+            new PyTuple([new PyInt(1), new PyTuple([new PyLong(Jita), PyNone.Instance])])])), inner.Value.ToArray());
+        await restarted.PublishAsync(PersistenceSovHubGateway.CynoSuppressionChangedTopic,
+            new PersistenceSovHubGateway.CynoSuppressionChanged(Jita, true));
+        await restarted.PumpAsync();
+        var onlinePacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(inSystem.Packets.Last()));
+        var onlineEnvelope = Assert.IsType<PyTuple>(onlinePacket.Payload);
+        var onlineInner = Assert.IsType<PyBuffer>(Assert.IsType<PyTuple>(Assert.Single(onlineEnvelope.Items)).Items[1]);
+        Assert.Equal(MarshalCodec.Encode(new PyTuple([new PyInt(0),
+            new PyTuple([new PyInt(1), new PyTuple([new PyLong(Jita), new PyLong(0)])])])), onlineInner.Value.ToArray());
+        Assert.Equal(4, Names(inSystem).Count);
+        Assert.Empty(elsewhere.Packets);
     }
 }

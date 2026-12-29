@@ -20,7 +20,7 @@ fn battery() -> Message {
         battery_id: 1_050_000_001,
         solar_system_id: 30_000_001,
         tower_id: 1_060_000_001,
-        shot: Some((3000.0, 120.0)),
+        shot: Some((3000.0, [12.0, 30.0, 75.0, 3.0])),
     }
 }
 
@@ -47,6 +47,16 @@ fn sentry_frames_roundtrip_under_their_kinds_at_the_current_protocol() {
         let frame = message.encode();
         assert_eq!(Message::decode(&frame[4..]).expect("the frame decodes"), message);
     }
+}
+
+#[test]
+fn legacy_sentry_damage_remains_decodable() {
+    let mut frame = battery().encode();
+    frame.truncate(frame.len() - 32);
+    let Message::SentryBattery { shot, .. } = Message::decode(&frame[4..]).unwrap() else {
+        panic!("not a sentry battery");
+    };
+    assert_eq!(shot, Some((3000.0, [30.0; 4])));
 }
 
 #[test]

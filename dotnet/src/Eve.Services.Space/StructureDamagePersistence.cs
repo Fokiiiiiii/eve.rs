@@ -13,6 +13,12 @@ public sealed class StructureDamagePersistence
             return Task.WhenAll(_pending.Values);
     }
 
+    public Task DrainAsync(long itemId)
+    {
+        lock (_gate)
+            return _pending.GetValueOrDefault(itemId, Task.CompletedTask);
+    }
+
     public Task Enqueue(long itemId, Func<Task> persist)
     {
         lock (_gate)

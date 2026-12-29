@@ -135,6 +135,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         var ownerCorporationId = Integer(source.Value["ownerCorpID"]);
         if (ownerCorporationId <= 0)
             ownerCorporationId = Integer(source.Value["ownerID"]);
+        var sovereignty = await readTable("sovereignty", cancellationToken);
+        var systemKey = source.SolarSystemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var sovereignAlliance = Integer(((sovereignty["systems"] as JsonObject)?[systemKey] as JsonObject)?["allianceID"]);
 
         return new JumpBridgeTravelState(
             source.Id,
@@ -144,7 +147,8 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             ownerCorporationId,
             IsJumpBridgeServiceOnline(source),
             destination is not null && IsJumpBridgeServiceOnline(destination),
-            CanUseJumpBridge(source, access, profiles, groups),
+            sovereignAlliance > 0 && access.Affiliation.Alliance == sovereignAlliance &&
+                CanUseJumpBridge(source, access, profiles, groups),
             JumpBridgeActivationRate(source, access, profiles, groups));
     }
 

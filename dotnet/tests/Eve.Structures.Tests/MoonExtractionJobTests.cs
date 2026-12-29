@@ -128,6 +128,25 @@ public class MoonExtractionJobTests
     }
 
     [PgFact]
+    public async Task Restart_after_natural_fracture_does_not_announce_a_ready_chunk()
+    {
+        await using var rig = await Rig.Create();
+        await WithDrillAndMoon(rig);
+        var moon = await Wire(rig, "before_overdue");
+        var started = await Start(rig, moon);
+
+        await rig.Restart();
+        moon = await Wire(rig, "after_overdue");
+        rig.Now = started.NaturalDecayMs;
+        await rig.Tick();
+        await rig.Tick();
+
+        Assert.Empty(moon.Arrived);
+        Assert.Null(await Open(rig, moon));
+        Assert.Equal(MoonExtractions.Decayed, Assert.Single(moon.Ended).Reason);
+    }
+
+    [PgFact]
     public async Task A_drill_that_goes_offline_before_the_arrival_ends_the_extraction_as_offlined()
     {
         await using var rig = await Rig.Create();

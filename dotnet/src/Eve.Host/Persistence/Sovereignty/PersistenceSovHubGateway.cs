@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Eve.GameStore;
+using Eve.Host.MercenaryDens;
 using Eve.Host.PublicGateway;
 using Eve.Inventory;
 using Eve.Sde;
@@ -26,8 +27,11 @@ internal sealed class PersistenceSovHubGateway(
     Func<long, long, long, CancellationToken, Task<long>> shipWithinRange,
     Action<long, IReadOnlyList<ItemChanged>> announceItems,
     Action<long, SovHubAction, SovHubView>? announceHub = null,
-    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null)
+    Func<long, IReadOnlyDictionary<long, long>?>? denWorkforceOf = null,
+    Eve.Events.EventBus? events = null)
 {
+    internal const string CynoSuppressionChangedTopic = "sovereignty.hub.cyno_suppression_changed";
+    internal sealed record CynoSuppressionChanged(long SolarSystemId, bool Online);
     private const string Table = "sovereignty";
     private const string Systems = "systems";
     private const string Configuration = "hubUpgradeConfiguration";
@@ -173,12 +177,94 @@ internal sealed class PersistenceSovHubGateway(
         owner.AssertHealthy();
         await store.ApplyChangesAsync(connection, transaction, Table,
             [new RowUpsert($"{Systems}{GameStoreTables.RowKeySeparator}{key}", system.ToJsonString())], null, owner.Fence, token);
+        var suppressionChanged = SuppressionOnline(current) != SuppressionOnline(view);
+        if (suppressionChanged && events is not null)
+            await events.PublishInTransactionAsync(connection, transaction, CynoSuppressionChangedTopic,
+                new CynoSuppressionChanged(systemId, SuppressionOnline(view)), key, token);
         await transaction.CommitAsync(CancellationToken.None);
         cache.RememberCommittedGroupRow(Table, Systems, key, system);
+        if (suppressionChanged)
+            events?.Wake();
         if (changes.Count != 0)
             announceItems(request.CharacterId, changes);
         announceHub?.Invoke(request.CharacterId, request.Action, view);
         return new(200, State: view);
+    }
+
+    private static bool SuppressionOnline(SovHubView view) => view.Upgrades.Any(upgrade =>
+        upgrade.Definition.TypeId == SovUpgradeBudget.CynoSuppressionTypeId && upgrade.PowerState == SovUpgradeBudget.PowerStateOnline);
+
+    internal async Task<Action> StageSkyhookProductionAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Skyhook before, Skyhook after, long at, CancellationToken token)
+    {
+        await cache.FlushTableAndWaitAsync(Table, token);
+        var hooks = cache.Read(Table, "/skyhooks").Data as JsonObject
+            ?? throw new InvalidOperationException("The sovereignty Skyhook projection is missing.");
+        var key = Key(before.ItemId);
+        if (hooks[key] is not JsonObject existing || Integer(existing["typeID"]) != SkyhookRules.TypeId ||
+            Integer(existing["solarSystemID"]) != before.SolarSystemId ||
+            Integer(existing["corporationID"] ?? existing["ownerCorpID"]) != before.CorporationId ||
+            existing["destroyed"]?.ToString() is "true" or "True" or "1")
+            throw new InvalidOperationException("The sovereignty Skyhook projection changed.");
+
+        await RequireCurrentAsync("skyhooks", key, existing);
+        var updated = (JsonObject)existing.DeepClone();
+        updated["productionActive"] = after.Producing;
+        updated["resourceVersion"] = Guid.NewGuid().ToString("N");
+        var futureHooks = (JsonObject)hooks.DeepClone();
+        futureHooks[key] = updated.DeepClone();
+        var updates = new List<(string Group, string Key, JsonObject? Row)> { ("skyhooks", key, updated) };
+        var changedViews = new List<SovHubView>();
+        var jammerChanges = new List<CynoSuppressionChanged>();
+        var systems = cache.Read(Table, "/systems").Data as JsonObject;
+        foreach (var (systemKey, node) in (systems ?? []).OrderBy(row => row.Key, StringComparer.Ordinal))
+        {
+            if (node is not JsonObject system ||
+                !long.TryParse(systemKey, NumberStyles.None, CultureInfo.InvariantCulture, out var systemId))
+                continue;
+            var hub = Integer(system["infrastructureHubID"]);
+            if (hub <= 0)
+                continue;
+            var sources = (system["workforceConfiguration"] as JsonObject)?["sourceSystemIDs"] as JsonArray;
+            if (systemId != before.SolarSystemId && !(sources?.Any(source => Integer(source) == before.SolarSystemId) ?? false))
+                continue;
+            if (definitions.Count == 0 && system[Configuration] is JsonArray { Count: > 0 })
+                throw new InvalidOperationException("Sovereignty upgrade definitions are unavailable.");
+            await RequireCurrentAsync(Systems, systemKey, system);
+            var oldView = ReadView(hub, systemId, system, at);
+            var newView = ReadView(hub, systemId, system, at, futureHooks);
+            updates.Add((Systems, systemKey, system));
+            if (oldView.TotalWorkforce != newView.TotalWorkforce ||
+                !oldView.Upgrades.SequenceEqual(newView.Upgrades))
+                changedViews.Add(newView);
+            if (SuppressionOnline(oldView) != SuppressionOnline(newView))
+                jammerChanges.Add(new CynoSuppressionChanged(systemId, SuppressionOnline(newView)));
+        }
+
+        owner.AssertHealthy();
+        await store.ApplyChangesAsync(connection, transaction, Table,
+            updates.Select(row => new RowUpsert($"{row.Group}{GameStoreTables.RowKeySeparator}{row.Key}", row.Row!.ToJsonString())).ToArray(),
+            null, owner.Fence, token);
+        if (events is not null)
+            foreach (var change in jammerChanges)
+                await events.PublishInTransactionAsync(connection, transaction, CynoSuppressionChangedTopic, change, Key(change.SolarSystemId), token);
+
+        return () =>
+        {
+            cache.RememberCommittedGroupRows(Table, updates);
+            if (jammerChanges.Count != 0)
+                events?.Wake();
+            foreach (var view in changedViews)
+                announceHub?.Invoke(0, SovHubAction.ReadResources, view);
+        };
+
+        async Task RequireCurrentAsync(string group, string rowKey, JsonObject expected)
+        {
+            var json = await store.ReadRowAsync(connection, transaction, Table,
+                $"{group}{GameStoreTables.RowKeySeparator}{rowKey}", token, forUpdate: true);
+            if (json is null || !JsonNode.DeepEquals(JsonNode.Parse(json), expected))
+                throw new InvalidOperationException("Sovereignty data changed during Skyhook production update.");
+        }
     }
 
     internal async Task InitializeFuelAccountingAsync()
@@ -224,11 +310,11 @@ internal sealed class PersistenceSovHubGateway(
     internal SovWorkforce? ReadWorkforce(long hubId) =>
         FindSystem(hubId) is { } hub ? ReadWorkforce(hub) : null;
 
-    private SovWorkforce ReadWorkforce((long Id, JsonObject Row) hub)
+    private SovWorkforce ReadWorkforce((long Id, JsonObject Row) hub, JsonObject? skyhooks = null)
     {
         var alliance = Integer(hub.Row["allianceID"]);
         var systems = cache.Read(Table, "/systems").Data as JsonObject;
-        var hooks = cache.Read(Table, "/skyhooks").Data as JsonObject;
+        var hooks = skyhooks ?? cache.Read(Table, "/skyhooks").Data as JsonObject;
 
         JsonObject? Peer(long id) => alliance > 0 && systems?[Key(id)] is JsonObject row &&
             Integer(row["allianceID"]) == alliance && Integer(row["infrastructureHubID"]) > 0
@@ -400,15 +486,15 @@ internal sealed class PersistenceSovHubGateway(
         return new(after, item.LocationId, item.Flag, item.Quantity);
     }
 
-    internal SovHubView ReadView(long hub, long systemId, JsonObject system, long? at = null)
+    internal SovHubView ReadView(long hub, long systemId, JsonObject system, long? at = null, JsonObject? skyhooks = null)
     {
         var localPower = (ulong)SovUpgradeBudget.FallbackStarPower;
         var localWorkforce = (ulong)PersistenceSovFwReadModel.ActiveSkyhookWorkforce(
-            cache.Read(Table, "/skyhooks").Data as JsonObject, systemId, denWorkforceOf?.Invoke(systemId));
+            skyhooks ?? cache.Read(Table, "/skyhooks").Data as JsonObject, systemId, denWorkforceOf?.Invoke(systemId));
         var workforce = localWorkforce;
         if (Integer(system["allianceID"]) > 0 && system["workforceConfiguration"] is JsonObject)
         {
-            var transfer = ReadWorkforce((systemId, system));
+            var transfer = ReadWorkforce((systemId, system), skyhooks);
             if (transfer.Mode == "export")
                 workforce -= Math.Min(workforce, transfer.Reserved);
             else if (transfer.Mode == "import")

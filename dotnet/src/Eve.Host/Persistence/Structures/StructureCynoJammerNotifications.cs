@@ -12,17 +12,34 @@ namespace Eve.Host.Persistence.Structures;
 /// </summary>
 internal sealed class StructureCynoJammerNotifications(
     Func<NpgsqlConnection, NpgsqlTransaction?, long, CancellationToken, Task<long?>> jammerState,
-    CharacterSessions sessions)
+    CharacterSessions sessions,
+    Func<NpgsqlConnection, NpgsqlTransaction?, long, CancellationToken, Task<long?>> jammerServiceState)
 {
     public const string Subscriber = "structure.cyno_jammer_notice";
 
-    public void Subscribe(EventBus events) => events.Subscribe(Subscriber, [StructureTimers.ServiceChangedTopic], async (context, cancellation) =>
+    public void Subscribe(EventBus events) => events.Subscribe(Subscriber,
+        [StructureTimers.ServiceChangedTopic, PersistenceSovHubGateway.CynoSuppressionChangedTopic], async (context, cancellation) =>
     {
-        var change = context.Event.Payload<StructureServiceChanged>()!;
-        if (change.ServiceId != StructureServiceIds.CynoJammer)
-            return;
-        var state = await jammerState(context.Connection, context.Transaction, change.SolarSystemId, cancellation);
-        foreach (var session in sessions.InSpace(change.SolarSystemId))
-            session.SendNotification("OnCynoJammerChanged", "solarsystemid2", new PyLong(change.SolarSystemId), state is { } value ? new PyLong(value) : PyNone.Instance);
+        long solarSystemId;
+        long? state;
+        if (context.Event.Topic == StructureTimers.ServiceChangedTopic)
+        {
+            var change = context.Event.Payload<StructureServiceChanged>()!;
+            if (change.ServiceId != StructureServiceIds.CynoJammer)
+                return;
+            solarSystemId = change.SolarSystemId;
+            state = await jammerState(context.Connection, context.Transaction, solarSystemId, cancellation);
+        }
+        else
+        {
+            var change = context.Event.Payload<PersistenceSovHubGateway.CynoSuppressionChanged>()!;
+            solarSystemId = change.SolarSystemId;
+            var serviceState = await jammerServiceState(context.Connection, context.Transaction, solarSystemId, cancellation);
+            if (serviceState is null)
+                return;
+            state = change.Online ? serviceState : null;
+        }
+        foreach (var session in sessions.InSpace(solarSystemId))
+            session.SendNotification("OnCynoJammerChanged", "solarsystemid2", new PyLong(solarSystemId), state is { } value ? new PyLong(value) : PyNone.Instance);
     });
 }

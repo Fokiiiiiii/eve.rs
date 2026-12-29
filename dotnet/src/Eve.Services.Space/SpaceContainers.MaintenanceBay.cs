@@ -76,9 +76,10 @@ public sealed partial class SpaceContainers
         NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken token)
     {
         if (item.Flag != CharacterShips.InSpaceFlag || !IsPosShipMaintenanceArray(item) ||
-            _deployed is null || await _deployed.LockAndGetAsync(connection, transaction, item.Id, token) is not { } module ||
-            module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId ||
-            await _deployed.LockAndGetAsync(connection, transaction, module.ControlTowerId, token) is not { } tower)
+            _deployed is null || await _deployed.GetAsync(item.Id, token) is not { } preview ||
+            await _deployed.LockAndGetAsync(connection, transaction, preview.ControlTowerId, token) is not { } tower ||
+            await _deployed.LockAndGetAsync(connection, transaction, item.Id, token) is not { } module ||
+            module.ControlTowerId != tower.DeployableId || module.TypeId != item.TypeId || module.SolarSystemId != item.LocationId)
             return false;
         return await PosMaintenanceArrayErrorAsync(session, module, tower, connection, transaction, token,
             requireViewPut: deposit) is null;
@@ -238,23 +239,24 @@ public sealed partial class SpaceContainers
                 if (lockedSource is null || lockedSource.LocationId != systemId ||
                     lockedSource.Flag != CharacterShips.InSpaceFlag || lockedSource.TypeId != source.TypeId)
                     throw MaintenanceBayRefuse("That container is not a ship maintenance bay.");
-                if (isPosMaintenanceArray)
-                {
-                    var lockedModule = await _deployed!.LockAndGetAsync(connection, transaction, sourceId, cancellationToken);
-                    var lockedTower = lockedModule is null ? null : await _deployed.LockAndGetAsync(
-                        connection, transaction, lockedModule.ControlTowerId, cancellationToken);
-                    if (lockedModule is null || lockedTower is null)
-                        throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
-                    if (await PosMaintenanceArrayErrorAsync(session, lockedModule, lockedTower,
-                        connection, transaction, cancellationToken) is { } accessError)
-                        throw MaintenanceBayRefuse(accessError);
-                }
                 await _items.LockContainerAsync(connection, transaction, sourceId, cancellationToken);
                 var locked = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
                 if (locked is null || locked.LocationId != sourceId || locked.OwnerId != before.OwnerId ||
                     locked.TypeId != before.TypeId || locked.Quantity != 1 || !locked.Singleton ||
                     isShipMaintenanceBay && locked.Flag != CharacterShips.ShipMaintenanceBayFlag)
                     throw MaintenanceBayRefuse("That ship is not in the ship maintenance bay.");
+                if (isPosMaintenanceArray)
+                {
+                    var lockedTower = await _deployed!.LockAndGetAsync(
+                        connection, transaction, sourceDeployment!.ControlTowerId, cancellationToken);
+                    var lockedModule = lockedTower is null ? null : await _deployed.LockAndGetAsync(
+                        connection, transaction, sourceId, cancellationToken);
+                    if (lockedModule is null || lockedTower is null || lockedModule.ControlTowerId != lockedTower.DeployableId)
+                        throw MaintenanceBayRefuse(PosMaintenanceTowerUnavailable);
+                    if (await PosMaintenanceArrayErrorAsync(session, lockedModule, lockedTower,
+                        connection, transaction, cancellationToken) is { } accessError)
+                        throw MaintenanceBayRefuse(accessError);
+                }
 
                 await _items.MoveAsync(connection, transaction, itemId, systemId, CharacterShips.InSpaceFlag, cancellationToken);
                 await _spaceItems.SaveAsync(connection, transaction, spaceItem, cancellationToken);
@@ -390,12 +392,14 @@ public sealed partial class SpaceContainers
             {
                 if (_deployed is null || deployment is null)
                     return false;
+                var lockedTower = await _deployed.LockAndGetAsync(connection, transaction, deployment.ControlTowerId, token);
+                if (lockedTower is null)
+                    return false;
                 var lockedModule = await _deployed.LockAndGetAsync(connection, transaction, sourceId, token);
                 if (lockedModule is null || lockedModule.Kind != StarbaseModuleKind ||
                     lockedModule.TypeId != source.TypeId || lockedModule.SolarSystemId != systemId ||
-                    lockedModule.ControlTowerId != deployment.ControlTowerId)
+                    lockedModule.ControlTowerId != lockedTower.DeployableId)
                     return false;
-                var lockedTower = await _deployed.LockAndGetAsync(connection, transaction, lockedModule.ControlTowerId, token);
                 return lockedTower is not null &&
                     await PosMaintenanceArrayErrorAsync(session, lockedModule, lockedTower, connection, transaction, token,
                         requireViewPut: currentShipNeedsPut) is null;

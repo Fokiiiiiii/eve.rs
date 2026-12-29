@@ -74,7 +74,9 @@ public sealed partial class SpaceContainers
                 SimSceneKey.SolarSystem(spaceItem.SolarSystemId), itemId, spaceItem.GroupId,
                 new SimWreckKind(item.TypeId, item.CustomName ?? type.Name, type.GraphicId),
                 spaceItem.Position, spaceItem.Direction, spaceItem.Radius, spaceItem.LauncherId,
-                new SimCredit(spaceItem.CharacterId, spaceItem.CorporationId, spaceItem.AllianceId, spaceItem.WarFactionId), empty));
+                new SimCredit(spaceItem.CharacterId, spaceItem.CorporationId, spaceItem.AllianceId, spaceItem.WarFactionId), empty,
+                Persistent: spaceItem.ExpiresAtMs == long.MaxValue));
+            _placed.TryUpdate(itemId, PlacedStarbaseWreck, 0);
         }
         catch
         {

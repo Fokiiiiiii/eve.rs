@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 131;
+pub const PROTOCOL_VERSION: u16 = 132;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +228,7 @@ pub struct WreckPlacement {
     /// The loot owner's fleet at placement, or zero for no fleet rights.
     pub loot_fleet_id: i64,
     pub anchor: ContainerAnchor,
+    pub persistent: bool,
 }
 
 /// A deployable the host keeps a record of (a cynosural field, protocol 44): where it lies, whose it is and how long it lives from now. The simulation
@@ -1308,7 +1309,7 @@ pub enum Message {
         battery_id: i64,
         solar_system_id: i32,
         tower_id: i64,
-        shot: Option<(f64, f64)>,
+        shot: Option<(f64, [f64; 4])>,
     },
     /// What the host knows of a pilot's ship toward a tower's policy (protocol 106); `ship_id` 0 forgets every pilot of the tower. No answer.
     SentryPilot {

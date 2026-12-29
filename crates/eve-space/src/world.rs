@@ -234,7 +234,7 @@ impl World {
         let mut category_of_group = HashMap::new();
         let mut group_names = HashMap::new();
         let groups = sde.scan("groups", None, |key, record| {
-            group_names.insert(key, english(&record["name"]));
+            group_names.insert(key, Arc::from(record["name"]["en"].as_str().unwrap_or_default()));
             if let Some(category) = i(record, "categoryID") {
                 category_of_group.insert(key, category as i32);
             }

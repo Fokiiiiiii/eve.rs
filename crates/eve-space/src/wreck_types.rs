@@ -4,10 +4,11 @@
 //! Drifters, the titans and dreadnoughts of the pirate factions, the capsule), and the name is looked up among the item types; the registry here is
 //! built from the static data, in the order of the type ids, as the reference builds its own from its tables.
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::sde::{Sde, SdeError, english, i};
+use crate::sde::{Sde, SdeError, i};
 use crate::wreck::WreckKind;
 
 /// The race ids of the races whose wrecks are named after them (`RACE_WRECK_PREFIX_BY_ID`).
@@ -100,14 +101,19 @@ const SPECIAL_WRECK_TYPE_ID_BY_SHIP_NAME: [(&str, i64); 17] = [
 struct ItemType {
     type_id: i64,
     name: String,
-    group_name: String,
+    /// Shared by all types of the group; a missing group is the empty name.
+    group_name: Option<Arc<str>>,
     race_id: i64,
     graphic_id: i64,
 }
 
 impl ItemType {
+    fn group_name(&self) -> &str {
+        self.group_name.as_deref().unwrap_or_default()
+    }
+
     fn is_wreck(&self) -> bool {
-        self.group_name.trim().to_lowercase() == "wreck"
+        self.group_name().trim().to_lowercase() == "wreck"
     }
 }
 
@@ -147,7 +153,7 @@ pub(crate) struct WreckTypes {
 }
 
 impl WreckTypes {
-    pub(crate) fn record(&mut self, key: i64, row: &Value, groups: &HashMap<i64, String>) {
+    pub(crate) fn record(&mut self, key: i64, row: &Value, groups: &HashMap<i64, Arc<str>>) {
         if key <= 0 {
             return;
         }
@@ -162,7 +168,7 @@ impl WreckTypes {
             ItemType {
                 type_id: key,
                 name: name.to_owned(),
-                group_name: i(row, "groupID").and_then(|id| groups.get(&id)).cloned().unwrap_or_default(),
+                group_name: i(row, "groupID").and_then(|id| groups.get(&id)).cloned(),
                 race_id: i(row, "raceID").unwrap_or(0),
                 graphic_id: i(row, "graphicID").unwrap_or(0),
             },
@@ -187,7 +193,7 @@ impl WreckCatalog {
     pub fn from_sde(sde: &Sde) -> Result<Self, SdeError> {
         let mut groups = HashMap::new();
         sde.for_each_keyed("groups", |key, row| {
-            groups.insert(key, english(&row["name"]));
+            groups.insert(key, Arc::from(row["name"]["en"].as_str().unwrap_or_default()));
         })?;
         let mut types = WreckTypes::default();
         sde.for_each_keyed("types", |key, row| types.record(key, &row, &groups))?;
@@ -208,11 +214,13 @@ impl WreckCatalog {
     /// A catalog of these types, for tests: `(type id, name, group name, race id, graphic id)`.
     pub fn of(items: impl IntoIterator<Item = (i64, &'static str, &'static str, i64, i64)>) -> Self {
         let mut catalog = Self::default();
+        let mut groups = HashMap::<&str, Arc<str>>::new();
         for (type_id, name, group_name, race_id, graphic_id) in items {
+            let group_name = groups.entry(group_name).or_insert_with(|| Arc::from(group_name));
             catalog.add(ItemType {
                 type_id,
                 name: name.to_string(),
-                group_name: group_name.to_string(),
+                group_name: Some(Arc::clone(group_name)),
                 race_id,
                 graphic_id,
             });
@@ -354,10 +362,10 @@ fn hull_class_name(group_name: &str) -> Option<&'static str> {
 
 /// `buildShipWreckCandidateNames`: the names of the wrecks a ship may leave, the likeliest first.
 fn build_ship_wreck_candidate_names(ship: &ItemType) -> Vec<String> {
-    let hull_class = hull_class_name(&ship.group_name);
+    let hull_class = hull_class_name(ship.group_name());
     let race_prefix =
         RACE_WRECK_PREFIX_BY_ID.iter().find(|(race, _)| *race == ship.race_id).map(|(_, prefix)| *prefix);
-    let group = ship.group_name.trim().to_lowercase();
+    let group = ship.group_name().trim().to_lowercase();
     let mut candidates: Vec<String> = Vec::new();
     if group.contains("capsule") {
         candidates.push("Mysterious Capsule Wreck".to_string());
@@ -388,6 +396,43 @@ fn build_ship_wreck_candidate_names(ship: &ItemType) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn types_share_their_group_name_and_keep_missing_or_empty_group_semantics() {
+        let groups = HashMap::<i64, Arc<str>>::from([
+            (1, Arc::from("Frigate")),
+            (2, Arc::from(" Wreck ")),
+            (3, Arc::from("")),
+        ]);
+        let mut types = WreckTypes::default();
+        for (id, name, group_id, race_id) in [
+            (601, "Ibis", 1, 1),
+            (602, "Another frigate", 1, 1),
+            (26_506, "Caldari Frigate Wreck", 2, 0),
+            (26_468, "Wreck", 2, 0),
+            (603, "Unknown group", 999, 0),
+            (604, "Empty group", 3, 0),
+        ] {
+            types.record(
+                id,
+                &serde_json::json!({"name": {"en": name}, "groupID": group_id, "raceID": race_id}),
+                &groups,
+            );
+        }
+        let catalog = types.into_catalog();
+        drop(groups);
+        assert!(Arc::ptr_eq(
+            catalog.by_type[&601].group_name.as_ref().unwrap(),
+            catalog.by_type[&602].group_name.as_ref().unwrap()
+        ));
+        assert!(catalog.by_type[&26_506].is_wreck());
+        assert_eq!(catalog.by_type[&603].group_name(), "");
+        assert_eq!(catalog.by_type[&604].group_name(), "");
+        assert_eq!(kind(&catalog, 601).map(|k| k.0), Some(26_506));
+        assert_eq!(kind(&catalog, 602).map(|k| k.0), Some(26_506));
+        assert_eq!(kind(&catalog, 603).map(|k| k.0), Some(26_468));
+        assert_eq!(kind(&catalog, 604).map(|k| k.0), Some(26_468));
+    }
 
     /// A small registry: the wrecks the rules meet and a few ships.
     fn catalog() -> WreckCatalog {
@@ -495,7 +540,7 @@ mod tests {
         let ship = ItemType {
             type_id: 1,
             name: "Molok".into(),
-            group_name: "Titan".into(),
+            group_name: Some("Titan".into()),
             race_id: 4,
             graphic_id: 0,
         };
@@ -506,7 +551,7 @@ mod tests {
         let triglavian = ItemType {
             type_id: 2,
             name: "X".into(),
-            group_name: "Cruiser".into(),
+            group_name: Some("Cruiser".into()),
             race_id: 135,
             graphic_id: 0,
         };

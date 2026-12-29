@@ -76,6 +76,7 @@ public partial class HostServerTests
                 new[] { (16_215, 9_871_005_103L, solarSystemId) },
                 await deployed.CorporationControlTowersAsync(otherCorporationId));
             Assert.Empty(await deployed.CorporationControlTowersAsync(0));
+            Assert.Empty(await deployed.CorporationControlTowersAsync((long)int.MaxValue + 1));
 
             var readModel = new ControlTowerReadModel(deployed);
             Start(

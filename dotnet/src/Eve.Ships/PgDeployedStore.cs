@@ -311,7 +311,7 @@ public sealed class PgDeployedStore
     }
 
     public async Task<IReadOnlyList<(int TypeId, long DeployableId, int SolarSystemId)>> CorporationControlTowersAsync(
-        int corporationId, CancellationToken cancellationToken = default)
+        long corporationId, CancellationToken cancellationToken = default)
     {
         if (corporationId <= 0) return [];
         var result = new List<(int, long, int)>();

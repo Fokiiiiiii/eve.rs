@@ -223,7 +223,7 @@ public sealed class SharedFolderTests
 
         var refused = await Assert.ThrowsAsync<BookmarkError>(() => rig.Store.AddFolderAsync(Bob, true, "one too many", ""));
         Assert.Equal("TooManyCreatedFolders", refused.Code);
-        Assert.Equal(BookmarkRules.MaxCreatedFolders, (await rig.Store.AdminFoldersAsync(Bob)).Count);
+        Assert.Equal(BookmarkRules.MaxCreatedFolders, (await rig.Store.KnownFoldersAsync(Bob)).Count);
     }
 
     [PgFact]
@@ -263,6 +263,19 @@ public sealed class SharedFolderTests
     {
         var folder = await rig.Store.AddFolderAsync(Alice, false, name, "fleet", All(), AliceLists());
         return folder.Folder.FolderId;
+    }
+
+    [PgFact]
+    public async Task Admin_folder_search_returns_only_shared_folders_for_held_admin_lists()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var shared = await SharedFolderAsync(rig);
+        var personal = await rig.Store.AddFolderAsync(Alice, true, "Personal", "");
+
+        var folders = await rig.Store.AdminFoldersAsync(Alice, AliceLists());
+        Assert.Contains(folders, view => view.Folder.FolderId == shared);
+        Assert.DoesNotContain(folders, view => view.Folder.FolderId == personal.Folder.FolderId);
+        Assert.DoesNotContain(await rig.Store.AdminFoldersAsync(Bob, Lists()), view => view.Folder.FolderId == shared);
     }
 
     [PgFact]

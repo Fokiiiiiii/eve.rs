@@ -242,6 +242,10 @@ public partial class HostServerTests
         Assert.Equal(new PyLong(602), Assert.Single(added.Entries).Key);
         var removed = Assert.IsType<PyList>(deltaArgs[2]);
         Assert.Equal(new PyLong(601), Assert.Single(removed.Items));
+        var highlight = Assert.IsType<Send>(await front.ReceiveAsync());
+        var highlightPacket = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(highlight.Payload)));
+        Assert.Equal("OnCosmicSignatureAdded", highlightPacket.Dest.BroadcastId);
+        Assert.Equal("DEF-456", JsSemantics.StringValue(Assert.Single(NotificationArguments(highlightPacket))));
     }
 
     [Fact]

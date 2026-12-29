@@ -260,13 +260,18 @@ impl Scene {
         ]
     }
 
-    /// The controller is told what the drone is doing now: `OnDroneStateChange` and `OnDroneActivityChange` (nothing about an assignment).
+    /// The controller is told the drone's state and current assist or guard assignment.
     pub(super) fn told_state(&self, session: SessionId) -> Vec<Out> {
         if self.is_fighter(session) {
             return Vec::new();
         }
         let Some(controller) = self.controller_of_drone(session) else { return Vec::new() };
         let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
+        let (activity_id, activity) = match self.drones.get(&session).and_then(|drone| drone.follow) {
+            Some(DroneFollow::Assist { character_id, .. }) => (id(character_id), Value::Str("assist".into())),
+            Some(DroneFollow::Guard { character_id, .. }) => (id(character_id), Value::Str("guard".into())),
+            None => (Value::None, Value::None),
+        };
         vec![
             Out::Notify {
                 session: controller,
@@ -278,7 +283,7 @@ impl Scene {
                 session: controller,
                 name: "OnDroneActivityChange",
                 id_type: "charid",
-                args: vec![id(pilot.ship.spec.ship_id), Value::None, Value::None].into(),
+                args: vec![id(pilot.ship.spec.ship_id), activity_id, activity].into(),
             },
         ]
     }

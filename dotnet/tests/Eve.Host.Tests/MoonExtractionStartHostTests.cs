@@ -246,6 +246,38 @@ public sealed class MoonExtractionStartHostTests
     public Task An_existing_refinery_at_the_moon_mining_point_can_extract_without_reanchoring() =>
         RunMoonMiningSetupAsync(alreadyAnchored: true);
 
+    [PgFact]
+    public async Task Metenox_seeds_its_moon_profile_when_anchored_and_keeps_it_on_replay()
+    {
+        const long moonId = 40_089_181;
+        const int systemId = 30_001_400;
+        var point = Assert.IsType<WarpCoordinates>(MoonMiningPointCatalog.Resolve(moonId, systemId));
+        await using var route = await Route.CreateAsync(PgUrl(), withMoonSetup: true);
+        var profiles = Assert.IsType<MoonResourceProfiles>(route.Profiles);
+        var structure = new NewStructure(Structure, 81_826, systemId, point.X, point.Y, point.Z, 0,
+            Corporation, 0, "Mining structure", "");
+        await using (var connection = await route.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await route.Structures.CreateAsync(connection, transaction, structure));
+            await profiles.SeedAsync(connection, transaction, structure, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+
+        await using var reopened = await route.Source.OpenConnectionAsync();
+        var profile = Assert.IsType<MoonResourceProfile>(await route.Store.ProfileAsync(reopened, null, Structure));
+        Assert.Equal(moonId, profile.MoonId);
+        Assert.Equal(systemId, profile.SolarSystemId);
+        Assert.NotEmpty(profile.Resources);
+        await using (var transaction = await reopened.BeginTransactionAsync())
+        {
+            await profiles.SeedAsync(reopened, transaction, structure, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        var replayed = Assert.IsType<MoonResourceProfile>(await route.Store.ProfileAsync(reopened, null, Structure));
+        Assert.Equal(profile.Resources.OrderBy(pair => pair.Key), replayed.Resources.OrderBy(pair => pair.Key));
+    }
+
     private static async Task RunMoonMiningSetupAsync(bool alreadyAnchored)
     {
         const long moonId = 40_089_181;

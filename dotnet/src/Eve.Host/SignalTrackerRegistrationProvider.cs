@@ -151,6 +151,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         var previous = system.FullState;
         var changed = !Equals(previous, current);
         var updates = !publishFullState && changed ? StateChanges(previous, current) : null;
+        var discoveries = changed ? NewSiteEvents(previous, current) : [];
         foreach (var registration in system.Registrations.Values)
         {
             if (!registration.Ready)
@@ -160,6 +161,8 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
             else if (updates is not null)
                 foreach (var (name, added, removed) in updates)
                     registration.Session.SendNotification(name, "charid", Py.Number(systemId), added, removed);
+            foreach (var (name, value) in discoveries)
+                registration.Session.SendNotification(name, "solarsystemid2", value);
             registration.NeedsFullState = false;
         }
         system.FullState = current;
@@ -172,6 +175,31 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
             registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), state, PyBool.True);
         else
             registration.Session.SendNotification("OnSignalTrackerFullState", "charid", Py.Number(systemId), state);
+    }
+
+    private static List<(string Name, PyValue Value)> NewSiteEvents(PyValue? previous, PyValue current)
+    {
+        List<(string, PyValue)> events = [];
+        if (previous is not PyList oldState || current is not PyList newState ||
+            oldState.Items.Count != 4 || newState.Items.Count != 4)
+            return events;
+
+        for (var index = 0; index < 2; index++)
+        {
+            if (oldState.Items[index] is not PyDict oldSites || newState.Items[index] is not PyDict newSites)
+                continue;
+            var existing = oldSites.Entries.Select(entry => entry.Key).ToHashSet();
+            foreach (var entry in newSites.Entries.Where(entry => !existing.Contains(entry.Key)))
+            {
+                if (index == 0)
+                    events.Add(("OnCosmicAnomalyAdded", entry.Value));
+                else if (entry.Value is PyObject { Args: PyDict fields } &&
+                    fields.Entries.FirstOrDefault(field => field.Key is PyStr { Value: "targetID" }).Value is PyStr target &&
+                    !string.IsNullOrWhiteSpace(target.Value))
+                    events.Add(("OnCosmicSignatureAdded", target));
+            }
+        }
+        return events;
     }
 
     private static List<(string Name, PyDict Added, PyList Removed)>? StateChanges(PyValue? previous, PyValue current)

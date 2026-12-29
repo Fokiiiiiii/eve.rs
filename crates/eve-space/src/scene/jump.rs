@@ -5,6 +5,44 @@ use crate::wire::list;
 const WORMHOLE_JUMP_RANGE: f64 = 5_000.0;
 
 impl Scene {
+    fn transition_observers(&self, position: Vec3, excluded: SessionId) -> Vec<SessionId> {
+        let target = crate::visibility::Presence { position, warping: false };
+        self.view_sessions()
+            .into_iter()
+            .filter(|session| *session != excluded && !crate::npc::is_npc_session(*session))
+            .filter(|session| self.presence(*session).is_some_and(|observer| crate::visibility::can_see(observer, target)))
+            .collect()
+    }
+
+    fn stargate_event(&mut self, gate_id: i64, ship_id: i64, excluded: SessionId, event: &str, now: i64) -> Vec<Out> {
+        let Some(position) = self.system.body(gate_id).filter(|body| body.kind == BodyKind::Stargate).map(|body| body.position) else {
+            return Vec::new();
+        };
+        let recipients = self.transition_observers(position, excluded);
+        if recipients.is_empty() {
+            return Vec::new();
+        }
+        let stamp = self.next_stamp(now);
+        Self::broadcast_update(recipients, vec![payload::action(stamp, "OnClientControllerEvent", [id(gate_id), id(ship_id), text(event)])])
+    }
+
+    fn wormhole_arrival_effect(&mut self, end_id: i64, excluded: SessionId, now: i64) -> Vec<Out> {
+        let Some(position) = self.system.body(end_id).filter(|body| body.kind == BodyKind::Wormhole).map(|body| body.position) else {
+            return Vec::new();
+        };
+        let recipients = self.transition_observers(position, excluded);
+        if recipients.is_empty() {
+            return Vec::new();
+        }
+        let stamp = self.next_stamp(now);
+        let effect = payload::action(stamp, "OnSpecialFX", [
+            id(end_id), Value::None, Value::None, Value::None, Value::None,
+            text("effects.WormholeActivity"), int(0), int(1), int(0), int(-1),
+            Value::None, Value::None, int(0), Value::None,
+        ]);
+        Self::broadcast_update(recipients, vec![effect])
+    }
+
     /// Applies a completed MJD translation along the heading at spool end; a space bump may change the result.
     pub(crate) fn perform_micro_jump(
         &mut self,
@@ -509,6 +547,9 @@ impl Scene {
             told.extend(self.clear_tether_policy(session, now));
             let Some(mut pilot) = self.pilots.remove(&session) else { continue };
             let Some(jump) = pilot.jump.take() else { continue };
+            if jump.far_end.is_none() && jump.field_id.is_none() {
+                told.extend(self.stargate_event(jump.gate_id, pilot.ship.spec.ship_id, session, "Departure", now));
+            }
             self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
             told.extend(pilot.clear_overheat(session, now));
             let held = std::mem::take(&mut pilot.targeting);
@@ -570,7 +611,11 @@ impl Scene {
         if self.pilots.contains_key(&traveller.session) {
             return Err(Box::new(traveller));
         }
+        let destination_end = traveller.to_gate;
+        let wormhole = traveller.to_far_end.is_some();
+        let gate = traveller.to_field.is_none() && !wormhole;
         let Traveller { session, mut pilot, .. } = traveller;
+        let ship_id = pilot.ship.spec.ship_id;
         pilot.ship.position = position;
         pilot.ship.direction = direction;
         pilot.ship.velocity = Vec3::ZERO;
@@ -592,7 +637,13 @@ impl Scene {
         self.pilots.insert(session, pilot);
         // A jump-cloaked arrival is not delivered to destination observers yet. The owner
         // binds from SetState; other pilots first get the ship after the cloak ends.
-        Ok(if jump_cloaked_arrival { Vec::new() } else { self.announce_arrival(session, now) })
+        let mut out = if jump_cloaked_arrival { Vec::new() } else { self.announce_arrival(session, now) };
+        if wormhole {
+            out.extend(self.wormhole_arrival_effect(destination_end, session, now));
+        } else if gate {
+            out.extend(self.stargate_event(destination_end, ship_id, session, "Arrival", now));
+        }
+        Ok(out)
     }
 
     /// Ends gate cloak: the owner clears the ball's native cloak bit; reconciliation then

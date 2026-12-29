@@ -263,6 +263,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn immutable_electronic_profiles_preserve_multiple_emitters_in_order() {
+        let row = serde_json::json!({"_key": 42, "dogmaEffects": [{"effectID": 6743}, {"effectID": 6744}]});
+        let binding = serde_json::json!({"durationAttributeID": 1, "rangeAttributeID": 2});
+        let definitions = Bindings {
+            effects: [(6743, binding.clone()), (6744, binding)].into(),
+            ..Bindings::default()
+        };
+        let emitters = load(&row, &definitions, |id| match id {
+            1 => Some(60_000.0),
+            2 => Some(15_000.0),
+            20 => Some(-60.0),
+            2510 => Some(1.0),
+            _ => None,
+        });
+        assert_eq!(emitters.iter().map(|emitter| emitter.effect.effect_id).collect::<Vec<_>>(), [6743, 6744]);
+        let expected = format!("{emitters:?}");
+        let mut profiles = crate::world::SimulationProfiles::default();
+        profiles.electronic.insert(42, emitters.into_boxed_slice());
+        assert_eq!(format!("{:?}", profiles.electronic[&42]), expected);
+    }
+
+    #[test]
     #[ignore = "requires the pinned SDE"]
     fn npc_effect_bindings_resolve_the_pinned_entity_families() {
         let sde = Sde::locate().expect("the pinned SDE is required");

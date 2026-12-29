@@ -709,7 +709,7 @@ fn check_entity_projection(effect: i64, attributes: &[(i64, f64)], hud: &str, ch
         _ => attributes.iter().find(|(key, _)| *key == id).map(|(_, value)| *value),
     });
     assert_eq!(emitters.len(), 1);
-    Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters);
+    Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters.into_boxed_slice());
     let place = place_near(&mut scene, 8_000.0);
     let (rat, _) =
         scene.spawn_npc_with_behavior(rat_spec(), rat_identity(15_000.0), place, BELT_RAT, LATER).unwrap();
@@ -860,7 +860,7 @@ fn entity_projection_web_requires_a_lock_and_range_and_ends_when_the_rat_leaves(
             20 => Some(-60.0),
             _ => None,
         });
-        Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters);
+        Arc::get_mut(&mut scene.profiles).unwrap().electronic.insert(rat_spec().type_id, emitters.into_boxed_slice());
         let place = place_near(&mut scene, 8_000.0);
         let (rat, _) = scene
             .spawn_npc_with_behavior(rat_spec(), rat_identity(15_000.0), place, BELT_RAT, LATER)

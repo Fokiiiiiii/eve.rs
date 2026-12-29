@@ -3299,7 +3299,7 @@ fn entity_projection_spawn_wire_preserves_the_type_across_scene_recreation() {
         _ => None,
     });
     let mut profiles = crate::world::SimulationProfiles::default();
-    profiles.electronic.insert(npc.ship.type_id, emitters);
+    profiles.electronic.insert(npc.ship.type_id, emitters.into_boxed_slice());
     let profiles = Arc::new(profiles);
     let frame = request.encode();
     let system = crate::brains::rat_tests::system();

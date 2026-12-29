@@ -217,7 +217,8 @@ pub struct World {
 
 #[derive(Debug, Default)]
 pub(crate) struct SimulationProfiles {
-    pub(crate) electronic: HashMap<i32, Vec<crate::npc::electronic::Emitter>>,
+    // The profiles never grow after loading; spare emitter slots are particularly large.
+    pub(crate) electronic: HashMap<i32, Box<[crate::npc::electronic::Emitter]>>,
     pub(crate) ice_drone: HashMap<i32, bool>,
     pub(crate) turrets: HashMap<i32, (f64, f64)>,
     pub(crate) fof_ranges: HashMap<i32, f64>,
@@ -290,7 +291,7 @@ impl World {
                     {
                         let emitters = crate::npc::electronic::load(record, &effects, attribute);
                         if !emitters.is_empty() {
-                            profiles.electronic.insert(key as i32, emitters);
+                            profiles.electronic.insert(key as i32, emitters.into_boxed_slice());
                         }
                     }
                     if let Some(range) = attribute(2700).filter(|range| *range > 0.0) {

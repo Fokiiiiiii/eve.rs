@@ -126,8 +126,8 @@ private static double RelationshipValue(PyValue value)
         var counts = await store.AllianceCharacterCountsAsync([alliance.Id],call.Cancellation);
         var prime = await store.AlliancePrimeTimeAsync(alliance.Id,call.Cancellation);
         var sovereignty = readSovSnapshot is null ? null : await readSovSnapshot(alliance.Id,call.Cancellation);
-        var soleSystemId = sovereignty is null ? null : SoleSovereigntySystemId(sovereignty,alliance.Id);
-        var capital = await store.AllianceCapitalSystemAsync(alliance.Id,soleSystemId,call.Cancellation);
+        var ownership = CapitalOwnership(sovereignty, alliance.Id);
+        var capital = await store.AllianceCapitalSystemAsync(alliance.Id, ownership?.SoleSystemId, call.Cancellation, ownership);
         var fields = AllianceFields(
             alliance,
             counts.GetValueOrDefault(alliance.Id),
@@ -450,8 +450,8 @@ private static double RelationshipValue(PyValue value)
     {
         var (_, alliance) = await RequireAllianceMember(call);
         var sovereignty = await ReadAllianceSovSnapshotAsync(alliance, call.Cancellation);
-        var soleSystemId = SoleSovereigntySystemId(sovereignty, alliance);
-        var state = await store.AllianceCapitalSystemAsync(alliance, soleSystemId, call.Cancellation);
+        var ownership = CapitalOwnership(sovereignty, alliance)!;
+        var state = await store.AllianceCapitalSystemAsync(alliance, ownership.SoleSystemId, call.Cancellation, ownership);
         return Py.KeyVal([
             ("currentCapitalSystem", state.CurrentSystemId is { } current ? new PyLong(current) : PyNone.Instance),
             ("newCapitalSystem", state.NewSystemId is { } pending ? new PyLong(pending) : PyNone.Instance),
@@ -468,14 +468,10 @@ private static double RelationshipValue(PyValue value)
         if (solarSystemId <= 0) throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_INVALID");
 
         var sovereignty = await ReadAllianceSovSnapshotAsync(alliance, call.Cancellation);
-        var soleSystemId = SoleSovereigntySystemId(sovereignty, alliance);
-        if (!sovereignty.HubsBySolarSystemId.TryGetValue(solarSystemId, out var hub) ||
-            hub.AllianceId != alliance || hub.HubId is not > 0)
+        var ownership = CapitalOwnership(sovereignty, alliance)!;
+        if (!ownership.EligibleSystems.Contains(solarSystemId))
             throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_NOT_SOV_HUB");
-        if (soleSystemId is { } sole && sole != solarSystemId)
-            throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_NOT_SOV_HUB");
-
-        await store.SetAllianceCapitalSystemAsync(actor, alliance, solarSystemId, soleSystemId, call.Cancellation);
+        await store.SetAllianceCapitalSystemAsync(actor, alliance, solarSystemId, ownership.SoleSystemId, call.Cancellation, ownership);
         var afterAlliance = await AllianceNotificationFieldsAsync(alliance,call.Cancellation);
         CorporationNotificationAdapter.AllianceChanged(characterSessions,call,alliance,beforeAlliance,afterAlliance);
         return PyNone.Instance;
@@ -487,8 +483,9 @@ private static double RelationshipValue(PyValue value)
         var (actor, alliance) = await RequireAllianceExecutorDirector(call);
         var beforeAlliance = await AllianceNotificationFieldsAsync(alliance,call.Cancellation);
         var sovereignty = await ReadAllianceSovSnapshotAsync(alliance, call.Cancellation);
+        var ownership = CapitalOwnership(sovereignty, alliance)!;
         await store.CancelAllianceCapitalSystemTransitionAsync(
-            actor, alliance, SoleSovereigntySystemId(sovereignty, alliance), call.Cancellation);
+            actor, alliance, ownership.SoleSystemId, call.Cancellation, ownership);
         var afterAlliance = await AllianceNotificationFieldsAsync(alliance,call.Cancellation);
         CorporationNotificationAdapter.AllianceChanged(characterSessions,call,alliance,beforeAlliance,afterAlliance);
         return PyNone.Instance;
@@ -499,14 +496,13 @@ private static double RelationshipValue(PyValue value)
             ? snapshot
             : throw new CorporationError("ALLIANCE_SOV_SNAPSHOT_UNAVAILABLE");
 
-    internal static long? SoleSovereigntySystemId(AllianceSovSnapshot snapshot, long alliance)
+    internal static CorporationStore.AllianceCapitalOwnership? CapitalOwnership(AllianceSovSnapshot? snapshot, long alliance)
     {
-        var systems = snapshot.ClaimAllianceIdsBySolarSystemId
-            .Where(system => system.Value == alliance)
-            .Select(system => system.Key)
-            .Take(2)
-            .ToArray();
-        return systems.Length == 1 ? systems[0] : null;
+        if (snapshot is null) return null;
+        var claimed = snapshot.ClaimAllianceIdsBySolarSystemId.Where(pair => pair.Value == alliance).Select(pair => pair.Key).ToHashSet();
+        var eligible = claimed.Where(system => snapshot.HubsBySolarSystemId.TryGetValue(system, out var hub) &&
+            hub.AllianceId == alliance && hub.HubId is > 0).ToHashSet();
+        return new(claimed, eligible);
     }
 
     [Method("GetApplications")]
@@ -1255,8 +1251,8 @@ private static double RelationshipValue(PyValue value)
         var counts = await store.AllianceCharacterCountsAsync([allianceId], token);
         var prime = await store.AlliancePrimeTimeAsync(allianceId, token);
         var sovereignty = readSovSnapshot is null ? null : await readSovSnapshot(allianceId, token);
-        var soleSystemId = sovereignty is null ? null : SoleSovereigntySystemId(sovereignty, allianceId);
-        var capital = await store.AllianceCapitalSystemAsync(allianceId, soleSystemId, token);
+        var ownership = CapitalOwnership(sovereignty, allianceId);
+        var capital = await store.AllianceCapitalSystemAsync(allianceId, ownership?.SoleSystemId, token, ownership);
         return AllianceFields(alliance, counts.GetValueOrDefault(allianceId),
             prime.CurrentHour, prime.NewHour, prime.ValidAfterFileTime, capital.CurrentSystemId,
             await CanDeclareWarAsync(alliance, token));

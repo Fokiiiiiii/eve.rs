@@ -39,18 +39,18 @@ public sealed class AllianceCapitalDueWorker(CorporationStore store, DurableSche
         Key = Key(job), Payload = job, OnDuplicate = OnDuplicate.Keep,
     };
 
-    private async Task<long?> ReadSoleSystemAsync(long allianceId, CancellationToken token)
+    private async Task<CorporationStore.AllianceCapitalOwnership> ReadOwnershipAsync(long allianceId, CancellationToken token)
     {
         var snapshot = await readSovereignty(allianceId, token)
             ?? throw new CorporationError("ALLIANCE_SOV_SNAPSHOT_UNAVAILABLE");
-        return AllianceRegistryService.SoleSovereigntySystemId(snapshot, allianceId);
+        return AllianceRegistryService.CapitalOwnership(snapshot, allianceId)!;
     }
 
     private async Task HandleAsync(JobContext job, CancellationToken token)
     {
         var payload = job.Payload<CorporationStore.AllianceCapitalDueJob>()
             ?? throw new InvalidOperationException("alliance capital job has no payload");
-        var early = await store.ProcessDueAllianceCapitalAsync(job.Connection, job.Transaction, payload, ReadSoleSystemAsync, token);
+        var early = await store.ProcessDueAllianceCapitalAsync(job.Connection, job.Transaction, payload, ReadOwnershipAsync, token);
         if (early is { } fileTime)
             job.RunAgainAt(DueAtMs(fileTime));
         job.AfterCommit(_ => { events.Wake(); return Task.CompletedTask; });

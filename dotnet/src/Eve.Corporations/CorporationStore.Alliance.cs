@@ -613,7 +613,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         }, token);
 
     public async Task<(long? CurrentSystemId, long? NewSystemId, long ValidAfterFileTime)> AllianceCapitalSystemAsync(
-        long alliance, long? soleSystemId = null, CancellationToken token = default) =>
+        long alliance, long? soleSystemId = null, CancellationToken token = default, AllianceCapitalOwnership? ownership = null) =>
         await WriteAsync(async (connection, tx) =>
         {
             long? current;
@@ -638,25 +638,25 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             {
                 if (!await SolarSystemExistsAsync(connection, tx, soleSystemId.Value, token))
                     throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_INVALID");
-                if (current != soleSystemId || pending is not null || validAfter != 0)
-                {
-                    current = soleSystemId;
-                    pending = null;
-                    validAfter = 0;
-                    await using var update = Command(connection, tx,
-                        $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=NULL,new_capital_system_valid_after_filetime=0 WHERE id=$1",
-                        alliance, current);
-                    await update.ExecuteNonQueryAsync(token);
-                }
-            }
-            else if (validAfter > 0 && validAfter <= now)
-            {
-                current = pending;
+                current = soleSystemId;
                 pending = null;
                 validAfter = 0;
+            }
+            else
+            {
+                ReconcileCapitalOwnership(ownership, ref current, ref pending, ref validAfter);
+                if (validAfter > 0 && validAfter <= now)
+                {
+                    current = pending;
+                    pending = null;
+                    validAfter = 0;
+                }
+            }
+            if (current != original || pending != originalPending || validAfter != originalValidAfter)
+            {
                 await using var update = Command(connection, tx,
-                    $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=NULL,new_capital_system_valid_after_filetime=0 WHERE id=$1",
-                    alliance, current);
+                    $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
+                    alliance, current, pending, validAfter);
                 await update.ExecuteNonQueryAsync(token);
             }
             await SynchronizeCapitalReservationAsync(connection, tx, alliance, originalPending, originalValidAfter, pending, validAfter, token);
@@ -665,7 +665,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         }, token);
 
     public async Task SetAllianceCapitalSystemAsync(
-        long actor, long alliance, long solarSystemId, long? soleSystemId, CancellationToken token = default)
+        long actor, long alliance, long solarSystemId, long? soleSystemId, CancellationToken token = default, AllianceCapitalOwnership? ownership = null)
     {
         if (solarSystemId <= 0) throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_INVALID");
         await WriteAsync(async (connection, tx) =>
@@ -702,6 +702,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             }
             else
             {
+                ReconcileCapitalOwnership(ownership, ref current, ref pending, ref validAfter);
                 if (validAfter > 0 && validAfter <= now)
                 {
                     current = pending;
@@ -730,7 +731,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     }
 
     public async Task CancelAllianceCapitalSystemTransitionAsync(
-        long actor, long alliance, long? soleSystemId, CancellationToken token = default)
+        long actor, long alliance, long? soleSystemId, CancellationToken token = default, AllianceCapitalOwnership? ownership = null)
     {
         await WriteAsync(async (connection, tx) =>
         {
@@ -761,21 +762,16 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 pending = null;
                 validAfter = 0;
             }
-            else if (validAfter > 0 && validAfter <= VoteNowFiletime)
-            {
-                current = pending;
-                pending = null;
-                validAfter = 0;
-            }
-            else if (pending is not null)
-            {
-                pending = null;
-                validAfter = 0;
-            }
             else
             {
-                return true;
+                ReconcileCapitalOwnership(ownership, ref current, ref pending, ref validAfter);
+                if (validAfter > 0 && validAfter <= VoteNowFiletime)
+                    current = pending;
+                pending = null;
+                validAfter = 0;
             }
+            if (current == original && pending == originalPending && validAfter == originalValidAfter)
+                return true;
 
             await using var update = Command(connection, tx,
                 $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
@@ -785,6 +781,24 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return true;
         }, token);
+    }
+
+    public sealed record AllianceCapitalOwnership(IReadOnlySet<long> ClaimedSystems, IReadOnlySet<long> EligibleSystems)
+    {
+        public long? SoleSystemId => ClaimedSystems.Count == 1 ? ClaimedSystems.Single() : null;
+    }
+
+    private static void ReconcileCapitalOwnership(AllianceCapitalOwnership? ownership,
+        ref long? current, ref long? pending, ref long validAfter)
+    {
+        if (ownership is null) return;
+        if (current is { } capital && !ownership.ClaimedSystems.Contains(capital))
+            current = null;
+        if (pending is { } reservation && !ownership.EligibleSystems.Contains(reservation))
+        {
+            pending = null;
+            validAfter = 0;
+        }
     }
 
     public sealed record AllianceCapitalDueJob(long AllianceId, long SystemId, long ValidAfterFileTime);
@@ -816,7 +830,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     }
 
     public async Task<long?> ProcessDueAllianceCapitalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        AllianceCapitalDueJob job, Func<long, CancellationToken, Task<long?>> readSoleSystem, CancellationToken token = default)
+        AllianceCapitalDueJob job, Func<long, CancellationToken, Task<AllianceCapitalOwnership>> readOwnership, CancellationToken token = default)
     {
         long? current;
         long? pending;
@@ -837,15 +851,19 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         if (validAfter > VoteNowFiletime)
             return validAfter;
 
-        var soleSystemId = await readSoleSystem(job.AllianceId, token);
+        var ownership = await readOwnership(job.AllianceId, token);
+        var soleSystemId = ownership.SoleSystemId;
         if (soleSystemId is > 0 && !await SolarSystemExistsAsync(connection, transaction, soleSystemId.Value, token))
             throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_INVALID");
-        var next = soleSystemId is > 0 ? soleSystemId : pending;
+        var previous = current;
+        ReconcileCapitalOwnership(ownership, ref current, ref pending, ref validAfter);
+        // A lost reservation cannot become capital; keep a still-owned current capital (or clear it if lost too).
+        var next = soleSystemId ?? pending ?? current;
         await using (var update = Command(connection, transaction,
             $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=NULL,new_capital_system_valid_after_filetime=0 WHERE id=$1",
             job.AllianceId, next))
             await update.ExecuteNonQueryAsync(token);
-        await PublishCapitalChangeAsync(connection, transaction, job.AllianceId, current, next, token);
+        await PublishCapitalChangeAsync(connection, transaction, job.AllianceId, previous, next, token);
         return null;
     }
 

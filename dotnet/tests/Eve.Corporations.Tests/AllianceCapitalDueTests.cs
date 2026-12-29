@@ -162,6 +162,57 @@ public sealed class AllianceCapitalDueTests
             await bus.PumpAsync();
             Assert.Equal(2, changes.Count);
 
+            sov = Snapshot(allianceId, systemA, systemB, systemC);
+            var lostReservation = await Reserve(systemB);
+            sov = Snapshot(allianceId, systemA, systemC);
+            rig.Now += delay;
+            Assert.True(await Run(lostReservation));
+            Assert.Equal(((long?)systemC, null, 0L), await ReadPersistedAsync());
+            await bus.PumpAsync();
+            Assert.Equal(2, changes.Count);
+
+            // A claim without its sovereignty hub is not an eligible pending capital.
+            sov = Snapshot(allianceId, systemA, systemB, systemC);
+            var lostHub = await Reserve(systemB);
+            sov = new AllianceSovSnapshot(sov.ClaimAllianceIdsBySolarSystemId,
+                sov.HubsBySolarSystemId.Where(pair => pair.Key != systemB).ToDictionary(pair => pair.Key, pair => pair.Value), null);
+            rig.Now += delay;
+            Assert.True(await Run(lostHub));
+            Assert.Equal(((long?)systemC, null, 0L), await ReadPersistedAsync());
+            await bus.PumpAsync();
+            Assert.Equal(2, changes.Count);
+
+            sov = Snapshot(allianceId, systemA, systemB, systemC);
+            var lostCurrent = await Reserve(systemA);
+            sov = Snapshot(allianceId, systemA, systemB);
+            rig.Now += delay;
+            Assert.True(await Run(lostCurrent));
+            Assert.Equal(((long?)systemA, null, 0L), await ReadPersistedAsync());
+            await bus.PumpAsync();
+            Assert.Equal(new CorporationStore.AllianceCapitalChanged(allianceId, systemC, systemA), changes[2]);
+            Assert.Equal(3, changes.Count);
+
+            var lostAll = await Reserve(systemB);
+            sov = Snapshot(allianceId);
+            rig.Now += delay;
+            Assert.True(await Run(lostAll));
+            Assert.Equal(((long?)null, (long?)null, 0L), await ReadPersistedAsync());
+            await bus.PumpAsync();
+            Assert.Equal(new CorporationStore.AllianceCapitalChanged(allianceId, systemA, null), changes[3]);
+            Assert.Equal(4, changes.Count);
+
+            // The legacy RPC-read settlement uses the same ownership validation and cancels the pending job.
+            sov = Snapshot(allianceId, systemA, systemB, systemC);
+            await store.SetAllianceCapitalSystemAsync(actor, allianceId, systemC, systemC);
+            await bus.PumpAsync();
+            Assert.Equal(5, changes.Count);
+            _ = await Reserve(systemB);
+            var ownershipAfterLoss = new CorporationStore.AllianceCapitalOwnership(new HashSet<long> { systemA, systemC }, new HashSet<long> { systemA, systemC });
+            Assert.Equal(((long?)systemC, null, 0L), await store.AllianceCapitalSystemAsync(allianceId, ownership: ownershipAfterLoss));
+            Assert.Empty(await scheduler.ListAsync(AllianceCapitalDueWorker.JobKind, "pending"));
+            await bus.PumpAsync();
+            Assert.Equal(5, changes.Count);
+
             // A failure after the reservation's scheduler row is written rolls both changes back.
             sov = Snapshot(allianceId, systemA, systemB, systemC);
             var writer = store.CapitalReservationWriter!;
@@ -175,7 +226,7 @@ public sealed class AllianceCapitalDueTests
             Assert.Equal(((long?)systemC, null, 0L), await ReadPersistedAsync());
             Assert.Empty(await scheduler.ListAsync(AllianceCapitalDueWorker.JobKind, "pending"));
             await bus.PumpAsync();
-            Assert.Equal(2, changes.Count);
+            Assert.Equal(5, changes.Count);
         }
         finally
         {

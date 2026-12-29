@@ -26,7 +26,10 @@ pub fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<()> {
 
 /// Encode `value` and prefix the 4-byte little-endian payload length.
 pub fn encode_packet(value: &Value) -> Result<Vec<u8>> {
-    let mut out = vec![0; 4];
+    // A frame starts with four length bytes, the five-byte marshal header
+    // and at least one value byte. Avoid growing the buffer just for these.
+    let mut out = Vec::with_capacity(16);
+    out.extend_from_slice(&[0; 4]);
     encode_into(value, &mut out)?;
     let length =
         u32::try_from(out.len() - 4).map_err(|_| MarshalError::OutOfRange("packet larger than 4 GiB"))?;

@@ -153,3 +153,26 @@ fn string_table_keeps_every_index_and_skips_only_impossible_long_matches() {
         assert_eq!(encode(&Value::Str(text.into())).unwrap(), expected);
     }
 }
+
+#[test]
+fn repeated_saved_scalar_references_share_a_slot_without_extending_its_lifetime() {
+    use eve_marshal::op;
+    let refs = {
+        let wire = [
+            0x7e, 1, 0, 0, 0, op::LIST, 3, op::TOKEN | 0x40, 4, b'n', b'o', b'd', b'e',
+            op::SAVED_STREAM_ELEMENT, 1, op::SAVED_STREAM_ELEMENT, 1, 1, 0, 0, 0,
+        ];
+        let decoded = decode_exact(&wire).unwrap();
+        let Value::SavedGraph(graph) = &decoded else { panic!("expected saved graph") };
+        assert_eq!(graph.saved_slot_count(), 1);
+        let Value::List(items) = graph.root() else { panic!("expected list") };
+        let Value::SavedReference(first) = &items[1] else { panic!("expected reference") };
+        let Value::SavedReference(second) = &items[2] else { panic!("expected reference") };
+        assert_eq!(first, second);
+        assert_eq!(first.value().as_ref(), Some(&items[0]));
+        assert_eq!(second.value().as_ref(), Some(&items[0]));
+        assert_eq!(encode(&decoded).unwrap(), encode(&Value::List(vec![items[0].clone(); 3])).unwrap());
+        [first.clone(), second.clone()]
+    };
+    assert!(refs.iter().all(|reference| reference.value().is_none()));
+}

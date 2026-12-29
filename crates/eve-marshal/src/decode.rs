@@ -641,10 +641,11 @@ impl<'a> Decoder<'a> {
                     .checked_sub(1)
                     .and_then(|slot| self.stored.get(slot))
                     .and_then(Option::as_ref)
-                    .cloned()
                     .ok_or(MarshalError::SaveTable("invalid TY_REFERENCE in stream"))?;
                 self.budget.borrow_mut().allocate(size_of::<SavedReference>())?;
-                let reference = SavedReference::new(index, &target);
+                // The decoder already owns the slot. Creating the weak edge
+                // does not need another temporary strong reference.
+                let reference = SavedReference::new(index, target);
                 Value::SavedReference(reference)
             }
             _ => {

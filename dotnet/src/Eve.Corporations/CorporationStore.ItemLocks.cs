@@ -73,6 +73,14 @@ public sealed partial class CorporationStore
         return items;
     }
 
+    public async Task<bool> IsItemLockedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporationId, long itemId, CancellationToken token = default)
+    {
+        await using var command = Command(connection, transaction,
+            $"SELECT EXISTS(SELECT 1 FROM {_schema}.item_locks WHERE corporation_id=$1 AND item_id=$2)", corporationId, itemId);
+        return (bool)(await command.ExecuteScalarAsync(token))!;
+    }
+
     /// <summary>The locations where the corporation has a locked item.</summary>
     public async Task<IReadOnlyList<long>> LockedItemLocationsAsync(long corporationId, CancellationToken token = default)
     {

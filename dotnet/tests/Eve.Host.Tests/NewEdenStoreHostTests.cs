@@ -616,6 +616,83 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
     }
 
     [PgFact]
+    public async Task Plex_direct_trade_history_identifies_the_parties_and_survives_replay_and_restart()
+    {
+        var context = await OpenDirectTradeAsync();
+        await using var source = context.Source;
+        var trade = (await context.Authority.OpenViewForAsync(context.AliceId))!;
+        var wallet = new PgWalletStore(source, Schema("EVE_WALLET_SCHEMA"));
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallet.CreditPlexVaultAsync(connection, transaction, 1,
+                [context.AliceId, context.BobId], context.AliceId, 100, 1);
+            await transaction.CommitAsync();
+        }
+        context.Alice.UserId = 1;
+        var inventory = Assert.IsAssignableFrom<IService>(context.Host.Registry.Lookup("invbroker"));
+        var args = new PyValue[]
+        {
+            new PyInt(20), new PyLong(trade.TradeId), new PyStr("VaultToDirectTrade"),
+            new PyInt(ItemFlags.Hangar), new PyLong(context.BobId),
+        };
+        var first = Assert.IsType<PyStr>(await inventory.CallAsync(Call(context.Alice, "WithdrawPlexFromVault", 2180, args)));
+        var replay = Assert.IsType<PyStr>(await inventory.CallAsync(Call(context.Alice, "WithdrawPlexFromVault", 2180, args)));
+        Assert.Equal(first.Value, replay.Value);
+        Assert.Equal(80, await wallet.ReadPlexVaultBalanceAsync([context.AliceId, context.BobId]));
+        Assert.Single((await context.Authority.ViewAsync(trade.TradeId))!.Items);
+        var id = long.Parse(first.Value, System.Globalization.CultureInfo.InvariantCulture);
+        var entry = Assert.IsType<PlexVaultEntry>(await wallet.ReadPlexLogAsync(1, id));
+        var invoice = Assert.IsType<PlexInvoice>(entry.Invoice);
+        Assert.Equal((1021780, 1021857, context.AliceId, (long?)context.BobId),
+            (invoice.CategoryMessageId, invoice.SummaryMessageId, invoice.CharacterId, invoice.OtherCharacterId));
+
+        const string api = "eve_public.plex.vault.transaction.api.";
+        var identifier = new ProtoWriter();
+        identifier.Uint(1, (ulong)id);
+        var payload = new ProtoWriter();
+        payload.Message(1, identifier.ToArray());
+        async Task<GatewayAnswer> Read(HostRuntime host, long account) =>
+            await host.PublicGateway.Handlers[api + "GetLogRequest"](
+                new GatewayRequest([], api + "GetLogRequest", payload.ToArray(), null)
+                { AuthenticatedAccountId = account }, CancellationToken.None);
+
+        var answer = await Read(context.Host, 1);
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal(404u, (await Read(context.Host, 2)).StatusCode);
+        var invoiceEntry = ProtoReader.Fields(answer.Payload).Single(field => field.Number == 3).Bytes;
+        var attrs = ProtoReader.Fields(ProtoReader.Fields(invoiceEntry).Single(field => field.Number == 2).Bytes);
+        var category = ProtoReader.Fields(attrs.Single(field => field.Number == 1).Bytes);
+        Assert.Equal(1021780UL, ProtoReader.Fields(category.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var summary = ProtoReader.Fields(attrs.Single(field => field.Number == 2).Bytes);
+        Assert.Equal(1021857UL, ProtoReader.Fields(summary.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var parameters = summary.Where(field => field.Number == 2).Select(field => ProtoReader.Fields(field.Bytes))
+            .ToDictionary(fields => Encoding.UTF8.GetString(fields.Single(field => field.Number == 1).Bytes.Span));
+        Assert.Equal((ulong)context.AliceId, parameters["characterID"].Single(field => field.Number == 3).Scalar);
+        Assert.Equal((ulong)context.BobId, parameters["otherCharacterID"].Single(field => field.Number == 3).Scalar);
+        var stats = await context.Host.PublicGateway.Handlers[api + "GetStatisticsRequest"](
+            new GatewayRequest([], api + "GetStatisticsRequest", [], null) { AuthenticatedAccountId = 1 },
+            CancellationToken.None);
+        var trading = Assert.Single(ProtoReader.Fields(stats.Payload).Where(field => field.Number == 1),
+            field =>
+            {
+                var fields = ProtoReader.Fields(field.Bytes);
+                var categoryField = fields.FirstOrDefault(value => value.Number == 1);
+                return categoryField.Number == 1 && ProtoReader.Fields(
+                    ProtoReader.Fields(categoryField.Bytes).Single(value => value.Number == 1).Bytes).Single().Scalar == 1021780;
+            });
+        var tradingFields = ProtoReader.Fields(trading.Bytes);
+        var expenses = ProtoReader.Fields(tradingFields.Single(field => field.Number == 4).Bytes).Single().Scalar;
+        Assert.Equal(3999UL, expenses);
+        Assert.Equal(1UL, tradingFields.Single(field => field.Number == 5).Scalar);
+
+        await context.Host.ShutdownAsync();
+        _hosts.Remove(context.Host);
+        var restarted = await BuildHostAsync();
+        Assert.Equal(answer.Payload, (await Read(restarted, 1)).Payload);
+    }
+
+    [PgFact]
     public async Task Trade_rpc_invalid_items_and_a_bad_multiadd_leave_persistence_and_notifications_unchanged()
     {
         var context = await OpenDirectTradeAsync();
@@ -753,7 +830,10 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         var state = Assert.IsType<PyDict>(Assert.IsType<PyObject>(MarshalCodec.Decode(MarshalCodec.Encode(result))).Args);
         foreach (var name in new[] { "static_data", "item_progress", "bucket_progress" })
             Assert.IsType<PyObject>(Assert.Single(state.Entries, pair => JsSemantics.StringValue(pair.Key) == name).Value);
-        Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "claim_reward", 2, [])));
+        Assert.IsType<PyTuple>(await service.CallAsync(Call(session, "claim_reward", 2, [])));
+        Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "claim_reward", 3, [])));
+        var redeem = host.Registry.Lookup("userSvc")!;
+        Assert.Single(Assert.IsType<PyObjectEx>(await redeem.CallAsync(Call(session, "GetRedeemTokens", 4, []))).List);
         session.UserId = null;
         Assert.Same(PyNone.Instance, await service.CallAsync(Call(session, "get_client_campaign_state", 3, [])));
     }
@@ -785,12 +865,13 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
             Assert.Equal(1u, account.AccountId);
             accountDirectory.SetSubscriptionEndsAt(account.AccountId, DateTimeOffset.UtcNow.AddDays(-90));
             var pilot = await CreatePilotAsync(source, station, "Seasonal Pilot");
-            var session = new ClientSession(new Sink()) { SessionId = 402, UserId = account.AccountId, CharacterId = pilot };
+            var session = new ClientSession(new Sink()) { SessionId = 402, UserId = account.AccountId };
             var service = host.Registry.Lookup("seasonalLoginCampaignManager")!;
             var active = Assert.IsType<PyTuple>(await service.CallAsync(Call(session, "get_active_campaign", 1, [])));
             Assert.Equal(new PyInt(2356), active.Items[0]);
             Assert.Equal(PyBool.True, await service.CallAsync(Call(session, "claim_reward", 2, [])));
             Assert.Equal(PyBool.False, await service.CallAsync(Call(session, "claim_reward", 3, [])));
+            session.CharacterId = pilot;
             accountDirectory.SetSubscriptionEndsAt(account.AccountId, DateTimeOffset.UtcNow.AddDays(90));
             var competingHost = await BuildHostAsync();
             var competingService = competingHost.Registry.Lookup("seasonalLoginCampaignManager")!;
@@ -1003,10 +1084,25 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         getLog.Message(1, identifier.ToArray());
         var log = await History("GetLogRequest", getLog.ToArray(), userId);
         Assert.Equal(200u, log.StatusCode);
-        Assert.Equal(attributeBytes.ToArray(), Assert.Single(ProtoReader.Fields(log.Payload)).Bytes.ToArray());
+        var logFields = ProtoReader.Fields(log.Payload);
+        Assert.Equal(attributeBytes.ToArray(), logFields.Single(field => field.Number == 1).Bytes.ToArray());
+        var invoice = ProtoReader.Fields(logFields.Single(field => field.Number == 3).Bytes);
+        var invoiceAttributes = ProtoReader.Fields(invoice.Single(field => field.Number == 2).Bytes);
+        var category = ProtoReader.Fields(invoiceAttributes.Single(field => field.Number == 1).Bytes);
+        Assert.Equal(1021281UL, ProtoReader.Fields(category.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var summary = ProtoReader.Fields(invoiceAttributes.Single(field => field.Number == 2).Bytes);
+        Assert.Equal(1021307UL, ProtoReader.Fields(summary.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var parameters = summary.Where(field => field.Number == 2)
+            .Select(field => ProtoReader.Fields(field.Bytes))
+            .ToDictionary(fields => Encoding.UTF8.GetString(fields.Single(field => field.Number == 1).Bytes.Span));
+        Assert.Equal((ulong)pilot, parameters["characterID"].Single(field => field.Number == 3).Scalar);
+        var duration = parameters["duration"].Single(field => field.Number == 7).Bytes;
+        Assert.Equal(2_592_000UL, ProtoReader.Fields(duration).Single(field => field.Number == 1).Scalar);
         Assert.Equal(404u, (await History("GetLogRequest", getLog.ToArray(), userId + 1L)).StatusCode);
         var statistics = await History("GetStatisticsRequest", [], userId);
         var totals = ProtoReader.Fields(ProtoReader.Fields(statistics.Payload).Single(field => field.Number == 1).Bytes);
+        var statsCategory = ProtoReader.Fields(totals.Single(field => field.Number == 1).Bytes);
+        Assert.Equal(1021281UL, ProtoReader.Fields(statsCategory.Single(field => field.Number == 1).Bytes).Single().Scalar);
         Assert.Equal(-50_000L, SignedCurrency(totals.Single(field => field.Number == 4)));
         Assert.Equal(1UL, totals.Single(field => field.Number == 5).Scalar);
 
@@ -1015,6 +1111,16 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         Assert.Equal(new[] { "OnMultipleCharactersTrainingUpdated" }, mctNotifications);
         Assert.Single(await accounts.TrainingSlotsAsync(userId, CancellationToken.None), slot => slot.Value > DateTimeOffset.UtcNow);
         _ = await subscriber.Frames.Reader.ReadAsync();
+        var mctId = (await wallets.ReadPlexLogIdsAsync(userId))[0];
+        var mctInvoice = Assert.IsType<PlexInvoice>((await wallets.ReadPlexLogAsync(userId, mctId))!.Invoice);
+        Assert.Equal((1021275, 1021292, pilot, 1L, "Multiple Character Training"),
+            (mctInvoice.CategoryMessageId, mctInvoice.SummaryMessageId, mctInvoice.CharacterId, mctInvoice.Quantity, mctInvoice.Name));
+        var mixedStatistics = await History("GetStatisticsRequest", [], userId);
+        var categoryIds = ProtoReader.Fields(mixedStatistics.Payload).Where(field => field.Number == 1)
+            .Select(field => ProtoReader.Fields(field.Bytes).Single(value => value.Number == 1).Bytes)
+            .Select(field => ProtoReader.Fields(ProtoReader.Fields(field).Single(value => value.Number == 1).Bytes).Single().Scalar)
+            .Order().ToArray();
+        Assert.Equal(new ulong[] { 1021275, 1021281 }, categoryIds);
 
         var alternateSink = new Sink();
         sessions.Enter(alternate, new ClientSession(alternateSink)
@@ -1138,6 +1244,11 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         Assert.Equal(new PyInt(100), ValueField(giftItemResponse, "spent"));
         Assert.Equal(new PyInt(230), ValueField(giftItemResponse, "balance"));
         Assert.Equal(recipient, Integer(ValueField(giftItemResponse, "character_id")));
+        var giftId = (await wallets.ReadPlexLogIdsAsync(userId))[0];
+        var giftInvoice = Assert.IsType<PlexInvoice>((await wallets.ReadPlexLogAsync(userId, giftId))!.Invoice);
+        Assert.Equal((1021275, 1028862, pilot, recipient, 1L, "Pilot's Body Resculpt Certificate"),
+            (giftInvoice.CategoryMessageId, giftInvoice.SummaryMessageId, giftInvoice.CharacterId,
+                giftInvoice.OtherCharacterId, giftInvoice.Quantity, giftInvoice.Name));
         Assert.Empty(giftItemNotifications);
         var recipientNotifications = Notifications(recipientSink);
         Assert.Equal(new[]
@@ -1174,6 +1285,10 @@ public sealed class NewEdenStoreHostTests : IAsyncLifetime
         await host.ShutdownAsync();
 
         var restarted = await BuildHostAsync();
+        var restoredLog = await restarted.PublicGateway.Handlers[historyApi + "GetLogRequest"](
+            new GatewayRequest([], historyApi + "GetLogRequest", getLog.ToArray(), null) { AuthenticatedAccountId = userId },
+            CancellationToken.None);
+        Assert.Equal(log.Payload, restoredLog.Payload);
         var restartedStore = restarted.Registry.Lookup("storeManager")!;
         var replaySink = new Sink();
         var replaySession = new ClientSession(replaySink) { SessionId = unchecked((long)open.SessionId), UserId = userId, CharacterId = pilot };

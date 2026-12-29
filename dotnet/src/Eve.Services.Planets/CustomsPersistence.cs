@@ -39,7 +39,7 @@ public sealed partial class PlanetMgrService
     public async Task<bool> TransferOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long officeId, int systemId, long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
     {
-        if (Customs.PlanetOf(officeId) is not { } planetId
+        if (await OfficePlanetAsync(officeId, cancellationToken) is not { } planetId
             || await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken) is not
                 { TypeId: Customs.OfficeTypeId } office
             || office.OwnerId != oldOwnerId || office.LocationId != systemId
@@ -95,7 +95,7 @@ public sealed partial class PlanetMgrService
     public async Task UpdateOfficeSettingsAsync(ClientSession session, long officeId, OrbitalSettings settings, CancellationToken cancellationToken)
     {
         var rates = settings.TaxRates;
-        if (Customs.PlanetOf(officeId) is not { } planetId || settings.StandingLevel is < -10 or > 10 ||
+        if (await OfficePlanetAsync(officeId, cancellationToken) is not { } planetId || settings.StandingLevel is < -10 or > 10 ||
             settings.ReinforceHour is < 0 or > 23 || settings.AccessGroupId is not null)
             throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
         var corporationId = session.GetInt("corpid") ?? 0;

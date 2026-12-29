@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Eve.Sde;
 using Eve.Agents;
 using Eve.Data;
 using Eve.Events;
@@ -34,6 +36,77 @@ public sealed class AgentMissionExpiryHostTests
     [PgFact]
     public Task Mission_offer_deadline_survives_restart_and_notifies_only_the_pilot_once() =>
         ExpiryNotifiesOnlyThePilotAsync(accepted: false);
+
+    [PgFact]
+    public async Task Completion_waiting_on_a_mission_lock_rechecks_the_deadline()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var agentsSchema = "lock_expiry_" + suffix;
+        var schedulerSchema = "lock_sched_" + suffix;
+        try
+        {
+            await AgentMissionStore.MigrateAsync(source, agentsSchema);
+            await DurableScheduler.MigrateAsync(source, schedulerSchema);
+            long nowMs = Start.ToUnixTimeMilliseconds();
+            await using var scheduler = NewScheduler(source, schedulerSchema, () => nowMs);
+            var store = new AgentMissionStore(source, agentsSchema, scheduler);
+            await store.OfferAsync(Pilot, Agent, new AgentMissionContent(5001, 9100, "", "courier", false, 30), Start, "lock:offer");
+            await store.AcceptAsync(Pilot, Agent, Start, "lock:accept");
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await using (var locked = new NpgsqlCommand($"SELECT 1 FROM {agentsSchema}.missions WHERE character_id = $1 AND agent_id = $2 FOR UPDATE", connection, transaction))
+            {
+                locked.Parameters.AddWithValue(Pilot);
+                locked.Parameters.AddWithValue(Agent);
+                await locked.ExecuteScalarAsync();
+            }
+            var completion = store.CompleteAsync(Pilot, Agent, Start.AddMinutes(29), "lock:complete");
+            nowMs = Start.AddMinutes(30).ToUnixTimeMilliseconds();
+            await transaction.CommitAsync();
+            Assert.Null(await completion);
+            Assert.Equal(AgentMissionState.Failed, (await store.ReadAsync(Pilot, Agent))!.State);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {agentsSchema} CASCADE; DROP SCHEMA IF EXISTS {schedulerSchema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Expired_arc_step_survives_restart_and_selects_the_failure_branch()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "arc_expiry_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await AgentMissionStore.MigrateAsync(source, schema);
+            var store = new AgentMissionStore(source, schema);
+            var first = new AgentMissionContent(9301, 0, "", "encounter", true, 30);
+            await store.OfferAsync(Pilot, Agent, first, Start, "arc:offer:1");
+            await store.AcceptAsync(Pilot, Agent, Start, "arc:accept:1");
+            await store.CompleteAsync(Pilot, Agent, Start.AddMinutes(1), "arc:complete:1");
+            await store.OfferAsync(Pilot, Agent, first with { MissionId = 9302 }, Start.AddMinutes(2), "arc:offer:2");
+            await store.AcceptAsync(Pilot, Agent, Start.AddMinutes(2), "arc:accept:2");
+            await store.ExpireDueAsync(Start.AddMinutes(32));
+            var restarted = new AgentMissionStore(source, schema);
+            using var arc = JsonDocument.Parse("""
+                {"_key": 9003, "name": {"en": "Restart Arc"}, "arcRestartInterval": 129600,
+                 "missions": [{"_key": 9301, "agentID": 3008416, "nextMissions": [9302]},
+                   {"_key": 9302, "agentID": 3008416, "nextMissions": [], "failMissionID": 9301}]}
+                """);
+            var catalog = MissionStaticCatalog.FromRows(3405148, [], [new SdeRow(9003, arc.RootElement.Clone())],
+                includeUnavailableArcs: true);
+            Assert.Equal(9301, EpicArcOffers.Pick(catalog, Agent, await restarted.ReadCompletedAsync(Pilot),
+                Start.AddMinutes(33), await restarted.ReadFailedAsync(Pilot)));
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
 
     private static async Task ExpiryNotifiesOnlyThePilotAsync(bool accepted)
     {
@@ -100,7 +173,10 @@ public sealed class AgentMissionExpiryHostTests
 
             Assert.Equal(1, await scheduler.RunDueAsync());
             Assert.Equal(1, (await events.PumpAsync()).Delivered);
-            Assert.Equal(AgentMissionState.Allocated, (await store.ReadAsync(Pilot, Agent))!.State);
+            Assert.Equal(accepted ? AgentMissionState.Failed : AgentMissionState.Allocated, (await store.ReadAsync(Pilot, Agent))!.State);
+            var failures = await new AgentMissionStore(source, agentsSchema).ReadFailedAsync(Pilot);
+            if (accepted) Assert.Equal(5001, Assert.Single(failures).MissionId);
+            else Assert.Empty(failures);
             Assert.Empty(await scheduler.ListAsync(AgentMissionStore.ExpiryJobKind, "pending"));
 
             var expected = ClientNotification.Build(7, resumedSession.NodeId, "OnAgentMissionChange", "clientID",

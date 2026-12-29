@@ -14,6 +14,8 @@ public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool Maintenanc
 /// </summary>
 public interface ISpaceContainers
 {
+    public const string EpicDeliveryMarker = "agent-mission-delivery";
+
     Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token) =>
         throw new NotSupportedException("Space container creation is unavailable.");
 
@@ -121,6 +123,9 @@ public interface ISpaceContainers
     /// (null, nothing is done). Throws the client's notice for a refusal.
     /// </summary>
     Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken) => Task.FromResult<long?>(null);
+
+    Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken, long? onBehalfOf) =>
+        LaunchFromShipAsync(session, itemId, cancellationToken);
 
     /// <summary><c>ship.LaunchFromContainer(sourceID, itemID)</c>: launches an assembled ship from an accessible in-space ship maintenance bay or POS array.</summary>
     Task LaunchFromContainerAsync(ClientSession session, long sourceId, long itemId, CancellationToken cancellationToken) =>

@@ -143,6 +143,8 @@ public static class FwBattlefieldTicker
         await store.LockOccupationSitesAsync(connection, transaction, cancellationToken);
         var systems = await store.SystemsAsync(connection, transaction, cancellationToken);
         var open = (await store.OpenBattlefieldsAsync(connection, transaction, cancellationToken)).ToList();
+        var ended = await sites.EndedSitesAsync(connection, transaction,
+            open.Where(battlefield => battlefield.InstanceId > 0).Select(battlefield => battlefield.InstanceId).ToArray(), nowMs, cancellationToken);
         if (open.Count < FwBattlefields.MaxOpen && await SpawnAllowedAsync(store, connection, transaction, nowMs, cancellationToken)
             && systems.Where(system => open.All(battlefield => battlefield.SolarSystemId != system.SolarSystemId))
                 .OrderBy(system => system.SolarSystemId).FirstOrDefault() is { } site)
@@ -168,10 +170,10 @@ public static class FwBattlefieldTicker
             long id = battlefield.BattlefieldId;
             long occupier = battlefield.OccupierId;
             long attacker = FwFactions.OccupationEnemyOf(occupier);
-            if (!systems.Any(system => system.SolarSystemId == battlefield.SolarSystemId && system.OccupierId == occupier))
+            if (ended.Contains(battlefield.InstanceId) || !systems.Any(system => system.SolarSystemId == battlefield.SolarSystemId && system.OccupierId == occupier))
             {
                 await store.CloseBattlefieldAsync(connection, transaction, id, 0, battlefield.Score, nowMs, cancellationToken);
-                if (battlefield.InstanceId > 0)
+                if (battlefield.InstanceId > 0 && !ended.Contains(battlefield.InstanceId))
                     await sites.EndAsync(connection, transaction, battlefield.InstanceId, cancellationToken);
                 var removed = battlefield.Points.Select(point =>
                     new FwBattlefieldPointState(FwBattlefields.PointId(id, point.Index), 0, "", [], 0)).ToArray();

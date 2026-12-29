@@ -4690,6 +4690,92 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Single(Assert.IsType<PyList>(await CallInventoryAsync(service, fresh, freshOid, "List")).Items);
     }
 
+    [Fact]
+    public void Plex_inventory_invoice_uses_the_client_localization_and_uuid_wire_shape()
+    {
+        var invoice = new PlexInvoice(Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"), 1021278, 1021300, 9001);
+        var encoded = Eve.Host.PublicGateway.PlexVaultGateway.Invoice(invoice);
+        static ReadOnlyMemory<byte> Message(ReadOnlyMemory<byte> source, int field) =>
+            Eve.Host.PublicGateway.ProtoReader.Fields(source).Single(value => value.Number == field).Bytes;
+        static ulong Number(ReadOnlyMemory<byte> source, int field) =>
+            Eve.Host.PublicGateway.ProtoReader.Fields(source).Single(value => value.Number == field).Scalar;
+
+        Assert.Equal(Convert.FromHexString("00112233445566778899AABBCCDDEEFF"), Message(Message(encoded, 1), 1).ToArray());
+        var attributes = Message(encoded, 2);
+        Assert.Equal(1021278UL, Number(Message(Message(attributes, 1), 1), 1));
+        var summary = Message(attributes, 2);
+        Assert.Equal(1021300UL, Number(Message(summary, 1), 1));
+        var parameter = Message(summary, 2);
+        Assert.Equal("characterID", System.Text.Encoding.UTF8.GetString(Message(parameter, 1).Span));
+        Assert.Equal(9001UL, Number(parameter, 3));
+    }
+
+    [Fact]
+    public void Plex_omega_and_skinr_invoice_parameters_match_client_messages()
+    {
+        static Dictionary<string, List<Eve.Host.PublicGateway.ProtoField>> Parameters(PlexInvoice invoice)
+        {
+            var encoded = Eve.Host.PublicGateway.PlexVaultGateway.Invoice(invoice);
+            var attributes = Eve.Host.PublicGateway.ProtoReader.Fields(
+                Eve.Host.PublicGateway.ProtoReader.Fields(encoded).Single(field => field.Number == 2).Bytes);
+            var summary = Eve.Host.PublicGateway.ProtoReader.Fields(attributes.Single(field => field.Number == 2).Bytes);
+            Assert.Equal((ulong)invoice.SummaryMessageId,
+                Eve.Host.PublicGateway.ProtoReader.Fields(summary.Single(field => field.Number == 1).Bytes).Single().Scalar);
+            return summary.Where(field => field.Number == 2)
+                .Select(field => Eve.Host.PublicGateway.ProtoReader.Fields(field.Bytes))
+                .ToDictionary(fields => System.Text.Encoding.UTF8.GetString(fields.Single(field => field.Number == 1).Bytes.Span));
+        }
+
+        var omega = Parameters(new PlexInvoice(Guid.NewGuid(), 1021281, 1021307, 9001, DurationSeconds: 2_592_000));
+        Assert.Equal(9001UL, omega["characterID"].Single(field => field.Number == 3).Scalar);
+        Assert.Equal(2_592_000UL, Eve.Host.PublicGateway.ProtoReader.Fields(
+            omega["duration"].Single(field => field.Number == 7).Bytes).Single().Scalar);
+
+        var skinr = Parameters(new PlexInvoice(Guid.NewGuid(), 1021276, 1021297, 9001, Quantity: 3, Name: "Test design"));
+        Assert.Equal(3UL, skinr["amount"].Single(field => field.Number == 3).Scalar);
+        Assert.Equal("Test design", System.Text.Encoding.UTF8.GetString(skinr["skinName"].Single(field => field.Number == 2).Bytes.Span));
+        Assert.Equal(9001UL, skinr["characterID"].Single(field => field.Number == 3).Scalar);
+
+        var gift = Parameters(new PlexInvoice(Guid.NewGuid(), 1021275, 1028862, 9001,
+            Quantity: 2, Name: "Test offer", OtherCharacterId: 9002));
+        Assert.Equal(2UL, gift["amount"].Single(field => field.Number == 3).Scalar);
+        Assert.Equal("Test offer", System.Text.Encoding.UTF8.GetString(gift["offerName"].Single(field => field.Number == 2).Bytes.Span));
+        Assert.Equal(9002UL, gift["otherCharacterID"].Single(field => field.Number == 3).Scalar);
+    }
+
+    [Fact]
+    public void Plex_market_withdrawal_invoice_describes_the_completed_transfer()
+    {
+        var invoice = new PlexInvoice(Guid.NewGuid(), 1021780, 1021301, 9001);
+        var encoded = Eve.Host.PublicGateway.PlexVaultGateway.Invoice(invoice);
+        static ReadOnlyMemory<byte> Message(ReadOnlyMemory<byte> source, int field) =>
+            Eve.Host.PublicGateway.ProtoReader.Fields(source).Single(value => value.Number == field).Bytes;
+        var attributes = Message(encoded, 2);
+        Assert.Equal(1021780UL, Eve.Host.PublicGateway.ProtoReader.Fields(Message(Message(attributes, 1), 1)).Single().Scalar);
+        Assert.Equal(1021301UL, Eve.Host.PublicGateway.ProtoReader.Fields(Message(Message(attributes, 2), 1)).Single().Scalar);
+        var parameter = Message(Message(attributes, 2), 2);
+        Assert.Equal("characterID", System.Text.Encoding.UTF8.GetString(Message(parameter, 1).Span));
+        Assert.Equal(9001UL, Eve.Host.PublicGateway.ProtoReader.Fields(parameter).Single(value => value.Number == 3).Scalar);
+    }
+
+    [Fact]
+    public void Plex_direct_trade_invoice_uses_trading_category_and_both_characters()
+    {
+        var encoded = Eve.Host.PublicGateway.PlexVaultGateway.Invoice(
+            new PlexInvoice(Guid.NewGuid(), 1021780, 1021857, 9001, OtherCharacterId: 9002));
+        static ReadOnlyMemory<byte> Message(ReadOnlyMemory<byte> source, int field) =>
+            Eve.Host.PublicGateway.ProtoReader.Fields(source).Single(value => value.Number == field).Bytes;
+        var attributes = Message(encoded, 2);
+        Assert.Equal(1021780UL, Eve.Host.PublicGateway.ProtoReader.Fields(Message(Message(attributes, 1), 1)).Single().Scalar);
+        var summary = Eve.Host.PublicGateway.ProtoReader.Fields(Message(attributes, 2));
+        Assert.Equal(1021857UL, Eve.Host.PublicGateway.ProtoReader.Fields(summary.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var parameters = summary.Where(field => field.Number == 2)
+            .Select(field => Eve.Host.PublicGateway.ProtoReader.Fields(field.Bytes))
+            .ToDictionary(fields => System.Text.Encoding.UTF8.GetString(fields.Single(field => field.Number == 1).Bytes.Span));
+        Assert.Equal(9001UL, parameters["characterID"].Single(field => field.Number == 3).Scalar);
+        Assert.Equal(9002UL, parameters["otherCharacterID"].Single(field => field.Number == 3).Scalar);
+    }
+
     [PgFact]
     public async Task Plex_inventory_requests_replay_without_debiting_the_item_or_wallet_again()
     {
@@ -4765,6 +4851,144 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Equal(before + 3, await wallet.ReadPlexVaultBalanceAsync([character]));
         await AssertVaultBalanceAsync(before + 3, -7, withdrawals[0]);
         Assert.Equal(22, (await inventory.InLocationAsync(rig.Station, character)).Where(i => i.TypeId == 44992).Sum(i => i.Quantity));
+
+        const string historyApi = "eve_public.plex.vault.transaction.api.";
+        async Task<Eve.Host.PublicGateway.GatewayAnswer> History(string method, byte[] payload, long account = 1) =>
+            await rig.Gateway.Handlers[historyApi + method](
+                new Eve.Host.PublicGateway.GatewayRequest([], historyApi + method, payload, null)
+                { AuthenticatedAccountId = account }, CancellationToken.None);
+
+        async Task CheckInvoice(PyValue receipt, ulong expectedSummary)
+        {
+            var id = long.Parse(Assert.IsType<PyStr>(receipt).Value, System.Globalization.CultureInfo.InvariantCulture);
+            var stored = Assert.IsType<PlexInvoice>((await new PgWalletStore(rig.Source, rig.WalletSchema).ReadPlexLogAsync(1, id))!.Invoice);
+            Assert.Equal(1021278, stored.CategoryMessageId);
+            Assert.Equal((long)expectedSummary, stored.SummaryMessageId);
+            Assert.Equal(character, stored.CharacterId);
+
+            var identifier = new Eve.Host.PublicGateway.ProtoWriter();
+            identifier.Uint(1, (ulong)id);
+            var request = new Eve.Host.PublicGateway.ProtoWriter();
+            request.Message(1, identifier.ToArray());
+            var answer = await History("GetLogRequest", request.ToArray());
+            Assert.Equal(200u, answer.StatusCode);
+            Assert.Equal(404u, (await History("GetLogRequest", request.ToArray(), 2)).StatusCode);
+            var invoice = Message(answer.Payload, 3);
+            Assert.Equal(stored.Id.ToByteArray(bigEndian: true), Message(Message(invoice, 1), 1).ToArray());
+            var attributes = Message(invoice, 2);
+            Assert.Equal(1021278UL, FieldAt(Message(Message(attributes, 1), 1), 1).Scalar);
+            var summary = Message(attributes, 2);
+            Assert.Equal(expectedSummary, FieldAt(Message(summary, 1), 1).Scalar);
+            var parameter = Message(summary, 2);
+            Assert.Equal("characterID", System.Text.Encoding.UTF8.GetString(Message(parameter, 1).Span));
+            Assert.Equal((ulong)character, FieldAt(parameter, 3).Scalar);
+        }
+
+        await CheckInvoice(deposits[0], 1021300);
+        await CheckInvoice(withdrawals[0], 1021301);
+        var stats = await History("GetStatisticsRequest", []);
+        var categories = Eve.Host.PublicGateway.ProtoReader.Fields(stats.Payload).Where(field => field.Number == 1);
+        var inventoryCategory = Assert.Single(categories, field =>
+        {
+            var values = Eve.Host.PublicGateway.ProtoReader.Fields(field.Bytes);
+            var category = values.FirstOrDefault(value => value.Number == 1);
+            return category.Number == 1 && FieldAt(Message(category.Bytes, 1), 1).Scalar == 1021278;
+        });
+        Assert.Equal(1000, Currency(Message(inventoryCategory.Bytes, 3)));
+        Assert.Equal(-700, Currency(Message(inventoryCategory.Bytes, 4)));
+        Assert.Equal(2UL, FieldAt(inventoryCategory.Bytes, 5).Scalar);
+
+        PlexVaultEntry legacy;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            legacy = await wallet.DebitPlexVaultAsync(connection, transaction, 1, [character], character, 1, 12345);
+            await transaction.CommitAsync();
+        }
+        var legacyId = new Eve.Host.PublicGateway.ProtoWriter();
+        legacyId.Uint(1, (ulong)legacy.Id);
+        var legacyRequest = new Eve.Host.PublicGateway.ProtoWriter();
+        legacyRequest.Message(1, legacyId.ToArray());
+        var legacyLog = await History("GetLogRequest", legacyRequest.ToArray());
+        Assert.DoesNotContain(Eve.Host.PublicGateway.ProtoReader.Fields(legacyLog.Payload), field => field.Number == 3);
+        var mixedStats = await History("GetStatisticsRequest", []);
+        var groups = Eve.Host.PublicGateway.ProtoReader.Fields(mixedStats.Payload).Where(field => field.Number == 1).ToArray();
+        Assert.Equal(2, groups.Length);
+        Assert.Single(groups, field => Eve.Host.PublicGateway.ProtoReader.Fields(field.Bytes).Any(value => value.Number == 2));
+    }
+
+    [PgFact]
+    public async Task Plex_market_withdrawal_history_survives_retry_without_claiming_an_order()
+    {
+        await using var rig = await CharacterHostRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var wallet = new PgWalletStore(rig.Source, rig.WalletSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await wallet.OpenAsync(connection, transaction, character, 0m, 0);
+            await wallet.CreditPlexVaultAsync(connection, transaction, 1, [character], character, 50, 1);
+            await transaction.CommitAsync();
+        }
+
+        var session = new ClientSession { CharacterId = character, UserId = 1, SessionId = 204 };
+        session.Set("stationid", new PyLong(rig.Station));
+        var service = Assert.IsAssignableFrom<IService>(rig.Registry.Lookup("invbroker"));
+        var args = new PyValue[]
+        {
+            new PyInt(20), new PyLong(rig.Station), new PyStr("VaultToMarket"), new PyInt(ItemFlags.Hangar), PyNone.Instance,
+        };
+        async Task<PyStr> Withdraw() => Assert.IsType<PyStr>(await service.CallAsync(new ServiceCall
+        {
+            Method = "WithdrawPlexFromVault", Args = args, Session = session, CallId = new PyInt(30),
+        }));
+        var receipt = await Withdraw();
+        Assert.Equal(receipt, await Withdraw());
+        Assert.Equal(30, await wallet.ReadPlexVaultBalanceAsync([character]));
+        var inventory = new PgItemStore(rig.Source, rig.InventorySchema);
+        Assert.Equal(20, (await inventory.InLocationAsync(rig.Station, character))
+            .Where(item => item.TypeId == 44992).Sum(item => item.Quantity));
+        var id = long.Parse(receipt.Value, System.Globalization.CultureInfo.InvariantCulture);
+        var entry = Assert.IsType<PlexVaultEntry>(await wallet.ReadPlexLogAsync(1, id));
+        var invoice = Assert.IsType<PlexInvoice>(entry.Invoice);
+        Assert.Equal((1021780, 1021301, character),
+            (invoice.CategoryMessageId, invoice.SummaryMessageId, invoice.CharacterId));
+
+        const string api = "eve_public.plex.vault.transaction.api.";
+        var identifier = new Eve.Host.PublicGateway.ProtoWriter();
+        identifier.Uint(1, (ulong)id);
+        var request = new Eve.Host.PublicGateway.ProtoWriter();
+        request.Message(1, identifier.ToArray());
+        async Task<Eve.Host.PublicGateway.GatewayAnswer> Read(long account) =>
+            await rig.Gateway.Handlers[api + "GetLogRequest"](
+                new Eve.Host.PublicGateway.GatewayRequest([], api + "GetLogRequest", request.ToArray(), null)
+                { AuthenticatedAccountId = account }, CancellationToken.None);
+
+        var beforeRestart = await Read(1);
+        Assert.Equal(200u, beforeRestart.StatusCode);
+        Assert.Equal(404u, (await Read(2)).StatusCode);
+        var invoiceEntry = Eve.Host.PublicGateway.ProtoReader.Fields(beforeRestart.Payload).Single(field => field.Number == 3).Bytes;
+        var attributes = Eve.Host.PublicGateway.ProtoReader.Fields(
+            Eve.Host.PublicGateway.ProtoReader.Fields(invoiceEntry).Single(field => field.Number == 2).Bytes);
+        var summary = Eve.Host.PublicGateway.ProtoReader.Fields(attributes.Single(field => field.Number == 2).Bytes);
+        Assert.Equal(1021301UL, Eve.Host.PublicGateway.ProtoReader.Fields(
+            summary.Single(field => field.Number == 1).Bytes).Single().Scalar);
+        var stats = await rig.Gateway.Handlers[api + "GetStatisticsRequest"](
+            new Eve.Host.PublicGateway.GatewayRequest([], api + "GetStatisticsRequest", [], null)
+            { AuthenticatedAccountId = 1 }, CancellationToken.None);
+        var trading = Assert.Single(Eve.Host.PublicGateway.ProtoReader.Fields(stats.Payload).Where(field => field.Number == 1),
+            field =>
+            {
+                var category = Eve.Host.PublicGateway.ProtoReader.Fields(field.Bytes).FirstOrDefault(value => value.Number == 1);
+                return category.Number == 1 && Eve.Host.PublicGateway.ProtoReader.Fields(
+                    Eve.Host.PublicGateway.ProtoReader.Fields(category.Bytes).Single(value => value.Number == 1).Bytes).Single().Scalar == 1021780;
+            });
+        var totals = Eve.Host.PublicGateway.ProtoReader.Fields(trading.Bytes);
+        Assert.Equal(3999UL, Eve.Host.PublicGateway.ProtoReader.Fields(totals.Single(field => field.Number == 4).Bytes).Single().Scalar);
+        Assert.Equal(1UL, totals.Single(field => field.Number == 5).Scalar);
+
+        await rig.RestartAsync();
+        Assert.Equal(beforeRestart.Payload, (await Read(1)).Payload);
     }
 
     [PgFact]
@@ -4814,6 +5038,10 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         Assert.Equal(2, logIds.Count);
         Assert.Equal((100L, 100L), await ReadEntryAsync(deposit));
         Assert.Equal((-100L, 0L), await ReadEntryAsync(withdrawal));
+        var depositId = long.Parse(deposit.Value, System.Globalization.CultureInfo.InvariantCulture);
+        var restoredInvoice = Assert.IsType<PlexInvoice>((await wallet.ReadPlexLogAsync(1, depositId))!.Invoice);
+        Assert.Equal((1021278, 1021300, depositor),
+            (restoredInvoice.CategoryMessageId, restoredInvoice.SummaryMessageId, restoredInvoice.CharacterId));
         Assert.Equal(0L, await wallet.ReadPlexVaultBalanceAsync([depositor, recipient]));
         var items = new PgItemStore(rig.Source, rig.InventorySchema);
         var delivered = Assert.Single(await items.InLocationAsync(rig.Station, recipient), item => item.TypeId == 44992);

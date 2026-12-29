@@ -28,7 +28,8 @@ public sealed partial class CharacterShips
             if (item is null) continue;
 
             var allowed = item.OwnerId == characterId
-                ? await IsLocalTrashSourceAsync(connection, transaction, item, dockedLocation, requestedLocation, token)
+                ? await IsLocalTrashSourceAsync(connection, transaction, item, dockedLocation, requestedLocation,
+                    character.StructureId == dockedLocation, token)
                 : item.OwnerId == character.CorporationId && await canTrashCorporationItem(item, token);
             if (!allowed || item.Id == character.ShipId)
             {
@@ -68,7 +69,7 @@ public sealed partial class CharacterShips
     }
 
     private async Task<bool> IsLocalTrashSourceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Item item, long dockedLocation, long requestedLocation, CancellationToken token)
+        Item item, long dockedLocation, long requestedLocation, bool atStructure, CancellationToken token)
     {
         if (requestedLocation != item.LocationId && requestedLocation != dockedLocation ||
             Slots.IsSlotFlag(item.Flag) || ItemCustody.Holds(item.LocationId))
@@ -90,6 +91,7 @@ public sealed partial class CharacterShips
             current = parent;
         }
 
-        return current.Flag is ItemFlags.Hangar or ItemFlags.Deliveries or ItemFlags.Locked;
+        return current.Flag is ItemFlags.Hangar or ItemFlags.Locked ||
+            atStructure && current.Flag == ItemFlags.StructureDeliveries;
     }
 }

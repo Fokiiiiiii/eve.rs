@@ -43,6 +43,8 @@ public sealed class BoardStoredShipHostTests
         Assert.Equal(scenario.StoredShipId, Events.Number(shipChange.New));
         Assert.Equal(1, Events.Of(scenario.Session).Count(notification => notification.Name == "OnItemChange"));
         Assert.Contains(rig.Sim.Heard.OfType<SimRespawn>(), spawn => spawn.Ship.ShipId == scenario.StoredShipId);
+        Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave =>
+            leave.SessionId == (ulong)scenario.Session.SessionId && leave.Why == LeaveWhy.Boarded);
     }
 
     [PgFact]
@@ -51,6 +53,8 @@ public sealed class BoardStoredShipHostTests
         await using var rig = await Rig.CreateAsync();
         rig.UseShipInventoryService();
         var scenario = await PrepareAsync(rig, 587);
+        var sourcePose = (await rig.SpaceItems.GetAsync(scenario.SourceId))!;
+        await rig.SpaceItems.SaveAsync(sourcePose with { ItemId = scenario.PreviousShipId, Kind = SpaceItemKind.ActiveShip });
         rig.Space.LifecycleBlockers = (_, _, _, _) => ValueTask.FromResult<IReadOnlyList<string>>([]);
         Events.Of(scenario.Session);
 
@@ -66,6 +70,9 @@ public sealed class BoardStoredShipHostTests
         Assert.Equal((scenario.CharacterId, scenario.SourceId, CharacterShips.ShipMaintenanceBayFlag),
             (previous.OwnerId, previous.LocationId, previous.Flag));
         Assert.Equal(2, Events.Of(scenario.Session).Count(notification => notification.Name == "OnItemChange"));
+        Assert.Contains(rig.Sim.Heard.OfType<SimLeave>(), leave =>
+            leave.SessionId == (ulong)scenario.Session.SessionId && leave.Why == LeaveWhy.Stored);
+        Assert.Null(await rig.SpaceItems.GetAsync(scenario.PreviousShipId));
     }
 
     private static async Task<Scenario> PrepareAsync(Rig rig, int activeShipTypeId)

@@ -1419,6 +1419,15 @@ public class SimCodecTests
     }
 
     [Fact]
+    public void Stored_ship_departure_encodes_its_distinct_leave_reason()
+    {
+        const string wire = "0A00000004070000000000000006";
+        var message = new SimLeave(7, LeaveWhy.Stored);
+        Assert.Equal(wire, Convert.ToHexString(SimCodec.Encode(message)));
+        Assert.Equal(message, SimCodec.Decode(Hex(wire).AsMemory(4)));
+    }
+
+    [Fact]
     public void Text_longer_than_a_length_field_is_refused_on_the_way_out()
     {
         Assert.Throws<ArgumentException>(() => SimCodec.Encode(new SimRefused(1, 4, new string('x', 70_000))));

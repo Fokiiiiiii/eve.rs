@@ -402,7 +402,7 @@ public sealed partial class SpaceContainers
             };
         var storedBoarding = await _ships.BoardStoredShipFromMaintenanceBayAsync(
             characterId, systemId, activeShipId, sourceId, shipId, isShipBay, mayTakeForeignShip: true,
-            cancellationToken, authorizeSource);
+            cancellationToken, authorizeSource, _spaceItems);
         if (storedBoarding is null)
             throw MaintenanceBayRefuse("Unable to board this ship from the maintenance bay.");
         return await _space.ApplyStoredShipBoardingAsync(session, storedBoarding, position, direction, cancellationToken);

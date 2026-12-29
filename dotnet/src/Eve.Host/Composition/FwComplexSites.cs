@@ -128,21 +128,33 @@ internal sealed class FwComplexSites(
         CancellationToken cancellationToken)
     {
         var gone = shipIds.Where(shipId => !space.IsDungeonNpcTracked((int)solarSystemId, shipId)).ToHashSet();
-        // a guard whose death is still to be counted is not lost: the kill empties its place
-        return gone.Count == 0
-            || await events.HasUnprocessedAsync(connection, transaction, SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, long.MaxValue, cancellationToken)
-            || await events.HasUnprocessedAsync(connection, transaction, FwComplexDirector.GuardKillSubscriber, FwComplexDirector.NpcKilledTopic, long.MaxValue, cancellationToken)
-            ? new HashSet<long>() : gone;
+        if (gone.Count == 0) return gone;
+        var pending = await events.PendingEntityIdsAsync(connection, transaction,
+            [(SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, "kill.shipId"),
+             (FwComplexDirector.GuardKillSubscriber, FwComplexDirector.NpcKilledTopic, "shipId")],
+            gone.ToArray(), cancellationToken);
+        gone.ExceptWith(pending);
+        return gone;
     }
 
     public async Task<bool> GuardAtPointAsync(long solarSystemId, long instanceId, IReadOnlyList<long> shipIds, CancellationToken cancellationToken)
     {
         if (sessionsInSystem((int)solarSystemId).FirstOrDefault() is not { } session || await CapturePointPositionAsync(instanceId, cancellationToken) is not { } point)
             return false;
+        return await GuardAtPointAsync(shipIds, point,
+            shipId => space.IsDungeonNpcTracked((int)solarSystemId, shipId),
+            (shipId, token) => space.PositionOfAsync(session, shipId, token), cancellationToken);
+    }
+
+    internal static async Task<bool> GuardAtPointAsync(IReadOnlyList<long> shipIds, double[] point, Func<long, bool> tracked,
+        Func<long, CancellationToken, Task<WarpCoordinates?>> position, CancellationToken cancellationToken)
+    {
         foreach (var shipId in shipIds)
-            if (space.IsDungeonNpcTracked((int)solarSystemId, shipId) && await space.PositionOfAsync(session, shipId, cancellationToken) is { } where
-                && WithinRange(where, point, CaptureRadiusMeters))
-                return true;
+        {
+            if (!tracked(shipId)) return true;
+            var where = await position(shipId, cancellationToken);
+            if (where is null || WithinRange(where.Value, point, CaptureRadiusMeters)) return true;
+        }
         return false;
     }
 
@@ -202,16 +214,23 @@ internal sealed class FwComplexSites(
     }
 
     /// <summary>The pilots of a system within a radius of a point, with their war factions (the pilots with a ship in space and a position).</summary>
-    public async Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<FwComplexPilot>> PilotsNearAsync(long solarSystemId, double[] at, double radius, CancellationToken cancellationToken) =>
+        BattlefieldPresenceAsync(solarSystemId, at, radius, sessionsInSystem((int)solarSystemId), canCapture, positionOf, pilotOfCharacter, cancellationToken);
+
+    internal static async Task<IReadOnlyList<FwComplexPilot>> BattlefieldPresenceAsync(long solarSystemId, double[] at, double radius,
+        IReadOnlyList<ClientSession> sessions, Func<ClientSession, bool> eligible,
+        Func<ClientSession, CancellationToken, Task<WarpCoordinates?>> position,
+        Func<long, CancellationToken, Task<FwComplexPilot>> pilotOf, CancellationToken cancellationToken)
     {
         var pilots = new List<FwComplexPilot>();
-        foreach (var session in sessionsInSystem((int)solarSystemId))
+        foreach (var session in sessions)
         {
-            if (session.CharacterId is not { } characterId || await positionOf(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
+            if (!eligible(session) || session.CharacterId is not { } characterId ||
+                await position(session, cancellationToken) is not { } where || where.SolarSystemId != solarSystemId)
                 continue;
             if (!WithinRange(where, at, radius))
                 continue;
-            pilots.Add(await pilotOfCharacter(characterId, cancellationToken));
+            pilots.Add(await pilotOf(characterId, cancellationToken));
         }
         return pilots;
     }

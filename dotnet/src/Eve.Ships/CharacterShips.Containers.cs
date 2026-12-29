@@ -306,7 +306,7 @@ public sealed partial class CharacterShips
         return new Room(capacity, await VolumeOfAsync(await items.InContainerAsync(containerId, cancellationToken), cancellationToken));
     }
 
-    private async Task<bool> IsOwnedDockedInventoryAsync(long itemId, long ownerId, long stationId, CancellationToken cancellationToken)
+    public async Task<bool> IsOwnedDockedInventoryAsync(long itemId, long ownerId, long stationId, CancellationToken cancellationToken)
     {
         var seen = new HashSet<long>();
         var current = itemId;
@@ -371,7 +371,7 @@ public sealed partial class CharacterShips
                 || sourceFlag != item.Flag || item.OwnerId != sourceOwnerId)
             || officeSource is { } office && (item.Flag != office.Flag || item.OwnerId != sourceOwnerId
                 || character.StructureId is not null || character.StationId != office.StationId)
-            || sourceLocationId == destinationLocationId || item.Id == sourceLocationId || item.Id == destinationLocationId
+            || item.Id == sourceLocationId || item.Id == destinationLocationId
             || officeSource is null && sourceLocationId != dockedLocation &&
                 !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, dockedLocation, cancellationToken))
             return new NothingHappened();
@@ -385,6 +385,10 @@ public sealed partial class CharacterShips
 
         var toHangar = destinationLocationId == dockedLocation;
         var destinationItemOwnerId = destinationOwnerId ?? characterId;
+        var inPlace = sourceLocationId == destinationLocationId;
+        var splits = quantity is { } some && !item.Singleton && some < item.Quantity;
+        if (inPlace && (toHangar || !splits || destinationItemOwnerId != item.OwnerId || item.Flag == ItemFlags.Locked))
+            return new NothingHappened();
         Item? container = null;
         var destinationFlag = ItemFlags.Hangar;
         if (toHangar)
@@ -405,19 +409,18 @@ public sealed partial class CharacterShips
             if (statics.Type(target.TypeId) is not { } targetType || !IsCargoContainerType(targetType)
                 || await IsNestedUnderAsync(target.Id, item.Id, cancellationToken))
                 return new NothingHappened();
-            if (await ContainerNestingRefusalAsync([item.TypeId], target.TypeId, cancellationToken) is { } nesting)
+            if (!inPlace && await ContainerNestingRefusalAsync([item.TypeId], target.TypeId, cancellationToken) is { } nesting)
                 return nesting;
             await items.LockContainerAsync(connection, transaction, target.Id, cancellationToken);
             container = target;
-            destinationFlag = targetType.GroupId == 448
+            destinationFlag = inPlace ? item.Flag : targetType.GroupId == 448
                 ? await items.AuditDepositFlagAsync(connection, transaction, target.Id, cancellationToken) : ContainerFlag;
         }
 
         if (quantity is { } asked && !item.Singleton && (asked <= 0 || asked > item.Quantity))
             return new NothingHappened();
-        var splits = quantity is { } some && !item.Singleton && some < item.Quantity;
         var moving = splits ? quantity!.Value : item.Quantity;
-        if (container is not null && await RefuseWhatDoesNotFitContainerAsync(container, item, moving, cancellationToken) is { } full)
+        if (!inPlace && container is not null && await RefuseWhatDoesNotFitContainerAsync(container, item, moving, cancellationToken) is { } full)
             return full;
 
         Item? split = null;
@@ -587,7 +590,8 @@ public sealed partial class CharacterShips
     public async Task<ShipOutcome> MoveAllInSpaceAsync(long characterId, IReadOnlyList<long> itemIds, long containerId, int? requestedFlag = null,
         CancellationToken cancellationToken = default, long? quantity = null, int? personalSourceFlag = null,
         Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? beforeCommit = null, bool betweenHolds = false,
-        Func<Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeDepotDeposit = null)
+        Func<Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeDepotDeposit = null,
+        Item? cargoContainerDeposit = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -605,6 +609,17 @@ public sealed partial class CharacterShips
                 || container.LocationId != ship.LocationId)
                 return new NothingHappened();
             await statics.EnsureTypesAsync([container.TypeId], cancellationToken);
+            if (cargoContainerDeposit is not null)
+            {
+                if (container != cargoContainerDeposit || container is not { Singleton: true, Flag: InSpaceFlag } ||
+                    statics.Type(container.TypeId) is not { } type || !IsCargoContainerType(type))
+                    return new NothingHappened();
+                var depositFlag = type.GroupId == 448
+                    ? await items.AuditDepositFlagAsync(connection, transaction, container.Id, cancellationToken) : ContainerFlag;
+                return await MoveSpaceHoldBatchAsync(connection, transaction, snapshot, itemIds, ship.Id, characterId,
+                    depositFlag, quantity, item => item.OwnerId == characterId && IsJettisonable(item.Flag),
+                    cancellationToken, beforeCommit, storage: container);
+            }
             if (authorizeDepotDeposit is not null)
             {
                 if (container.OwnerId != characterId || container.Flag != InSpaceFlag ||
@@ -671,8 +686,8 @@ public sealed partial class CharacterShips
             var type = statics.Type(storage.TypeId)!;
             // Corporate divisions share capacity. Each pilot's personal hangar and each charge bay have their own.
             var storageFlag = PosStorageFlag(type);
-            var isDepot = type.GroupId == 1246;
-            var contents = storageFlag == ItemFlags.CorpSAG1 || isDepot
+            var usesContainerCapacity = type.GroupId == 1246 || IsCargoContainerType(type);
+            var contents = storageFlag == ItemFlags.CorpSAG1 || usesContainerCapacity
                 ? await items.LockContainerAsync(connection, transaction, storage.Id, cancellationToken)
                 : await items.LockInLocationFlagRangeAsync(connection, transaction, storage.Id, owner, destinationFlag, destinationFlag, cancellationToken);
             if (storageFlag == ItemFlags.HiSlot0)
@@ -686,7 +701,7 @@ public sealed partial class CharacterShips
             }
             full = await RefuseWhatDoesNotFitTogetherAsync(storage.TypeId, type.Attributes.GetValueOrDefault(AmmoRules.CapacityAttribute),
                 contents, movingBatch, destinationFlag, cancellationToken);
-            if (isDepot && full is not null)
+            if (usesContainerCapacity && full is not null)
                 return new ShipRefused(ShipRefusal.NoSpaceForThat, ModuleTypeId: full.ModuleTypeId,
                     Available: full.Available, Volume: full.Volume);
         }
@@ -765,7 +780,11 @@ public sealed partial class CharacterShips
     }
 
     /// <summary>Checks generated stacks against the ship hold after any removals in the caller's inventory transaction.</summary>
-    public async Task<ShipRefused?> CheckReprocessingOutputAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    public Task<ShipRefused?> CheckReprocessingOutputAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Item place, int flag, IReadOnlyDictionary<int, long> outputs, CancellationToken cancellationToken) =>
+        CheckIncomingStacksAsync(connection, transaction, place, flag, outputs, cancellationToken);
+
+    private async Task<ShipRefused?> CheckIncomingStacksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         Item place, int flag, IReadOnlyDictionary<int, long> outputs, CancellationToken cancellationToken)
     {
         if (outputs.Count == 0) return null;

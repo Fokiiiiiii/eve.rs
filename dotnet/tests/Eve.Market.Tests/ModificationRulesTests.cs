@@ -47,6 +47,31 @@ public class ModificationRulesTests
         Assert.Equal(11m, changed.ChangedOrder!.Order.Price);
     }
 
+
+    [PgFact]
+    public async Task An_unchanged_price_during_the_delay_preserves_the_order_and_checks_authorization()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor();
+        var other = await r.Actor();
+        var issuedAt = r.Now;
+        var placed = await r.Trading.PlaceAsync(r.Buy(actor, 10m, 5, days: 90), "same-place");
+        var orderId = Assert.IsType<long>(placed.OrderId);
+        var balance = (await r.WalletStore.GetAsync(actor))!.Isk;
+
+        var denied = await Assert.ThrowsAsync<MarketError>(() => r.Trading.ModifyAsync(other, orderId, 10m, "same-denied"));
+        Assert.Equal("MARKET_ORDER_ACCESS_DENIED", denied.Code);
+        var stale = await Assert.ThrowsAsync<MarketError>(() => r.Trading.ModifyAsync(actor, orderId, 10m, "same-stale", expectedPrice: 9m));
+        Assert.Equal("MARKET_ORDER_STALE", stale.Code);
+        var unchanged = await r.Trading.ModifyAsync(actor, orderId, 10m, "same-price", expectedPrice: 10m, expectedIssuedMs: issuedAt);
+        Assert.Null(unchanged.ChangedOrder);
+        Assert.Equal(balance, (await r.WalletStore.GetAsync(actor))!.Isk);
+        var order = Assert.Single((await r.Book.BookAsync(r.Station.RegionId, 34, r.Now)).Bids);
+        Assert.Equal((10m, issuedAt, 5L), (order.Price, order.IssuedMs, order.VolumeRemaining));
+        var delayed = await Assert.ThrowsAsync<MarketError>(() => r.Trading.ModifyAsync(actor, orderId, 11m, "same-actual-change"));
+        Assert.Equal("MARKET_MODIFY_TOO_SOON", delayed.Code);
+    }
+
     [PgFact]
     public async Task A_modification_restarts_the_duration_and_the_issue_time_of_the_order()
     {

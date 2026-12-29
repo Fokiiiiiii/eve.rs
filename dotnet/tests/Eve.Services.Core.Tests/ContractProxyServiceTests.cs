@@ -54,6 +54,26 @@ public sealed class ContractProxyServiceTests
     }
 
     [Fact]
+    public async Task Split_stack_uses_the_docked_structure_and_rejects_other_locations()
+    {
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(writeModel: writer,
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((84L, 0L)));
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("structureid", new PyLong(1_000_000_000_001));
+        ServiceCall Request(long location) => new()
+        {
+            Method = "SplitStack", Session = session,
+            Args = [new PyLong(location), new PyLong(200), new PyInt(3), PyBool.False, new PyInt(4)],
+        };
+
+        Assert.Same(PyBool.True, await service.SplitStack(Request(1_000_000_000_001)));
+        Assert.Equal(1_000_000_000_001L, writer.LastSplitLocation);
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.SplitStack(Request(3001)));
+        Assert.Equal("ConNotInStation", error.Error.UserErrorMessage);
+    }
+
+    [Fact]
     public async Task Login_info_uses_the_three_client_rowsets_and_session_scope()
     {
         var model = new RecordingReadModel();
@@ -744,9 +764,14 @@ public sealed class ContractProxyServiceTests
             return ValueTask.FromResult(true);
         }
 
+        public long LastSplitLocation { get; private set; }
+
         public ValueTask<bool> SplitStackAsync(long itemId, long quantity, long characterId, long corporationId,
-            long stationId, bool forCorporation, int flag, CancellationToken cancellationToken) =>
-            ValueTask.FromException<bool>(new NotSupportedException());
+            long stationId, bool forCorporation, int flag, CancellationToken cancellationToken)
+        {
+            LastSplitLocation = stationId;
+            return ValueTask.FromResult(true);
+        }
 
         public ValueTask<bool> DismissNotificationAsync(long contractId, long characterId, long corporationId,
             bool forCorporation, bool hasCorpContractManager, CancellationToken cancellationToken) =>

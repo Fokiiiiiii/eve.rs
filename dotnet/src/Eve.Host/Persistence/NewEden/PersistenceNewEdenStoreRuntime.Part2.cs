@@ -106,8 +106,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         CancellationToken cancellationToken = default)
     {
         var config = ReadSeasonalCampaignConfig();
-        if (config is null || request.CampaignId != config.CampaignId || request.Player.CharacterId is null ||
-            !await HasLoginRewardCharacterAsync(request.Player, cancellationToken)) return false;
+        if (config is null || request.CampaignId != config.CampaignId ||
+            !await HasLoginRewardAccessAsync(request.Player, cancellationToken)) return false;
         var now = DateTimeOffset.FromUnixTimeMilliseconds(nowUnixMs());
         var today = DateOnly.FromDateTime(now.UtcDateTime - config.TurnoverTimeUtc.ToTimeSpan());
         var ordinal = today.DayNumber + 1;
@@ -199,7 +199,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime
             await store.ApplyChangesAsync(connection, transaction, RedeemTable,
                 [new RowUpsert(RedeemRow, redeemAccounts.ToJsonString())], [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            sessions.Of(request.Player.CharacterId.Value)?.SendNotification("OnRedeemingQueueUpdated", "clientID");
+            if (request.Player.CharacterId is { } characterId)
+                sessions.Of(characterId)?.SendNotification("OnRedeemingQueueUpdated", "clientID");
             return true;
         }
         finally { _gate.Release(); }

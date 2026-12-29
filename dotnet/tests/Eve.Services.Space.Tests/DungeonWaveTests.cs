@@ -1,3 +1,6 @@
+using Eve.Agents;
+using Eve.Host;
+using Eve.Services.Core;
 using Eve.Universe;
 using Eve.Services.Space.Sites;
 using Eve.Content;
@@ -576,6 +579,36 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task Cleared_epic_delivery_pocket_waits_for_delivery_across_absence_and_restart()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var started = await rig.Director.StartAsync(Pilot, SystemId, Origin, 3651, missionKey: "14128:3019358:1",
+            deliveryBeforeCombat: false);
+        Assert.True(started.Started, started.Refusal);
+        var instanceId = started.InstanceId!.Value;
+        await rig.RunDueAndDeliverAsync();
+        await rig.KillAsync(Assert.Single(rig.Spawner.Batches).Ships);
+        Assert.Equal("active", (await rig.Content.GetAsync(instanceId))!.State);
+
+        rig.Spawner.Present = false;
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        await rig.RestartAsync();
+        rig.Advance(DungeonWaveDirector.PilotAbsenceGrace + DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Completions);
+        var pending = Assert.Single(await rig.Content.ObjectivesOfAsync(instanceId), objective => objective.State == "active");
+        Assert.Equal(DungeonWaveDirector.MissionDeliveryObjective, pending.Id);
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        Assert.True(await rig.Content.CompleteAsync(connection, transaction, instanceId));
+        await transaction.CommitAsync();
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal("content.dungeon.completed", Assert.Single(rig.Completions).Topic);
+    }
+
+    [PgFact]
     public async Task A_mission_dungeon_whose_mission_is_over_is_ended_with_its_NPCs_and_the_dungeon_can_start_again()
     {
         await using var rig = await WaveRig.CreateAsync();
@@ -606,6 +639,39 @@ public sealed class DungeonWaveTests
         var second = await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:2");
         Assert.True(second.Started, second.Refusal);
         Assert.NotEqual(first.InstanceId, second.InstanceId);
+    }
+
+    [PgFact]
+    public async Task Fetch_mission_pocket_binding_and_journal_location_survive_restart()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var schema = "fetch_mission_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await AgentMissionStore.MigrateAsync(rig.Source, schema);
+            var store = new AgentMissionStore(rig.Source, schema);
+            var start = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+            await store.OfferAsync(Pilot, 77, new AgentMissionContent(9511, 1246, "Mining Step", "mining", false), start, "offer:fetch");
+            await store.AcceptAsync(Pilot, 77, start, "accept:fetch");
+            var mission = (await store.ReadAsync(Pilot, 77))!;
+            var started = await CharacterServicesComposition.StartBoundMissionDungeonAsync(rig.Director, store, mission,
+                SystemId, Origin, 2173, TimeSpan.FromDays(7), CancellationToken.None);
+            Assert.True(started.Started, started.Refusal);
+            await rig.RestartAsync();
+            var restored = (await new AgentMissionStore(rig.Source, schema).ReadAsync(Pilot, 77))!;
+            Assert.Equal(started.InstanceId, restored.DungeonInstanceId);
+            var instance = (await rig.Content.GetAsync(restored.DungeonInstanceId!.Value))!;
+            var data = instance.Data<DungeonInstanceData>()!;
+            Assert.Equal((SystemId, 0d, 0d, 0d), (data.SolarSystemId, data.Origin[0], data.Origin[1], data.Origin[2]));
+            var bookmarks = MissionViews.Bookmarks(Pilot, 77, start.ToFileTime(),
+                new MissionDungeonLocation(data.SolarSystemId, data.Origin[0], data.Origin[1], data.Origin[2]));
+            Assert.Single(bookmarks.Items);
+        }
+        finally
+        {
+            await using var drop = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [PgFact]

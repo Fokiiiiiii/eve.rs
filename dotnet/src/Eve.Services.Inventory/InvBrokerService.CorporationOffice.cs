@@ -83,6 +83,23 @@ public sealed partial class InvBrokerService
     private ValueTask<bool> CanTakeFromOfficeAsync(long character, Item item, NpcCorporationOffice office, CancellationToken token) =>
         CorporationAccessAsync(character, office.CorporationId, office.StationId, item.Flag, CorporationHangarOperation.Take, token);
 
+    private ValueTask<bool> CanTakeOfficeDivisionAsync(long character, NpcCorporationOffice office, int flag, CancellationToken token) =>
+        CorporationAccessAsync(character, office.CorporationId, office.StationId, flag, CorporationHangarOperation.Take, token);
+
+    private async Task<bool> AuthorizeOfficeStackAsync(long character, NpcCorporationOffice office, int flag,
+        Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token) =>
+        LockCorporationHangarTakeAsync is { } authorize &&
+        await authorize(connection, transaction, character, office.CorporationId, office.StationId, flag, token);
+
+    private async Task SendStackChangesAsync(ClientSession session, IReadOnlyList<ItemChanged> changes, NpcCorporationOffice? office)
+    {
+        foreach (var change in changes)
+            ShipNotifications.SendItemChange(session, office is null ? change : ProjectOfficeChange(change, office), DogmaRow);
+        if (characterSessions is not null && changes.Count > 0)
+            await NotifyCorporationHangarObserversAsync(changes.GroupBy(change => change.After.Id)
+                .Select(group => group.First() with { After = group.Last().After }).ToArray(), session);
+    }
+
     private static long OfficeLocation(long id, long owner, int flag, NpcCorporationOffice office) =>
         office.Contains(id) && owner == office.CorporationId && ItemFlags.IsCorporationHangar(flag) ? office.OfficeId : id;
 
@@ -92,6 +109,32 @@ public sealed partial class InvBrokerService
         PreviousLocationId = OfficeLocation(change.PreviousLocationId, change.PreviousOwnerId ?? change.After.OwnerId,
             change.PreviousFlag, office),
     };
+
+    public async Task NotifyContractSplitAsync(long characterId, IReadOnlyList<ItemChanged> changes)
+    {
+        if (characterSessions?.Of(characterId) is not { } session)
+        {
+            await NotifyCorporationHangarObserversAsync(changes, null);
+            return;
+        }
+        var office = await OfficeAtAsync(session, CancellationToken.None);
+        var item = changes[0].After;
+        if (item.OwnerId != characterId)
+        {
+            var station = DockedLocationOf(session);
+            var visible = station is { } location && CorporationIdOf(session) == item.OwnerId
+                && (item.LocationId == location || office?.Contains(item.LocationId) == true)
+                && await CorporationAccessAsync(characterId, item.OwnerId, location, item.Flag,
+                    CorporationHangarOperation.Query, CancellationToken.None);
+            if (!visible)
+            {
+                await NotifyCorporationHangarObserversAsync(changes, null);
+                return;
+            }
+        }
+        var outcome = new ShipChanged(changes[0].After.Id, 0, [], [], changes);
+        await SendDockedMoveAsync(session, characterId, outcome, office);
+    }
 
     private async Task SendDockedMoveAsync(ClientSession session, long character, ShipChanged changed, NpcCorporationOffice? office)
     {

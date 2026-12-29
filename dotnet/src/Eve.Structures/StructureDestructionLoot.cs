@@ -7,6 +7,12 @@ public static class StructureDestructionLoot
 {
     public const int ContainerTypeId = StructureUnanchorDrop.FittingsContainerTypeId;
 
+    private const string MarkerPrefix = "structure-destruction-loot:";
+
     /// <summary>The CustomInfo of the loot container: placement accepts only this marker for the structure.</summary>
-    public static string ContainerMarker(long structureId) => $"structure-destruction-loot:{structureId}";
+    public static string ContainerMarker(long structureId) => $"{MarkerPrefix}{structureId}";
+
+    public static bool IsContainer(int typeId, string? customInfo) =>
+        typeId == ContainerTypeId && customInfo is not null && customInfo.StartsWith(MarkerPrefix, StringComparison.Ordinal)
+        && long.TryParse(customInfo.AsSpan(MarkerPrefix.Length), out var structureId) && structureId > 0;
 }

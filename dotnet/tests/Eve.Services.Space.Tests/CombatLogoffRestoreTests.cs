@@ -59,6 +59,104 @@ public sealed class CombatLogoffRestoreTests
         Assert.True(persisted.StationId > 0);
     }
 
+    [PgTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_due_combat_logoff_hull_reenters_at_the_same_pose_whether_login_or_the_sweep_runs_first(
+        bool sweepFirst, bool aggressionRenewed)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var boundShip = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", boundShip, new PyLong(character.ShipId), PyBool.False);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var deadline = rig.Now + Eve.Crimewatch.CombatState.PvpDurationMs;
+        var aggression = deadline;
+        rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(
+            new Eve.Crimewatch.CombatState(0, aggression, 0, 0, Eve.Crimewatch.Flag.None, 0, system));
+
+        session.Close();
+        await rig.Space.QuiesceAsync();
+        var pose = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(character.ShipId));
+        Assert.Equal(SpaceItemKind.CombatLogoffShip, pose.Kind);
+        Assert.Equal(deadline, pose.ExpiresAtMs);
+        rig.Now = deadline;
+        if (aggressionRenewed)
+            aggression += Eve.Crimewatch.CombatState.PvpDurationMs;
+        var previousMessages = rig.Sim.Heard.Count;
+        if (sweepFirst)
+            await rig.Space.ExpireCombatLogoffShipAsync(pose);
+
+        var returning = await rig.SessionAsync(character, 2);
+        var persistedCharacter = (await rig.Characters.GetAsync(character.CharacterId))!;
+        var selection = await rig.Space.ReadSelectionLocationAsync(returning, persistedCharacter,
+            await rig.Items.GetAsync(character.ShipId), CancellationToken.None);
+        Assert.Null(selection.Station);
+        Assert.Equal(system, selection.System);
+        foreach (var (name, value) in await rig.Space.GetSessionAttributesAsync(returning, character.CharacterId, CancellationToken.None))
+            returning.Set(name, value);
+
+        var resolved = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(character.ShipId));
+        Assert.Equal(aggressionRenewed ? SpaceItemKind.CombatLogoffShip : SpaceItemKind.ActiveShip, resolved.Kind);
+        Assert.Equal(aggressionRenewed ? aggression : long.MaxValue, resolved.ExpiresAtMs);
+        Assert.Equal(aggressionRenewed ? 0 : 1, rig.Sim.Heard.Skip(previousMessages).OfType<SimRemoveUnpilotedShip>().Count());
+
+        await rig.Space.OnCharacterEnteredAsync(returning, character.CharacterId, CancellationToken.None);
+        await rig.Space.ExpireCombatLogoffShipAsync(pose);
+        var messages = rig.Sim.Heard.Skip(previousMessages).ToArray();
+        var enter = Assert.Single(messages.OfType<SimEnter>(), item => item.Ship.ShipId == character.ShipId);
+        Assert.Equal(pose.Position, enter.Position);
+        Assert.Equal(pose.Direction, enter.Direction);
+        Assert.Single(messages.OfType<SimRemoveUnpilotedShip>(), removal => removal.ShipId == character.ShipId);
+        Assert.Null(await rig.SpaceItems.GetAsync(character.ShipId));
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_preserves_damaged_ship_condition_when_loading_the_saved_pose_after_restart(bool combat)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var boundShip = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", boundShip, new PyLong(character.ShipId), PyBool.False);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var deadline = rig.Now + Eve.Crimewatch.CombatState.PvpDurationMs;
+        if (combat)
+            rig.Space.CrimewatchStateOf = (_, _) => Task.FromResult(
+                new Eve.Crimewatch.CombatState(0, deadline, 0, 0, Eve.Crimewatch.Flag.None, 0, system));
+        var damage = new SimCondition(0.37, 0.42, 0.16, 0.58);
+        rig.Sim.ConditionAnswer = damage;
+        var expected = new Eve.Fitting.ShipCondition(0.37, 0.58, 0.16, 0.42, false);
+
+        session.Close();
+        await rig.Space.QuiesceAsync();
+        var saved = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(character.ShipId));
+        Assert.Equal(combat ? SpaceItemKind.CombatLogoffShip : SpaceItemKind.ActiveShip, saved.Kind);
+        Assert.Equal(expected, await rig.Modules.ShipConditionAsync(character.ShipId));
+
+        var freshSimulation = new FakeSim();
+        freshSimulation.RemoveUnpilotedShipAnswer = command =>
+            new SimRemoveUnpilotedShipReply(command.RequestId, command.Scene, command.ShipId, false, "SCENE_NOT_LOADED");
+        using var restarted = new SpaceSessions(freshSimulation, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, spaceItems: rig.SpaceItems);
+        if (combat)
+            rig.Now = deadline;
+        var returning = await rig.SessionAsync(character, 2);
+        foreach (var (name, value) in await restarted.GetSessionAttributesAsync(returning, character.CharacterId, CancellationToken.None))
+            returning.Set(name, value);
+        await restarted.OnCharacterEnteredAsync(returning, character.CharacterId, CancellationToken.None);
+
+        var enter = Assert.Single(freshSimulation.Heard.OfType<SimEnter>(), item => item.Ship.ShipId == character.ShipId);
+        Assert.Equal(saved.Position, enter.Position);
+        Assert.Equal(damage, enter.Ship.Condition);
+        Assert.Equal(expected, await rig.Modules.ShipConditionAsync(character.ShipId));
+    }
+
     [PgFact]
     public async Task A_resumed_CONCORD_response_resolves_an_offline_ship_after_the_host_restarts()
     {

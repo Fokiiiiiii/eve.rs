@@ -234,10 +234,21 @@ impl Scene {
             return Err(SceneError::NotDestroyed(session));
         };
 
-        if let Some(unpiloted_session) = self.unpiloted.remove(&spec.ship_id)
+        let existing = self.session_of(spec.ship_id);
+        let boardable =
+            self.unpiloted.get(&spec.ship_id).copied().or_else(|| {
+                existing.filter(|id| self.pilots[id].ship.npc.as_ref().is_some_and(|npc| npc.hull))
+            });
+        if existing.is_some() && existing != boardable {
+            self.widowed.insert(session, widow);
+            return Err(SceneError::AlreadyInSpace(session));
+        }
+        if let Some(unpiloted_session) = boardable
             && let Some(mut pilot) = self.pilots.remove(&unpiloted_session)
         {
-            // Keep the hull's current position, velocity, and damage while applying the new pilot's spec.
+            self.unpiloted.remove(&spec.ship_id);
+            // The hull keeps its pose and damage. Its NPC presentation is only for the unpiloted ball.
+            pilot.ship.npc = None;
             pilot.ship.spec = spec;
             pilot.bound = widow.bound;
             pilot.entered = self.next_entry();

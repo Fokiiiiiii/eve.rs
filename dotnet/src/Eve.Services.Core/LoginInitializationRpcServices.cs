@@ -631,6 +631,20 @@ public static class MissionTrackerGameStoreProjection
         return new PyList([activeObjective, complete]);
     }
 
+    public static PyList ContainerDeliveryObjectives(long agentId, MissionContainerDelivery delivery, bool hasCargo,
+        long solarSystemId, long? containerId, long? gateId)
+    {
+        var current = !hasCargo
+            ? Marshal("DropOffItemsMissing", new PyInt(delivery.CargoTypeId), new PyInt(delivery.Quantity))
+            : containerId is { } container
+                ? Marshal("DropItemInMissionContainer", new PyInt(delivery.ContainerTypeId), InventoryWire.Id(container),
+                    new PyInt(delivery.CargoTypeId), new PyInt(delivery.Quantity))
+                : gateId is { } gate
+                    ? Marshal("GoToGate", InventoryWire.Id(gate))
+                    : Marshal("TravelTo", new PyInt(solarSystemId));
+        return new PyList([current, List("AllObjectivesComplete", new PyInt(agentId))]);
+    }
+
     public static bool? IsInActiveMissionDungeon(
         JsonObject? missionRecord,
         JsonObject? dungeonRuntimeState,

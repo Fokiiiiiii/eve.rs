@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Eve.Dogma;
 using Eve.Inventory;
-using Eve.Macho;
 using Eve.Marshal;
 using Eve.Planets;
 using Eve.Scheduler;
@@ -68,6 +67,10 @@ public sealed partial class PlanetMgrService
                 return PyNone.Instance;
             }
 
+            if (item.TypeId is CustomsOfficeGantryTypeId or CustomsOfficeTypeId && canManageCustomsOffice is not null &&
+                !await canManageCustomsOffice(characterId, corporationId, call.Cancellation))
+                return PyNone.Instance;
+
             var previous = await store.LockOrbitalStateAsync(connection, transaction, itemId, call.Cancellation).ConfigureAwait(false)
                 ?? new OrbitalStateRecord(itemId, systemId,
                     type.GroupId == OrbitalConstructionPlatformGroupId ? OrbitalUnanchored : OrbitalIdle, null, null);
@@ -81,7 +84,7 @@ public sealed partial class PlanetMgrService
             {
                 "AnchorOrbital" when previous.State == OrbitalUnanchored => OrbitalAnchoring,
                 "OnlineOrbital" when previous.State is OrbitalAnchored or OrbitalUnanchored => OrbitalOnlining,
-                "UnanchorOrbital" when previous.State is not (OrbitalUnanchored or OrbitalUnanchoring) => OrbitalUnanchoring,
+                "UnanchorOrbital" when previous.State is not (OrbitalUnanchored or OrbitalUnanchoring or CustomsShieldReinforced) => OrbitalUnanchoring,
                 _ => 0,
             };
             if (nextState == 0)
@@ -121,7 +124,7 @@ public sealed partial class PlanetMgrService
                     availableByType[material.TypeId] = checked(availableByType.GetValueOrDefault(material.TypeId) + quantity);
                 }
                 if (requirements.Any(requirement => availableByType.GetValueOrDefault(requirement.TypeId) < requirement.Quantity))
-                    throw OrbitalUpgradeMaterialsMissing();
+                    return PyNone.Instance;
 
                 var remainingByType = requiredByType.ToDictionary(pair => pair.Key, pair => pair.Value);
                 foreach (var material in materials)
@@ -131,7 +134,7 @@ public sealed partial class PlanetMgrService
                     if (available <= 0) continue;
                     var consumed = Math.Min(available, remaining);
                     if (material.Singleton && consumed != 1)
-                        throw OrbitalUpgradeMaterialsMissing();
+                        return PyNone.Instance;
 
                     if (consumed == available)
                     {
@@ -148,7 +151,7 @@ public sealed partial class PlanetMgrService
                     remainingByType[material.TypeId] = remaining - consumed;
                 }
                 if (remainingByType.Values.Any(quantity => quantity != 0))
-                    throw OrbitalUpgradeMaterialsMissing();
+                    return PyNone.Instance;
             }
 
             await store.SaveOrbitalStateAsync(connection, transaction, next, call.Cancellation).ConfigureAwait(false);
@@ -244,16 +247,32 @@ public sealed partial class PlanetMgrService
             _ => current.State,
         };
         var upgraded = due.State == OrbitalOnlining && item.TypeId == CustomsOfficeGantryTypeId;
+        var site = upgraded ? await ReadOrbitalSiteAsync(context.Connection, context.Transaction, item.Id,
+            byPlanet: false, cancellationToken) : null;
         if (upgraded)
+        {
             await items.SetTypeAsync(context.Connection, context.Transaction, item.Id, CustomsOfficeTypeId, cancellationToken).ConfigureAwait(false);
+            if (site is not null)
+            {
+                await SaveOrbitalSiteAsync(context.Connection, context.Transaction, site with { Condition = null }, cancellationToken);
+                await CustomsPolicyAsync(context.Connection, context.Transaction, item.Id, item.OwnerId, cancellationToken);
+                foreach (var surplus in await items.LockContainerAsync(context.Connection, context.Transaction, item.Id, cancellationToken))
+                    if (surplus.Flag == ItemFlags.SpecializedMaterialBay)
+                        await items.MoveAsync(context.Connection, context.Transaction, surplus.Id, item.Id, HangarFlag, cancellationToken);
+            }
+        }
 
         var completed = new OrbitalStateRecord(due.ItemId, current.SolarSystemId, stableState, null, null);
         await store.SaveOrbitalStateAsync(context.Connection, context.Transaction, completed, cancellationToken).ConfigureAwait(false);
-        context.AfterCommit(_ =>
+        context.AfterCommit(async _ =>
         {
-            if (upgraded) PresentOrbitalType(item.Id, CustomsOfficeTypeId);
-            PresentOrbitalState(completed);
-            return Task.CompletedTask;
+            if (site is not null)
+                await RestoreCustomsOrbitalAsync(item.Id, CancellationToken.None, replaceBall: true);
+            else
+            {
+                if (upgraded) PresentOrbitalType(item.Id, CustomsOfficeTypeId);
+                PresentOrbitalState(completed);
+            }
         });
     }
 
@@ -278,8 +297,8 @@ public sealed partial class PlanetMgrService
         if (simulation is null) return;
         try
         {
-            simulation.SetSlimField(state.ItemId, "orbitalState", new SimSlimInt(state.State));
-            simulation.SetSlimField(state.ItemId, "orbitalTimestamp", state.EndsAtMs is { } endsAt
+            simulation.SetSlimField(state.ItemId, "orbitalState", new SimSlimInt(state.State == CustomsVulnerable ? OrbitalIdle : state.State));
+            simulation.SetSlimField(state.ItemId, "orbitalTimestamp", state.State != CustomsVulnerable && state.EndsAtMs is { } endsAt
                 ? new SimSlimInt(Py.FileTimeFromUnixMs(endsAt))
                 : new SimSlimNone());
         }
@@ -289,9 +308,5 @@ public sealed partial class PlanetMgrService
         }
     }
 
-    private static MachoWrappedException OrbitalUpgradeMaterialsMissing() => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr("The orbital upgrade hold does not contain the required construction materials.")));
-
-    private static MachoWrappedException OrbitalConfigurationUnavailable(string reason) => MachoErrors.ThrowUserError("CustomNotify",
-        ("notify", new PyStr(reason)));
+    private static InvalidOperationException OrbitalConfigurationUnavailable(string reason) => new(reason);
 }

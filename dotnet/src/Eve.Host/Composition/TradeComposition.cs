@@ -41,39 +41,40 @@ internal sealed partial class CharacterServicesComposition
         var schema = Env("EVE_TRADE_SCHEMA", TradeAuthority.DefaultSchema);
         await TradeAuthority.MigrateAsync(source, schema);
         tradeAuthority = new TradeAuthority(source, items, economyWallets, wallets, now, schema, itemTypes,
-            CanTradeCorporationOfficeItemAsync);
+            TakeFromCorporationOfficeAsync, DisplayCorporationOfficeAsync);
         var ended = await tradeAuthority.RecoverOpenAsync();
         if (ended.Count > 0)
             Console.Error.WriteLine($"eve-host: {ended.Count} direct trade(s) left open by a stopped host were ended and their items returned");
     }
 
-    private async Task<bool> CanTradeCorporationOfficeItemAsync(long characterId, long corporationId, long stationId,
-        int divisionFlag, long itemId, CancellationToken cancellationToken)
+    private async Task<long?> TakeFromCorporationOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long dockedLocation, long requestedLocation, Item item, CancellationToken token)
     {
-        if (divisionFlag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7
-            || await corporations.GetAsync(corporationId, cancellationToken).ConfigureAwait(false) is not { IsNpc: false, Deleted: false } corporation
-            || await corporations.MemberAsync(characterId, cancellationToken).ConfigureAwait(false) is not { } member
-            || member.CorporationId != corporation.Id)
-            return false;
+        if (item.Flag is < ItemFlags.CorpSAG1 or > ItemFlags.CorpSAG7 || item.BlueprintLocked || requestedLocation <= 0 ||
+            await ReadInventoryOfficeAsync(connection, transaction, item.OwnerId, dockedLocation, token) is not { } office ||
+            !office.HoldsLocation(requestedLocation) || !office.HoldsLocation(item.LocationId) ||
+            !await corporations.HasHangarAccessAsync(connection, transaction, characterId, item.OwnerId,
+                dockedLocation, item.Flag, take: true, token) ||
+            await corporations.IsItemLockedAsync(connection, transaction, item.OwnerId, item.Id, token))
+            return null;
 
-        var office = (await corporationOfficeStore.ForCorporationAsync(corporationId, cancellationToken).ConfigureAwait(false))
-            .SingleOrDefault(row => row.StationId == stationId);
-        if (office is null || office.ExpiresAtMs <= now()
-            || await items.GetAsync(office.OfficeFolderId, cancellationToken).ConfigureAwait(false) is not
-                { TypeId: CorporationOfficeStore.OfficeFolderTypeId, OwnerId: var folderOwner, LocationId: var folderLocation, Flag: ItemFlags.Hangar }
-            || folderOwner != corporationId || folderLocation != stationId)
-            return false;
+        return office.OfficeId;
+    }
 
-        var item = await items.GetAsync(itemId, cancellationToken).ConfigureAwait(false);
-        if (item is null || item.OwnerId != corporationId || item.Flag != divisionFlag || !office.HoldsLocation(item.LocationId))
-            return false;
+    private async Task<long?> DisplayCorporationOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporationId, long dockedLocation, long storedLocation, CancellationToken token) =>
+        await ReadInventoryOfficeAsync(connection, transaction, corporationId, dockedLocation, token) is { } office &&
+        office.HoldsLocation(storedLocation) ? office.OfficeId : null;
 
-        var canTake = await HostInventoryServiceFactory.HangarAccessOf(corporations)(characterId, corporationId,
-            stationId, divisionFlag, CorporationHangarOperation.Take, cancellationToken).ConfigureAwait(false);
-        if (!canTake)
-            return false;
+    private async Task<CorporationOffice?> ReadInventoryOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long corporationId, long dockedLocation, CancellationToken token)
+    {
+        if (await corporationOfficeStore.GetAsync(connection, transaction, corporationId, dockedLocation,
+            cancellationToken: token) is not { } office || office.ExpiresAtMs <= now())
+            return null;
 
-        return !(await corporations.LockedItemsAsync(corporationId, stationId, cancellationToken).ConfigureAwait(false))
-            .Any(locked => locked.ItemId == itemId);
+        var folder = (await items.GetManyAsync(connection, transaction, [office.OfficeFolderId], forUpdate: false, token)).SingleOrDefault();
+        return folder is { TypeId: CorporationOfficeStore.OfficeFolderTypeId, Flag: ItemFlags.Hangar } &&
+            folder.OwnerId == corporationId && folder.LocationId == dockedLocation ? office : null;
     }
 }

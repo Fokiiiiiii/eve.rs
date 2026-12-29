@@ -85,6 +85,33 @@ fn structure_flight() -> (Scene, SessionId, i64, Vec<Out>) {
 }
 
 #[test]
+fn non_finite_fighter_points_leave_the_existing_course_and_task_unchanged() {
+    let (mut scene, fighter, _) = launched();
+    scene.drones.get_mut(&fighter).unwrap().task = Task::Bay;
+    let course = scene.pilots[&fighter].ship.course;
+    for coordinate in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for axis in 0..3 {
+            let mut point = [10.0, 20.0, 30.0];
+            point[axis] = coordinate;
+            let out = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::GotoPoint { point }, LATER);
+            assert!(
+                matches!(&out[..], [Out::FighterResults { session: PLAYER, command: 6, results }] if results.is_empty())
+            );
+            assert_eq!(scene.pilots[&fighter].ship.course, course);
+            assert!(matches!(scene.drones[&fighter].task, Task::Bay));
+        }
+    }
+    let valid = scene.fighter_order(
+        PLAYER,
+        &[SQUADRON_SHIP],
+        FighterOrder::GotoPoint { point: [10.0, 20.0, 30.0] },
+        LATER,
+    );
+    assert_eq!(results_of(&valid), [(SQUADRON_SHIP, None)]);
+    assert!(matches!(scene.pilots[&fighter].ship.course, Course::GotoPoint { .. }));
+}
+
+#[test]
 fn structure_fighter_launch_orbit_and_recall_use_the_structure_surface() {
     let (mut scene, flight, home, told) = structure_flight();
     let body = scene.structure_body(home).unwrap();

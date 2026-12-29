@@ -103,7 +103,7 @@ public sealed partial class SpaceSessions
         world.SlimStateSyncRequested += PublishWormholeStateChangeForRetryAsync;
     }
 
-    private readonly ConcurrentDictionary<long, SemaphoreSlim> _wormholeTransitGates = new();
+    private readonly EntityGates _wormholeTransitGates = new();
 
     private sealed record WormholePassage(double MassKg, long StartedMs, string? RefundKey)
     {
@@ -112,18 +112,15 @@ public sealed partial class SpaceSessions
 
     private async Task<WormholePassage?> WormholePassageAsync(Pilot pilot, SimJumped arrival)
     {
-        if (!_wormholeTransitGates.TryGetValue(arrival.FromGate / 2, out var gate))
-            return null;
-
         // The arrival may beat the command reply or timeout. Wait for the reservation transaction first.
-        await gate.WaitAsync();
+        var gate = await _wormholeTransitGates.EnterAsync(arrival.FromGate / 2, CancellationToken.None);
         try
         {
             return pilot.WormholePassages?.GetValueOrDefault(arrival);
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 
@@ -393,9 +390,8 @@ public sealed partial class SpaceSessions
             }
         }
         var connectionId = endId / 2;
-        var transitGate = _wormholeTransitGates.GetOrAdd(connectionId, static _ => new SemaphoreSlim(1, 1));
+        var transitGate = await _wormholeTransitGates.EnterAsync(connectionId, cancellationToken);
         // This gate avoids duplicate database work within one Host. AttemptJumpAsync also locks the connection row, which serializes other Hosts.
-        await transitGate.WaitAsync(cancellationToken);
         try
         {
             var now = _nowUnixMs();
@@ -458,7 +454,7 @@ public sealed partial class SpaceSessions
         }
         finally
         {
-            transitGate.Release();
+            transitGate.Dispose();
         }
     }
 }

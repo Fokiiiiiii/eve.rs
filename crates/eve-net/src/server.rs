@@ -10,7 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinSet;
 
 use crate::frame::{FrameReader, MAX_FRAME, put_frame};
 use crate::handshake::{self, Environment, HandshakeError, SessionIds};
@@ -61,19 +62,42 @@ pub async fn serve(
     let signed_func = handshake::signed_func(deliver_windows);
     let session_ids = Arc::new(SessionIds::default());
     let pending_handshakes = Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES));
+    let (stop_handshakes, stopping) = watch::channel(false);
+    let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
-    loop {
+    let result = loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
-                if let Some(permit) = reserve_pending_handshake(&pending_handshakes) {
-                      tokio::spawn(connection(stream, peer, link.clone(), config.clone(), signed_func.clone(), session_ids.clone(), permit));
-                  }
+                match accepted {
+                    Ok((stream, peer)) => {
+                        if let Some(permit) = reserve_pending_handshake(&pending_handshakes) {
+                            connections.spawn(connection(stream, peer, link.clone(), config.clone(), signed_func.clone(), session_ids.clone(), (permit, stopping.clone())));
+                        }
+                    }
+                    Err(error) => break Err(error),
+                }
             }
-            () = &mut shutdown => return Ok(()),
-            () = link.closed() => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "the link to the host closed")),
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            () = &mut shutdown => break Ok(()),
+            () = link.closed() => break Err(io::Error::new(io::ErrorKind::ConnectionAborted, "the link to the host closed")),
+        }
+    };
+    drop(listener);
+    stop_handshakes.send_replace(true);
+    tokio::select! {
+        () = drain_connections(&mut connections) => {}
+        () = link.closed() => {
+            if tokio::time::timeout(CLOSE_LINGER, drain_connections(&mut connections)).await.is_err() {
+                connections.abort_all();
+                drain_connections(&mut connections).await;
+            }
         }
     }
+    result
+}
+
+async fn drain_connections(connections: &mut JoinSet<()>) {
+    while connections.join_next().await.is_some() {}
 }
 
 async fn connection(
@@ -83,8 +107,9 @@ async fn connection(
     config: Arc<ServeConfig>,
     signed_func: Bytes,
     session_ids: Arc<SessionIds>,
-    handshake_permit: OwnedSemaphorePermit,
+    handshake: (OwnedSemaphorePermit, watch::Receiver<bool>),
 ) {
+    let (handshake_permit, mut stopping) = handshake;
     let _ = stream.set_nodelay(true);
     let (read, mut write) = stream.into_split();
     let mut reader = FrameReader::new(read, MAX_FRAME);
@@ -111,11 +136,17 @@ async fn connection(
         );
         tokio::pin!(attempt);
         tokio::select! {
+            _ = stopping.changed() => return,
+            () = link.closed() => return,
             outcome = &mut attempt => Ok(outcome),
             () = tokio::time::sleep(limit) => Err(()),
             () = queue_checked.notified() => {
                 limit = config.login_screen_timeout;
-                tokio::time::timeout(limit, &mut attempt).await.map_err(|_| ())
+                tokio::select! {
+                    _ = stopping.changed() => return,
+                    () = link.closed() => return,
+                    outcome = tokio::time::timeout(limit, &mut attempt) => outcome.map_err(|_| ()),
+                }
             }
         }
     };
@@ -135,7 +166,8 @@ async fn connection(
     drop(handshake_permit);
     let session_id = login.session_id;
     let (queue, outgoing) = client_queue();
-    if link.open_session(&login, queue).await.is_err() {
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+    if link.open_session(&login, queue, cancel.clone()).await.is_err() {
         return;
     }
     let mut writer = tokio::spawn(client_writer(write, outgoing));
@@ -160,9 +192,11 @@ async fn connection(
     let cut_off = tokio::select! {
         () = relay => false,
         _ = &mut writer => true,
+        _ = cancelled.changed() => false,
     };
-    link.close_session(session_id).await;
+    drop(cancel);
     writer.abort();
+    link.close_session(session_id).await;
     if cut_off {
         // Closing with unread input resets the connection, and Windows then discards the
         // close reason before the client has read it.
@@ -172,7 +206,7 @@ async fn connection(
 }
 
 /// Writes what the host sends for this client, batching what has piled up into one write.
-async fn client_writer<W: AsyncWrite + Unpin>(
+pub(super) async fn client_writer<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut outgoing: tokio::sync::mpsc::Receiver<ClientOut>,
 ) {
@@ -208,9 +242,23 @@ async fn client_writer<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PENDING_HANDSHAKES, reserve_pending_handshake};
+    use super::{MAX_PENDING_HANDSHAKES, drain_connections, reserve_pending_handshake};
     use std::sync::Arc;
     use tokio::sync::Semaphore;
+
+    #[tokio::test]
+    async fn shutdown_waits_for_existing_connections_to_finish() {
+        let (release, waiting) = tokio::sync::oneshot::channel::<()>();
+        let mut connections = tokio::task::JoinSet::new();
+        connections.spawn(async move {
+            let _ = waiting.await;
+        });
+        let draining = tokio::spawn(async move { drain_connections(&mut connections).await });
+        tokio::task::yield_now().await;
+        assert!(!draining.is_finished());
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), draining).await.unwrap().unwrap();
+    }
 
     #[test]
     fn pending_handshakes_are_capped_until_a_slot_is_released() {

@@ -37,6 +37,41 @@ public sealed class SiteContainerStore
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
 
+    public async Task<IReadOnlyDictionary<long, long>> GhostRevisionsAsync(
+        long siteId, long nowMs, Func<CancellationToken, Task<IReadOnlyDictionary<long, long>>> capture,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await Sql.ExecuteAsync(connection, transaction,
+            $"SELECT pg_advisory_xact_lock(hashtextextended('eve.ghost-revisions:' || $1::text, 0))",
+            cancellationToken, siteId);
+        await Sql.ExecuteAsync(connection, transaction,
+            $"DELETE FROM {_schema}.ghost_detonation_revisions WHERE captured_ms < $1",
+            cancellationToken, nowMs - 30_000);
+        var stored = await Sql.ScalarAsync(connection, transaction,
+            $"SELECT revisions::text FROM {_schema}.ghost_detonation_revisions WHERE site_id = $1",
+            cancellationToken, siteId);
+        IReadOnlyDictionary<long, long> revisions;
+        if (stored is string json)
+        {
+            revisions = System.Text.Json.JsonSerializer.Deserialize<Dictionary<long, long>>(json)
+                ?? throw new InvalidDataException("Ghost detonation revisions are invalid.");
+        }
+        else
+        {
+            revisions = await capture(cancellationToken);
+            await Sql.ExecuteAsync(connection, transaction,
+                $"INSERT INTO {_schema}.ghost_detonation_revisions (site_id, captured_ms, revisions) VALUES ($1, $2, $3::jsonb)",
+                cancellationToken, siteId, nowMs, System.Text.Json.JsonSerializer.Serialize(revisions));
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return revisions;
+    }
+
+    internal Task RemoveGhostRevisionsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long siteId, CancellationToken token) =>
+        Sql.ExecuteAsync(connection, transaction, $"DELETE FROM {_schema}.ghost_detonation_revisions WHERE site_id = $1", token, siteId);
+
     /// <summary>Places containers in the caller's transaction (a container already recorded is left as it is).</summary>
     public async Task InsertAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<SiteContainerRecord> records, CancellationToken cancellationToken = default)
     {

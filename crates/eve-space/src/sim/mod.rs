@@ -116,6 +116,7 @@ struct CutoffFence {
 pub struct Sim {
     universe: Arc<Universe>,
     scenes: BTreeMap<SceneKey, Scene>,
+    retired_control_leases: HashMap<(i32, i64), i64>,
     sessions: HashMap<SessionId, SceneKey>,
     /// The sessions whose ship was destroyed and have none yet: the system whose scene keeps their ballpark until the host gives them a capsule.
     widowed: HashMap<SessionId, SceneKey>,
@@ -134,6 +135,7 @@ impl Sim {
         Self {
             universe,
             scenes: BTreeMap::new(),
+            retired_control_leases: HashMap::new(),
             sessions: HashMap::new(),
             widowed: HashMap::new(),
             public_moves: HashMap::new(),
@@ -144,6 +146,18 @@ impl Sim {
             next_cutoff_epoch: 0,
             last_wall: i64::MIN,
             deferred_error: None,
+        }
+    }
+
+    fn retain_control_leases(&mut self, key: SceneKey, scene: &mut Scene) {
+        if key.instance_id != 0 {
+            return;
+        }
+        for (structure, generation) in std::mem::take(&mut scene.control_lease_generations) {
+            self.retired_control_leases
+                .entry((key.location_id, structure))
+                .and_modify(|current| *current = (*current).max(generation))
+                .or_insert(generation);
         }
     }
 

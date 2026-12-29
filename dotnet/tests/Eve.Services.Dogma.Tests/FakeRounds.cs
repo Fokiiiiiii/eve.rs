@@ -7,6 +7,14 @@ namespace Eve.Services.Dogma.Tests;
 internal sealed class FakeRounds : ISpaceRounds
 {
     public event Action<SpentGun>? GunRanDry;
+    public bool Current { get; set; } = true;
+    private int _currentChecks;
+    public int CurrentChecks => Volatile.Read(ref _currentChecks);
+    public bool IsCurrent(SpentGun gun)
+    {
+        Interlocked.Increment(ref _currentChecks);
+        return Current && !gun.Session.IsClosed;
+    }
 
     /// <summary>A reloading gun ran dry (what the space layer raises).</summary>
     public void RunDry(SpentGun gun) => GunRanDry?.Invoke(gun);

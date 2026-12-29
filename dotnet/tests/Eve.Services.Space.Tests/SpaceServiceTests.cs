@@ -4922,6 +4922,33 @@ public class SpaceServiceTests
     }
 
     [PgFact]
+    public async Task Failed_emergency_docking_disconnects_the_session_for_normal_recovery()
+    {
+        var (rig, character, session) = await DockedAsync();
+        await using var _ = rig;
+        await InSpaceAsync(rig, session);
+        var inSpace = (await rig.Items.GetAsync(character.ShipId))!;
+        var disconnect = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.AttachDisconnectClient(reason =>
+        {
+            disconnect.TrySetResult(reason);
+            session.Close();
+        });
+        await using (var command = rig.Source.CreateCommand($"""
+            ALTER TABLE {rig.InventorySchema}.items
+            ADD CONSTRAINT emergency_dock_failure CHECK (id <> {character.ShipId} OR location_id <> {Rig.Station}) NOT VALID
+            """))
+            await command.ExecuteNonQueryAsync();
+
+        rig.Sim.Lose();
+        Assert.Equal("NODEDEATH", await disconnect.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        await rig.Space.QuiesceAsync();
+        Assert.True(session.IsClosed);
+        var ship = (await rig.Items.GetAsync(character.ShipId))!;
+        Assert.Equal((inSpace.LocationId, inSpace.Flag), (ship.LocationId, ship.Flag));
+    }
+
+    [PgFact]
     public async Task When_the_simulation_is_lost_the_ship_docks_at_the_station_the_character_left()
     {
         var (rig, character, session) = await DockedAsync();

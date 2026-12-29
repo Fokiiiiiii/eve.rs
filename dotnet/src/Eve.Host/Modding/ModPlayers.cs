@@ -17,11 +17,11 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
         public ModPlayer Player { get; } = player;
         public bool Docked { get; set; } = player.IsDocked;
         public long? SolarSystem { get; set; } = player.SolarSystemId;
-        public Task Queue { get; set; } = Task.CompletedTask;
     }
 
     private readonly object _gate = new();
     private readonly Dictionary<ClientSession, Tracked> _tracked = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<long, Task> _queues = [];
     private readonly List<(Signal Signal, Func<ModPlayer, CancellationToken, Task> Handler, IModLog Log)> _handlers = [];
     private readonly CancellationTokenSource _stop = new();
 
@@ -103,8 +103,9 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
         var handlers = _handlers.Where(entry => entry.Signal == signal).ToArray();
         if (handlers.Length == 0 || _stop.IsCancellationRequested)
             return;
-        var previous = tracked.Queue;
-        tracked.Queue = Task.Run(async () =>
+        var characterId = tracked.Player.CharacterId;
+        var previous = _queues.GetValueOrDefault(characterId) ?? Task.CompletedTask;
+        var queued = Task.Run(async () =>
         {
             await previous;
             foreach (var (_, handler, log) in handlers)
@@ -114,6 +115,13 @@ internal sealed class ModPlayers(CharacterSessions sessions, PgCharacterStore ch
                 catch (Exception error) { log.Error($"the handler of {signal} failed", error); }
             }
         });
+        _queues[characterId] = queued;
+        _ = queued.ContinueWith(_ =>
+        {
+            lock (_gate)
+                if (_queues.TryGetValue(characterId, out var current) && ReferenceEquals(current, queued))
+                    _queues.Remove(characterId);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     internal void Stop()

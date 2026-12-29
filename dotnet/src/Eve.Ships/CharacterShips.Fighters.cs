@@ -300,7 +300,8 @@ public sealed partial class CharacterShips
     /// Moves an abandoned squadron to the requested hold or tube after the simulation accepts the scoop.
     /// </summary>
     public async Task<FighterMove> ScoopFighterAsync(long characterId, long shipId, long fighterId, long sourceOwnerId,
-        int solarSystemId, int flag, Func<Task> confirmScoop, CancellationToken cancellationToken = default, FighterHostResolver? resolveHost = null)
+        int solarSystemId, int flag, Func<Task> confirmScoop, CancellationToken cancellationToken = default, FighterHostResolver? resolveHost = null,
+        Func<int?>? remainingMembers = null)
     {
         if (flag is not (CargoFlag or FleetHangarFlag or FighterBayFlag) && !FighterTubes.IsTube(flag))
         {
@@ -326,6 +327,9 @@ public sealed partial class CharacterShips
         {
             return new(FighterMoveRefusal.NotASquadron);
         }
+        var originalQuantity = fighter.Quantity;
+        if (!fighter.Singleton && remainingMembers?.Invoke() is int initialSize && initialSize > 0)
+            fighter = fighter with { Quantity = Math.Min(fighter.Quantity, initialSize) };
         if (FighterTubes.IsTube(flag))
         {
             var occupied = await FighterTubeOccupancyAsync(host, cancellationToken);
@@ -355,9 +359,13 @@ public sealed partial class CharacterShips
         await items.MoveToOwnerAsync(connection, transaction, fighterId, host.OwnerId, shipId, flag, cancellationToken);
         // Keep ownership and capacity reserved until the scene replies. A refusal rolls the inventory move back.
         await confirmScoop();
+        if (!fighter.Singleton && remainingMembers?.Invoke() is int finalSize && finalSize > 0)
+            fighter = fighter with { Quantity = Math.Min(fighter.Quantity, finalSize) };
+        if (fighter.Quantity != originalQuantity)
+            await items.SetQuantityAsync(connection, transaction, fighterId, fighter.Quantity, CancellationToken.None);
         await transaction.CommitAsync(CancellationToken.None);
         return new(null, new ItemChanged(fighter with { OwnerId = host.OwnerId, LocationId = shipId, Flag = flag },
-            solarSystemId, InSpaceFlag, fighter.Quantity, sourceOwnerId));
+            solarSystemId, InSpaceFlag, originalQuantity, sourceOwnerId));
     }
 
     /// <summary>A squadron out in space that was destroyed: its item is deleted. Null when it is not the character's squadron out in space.</summary>
@@ -422,24 +430,32 @@ public sealed partial class CharacterShips
     public Task SetSquadronSlotsAsync(long ownerId, long fighterId, Dictionary<string, FighterSlotState> slots) =>
         UpdateFighterFlightAsync(ownerId, fighterId, (_, state) => state with { Slots = slots });
 
+    public Task<bool> SetSquadronSlotAsync(long ownerId, long fighterId, int slot, FighterSlotState value) =>
+        UpdateFighterFlightAsync(ownerId, fighterId, (_, state) =>
+        {
+            var slots = new Dictionary<string, FighterSlotState>(state.Slots) { [slot.ToString()] = value };
+            return state with { Slots = slots };
+        });
+
     internal Task ClearFighterRefuelAsync(long ownerId, long fighterId, long started, long deadline) =>
         UpdateFighterFlightAsync(ownerId, fighterId, (_, state) =>
             state.RefuelStartedMs == started && state.RefuelUntilMs == deadline
                 ? state with { RefuelStartedMs = 0, RefuelUntilMs = 0 }
                 : state);
 
-    private async Task UpdateFighterFlightAsync(long ownerId, long fighterId, Func<Item, FighterFlightState, FighterFlightState> update)
+    private async Task<bool> UpdateFighterFlightAsync(long ownerId, long fighterId, Func<Item, FighterFlightState, FighterFlightState> update)
     {
         await using var connection = await source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await LockAsync(connection, transaction, ownerId, CancellationToken.None);
         if (await items.LockAndGetAsync(connection, transaction, fighterId) is not { } fighter || fighter.OwnerId != ownerId
             || FighterFlightState.Read(fighter.CustomInfo) is not { } state)
-            return;
+            return false;
         var next = update(fighter, state);
-        if (next == state) return;
+        if (next == state) return true;
         await items.SetCustomInfoAsync(connection, transaction, fighterId, next.Write());
         await transaction.CommitAsync();
+        return true;
     }
 
     /// <summary>The squadrons of a ship: the ones in its tubes and the ones in its fighter bay, as the database has them.</summary>

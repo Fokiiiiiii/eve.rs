@@ -55,22 +55,33 @@ set_defaults() {
   export EVE_PG_URL EVE_HOST EVE_SIM_LISTEN EVE_SIM_SOCKET EVE_NET_LISTEN EVE_DEV_AUTO_CREATE EVE_DEV_SKIP_PASSWORD EVE_MARKET_SEED
 }
 
-# Shuts the children down: Ctrl-C to each (eve-net, eve-sim and eve-host handle SIGINT), last started first.
+# Stop new clients first, drain the host and front, and keep the simulation alive until both finish.
 # A child still running after 20 s is killed.
 shutdown() {
   trap - EXIT
-  local i pid watchdog
-  for ((i = ${#CHILD_PIDS[@]} - 1; i >= 0; i--)); do
-    kill -INT "${CHILD_PIDS[$i]}" 2>/dev/null || true
-  done
-  for ((i = ${#CHILD_PIDS[@]} - 1; i >= 0; i--)); do
-    pid="${CHILD_PIDS[$i]}"
-    echo "==> stopping ${CHILD_NAMES[$i]}"
-    ( sleep 20; kill -KILL "$pid" 2>/dev/null && echo "==> ${CHILD_NAMES[$i]} did not stop within 20 s; killed it" >&2 ) &
+  local i front=-1
+  wait_child() {
+    local index="$1" pid="${CHILD_PIDS[$1]}" watchdog
+    ( sleep 20; kill -KILL "$pid" 2>/dev/null && echo "==> ${CHILD_NAMES[$index]} did not stop within 20 s; killed it" >&2 ) &
     watchdog=$!
     wait "$pid" 2>/dev/null || true
     kill "$watchdog" 2>/dev/null || true
+  }
+  for ((i = ${#CHILD_PIDS[@]} - 1; i >= 0; i--)); do
+    if [[ "${CHILD_NAMES[$i]}" == eve-sim && "$front" -ge 0 ]]; then
+      wait_child "$front"
+      front=-1
+    fi
+    echo "==> stopping ${CHILD_NAMES[$i]}"
+    kill -INT "${CHILD_PIDS[$i]}" 2>/dev/null || true
+    if [[ "${CHILD_NAMES[$i]}" == eve-net ]]; then
+      front="$i"
+    else
+      wait_child "$i"
+    fi
   done
+  if [[ "$front" -ge 0 ]]; then wait_child "$front"; fi
+  unset -f wait_child
 }
 
 start_child() { # name command...

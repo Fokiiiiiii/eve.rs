@@ -52,6 +52,8 @@ public sealed class ContentRuntime
         scheduler.Register(ReconcileKind, ReconcileSatisfiedInstancesAsync);
     }
 
+    public string Schema => _schema;
+
     private sealed record InstanceKey(long InstanceId);
 
     public static IReadOnlyList<Migration> MigrationSet() => Migrations.Embedded(typeof(ContentRuntime).Assembly, "Migrations");

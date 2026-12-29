@@ -459,10 +459,12 @@ internal sealed class FakeSim : ISimulation
 
     public void PlaceStructure(SimPlaceStructure structure) => Heard.Enqueue(structure);
 
+    public Func<SimPlaceStructure, bool>? StructurePlacementAnswer { get; set; }
+
     public Task<bool> PlaceStructureAsync(SimPlaceStructure structure, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsConnected)
+        if (!IsConnected || StructurePlacementAnswer?.Invoke(structure) == false)
             return Task.FromResult(false);
         PlaceStructure(structure);
         return Task.FromResult(true);

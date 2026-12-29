@@ -135,7 +135,7 @@ private readonly ConcurrentDictionary<long, Launched> _abandoned = new();
     private readonly object _lossRecoveryLock = new();
     private Task _lossRecovery = Task.CompletedTask;
     internal Func<long, long, long, int, IReadOnlyCollection<long>, ModuleCondition?, CancellationToken, Task<DroneScoop>> ReturnToBay { get; set; }
-    private readonly ConcurrentDictionary<long, SemaphoreSlim> _scoopLocks = new();
+    private readonly EntityGates _scoopLocks = new();
     private readonly ConcurrentDictionary<long, byte> _letGo = new();
 
     private readonly Func<long, CancellationToken, Task<IReadOnlyDictionary<int, bool>>>? _readSettings;
@@ -772,8 +772,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
             return RefuseAll(droneIds, "That drone is not in local space.");
         }
 
-        var gate = _scoopLocks.GetOrAdd(characterId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await _scoopLocks.EnterAsync(characterId, cancellationToken).ConfigureAwait(false);
         try
         {
             var refused = new List<KeyValuePair<PyValue, PyValue>>();
@@ -853,7 +852,7 @@ public (long CharacterId, int TypeId, int SolarSystemId, long CorporationId, lon
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 

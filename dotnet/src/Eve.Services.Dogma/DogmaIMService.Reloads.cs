@@ -232,7 +232,23 @@ public sealed partial class DogmaIMService
         if (_reloads.ContainsKey(gun.ModuleId))
             return;
 
-        var plans = await ships.PlanReloadsAsync(gun.CharacterId, gun.ShipId, [gun.ModuleId], [], gun.ShipId, cancellationToken, gun.ChargeTypeId);
+        IReadOnlyList<ReloadPlan> plans;
+        while (true)
+        {
+            try
+            {
+                plans = await ships.PlanReloadsAsync(gun.CharacterId, gun.ShipId, [gun.ModuleId], [], gun.ShipId, cancellationToken, gun.ChargeTypeId);
+                break;
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                log?.Invoke($"the gun {gun.ModuleId} that ran dry could not plan its reload: {error.Message}");
+                if (rounds is null || !rounds.IsCurrent(gun)) return;
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+                if (!rounds.IsCurrent(gun)) return;
+            }
+        }
+        if (rounds is null || !rounds.IsCurrent(gun)) return;
         if (plans.Count > 0)
         {
             await QueueReloadAsync(gun.Session, gun.CharacterId, plans.ToArray(), automatic: true);
@@ -249,17 +265,27 @@ public sealed partial class DogmaIMService
             : rounds.AdjustAsync(session, moduleId, 0, new RoundsChange.Add(0, 0), _ => Task.FromResult(true), cancellationToken);
 
     /// <summary>The handler of <see cref="ISpaceRounds.GunRanDry"/>: the load runs apart from the link that raised it.</summary>
-    private void OnGunRanDry(SpentGun gun) => _ = Task.Run(async () =>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<SpentGun, byte> _dryPlanning = new();
+
+    private void OnGunRanDry(SpentGun gun)
     {
-        try
+        if (!_dryPlanning.TryAdd(gun, 0)) return;
+        _ = Task.Run(async () =>
         {
-            await ReloadEmptiedGunAsync(gun, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            log?.Invoke($"the gun {gun.ModuleId} that ran dry could not be reloaded: {error.Message}");
-        }
-    });
+            try
+            {
+                await ReloadEmptiedGunAsync(gun, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                log?.Invoke($"the gun {gun.ModuleId} that ran dry could not be reloaded: {error.Message}");
+            }
+            finally
+            {
+                _dryPlanning.TryRemove(gun, out _);
+            }
+        });
+    }
 
     /// <summary>What the modules hold goes to the hold at once; a gun that runs gives what the simulation took out of its rounds.</summary>
     private async Task<PyValue> UnloadInSpaceAsync(

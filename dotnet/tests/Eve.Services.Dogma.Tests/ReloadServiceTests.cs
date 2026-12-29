@@ -243,6 +243,57 @@ public class ReloadServiceTests
     }
 
     [PgFact]
+    public async Task Automatic_reload_retries_a_failed_planning_read()
+    {
+        await using var f = await InSpaceAsync();
+        async Task RenameAsync(string from, string to)
+        {
+            await using var command = f.Rig.Source.CreateCommand($"ALTER TABLE {f.Rig.InventorySchema}.{from} RENAME TO {to}");
+            await command.ExecuteNonQueryAsync();
+        }
+        await RenameAsync("items", "items_temporarily_unavailable");
+        try
+        {
+            f.Rig.Rounds.RunDry(new SpentGun(f.Session, f.Character.CharacterId, f.Character.ShipId, f.Gun, Antimatter));
+            await WaitForAsync(() => f.Rig.Rounds.CurrentChecks > 0);
+            Assert.True(f.Rig.Rounds.CurrentChecks > 0);
+            Assert.False(f.Rig.Timers.IsSet($"dogma.reload:{f.Gun}"));
+        }
+        finally
+        {
+            await RenameAsync("items_temporarily_unavailable", "items");
+        }
+        await WaitForAsync(() => f.Rig.Timers.IsSet($"dogma.reload:{f.Gun}"));
+        Assert.True(f.Rig.Timers.IsSet($"dogma.reload:{f.Gun}"));
+        f.Rig.Delay.Release();
+        await f.Rig.Rounds.AdjustmentCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((80L, 120L), (await InGunAsync(f) ?? 0, await HoldAsync(f)));
+    }
+
+    [PgFact]
+    public async Task Automatic_reload_does_not_retry_a_stopped_activation()
+    {
+        await using var f = await InSpaceAsync();
+        await using (var command = f.Rig.Source.CreateCommand($"ALTER TABLE {f.Rig.InventorySchema}.items RENAME TO items_temporarily_unavailable"))
+            await command.ExecuteNonQueryAsync();
+        try
+        {
+            f.Rig.Rounds.Current = false;
+            f.Rig.Rounds.RunDry(new SpentGun(f.Session, f.Character.CharacterId, f.Character.ShipId, f.Gun, Antimatter));
+            await WaitForAsync(() => f.Rig.Rounds.CurrentChecks > 0);
+            Assert.True(f.Rig.Rounds.CurrentChecks > 0);
+        }
+        finally
+        {
+            await using var command = f.Rig.Source.CreateCommand($"ALTER TABLE {f.Rig.InventorySchema}.items_temporarily_unavailable RENAME TO items");
+            await command.ExecuteNonQueryAsync();
+        }
+        await Task.Delay(1200);
+        Assert.False(f.Rig.Timers.IsSet($"dogma.reload:{f.Gun}"));
+        Assert.Equal((200L, (long?)null), (await HoldAsync(f), await InGunAsync(f)));
+    }
+
+    [PgFact]
     public async Task A_gun_that_runs_dry_is_loaded_from_the_hold_when_the_reload_time_has_run_and_the_simulation_is_answered_with_the_rounds()
     {
         await using var f = await InSpaceAsync();

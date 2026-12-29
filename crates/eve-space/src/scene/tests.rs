@@ -4997,6 +4997,118 @@ fn a_ship_undocks_from_a_structure_as_it_does_from_a_station() {
 }
 
 #[test]
+fn abyssal_rebind_keeps_observers_tracking_the_ship_until_departure() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut other = spec();
+    other.ship_id += 1;
+    other.character_id += 1;
+    other.owner_id += 1;
+    scene.undock(8, other, STATION, NOON).unwrap();
+    scene.bind(8, NOON);
+    scene.poll(NOON + SECOND);
+    assert!(scene.pilots[&8].sees.contains(&SESSION));
+
+    scene.rebind_abyssal_session(SESSION, 9, spec().ship_id, NOON + SECOND).unwrap();
+    assert!(!scene.pilots[&8].sees.contains(&SESSION));
+    assert!(scene.pilots[&8].sees.contains(&9));
+    let out = scene.leave(9, Departure::LoggedOff, NOON + SECOND).unwrap();
+    let removals = out
+        .iter()
+        .filter(|out| {
+            matches!(out, Out::Notify { session: 8, .. })
+                && action_names(out).iter().any(|name| name == "RemoveBalls")
+        })
+        .count();
+    assert_eq!(removals, 1);
+}
+
+#[test]
+fn probe_removal_reaches_pilot_and_structure_observer() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut placement = structure_placement(&scene, NOON);
+    let ship_position = scene.pilots[&SESSION].ship.position;
+    placement.position = [ship_position.x, ship_position.y, ship_position.z];
+    let position = placement.position;
+    let structure_id = placement.structure_id;
+    scene.place_structure(placement, NOON);
+    scene.control_structure(8, scene.solar_system_id(), structure_id, spec().character_id + 1, true, 1, NOON);
+    scene.bind(8, NOON);
+    let probe_id = 990_000_000_001;
+    scene.place_probe(
+        crate::link::ProbePlacement {
+            probe_id,
+            solar_system_id: scene.solar_system_id(),
+            name: "Core Scanner Probe I".into(),
+            type_id: 30_013,
+            group_id: 479,
+            position,
+            radius: 40.0,
+            owner_id: spec().owner_id,
+            corporation_id: 0,
+            alliance_id: 0,
+            ship_id: spec().ship_id,
+        },
+        NOON,
+    );
+    scene.reconcile_deployables(NOON);
+    let out = scene.remove_probe(probe_id, NOON + SECOND);
+    for session in [SESSION, 8] {
+        assert_eq!(
+            out.iter()
+                .filter(|out| {
+                    matches!(out, Out::Notify { session: recipient, .. } if *recipient == session)
+                        && action_names(out).iter().any(|name| name == "RemoveBalls")
+                })
+                .count(),
+            1
+        );
+    }
+    assert!(scene.remove_probe(probe_id, NOON + SECOND).is_empty());
+}
+
+#[test]
+fn removed_structure_does_not_keep_an_empty_scene_alive() {
+    let mut scene = Scene::new(system());
+    let placement = structure_placement(&scene, NOON);
+    scene.place_structure(placement, NOON);
+    scene.control_structure(SESSION, scene.solar_system_id(), STRUCTURE, spec().character_id, true, 1, NOON);
+    assert!(scene.control_lease_generations.contains_key(&STRUCTURE));
+    scene.remove_structure(STRUCTURE, NOON + SECOND);
+    assert_eq!(scene.control_lease_generations.get(&STRUCTURE), Some(&1));
+    assert!(scene.is_empty());
+    let placement = structure_placement(&scene, NOON);
+    scene.place_structure(placement, NOON + SECOND);
+    assert_eq!(
+        refused_by(&scene.control_structure(
+            8,
+            scene.solar_system_id(),
+            STRUCTURE,
+            spec().character_id,
+            true,
+            1,
+            NOON + SECOND
+        )),
+        "CONTROL_STRUCTURE_GENERATION_STALE"
+    );
+    assert!(
+        scene
+            .control_structure(
+                8,
+                scene.solar_system_id(),
+                STRUCTURE,
+                spec().character_id,
+                true,
+                2,
+                NOON + SECOND
+            )
+            .iter()
+            .any(|out| matches!(out, Out::Accepted { session: 8, .. }))
+    );
+}
+
+#[test]
 fn a_docked_controller_observes_the_real_structure_and_is_released_when_it_is_removed() {
     let mut scene = Scene::new(system());
     let placement = structure_placement(&scene, NOON);

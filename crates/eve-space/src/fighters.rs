@@ -216,6 +216,14 @@ impl Scene {
         order: FighterOrder,
         now: i64,
     ) -> Vec<Out> {
+        if matches!(&order, FighterOrder::GotoPoint { point } if point.iter().any(|coordinate| !coordinate.is_finite()))
+        {
+            return vec![Out::FighterResults {
+                session: controller,
+                command: order.code(),
+                results: Vec::new(),
+            }];
+        }
         self.settle_all(now);
         if order == FighterOrder::Scoop {
             return self.scoop_abandoned(controller, fighters, now);

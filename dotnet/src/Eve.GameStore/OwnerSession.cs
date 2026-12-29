@@ -18,6 +18,7 @@ public sealed class OwnerSession : IAsyncDisposable
     private volatile OwnerFence _fence;
     private volatile Exception? _lost;
     private volatile Exception? _unconfirmed;
+    private readonly TaskCompletionSource<Exception> _loss = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private OwnerSession(PersistenceStore store, OwnerFence fence, long leaseMs, TimeSpan renewEvery)
     {
@@ -30,6 +31,8 @@ public sealed class OwnerSession : IAsyncDisposable
     public OwnerFence Fence => _fence;
 
     public bool IsLost => _lost is not null;
+
+    public Task<Exception> Loss => _loss.Task;
 
     /// <summary>Raised once, when the lease is lost.</summary>
     public event Action<Exception>? Lost;
@@ -89,6 +92,7 @@ public sealed class OwnerSession : IAsyncDisposable
         catch (Exception ex)
         {
             _lost = ex;
+            _loss.TrySetResult(ex);
             Lost?.Invoke(ex);
         }
     }

@@ -34,11 +34,17 @@ public sealed class SiteContainerHacks(NpgsqlDataSource source, SiteContainerSto
         {
             var blast = job.Payload<Detonation>()!;
             if (job.NowMs - blast.AtMs > DetonationLimitMs)
+            {
+                await store.RemoveGhostRevisionsAsync(job.Connection, job.Transaction, blast.Site, token);
                 return;
+            }
             try
             {
                 if (await detonate(job, (ulong)blast.Site, blast.System, blast.Positions, token))
+                {
+                    await store.RemoveGhostRevisionsAsync(job.Connection, job.Transaction, blast.Site, token);
                     return;
+                }
             }
             catch (SimUnavailableException)
             {

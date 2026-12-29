@@ -39,6 +39,37 @@ public class OwnerTests
         }
     }
 
+    [PgFact]
+    public async Task Lost_owner_completes_the_loss_signal_and_a_fresh_owner_can_write()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var unavailable = 0;
+        await using var store = new PersistenceStore(pg.ConnectionString, pg.Schema, () =>
+            Volatile.Read(ref unavailable) == 0 ? pg.Now : throw new TimeoutException());
+        await using var owner = await OwnerSession.StartAsync(store, "world", "a",
+            new AcquireOptions(LeaseMs: 1_000), TimeSpan.FromMilliseconds(25));
+        var previousEpoch = owner.Fence.Epoch;
+        try
+        {
+            Volatile.Write(ref unavailable, 1);
+            var error = await owner.Loss.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsType<TimeoutException>(error);
+            Assert.True(owner.IsLost);
+            Assert.Throws<PersistenceException>(owner.AssertHealthy);
+            pg.Advance(1_001);
+            Volatile.Write(ref unavailable, 0);
+            await using var fresh = await OwnerSession.StartAsync(pg.Store, "world", "b");
+            Assert.True(fresh.Fence.Epoch > previousEpoch);
+            await using var cache = new GameStoreCache(pg.Store, fresh, new GameStoreCacheOptions
+                { ProcessRole = "world", FlushDelay = TimeSpan.FromHours(1) });
+            await cache.LoadAsync("characters");
+            Assert.True(cache.Write("characters", "/1", 1).Success);
+            await cache.FlushTableAsync("characters");
+            Assert.Equal(1, await pg.Store.RowCountAsync("characters"));
+        }
+        finally { Volatile.Write(ref unavailable, 0); }
+    }
+
     private static async Task<PersistenceException> Fails(Task task) => await Assert.ThrowsAsync<PersistenceException>(() => task);
 
     [PgFact]

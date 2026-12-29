@@ -467,6 +467,7 @@ impl Sim {
         let recipient_count = i32::try_from(outs.len()).unwrap_or(i32::MAX);
         let mut messages = Self::messages(outs);
         if should_remove_scene && let Some(mut empty) = self.scenes.remove(&scene_key) {
+            self.retain_control_leases(scene_key, &mut empty);
             messages.extend(Self::messages(empty.take_sim_damageable_entity_removals()));
         }
         messages.push(Message::RemoveAbyssalTraceReply {
@@ -1184,6 +1185,7 @@ impl Sim {
                     && !scene.tournament_has_metrics()
                     && let Some(mut scene) = self.scenes.remove(&scene_key)
                 {
+                    self.retain_control_leases(scene_key, &mut scene);
                     messages.extend(Self::messages(scene.take_sim_damageable_entity_removals()));
                 }
                 messages
@@ -1208,6 +1210,7 @@ impl Sim {
             })
             && let Some(mut scene) = self.scenes.remove(&scene_key)
         {
+            self.retain_control_leases(scene_key, &mut scene);
             return scene.take_sim_damageable_entity_removals();
         }
         Vec::new()
@@ -1733,6 +1736,7 @@ impl Sim {
             .collect();
         for scene_key in empty_systems {
             if let Some(mut scene) = self.scenes.remove(&scene_key) {
+                self.retain_control_leases(scene_key, &mut scene);
                 messages.extend(Self::messages(scene.take_sim_damageable_entity_removals()));
             }
         }

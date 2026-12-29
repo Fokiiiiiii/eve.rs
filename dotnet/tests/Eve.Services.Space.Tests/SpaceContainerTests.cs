@@ -786,6 +786,33 @@ public class SpaceContainerTests
     }
 
     [PgFact]
+    public async Task Ordinary_wreck_is_restored_after_scene_eviction_without_replacing_a_live_wreck()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var system = (int)flying.Session.GetInt("solarsystemid")!.Value;
+        var types = await new Eve.Sde.SdeReader(rig.Source).ReadTypeSummariesAsync();
+        var typeId = types.First(type => type.Name == "Amarr Frigate Wreck").TypeId;
+        var made = await rig.Ships.LeaveWreckAsync(typeId, flying.Character.CharacterId, system, []);
+        var id = made.Wreck.Id;
+        double[] position = [1000, 2000, 3000];
+        await rig.SpaceItems.SaveAsync(new SpaceItem(id, system, position, [1, 0, 0], 14, 186,
+            flying.Character.ShipId, flying.Character.CharacterId, 0, 0, 0, Rig.ClockMs + 1_000_000));
+
+        await rig.Containers.RestoreAsync(system);
+        Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == id);
+        rig.Sim.Heard.Clear();
+        rig.Sim.WreckPresence = query => query.ItemId == id;
+        await rig.Containers.RestoreAsync(system);
+        Assert.Empty(rig.Sim.Heard.OfType<SimPlaceWreck>());
+
+        rig.Sim.WreckPresence = _ => false;
+        await rig.Containers.RestoreAsync(system);
+        var restored = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>(), wreck => wreck.WreckId == id);
+        Assert.Equal(position, restored.Position);
+    }
+
+    [PgFact]
     public async Task Unsalvaged_research_wreck_is_placed_again_on_system_entry()
     {
         await using var rig = await Rig.CreateAsync();

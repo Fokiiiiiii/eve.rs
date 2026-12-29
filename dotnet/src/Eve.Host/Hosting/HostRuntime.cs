@@ -58,6 +58,8 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
 
     internal SimClient? Simulation { get; } = simulation;
 
+    internal Task<Exception>? OwnerLoss => legacy?.Owner.Loss;
+
     internal SpaceSessions? Space { get; } = space;
 
     /// <summary>The public protobuf gateway: the answers by request type, the notice streams and the authority of requests (no answers without PostgreSQL: no characters, no plans).</summary>
@@ -73,6 +75,31 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
 
     /// <summary>The mods of the host; null when it was started without any (EVE_MODS_DIR).</summary>
     internal Eve.Host.Modding.ModHost? Mods { get; } = mods;
+
+    internal static async Task<int> WaitForStopAsync(Task serving, Task? console, Task<int>? requestedExit,
+        Task<Exception>? ownerLoss, CancellationTokenSource cancellation,
+        Func<Task>? drainRequested = null, Func<Task>? stopOperatorWeb = null)
+    {
+        var candidates = new List<Task> { serving };
+        if (console is not null) candidates.Add(console);
+        if (requestedExit is not null) candidates.Add(requestedExit);
+        if (ownerLoss is not null) candidates.Add(ownerLoss);
+        var finished = await Task.WhenAny(candidates);
+        var ownerWasLost = ownerLoss?.IsCompletedSuccessfully == true;
+        if (ownerWasLost)
+            Console.Error.WriteLine($"eve-host: persistence owner lost: {(await ownerLoss!).Message}");
+        if (!ownerWasLost && finished == requestedExit && drainRequested is not null)
+            await drainRequested();
+        await cancellation.CancelAsync();
+        if (stopOperatorWeb is not null) await stopOperatorWeb();
+        await serving;
+        if (console is not null)
+        {
+            try { await console; }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+        return ownerLoss?.IsCompletedSuccessfully == true ? 1 : finished == requestedExit ? await requestedExit! : 0;
+    }
 
     internal async Task ShutdownAsync()
     {
@@ -105,7 +132,14 @@ internal sealed class HostRuntime(HostServer server, ServiceRegistry registry, L
         raffleWalletAnnouncer?.Dispose();
         if (OnlineStatusNotifications is not null) await OnlineStatusNotifications.DisposeAsync();
         if (industryCostIndexCache is not null) await industryCostIndexCache.DisposeAsync();
-        if (legacy is not null) await legacy.DisposeAsync();
+        if (legacy is not null)
+        {
+            try { await legacy.DisposeAsync(); }
+            catch (Exception error) when (legacy.Owner.IsLost)
+            {
+                Console.Error.WriteLine($"eve-host: gameStore shutdown after owner loss: {error.Message}");
+            }
+        }
         if (foundations is not null)
         {
             await foundations.DisposeAsync();

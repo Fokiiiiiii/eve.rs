@@ -312,6 +312,7 @@ impl Value {
     /// Python's `==` between values: numbers compare by value whatever their type (`1 == 1.0 == True`).
     pub fn py_eq(&self, other: &Value) -> bool {
         match (self, other) {
+            (Value::Int(x), Value::Int(y)) => x == y,
             (
                 Value::Bool(_) | Value::Int(_) | Value::Float(_),
                 Value::Bool(_) | Value::Int(_) | Value::Float(_),
@@ -387,6 +388,47 @@ fn write_seq(f: &mut fmt::Formatter<'_>, open: &str, close: &str, v: &[Value]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_equality_fast_path_matches_original_recursive_comparison() {
+        fn reference(left: &Value, right: &Value) -> bool {
+            match (left, right) {
+                (
+                    Value::Bool(_) | Value::Int(_) | Value::Float(_),
+                    Value::Bool(_) | Value::Int(_) | Value::Float(_),
+                ) => left.py_cmp(right) == Ordering::Equal,
+                (Value::List(x), Value::List(y)) | (Value::Tuple(x), Value::Tuple(y)) => {
+                    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| reference(p, q))
+                }
+                _ => left == right,
+            }
+        }
+        let mut values = vec![
+            Value::None, Value::Bool(false), Value::Bool(true),
+            Value::Int(i64::MIN), Value::Int(i64::MAX), Value::Int(-1), Value::Int(0), Value::Int(1),
+            Value::Int(1 << 53), Value::Int((1 << 53) + 1),
+            Value::Float(f64::NAN), Value::Float(f64::INFINITY), Value::Float(f64::NEG_INFINITY),
+            Value::Float(-0.0), Value::Float(0.0), Value::Float(1.0), Value::Float(1.5),
+            Value::Float((1_i64 << 53) as f64), Value::from("1"),
+            Value::Set(vec![Value::Int(1)]), Value::Set(vec![Value::Bool(true)]),
+            Value::Dict(vec![(Value::Int(1), Value::Bool(true))]),
+            Value::Dict(vec![(Value::Bool(true), Value::Int(1))]),
+        ];
+        let leaf = values.clone();
+        values.extend(leaf.iter().map(|value| Value::List(vec![value.clone(), Value::Int(1)])));
+        values.extend(leaf.iter().map(|value| Value::Tuple(vec![Value::Int(1), value.clone()])));
+        for left in &values {
+            for right in &values {
+                assert_eq!(left.py_eq(right), reference(left, right), "{left:?} vs {right:?}");
+            }
+        }
+        let mut set = Value::Set(values.clone());
+        for entry in &values {
+            let expected = set.items().unwrap().iter().position(|item| reference(item, entry));
+            assert_eq!(set.contains(entry), expected.is_some());
+            assert_eq!(set.set_discard(entry), expected.is_some());
+        }
+    }
 
     #[test]
     fn truthiness_is_pythons() {

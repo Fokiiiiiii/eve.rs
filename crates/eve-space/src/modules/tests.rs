@@ -1944,6 +1944,64 @@ fn projected_capacitor_notices_report_the_applied_not_nominal_amount() {
 }
 
 #[test]
+fn projected_repair_credits_only_hp_retained_by_the_target() {
+    use crate::health::{Condition, Health, Vitals};
+    for (layer, method) in [(Layer::Armor, "RemoteArmorRepaired"), (Layer::Shield, "RemoteShieldBoosted")] {
+        let (mut scene, t) = reaching(15_000.0);
+        let pilot = scene.pilots.get_mut(&B).unwrap();
+        pilot.ship.health = Health::new(
+            Vitals {
+                armor_hp: 1_000_000.0,
+                shield_capacity: 1_000_000.0,
+                structure_hp: 1_000_000.0,
+                ..Default::default()
+            },
+            0.0,
+            Condition { shield_charge: 0.5, armor_damage: 0.5, ..Condition::FULL },
+            t,
+        );
+        pilot.disrupted_until = t + SECOND;
+        let reach = Reach { optimal: 10_000.0, falloff: 5_000.0 };
+        let points = |scene: &Scene| {
+            let health = partner_layers(scene, t);
+            if layer == Layer::Armor { health.armor } else { health.shield }
+        };
+        let credit = |out: &[Out]| {
+            out.iter().filter_map(|event| match event {
+                Out::ServiceNotify { session: B, service: "homefront", method: name, args }
+                    if *name == method => Some(args[3].clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let before = points(&scene);
+        // At falloff and under disruption, 1 HP would project 0.25 HP, which
+        // rounds away entirely in the retained six-place condition of this hull.
+        let remote = Remote::Repair { layer, amount: 1.0 };
+        let effect = projected(remote.clone(), Applies::CycleStart, partner());
+        let out = scene.project(A, &effect, &remote, &reach, t);
+        assert_eq!(points(&scene), before);
+        assert!(credit(&out).is_empty(), "{out:?}");
+
+        // 5 HP would project 1.25 HP; the condition actually retains 1 HP.
+        let remote = Remote::Repair { layer, amount: 5.0 };
+        let effect = projected(remote.clone(), Applies::CycleStart, partner());
+        let out = scene.project(A, &effect, &remote, &reach, t);
+        let retained = points(&scene) - before;
+        assert!((retained - 1.0).abs() < 1e-6);
+        assert_eq!(credit(&out), vec![real(retained)]);
+
+        // Repair cannot overfill the target even when the projected amount is larger.
+        let before = points(&scene);
+        let remote = Remote::Repair { layer, amount: 4_000_000.0 };
+        let effect = projected(remote.clone(), Applies::CycleStart, partner());
+        let out = scene.project(A, &effect, &remote, &reach, t);
+        assert_eq!(points(&scene), 1_000_000.0);
+        assert_eq!(credit(&out), vec![real(1_000_000.0 - before)]);
+        assert!(credit(&scene.project(A, &effect, &remote, &reach, t)).is_empty());
+    }
+}
+
+#[test]
 fn project_repairs_distinguish_the_restored_layer_on_ordinary_ships() {
     for (layer, name) in [(Layer::Armor, "RemoteArmorRepaired"), (Layer::Shield, "RemoteShieldBoosted")] {
         let (mut scene, t) = reaching(5_000.0);

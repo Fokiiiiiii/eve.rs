@@ -315,9 +315,12 @@ impl Scene {
             && (pilot.objective.is_some()
                 || (source != 0 && source != session && !crate::npc::is_npc_session(session)))
         {
+            // Project and objective accounting credits only the HP retained by the
+            // authoritative condition, not the pre-rounding client attribute value.
+            let retained = pilot.ship.health.layers_at(now);
             let restored = match layer {
-                Layer::Armor => applied.after.armor - applied.before.armor,
-                Layer::Shield => applied.after.shield - applied.before.shield,
+                Layer::Armor => retained.armor - applied.before.armor,
+                Layer::Shield => retained.shield - applied.before.shield,
                 Layer::Structure => 0.0,
             };
             if restored > 0.0 {

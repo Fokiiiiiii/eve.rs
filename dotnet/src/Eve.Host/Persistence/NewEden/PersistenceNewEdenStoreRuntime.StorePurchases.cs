@@ -135,6 +135,21 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                     accountCharacterIds, payerId, totalCost, now.ToUnixTimeMilliseconds(), cancellationToken).ConfigureAwait(false);
                 balance = payment.ResultingBalance;
                 _ = checked(balance * 100);
+                if (terms.Kind == "omega")
+                {
+                    var invoice = new PlexInvoice(Guid.NewGuid(), 1021281, 1021307, payerId,
+                        DurationSeconds: subscriptionExtension.Ticks / TimeSpan.TicksPerSecond);
+                    await plexWallets.RecordPlexInvoiceAsync(connection, transaction, payerAccountId, payment.Id,
+                        invoice, cancellationToken).ConfigureAwait(false);
+                }
+                else if (JsonText(request.OfferData["name"]) is { Length: > 0 } offerName)
+                {
+                    var gifted = targetId != payerId;
+                    var invoice = new PlexInvoice(Guid.NewGuid(), 1021275, gifted ? 1028862 : 1021292, payerId,
+                        Quantity: quantity, Name: offerName, OtherCharacterId: gifted ? targetId : null);
+                    await plexWallets.RecordPlexInvoiceAsync(connection, transaction, payerAccountId, payment.Id,
+                        invoice, cancellationToken).ConfigureAwait(false);
+                }
             }
             else
             {

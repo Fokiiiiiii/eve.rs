@@ -72,12 +72,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
         Eve.Services.Core.LoginRewardPlayer player,
         CancellationToken cancellationToken = default)
     {
-        if (player.UserId is <= 0 or > int.MaxValue)
-            return null;
-        // Character selection queries the account's progress before a pilot has entered the session.
-        if (player.CharacterId is null
-            ? await accountDirectory.FindAsync((uint)player.UserId, cancellationToken) is null
-            : !await HasLoginRewardCharacterAsync(player, cancellationToken))
+        if (!await HasLoginRewardAccessAsync(player, cancellationToken))
             return null;
 
         await _gate.WaitAsync(cancellationToken);
@@ -115,7 +110,7 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
     {
         var player = request.Player;
         if (request.CampaignId != DailyLoginCampaignId ||
-            !await HasLoginRewardCharacterAsync(player, cancellationToken))
+            !await HasLoginRewardAccessAsync(player, cancellationToken))
             return null;
         if (await itemTypes.GetAsync(DailyLoginRewardTypeId, cancellationToken) is null)
             throw new InvalidOperationException($"Daily login reward type {DailyLoginRewardTypeId} is missing from the item catalog.");
@@ -184,7 +179,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
                 [new RowUpsert(RedeemRow, redeemAccounts.ToJsonString())], [], ownerFence, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            sessions.Of(player.CharacterId!.Value)?.SendNotification("OnRedeemingQueueUpdated", "clientID");
+            if (player.CharacterId is { } characterId)
+                sessions.Of(characterId)?.SendNotification("OnRedeemingQueueUpdated", "clientID");
             var claimedProgress = LoginCampaignItemProgress(rewardIndex, resetId, now);
             return new Eve.Services.Core.LoginCampaignClaimResult(
                 LoginCampaignReward(rewardIndex),
@@ -196,6 +192,16 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
         {
             _gate.Release();
         }
+    }
+
+    private async ValueTask<bool> HasLoginRewardAccessAsync(
+        Eve.Services.Core.LoginRewardPlayer player, CancellationToken cancellationToken)
+    {
+        if (player.UserId is <= 0 or > int.MaxValue)
+            return false;
+        return player.CharacterId is null
+            ? await accountDirectory.FindAsync((uint)player.UserId, cancellationToken) is not null
+            : await HasLoginRewardCharacterAsync(player, cancellationToken);
     }
 
     private async ValueTask<bool> HasLoginRewardCharacterAsync(

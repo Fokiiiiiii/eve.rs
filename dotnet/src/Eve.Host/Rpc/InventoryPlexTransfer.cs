@@ -166,6 +166,23 @@ internal sealed partial class CharacterServicesComposition
                 entry = await wallets.DebitPlexVaultAsync(connection, transaction, account, owners, character, amount, now(), token);
             }
 
+            if (deposit || invoice == "VaultToInventory")
+            {
+                var details = new PlexInvoice(Guid.NewGuid(), 1021278, deposit ? 1021300 : 1021301, character);
+                await wallets.RecordPlexInvoiceAsync(connection, transaction, account, entry.Id, details, token);
+            }
+            else if (tradeDestination)
+            {
+                var details = new PlexInvoice(Guid.NewGuid(), 1021780, 1021857, character,
+                    OtherCharacterId: otherParty);
+                await wallets.RecordPlexInvoiceAsync(connection, transaction, account, entry.Id, details, token);
+            }
+            else if (invoice == "VaultToMarket")
+            {
+                var details = new PlexInvoice(Guid.NewGuid(), 1021780, 1021301, character);
+                await wallets.RecordPlexInvoiceAsync(connection, transaction, account, entry.Id, details, token);
+            }
+
             itemId = change?.After.Id ?? itemId;
             _ = checked(entry.ResultingBalance * 100);
             _ = checked(entry.Amount * 100);

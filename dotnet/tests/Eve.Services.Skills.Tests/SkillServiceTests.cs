@@ -1141,6 +1141,30 @@ public class SkillHandlerTests
     }
 
 [PgFact]
+    public async Task Injector_transformations_preserve_active_ship_cargo_in_space_and_station()
+    {
+        await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);
+        var characterId = rig.CharacterId;
+        var small = rig.CatalogForTest.ItemTypeId("Small Skill Injector");
+        var large = rig.CatalogForTest.ItemTypeId("Large Skill Injector");
+        Assert.NotNull(small);
+        Assert.NotNull(large);
+        const long ship = 12345678;
+        var original = await rig.CreateItemAsync(new Eve.Inventory.NewItem(large.Value, characterId, ship, 5, 1, false));
+        var session = Rig.Session(characterId).Session;
+        session.Set("shipid", new PyLong(ship));
+
+        await Rig.CallAsync(rig.Handler, session, "SplitSkillInjector", new PyLong(original), new PyInt(1));
+        var split = Assert.Single(await rig.ItemStore.InLocationAsync(ship, characterId));
+        Assert.Equal((small.Value, 5L, 5), (split.TypeId, split.Quantity, split.Flag));
+
+        session.Set("stationid", new PyInt(60_000_001));
+        await Rig.CallAsync(rig.Handler, session, "CombineSkillInjector", new PyLong(split.Id), new PyInt(5));
+        var combined = Assert.Single(await rig.ItemStore.InLocationAsync(ship, characterId));
+        Assert.Equal((large.Value, 1L, 5), (combined.TypeId, combined.Quantity, combined.Flag));
+    }
+
+    [PgFact]
     public async Task Splitting_an_oversized_skill_injector_stack_refuses_before_mutation()
     {
         await using var rig = await Rig.CreateAsync(useCurrentSdeCatalog: true);

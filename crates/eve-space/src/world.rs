@@ -412,6 +412,14 @@ impl World {
     }
 }
 
+fn reserve_celestial_children<T>(bodies: &mut Vec<T>, children: usize) {
+    // Planet child lists are a capacity hint, never a source of body data.
+    // Ignore implausibly large hints and leave normal growth as the fallback.
+    if children <= 1024 {
+        let _ = bodies.try_reserve_exact(children + 1); // include the star
+    }
+}
+
 impl WorldIndex {
     fn type_info(&self, type_id: i64) -> Option<&TypeInfo> {
         self.types.get(&type_id)
@@ -461,6 +469,7 @@ impl WorldIndex {
         })?;
 
         let mut celestials = HashMap::<i64, Vec<Body>>::new();
+        let mut child_hints = HashMap::<i64, usize>::new();
         for (table, kind) in [
             ("mapPlanets", BodyKind::Planet),
             ("mapMoons", BodyKind::Moon),
@@ -469,6 +478,13 @@ impl WorldIndex {
         ] {
             sde.scan(table, None, |key, record| {
                 let Some((system_id, info)) = self.system_of(record) else { return };
+                if kind == BodyKind::Planet {
+                    let children = ["moonIDs", "asteroidBeltIDs"].iter()
+                        .filter_map(|field| record.get(*field).and_then(Value::as_array))
+                        .fold(0usize, |count, ids| count.saturating_add(ids.len()));
+                    let hint = child_hints.entry(system_id).or_default();
+                    *hint = hint.saturating_add(children);
+                }
                 let type_id = i(record, "typeID").unwrap_or(0);
                 let type_info = self.type_info(type_id);
                 let group_id = type_info.map_or(0, |t| t.group_id);
@@ -494,6 +510,13 @@ impl WorldIndex {
                     detail: Detail::None,
                 });
             })?;
+            if kind == BodyKind::Planet {
+                for (system_id, hint) in std::mem::take(&mut child_hints) {
+                    if let Some(bodies) = celestials.get_mut(&system_id) {
+                        reserve_celestial_children(bodies, hint);
+                    }
+                }
+            }
         }
 
         let mut gates = HashMap::<i64, Vec<Body>>::new();
@@ -615,6 +638,17 @@ mod tests {
     }
 
     #[test]
+    fn celestial_capacity_hints_are_bounded_and_do_not_change_contents() {
+        let mut bodies = vec![9, 7];
+        let old_capacity = bodies.capacity();
+        reserve_celestial_children(&mut bodies, usize::MAX);
+        assert_eq!(bodies.capacity(), old_capacity);
+        reserve_celestial_children(&mut bodies, 12);
+        assert!(bodies.capacity() >= 15);
+        assert_eq!(bodies, [9, 7]);
+    }
+
+    #[test]
     fn static_system_bodies_keep_wire_order_without_retaining_growth_slack() {
         let directory = std::env::temp_dir().join(format!("eve-world-body-storage-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -632,7 +666,12 @@ mod tests {
             let rows: String = ids
                 .iter()
                 .map(|id| {
-                    let row = serde_json::json!({"_key": id, "solarSystemID": populated});
+                    let mut row = serde_json::json!({"_key": id, "solarSystemID": populated});
+                    if *table == "mapPlanets" {
+                        // Deliberately incomplete/inaccurate hints: actual body tables still determine every row.
+                        row["moonIDs"] = if *id == 41 { serde_json::json!([100, 101, 102, 103, 104]) }
+                            else { serde_json::json!("not a list") };
+                    }
                     format!("{row}\n")
                 })
                 .collect();

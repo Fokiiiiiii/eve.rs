@@ -296,14 +296,39 @@ impl WreckCatalog {
         if let Some(exact) = self.by_name.get(&query) {
             return single_or_suggested(exact.as_slice());
         }
-        // no exact name: the types whose name holds the query
-        let partial: Vec<i64> = self
-            .by_type
-            .values()
-            .filter(|item| normalize_item_name(&item.name).contains(&query))
-            .map(|item| item.type_id)
-            .collect();
-        if partial.is_empty() { None } else { single_or_suggested(&partial) }
+        let (partial, count) = self.partial_name_candidates(&query);
+        if count == 0 { None } else { single_or_suggested(&partial[..count]) }
+    }
+
+    fn partial_name_candidates(&self, query: &str) -> ([i64; 5], usize) {
+        // The name index holds normalized names already. Retain only the five
+        // lowest matching type IDs, as the previous ordered full scan did.
+        let mut partial = [0i64; 5];
+        let mut len = 0;
+        for (name, matches) in &self.by_name {
+            if !name.contains(query) {
+                continue;
+            }
+            for &id in matches.as_slice() {
+                let Err(index) = partial[..len].binary_search(&id) else { continue };
+                if index == partial.len() {
+                    continue;
+                }
+                // of() can replace a type but keep an earlier indexed name;
+                // the old partial scan matches the current name of the item.
+                if !self.by_type.get(&id).is_some_and(|item| normalize_item_name(&item.name).contains(query)) {
+                    continue;
+                }
+                if len < partial.len() {
+                    partial.copy_within(index..len, index + 1);
+                    len += 1;
+                } else {
+                    partial.copy_within(index..len - 1, index + 1);
+                }
+                partial[index] = id;
+            }
+        }
+        (partial, len)
     }
 
     /// `resolveShipWreckType`: the wreck a ship of this type leaves.
@@ -593,6 +618,36 @@ mod tests {
         assert_eq!(normalize_item_name("  Caldari-Frigate  Wreck! "), "caldari frigate wreck");
         assert_eq!(normalize_item_name("---"), "");
         assert_eq!(normalize_ship_name_key("  #Ibis "), "Ibis");
+    }
+
+    #[test]
+    fn partial_names_keep_the_old_order_limit_and_current_names() {
+        let catalog = WreckCatalog::of([
+            (10, "Alpha Wreck", "Wreck", 0, 1),
+            (8, "Alpha Wreck", "Wreck", 0, 2),
+            (6, "Alpha Wreck 6", "Wreck", 0, 3),
+            (4, "Alpha Wreck 4", "Wreck", 0, 4),
+            (2, "Alpha Wreck 2", "Wreck", 0, 5),
+            (0, "Alpha Wreck 0", "Wreck", 0, 6),
+            (-3, "Alpha Wreck Removed", "Wreck", 0, 7),
+            (0, "Alpha New Wreck 0", "Wreck", 0, 8),
+            (-3, "Unrelated", "Wreck", 0, 9),
+            (-5, "Unicode 界Wreck", "Wreck", 0, 10),
+            (12, "Solo Wreck", "Wreck", 0, 11),
+        ]);
+        for query in ["alpha", "wreck", "0", "removed", "solo", "unicode", "new", "not here"] {
+            let previous: Vec<_> = catalog.by_type.values()
+                .filter(|item| normalize_item_name(&item.name).contains(query))
+                .take(5)
+                .map(|item| item.type_id)
+                .collect();
+            let (ids, count) = catalog.partial_name_candidates(query);
+            assert_eq!(&ids[..count], previous, "{query}");
+        }
+        assert_eq!(catalog.partial_name_candidates("alpha"), ([0, 2, 4, 6, 8], 5));
+        assert_eq!(catalog.named_wreck_kind("solo").unwrap().type_id, 12);
+        assert!(catalog.named_wreck_kind("removed").is_none());
+        assert!(catalog.named_wreck_kind("alpha").is_none());
     }
 
     #[test]

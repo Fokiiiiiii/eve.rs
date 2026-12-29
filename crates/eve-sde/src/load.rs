@@ -75,18 +75,39 @@ struct SeenKeys {
 }
 
 impl SeenKeys {
-    fn insert(&mut self, key: String) -> bool {
+    fn insert(&mut self, key: impl AsRef<str> + Into<Box<str>>) -> bool {
         // Only canonical signed decimal spellings map to integers. All other
         // keys retain their distinct text identity, including leading zeroes.
-        match key.as_bytes() {
+        let text = key.as_ref();
+        match text.as_bytes() {
             [b'0'] | [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => {
-                if let Ok(number) = key.parse::<i64>() {
+                if let Ok(number) = text.parse::<i64>() {
                     return self.integers.insert(number);
                 }
             }
             _ => {}
         }
-        self.text.insert(key.into_boxed_str())
+        self.text.insert(key.into())
+    }
+
+    fn append_key(&mut self, key: &Value, out: &mut String) -> Option<bool> {
+        match key {
+            Value::Number(number) => {
+                if let Some(integer) = number.as_i64() {
+                    write!(out, "{integer}").expect("writing to String cannot fail");
+                    Some(self.integers.insert(integer))
+                } else {
+                    let text = number.to_string();
+                    copy_escape(&text, out);
+                    Some(self.insert(text))
+                }
+            }
+            Value::String(text) => {
+                copy_escape(text, out);
+                Some(self.insert(text.as_str()))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -122,6 +143,37 @@ mod seen_key_tests {
             assert_eq!(seen.insert(key.clone()), reference.insert(key));
         }
         assert_eq!(seen.text.len() + seen.integers.len(), reference.len());
+    }
+
+    #[test]
+    fn appended_keys_match_the_previous_text_representation_and_duplicates() {
+        let representations = [
+            "0", "-0", "1", "-1", "1.0", "1e0", "-0.0", "1.234567892345e-20",
+            "9223372036854775807", "-9223372036854775808", "9223372036854775808",
+            "18446744073709551615", "\"1\"", "\"01\"", "\"-0\"", "\"+1\"", "\"1.0\"",
+            "\"9223372036854775808\"", "\"-9223372036854775808\"", "\"\"",
+            r#""界🚀\t\r\n\\""#, "null", "true", "[]", "{}",
+        ];
+        let mut previous = HashSet::new();
+        let mut seen = SeenKeys::default();
+        for representation in representations.into_iter().chain(representations.into_iter().rev()) {
+            let record: Value = serde_json::from_str(&format!(r#"{{"_key":{representation}}}"#)).unwrap();
+            let mut out = String::from("17\t");
+            let mut reference = out.clone();
+            let expected = jsonl::key_of(&record).map(|key| {
+                copy_escape(&key, &mut reference);
+                previous.insert(key)
+            });
+            assert_eq!(seen.append_key(&record["_key"], &mut out), expected, "{representation}");
+            assert_eq!(out, reference, "{representation}");
+        }
+        for number in -10_000..10_000 {
+            let record = serde_json::json!({"_key": number});
+            let mut out = String::new();
+            let key = jsonl::key_of(&record).unwrap();
+            assert_eq!(seen.append_key(&record["_key"], &mut out), Some(previous.insert(key.clone())));
+            assert_eq!(out, key);
+        }
     }
 }
 
@@ -265,11 +317,12 @@ fn load_selected(
         let mut line = String::new();
         let mut json = Vec::new();
         let count = jsonl::for_each_record::<LoadError>(&file.path, |ordinal, record: Value| {
-            let key = jsonl::key_of(&record).ok_or(JsonlError::MissingKey { line: ordinal })?;
             line.clear();
             write!(&mut line, "{ordinal}\t").expect("writing to String cannot fail");
-            copy_escape(&key, &mut line);
-            if !seen.insert(key) {
+            let inserted = record.get("_key")
+                .and_then(|key| seen.append_key(key, &mut line))
+                .ok_or(JsonlError::MissingKey { line: ordinal })?;
+            if !inserted {
                 let key = jsonl::key_of(&record).expect("the record's key was validated");
                 return Err(LoadError::DuplicateKey { table: file.table.clone(), key });
             }

@@ -202,13 +202,21 @@ internal sealed partial class CharacterServicesComposition
     internal static Action PrepareWarEligibilitySends(Eve.Services.CharacterSessions sessions,
         IEnumerable<long> recipients, IReadOnlyDictionary<long, bool> eligibility)
     {
-        var notices = recipients.Distinct().SelectMany(recipient => sessions.OfCorporation(recipient)
+        var orderedRecipients = recipients.Distinct().ToArray();
+        if (orderedRecipients.Length == 0) return static () => { };
+        var recipientIds = orderedRecipients.ToHashSet();
+        var members = sessions.All()
+            .Where(session => session.CharacterId is not null)
+            .Select(session => (Session: session, Corporation: session.GetInt("corpid")))
+            .Where(member => member.Corporation is { } corporation && recipientIds.Contains(corporation))
+            .ToLookup(member => member.Corporation!.Value, member => member.Session);
+        var notices = orderedRecipients.SelectMany(recipient => members[recipient]
             .Select(session => (Session: session, Corporation: recipient, Allowed: eligibility.GetValueOrDefault(recipient))))
             .ToArray();
         return () =>
         {
             foreach (var notice in notices)
-                notice.Session.SendNotification("OnAllowWarUpdated", "clientID", new Eve.Marshal.PyLong(notice.Corporation),
+                notice.Session.SendNotificationIfCorporation(notice.Corporation, "OnAllowWarUpdated", "clientID", new Eve.Marshal.PyLong(notice.Corporation),
                     notice.Allowed ? Eve.Marshal.PyBool.True : Eve.Marshal.PyBool.False);
         };
     }

@@ -307,28 +307,52 @@ public sealed class StructureNotificationsTests
         var first = new Sink();
         var second = new Sink();
         var outsider = new Sink();
+        var colleague = new Sink();
+        var leaving = new Sink();
+        var unselected = new Sink();
+        var arriving = new Sink();
         var a = new ClientSession(first) { SessionId = 1, CharacterId = 1 };
         var b = new ClientSession(second) { SessionId = 2, CharacterId = 2 };
         var c = new ClientSession(outsider) { SessionId = 3, CharacterId = 3 };
+        var d = new ClientSession(colleague) { SessionId = 4, CharacterId = 4 };
+        var e = new ClientSession(leaving) { SessionId = 5, CharacterId = 5 };
+        var f = new ClientSession(unselected) { SessionId = 6 };
+        var g = new ClientSession(arriving) { SessionId = 7, CharacterId = 7 };
         a.Set("corpid", new PyLong(Corporation));
         b.Set("corpid", new PyLong(OtherCorporation));
         c.Set("corpid", new PyLong(OtherCorporation + 1));
+        d.Set("corpid", new PyLong(Corporation));
+        e.Set("corpid", new PyLong(Corporation));
+        f.Set("corpid", new PyLong(Corporation));
+        g.Set("corpid", new PyLong(Corporation));
         sessions.Enter(1, a);
         sessions.Enter(2, b);
         sessions.Enter(3, c);
+        sessions.Enter(4, d);
+        sessions.Enter(5, e);
+        sessions.Enter(6, f);
+        var values = new Dictionary<long,bool>
+            { [Corporation] = true, [OtherCorporation] = false };
         var send = CharacterServicesComposition.PrepareWarEligibilitySends(sessions,
-            [Corporation, OtherCorporation, Corporation], new Dictionary<long,bool>
-            { [Corporation] = true, [OtherCorporation] = false });
+            [Corporation, OtherCorporation, Corporation], values);
         Assert.Empty(first.Sent);
+        values[Corporation] = false;
+        e.Set("corpid", new PyLong(OtherCorporation));
+        sessions.Enter(7, g);
         send();
         var firstNotice = Assert.Single(ClientNotices(first));
         Assert.Equal("OnAllowWarUpdated", firstNotice.Name);
         Assert.Equal("clientID", firstNotice.IdType);
         Assert.Equal(new PyTuple([new PyLong(Corporation), PyBool.True]), firstNotice.Args);
+        var colleagueNotice = Assert.Single(ClientNotices(colleague));
+        Assert.Equal(firstNotice, colleagueNotice);
         var secondNotice = Assert.Single(ClientNotices(second));
         Assert.Equal("OnAllowWarUpdated", secondNotice.Name);
         Assert.Equal(new PyTuple([new PyLong(OtherCorporation), PyBool.False]), secondNotice.Args);
         Assert.Empty(ClientNotices(outsider));
+        Assert.Empty(ClientNotices(leaving));
+        Assert.Empty(ClientNotices(unselected));
+        Assert.Empty(ClientNotices(arriving));
     }
 
     [PgFact]

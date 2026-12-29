@@ -455,6 +455,18 @@ public sealed class ClientSession
             SendNotificationPacket(ClientNotification.Build(UserId ?? 0, NodeId, name, idType, args, ++_notificationSequence));
     }
 
+    public void SendNotificationIfCorporation(long corporationId, string name, string idType, params PyValue[] args)
+    {
+        lock (_gate)
+        {
+            if (IsClosed || Integer(_attributes.GetValueOrDefault("charid")) is null ||
+                Integer(_attributes.GetValueOrDefault("corpid")) != corporationId)
+                return;
+
+            SendNotificationPacket(ClientNotification.Build(UserId ?? 0, NodeId, name, idType, args, ++_notificationSequence));
+        }
+    }
+
     public void SendNotification(ClientNotification.Prepared notice)
     {
         lock (_gate)

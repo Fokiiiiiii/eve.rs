@@ -925,6 +925,23 @@ public class AllianceTests
             await bus.PumpAsync();
             Assert.Equal(new CorporationStore.AllianceCapitalChanged(alliance.Id, 30000142, 30000144), changes[1]);
             Assert.Equal(2, changes.Count);
+
+            // Replacing a pending transition with the current system still has a due row to settle.
+            await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000142)));
+            await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000144)));
+            rig.Now += 7 * 86_400_000L;
+            await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000144)));
+            await using (var state = rig.Source.CreateCommand($"SELECT current_capital_system_id,new_capital_system_id,new_capital_system_valid_after_filetime FROM {schema}.alliances WHERE id=$1"))
+            {
+                state.Parameters.Add(new Npgsql.NpgsqlParameter { Value=alliance.Id });
+                await using var reader = await state.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(30000144L,reader.GetInt64(0));
+                Assert.True(reader.IsDBNull(1));
+                Assert.Equal(0L,reader.GetInt64(2));
+            }
+            await bus.PumpAsync();
+            Assert.Equal(2, changes.Count);
         }
         finally
         {

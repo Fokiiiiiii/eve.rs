@@ -688,6 +688,8 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             }
 
             var original = current;
+            var originalPending = pending;
+            var originalValidAfter = validAfter;
             var now = VoteNowFiletime;
             if (soleSystemId is > 0)
             {
@@ -710,7 +712,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     pending = solarSystemId;
                     validAfter = checked(now + 7 * VoteTicksPerDay);
                 }
-                else if (current == original)
+                else if (current == original && pending == originalPending && validAfter == originalValidAfter)
                     return true;
             }
 

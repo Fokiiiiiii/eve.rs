@@ -161,7 +161,7 @@ mod tests {
                 destination_security: 0.5,
                 destination_faction: None,
                 hazardous: false,
-                facing: Some([90.0, 0.0, 0.0]),
+                facing: Some(Box::new([90.0, 0.0, 0.0])),
                 heading: Some(Box::new(Vec3::new(0.6, 0.0, 0.8))),
             },
         }
@@ -193,13 +193,18 @@ mod tests {
     }
 
     #[test]
-    fn a_cloned_gate_retains_its_own_heading() {
+    fn a_cloned_gate_retains_its_own_heading_and_facing() {
         let original = gate();
         let mut changed = original.clone();
-        let Detail::Stargate { heading, .. } = &mut changed.detail else { unreachable!() };
+        let Detail::Stargate { heading, facing, .. } = &mut changed.detail else { unreachable!() };
         **heading.as_mut().unwrap() = Vec3::new(0.0, 0.0, -1.0);
+        **facing.as_mut().unwrap() = [180.0, 0.0, 0.0];
         assert!(close(forward(&original), Vec3::new(0.6, 0.0, 0.8)));
         assert!(close(forward(&changed), Vec3::new(0.0, 0.0, -1.0)));
+        let Detail::Stargate { facing, .. } = &original.detail else { unreachable!() };
+        assert_eq!(facing.as_deref(), Some(&[90.0, 0.0, 0.0]));
+        let Detail::Stargate { facing, .. } = &changed.detail else { unreachable!() };
+        assert_eq!(facing.as_deref(), Some(&[180.0, 0.0, 0.0]));
     }
 
     #[test]

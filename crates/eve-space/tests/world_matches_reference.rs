@@ -87,7 +87,7 @@ fn a_stargate_faces_the_way_the_reference_turned_it() {
             .iter()
             .map(|v| v.as_f64().unwrap())
             .collect();
-        assert_eq!(facing.expect("a gate has a facing").to_vec(), recorded, "facing of {id}");
+        assert_eq!(facing.as_deref().expect("a gate has a facing").to_vec(), recorded, "facing of {id}");
         checked += 1;
     }
     assert!(checked >= 2, "the recorded system has gates, saw {checked}");

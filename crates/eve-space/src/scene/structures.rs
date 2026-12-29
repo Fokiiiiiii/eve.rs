@@ -296,7 +296,7 @@ impl Scene {
                 closest_moon_id: placement.closest_moon_id,
                 jump_bridge_destination: placement.jump_bridge_destination,
                 yaw: placement.yaw,
-                slim_fields: std::collections::BTreeMap::new(),
+                slim_fields: Box::default(),
             },
         };
         let stamp = self.next_stamp(now);

@@ -91,8 +91,8 @@ pub enum Detail {
         closest_moon_id: i64,
         jump_bridge_destination: i32,
         yaw: f64,
-        /// The dynamic slim-item fields the host set (`SetSlimField`), by name.
-        slim_fields: std::collections::BTreeMap<String, crate::link::SlimValue>,
+        /// The dynamic slim-item fields the host set (`SetSlimField`), by name, stored outside the common layout.
+        slim_fields: Box<std::collections::BTreeMap<String, crate::link::SlimValue>>,
     },
     Stargate {
         destination_system: i32,
@@ -102,8 +102,8 @@ pub enum Detail {
         destination_faction: Option<i64>,
         /// Whether the jump leads to less safe space (the client warns before it).
         hazardous: bool,
-        /// The gate's rotation as the slim item carries it (yaw, pitch, roll).
-        facing: Option<[f64; 3]>,
+        /// The gate's rotation as the slim item carries it (yaw, pitch, roll), stored outside the common layout.
+        facing: Option<Box<[f64; 3]>>,
         /// The way the gate faces: the unit vector from its system to the one it leads to (what ships that jump appear in front of).
         /// Stored out of line so every body without a heading does not carry its full size.
         heading: Option<Box<Vec3>>,
@@ -524,7 +524,8 @@ impl WorldIndex {
                     hazardous: destination_info
                         .is_some_and(|d| security::hazardous_transition(info.security, d.security)),
                     facing: destination_info
-                        .and_then(|d| crate::geo::stargate_facing(info.position, d.position)),
+                        .and_then(|d| crate::geo::stargate_facing(info.position, d.position))
+                        .map(Box::new),
                     heading: destination_info.and_then(|d| heading(info.position, d.position)).map(Box::new),
                 },
             });
@@ -608,8 +609,8 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn static_body_layout_does_not_retain_large_inline_detail_payloads() {
-        // A static body previously occupied 264 bytes even when it had no structure state or gate heading.
-        assert!(std::mem::size_of::<Body>() <= 208);
+        // A static body previously occupied 264 bytes even when it had no structure or gate metadata.
+        assert!(std::mem::size_of::<Body>() <= 192);
     }
 
     #[test]

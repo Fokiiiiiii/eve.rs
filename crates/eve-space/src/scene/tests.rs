@@ -2724,7 +2724,7 @@ fn gate(id: i64, position: Vec3, radius: f64, to: (i32, i64), facing: Option<[f6
             destination_security: 0.5,
             destination_faction: None,
             hazardous: false,
-            facing,
+            facing: facing.map(Box::new),
             heading: facing.map(|_| Box::new(Vec3::new(0.0, 0.0, -1.0))),
         },
     }
@@ -4537,6 +4537,11 @@ fn a_hub_self_destruct_deadline_is_broadcast_and_can_be_cleared() {
     for (value, expected) in
         [(SlimValue::Int(due_filetime), crate::wire::id(due_filetime)), (SlimValue::None, Value::None)]
     {
+        let previous_system = Arc::clone(&scene.system);
+        let Detail::Structure { slim_fields, .. } = &previous_system.body(STRUCTURE).unwrap().detail else {
+            unreachable!()
+        };
+        let previous_value = slim_fields.get("selfDestructTime").cloned();
         let changes = scene.set_structure_slim_field(
             STRUCTURE,
             "selfDestructTime".into(),
@@ -4561,6 +4566,10 @@ fn a_hub_self_destruct_deadline_is_broadcast_and_can_be_cleared() {
                 .iter()
                 .any(|(key, value)| *key == "selfDestructTime" && *value == expected)
         );
+        let Detail::Structure { slim_fields, .. } = &previous_system.body(STRUCTURE).unwrap().detail else {
+            unreachable!()
+        };
+        assert_eq!(slim_fields.get("selfDestructTime"), previous_value.as_ref());
         assert!(
             scene
                 .set_structure_slim_field(STRUCTURE, "selfDestructTime".into(), value, NOON + 2 * SECOND)

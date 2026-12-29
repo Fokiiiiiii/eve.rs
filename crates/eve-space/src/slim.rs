@@ -78,7 +78,7 @@ fn stargate_fields(system: &SolarSystem, body: &Body, entries: &mut Entries) {
     entries.push(("destinationSystemWarning", warning.clone()));
     entries.push(("destinationSystemWarningIcon", warning));
     if let Some(angles) = facing {
-        entries.push(("dunRotation", rotation(*angles)));
+        entries.push(("dunRotation", rotation(**angles)));
     }
     entries.push((
         "jumps",

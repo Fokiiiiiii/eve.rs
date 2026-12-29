@@ -51,10 +51,16 @@ pub(super) struct CollisionIndex {
 
 impl CollisionIndex {
     pub(super) fn new(bounds: impl ExactSizeIterator<Item = Bounds>) -> Self {
-        let bounds: Vec<_> = bounds.collect();
-        let leaves = bounds.len().next_power_of_two();
-        let mut order: Vec<_> = (0..bounds.len()).collect();
-        let extent = bounds.iter().copied().fold(Bounds::EMPTY, Bounds::union);
+        let count = bounds.len();
+        let leaves = count.next_power_of_two();
+        let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
+        // The internal nodes have not been built yet. Stage the unsorted bounds in
+        // that storage; the sorted leaves occupy the disjoint second half.
+        for (slot, bound) in nodes[..count].iter_mut().zip(bounds) {
+            *slot = bound;
+        }
+        let mut order: Vec<_> = (0..count).collect();
+        let extent = nodes[..count].iter().copied().fold(Bounds::EMPTY, Bounds::union);
         // Equal coordinates are common on a grid. Keep those leaves close on the next widest axis too.
         let mut axes = [0, 1, 2];
         axes.sort_unstable_by(|&a, &b| {
@@ -62,16 +68,16 @@ impl CollisionIndex {
         });
         let [_, secondary, primary] = axes;
         order.sort_unstable_by(|&a, &b| {
-            bounds[a].lo[primary]
-                .total_cmp(&bounds[b].lo[primary])
-                .then_with(|| bounds[a].lo[secondary].total_cmp(&bounds[b].lo[secondary]))
+            nodes[a].lo[primary]
+                .total_cmp(&nodes[b].lo[primary])
+                .then_with(|| nodes[a].lo[secondary].total_cmp(&nodes[b].lo[secondary]))
         });
-        let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
-        let mut slots = vec![0; bounds.len()];
+        let mut slots = vec![0; count];
         for (i, &original) in order.iter().enumerate() {
-            nodes[leaves + i] = bounds[original];
+            nodes[leaves + i] = nodes[original];
             slots[original] = leaves + i;
         }
+        nodes[0] = Bounds::EMPTY;
         for i in (1..leaves).rev() {
             nodes[i] = nodes[2 * i].union(nodes[2 * i + 1]);
         }
@@ -168,5 +174,99 @@ impl Iterator for Candidates<'_> {
     type Item = usize;
     fn next(&mut self) -> Option<usize> {
         self.hits.next().copied().or_else(|| self.rest.next())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    fn baseline(bounds: impl ExactSizeIterator<Item = Bounds>) -> CollisionIndex {
+        let bounds: Vec<_> = bounds.collect();
+        let leaves = bounds.len().next_power_of_two();
+        let mut order: Vec<_> = (0..bounds.len()).collect();
+        let extent = bounds.iter().copied().fold(Bounds::EMPTY, Bounds::union);
+        // Equal coordinates are common on a grid. Keep those leaves close on the next widest axis too.
+        let mut axes = [0, 1, 2];
+        axes.sort_unstable_by(|&a, &b| {
+            (extent.hi[a] - extent.lo[a]).total_cmp(&(extent.hi[b] - extent.lo[b]))
+        });
+        let [_, secondary, primary] = axes;
+        order.sort_unstable_by(|&a, &b| {
+            bounds[a].lo[primary]
+                .total_cmp(&bounds[b].lo[primary])
+                .then_with(|| bounds[a].lo[secondary].total_cmp(&bounds[b].lo[secondary]))
+        });
+        let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
+        let mut slots = vec![0; bounds.len()];
+        for (i, &original) in order.iter().enumerate() {
+            nodes[leaves + i] = bounds[original];
+            slots[original] = leaves + i;
+        }
+        for i in (1..leaves).rev() {
+            nodes[i] = nodes[2 * i].union(nodes[2 * i + 1]);
+        }
+        CollisionIndex { nodes, slots, order }
+    }
+
+    fn assert_same(candidate: &CollisionIndex, baseline: &CollisionIndex) {
+        assert_eq!(candidate.order, baseline.order);
+        assert_eq!(candidate.slots, baseline.slots);
+        assert_eq!(candidate.nodes.len(), baseline.nodes.len());
+        for (a, b) in candidate.nodes.iter().zip(&baseline.nodes) {
+            assert_eq!(a.lo.map(f64::to_bits), b.lo.map(f64::to_bits));
+            assert_eq!(a.hi.map(f64::to_bits), b.hi.map(f64::to_bits));
+        }
+    }
+
+    #[test]
+    fn tick_perf_bvh_staging_preserves_tree_and_query_order() {
+        for count in [0, 1, 3, 16, 17, 64, 512] {
+            let bodies: Vec<_> = (0..count).map(|i| {
+                let x = ((i * 137) % 37) as f64 * 16.0;
+                let y = ((i * 61) % 13) as f64 * 16.0;
+                if i == 3 { Bounds::EMPTY }
+                else if i == 7 { Bounds::sphere(Vec3::new(f64::NAN, 0.0, 0.0), 10.0) }
+                else if i == 11 { Bounds::sphere(Vec3::new(-0.0, 0.0, 0.0), 10.0) }
+                else { Bounds::sphere(Vec3::new(x, y, 0.0), 10.0) }
+            }).collect();
+            let mut expected = baseline(bodies.iter().copied());
+            let mut actual = CollisionIndex::new(bodies.iter().copied());
+            assert_same(&actual, &expected);
+            let (mut actual_hits, mut expected_hits) = (Vec::new(), Vec::new());
+            for (i, body) in bodies.iter().copied().enumerate() {
+                actual.candidates(body, i + 1, &mut actual_hits);
+                expected.candidates(body, i + 1, &mut expected_hits);
+                assert_eq!(actual_hits, expected_hits);
+                let moved = Bounds::sphere(Vec3::new(i as f64 * 10.0, -1.0, 0.0), 30.0);
+                actual.update(i, moved);
+                expected.update(i, moved);
+                assert_same(&actual, &expected);
+            }
+
+            // Measure the full tree construction + ordered broad-phase queries;
+            // compare in AB/BA order so transient CPU load doesn't favor one path.
+            let (mut actual_time, mut expected_time) = (Duration::ZERO, Duration::ZERO);
+            for round in 0..6 {
+                let mut measure = |compact: bool| {
+                    let begin = Instant::now();
+                    for _ in 0..20 {
+                        let index = if compact { CollisionIndex::new(black_box(&bodies).iter().copied()) }
+                        else { baseline(black_box(&bodies).iter().copied()) };
+                        for (i, body) in bodies.iter().copied().enumerate() {
+                            index.candidates(body, i + 1, &mut actual_hits);
+                            black_box(&actual_hits);
+                        }
+                    }
+                    if compact { actual_time += begin.elapsed(); }
+                    else { expected_time += begin.elapsed(); }
+                };
+                if round % 2 == 0 { measure(false); measure(true); }
+                else { measure(true); measure(false); }
+            }
+            eprintln!("BVH {count} bodies: staged {actual_time:?}, standalone {expected_time:?}");
+        }
     }
 }

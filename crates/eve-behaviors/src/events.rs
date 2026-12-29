@@ -144,9 +144,14 @@ impl EventMessenger {
         }
     }
 
-    /// Who is to be told of a message about a subject.
+    /// Snapshot for dispatch that may change the subscriptions while invoking handlers.
     pub fn subscribers_of(&self, subject: Subject, key: impl Into<EventKey>) -> Vec<Observer> {
-        self.subscriptions.get(&(subject, key.into())).cloned().unwrap_or_default()
+        self.subscribers_slice(subject, key).to_vec()
+    }
+
+    /// Borrow the ordered subscribers when dispatch only appends to a separate delivery queue.
+    pub(crate) fn subscribers_slice(&self, subject: Subject, key: impl Into<EventKey>) -> &[Observer] {
+        self.subscriptions.get(&(subject, key.into())).map(Vec::as_slice).unwrap_or_default()
     }
 
     pub fn forget_tree(&mut self, tree: i64) {

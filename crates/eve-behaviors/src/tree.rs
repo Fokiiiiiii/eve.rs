@@ -341,7 +341,7 @@ impl Shared {
     /// A message the world sends about a subject (`ballpark.eventMessenger.SendMessage`, a notify event of the service manager): every subscriber, in
     /// whichever tree, is told through `pending` (the system that owns the trees delivers it).
     pub fn tell_subscribers(&mut self, subject: Subject, key: impl Into<EventKey>, args: &[Value]) {
-        for observer in self.events.subscribers_of(subject, key) {
+        for &observer in self.events.subscribers_slice(subject, key) {
             self.pending.push(Delivery::Event { observer, args: args.to_vec() });
         }
     }
@@ -1969,6 +1969,38 @@ pub(crate) mod tests {
         shared.fire_due_calls();
         assert!(shared.pending.is_empty());
         assert_eq!(shared.scheduled_call_count(), 0);
+    }
+
+    #[test]
+    fn queued_events_preserve_duplicate_order_and_snapshot_before_subscription_changes() {
+        use crate::events::message;
+        let mut shared = Shared::new(10);
+        let subject = Subject::Item(7);
+        let first = Observer { tree: 1, task: 2, handler: 0 };
+        let second = Observer { tree: 2, task: 3, handler: 0 };
+        let key = EventKey::with(message::ON_PROXIMITY, 3);
+        shared.events.subscribe(subject, key, first);
+        shared.events.subscribe(subject, key, second);
+        shared.events.subscribe(subject, key, first);
+        shared.events.subscribe(subject, message::ON_PROXIMITY, second);
+        shared.tell_subscribers(subject, key, &[Value::Int(1)]);
+        shared.events.unsubscribe(subject, key, &first);
+        shared.tell_subscribers(subject, key, &[Value::Int(2)]);
+        shared.events.forget_tree(second.tree);
+        shared.tell_subscribers(subject, key, &[Value::Int(3)]);
+        shared.events.unsubscribe(subject, key, &first);
+        shared.tell_subscribers(subject, key, &[Value::Int(4)]);
+        assert_eq!(
+            shared.pending,
+            [
+                Delivery::Event { observer: first, args: vec![Value::Int(1)] },
+                Delivery::Event { observer: second, args: vec![Value::Int(1)] },
+                Delivery::Event { observer: first, args: vec![Value::Int(1)] },
+                Delivery::Event { observer: second, args: vec![Value::Int(2)] },
+                Delivery::Event { observer: first, args: vec![Value::Int(2)] },
+                Delivery::Event { observer: first, args: vec![Value::Int(3)] },
+            ]
+        );
     }
 
     #[test]

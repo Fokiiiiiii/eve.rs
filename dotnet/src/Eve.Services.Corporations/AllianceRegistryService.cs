@@ -125,7 +125,7 @@ private static double RelationshipValue(PyValue value)
             throw new InvalidOperationException("NoSuchAlliance");
         var counts = await store.AllianceCharacterCountsAsync([alliance.Id],call.Cancellation);
         var prime = await store.AlliancePrimeTimeAsync(alliance.Id,call.Cancellation);
-        var sovereignty = readSovSnapshot is null ? null : await readSovSnapshot(alliance.Id,call.Cancellation);
+        var sovereignty = readSovSnapshot is null ? null : await ReadAllianceSovSnapshotAsync(alliance.Id, call.Cancellation);
         var ownership = CapitalOwnership(sovereignty, alliance.Id);
         var capital = await store.AllianceCapitalSystemAsync(alliance.Id, ownership?.SoleSystemId, call.Cancellation, ownership);
         var fields = AllianceFields(
@@ -1250,7 +1250,7 @@ private static double RelationshipValue(PyValue value)
         if (alliance is null) return null;
         var counts = await store.AllianceCharacterCountsAsync([allianceId], token);
         var prime = await store.AlliancePrimeTimeAsync(allianceId, token);
-        var sovereignty = readSovSnapshot is null ? null : await readSovSnapshot(allianceId, token);
+        var sovereignty = readSovSnapshot is null ? null : await ReadAllianceSovSnapshotAsync(allianceId, token);
         var ownership = CapitalOwnership(sovereignty, allianceId);
         var capital = await store.AllianceCapitalSystemAsync(allianceId, ownership?.SoleSystemId, token, ownership);
         return AllianceFields(alliance, counts.GetValueOrDefault(allianceId),
@@ -1284,7 +1284,8 @@ public sealed class AllianceApplicationDueWorker(
     Eve.Relations.RelationStore relations,
     Eve.Events.EventBus events,
     Func<long, CancellationToken, Task> affiliationChanged,CharacterSessions? characterSessions = null,
-    Func<long, CancellationToken, ValueTask<bool>>? readWarEligibility = null)
+    Func<long, CancellationToken, ValueTask<bool>>? readWarEligibility = null,
+    Func<long, CancellationToken, Task<AllianceSovSnapshot?>>? readSovSnapshot = null)
 {
     public const string JobKind = "alliance.application.effective";
     private const string AffiliationSubscriber = "alliance.affiliation.sessions";
@@ -1444,7 +1445,10 @@ public sealed class AllianceApplicationDueWorker(
                 {
                     var counts = await store.AllianceCharacterCountsAsync([alliance.Id],token);
                     var prime = await store.AlliancePrimeTimeAsync(alliance.Id,token);
-                    var capital = await store.AllianceCapitalSystemAsync(alliance.Id,null,token);
+                    var sovereignty = readSovSnapshot is null ? null : await readSovSnapshot(alliance.Id, token)
+                        ?? throw new CorporationError("ALLIANCE_SOV_SNAPSHOT_UNAVAILABLE");
+                    var ownership = AllianceRegistryService.CapitalOwnership(sovereignty, alliance.Id);
+                    var capital = await store.AllianceCapitalSystemAsync(alliance.Id, ownership?.SoleSystemId, token, ownership);
                     var fields = AllianceRegistryService.AllianceFields(alliance,
                         counts.GetValueOrDefault(alliance.Id),prime.CurrentHour,prime.NewHour,
                         prime.ValidAfterFileTime,capital.CurrentSystemId,

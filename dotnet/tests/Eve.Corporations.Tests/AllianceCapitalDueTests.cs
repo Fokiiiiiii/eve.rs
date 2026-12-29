@@ -242,4 +242,112 @@ public sealed class AllianceCapitalDueTests
             }
         }
     }
+    [PgFact]
+    public async Task Alliance_join_notification_cannot_settle_an_expired_capital_reservation_for_a_lost_system()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var schema = rig.CorporationSchema;
+        var schedulerSchema = schema + "_join_s";
+        var eventsSchema = schema + "_join_e";
+        var relationsSchema = schema + "_join_r";
+        const long current = 30000142;
+        const long lost = 30000144;
+        const long other = 30000145;
+        try
+        {
+            await DurableScheduler.MigrateAsync(rig.Source, schedulerSchema);
+            await EventBus.MigrateAsync(rig.Source, eventsSchema);
+            await Eve.Relations.RelationStore.MigrateAsync(rig.Source, relationsSchema);
+            await using var scheduler = new DurableScheduler(rig.Source, () => rig.Now, schema: schedulerSchema);
+            var bus = new EventBus(rig.Source, scheduler, schema: eventsSchema);
+            var relations = new Eve.Relations.RelationStore(rig.Source, scheduler, bus, relationsSchema);
+            var store = new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.Transactions, rig.Skills, () => rig.Now, schema, events: bus);
+            var actor = await rig.CharacterAsync("Capital Join Executor", 2_000_000_000m);
+            var corporation = await store.CreateAsync(actor, new("Capital Join Executor Corporation", "CJE", "", "", 0), "capital-join-executor");
+            await using (var connection = await rig.Source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await rig.Skills.GrantAsync(connection, transaction, actor, [new CharacterSkill(Rig.EmpireControlSkillId, 5, 1_024_000)]);
+                await transaction.CommitAsync();
+            }
+            var alliance = await store.CreateAllianceAsync(actor, new("Capital Join Alliance", "CJA", "", ""), "capital-join-alliance");
+            var applicant = await rig.CharacterAsync("Capital Join Applicant", 2_000_000_000m);
+            var applicantCorp = await store.CreateAsync(applicant, new("Capital Join Applicant Corporation", "CJP", "", "", 0), "capital-join-applicant");
+            AllianceSovSnapshot Snapshot(params long[] systems) => new(
+                systems.ToDictionary(system => system, _ => (long?)alliance.Id),
+                systems.ToDictionary(system => system, _ => ((long?)alliance.Id, (long?)90001)), null);
+            var sov = Snapshot(current, lost, other);
+            Task<AllianceSovSnapshot?> ReadSovereignty(long _, CancellationToken __) => Task.FromResult<AllianceSovSnapshot?>(sov);
+            var sessions = new Eve.Services.CharacterSessions();
+            var sink = new NoticeSink();
+            var session = new Eve.Services.ClientSession(sink) { CharacterId = actor, SessionId = actor };
+            session.Set("corpid", new Eve.Marshal.PyInt(corporation.Id));
+            session.Set("allianceid", new Eve.Marshal.PyInt(alliance.Id));
+            sessions.Enter(actor, session);
+            var membershipChanges = new List<long>();
+            var applicationWorker = new AllianceApplicationDueWorker(store, rig.Characters, scheduler, relations, bus,
+                (character, _) => { membershipChanges.Add(character); return Task.CompletedTask; },
+                characterSessions: sessions, readSovSnapshot: ReadSovereignty);
+            await applicationWorker.RegisterAsync();
+            await new AllianceCapitalDueWorker(store, scheduler, bus, ReadSovereignty).RegisterAsync();
+            var changes = new List<CorporationStore.AllianceCapitalChanged>();
+            bus.Subscribe("test.capital.join", [CorporationStore.AllianceCapitalChangedTopic], (context, _) =>
+            {
+                changes.Add(context.Event.Payload<CorporationStore.AllianceCapitalChanged>()!);
+                return Task.CompletedTask;
+            });
+            await bus.PumpAsync();
+            await store.SetAllianceCapitalSystemAsync(actor, alliance.Id, current, current);
+            await bus.PumpAsync();
+            Assert.Single(changes);
+            await store.SetAllianceCapitalSystemAsync(actor, alliance.Id, lost, null);
+            var pending = Assert.Single(await store.PendingAllianceCapitalJobsAsync());
+            var application = await store.ApplyToAllianceAsync(applicant, alliance.Id, "join");
+            await store.RespondToAllianceAsync(actor, application, null, 2, applicationWorker.ScheduleAcceptedAsync);
+            await bus.PumpAsync();
+            membershipChanges.Clear();
+            sink.Packets.Clear();
+
+            sov = Snapshot(current, other);
+            rig.Now = DateTimeOffset.FromFileTime(pending.ValidAfterFileTime).ToUnixTimeMilliseconds();
+            // Claim only the application job: the join notification reads the due capital before its own job can run.
+            Assert.True(await scheduler.RunNowAsync(AllianceApplicationDueWorker.JobKind, $"alliance-application:{application}"));
+            await bus.PumpAsync();
+            Assert.Contains(applicant, membershipChanges);
+            Assert.Contains(await store.AllianceMembersAsync(alliance.Id), member => member.CorporationId == applicantCorp.Id);
+            Assert.Contains(sink.Packets, packet =>
+            {
+                if (packet is not Eve.Marshal.PyObject { Args: Eve.Marshal.PyTuple body } || body.Items.Count < 3 ||
+                    body.Items[2] is not Eve.Marshal.PyObject { Args: Eve.Marshal.PyTuple destination } || destination.Items.Count < 2)
+                    return false;
+                return Eve.Macho.JsSemantics.StringValue(destination.Items[1]) == "OnAllianceMemberChanged";
+            });
+            await using (var state = rig.Source.CreateCommand($"SELECT current_capital_system_id,new_capital_system_id,new_capital_system_valid_after_filetime FROM {schema}.alliances WHERE id=$1"))
+            {
+                state.Parameters.AddWithValue(alliance.Id);
+                await using var reader = await state.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(current, reader.GetInt64(0));
+                Assert.True(reader.IsDBNull(1));
+                Assert.Equal(0L, reader.GetInt64(2));
+            }
+            Assert.False(await scheduler.RunNowAsync(AllianceCapitalDueWorker.JobKind, AllianceCapitalDueWorker.Key(pending)));
+            Assert.Single(changes);
+        }
+        finally
+        {
+            foreach (var name in new[] { relationsSchema, eventsSchema, schedulerSchema })
+            {
+                await using var cleanup = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {name} CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    private sealed class NoticeSink : Eve.Services.IPacketSink
+    {
+        public List<Eve.Marshal.PyValue> Packets { get; } = [];
+        public void Send(Eve.Marshal.PyValue packet) => Packets.Add(packet);
+    }
+
 }

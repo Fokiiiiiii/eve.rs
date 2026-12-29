@@ -197,7 +197,7 @@ internal sealed partial class CharacterServicesComposition
             : spaceSessions.AffiliationChangedAsync;
         allianceDue = new Eve.Services.Corporations.AllianceApplicationDueWorker(
             corporations, characters, foundations.Scheduler, foundations.Relations, foundations.Events,
-            allianceAffiliationNotify, characterSessions, ReadWarEligibilityAsync);
+            allianceAffiliationNotify, characterSessions, ReadWarEligibilityAsync, ReadAllianceSovSnapshotAsync);
         await allianceDue.RegisterAsync();
         foundations.Events.Subscribe("corporation.alliance.capital.notify", [Eve.Corporations.CorporationStore.AllianceCapitalChangedTopic],
             (context, _) =>

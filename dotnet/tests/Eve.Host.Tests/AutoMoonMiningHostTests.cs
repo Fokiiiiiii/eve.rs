@@ -138,6 +138,9 @@ public sealed class AutoMoonMiningHostTests
             await transaction.CommitAsync();
         }
         await rig.RestartAsync(); // recover the durable fuel job from its persisted cycle.
+        // Stop the automatic runner so it cannot claim the same job ahead of this fake-clock test.
+        await rig.Scheduler.StopAsync();
+        var jobKey = $"structure:{StructureId}";
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var reject = new NpgsqlCommand($"""
             CREATE FUNCTION {rig.InventorySchema}.reject_moon_output() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -153,7 +156,7 @@ public sealed class AutoMoonMiningHostTests
             await reject.ExecuteNonQueryAsync();
 
         rig.AdvanceTo(start + StructureFuel.HourMs);
-        await rig.Scheduler.RunDueAsync();
+        Assert.True(await rig.Scheduler.RunNowAsync(StructureFuel.JobKind, jobKey));
         Assert.Equal((15L, 400L, 9_999_500L, start + StructureFuel.HourMs), await SnapshotAsync());
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var failure = new NpgsqlCommand($"SELECT last_error FROM {rig.SchedulerSchema}.jobs WHERE kind = 'structure.fuel_hour' AND key = 'structure:{StructureId}'", connection))
@@ -162,16 +165,20 @@ public sealed class AutoMoonMiningHostTests
         await using (var drop = new NpgsqlCommand($"DROP TRIGGER reject_moon_output ON {rig.InventorySchema}.items", connection))
             await drop.ExecuteNonQueryAsync();
         rig.AdvanceTo(start + StructureFuel.HourMs + 300_001);
-        await rig.Scheduler.RunDueAsync();
+        Assert.True(await rig.Scheduler.RunNowAsync(StructureFuel.JobKind, jobKey));
         Assert.Equal((10L, 200L, 9_999_832L, start + 2 * StructureFuel.HourMs), await SnapshotAsync());
-        await rig.Scheduler.RunDueAsync();
+        Assert.False(await rig.Scheduler.RunNowAsync(StructureFuel.JobKind, jobKey));
         Assert.Equal((10L, 200L, 9_999_832L, start + 2 * StructureFuel.HourMs), await SnapshotAsync());
         rig.AdvanceTo(start + 2 * StructureFuel.HourMs);
-        await rig.Scheduler.RunDueAsync();
+        Assert.True(await rig.Scheduler.RunNowAsync(StructureFuel.JobKind, jobKey));
         Assert.Equal((5L, 0L, 10_000_000L, start + 3 * StructureFuel.HourMs), await SnapshotAsync());
         rig.AdvanceTo(start + 3 * StructureFuel.HourMs);
-        await rig.Scheduler.RunDueAsync();
+        Assert.True(await rig.Scheduler.RunNowAsync(StructureFuel.JobKind, jobKey));
         Assert.Equal((5L, 0L, 10_000_000L, 0L), await SnapshotAsync());
+        Assert.Null(await rig.Scheduler.FindAsync(StructureFuel.JobKind, jobKey));
+        Assert.Equal(UpkeepState.LowPower, (await structures.GetAsync(StructureId))!.Snapshot.Upkeep);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+            Assert.Equal(ServiceState.Offline, (await structures.ServicesAsync(connection, null, StructureId))[StructureServiceIds.AutoMoonMining]);
 
         async Task<(long Blocks, long Gas, long Output, long Next)> SnapshotAsync()
         {

@@ -75,6 +75,27 @@ fn jsonl_errors_carry_the_line_number() {
 }
 
 #[test]
+fn jsonl_preserves_crlf_ordinals_and_unterminated_records_after_a_large_line() {
+    let dir = Scratch::new("reused-line");
+    let large = "あ".repeat(30_000);
+    dir.write(
+        "t.jsonl",
+        &format!("{{\"_key\":1,\"value\":\"{large}\"}}\r\n \t\r\n{{\"_key\":2}}\r\n{{\"_key\":3}}"),
+    );
+    let mut ordinals = Vec::new();
+    let count = jsonl::for_each_record::<JsonlError>(&dir.0.join("t.jsonl"), |ordinal, record| {
+        ordinals.push((ordinal, jsonl::key_of(&record).unwrap()));
+        if ordinal == 1 {
+            assert_eq!(record.get("value").and_then(serde_json::Value::as_str), Some(large.as_str()));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(ordinals, [(1, "1".to_owned()), (3, "2".to_owned()), (4, "3".to_owned())]);
+}
+
+#[test]
 fn keys_are_text_of_numbers_or_strings() {
     let key = |text: &str| jsonl::key_of(&serde_json::from_str(text).unwrap());
     assert_eq!(key("{\"_key\":587}").as_deref(), Some("587"));
@@ -164,7 +185,7 @@ fn a_failed_load_leaves_the_previous_one_intact() {
     load::load_into(&mut client, &SdeManifest::read(&good.0).unwrap(), &schema).unwrap();
 
     let bad = Scratch::new("atomic-bad");
-    bad.write("types.jsonl", "{\"_key\":1}\n{\"_key\":1}\n");
+    bad.write("types.jsonl", "{\"_key\":1}\n{\"_key\":\"1\"}\n{not json}\n");
     bad.write("groups.jsonl", "{\"_key\":99}\n");
     let error = load::load_into(&mut client, &SdeManifest::read(&bad.0).unwrap(), &schema).unwrap_err();
     assert!(

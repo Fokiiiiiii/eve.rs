@@ -48,10 +48,21 @@ where
     E: From<JsonlError>,
 {
     let file = File::open(path).map_err(|error| E::from(JsonlError::Io(error)))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut line_number = 0u64;
     let mut count = 0;
-    for (index, line) in BufReader::new(file).lines().enumerate() {
-        let line_number = index as u64 + 1;
-        let line = line.map_err(|error| E::from(JsonlError::Io(error)))?;
+    loop {
+        // Ordinary records reuse the input allocation; do not pin an exceptional large line.
+        if line.capacity() > 16 * 1024 {
+            line = String::new();
+        } else {
+            line.clear();
+        }
+        if reader.read_line(&mut line).map_err(|error| E::from(JsonlError::Io(error)))? == 0 {
+            break;
+        }
+        line_number += 1;
         let text = line.trim();
         if text.is_empty() {
             continue;

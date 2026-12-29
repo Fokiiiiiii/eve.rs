@@ -5,6 +5,7 @@
 //! `doc` the whole record. A build is loaded in one transaction, replacing the
 //! tables of the previous load, and recorded in `sde."_build"`.
 
+use std::fmt::Write as _;
 use std::io::Write;
 
 use postgres::Client;
@@ -168,13 +169,13 @@ fn load_selected(
         let mut line = String::new();
         let count = jsonl::for_each_record::<LoadError>(&file.path, |ordinal, record: Value| {
             let key = jsonl::key_of(&record).ok_or(JsonlError::MissingKey { line: ordinal })?;
-            if !seen.insert(key.clone()) {
+            line.clear();
+            write!(&mut line, "{ordinal}\t").expect("writing to String cannot fail");
+            copy_escape(&key, &mut line);
+            if !seen.insert(key.into_boxed_str()) {
+                let key = jsonl::key_of(&record).expect("the record's key was validated");
                 return Err(LoadError::DuplicateKey { table: file.table.clone(), key });
             }
-            line.clear();
-            line.push_str(&ordinal.to_string());
-            line.push('\t');
-            copy_escape(&key, &mut line);
             line.push('\t');
             copy_escape(&record.to_string(), &mut line);
             line.push('\n');

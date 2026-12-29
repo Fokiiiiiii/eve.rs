@@ -17,14 +17,64 @@ public sealed class MultipleTrainingSlotExpiry(
 
     public sealed record AccountJob(long AccountId, long ExpiryFileTime = 0);
 
-    /// <summary>Registers the job kind with the scheduler; the Host calls it once at composition.</summary>
-    public void Register() => scheduler.Register(JobKind, (job, token) =>
+    private sealed class AccountGate
     {
-        var payload = job.Payload<AccountJob>()!;
-        return payload.ExpiryFileTime > 0
-            ? PauseOverLimitAtAsync(payload.AccountId, payload.ExpiryFileTime, token)
-            : PauseOverLimitAsync(payload.AccountId, token);
-    });
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int References { get; set; }
+    }
+
+    private readonly Dictionary<long, AccountGate> _accountGates = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(long AccountId, long Boundary), byte> _announcedExpiries = new();
+
+    /// <summary>Registers the job kind with the scheduler; the Host calls it once at composition.</summary>
+    public void Register()
+    {
+        if (savedSlotExpiries is not null)
+            training.ReconcileTrainingSlotsAsync = ReconcileAccountAsync;
+        scheduler.Register(JobKind, (job, token) =>
+        {
+            var payload = job.Payload<AccountJob>()!;
+            return payload.ExpiryFileTime > 0
+                ? PauseOverLimitAtAsync(payload.AccountId, payload.ExpiryFileTime, token)
+                : PauseOverLimitAsync(payload.AccountId, token);
+        });
+    }
+
+    private async Task WithAccountGateAsync(long accountId, Func<Task> action, CancellationToken token)
+    {
+        AccountGate gate;
+        lock (_accountGates)
+        {
+            if (!_accountGates.TryGetValue(accountId, out gate!))
+                _accountGates.Add(accountId, gate = new AccountGate());
+            gate.References++;
+        }
+        try
+        {
+            await gate.Semaphore.WaitAsync(token);
+            try { await action(); }
+            finally { gate.Semaphore.Release(); }
+        }
+        finally
+        {
+            lock (_accountGates)
+                if (--gate.References == 0)
+                {
+                    _accountGates.Remove(accountId);
+                    gate.Semaphore.Dispose();
+                }
+        }
+    }
+
+    private Task ReconcileAccountAsync(long accountId, long throughFileTime, CancellationToken token) =>
+        WithAccountGateAsync(accountId, async () =>
+        {
+            var slots = await savedSlotExpiries!(accountId, token);
+            foreach (var boundary in slots.Where(slot => slot.AccountId == accountId && slot.EndsAt.ToFileTime() <= throughFileTime)
+                .Select(slot => slot.EndsAt.ToFileTime()).Distinct().Order())
+                if (await PauseOverLimitCoreAsync(accountId, boundary, token, announceNoChange: false))
+                    _announcedExpiries[(accountId, boundary)] = 0;
+        }, token);
 
     /// <summary>Schedules the expiry of a slot granted in the caller's transaction, so the grant and its job commit together.</summary>
     public Task ScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, DateTimeOffset endsAt, CancellationToken cancellationToken)
@@ -73,17 +123,25 @@ public sealed class MultipleTrainingSlotExpiry(
     public async Task PauseOverLimitAsync(long accountId, CancellationToken cancellationToken)
         => await PauseOverLimitAsync(accountId, null, cancellationToken);
 
-    private async Task PauseOverLimitAtAsync(long accountId, long expiryFileTime, CancellationToken cancellationToken)
-        => await PauseOverLimitAsync(accountId, expiryFileTime, cancellationToken);
+    private Task PauseOverLimitAtAsync(long accountId, long expiryFileTime, CancellationToken cancellationToken) =>
+        WithAccountGateAsync(accountId, async () =>
+        {
+            var alreadyAnnounced = _announcedExpiries.ContainsKey((accountId, expiryFileTime));
+            await PauseOverLimitCoreAsync(accountId, expiryFileTime, cancellationToken, !alreadyAnnounced);
+            if (alreadyAnnounced) _announcedExpiries.TryRemove((accountId, expiryFileTime), out _);
+        }, cancellationToken);
 
-    private async Task PauseOverLimitAsync(long accountId, long? expiryFileTime, CancellationToken cancellationToken)
+    private Task PauseOverLimitAsync(long accountId, long? expiryFileTime, CancellationToken cancellationToken) =>
+        WithAccountGateAsync(accountId, () => PauseOverLimitCoreAsync(accountId, expiryFileTime, cancellationToken), cancellationToken);
+
+    private async Task<bool> PauseOverLimitCoreAsync(long accountId, long? expiryFileTime, CancellationToken cancellationToken, bool announceNoChange = true)
     {
         var characters = await accountCharacters(accountId, cancellationToken);
         var historicalBoundary = savedSlotExpiries is null ? null : expiryFileTime;
         var savedSlots = historicalBoundary is null ? [] : await savedSlotExpiries!(accountId, cancellationToken);
         if (historicalBoundary is { } boundary && !savedSlots.Any(slot =>
                 slot.AccountId == accountId && slot.EndsAt.ToFileTime() == boundary))
-            return; // a previous slot expiry was extended and its scheduled job is now stale
+            return false; // a previous slot expiry was extended and its scheduled job is now stale
 
         var allowed = historicalBoundary is { } boundaryAt
             ? 1 + savedSlots.Count(slot => slot.AccountId == accountId && slot.EndsAt.ToFileTime() > boundaryAt)
@@ -91,21 +149,19 @@ public sealed class MultipleTrainingSlotExpiry(
         var running = new List<(long CharacterId, long Points)>();
         foreach (var characterId in characters)
         {
-            var view = historicalBoundary is { } viewAt
-                ? await training.ViewAtAsync(characterId, accountId, viewAt, cancellationToken)
-                : await training.ViewAsync(characterId, accountId, cancellationToken);
+            var view = await training.ViewAtAsync(characterId, accountId,
+                historicalBoundary ?? training.Now, cancellationToken);
             if (view.State.Running && !(view.State.ActiveStart > historicalBoundary))
                 running.Add((characterId, view.TotalPoints));
         }
 
         var told = false;
+        var paused = false;
         foreach (var (characterId, _) in running.OrderBy(r => r.Points).ThenBy(r => r.CharacterId).Take(Math.Max(0, running.Count - allowed)))
         {
-            TrainingUpdate? stopped;
-            if (historicalBoundary is { } abortAt)
-                stopped = await training.AbortAtAsync(characterId, accountId, abortAt, cancellationToken);
-            else
-                stopped = await training.AbortAsync(characterId, accountId, cancellationToken);
+            var stopped = await training.AbortAtAsync(characterId, accountId,
+                historicalBoundary ?? training.Now, cancellationToken, reconcileSlots: false);
+            if (stopped is not null) paused = true;
             if (stopped is { } update && sessions.Of(characterId) is { } session)
             {
                 // The paused character hears the stop and every client of the account refreshes its available queue count.
@@ -114,7 +170,8 @@ public sealed class MultipleTrainingSlotExpiry(
             }
         }
 
-        if (!told)
+        if (!told && (announceNoChange || paused))
             announcer.AnnounceExtraSlotsChanged(accountId);
+        return paused;
     }
 }

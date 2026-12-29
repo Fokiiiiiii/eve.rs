@@ -1302,18 +1302,26 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
         return bills;
     }
 
-    public async Task<bool> PayCorporationBillAsync(long billId,long corporationId,long paidByOwnerId,int accountKey,long paidAtMs,CancellationToken token = default)
+    public async Task<bool> PayCorporationBillAsync(long billId,long corporationId,long paidByOwnerId,int accountKey,long paidAtMs,CancellationToken token = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? authorize = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? payOtherBill = null)
     {
         if (billId <= 0 || corporationId <= 0 || paidByOwnerId <= 0 || accountKey is < 1000 or > 1006 || paidAtMs < 0)
             return false;
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var transaction = await connection.BeginTransactionAsync(token);
+        if (authorize is not null) await authorize(connection, transaction, token);
         await using var command = Command(connection,transaction,$"SELECT bill_id,bill_type_id,amount_isk,interest,debtor_id,creditor_id,due_filetime,external_id,external_id2,war_id,paid,paid_filetime,paid_by_owner_id,operation_key FROM {_schema}.corporation_bills WHERE bill_id=$1 AND debtor_id=$2 AND NOT paid AND processing_status IS NULL FOR UPDATE",billId,corporationId);
         CorporationBill bill;
         await using (var reader = await command.ExecuteReaderAsync(token))
         {
             if (!await reader.ReadAsync(token))
-                return false;
+            {
+                await reader.CloseAsync();
+                if (payOtherBill is null || !await payOtherBill(connection, transaction, token)) return false;
+                await transaction.CommitAsync(token);
+                return true;
+            }
             bill = ReadCorporationBill(reader);
         }
         if (bill.BillTypeId == WarDeclarationBillTypeId && WarBillPayable is { } payable &&

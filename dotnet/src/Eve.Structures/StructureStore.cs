@@ -254,6 +254,17 @@ public sealed partial class StructureStore
         return list;
     }
 
+    public async Task<IReadOnlyDictionary<long, long>> ReadVersionsAsync(long[] structureIds, CancellationToken cancellationToken = default)
+    {
+        if (structureIds.Length == 0) return new Dictionary<long, long>();
+        await using var command = _source.CreateCommand(Q("SELECT structure_id, version FROM {schema}.structures WHERE structure_id = ANY($1) AND destroyed_ms = 0"));
+        command.Parameters.AddWithValue(structureIds);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var versions = new Dictionary<long, long>();
+        while (await reader.ReadAsync(cancellationToken)) versions.Add(reader.GetInt64(0), reader.GetInt64(1));
+        return versions;
+    }
+
     public async Task<JsonObject> ReadMapInSystemAsync(int solarSystemId, CancellationToken cancellationToken)
     {
         await using var command = _source.CreateCommand(Q("""
@@ -491,9 +502,28 @@ public sealed partial class StructureStore
     public Task<JsonObject> ReadActiveLegacyTableAsync(CancellationToken cancellationToken = default) =>
         ReadLegacyTableAsync(includeGone: false, cancellationToken);
 
-    private async Task<JsonObject> ReadLegacyTableAsync(bool includeGone, CancellationToken cancellationToken)
+    public Task<JsonObject> ReadLegacyInSystemAsync(int solarSystemId, CancellationToken cancellationToken = default) =>
+        ReadLegacyTableAsync(includeGone: false, cancellationToken, solarSystemId: solarSystemId);
+
+    public Task<JsonObject> ReadLegacyByIdsAsync(long[] structureIds, CancellationToken cancellationToken = default) =>
+        structureIds.Length == 0 ? Task.FromResult(new JsonObject())
+        : ReadLegacyTableAsync(includeGone: false, cancellationToken, structureIds: structureIds);
+
+    public async Task<(JsonObject Rows, IReadOnlyDictionary<long, long> Versions)> ReadLegacyByIdsWithVersionsAsync(
+        long[] structureIds, CancellationToken cancellationToken = default)
+    {
+        var versions = new Dictionary<long, long>();
+        var rows = structureIds.Length == 0 ? new JsonObject()
+            : await ReadLegacyTableAsync(includeGone: false, cancellationToken, structureIds: structureIds, versions: versions);
+        return (rows, versions);
+    }
+
+    private async Task<JsonObject> ReadLegacyTableAsync(bool includeGone, CancellationToken cancellationToken,
+        int? solarSystemId = null, long[]? structureIds = null, Dictionary<long, long>? versions = null)
     {
         var where = includeGone ? "" : "WHERE s.destroyed_ms = 0";
+        if (solarSystemId is not null) where += " AND s.solar_system_id = $1";
+        else if (structureIds is not null) where += " AND s.structure_id = ANY($1)";
         await using var command = _source.CreateCommand(Q($$"""
             SELECT {{Columns}},
                    (SELECT jsonb_object_agg(v.service_id, v.state)::text FROM {schema}.structure_services v
@@ -502,12 +532,15 @@ public sealed partial class StructureStore
             {{where}}
             ORDER BY s.structure_id
             """));
+        if (solarSystemId is { } system) command.Parameters.AddWithValue(system);
+        else if (structureIds is not null) command.Parameters.AddWithValue(structureIds);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var servicesColumn = reader.GetOrdinal("service_states_json");
         var table = new JsonObject();
         while (await reader.ReadAsync(cancellationToken))
         {
             var record = Read(reader);
+            versions?.Add(record.Snapshot.StructureId, record.Version);
             Dictionary<int, int> services = reader.IsDBNull(servicesColumn) ? []
                 : System.Text.Json.JsonSerializer.Deserialize<Dictionary<int, int>>(reader.GetString(servicesColumn))!;
             table[record.Snapshot.StructureId.ToString(CultureInfo.InvariantCulture)] = ToLegacy(record, services);

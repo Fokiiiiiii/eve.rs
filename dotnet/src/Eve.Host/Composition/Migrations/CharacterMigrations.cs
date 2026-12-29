@@ -71,6 +71,7 @@ internal sealed partial class CharacterServicesComposition
         await PgModuleStateStore.MigrateAsync(source, fittingSchema);
         spaceSchema = Env("EVE_SPACE_SCHEMA", PgSpaceItemStore.DefaultSchema);
         await PgSpaceItemStore.MigrateAsync(source, spaceSchema);
+        await new PgShipcasterStore(source, spaceSchema).RecoverUnfinishedStarterJumpsAsync();
         await PgShipConfigurationStore.MigrateAsync(source, spaceSchema);
         await NeedlejackActivation.MigrateAsync(source, spaceSchema);
     }

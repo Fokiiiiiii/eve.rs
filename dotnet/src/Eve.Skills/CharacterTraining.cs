@@ -94,6 +94,8 @@ public sealed class CharacterTraining(
 
     public TrainingSettings Settings => settings;
 
+    public Func<long, long, CancellationToken, Task>? ReconcileTrainingSlotsAsync { get; set; }
+
     /// <summary>Raised after levels finish (and are kept) outside a call of the character's own; a handler that fails does not fail the call that settled.</summary>
     public event Func<TrainingUpdate, Task>? Settled;
 
@@ -183,7 +185,7 @@ public sealed class CharacterTraining(
     /// <summary>What the queue and skills were at a saved time boundary, settling completed levels only through that time.</summary>
     public async Task<TrainingView> ViewAtAsync(long characterId, long accountId, long atFileTime, CancellationToken cancellationToken = default)
     {
-        await SettleAtFileTimeAsync(characterId, accountId, int.MaxValue, atFileTime, atFileTime, cancellationToken);
+        await SettleAtFileTimeAsync(characterId, accountId, int.MaxValue, atFileTime, atFileTime, cancellationToken, reconcileSlots: false);
         return BuildView(characterId, accountId, await store.LoadAsync(characterId, cancellationToken),
             await SkillsOfAsync(characterId, cancellationToken), atFileTime);
     }
@@ -537,8 +539,10 @@ public sealed class CharacterTraining(
         }
     }
 
-    private async Task<TrainingUpdate?> SettleAtFileTimeAsync(long characterId, long accountId, int maxFinished, long atFileTime, long bonusAtFileTime, CancellationToken cancellationToken)
+    private async Task<TrainingUpdate?> SettleAtFileTimeAsync(long characterId, long accountId, int maxFinished, long atFileTime, long bonusAtFileTime, CancellationToken cancellationToken, bool reconcileSlots = true)
     {
+        if (reconcileSlots && accountId > 0 && ReconcileTrainingSlotsAsync is { } reconcile)
+            await reconcile(accountId, atFileTime, cancellationToken);
         var gate = AcquireSettleGate(characterId);
         try
         {
@@ -766,6 +770,8 @@ public sealed class CharacterTraining(
         long characterId, long accountId, IReadOnlyList<QueueEntry> entries, bool activate, IReadOnlyList<long> accountCharacters,
         CancellationToken cancellationToken = default, bool isAlphaClone = false, int raceId = 0, QueueEditSnapshot? edit = null)
     {
+        if (accountId > 0 && ReconcileTrainingSlotsAsync is { } reconcile)
+            await reconcile(accountId, Now, cancellationToken);
         var updates = new List<TrainingUpdate>();
         SaveOutcome outcome;
         await using (var connection = await source.OpenConnectionAsync(cancellationToken))
@@ -908,9 +914,9 @@ public sealed class CharacterTraining(
         AbortAtAsync(characterId, accountId, Now, cancellationToken);
 
     /// <summary>Stops a queue at a historical boundary, retaining only the skill points earned by that instant.</summary>
-    public async Task<TrainingUpdate?> AbortAtAsync(long characterId, long accountId, long atFileTime, CancellationToken cancellationToken = default)
+    public async Task<TrainingUpdate?> AbortAtAsync(long characterId, long accountId, long atFileTime, CancellationToken cancellationToken = default, bool reconcileSlots = true)
     {
-        await SettleAtFileTimeAsync(characterId, accountId, int.MaxValue, atFileTime, atFileTime, cancellationToken);
+        await SettleAtFileTimeAsync(characterId, accountId, int.MaxValue, atFileTime, atFileTime, cancellationToken, reconcileSlots);
 
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);

@@ -201,8 +201,8 @@ public sealed partial class PlanetMgrService
                 await spaceItems.RemoveAsync(connection, transaction, item.Id, token);
             await SaveOrbitalSiteAsync(connection, transaction, site with { Destroyed = true, Condition = null }, token);
             await using var cleanup = new NpgsqlCommand($"""
-                DELETE FROM {store.Schema}.customs_offices WHERE office_id = $1;
-                DELETE FROM {store.Schema}.orbital_states WHERE item_id = $1;
+                WITH office AS (DELETE FROM {store.Schema}.customs_offices WHERE office_id = $1)
+                DELETE FROM {store.Schema}.orbital_states WHERE item_id = $1
                 """, connection, transaction);
             cleanup.Parameters.AddWithValue(item.Id);
             await cleanup.ExecuteNonQueryAsync(token);

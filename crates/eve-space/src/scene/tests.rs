@@ -91,6 +91,85 @@ fn scene() -> Scene {
 }
 
 #[test]
+fn stationary_snapshot_settlement_matches_per_pilot_order() {
+    use std::time::Instant;
+
+    fn make_scene(count: i64) -> Scene {
+        let mut scene = Scene::new(system());
+        for offset in 0..count {
+            let mut ship = spec();
+            ship.ship_id += offset;
+            ship.character_id += offset;
+            ship.owner_id = ship.character_id;
+            scene
+                .enter_in_space(
+                    offset as u64 + 1,
+                    ship,
+                    [-1_000_000_000.0 + offset as f64 * 30_000.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    NOON,
+                )
+                .unwrap();
+        }
+        scene
+    }
+
+    for count in [2, 8, 16, 32, 64] {
+        let mut original = make_scene(count);
+        let mut optimized = make_scene(count);
+        let start = Instant::now();
+        for _ in 0..3 {
+            for session in original.pilots.keys().copied().collect::<Vec<_>>() {
+                original.settle_pilot(session, NOON);
+            }
+        }
+        let old = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..3 {
+            optimized.settle_snapshot(NOON);
+        }
+        let new = start.elapsed();
+        let old_balls = original.deployment_balls(NOON);
+        let new_balls = optimized.deployment_balls(NOON);
+        assert_eq!(old_balls, new_balls);
+        let scene = crate::link::SceneKey::solar_system(system().id);
+        let old_wire =
+            crate::link::Message::GetDeploymentBallsReply { request_id: 1, scene, outcome: Ok(old_balls) }
+                .encode();
+        let new_wire =
+            crate::link::Message::GetDeploymentBallsReply { request_id: 1, scene, outcome: Ok(new_balls) }
+                .encode();
+        assert_eq!(old_wire, new_wire);
+        assert_eq!(
+            original.abyssal_deployment_snapshot(1, NOON),
+            optimized.abyssal_deployment_snapshot(1, NOON)
+        );
+        assert_eq!(format!("{:?}", original.backlog), format!("{:?}", optimized.backlog));
+        eprintln!("snapshot settlement: original {old:?}, optimized {new:?} ({count} ships, 3 runs)");
+    }
+    for contact in [false, true] {
+        let mut original = make_scene(2);
+        let mut optimized = make_scene(2);
+        for scene in [&mut original, &mut optimized] {
+            if contact {
+                scene.pilots.get_mut(&2).unwrap().ship.position = scene.pilots[&1].ship.position;
+            } else {
+                scene.pilots.get_mut(&1).unwrap().ship.velocity = Vec3::new(10.0, 0.0, 0.0);
+            }
+        }
+        let now = if contact { NOON } else { NOON + TICKS_PER_SECOND };
+        for session in original.pilots.keys().copied().collect::<Vec<_>>() {
+            original.settle_pilot(session, now);
+        }
+        optimized.settle_snapshot(now);
+        for session in 1..=2 {
+            assert_eq!(original.pilots[&session].ship, optimized.pilots[&session].ship);
+        }
+        assert_eq!(format!("{:?}", original.backlog), format!("{:?}", optimized.backlog));
+    }
+}
+
+#[test]
 fn eject_refreshes_the_abandoned_ball_for_the_former_pilot_and_observers() {
     let mut scene = Scene::new(system());
     let hull = spec();
@@ -755,8 +834,21 @@ fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
 
 #[test]
 fn ships_cannot_pass_through_each_other_in_one_settlement() {
+    check_crossing_ships(false);
+    check_crossing_ships(true);
+}
+
+fn check_crossing_ships(unrelated_command: bool) {
     let mut scene = scene();
     let other = add_other_ship(&mut scene);
+    let distant = other + 1;
+    let mut distant_spec = spec();
+    distant_spec.ship_id += 2;
+    distant_spec.character_id += 2;
+    distant_spec.owner_id += 2;
+    distant_spec.modules[0].item_id += 2;
+    scene.undock(distant, distant_spec, STATION, NOON).unwrap();
+    scene.pilots.get_mut(&distant).unwrap().ship.position = Vec3::new(0.0, 1.0e6, 0.0);
     {
         let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
         ship.position = Vec3::new(-100.0, 0.0, 0.0);
@@ -776,7 +868,11 @@ fn ships_cannot_pass_through_each_other_in_one_settlement() {
     motion::advance(&mut unchecked_a, 1.0, None);
     motion::advance(&mut unchecked_b, 1.0, None);
     assert!(unchecked_a.position.x > unchecked_b.position.x);
-    scene.settle_all(NOON + seconds(1));
+    let at = NOON + seconds(1);
+    if unrelated_command {
+        scene.command(distant, Command::SetSpeedFraction(0.5), at);
+    }
+    scene.settle_all(at);
 
     let a = &scene.pilots[&SESSION].ship;
     let b = &scene.pilots[&other].ship;

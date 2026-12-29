@@ -291,15 +291,15 @@ public sealed partial class SpaceSessions
                             Kind: SpaceItemKind.ActiveShip), cancellationToken).ConfigureAwait(false);
                     }
 
-                    if (Events is { } events && lost.Character is { } character)
+                    if (lost.Character is { } character)
                     {
-                        await events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
+                        await PublishShipKillmailAsync(connection, transaction,
                             new ShipKillmailEvent(
                                 character.Id, character.CorporationId, character.AllianceId ?? 0, character.FactionId ?? 0,
                                 lost.Ship.Id, lost.Ship.TypeId, abandoned.SolarSystemId, _nowUnixMs(), damageTaken,
                                 destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
                                 VictimWarFactionId: abandoned.OwnerWarFactionId, BountySharers: bountySharers),
-                            $"ship:{lost.Ship.Id}", cancellationToken).ConfigureAwait(false);
+                            cancellationToken).ConfigureAwait(false);
                     }
                 };
             }
@@ -636,16 +636,15 @@ public sealed partial class SpaceSessions
                               loss.Cause == ShipLossCause.Player && loss.KillerCharacterId != loss.CharacterId)
                               await recordLoss(connection, transaction, loss, innerToken);
 
-                          if (Events is { } events)
-                              await events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
-                                  new ShipKillmailEvent(
-                                      lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
-                                      lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId,
-                                      pilot.SolarSystemId, _nowUnixMs(), killmailDamageTaken,
-                                      destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
-                                      VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers,
-                                      SelfDestructed: loss.Cause == ShipLossCause.SelfDestruct && destroyed.KillerShipId == 0),
-                                  $"ship:{lost.Ship.Id}", innerToken);
+                          await PublishShipKillmailAsync(connection, transaction,
+                              new ShipKillmailEvent(
+                                  lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
+                                  lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId,
+                                  pilot.SolarSystemId, _nowUnixMs(), killmailDamageTaken,
+                                  destroyed.KillerShipId, killmailAttackers, lost.KillmailItems,
+                                  VictimWarFactionId: WarFactionOf(pilot.Session), BountySharers: bountySharers,
+                                  SelfDestructed: loss.Cause == ShipLossCause.SelfDestruct && destroyed.KillerShipId == 0),
+                              innerToken);
                       }),
                 result => result is not null,
                 async (result, token) =>
@@ -903,8 +902,8 @@ public sealed partial class SpaceSessions
                             killedAt + (long)SpaceContainers.CanLifetime.TotalMilliseconds), token);
                     }
                 }
-                if (Events is { } events)
-                    await events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
+                if (Events is not null)
+                    await PublishShipKillmailAsync(connection, transaction,
                         new ShipKillmailEvent(
                             lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
                             lost.Character.FactionId ?? 0, lost.Capsule.Id, lost.Capsule.TypeId,
@@ -912,7 +911,7 @@ public sealed partial class SpaceSessions
                             lost.Implants.Select(implant => new ShipDeathItem(
                                 implant.TypeId, PilotAugmentations.ImplantFlag, true, 0, 1, [])).ToArray(),
                             BountySharers: bountySharers, SelfDestructed: selfDestructed),
-                        $"ship:{lost.Capsule.Id}", token);
+                        token);
             });
     }
 

@@ -346,15 +346,16 @@ public sealed class PgShipcasterStore
         int destinationSolarSystemId,
         long destinationLandingPadId,
         long claimedAtMs,
+        Guid claimId,
         CancellationToken cancellationToken = default)
     {
-        if (characterId <= 0 || launcherId <= 0 || destinationSolarSystemId <= 0 || destinationLandingPadId <= 0)
+        if (characterId <= 0 || launcherId <= 0 || destinationSolarSystemId <= 0 || destinationLandingPadId <= 0 || claimId == Guid.Empty)
             return false;
         await using var command = _source.CreateCommand($"""
             INSERT INTO {_schema}.shipcaster_starter_jumps
                 (character_id, launcher_item_id, destination_solar_system_id, destination_landing_pad_id,
-                 state, claimed_at_ms, used_at_ms)
-            VALUES ($1, $2, $3, $4, 0, $5, NULL)
+                 state, claimed_at_ms, used_at_ms, claim_id)
+            VALUES ($1, $2, $3, $4, 0, $5, NULL, $6)
             ON CONFLICT (character_id) DO NOTHING
             RETURNING character_id
             """);
@@ -363,35 +364,45 @@ public sealed class PgShipcasterStore
         command.Parameters.AddWithValue(destinationSolarSystemId);
         command.Parameters.AddWithValue(destinationLandingPadId);
         command.Parameters.AddWithValue(claimedAtMs);
+        command.Parameters.AddWithValue(claimId);
         return await command.ExecuteScalarAsync(cancellationToken) is not null;
     }
 
-    public async Task<bool> CompleteStarterJumpAsync(long characterId, long usedAtMs, CancellationToken cancellationToken = default)
+    public async Task<bool> CompleteStarterJumpAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, Guid claimId, long usedAtMs, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"""
+        await using var command = new NpgsqlCommand($"""
             UPDATE {_schema}.shipcaster_starter_jumps
             SET state = 1, used_at_ms = $2
-            WHERE character_id = $1 AND state = 0
-            """);
+            WHERE character_id = $1 AND state = 0 AND claim_id = $3
+            """, connection, transaction);
         command.Parameters.AddWithValue(characterId);
         command.Parameters.AddWithValue(usedAtMs);
+        command.Parameters.AddWithValue(claimId);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
-    public async Task ReleaseStarterJumpAsync(long characterId, CancellationToken cancellationToken = default)
+    public async Task RecoverUnfinishedStarterJumpsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"DELETE FROM {_schema}.shipcaster_starter_jumps WHERE state = 0");
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task ReleaseStarterJumpAsync(long characterId, Guid claimId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"""
             DELETE FROM {_schema}.shipcaster_starter_jumps
-            WHERE character_id = $1 AND state = 0
+            WHERE character_id = $1 AND state = 0 AND claim_id = $2
             """);
         command.Parameters.AddWithValue(characterId);
+        command.Parameters.AddWithValue(claimId);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<bool> StarterUsedAsync(long characterId, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand($"""
-            SELECT EXISTS (SELECT 1 FROM {_schema}.shipcaster_starter_jumps WHERE character_id = $1)
+            SELECT EXISTS (SELECT 1 FROM {_schema}.shipcaster_starter_jumps WHERE character_id = $1 AND state = 1)
             """);
         command.Parameters.AddWithValue(characterId);
         return (bool)(await command.ExecuteScalarAsync(cancellationToken) ?? false);

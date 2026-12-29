@@ -5,9 +5,7 @@ use crate::modules::WARP_SCRAMBLE_STATUS;
 impl Scene {
     /// The live balls the client's `GetBallsAndItems` can include in structure placement, plus the warp-in points it derives from celestials.
     pub(crate) fn deployment_balls(&mut self, now: i64) -> Vec<DeploymentBall> {
-        for resident in self.pilots.keys().copied().collect::<Vec<_>>() {
-            self.settle_pilot(resident, now);
-        }
+        self.settle_snapshot(now);
         let mut balls = BTreeMap::new();
         let mut add = |id: i64, type_id: i32, position: Vec3, radius: f64, warp_in_point: bool| {
             if id > 0
@@ -91,9 +89,7 @@ impl Scene {
         session: SessionId,
         now: i64,
     ) -> Option<AbyssalDeploymentSnapshot> {
-        for resident in self.pilots.keys().copied().collect::<Vec<_>>() {
-            self.settle_pilot(resident, now);
-        }
+        self.settle_snapshot(now);
         let own = self.pilots.get(&session)?;
         let origin = own.ship.position;
         let ship_id = own.ship.spec.ship_id;

@@ -83,7 +83,9 @@ public sealed class Harness : IAsyncDisposable
         IReadOnlyList<Eve.Services.ICharacterEntryHook>? entryHooks,
         SolarSystemCatalog? systems,
         int populationCapacity,
-        Func<PgCharacterStore, long, CancellationToken, Task<Character?>>? readCharacterById)
+        Func<PgCharacterStore, long, CancellationToken, Task<Character?>>? readCharacterById,
+        bool includeSkillsBeforeHooks,
+        Action<long, bool, IReadOnlyList<(long CharacterId, ClientSession Session)>>? presenceChanged)
     {
         Source = source;
         _characterSchema = $"cs_test_{suffix}";
@@ -108,15 +110,16 @@ public sealed class Harness : IAsyncDisposable
         Accounts = new InMemoryAccountDirectory(new AccountOptions());
         Online = new OnlineCharacters();
         Training = new CharacterTraining(source, Skills, SkillStore, new PgTrainingStore(source, _skillsSchema), new TrainingSettings(), () => TrainingClockUnixMs);
-        Sessions = new CharacterSessions();
+        Sessions = new CharacterSessions(presenceChanged);
         Population = systems is null ? null : new SystemPopulation(Sessions, systems, populationCapacity);
         Announcer = new TrainingAnnouncer(Training, Skills, Sessions, null, () => ClockUnixMs, schedule: false);
         Service = new CharUnboundMgrService(
             Accounts, Characters, Items, Training, Wallets,
             new CharacterCreation(source, Characters, Items, SkillStore, Skills, Wallets, new StartingWallet(), Catalog, new PgModuleStateStore(source, _fittingSchema), newCharacterExperienceEnabled),
             Catalog, Online,
-            entryHooks ?? [new SkillsLoginHook(Training, Skills, Sessions, Announcer, () => ClockUnixMs),
-                new Eve.Services.Corporations.CorporationLoginHook(Corporations, Characters)],
+            entryHooks is null ? [new SkillsLoginHook(Training, Skills, Sessions, Announcer, () => ClockUnixMs),
+                new Eve.Services.Corporations.CorporationLoginHook(Corporations, Characters)]
+                : includeSkillsBeforeHooks ? [new SkillsLoginHook(Training, Skills, Sessions, Announcer, () => ClockUnixMs), .. entryHooks] : entryHooks,
             new Random(7), newCharacterExperienceEnabled,
             securityStatusOf: (_, _) => Task.FromResult(securityStatus),
             population: Population,
@@ -185,13 +188,15 @@ public sealed class Harness : IAsyncDisposable
         IReadOnlyList<Eve.Services.ICharacterEntryHook>? entryHooks = null,
         SolarSystemCatalog? systems = null,
         int populationCapacity = SystemPopulation.DefaultCapacity,
-        Func<PgCharacterStore, long, CancellationToken, Task<Character?>>? readCharacterById = null)
+        Func<PgCharacterStore, long, CancellationToken, Task<Character?>>? readCharacterById = null,
+        bool includeSkillsBeforeHooks = false,
+        Action<long, bool, IReadOnlyList<(long CharacterId, ClientSession Session)>>? presenceChanged = null)
     {
         CharacterNames.EnsureUnicodeSupport();
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url!));
         var harness = new Harness(
             source, Guid.NewGuid().ToString("N")[..12], newCharacterExperienceEnabled, securityStatus, entryHooks, systems, populationCapacity,
-            readCharacterById);
+            readCharacterById, includeSkillsBeforeHooks, presenceChanged);
         await PgCharacterStore.MigrateAsync(source, harness._characterSchema);
         await PgItemStore.MigrateAsync(source, harness._inventorySchema);
         await PgSkillStore.MigrateAsync(source, harness._skillsSchema);

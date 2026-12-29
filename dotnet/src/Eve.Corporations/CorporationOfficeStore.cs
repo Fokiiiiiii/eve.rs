@@ -240,10 +240,12 @@ public sealed class CorporationOfficeStore
 
     public async Task SetAutomaticPaySettingsAsync(
         IReadOnlyDictionary<long, CorporationBillAutomaticPaySettings> settings,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? authorize = null)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (authorize is not null) await authorize(connection, transaction, cancellationToken);
         foreach (var (ownerId, value) in settings)
         {
             if (ownerId <= 0) throw new ArgumentOutOfRangeException(nameof(settings));
@@ -272,11 +274,13 @@ public sealed class CorporationOfficeStore
         long paidByOwnerId,
         long nowMs,
         Func<NpgsqlConnection, NpgsqlTransaction, CorporationOfficeRentBill, Task> settle,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task>? authorize = null)
     {
         ArgumentNullException.ThrowIfNull(settle);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (authorize is not null) await authorize(connection, transaction, cancellationToken);
         await using var billCommand = Command(connection, transaction, $"""
             SELECT bill_id,office_id,corporation_id,station_id,amount_isk,issued_at_ms,due_at_ms,status,
                    paid_at_ms,paid_by_owner_id,creditor_id

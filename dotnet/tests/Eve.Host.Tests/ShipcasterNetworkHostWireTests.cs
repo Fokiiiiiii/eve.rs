@@ -103,6 +103,15 @@ public partial class HostServerTests
                 persistedCharacter?.SolarSystemId == fixture.DestinationSystemId &&
                 persistedShip?.LocationId == fixture.DestinationSystemId;
         });
+
+        fixture.Simulation.Deliver(new SimJumped((ulong)fixture.Session(0).SessionId, fixture.DestinationSystemId,
+            0, fixture.OriginSystemId, 0));
+        await WaitUntilAsync(async () =>
+            fixture.Rig.Space.SolarSystemOf(fixture.Session(0)) == fixture.OriginSystemId &&
+            (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))?.SolarSystemId == fixture.OriginSystemId);
+        await CallTravelAsync(front, open, 3, "shipcasterTravelMgr", "CmdJumpThroughShipcaster",
+            new PyLong(TestShipcasterLauncherId), new PyInt(fixture.DestinationSystemId), new PyLong(TestShipcasterLandingPadId));
+        Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
     }
 
     [PgFact]
@@ -242,6 +251,89 @@ public partial class HostServerTests
     }
 
     [PgFact]
+    public async Task Starter_claim_recovery_releases_only_unfinished_travel()
+    {
+        await using var fixture = await ShipcasterFixture.CreateAsync();
+        await fixture.PublishAsync();
+        var character = fixture.CharacterId;
+        var claimId = Guid.NewGuid();
+        Assert.True(await fixture.Store.ClaimStarterJumpAsync(character, TestStarterShipcasterId,
+            fixture.DestinationSystemId, TestStarterLandingPadId, fixture.Rig.Now, claimId));
+        Assert.False(await fixture.Store.StarterUsedAsync(character));
+        Assert.False(await fixture.Store.HasUnusedStarterAtAsync(character, fixture.OriginSystemId));
+
+        await fixture.Store.RecoverUnfinishedStarterJumpsAsync();
+        Assert.True(await fixture.Store.HasUnusedStarterAtAsync(character, fixture.OriginSystemId));
+        var oldClaimId = claimId;
+        claimId = Guid.NewGuid();
+        Assert.True(await fixture.Store.ClaimStarterJumpAsync(character, TestStarterShipcasterId,
+            fixture.DestinationSystemId, TestStarterLandingPadId, fixture.Rig.Now, claimId));
+        await fixture.Store.ReleaseStarterJumpAsync(character, oldClaimId);
+        Assert.False(await fixture.Store.HasUnusedStarterAtAsync(character, fixture.OriginSystemId));
+        await using (var connection = await fixture.Rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.False(await fixture.Store.CompleteStarterJumpAsync(connection, transaction, character, oldClaimId, fixture.Rig.Now));
+            Assert.True(await fixture.Store.CompleteStarterJumpAsync(connection, transaction, character, claimId, fixture.Rig.Now));
+            await transaction.RollbackAsync();
+        }
+        Assert.False(await fixture.Store.StarterUsedAsync(character));
+        await fixture.Store.RecoverUnfinishedStarterJumpsAsync();
+        Assert.True(await fixture.Store.HasUnusedStarterAtAsync(character, fixture.OriginSystemId));
+        claimId = Guid.NewGuid();
+        Assert.True(await fixture.Store.ClaimStarterJumpAsync(character, TestStarterShipcasterId,
+            fixture.DestinationSystemId, TestStarterLandingPadId, fixture.Rig.Now, claimId));
+        await using (var connection = await fixture.Rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await fixture.Store.CompleteStarterJumpAsync(connection, transaction, character, claimId, fixture.Rig.Now));
+            await transaction.CommitAsync();
+        }
+        await fixture.Store.RecoverUnfinishedStarterJumpsAsync();
+        Assert.True(await fixture.Store.StarterUsedAsync(character));
+        Assert.False(await fixture.Store.HasUnusedStarterAtAsync(character, fixture.OriginSystemId));
+    }
+
+    [PgFact]
+    public async Task Starter_claim_is_released_when_the_destination_rejects_arrival()
+    {
+        await using var fixture = await ShipcasterFixture.CreateAsync();
+        await fixture.PublishAsync();
+        Start(configure: registry =>
+        {
+            foreach (var service in fixture.Services()) registry.Register(service);
+        }, sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+        await CallTravelAsync(front, open, 1, "starterShipcasterTravelMgr",
+            "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId));
+        fixture.Simulation.Deliver(new SimRefused((ulong)fixture.Session(0).SessionId,
+            SimCommands.StructureJump, "DESTINATION_UNAVAILABLE"));
+        await WaitUntilAsync(async () => await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
+        Assert.False(await fixture.Store.StarterUsedAsync(fixture.CharacterId));
+        await CallTravelAsync(front, open, 2, "starterShipcasterTravelMgr",
+            "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId));
+        Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
+    }
+
+    [PgFact]
+    public async Task Starter_claim_is_released_when_the_session_closes_before_arrival()
+    {
+        await using var fixture = await ShipcasterFixture.CreateAsync();
+        await fixture.PublishAsync();
+        Start(configure: registry =>
+        {
+            foreach (var service in fixture.Services()) registry.Register(service);
+        }, sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+        await CallTravelAsync(front, open, 1, "starterShipcasterTravelMgr",
+            "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId));
+        fixture.Session(0).Close();
+        await fixture.Rig.Space.OnCharacterLeavingAsync(fixture.Session(0), fixture.CharacterId, CancellationToken.None);
+        await WaitUntilAsync(async () => await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
+        Assert.False(await fixture.Store.StarterUsedAsync(fixture.CharacterId));
+    }
+
+    [PgFact]
     public async Task Registered_starter_shipcaster_is_one_time_and_keeps_eligibility_persisted()
     {
         await using var fixture = await ShipcasterFixture.CreateAsync();
@@ -276,10 +368,16 @@ public partial class HostServerTests
         var replay = Assert.IsType<PyTuple>(await HostRpcAsync(front, open, 6,
             "starterShipcasterTravelMgr", "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId)));
         Assert.Equal(result, replay);
-        Assert.True(await fixture.Store.StarterUsedAsync(fixture.CharacterId));
+        Assert.False(await fixture.Store.StarterUsedAsync(fixture.CharacterId));
         Assert.False(await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
         Assert.Equal(PyBool.False, await HostRpcAsync(front, open, 7,
             "starterShipcasterTravelMgr", "CanCharacterJump"));
+
+        fixture.Simulation.Deliver(new SimJumped((ulong)fixture.Session(0).SessionId, fixture.OriginSystemId,
+            TestStarterShipcasterId, fixture.DestinationSystemId, TestStarterLandingPadId));
+        await WaitUntilAsync(async () => await fixture.Store.StarterUsedAsync(fixture.CharacterId));
+        Assert.Equal(fixture.DestinationSystemId, (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))!.SolarSystemId);
+        Assert.Equal(fixture.DestinationSystemId, (await fixture.Rig.Items.GetAsync(fixture.ShipId))!.LocationId);
 
         var restartedStore = new PgShipcasterStore(fixture.Rig.Source, fixture.Schema);
         Assert.True(await restartedStore.StarterUsedAsync(fixture.CharacterId));

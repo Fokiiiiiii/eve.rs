@@ -237,7 +237,7 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
         if (update.Rebased is { } rebased)
         {
             SkillNotifications.ServerSkillsChanged(session, await SkillEntriesAsync(update.CharacterId, [rebased], metadata: false), "OnSkillQueuePausedServer", NowFileTime);
-            await SyncDogmaAsync(session, update);
+            await SyncDogmaAsync(session, update, trainingAlreadySettled: true);
         }
         else
         {

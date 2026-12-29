@@ -51,7 +51,9 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
     Func<int, bool>? hasStandardHullServices = null,
     Func<IReadOnlyDictionary<long, int>, CancellationToken, Task<IReadOnlyDictionary<long, PersistenceStructureDirectoryReadModel.StructureFuelStatus>>>? readFuelStatus = null,
     Func<long, bool, long?, CancellationToken, Task<JsonObject>>? readWarHeadquarters = null,
-    Func<long[], CancellationToken, Task<ILookup<long, long>>>? readHeadquartersWars = null) :
+    Func<long[], CancellationToken, Task<ILookup<long, long>>>? readHeadquartersWars = null,
+    Func<int, CancellationToken, Task<JsonObject>>? readStructuresInSystem = null,
+    Func<long[], CancellationToken, Task<JsonObject>>? readStructuresByIds = null) :
     Eve.Services.Core.IStructureDirectoryReadCallbacks,
     Eve.Services.Core.IStructureSettingsReadCallbacks
 {
@@ -317,7 +319,24 @@ public async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSna
         if (affiliation.Corporation != corporationId || (affiliation.Alliance ?? 0) != allianceId)
             return Array.Empty<Eve.Services.Core.StructureDockingAccessSnapshot>();
 
-        var structures = await readTable("structures", cancellationToken);
+        var structures = readStructuresByIds is null
+            ? await readTable("structures", cancellationToken)
+            : await readStructuresByIds(structureIds.Where(id => id > 0).Distinct().ToArray(), cancellationToken);
+        var profileState = await readTable("structureProfiles", cancellationToken);
+        var accessGroupState = dockingAccessGroups is null ? await readTable("accessGroups", cancellationToken) : new JsonObject();
+        return await BuildDockingAccessSnapshotsAsync(characterId, corporationId, allianceId, structureIds,
+            structures, profileState, accessGroupState, cancellationToken);
+    }
+
+    internal async ValueTask<IReadOnlyList<Eve.Services.Core.StructureDockingAccessSnapshot>> GetDockingAccessSnapshotsForRowsAsync(
+        long characterId, long corporationId, long allianceId, IReadOnlyList<long> structureIds,
+        JsonObject structures, CancellationToken cancellationToken)
+    {
+        if (characterId <= 0 || corporationId <= 0 || structureIds.Count == 0)
+            return Array.Empty<Eve.Services.Core.StructureDockingAccessSnapshot>();
+        var affiliation = await affiliationOf(characterId, cancellationToken);
+        if (affiliation.Corporation != corporationId || (affiliation.Alliance ?? 0) != allianceId)
+            return Array.Empty<Eve.Services.Core.StructureDockingAccessSnapshot>();
         var profileState = await readTable("structureProfiles", cancellationToken);
         var accessGroupState = dockingAccessGroups is null ? await readTable("accessGroups", cancellationToken) : new JsonObject();
         return await BuildDockingAccessSnapshotsAsync(characterId, corporationId, allianceId, structureIds,
@@ -878,7 +897,9 @@ public async ValueTask<bool> IsValidWarHQAsync(
         if (solarSystemId <= 0)
             return Array.Empty<long>();
 
-        var state = await readTable("structures", cancellationToken);
+        var state = readStructuresInSystem is null || solarSystemId > int.MaxValue
+            ? await readTable("structures", cancellationToken)
+            : await readStructuresInSystem((int)solarSystemId, cancellationToken);
         var ids = new List<long>();
         foreach (var (key, node) in state)
         {

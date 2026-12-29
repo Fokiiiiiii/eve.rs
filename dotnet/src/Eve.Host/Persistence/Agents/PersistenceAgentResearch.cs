@@ -23,7 +23,8 @@ public sealed class PersistenceAgentResearch(
     ItemTypeCatalog types,
     CharacterSessions sessions,
     IReadOnlyDictionary<long, IReadOnlyList<AgentResearchField>> fieldsByAgent,
-    Func<long> nowMs) : IAgentResearchPort
+    Func<long> nowMs,
+    Func<ResearchProject, CancellationToken, ValueTask<double>>? rateOf = null) : IAgentResearchPort
 {
     /// <summary>The journal reference type of the datacore fee (eve-logic appConst.py:741, refDatacoreFee).</summary>
     public const int DatacoreFeeRefType = 112;
@@ -34,6 +35,35 @@ public sealed class PersistenceAgentResearch(
         fieldsByAgent.TryGetValue(agentId, out var fields) ? fields : [];
 
     public ResearchProjectStore Projects { get; } = projects;
+
+    public async ValueTask<ResearchProject?> RefreshAsync(long characterId, long agentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await Projects.LockAsync(connection, transaction, characterId, cancellationToken);
+        var project = await Projects.ReadAsync(connection, transaction, characterId, agentId, cancellationToken);
+        if (project is not null)
+            project = await RefreshAsync(connection, transaction, project, now, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return project;
+    }
+
+    private async ValueTask<ResearchProject> RefreshAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ResearchProject project, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (rateOf is null || now < project.StartedAt) return project;
+        var rate = await rateOf(project, cancellationToken);
+        if (!double.IsFinite(rate) || rate < 0) throw new InvalidOperationException("Invalid research rate.");
+        if (rate == project.PointsPerDay) return project;
+        var updated = project with
+        {
+            StartedAt = now,
+            RemainderPoints = ResearchProjectStore.AccruedPoints(project, now),
+            PointsPerDay = rate,
+        };
+        await Projects.RebaseAsync(connection, transaction, updated, cancellationToken);
+        return updated;
+    }
 
     /// <summary>
 
@@ -77,6 +107,7 @@ public sealed class PersistenceAgentResearch(
         await Projects.LockAsync(connection, transaction, characterId, cancellationToken);
         var project = await Projects.ReadAsync(connection, transaction, characterId, agentId, cancellationToken);
         if (project is null) return new AgentDatacorePurchase(AgentDatacoreRefusal.NotDeliverable, 0);
+        project = await RefreshAsync(connection, transaction, project, DateTimeOffset.FromUnixTimeMilliseconds(now), cancellationToken);
         var accrued = ResearchProjectStore.AccruedPoints(project, DateTimeOffset.FromUnixTimeMilliseconds(now));
         if (accrued < rpCost) return new AgentDatacorePurchase(AgentDatacoreRefusal.NotEnoughRp, 0);
 

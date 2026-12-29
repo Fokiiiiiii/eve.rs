@@ -162,6 +162,17 @@ pub(super) fn is_id(value: f64) -> bool {
 }
 
 impl Sim {
+    fn tournament_release_scene(&mut self, key: SceneKey) -> Option<&mut Scene> {
+        if !self.scenes.contains_key(&key) {
+            if key != SceneKey::solar_system(key.location_id) {
+                return None;
+            }
+            let system = self.universe.system(key.location_id).ok()?;
+            self.scenes.insert(key, self.universe.scene_of(system));
+        }
+        self.scenes.get_mut(&key)
+    }
+
     pub(super) fn out_message(out: Out) -> Message {
         match out {
             Out::Notify { session, name, id_type, args } => {
@@ -758,7 +769,7 @@ impl Sim {
                     .iter()
                     .map(|&(character, ship, team)| Participant { character, ship, team })
                     .collect();
-                let result = self.scenes.get_mut(&identity.scene).map(|scene| {
+                let result = self.tournament_release_scene(identity.scene).map(|scene| {
                     scene.tournament_metrics.release(
                         identity.match_id,
                         identity.generation,
@@ -834,7 +845,7 @@ impl Sim {
                 Ok(vec![Message::ReadTournamentCutoffReply { identity, status, evidence, error }])
             }
             Message::ReleaseTournamentCutoff { identity } => {
-                let result = match self.scenes.get_mut(&identity.scene) {
+                let result = match self.tournament_release_scene(identity.scene) {
                     Some(scene) => scene.tournament_release(
                         identity.match_id,
                         identity.generation,
@@ -2021,7 +2032,7 @@ impl Sim {
             } => self
                 .scenes
                 .values_mut()
-                .find(|scene| scene.session_of(drone_id).is_some())
+                .find(|scene| scene.awaits_drone_work(session_id, drone_id, target_id, cycle_id))
                 .map(|scene| {
                     scene.drone_work_result(
                         session_id,

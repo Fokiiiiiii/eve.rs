@@ -82,7 +82,9 @@ public static class HostInventoryServiceFactory
         {
             StructureCores = structureCores,
             LockCorporationHangarTakeAsync = (connection, transaction, character, corporation, station, flag, token) =>
-                corporations.HasHangarAccessAsync(connection, transaction, character, corporation, station, flag, true, token),
+                flag == ItemFlags.CapsuleerDeliveries
+                    ? corporations.HasCapsuleerDeliveriesTakeAccessAsync(connection, transaction, character, corporation, station, token)
+                    : corporations.HasHangarAccessAsync(connection, transaction, character, corporation, station, flag, true, token),
             MoveControlledFittingAsync = moveControlledFitting,
             DestroyControlledRigAsync = destroyControlledRig,
         };

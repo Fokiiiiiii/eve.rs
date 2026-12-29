@@ -820,7 +820,7 @@ public sealed partial class SpaceSessions
             var previousStationId = session.GetInt("stationid") ?? 0;
             var previousStructureId = session.GetInt("structureid") ?? 0;
             // an Upwell structure takes the ship the same way a station does (its id is the place the ship and the character are in)
-            var inStructure = await IsStructureAsync(stationId, CancellationToken.None);
+            var inStructure = destination is null && _stations.Get(stationId) is null;
             var transition = await _transitions.ExecuteAsync(
                 async cancellationToken =>
                 {
@@ -831,7 +831,9 @@ public sealed partial class SpaceSessions
                         : new ShipCondition(condition.Damage, condition.Charge, condition.ShieldCharge, condition.ArmorDamage, false);
                     var docked = destination is { } place
                         ? await _ships.DockAtStationAsync(pilot.CharacterId, stationId, shipCondition, place, cancellationToken)
-                        : await _ships.DockAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken);
+                        : inStructure
+                            ? await _ships.DockAtStructureAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken)
+                            : await _ships.DockAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken);
                     if (docked.Moved is not null)
                     {
                         await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());
@@ -888,6 +890,8 @@ public sealed partial class SpaceSessions
             }
             else
             {
+                if (inStructure && !await IsStructureAsync(stationId, CancellationToken.None))
+                    await RestoreEvacuatedPilotAsync(session, stationId, CancellationToken.None);
                 await ReleaseBatteryControlsOfLeavingPilotAsync(pilot.CharacterId, CancellationToken.None);
                 if (ApplyPendingCorporationRemoval is { } applyRemoval)
                     await applyRemoval(pilot.CharacterId, CancellationToken.None);

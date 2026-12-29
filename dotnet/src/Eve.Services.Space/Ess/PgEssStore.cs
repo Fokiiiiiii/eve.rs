@@ -408,11 +408,20 @@ public sealed class PgEssStore
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = Command(
             """
-            SELECT solar_system_id FROM {schema}.systems
-            WHERE main_link_id IS NOT NULL OR next_payout_ms <= $1 OR (reserve_pulses_remaining > 0 AND next_pulse_ms <= $1)
-            ORDER BY solar_system_id
+            WITH advanced AS (
+                UPDATE {schema}.systems s
+                SET next_payout_ms = s.next_payout_ms + (($1 - s.next_payout_ms) / $2 + 1) * $2
+                WHERE s.next_payout_ms <= $1 AND s.main_value = 0 AND s.main_link_id IS NULL
+                  AND s.reserve_pulses_remaining = 0
+                  AND NOT EXISTS (SELECT 1 FROM {schema}.reserve_links l WHERE l.solar_system_id = s.solar_system_id)
+                RETURNING s.solar_system_id
+            )
+            SELECT s.solar_system_id FROM {schema}.systems s
+            WHERE (s.main_link_id IS NOT NULL OR s.next_payout_ms <= $1 OR (s.reserve_pulses_remaining > 0 AND s.next_pulse_ms <= $1))
+              AND NOT EXISTS (SELECT 1 FROM advanced a WHERE a.solar_system_id = s.solar_system_id)
+            ORDER BY s.solar_system_id
             """,
-            connection, null, nowMs);
+            connection, null, nowMs, EssRules.AutoPayIntervalMs);
         var ids = new List<int>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -422,7 +431,48 @@ public sealed class PgEssStore
         return ids;
     }
 
+    private sealed record ReserveObservation(long CharacterId, long? ShipId, long LinkedMs, string Revision, EssHolder? Holder);
+    private sealed record TickObservation(EssState State, EssHolder? MainHolder, IReadOnlyList<ReserveObservation> Reserve,
+        bool NeedsSovereignty, long? SovereigntyOwner);
+
+    private static bool NeedsSovereignty(EssState state, EssHolder? mainHolder, long nowMs) =>
+        state.NextPayoutMs <= nowMs && state.MainValue > 0
+        && !(state.MainLink is { } link && link.CompletesMs <= nowMs && BreakReason(mainHolder, link.ShipId) is null);
+
+    private async Task<TickObservation?> ObserveTickAsync(int systemId, long nowMs, CancellationToken cancellationToken)
+    {
+        EssState? state;
+        List<(long CharacterId, long? ShipId, long LinkedMs, string Revision)> links = [];
+        await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
+        {
+            state = await LoadAsync(connection, null, systemId, lockRow: false, cancellationToken);
+            if (state is null) return null;
+            if (state.PulsesRemaining > 0 && state.NextPulseMs <= nowMs && state.ReserveLinked.Count > 0)
+                links = await ReadReserveLinksAsync(connection, null, systemId, cancellationToken);
+        }
+        var main = state.MainLink is { } link
+            ? await HolderAsync(systemId, link.CharacterId, state.EssId, cancellationToken) : null;
+        var reserve = await Task.WhenAll(links.Select(async link => new ReserveObservation(
+            link.CharacterId, link.ShipId, link.LinkedMs, link.Revision,
+            await HolderAsync(systemId, link.CharacterId, state.EssId, cancellationToken))));
+        var needsSovereignty = NeedsSovereignty(state, main, nowMs);
+        var sovereign = needsSovereignty && _sovereigntyOwnerOf is not null
+            ? await _sovereigntyOwnerOf(systemId, cancellationToken) : null;
+        return new(state, main, reserve, needsSovereignty, sovereign);
+    }
+
     private async Task<IReadOnlyList<EssEvent>> TickSystemAsync(int systemId, long nowMs, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var observation = await ObserveTickAsync(systemId, nowMs, cancellationToken);
+            if (observation is null) return [];
+            var result = await TryTickSystemAsync(systemId, nowMs, observation, cancellationToken);
+            if (result is not null) return result;
+        }
+    }
+
+    private async Task<IReadOnlyList<EssEvent>?> TryTickSystemAsync(int systemId, long nowMs, TickObservation observation, CancellationToken cancellationToken)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -430,13 +480,24 @@ public sealed class PgEssStore
         {
             return [];
         }
+        var previous = observation.State;
+        if (state.EssId != previous.EssId || state.MainLink != previous.MainLink
+            || NeedsSovereignty(state, observation.MainHolder, nowMs) != observation.NeedsSovereignty) return null;
+        var reserveDue = state.PulsesRemaining > 0 && state.NextPulseMs <= nowMs && state.ReserveLinked.Count > 0;
+        var previousReserveDue = previous.PulsesRemaining > 0 && previous.NextPulseMs <= nowMs && previous.ReserveLinked.Count > 0;
+        if (reserveDue != previousReserveDue || reserveDue && state.ReserveOpenedMs != previous.ReserveOpenedMs) return null;
+        if (reserveDue)
+        {
+            var current = await ReadReserveLinksAsync(connection, transaction, systemId, cancellationToken);
+            if (!current.SequenceEqual(observation.Reserve.Select(link => (link.CharacterId, link.ShipId, link.LinkedMs, link.Revision))))
+                return null;
+        }
         var events = new List<EssEvent>();
         var walletBalances = new Dictionary<WalletAccount, decimal>();
 
         if (state.MainLink is { } link)
         {
-            var holder = await HolderAsync(systemId, link.CharacterId, state.EssId, cancellationToken);
-            if (BreakReason(holder, link.ShipId) is { } reason)
+            if (BreakReason(observation.MainHolder, link.ShipId) is { } reason)
             {
                 state = state with { MainLink = null };
                 events.Add(new EssEvent(EssEventKind.LinkEnded, systemId, link.Id, link.CharacterId, 0, reason));
@@ -460,8 +521,7 @@ public sealed class PgEssStore
 
         if (state.NextPayoutMs <= nowMs)
         {
-            var owner = _sovereigntyOwnerOf is null ? null : await _sovereigntyOwnerOf(systemId, cancellationToken);
-            owner ??= state.OwnerId;
+            var owner = observation.SovereigntyOwner ?? state.OwnerId;
             var settled = true;
             if (owner is { } payee && state.MainValue > 0)
             {
@@ -495,7 +555,7 @@ public sealed class PgEssStore
 
         if (state.PulsesRemaining > 0 && state.NextPulseMs <= nowMs && state.ReserveLinked.Count > 0)
         {
-            var ended = await EndBrokenReserveLinksAsync(connection, transaction, state, cancellationToken);
+            var ended = await EndBrokenReserveLinksAsync(connection, transaction, state, observation.Reserve, cancellationToken);
             state = state with { ReserveLinked = state.ReserveLinked.Except(ended.Select(change => change.CharacterId)).ToHashSet() };
             events.AddRange(ended);
         }
@@ -583,25 +643,31 @@ public sealed class PgEssStore
         : holder.DistanceMeters > EssRules.MaxLinkDistanceMeters ? EssRules.UnlinkedProximity
         : null;
 
-    /// <summary>Removes the Reserve Bank links whose pilots are gone, before a pulse is paid.</summary>
-    private async Task<IReadOnlyList<EssEvent>> EndBrokenReserveLinksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, EssState state, CancellationToken cancellationToken)
+    private async Task<List<(long CharacterId, long? ShipId, long LinkedMs, string Revision)>> ReadReserveLinksAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int systemId, CancellationToken cancellationToken)
     {
-        var links = new List<(long CharacterId, long? ShipId)>();
-        await using (var read = Command("SELECT character_id, ship_id FROM {schema}.reserve_links WHERE solar_system_id = $1 ORDER BY character_id",
-            connection, transaction, state.SolarSystemId))
-        await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
-            while (await reader.ReadAsync(cancellationToken))
-                links.Add((reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1)));
+        var links = new List<(long CharacterId, long? ShipId, long LinkedMs, string Revision)>();
+        await using var read = Command("SELECT character_id, ship_id, linked_ms, xmin::text FROM {schema}.reserve_links WHERE solar_system_id = $1 ORDER BY character_id",
+            connection, transaction, systemId);
+        await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            links.Add((reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3)));
+        return links;
+    }
 
+    /// <summary>Removes the Reserve Bank links whose pilots are gone, before a pulse is paid.</summary>
+    private async Task<IReadOnlyList<EssEvent>> EndBrokenReserveLinksAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        EssState state, IReadOnlyList<ReserveObservation> links, CancellationToken cancellationToken)
+    {
         var ended = new List<EssEvent>();
-        foreach (var (characterId, shipId) in links)
+        foreach (var link in links)
         {
-            if (BreakReason(await HolderAsync(state.SolarSystemId, characterId, state.EssId, cancellationToken), shipId) is not { } reason)
+            if (BreakReason(link.Holder, link.ShipId) is not { } reason)
                 continue;
             await using var delete = Command("DELETE FROM {schema}.reserve_links WHERE solar_system_id = $1 AND character_id = $2",
-                connection, transaction, state.SolarSystemId, characterId);
+                connection, transaction, state.SolarSystemId, link.CharacterId);
             await delete.ExecuteNonQueryAsync(cancellationToken);
-            ended.Add(new EssEvent(EssEventKind.ReserveLinkEnded, state.SolarSystemId, string.Empty, characterId, 0, reason));
+            ended.Add(new EssEvent(EssEventKind.ReserveLinkEnded, state.SolarSystemId, string.Empty, link.CharacterId, 0, reason));
         }
         return ended;
     }

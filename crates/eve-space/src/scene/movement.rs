@@ -1,3 +1,4 @@
+use super::collision_index::{Bounds, CollisionIndex};
 use super::*;
 
 impl Scene {
@@ -29,17 +30,93 @@ impl Scene {
         followers.into_iter().flat_map(|session| self.stop_tracking(session, now)).collect()
     }
 
+    pub(super) fn settle_snapshot(&mut self, now: i64) {
+        if self.stationary_snapshot_has_no_contacts(now) {
+            let starts = self.settle_all_motion(now);
+            self.resolve_collisions(now, None, Some(&starts));
+        } else {
+            for resident in self.pilots.keys().copied().collect::<Vec<_>>() {
+                self.settle_pilot(resident, now);
+            }
+        }
+    }
+
+    fn stationary_snapshot_has_no_contacts(&self, now: i64) -> bool {
+        if self.pilots.len() < 2
+            || !self.controlled_structures.is_empty()
+            || self.wrecks.values().any(|wreck| wreck.pull.is_some())
+            || self
+                .deployables
+                .values()
+                .any(|item| matches!(&item.role, crate::deployable::Role::ForceField { .. }))
+            || self.pilots.values().any(|pilot| {
+                pilot.settled_at != now
+                    || pilot.flight.is_some()
+                    || pilot.docking.is_some()
+                    || pilot.jump.is_some()
+                    || pilot.ship.course != Course::Stop
+                    || pilot.ship.velocity != Vec3::ZERO
+                    || !finite_vector(pilot.ship.position)
+                    || !pilot.ship.spec.radius.is_finite()
+                    || pilot.ship.spec.radius < 0.0
+            })
+            || self
+                .system
+                .bodies
+                .iter()
+                .any(|body| !finite_vector(body.position) || !body.radius.is_finite() || body.radius < 0.0)
+        {
+            return false;
+        }
+        let ships: Vec<_> = self
+            .pilots
+            .values()
+            .map(|pilot| Bounds::sphere(pilot.ship.position, pilot.ship.spec.radius.next_up()))
+            .collect();
+        let ship_index = CollisionIndex::new(ships.iter().copied());
+        let body_index = CollisionIndex::new(
+            self.system.bodies.iter().map(|body| Bounds::sphere(body.position, body.radius.next_up())),
+        );
+        let mut hits = Vec::new();
+        for (index, bounds) in ships.into_iter().enumerate() {
+            ship_index.candidates(bounds, index + 1, &mut hits);
+            if !hits.is_empty() {
+                return false;
+            }
+            body_index.candidates(bounds, 0, &mut hits);
+            if !hits.is_empty() {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn settle_pilot(&mut self, session: SessionId, now: i64) {
         if !self.pilots.contains_key(&session) {
             return;
         }
         let starts = self.settle_all_motion(now);
-        self.resolve_collisions(now, Some(session), Some(&starts));
+        self.resolve_collisions(now, None, Some(&starts));
     }
 
     /// As [`Scene::settle_pilot`]; a ship that follows or orbits another ship is moved after the ship it follows (`depth` stops a ring of ships
     /// that follow one another).
     pub(super) fn settle_pilot_after(&mut self, session: SessionId, now: i64, depth: u8) {
+        let pulls = if self.pilots.values().any(|pilot| pilot.settled_at < now) {
+            self.pulls_by_source()
+        } else {
+            BTreeMap::new()
+        };
+        self.settle_pilot_after_with_pulls(session, now, depth, &pulls);
+    }
+
+    fn settle_pilot_after_with_pulls(
+        &mut self,
+        session: SessionId,
+        now: i64,
+        depth: u8,
+        pulls: &BTreeMap<i64, Vec<i64>>,
+    ) {
         let system = Arc::clone(&self.system);
         let course_target = match self.pilots.get(&session).map(|pilot| pilot.ship.course) {
             Some(Course::Follow { target, .. } | Course::Orbit { target, .. })
@@ -53,7 +130,7 @@ impl Scene {
             course_target.and_then(|target| self.session_of(target).filter(|other| *other != session));
         if let Some(other) = followed {
             if depth < MAX_FOLLOW_CHAIN {
-                self.settle_pilot_after(other, now, depth + 1);
+                self.settle_pilot_after_with_pulls(other, now, depth + 1, pulls);
             }
             if !self.can_track_ship(session, other) {
                 let told = self.stop_tracking(session, now);
@@ -94,7 +171,7 @@ impl Scene {
         let correction = self.enforce_force_fields(session, before, warp_completed);
         self.publish_force_field(session, now, harmonic_before, correction);
         // a wreck this ship's beam pulls moves over the same time as the ship
-        self.advance_pulled_by(session, from, now);
+        self.advance_pulled_by(session, from, now, pulls);
         for milestone in milestones {
             let told = self.tell(session, milestone);
             self.backlog.extend(told);
@@ -180,8 +257,13 @@ impl Scene {
             .copied()
             .filter(|session| !self.controlled_structures.contains_key(session))
             .collect();
+        let pulls = if self.pilots.values().any(|pilot| pilot.settled_at < now) {
+            self.pulls_by_source()
+        } else {
+            BTreeMap::new()
+        };
         for session in sessions {
-            self.settle_pilot_after(session, now, 0);
+            self.settle_pilot_after_with_pulls(session, now, 0, &pulls);
         }
         starts
     }

@@ -95,17 +95,12 @@ internal sealed class PersistenceShipKillmailRecorder(
         var updatedMarks = await killMarks.RecordAsync(context.Connection, context.Transaction, occurred,
             finalCharacter is null ? null : finalInput, cancellationToken);
         var bountyClaimed = occurred.BountyClaimed;
-        if (bountyClaimed is null && occurred.CharacterId is > 0 && finalCharacter is { } hunter)
+        if (bountyClaimed is null && occurred.CharacterId is > 0 && finalCharacter is { } hunter && finalInput is not null)
         {
-            var contents = KillmailContents(occurred.Items).ToArray();
-            // Only events written before the roster snapshot need the legacy lookup.
+            // Older unsatisfied events have no reservation. The contribution cutoff protects later placements.
             var sharers = occurred.BountySharers ?? await readFleetSharers(hunter.Id, cancellationToken);
-            bountyClaimed = await playerBountyKills.ClaimShipLossInTransactionAsync(
-                context.Connection, context.Transaction, occurred.CharacterId.Value, occurred.ShipId, occurred.ShipTypeId,
-                contents, hunter.Id, occurred.OccurredAtMs, prices,
-                (connection, transaction, payoutId) => schedulePlayerBountyPayout(
-                    connection, transaction, payoutId, cancellationToken),
-                sharers, cancellationToken);
+            bountyClaimed = await ClaimBountyAsync(playerBountyKills, context.Connection, context.Transaction,
+                occurred, finalInput, prices, sharers, schedulePlayerBountyPayout, cancellationToken);
         }
         var finalCorp = finalInput is null ? 0 : finalInput.CorporationId > 0 ? finalInput.CorporationId : finalCharacter?.CorporationId ?? 0;
         var finalAlliance = finalInput is null ? 0 : finalInput.AllianceId > 0 ? finalInput.AllianceId : finalCharacter?.AllianceId ?? 0;
@@ -169,7 +164,7 @@ internal sealed class PersistenceShipKillmailRecorder(
             ["warVictimSide"] = war?.VictimSide,
             ["iskLost"] = Math.Max(0, shipPrice + itemLost),
             ["iskDestroyed"] = Math.Max(0, shipPrice + itemDestroyed),
-            ["bountyClaimed"] = bountyClaimed,
+            ["bountyClaimed"] = bountyClaimed is > 0 ? bountyClaimed : null,
             ["loyaltyPoints"] = null,
             ["killRightSupplied"] = Positive(killRight?.OwnerCharacterId ?? 0),
             ["attackers"] = attackRecords,
@@ -297,7 +292,16 @@ internal sealed class PersistenceShipKillmailRecorder(
         return (totalPoints, whole[0], whole[1..]);
     }
 
-    private static void AddItemTypes(IEnumerable<ShipDeathItem> items, ISet<long> typeIds)
+    internal static Task<decimal?> ClaimBountyAsync(Eve.Services.Crimewatch.PlayerBountyKills bounties,
+        NpgsqlConnection connection, NpgsqlTransaction transaction, ShipKillmailEvent loss, ShipKillmailAttacker hunter,
+        IReadOnlyDictionary<long, decimal> prices, IReadOnlyList<long>? sharers,
+        Func<NpgsqlConnection, NpgsqlTransaction, string, CancellationToken, Task> schedule, CancellationToken token) =>
+        bounties.ClaimShipLossInTransactionAsync(connection, transaction,
+            (loss.CharacterId ?? 0, loss.CorporationId, loss.AllianceId), loss.ShipId, loss.ShipTypeId,
+            KillmailContents(loss.Items).ToArray(), (hunter.CharacterId ?? 0, hunter.CorporationId, hunter.AllianceId),
+            loss.OccurredAtMs, prices, (conn, tx, payoutId) => schedule(conn, tx, payoutId, token), sharers, token);
+
+    internal static void AddItemTypes(IEnumerable<ShipDeathItem> items, ISet<long> typeIds)
     {
         foreach (var item in items)
         {

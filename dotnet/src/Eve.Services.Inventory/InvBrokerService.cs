@@ -2080,7 +2080,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake =
             sourceOwnerId is { } owner && baySourceFlag is null
                 ? (connection, transaction, token) => AuthorizeCorporateSourceAsync(connection, transaction, character, owner,
-                    dockedLocation, itemId, fromOffice ? office : null, token)
+                    dockedLocation, itemId, fromOffice ? office : null, token,
+                    capsuleerDelivery: item.Flag == ItemFlags.CapsuleerDeliveries)
                 : null;
         ShipOutcome outcome;
         if (context.Kind == Kind.Container)
@@ -2111,10 +2112,15 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
     }
 
     private async Task<bool> AuthorizeCorporateSourceAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
-        long character, long corporation, long location, long itemId, NpcCorporationOffice? office, CancellationToken token)
+        long character, long corporation, long location, long itemId, NpcCorporationOffice? office, CancellationToken token,
+        bool capsuleerDelivery = false)
     {
         if (LockCorporationHangarTakeAsync is not { } check) return false;
         var current = await items.LockAndGetAsync(connection, transaction, itemId, token);
+        if (capsuleerDelivery)
+            return office is null && current is { Flag: ItemFlags.CapsuleerDeliveries } &&
+                current.OwnerId == corporation && current.LocationId == location &&
+                await check(connection, transaction, character, corporation, location, current.Flag, token);
         var visited = new HashSet<long>();
         while (current is not null && current.OwnerId == corporation && visited.Add(current.Id))
         {
@@ -2411,7 +2417,8 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake =
                 sourceOwnerId is { } owner && baySourceFlag is null
                     ? (connection, transaction, token) => AuthorizeCorporateSourceAsync(connection, transaction, character, owner,
-                        dockedLocation, itemId, fromOffice ? office : null, token)
+                        dockedLocation, itemId, fromOffice ? office : null, token,
+                        capsuleerDelivery: item.Flag == ItemFlags.CapsuleerDeliveries)
                     : null;
             var outcome = context.Kind == Kind.Container
                 ? await ships.MoveContainerAsync(character, itemId, itemSource, destinationId, quantity, (int)flag,

@@ -10,7 +10,27 @@ pub struct DroneWorkAnswer {
     pub depleted_units: i64,
 }
 
+#[derive(Debug)]
+pub(crate) struct PendingDroneWork {
+    pub(super) controller: SessionId,
+    pub(super) target_id: i64,
+    pub(super) cycle_id: u64,
+    pub(super) command: u8,
+}
+
 impl Scene {
+    pub(crate) fn awaits_drone_work(
+        &self,
+        controller: SessionId,
+        drone_id: i64,
+        target_id: i64,
+        cycle_id: u64,
+    ) -> bool {
+        self.pending_drone_work.get(&drone_id).is_some_and(|pending| {
+            pending.controller == controller && pending.target_id == target_id && pending.cycle_id == cycle_id
+        })
+    }
+
     pub(super) fn next_salvage_target(
         &self,
         controller: SessionId,
@@ -158,7 +178,7 @@ impl Scene {
         now: i64,
     ) -> Vec<Out> {
         let Some(ai) = self.drones.get(&session) else { return Vec::new() };
-        if ai.awaiting_work {
+        if self.pending_drone_work.contains_key(&self.ship_id_of(session)) {
             return Vec::new();
         }
         let Some(link) = self
@@ -247,11 +267,12 @@ impl Scene {
         let drone_id = self.ship_id_of(session);
         let (profile, cycle_id) = {
             let ai = self.drones.get_mut(&session).expect("drone was found");
-            ai.awaiting_work = true;
-            // a process-wide id: the host records the last cycle it settled per drone, so an id must never come back (modules.rs)
+            // A process-wide ID keeps each Host inventory receipt unique.
             ai.work_cycle_id = crate::modules::next_work_cycle_id();
             (ai.work, ai.work_cycle_id)
         };
+        self.pending_drone_work
+            .insert(drone_id, PendingDroneWork { controller, target_id: target, cycle_id, command });
         vec![Out::DroneWorkCycle {
             session: controller,
             character_id,
@@ -278,75 +299,57 @@ impl Scene {
     ) -> Vec<Out> {
         let DroneWorkAnswer { target_id, cycle_id, accepted, units_remaining, complete, depleted_units } =
             answer;
-        let Some(session) = self
+        if !self.awaits_drone_work(controller, drone_id, target_id, cycle_id) {
+            return Vec::new();
+        }
+        let pending = self.pending_drone_work.remove(&drone_id).expect("matched work receipt");
+        let session = self
             .session_of(drone_id)
             .filter(|session| self.controller_of_drone(*session) == Some(controller))
-        else {
-            return Vec::new();
+            .filter(|session| {
+                self.drones.get(session).is_some_and(|ai| {
+                    ai.work_cycle_id == cycle_id
+                        && match ai.task {
+                            Task::MineRepeatedly { target } => pending.command == 7 && target == target_id,
+                            Task::Salvage { target: Some(target) } => {
+                                pending.command == 8 && target == target_id
+                            }
+                            _ => false,
+                        }
+                })
+            });
+
+        // The Host has already committed the grant. Update the object even when the drone is gone
+        // or has a different order, and consume the receipt before publishing any changes.
+        let accepted = accepted && units_remaining >= 0;
+        let mut out = match pending.command {
+            7 if accepted => self.apply_mining_stock(target_id, units_remaining, depleted_units, None, now),
+            8 if accepted && complete => self.remove_wreck(target_id, 0, now),
+            _ => Vec::new(),
         };
-        let Some(ai) = self.drones.get(&session) else { return Vec::new() };
-        if !ai.awaiting_work || ai.work_cycle_id != cycle_id {
-            return Vec::new();
-        }
-        let operation = match ai.task {
-            Task::MineRepeatedly { target } if target == target_id => 7,
-            Task::Salvage { target: Some(target) } if target == target_id => 8,
-            _ => return Vec::new(),
-        };
-        if accepted && units_remaining < 0 {
-            if let Some(ai) = self.drones.get_mut(&session) {
-                ai.awaiting_work = false;
-                ai.task = Task::Idle;
-                ai.follow = None;
-            }
-            return self.go_home(session, IDLE, now);
-        }
-        if let Some(ai) = self.drones.get_mut(&session) {
-            ai.awaiting_work = false;
-        }
-        if !accepted && operation == 8 && !self.wrecks.contains_key(&target_id) {
-            return self.salvage_next_or_return(session, controller, now);
-        }
-        if !accepted {
-            if let Some(ai) = self.drones.get_mut(&session) {
-                ai.task = Task::Idle;
-                ai.follow = None;
-            }
-            return self.go_home(session, IDLE, now);
-        }
-        if operation == 7 && units_remaining <= 0 {
-            if let Some(ai) = self.drones.get_mut(&session) {
-                ai.task = Task::Idle;
-                ai.follow = None;
-            }
-            let mut out = self.apply_mining_stock(target_id, units_remaining, depleted_units, None, now);
-            out.extend(self.go_home(session, IDLE, now));
-            return out;
-        }
-        if operation == 7 {
-            if self.asteroids.get(&target_id).is_none_or(|asteroid| asteroid.units_remaining <= 0) {
-                if let Some(ai) = self.drones.get_mut(&session) {
-                    ai.task = Task::Idle;
-                    ai.follow = None;
-                }
-                return self.go_home(session, IDLE, now);
-            }
-            // Drone grants do not send the pilot OnOreMined, so every scanner sees this depletion.
-            let mut out = self.apply_mining_stock(target_id, units_remaining, depleted_units, None, now);
-            if let Some(ai) = self.drones.get_mut(&session) {
-                ai.work_phase = DroneWorkPhase::ToTarget;
-                ai.work_ready_at = 0;
-            }
-            out.extend(self.approach_asteroid(session, target_id, now));
-            return out;
-        }
-        if complete || self.wreck(target_id).is_none_or(|wreck| wreck.group_id != crate::wreck::WRECK_GROUP) {
-            let mut out = if complete { self.remove_wreck(target_id, 0, now) } else { Vec::new() };
+
+        let Some(session) = session else { return out };
+        let ai = self.drones.get_mut(&session).expect("working drone");
+        ai.work_cycle_id = 0;
+        if pending.command == 8 && (complete && accepted || !self.wrecks.contains_key(&target_id)) {
             out.extend(self.salvage_next_or_return(session, controller, now));
-            return out;
+        } else if !accepted
+            || pending.command == 7
+                && self.asteroids.get(&target_id).is_none_or(|asteroid| asteroid.units_remaining <= 0)
+        {
+            let ai = self.drones.get_mut(&session).expect("working drone");
+            ai.task = Task::Idle;
+            ai.follow = None;
+            out.extend(self.go_home(session, IDLE, now));
+        } else if pending.command == 7 {
+            let ai = self.drones.get_mut(&session).expect("working drone");
+            ai.work_phase = DroneWorkPhase::ToTarget;
+            ai.work_ready_at = 0;
+            out.extend(self.approach_asteroid(session, target_id, now));
+        } else {
+            self.start_work_timer(session, now);
         }
-        self.start_work_timer(session, now);
-        Vec::new()
+        out
     }
 
     /// A drone that is coming back to the bay is taken in once it is within reach of its controller.

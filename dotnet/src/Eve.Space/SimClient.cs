@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -212,18 +213,35 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
         FailPending();
     }
 
-    private static async Task<SimMessage> ReadAsync(Stream stream, CancellationToken cancellationToken)
+    internal static async Task<SimMessage> ReadAsync(Stream stream, CancellationToken cancellationToken)
     {
-        var length = new byte[4];
-        await stream.ReadExactlyAsync(length, cancellationToken);
-        var size = BitConverter.ToUInt32(length);
-        if (size > SimCodec.MaxFrame)
+        const uint MoreFragments = 1u << 31;
+        var header = new byte[sizeof(uint)];
+        MemoryStream? message = null;
+        while (true)
         {
-            throw new SimLinkException(SimLinkError.FrameTooLarge, $"frame of {size} bytes exceeds {SimCodec.MaxFrame}");
+            await stream.ReadExactlyAsync(header, cancellationToken);
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(header);
+            var more = (length & MoreFragments) != 0;
+            var size = length & ~MoreFragments;
+            if (size > SimCodec.MaxFrame)
+                throw new SimLinkException(SimLinkError.FrameTooLarge, $"frame of {size} bytes exceeds {SimCodec.MaxFrame}");
+            if (!more && message is null)
+            {
+                var payload = new byte[size];
+                await stream.ReadExactlyAsync(payload, cancellationToken);
+                return SimCodec.Decode(payload);
+            }
+            if (size == 0 || (more && size != SimCodec.MaxFrame))
+                throw new SimLinkException(SimLinkError.BadValue, "invalid simulation frame fragment");
+
+            message ??= new MemoryStream();
+            var offset = checked((int)message.Length);
+            message.SetLength((long)offset + size);
+            await stream.ReadExactlyAsync(message.GetBuffer().AsMemory(offset, (int)size), cancellationToken);
+            if (!more)
+                return SimCodec.Decode(message.GetBuffer().AsMemory(0, checked((int)message.Length)));
         }
-        var payload = new byte[size];
-        await stream.ReadExactlyAsync(payload, cancellationToken);
-        return SimCodec.Decode(payload);
     }
 
     private async Task ServeAsync(Stream stream, bool reconnecting, CancellationToken cancellationToken)

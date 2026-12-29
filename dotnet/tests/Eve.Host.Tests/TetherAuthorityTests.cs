@@ -33,6 +33,99 @@ public sealed class TetherAuthorityTests
         Assert.False(TetherAuthority.Eligible(live with { DestroyedMs = 1 }));
     }
 
+    [Fact]
+    public async Task Concurrent_tether_reads_share_only_the_in_flight_system_query()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var failNext = false;
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (_, _) => Task.FromResult(new JsonObject()),
+            (_, _) => Task.FromResult(new Affiliation(Owner, null, null)), null!, null,
+            readStructuresInSystem: async (_, token) =>
+            {
+                Interlocked.Increment(ref reads);
+                await release.Task.WaitAsync(token);
+                if (failNext)
+                {
+                    failNext = false;
+                    throw new InvalidOperationException("directory unavailable");
+                }
+                return new JsonObject();
+            });
+        var original = Enumerable.Range(0, 100)
+            .Select(_ => directory.GetStructureIdsInSolarSystemAsync(SystemId, CancellationToken.None).AsTask()).ToArray();
+        Assert.Equal(100, reads);
+        release.TrySetResult();
+        await Task.WhenAll(original);
+
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        reads = 0;
+        var authority = new TetherAuthority(null!, null!, null!, directory, null!, null!, null!, null!,
+            null!, null!, null!, null!, null!);
+        using var cancelled = new CancellationTokenSource();
+        var first = authority.ReadTetherSystemIdsAsync(SystemId, cancelled.Token);
+        var shared = Enumerable.Range(0, 99)
+            .Select(_ => authority.ReadTetherSystemIdsAsync(SystemId, CancellationToken.None)).ToArray();
+        Assert.Equal(1, reads);
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        release.TrySetResult();
+        Assert.All(await Task.WhenAll(shared), ids => Assert.Empty(ids));
+        await authority.ReadTetherSystemIdsAsync(SystemId, CancellationToken.None);
+        Assert.Equal(2, reads);
+        failNext = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => authority.ReadTetherSystemIdsAsync(SystemId, CancellationToken.None));
+        Assert.Empty(await authority.ReadTetherSystemIdsAsync(SystemId, CancellationToken.None));
+        Assert.Equal(4, reads);
+    }
+
+    [PgFact]
+    public async Task Concurrent_tether_record_reads_share_one_query_and_expire_when_complete()
+    {
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = $"tether_reads_{Guid.NewGuid():N}";
+        await StructureStore.MigrateAsync(source, schema);
+        try
+        {
+            var store = new StructureStore(source, schema);
+            var authority = new TetherAuthority(source, store, null!, null!, null!, null!, null!, null!,
+                null!, null!, null!, null!, null!);
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await using (var locked = new NpgsqlCommand($"LOCK TABLE {schema}.structures IN ACCESS EXCLUSIVE MODE", connection, transaction))
+                await locked.ExecuteNonQueryAsync();
+            var first = authority.ReadTetherSystemRecordsAsync(SystemId, CancellationToken.None);
+            var others = Enumerable.Range(0, 99)
+                .Select(_ => authority.ReadTetherSystemRecordsAsync(SystemId, CancellationToken.None)).ToArray();
+            Assert.All(others, item => Assert.Same(first, item));
+            await transaction.RollbackAsync();
+            Assert.Empty(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+            var fresh = authority.ReadTetherSystemRecordsAsync(SystemId, CancellationToken.None);
+            Assert.NotSame(first, fresh);
+            Assert.Empty(await fresh);
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public void Batched_docking_checks_respect_explicit_service_state_and_unanchoring()
+    {
+        var row = new JsonObject { ["typeID"] = 35832, ["serviceStates"] = new JsonObject() };
+        static bool BuiltIn(long typeId, long unanchoring) => typeId == 35832 && unanchoring == 0;
+        Assert.True(TetherAuthority.DockingServiceOnline(row, BuiltIn));
+        row["unanchoring"] = 123;
+        Assert.False(TetherAuthority.DockingServiceOnline(row, BuiltIn));
+        row["serviceStates"]!["1"] = ServiceState.Online;
+        Assert.True(TetherAuthority.DockingServiceOnline(row, BuiltIn));
+        row["serviceStates"]!["1"] = ServiceState.Offline;
+        Assert.False(TetherAuthority.DockingServiceOnline(row, BuiltIn));
+    }
+
     [Theory]
     [InlineData(500001, 500004, true)]
     [InlineData(500003, 500002, true)]
@@ -104,14 +197,35 @@ public sealed class TetherAuthorityTests
             await dogma.EnsureTypesAsync([raitaru]);
             var directory = new PersistenceStructureDirectoryReadModel(Read,
                 (_, _) => Task.FromResult(new Affiliation(corporation, null, null)), sde, null,
-                hasStandardHullServices: id => StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(id)) is not null);
+                hasStandardHullServices: id => StructureCoreInventoryAuthority.RequiredCoreType(dogma.Type(id)) is not null,
+                readStructuresInSystem: store.ReadLegacyInSystemAsync,
+                readStructuresByIds: store.ReadLegacyByIdsAsync);
             async Task<bool> Dock(long character, long structure, CancellationToken token)
             {
                 var access = await directory.GetDockingAccessSnapshotsAsync(character, corporation, 0, [structure], token);
                 return access.SingleOrDefault() is { } row && StructureDirectoryService.CanDock(row, structure, character, corporation, 0);
             }
+            var batchCalls = 0;
+            TaskCompletionSource? permissionWaiting = null;
+            TaskCompletionSource? permissionRelease = null;
+            async Task<(IReadOnlySet<long> Allowed, bool Stale)> DockMany(long character, IReadOnlyDictionary<long, long> expectedVersions, CancellationToken token)
+            {
+                batchCalls++;
+                var structureIds = expectedVersions.Keys.ToArray();
+                var access = await directory.GetDockingAccessSnapshotsAsync(character, corporation, 0, structureIds, token);
+                if (permissionRelease is { } release)
+                {
+                    permissionWaiting?.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                }
+                var versions = await store.ReadVersionsAsync(structureIds, token);
+                if (expectedVersions.Any(pair => !versions.TryGetValue(pair.Key, out var version) || version != pair.Value))
+                    return (new HashSet<long>(), true);
+                return (access.Where(row => StructureDirectoryService.CanDock(row, row.StructureId, character, corporation, 0))
+                    .Select(row => row.StructureId).ToHashSet(), false);
+            }
             var authority = new TetherAuthority(source, store, dogma, directory, Dock, _ => 587, Read,
-                (_, _) => Task.FromResult(ownerFaction), null!, null!, null!, null!, (_, _) => false);
+                (_, _) => Task.FromResult(ownerFaction), null!, null!, null!, null!, (_, _) => false, DockMany);
             var session = new ClientSession();
             session.Set("charid", new PyInt(CharacterId));
             session.Set("solarsystemid2", new PyInt(SystemId));
@@ -127,10 +241,59 @@ public sealed class TetherAuthorityTests
                 await store.SetServiceAsync(connection, transaction, Structure + 1, StructureServiceIds.ManufacturingBasic, ServiceState.Online, 0);
                 await transaction.CommitAsync();
             }
+            var systemRows = await store.ReadLegacyInSystemAsync(SystemId);
+            Assert.Single(systemRows);
+            Assert.NotNull(systemRows[Structure.ToString()]);
+            var requestedRows = await store.ReadLegacyByIdsAsync([Structure + 1]);
+            Assert.Single(requestedRows);
+            Assert.NotNull(requestedRows[(Structure + 1).ToString()]);
+            Assert.NotNull(requestedRows[(Structure + 1).ToString()]!["serviceStates"]);
+            var (versionedRows, versions) = await store.ReadLegacyByIdsWithVersionsAsync([Structure + 1]);
+            Assert.True(JsonNode.DeepEquals(requestedRows, versionedRows));
+            Assert.Equal((await store.GetAsync(Structure + 1))!.Version, versions[Structure + 1]);
             var candidate = Assert.Single(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));
+            Assert.Equal(1, batchCalls);
             Assert.Equal((Structure, 10_000d), (candidate.StructureId, candidate.Range));
             var geometry = await authority.ReadTetherGeometryAsync(Structure, CancellationToken.None);
             Assert.Equal((45_000d, 10_000d), (geometry!.Radius, geometry.Range));
+
+            permissionWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            permissionRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var staleRead = authority.ReadTetherCandidatesAsync(session, CancellationToken.None);
+            try
+            {
+                await permissionWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                var current = (await store.GetAsync(Structure))!;
+                await store.SaveAsync(connection, transaction, current.Snapshot with { CoreInstalled = false });
+                await transaction.CommitAsync();
+            }
+            finally { permissionRelease!.TrySetResult(); }
+            Assert.Empty(await staleRead);
+            permissionRelease = null;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var current = (await store.GetAsync(Structure))!;
+                await store.SaveAsync(connection, transaction, current.Snapshot with { CoreInstalled = true });
+                await transaction.CommitAsync();
+            }
+            Assert.Single(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));
+            permissionWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            permissionRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var renamedRead = authority.ReadTetherCandidatesAsync(session, CancellationToken.None);
+            try
+            {
+                await permissionWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                await store.SetNameAsync(connection, transaction, Structure, "Renamed");
+                await transaction.CommitAsync();
+            }
+            finally { permissionRelease!.TrySetResult(); }
+            Assert.Single(await renamedRead);
+            permissionRelease = null;
 
             // A restored engineering complex has built-in docking and only the plant in the service table.
             session.Set("solarsystemid2", new PyInt(SystemId + 1));
@@ -154,8 +317,24 @@ public sealed class TetherAuthorityTests
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
-                var record = (await store.GetAsync(Structure))!;
-                await store.SaveAsync(connection, transaction, record.Snapshot with { CoreInstalled = false });
+                await store.CreateAsync(connection, transaction, new NewStructure(Structure + 2, 35832, SystemId, 0, 0, 0, 0, Owner, 0, "Tether", ""));
+                await store.SaveAsync(connection, transaction, new StructureSnapshot { StructureId = Structure + 2, State = StructureState.ShieldVulnerable, CoreInstalled = true, Upkeep = UpkeepState.FullPower });
+                await store.SetServiceAsync(connection, transaction, Structure + 2, StructureServiceIds.Docking, ServiceState.Online, 0);
+                await transaction.CommitAsync();
+            }
+            var beforeBatch = batchCalls;
+            var both = await authority.ReadTetherCandidatesAsync(session, CancellationToken.None);
+            Assert.Equal(new[] { Structure, Structure + 2 }, both.Select(item => item.StructureId));
+            Assert.Equal(beforeBatch + 1, batchCalls);
+
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                foreach (var id in new[] { Structure, Structure + 2 })
+                {
+                    var record = (await store.GetAsync(id))!;
+                    await store.SaveAsync(connection, transaction, record.Snapshot with { CoreInstalled = false });
+                }
                 await transaction.CommitAsync();
             }
             Assert.Empty(await authority.ReadTetherCandidatesAsync(session, CancellationToken.None));

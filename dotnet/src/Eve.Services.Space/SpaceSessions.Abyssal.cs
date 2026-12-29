@@ -24,7 +24,8 @@ public sealed record AbyssalParticipantDestroyedNotice(
 public sealed record AbyssalCombatLoss(
     ShipLossCause Cause, long KillerShipId, long KillerCharacterId, long OccurredAtMs,
     double DamageTaken, IReadOnlyList<ShipKillmailAttacker> Attackers, long? VictimWarFactionId,
-    IReadOnlyList<long> BountySharers);
+    IReadOnlyList<long> BountySharers,
+    long? VictimCorporationId = null, long? VictimAllianceId = null);
 
 public sealed record AbyssalNpcDestroyedNotice(
     long InstanceId, string ContentId, int LocationId, int RoomIndex, long EntityId, int TypeId, long KillerShipId);

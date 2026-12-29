@@ -283,13 +283,24 @@ public sealed class ClientSession
 
     private void CommitNotifications(NotificationBatch batch)
     {
+        IReadOnlyList<Action> actions;
         lock (_gate)
         {
             if (!ReferenceEquals(_notificationBatch.Value, batch))
                 throw new InvalidOperationException("The notification batch is not active in this session call.");
             foreach (var packet in batch.CommitPackets())
                 Sink?.Send(packet);
+            actions = batch.TakeActions();
         }
+        foreach (var action in actions)
+            action();
+    }
+
+    public bool DeferUntilNotificationCommit(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_gate)
+            return _notificationBatch.Value is { } batch && batch.TryDeferAction(action);
     }
 
     private void EndNotifications(NotificationBatch batch)
@@ -306,7 +317,23 @@ public sealed class ClientSession
     public sealed class NotificationBatch(ClientSession session) : IDisposable
     {
         private readonly List<PyValue> _packets = [];
+        private readonly List<Action> _actions = [];
         private int _state;
+
+        internal bool TryDeferAction(Action action)
+        {
+            if (_state != 0)
+                return false;
+            _actions.Add(action);
+            return true;
+        }
+
+        internal IReadOnlyList<Action> TakeActions()
+        {
+            var actions = _actions.ToArray();
+            _actions.Clear();
+            return actions;
+        }
 
         internal bool TryDefer(PyValue packet)
         {
@@ -332,6 +359,7 @@ public sealed class ClientSession
             {
                 _state = 2;
                 _packets.Clear();
+                _actions.Clear();
             }
         }
 

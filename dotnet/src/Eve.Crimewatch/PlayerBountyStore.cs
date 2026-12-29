@@ -167,17 +167,31 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
         if (priorAmount is decimal amountAlreadyClaimed)
             return new PlayerBountyPayoutClaim(claim.PayoutId, amountAlreadyClaimed);
 
-        var pools = new Dictionary<long, (BountyOwnerKind Kind, long Corporation, long Alliance, decimal Bounty)>();
+        var pools = new Dictionary<long, decimal>();
         await using (var command = Sql.Command(connection, transaction, Q(
-            "SELECT target_id, owner_kind, corporation_id, alliance_id, bounty FROM {schema}.player_bounty_pools WHERE target_id = ANY($1) FOR UPDATE"), claim.Targets.ToArray()))
+            "SELECT target_id, bounty FROM {schema}.player_bounty_pools WHERE target_id = ANY($1) ORDER BY target_id FOR UPDATE"), claim.Targets.ToArray()))
         {
             await using var row = await command.ExecuteReaderAsync(cancellationToken);
             while (await row.ReadAsync(cancellationToken))
-                pools[row.GetInt64(0)] = ((BountyOwnerKind)row.GetInt16(1), row.GetInt64(2), row.GetInt64(3), row.GetDecimal(4));
+                pools[row.GetInt64(0)] = row.GetDecimal(1);
         }
-        // the targets in their claim order, each with a bounty
-        var due = claim.Targets.Where(id => pools.TryGetValue(id, out var pool) && pool.Bounty > 0).ToArray();
-        var total = due.Sum(id => pools[id].Bounty);
+        if (claim.ExcludeLaterPlacements && pools.Values.Any(balance => balance > 0))
+        {
+            // Read contributions after locking the pools, since a placement changes both in one transaction.
+            // Treat same-millisecond placements as later when their order relative to the loss is unknown.
+            await using var command = Sql.Command(connection, transaction, Q(
+                "SELECT target_id, SUM(amount) FROM {schema}.player_bounty_contributions " +
+                "WHERE target_id = ANY($1) AND created_ms >= $2 GROUP BY target_id"), pools.Keys.ToArray(), claim.NowMs);
+            await using var row = await command.ExecuteReaderAsync(cancellationToken);
+            while (await row.ReadAsync(cancellationToken))
+            {
+                var target = row.GetInt64(0);
+                pools[target] = Math.Max(0m, pools[target] - row.GetDecimal(1));
+            }
+        }
+
+        var due = claim.Targets.Distinct().Where(id => pools.GetValueOrDefault(id) > 0).ToArray();
+        var total = due.Sum(id => pools[id]);
         var cap = Math.Round(claim.LossValue * PayoutRatio, 2, MidpointRounding.AwayFromZero);
         var amount = Math.Min(cap, total);
         if (amount <= 0)
@@ -188,7 +202,7 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
         {
             if (remaining <= 0)
                 break;
-            var taken = Math.Min(pools[id].Bounty, remaining);
+            var taken = Math.Min(pools[id], remaining);
             remaining -= taken;
             await Sql.ExecuteAsync(connection, transaction, Q(
                 "UPDATE {schema}.player_bounty_pools SET bounty = bounty - $2, updated_ms = $3 WHERE target_id = $1"),
@@ -253,7 +267,7 @@ public sealed class PlayerBountyStore(NpgsqlDataSource source, string schema)
 
 /// <summary>A kill's claim: the pools of the victim (in claim order), the loss, and the hunter with its affiliation.</summary>
 public sealed record PlayerBountyClaim(string PayoutId, string CommandId, long HunterId, long HunterCorporationId, long HunterAllianceId,
-    IReadOnlyList<long> Targets, decimal LossValue, long NowMs, IReadOnlyList<long>? Sharers = null);
+    IReadOnlyList<long> Targets, decimal LossValue, long NowMs, IReadOnlyList<long>? Sharers = null, bool ExcludeLaterPlacements = false);
 
 /// <summary>A player bounty claim committed or already present for one kill.</summary>
 public sealed record PlayerBountyPayoutClaim(string PayoutId, decimal Amount);

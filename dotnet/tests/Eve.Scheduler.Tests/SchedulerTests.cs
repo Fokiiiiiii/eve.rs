@@ -26,6 +26,27 @@ public class SchedulerTests
     }
 
     [PgFact]
+    public async Task Batch_keep_schedules_missing_jobs_and_preserves_existing_jobs()
+    {
+        await using var rig = await Rig.Create();
+        var existing = await rig.Scheduler.ScheduleAsync(new JobSpec("t.batch", rig.Now + 100)
+        {
+            Key = "existing", Payload = new Ping(1, "original"), MaxAttempts = 3,
+        });
+        await rig.Scheduler.ScheduleKeepingAsync([
+            new JobSpec("t.batch", rig.Now + 900) { Key = "existing", Payload = new Ping(2, "replacement"), OnDuplicate = OnDuplicate.Keep },
+            new JobSpec("t.batch", rig.Now + 200) { Key = "new", Payload = new Ping(3, "new"), MaxAttempts = 4, OnDuplicate = OnDuplicate.Keep },
+        ]);
+        var jobs = await rig.Scheduler.ListAsync("t.batch");
+        var kept = Assert.Single(jobs, job => job.Key == "existing");
+        var added = Assert.Single(jobs, job => job.Key == "new");
+        Assert.Equal((existing, rig.Now + 100, 3), (kept.Id, kept.RunAtMs, kept.MaxAttempts));
+        Assert.Contains("original", kept.PayloadJson);
+        Assert.Equal((rig.Now + 200, 4), (added.RunAtMs, added.MaxAttempts));
+        Assert.Contains("new", added.PayloadJson);
+    }
+
+    [PgFact]
     public async Task Clock_rollback_after_claim_keeps_paid_work_waiting_without_an_attempt()
     {
         await using var rig = await Rig.Create();

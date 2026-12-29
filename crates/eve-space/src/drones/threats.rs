@@ -48,6 +48,22 @@ impl Scene {
             .collect()
     }
 
+    pub(super) fn following_drones_by_ship(&self) -> std::collections::BTreeMap<i64, Vec<SessionId>> {
+        let mut ships = std::collections::HashMap::new();
+        for (&session, pilot) in &self.pilots {
+            if !crate::npc::is_npc_session(session) {
+                ships.entry(pilot.ship.spec.character_id).or_insert(pilot.ship.spec.ship_id);
+            }
+        }
+        let mut following = std::collections::BTreeMap::<i64, Vec<SessionId>>::new();
+        for (&drone, ai) in &self.drones {
+            if let Some(ship) = ai.follow.and_then(|follow| ships.get(&follow.character_id())) {
+                following.entry(*ship).or_default().push(drone);
+            }
+        }
+        following
+    }
+
     /// Idle drones take up the fight when the controller or a followed pilot is attacked.
     pub(crate) fn note_drone_threats(&mut self, now: i64) -> Vec<Out> {
         if self.drones.is_empty() || self.aggressions.is_empty() {
@@ -55,30 +71,37 @@ impl Scene {
         }
         let acts: Vec<(i64, i64)> =
             self.aggressions.iter().map(|a| (a.attacker_ship, a.target_ship)).collect();
+        let followers_by_ship = self.following_drones_by_ship();
         let mut out = Vec::new();
         for (attacker, target) in acts {
-            let following: Vec<(SessionId, i64)> = self
-                .drones
-                .iter()
-                .filter_map(|(drone, ai)| {
-                    let follow = ai.follow?;
-                    let followed_ship = self.ship_of_character(follow.character_id())?;
+            let mut followers = std::collections::BTreeMap::new();
+            for ship in [attacker, target] {
+                if let Some(drones) = followers_by_ship.get(&ship) {
+                    for &drone in drones {
+                        followers.entry(drone).or_insert(ship);
+                    }
+                }
+            }
+            let following: Vec<(SessionId, i64)> = followers
+                .into_iter()
+                .filter_map(|(drone, followed_ship)| {
+                    let follow = self.drones.get(&drone)?.follow?;
                     let target_ship = match follow {
                         DroneFollow::Assist { .. } if attacker == followed_ship => target,
                         DroneFollow::Guard { .. } if target == followed_ship => attacker,
                         _ => return None,
                     };
-                    let controller = self.controller_of_drone(*drone)?;
+                    let controller = self.controller_of_drone(drone)?;
                     let target_session = self.session_of(target_ship)?;
                     if target_session == controller
                         || self.controller_of_drone(target_session) == Some(controller)
-                        || !self.valid_drone_target(*drone, controller, target_session)
+                        || !self.valid_drone_target(drone, controller, target_session)
                     {
                         return None;
                     }
                     self.apart(controller, target_session)
                         .filter(|apart| *apart <= follow.control_range())?;
-                    Some((*drone, target_ship))
+                    Some((drone, target_ship))
                 })
                 .collect();
             for (drone, target) in following {
@@ -257,7 +280,7 @@ impl Scene {
         if let Some(ai) = self.drones.get_mut(&session) {
             ai.task = Task::Idle;
             ai.follow = None;
-            ai.awaiting_work = false;
+            ai.work_cycle_id = 0;
             ai.auto_salvage = false;
         }
         out.push(if fighter {

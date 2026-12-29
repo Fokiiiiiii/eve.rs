@@ -1222,9 +1222,10 @@ impl Message {
                 }
                 let outcome = match r.u8()? {
                     0 => {
-                        let count = r.u16()? as usize;
-                        if count > 8192 {
-                            return Err(DecodeError::BadValue("too many deployment balls"));
+                        let count = r.u32()? as usize;
+                        const BALL_BYTES: usize = 8 + 4 + 3 * 8 + 8 + 1;
+                        if count > r.data.len().saturating_sub(2) / BALL_BYTES {
+                            return Err(DecodeError::Truncated);
                         }
                         let mut balls = Vec::with_capacity(count);
                         for _ in 0..count {

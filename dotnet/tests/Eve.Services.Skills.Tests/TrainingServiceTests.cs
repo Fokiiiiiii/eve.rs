@@ -392,6 +392,65 @@ public class TrainingServiceTests
     }
 
     [PgFact]
+    public async Task Skill_reads_reconcile_expired_slots_before_advancing_queues()
+    {
+        var (rig, session, sink) = await ReadyAsync(new TrainingSettings { AdditionalTrainingSlots = _ => 1 });
+        await using var owned = rig;
+        const long other = 140_000_039;
+        await rig.GrantAsync(other, (3301, 1, 250));
+        var (otherSession, otherSink) = Rig.Session(other);
+        rig.Sessions.Enter(other, otherSession);
+        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
+        await Call(rig, otherSession, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]);
+        Notes.Of(sink);
+        Notes.Of(otherSink);
+        var boundary = DateTimeOffset.FromUnixTimeMilliseconds(Rig.ClockMs).AddMinutes(1);
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchemaForTest + "s");
+        var expiry = new MultipleTrainingSlotExpiry(scheduler, rig.Training, rig.Announcer, rig.Sessions,
+            (_, _) => Task.FromResult<IReadOnlyList<long>>([Character, other]),
+            (_, _) => Task.FromResult<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>([(34, boundary)]));
+        expiry.Register();
+        rig.Wait(TimeSpan.FromHours(2));
+
+        await Task.WhenAll(rig.Training.ViewAsync(Character, 34), rig.Training.ViewAsync(other, 34));
+        var paused = await rig.Training.ViewAsync(other, 34);
+        Assert.False(paused.State.Running);
+        Assert.Equal(280, Assert.Single(paused.Skills, skill => skill.TypeId == 3301).SkillPoints);
+        Assert.True((await rig.Training.ViewAsync(Character, 34)).State.Running);
+        Notes.Of(sink);
+        Notes.Of(otherSink);
+        await rig.Training.ViewAsync(other, 34);
+        await expiry.ReconcileSavedSlotsAsync(default);
+        Assert.Empty(Notes.Of(sink));
+        Assert.Empty(Notes.Of(otherSink));
+    }
+
+    [PgFact]
+    public async Task Queue_save_reconciles_expired_slots_before_settling_other_characters()
+    {
+        var (rig, session, _) = await ReadyAsync(new TrainingSettings { AdditionalTrainingSlots = _ => 1 });
+        await using var owned = rig;
+        const long other = 140_000_039;
+        await rig.GrantAsync(other, (3301, 1, 250));
+        var (otherSession, _) = Rig.Session(other);
+        rig.Sessions.Enter(other, otherSession);
+        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
+        await Call(rig, otherSession, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]);
+        var boundary = DateTimeOffset.FromUnixTimeMilliseconds(Rig.ClockMs).AddMinutes(1);
+        await using var scheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchemaForTest + "s");
+        var expiry = new MultipleTrainingSlotExpiry(scheduler, rig.Training, rig.Announcer, rig.Sessions,
+            (_, _) => Task.FromResult<IReadOnlyList<long>>([Character, other]),
+            (_, _) => Task.FromResult<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>([(34, boundary)]));
+        expiry.Register();
+        rig.Wait(TimeSpan.FromHours(2));
+
+        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
+        var paused = await rig.Training.ViewAsync(other, 34);
+        Assert.False(paused.State.Running);
+        Assert.Equal(280, Assert.Single(paused.Skills, skill => skill.TypeId == 3301).SkillPoints);
+    }
+
+    [PgFact]
     public async Task When_an_extra_slot_runs_out_the_queue_of_the_character_with_the_fewest_skill_points_is_paused_and_the_account_is_told()
     {
         var extraSlots = 1;

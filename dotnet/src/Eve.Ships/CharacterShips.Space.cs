@@ -2,6 +2,7 @@ using Eve.Characters;
 using Eve.Fitting;
 using Eve.Inventory;
 using Eve.Skills;
+using Npgsql;
 
 namespace Eve.Ships;
 
@@ -73,7 +74,61 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         CancellationToken cancellationToken) =>
         TransitionEventWriter?.Invoke(connection, transaction, transition, cancellationToken) ?? Task.CompletedTask;
 
-    public async Task<SpaceTransition> UndockAsync(long characterId, CancellationToken cancellationToken = default, long? expectedShipId = null)
+    public async Task EvacuateStructureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long structureId, (int System, int Constellation, int Region) location, double x, double y, double z, double yaw,
+        double structureRadius, PgSpaceItemStore poses, CancellationToken cancellationToken)
+    {
+        var distance = structureRadius;
+        double[] heading = [Math.Sin(yaw), 0d, Math.Cos(yaw)];
+        foreach (var characterId in await characters.DockedCharacterIdsAsync(connection, transaction, structureId, cancellationToken))
+        {
+            await LockAsync(connection, transaction, characterId, cancellationToken);
+            var character = await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken);
+            if (character is null || character.IsDeleted || HangarLocationOf(character) != structureId)
+                continue;
+
+            var ship = character.ShipId is { } shipId
+                ? await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken)
+                : null;
+            // Legacy docking used station_id. An undocked character can retain that ID as their last dock.
+            if (character.StructureId is null && ship is { Flag: InSpaceFlag } && ship.LocationId == character.SolarSystemId)
+                continue;
+            if (ship is not { Flag: ItemFlags.Hangar, Singleton: true, Quantity: 1 } ||
+                ship.OwnerId != characterId || ship.LocationId != structureId)
+            {
+                // A previously wrapped or looted ship remains where its current custody puts it.
+                var capsuleId = await items.CreateAsync(connection, transaction,
+                    new NewItem(CapsuleTypeId, characterId, structureId, ItemFlags.Hangar, 1, true), cancellationToken);
+                ship = new Item(capsuleId, CapsuleTypeId, characterId, structureId, ItemFlags.Hangar, 1, true, null);
+                await characters.SetShipAsync(connection, transaction, characterId, ship.Id, cancellationToken);
+            }
+
+            await statics.EnsureTypesAsync([ship.TypeId], cancellationToken);
+            var type = statics.Type(ship.TypeId)
+                ?? throw new InvalidOperationException($"Missing SDE type {ship.TypeId} for an evacuated ship.");
+            var radius = Math.Max(1d, type.Attributes.GetValueOrDefault(162));
+            distance += radius + 1d;
+            double[] position = [x + heading[0] * distance, y, z + heading[2] * distance];
+            distance += radius;
+
+            await items.MoveAsync(connection, transaction, ship.Id, location.System, InSpaceFlag, cancellationToken);
+            if (character.StationId == structureId)
+                await characters.SetStationAsync(connection, transaction, characterId, character.HomeStationId, cancellationToken);
+            else
+                await characters.SetStructureAsync(connection, transaction, characterId, null, cancellationToken);
+            await characters.SetLocationAsync(connection, transaction, characterId, location.System, location.Constellation, location.Region, cancellationToken);
+            await poses.SaveAsync(connection, transaction,
+                new SpaceItem(ship.Id, location.System, position, heading, radius, type.GroupId, 0,
+                    characterId, character.CorporationId, character.AllianceId ?? 0, 0, long.MaxValue,
+                    Kind: SpaceItemKind.ActiveShip, SourceContainerId: structureId), cancellationToken);
+            await WriteTransitionAsync(connection, transaction,
+                new ShipTransitionEvent("structure-evacuate", characterId, ship.Id, null, structureId, ItemFlags.Hangar,
+                    location.System, InSpaceFlag), cancellationToken);
+        }
+    }
+
+    public async Task<SpaceTransition> UndockAsync(long characterId, CancellationToken cancellationToken = default,
+        long? expectedShipId = null, long? expectedStructureId = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -85,7 +140,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NO_SHIP");
         }
-        if (ship.LocationId != HangarLocationOf(character) || ship.Flag != ItemFlags.Hangar)
+        if (ship.LocationId != HangarLocationOf(character) || ship.Flag != ItemFlags.Hangar ||
+            expectedStructureId is { } expected && ship.LocationId != expected)
         {
             return SpaceTransition.Refused(ship.LocationId == character.SolarSystemId ? "ALREADY_IN_SPACE" : "NOT_DOCKED");
         }
@@ -97,7 +153,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
                 character.SolarSystemId, InSpaceFlag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return SpaceTransition.Done(new SpaceMove(ship with { LocationId = character.SolarSystemId, Flag = InSpaceFlag }, ship.LocationId, ship.Flag,
-            character with { StructureId = null }) { PreviousStructureId = character.StructureId });
+            character with { StructureId = null }) { PreviousStructureId = expectedStructureId ?? character.StructureId });
     }
 
     /// <summary>Restores the ship and its original structure when the simulation refuses an undock.</summary>
@@ -108,6 +164,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         var characterId = move.Character.Id;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (LockDockingStructureAsync is { } lockStructure &&
+            !await lockStructure(connection, transaction, structureId, cancellationToken))
+            return false;
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         if (await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken) is not { } character
@@ -120,6 +179,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         await RecoverDronesAsync(connection, transaction, characterId, character.SolarSystemId, ship.Id, cancellationToken);
         await items.MoveAsync(connection, transaction, ship.Id, move.PreviousLocationId, move.PreviousFlag, cancellationToken);
         await characters.SetStructureAsync(connection, transaction, characterId, structureId, cancellationToken);
+        if (SettleRemovedDockAsync is { } settle)
+            await settle(connection, transaction, structureId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
@@ -135,15 +196,25 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         CancellationToken cancellationToken = default) =>
         DockCoreAsync(characterId, stationId, condition, null, cancellationToken);
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? LockDockingStructureAsync { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task>? SettleRemovedDockAsync { get; set; }
+
+    internal Task<SpaceTransition> DockAtStructureAsync(long characterId, long structureId, ShipCondition? condition,
+        CancellationToken cancellationToken) =>
+        DockCoreAsync(characterId, structureId, condition, null, cancellationToken, inStructure: true);
+
     internal Task<SpaceTransition> DockAtStationAsync(long characterId, long stationId, ShipCondition? condition,
         (int SolarSystemId, int ConstellationId, int RegionId) destination, CancellationToken cancellationToken) =>
         DockCoreAsync(characterId, stationId, condition, destination, cancellationToken);
 
     private async Task<SpaceTransition> DockCoreAsync(long characterId, long stationId, ShipCondition? condition,
-        (int SolarSystemId, int ConstellationId, int RegionId)? destination, CancellationToken cancellationToken)
+        (int SolarSystemId, int ConstellationId, int RegionId)? destination, CancellationToken cancellationToken, bool inStructure = false)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (inStructure && LockDockingStructureAsync is { } check &&
+            !await check(connection, transaction, stationId, cancellationToken))
+            return SpaceTransition.Refused("STRUCTURE_NOT_FOUND");
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
         if (await characters.GetAsync(characterId, cancellationToken) is not { ShipId: { } shipId } character
@@ -164,6 +235,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("dock", characterId, ship.Id, null, ship.LocationId, ship.Flag,
                 stationId, ItemFlags.Hangar), cancellationToken);
+        // The simulator has already removed the pilot. If destruction won the structure lock, persist the ejection too.
+        if (inStructure && SettleRemovedDockAsync is { } settle)
+            await settle(connection, transaction, stationId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return SpaceTransition.Done(new SpaceMove(
             ship with { LocationId = stationId, Flag = ItemFlags.Hangar },

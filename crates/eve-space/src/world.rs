@@ -538,6 +538,12 @@ impl WorldIndex {
                         bodies.extend(next);
                     }
                 }
+                // Release formatting growth slack; these names are immutable in the shared static world.
+                for body in &mut bodies {
+                    if body.name.capacity() > body.name.len() {
+                        body.name = std::mem::take(&mut body.name).into_boxed_str().into_string();
+                    }
+                }
                 (
                     id,
                     Arc::new(SolarSystem {
@@ -655,6 +661,25 @@ mod tests {
             [80, 90, 12, 30, 34, 40, 41, 42, 50, 61, 81]
         );
         assert_eq!(bodies.len(), bodies.capacity());
+        assert!(bodies.iter().all(|body| body.name.len() == body.name.capacity()));
+        let name = &systems[&populated].name;
+        let expected_names = [
+            names::station(name, 0, None, "", None),
+            names::station(name, 0, None, "", None),
+            names::star(name),
+            names::planet(name, 0),
+            names::moon(name, 0, 0),
+            names::belt(name, 0, 0),
+            names::planet(name, 0),
+            names::moon(name, 0, 0),
+            names::moon(name, 0, 0),
+            names::stargate(""),
+            names::stargate(""),
+        ];
+        assert_eq!(
+            bodies.iter().map(|body| &body.name).collect::<Vec<_>>(),
+            expected_names.iter().collect::<Vec<_>>()
+        );
         assert!(systems[&empty].bodies.is_empty());
         assert_eq!(systems[&empty].bodies.capacity(), 0);
     }

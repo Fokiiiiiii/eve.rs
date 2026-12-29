@@ -23,6 +23,8 @@ internal sealed class IncursionNotices(
 
     private readonly ConditionalWeakTable<ClientSession, Projection> _projections = new();
     private long _version;
+    private readonly object _influenceGate = new();
+    private readonly Dictionary<long, long> _influenceVersions = new();
 
     public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken)
     {
@@ -69,13 +71,23 @@ internal sealed class IncursionNotices(
             return;
         var changedReports = affected.SelectMany(system => bySystem[system]).Select(entry => entry.Report)
             .DistinctBy(report => report["taleID"]!.GetValue<long>());
-        foreach (var report in changedReports)
+        // Keep each tale's globally visible projection ordered, even when an earlier
+        // read completes after a later update (or after that tale ended).
+        lock (_influenceGate)
         {
-            var taleId = report["taleID"]!.GetValue<long>();
-            var data = IncursionAnomalyService.BuildInfluenceData(report);
-            foreach (var (session, character, _) in recipients)
-                if (!session.IsClosed && session.CharacterId == character)
-                    session.SendNotification("OnInfluenceUpdate", "charid", Py.Number(taleId), data);
+            if (endedTale is { } ended && _influenceVersions.GetValueOrDefault(ended) < version)
+                _influenceVersions[ended] = version;
+            foreach (var report in changedReports)
+            {
+                var taleId = report["taleID"]!.GetValue<long>();
+                if (_influenceVersions.GetValueOrDefault(taleId) >= version)
+                    continue;
+                _influenceVersions[taleId] = version;
+                var data = IncursionAnomalyService.BuildInfluenceData(report);
+                foreach (var (session, character, _) in recipients)
+                    if (!session.IsClosed && session.CharacterId == character)
+                        session.SendNotification("OnInfluenceUpdate", "charid", Py.Number(taleId), data);
+            }
         }
     }
 

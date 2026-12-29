@@ -75,6 +75,45 @@ public sealed class IncursionNoticeTests
         Assert.Single(outsidePackets.Packets);
     }
 
+    [Fact]
+    public async Task A_delayed_global_read_cannot_overwrite_newer_influence_or_resurrect_an_ended_tale()
+    {
+        const int system = 30000142;
+        var pendingReads = new Queue<Task<IReadOnlyList<JsonObject>>>();
+        var sessions = new CharacterSessions();
+        var notices = new IncursionNotices(sessions, (selectedSystem, _) =>
+            selectedSystem.HasValue ? Task.FromResult<IReadOnlyList<JsonObject>>([]) : pendingReads.Dequeue(), _ => { });
+        var outsidePackets = new Sink();
+        var outside = CreateSession(sessions, outsidePackets, 101, system + 1);
+        await notices.OnCharacterEnteredAsync(outside, 101, CancellationToken.None);
+        static IReadOnlyList<JsonObject> Report(double influence) => [new JsonObject
+        {
+            ["taleID"] = 12, ["templateClassID"] = 2, ["incursedSystems"] = new JsonArray(JsonValue.Create(30000142L)),
+            ["influence"] = influence, ["lastUpdated"] = 1000L, ["hasFinalEncounter"] = false,
+        }];
+
+        var earlierRead = new TaskCompletionSource<IReadOnlyList<JsonObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingReads.Enqueue(earlierRead.Task);
+        pendingReads.Enqueue(Task.FromResult(Report(0.7)));
+        var earlierUpdate = notices.OnChangedAsync([system], null, CancellationToken.None);
+        await notices.OnChangedAsync([system], null, CancellationToken.None);
+        earlierRead.SetResult(Report(0.2));
+        await earlierUpdate;
+        var packet = Assert.Single(outsidePackets.Packets);
+        Assert.Equal("OnInfluenceUpdate", NotificationName(packet));
+        var fields = Assert.IsType<PyDict>(Assert.IsType<PyObject>(NotificationArguments(packet)[1]).Args).Entries;
+        Assert.Equal(0.7, Assert.IsType<PyReal>(Assert.Single(fields, field => JsSemantics.StringValue(field.Key) == "influence").Value).Value);
+
+        var beforeEnd = new TaskCompletionSource<IReadOnlyList<JsonObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingReads.Enqueue(beforeEnd.Task);
+        pendingReads.Enqueue(Task.FromResult<IReadOnlyList<JsonObject>>([]));
+        var delayedBeforeEnd = notices.OnChangedAsync([system], null, CancellationToken.None);
+        await notices.OnChangedAsync([system], 12, CancellationToken.None);
+        beforeEnd.SetResult(Report(0.9));
+        await delayedBeforeEnd;
+        Assert.Single(outsidePackets.Packets);
+    }
+
     private static ClientSession CreateSession(CharacterSessions sessions, Sink sink, int character, int system)
     {
         var session = new ClientSession(sink);

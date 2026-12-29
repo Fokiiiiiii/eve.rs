@@ -54,6 +54,13 @@ impl Descriptor {
         Arc::new(Self { header, columns, layout, encoded_header: OnceLock::new() })
     }
 
+    /// A shared descriptor whose header is encoded in its current context.
+    /// This keeps the encoder's depth checks independent of earlier uses.
+    pub fn new_uncached(header: Value, columns: Vec<PackedColumn>) -> Arc<Self> {
+        let layout = Layout::new(&columns);
+        Arc::new(Self { header, columns, layout, encoded_header: OnceLock::from(Vec::new()) })
+    }
+
     /// A descriptor whose columns are read from its header.
     pub fn from_header(header: Value) -> Result<Arc<Self>> {
         let columns = columns_from_header(&header)?;
@@ -378,7 +385,10 @@ pub(crate) fn encode(encoder: &mut Encoder<'_>, row: &PackedRow) -> Result<()> {
 
     encoder.out.push(op::PACKED_ROW);
     match descriptor.encoded_header.get() {
-        Some(bytes) => encoder.out.extend_from_slice(bytes),
+        Some(bytes) if !bytes.is_empty() => encoder.out.extend_from_slice(bytes),
+        // An encoded value always contains at least one opcode. An empty
+        // cache is the explicitly uncached descriptor's marker.
+        Some(_) => encoder.value(&descriptor.header)?,
         None => {
             let start = encoder.out.len();
             encoder.value(&descriptor.header)?;

@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use eve_destiny::Vec3;
 use eve_marshal::{Descriptor, PackedColumn, PackedRow, Value, dbtype};
 
@@ -427,6 +429,30 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
 
 /// The system's own item, a row of the client's item table (`solItem` of a `SetState`).
 pub fn system_row(system: &SolarSystem) -> Value {
+    static DESCRIPTOR: OnceLock<Arc<Descriptor>> = OnceLock::new();
+    let descriptor = DESCRIPTOR.get_or_init(system_row_descriptor);
+    Value::PackedRow(Box::new(PackedRow {
+        descriptor: Arc::clone(descriptor),
+        values: vec![
+            Value::Long(i64::from(system.id)),
+            int(5),
+            int(1),
+            Value::Long(i64::from(system.constellation_id)),
+            int(0),
+            Value::Bool(false),
+            int(1),
+            int(-1),
+            int(5),
+            int(2),
+            text(""),
+        ],
+        rle: None,
+    }))
+}
+
+/// The solItem schema is independent of the system and can share its layout
+/// across scenes and sessions, while encoding the header in each context.
+fn system_row_descriptor() -> Arc<Descriptor> {
     const COLUMNS: [(&str, i64); 11] = [
         ("itemID", dbtype::I8),
         ("typeID", dbtype::I4),
@@ -453,23 +479,7 @@ pub fn system_row(system: &SolarSystem) -> Value {
         .iter()
         .map(|(name, code)| PackedColumn { name: (*name).to_string(), db_type: *code })
         .collect();
-    Value::PackedRow(Box::new(PackedRow {
-        descriptor: Descriptor::new(header, columns),
-        values: vec![
-            Value::Long(i64::from(system.id)),
-            int(5),
-            int(1),
-            Value::Long(i64::from(system.constellation_id)),
-            int(0),
-            Value::Bool(false),
-            int(1),
-            int(-1),
-            int(5),
-            int(2),
-            text(""),
-        ],
-        rle: None,
-    }))
+    Descriptor::new_uncached(header, columns)
 }
 
 #[cfg(test)]
@@ -562,6 +572,39 @@ mod tests {
         assert_eq!(rotation[0], int(-90));
         assert!(matches!(&rotation[1], Value::Real(pitch) if (*pitch + 45.0).abs() < 1e-8));
         assert_eq!(rotation[2], int(0));
+    }
+
+    #[test]
+    fn system_rows_share_schema_but_keep_their_own_values() {
+        let mut system = SolarSystem {
+            id: 30000142,
+            name: "Jita".to_string(),
+            constellation_id: 20000020,
+            region_id: 10000002,
+            faction_id: None,
+            security: 0.9,
+            bodies: Vec::new(),
+        };
+        let first = system_row(&system);
+        system.id = 30000143;
+        system.constellation_id = 20000021;
+        let second = system_row(&system);
+        let (Value::PackedRow(first_row), Value::PackedRow(second_row)) = (&first, &second) else {
+            panic!("systems are packed rows");
+        };
+        assert!(Arc::ptr_eq(&first_row.descriptor, &second_row.descriptor));
+        assert_eq!(first_row.values[0], Value::Long(30000142));
+        assert_eq!(first_row.values[3], Value::Long(20000020));
+        assert_eq!(second_row.values[0], Value::Long(30000143));
+        assert_eq!(second_row.values[3], Value::Long(20000021));
+        for row in [first_row, second_row] {
+            let independent = Value::PackedRow(Box::new(PackedRow::new(
+                Descriptor::new(row.descriptor.header.clone(), row.descriptor.columns.clone()),
+                row.values.clone(),
+            )));
+            assert_eq!(eve_marshal::encode(&Value::PackedRow(row.clone())).unwrap(),
+                       eve_marshal::encode(&independent).unwrap());
+        }
     }
 
     #[test]

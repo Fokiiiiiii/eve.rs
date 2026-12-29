@@ -49,3 +49,24 @@ fn packed_rows_reuse_scratch_without_leaking_bitmap_or_nested_row_bytes() {
         Err(MarshalError::OutOfRange("I1"))
     );
 }
+
+#[test]
+fn shared_uncached_descriptor_preserves_header_depth_checks() {
+    let independent = descriptor(&[(b"a", dbtype::I4)]);
+    let shared = Descriptor::new_uncached(independent.header.clone(), independent.columns.clone());
+    let shallow = row(&shared, vec![Value::Int(42)]);
+    assert_eq!(encode(&shallow).unwrap(), encode(&row(&independent, vec![Value::Int(42)])).unwrap());
+
+    // A fresh descriptor and a previously used uncached schema must both
+    // reject a header that would exceed the encoder's current depth limit.
+    let nest = |mut value: Value| {
+        for _ in 0..eve_marshal::MAX_DEPTH - 2 {
+            value = Value::Tuple(vec![value]);
+        }
+        value
+    };
+    let fresh = descriptor(&[(b"a", dbtype::I4)]);
+    assert_eq!(encode(&nest(row(&fresh, vec![Value::Int(43)]))), Err(MarshalError::TooDeep));
+    assert_eq!(encode(&nest(row(&shared, vec![Value::Int(43)]))), Err(MarshalError::TooDeep));
+    assert_eq!(encode(&shallow).unwrap(), encode(&row(&independent, vec![Value::Int(42)])).unwrap());
+}

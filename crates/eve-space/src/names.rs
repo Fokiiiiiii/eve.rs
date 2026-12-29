@@ -1,48 +1,85 @@
 //! How the game names what is in space.
-/// The Roman numeral of a planet's number (1 is I). Numbers below 1 are written as themselves.
-pub fn roman(number: i32) -> String {
-    if number <= 0 {
-        return number.to_string();
-    }
-    const TABLE: [(i32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut left = number;
-    let mut text = String::new();
-    for (value, symbol) in TABLE {
-        while left >= value {
-            text.push_str(symbol);
-            left -= value;
+use std::fmt::Write as _;
+
+fn decimal_len(number: i32) -> usize {
+    number.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1 + usize::from(number < 0)
+}
+
+struct Roman {
+    number: i32,
+    thousands: usize,
+    digits: [&'static str; 3],
+}
+
+impl Roman {
+    fn new(number: i32) -> Self {
+        const HUNDREDS: [&str; 10] = ["", "C", "CC", "CCC", "CD", "D", "DC", "DCC", "DCCC", "CM"];
+        const TENS: [&str; 10] = ["", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX", "XC"];
+        const ONES: [&str; 10] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+        let value = number.max(0) as usize;
+        Self {
+            number,
+            thousands: value / 1000,
+            digits: [HUNDREDS[value / 100 % 10], TENS[value / 10 % 10], ONES[value % 10]],
         }
     }
+
+    fn len(&self) -> usize {
+        if self.number <= 0 {
+            decimal_len(self.number)
+        } else {
+            self.thousands + self.digits[0].len() + self.digits[1].len() + self.digits[2].len()
+        }
+    }
+
+    fn append(&self, text: &mut String) {
+        if self.number <= 0 {
+            write!(text, "{}", self.number).expect("writing to String cannot fail");
+        } else {
+            for _ in 0..self.thousands {
+                text.push('M');
+            }
+            for digit in self.digits {
+                text.push_str(digit);
+            }
+        }
+    }
+}
+
+/// The Roman numeral of a planet's number (1 is I). Numbers below 1 are written as themselves.
+pub fn roman(number: i32) -> String {
+    let roman = Roman::new(number);
+    let mut text = String::with_capacity(roman.len());
+    roman.append(&mut text);
+    text
+}
+
+fn planet_prefix(system: &str, celestial_index: i32, suffix_len: usize) -> String {
+    let roman = Roman::new(celestial_index);
+    let mut text = String::with_capacity(system.len() + 1 + roman.len() + suffix_len);
+    text.push_str(system);
+    text.push(' ');
+    roman.append(&mut text);
     text
 }
 
 /// A planet: the system and its number (`Manifest IV`).
 pub fn planet(system: &str, celestial_index: i32) -> String {
-    format!("{system} {}", roman(celestial_index))
+    planet_prefix(system, celestial_index, 0)
 }
 
 /// A moon: its planet and its number (`Manifest IV - Moon 2`).
 pub fn moon(system: &str, planet_index: i32, moon_index: i32) -> String {
-    format!("{} - Moon {moon_index}", planet(system, planet_index))
+    let mut text = planet_prefix(system, planet_index, " - Moon ".len() + decimal_len(moon_index));
+    write!(&mut text, " - Moon {moon_index}").expect("writing to String cannot fail");
+    text
 }
 
 /// An asteroid belt (`Manifest IV - Asteroid Belt 1`).
 pub fn belt(system: &str, planet_index: i32, belt_index: i32) -> String {
-    format!("{} - Asteroid Belt {belt_index}", planet(system, planet_index))
+    let mut text = planet_prefix(system, planet_index, " - Asteroid Belt ".len() + decimal_len(belt_index));
+    write!(&mut text, " - Asteroid Belt {belt_index}").expect("writing to String cannot fail");
+    text
 }
 
 /// The star (`Manifest - Star`).
@@ -63,19 +100,46 @@ pub fn station(
     owner: &str,
     operation: Option<&str>,
 ) -> String {
-    let place = match moon_index {
-        Some(moon_index) => moon(system, celestial_index, moon_index),
-        None => planet(system, celestial_index),
-    };
-    match operation {
-        Some(operation) if !operation.is_empty() => format!("{place} - {owner} {operation}"),
-        _ => format!("{place} - {owner}"),
+    let operation = operation.filter(|operation| !operation.is_empty());
+    let moon_len = moon_index.map_or(0, |index| " - Moon ".len() + decimal_len(index));
+    let operation_len = operation.map_or(0, |operation| 1 + operation.len());
+    let mut text = planet_prefix(system, celestial_index, moon_len + " - ".len() + owner.len() + operation_len);
+    if let Some(index) = moon_index {
+        write!(&mut text, " - Moon {index}").expect("writing to String cannot fail");
     }
+    text.push_str(" - ");
+    text.push_str(owner);
+    if let Some(operation) = operation {
+        text.push(' ');
+        text.push_str(operation);
+    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_capacity_and_format_for_large_signed_and_unicode_inputs() {
+        assert_eq!(roman(i32::MIN), "-2147483648");
+        let max = roman(i32::MAX);
+        assert_eq!(max, format!("{}DCXLVII", "M".repeat(2_147_483)));
+        assert_eq!(max.len(), max.capacity());
+        let cases = [
+            (planet("", 0), " 0"),
+            (planet("星系", -3), "星系 -3"),
+            (moon("星系", 1994, i32::MIN), "星系 MCMXCIV - Moon -2147483648"),
+            (belt("宇宙", 4, i32::MAX), "宇宙 IV - Asteroid Belt 2147483647"),
+            (station("宇宙", 0, Some(-1), "社名", Some("設備")), "宇宙 0 - Moon -1 - 社名 設備"),
+            (station("", i32::MIN, None, "", Some("")), " -2147483648 - "),
+            (station("", i32::MIN, None, "", None), " -2147483648 - "),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+            assert_eq!(actual.capacity(), actual.len());
+        }
+    }
 
     #[test]
     fn numbers_are_written_in_roman() {

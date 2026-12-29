@@ -328,8 +328,23 @@ internal sealed partial class CharacterServicesComposition
             TravelToLocation: TravelToAgentLocationAsync,
             WarpToAgentInSpace: WarpToAgentInSpaceAsync);
 
+        async ValueTask<double> ResearchRateAsync(ResearchProject project, CancellationToken ct)
+        {
+            var agent = agentMissionAgentById[project.AgentId];
+            var factionId = npcFactions.GetValueOrDefault(agent.CorporationId);
+            var standings = await ReadStandingsAsync(project.CharacterId, agent.AgentId, agent.CorporationId, factionId, ct);
+            var bonusLevels = await ReadAccessSkillLevelsAsync(project.CharacterId, AgentAccessRule.BonusSkills(standings, factionId), ct);
+            var effective = AgentAccessRule.EffectiveStanding(standings.Character, factionId, skill => bonusLevels.GetValueOrDefault(skill));
+            await using var connection = await source.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var negotiation = await skills.LevelAsync(connection, transaction, project.CharacterId, ResearchRules.NegotiationSkillTypeId, ct);
+            var specialty = await skills.LevelAsync(connection, transaction, project.CharacterId, (int)project.SkillTypeId, ct);
+            await transaction.CommitAsync(ct);
+            return ResearchRules.PointsPerDay(negotiation, effective, specialty, (int)agent.Level);
+        }
+
         researchPort = new PersistenceAgentResearch(source, agentResearchProjects, economyWallets, items, itemTypes, characterSessions,
-            await PersistenceAgentResearch.LoadFieldsAsync(sde, CancellationToken.None), () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            await PersistenceAgentResearch.LoadFieldsAsync(sde, CancellationToken.None), () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ResearchRateAsync);
 
         var locatorPort = new PersistenceAgentLocator(source, agentLocates, characters, characterSessions, solarSystems, economyWallets,
             foundations.Events, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -379,7 +394,7 @@ internal sealed partial class CharacterServicesComposition
             {
                 var now = DateTimeOffset.FromUnixTimeMilliseconds(foundations.Scheduler.Now);
                 return await AgentResearchJournalRows.ReadAsync(
-                    agentResearchProjects, agentMissionAgentById, characterId, now, ct);
+                    agentResearchProjects, agentMissionAgentById, characterId, now, ct, researchPort.RefreshAsync);
             },
             (characterId, agentId, session) =>
             {

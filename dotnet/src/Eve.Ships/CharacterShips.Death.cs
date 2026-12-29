@@ -398,6 +398,9 @@ public sealed partial class CharacterShips
         RunSpaceItemScope? runSpaceScope = null,
         Func<NpgsqlConnection, NpgsqlTransaction, PodDeath, CancellationToken, Task>? inTransaction = null)
     {
+        if (training?.ReconcileTrainingSlotsAsync is { } reconcile &&
+            await characters.GetAsync(characterId, cancellationToken) is { AccountId: > 0 } owner)
+            await reconcile(owner.AccountId, training.Now, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);

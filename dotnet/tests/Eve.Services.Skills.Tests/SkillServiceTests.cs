@@ -537,8 +537,20 @@ public class SkillHandlerTests
 
         var type = rig.CatalogForTest.ItemTypeId("Large Skill Injector")!.Value;
         var item = await rig.CreateItemAsync(new Eve.Inventory.NewItem(type, character, 60_000_001, 4, 1, false));
+        var reconciled = 0;
+        rig.Training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        {
+            Assert.Equal(34, accountId);
+            await using var connection = await rig.Source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            await CharacterTraining.LockAsync(connection, transaction, character, token);
+            await transaction.CommitAsync(token);
+            reconciled++;
+        };
         Assert.Equal(new PyInt(400_000), await Rig.CallAsync(rig.Handler, session, "GetDiminishedSpFromInjectors", new PyInt(type), new PyInt(1), new PyInt(0)));
+        Assert.Equal(1, reconciled);
         Assert.Equal(new PyInt(400_000), await Rig.CallAsync(rig.Handler, session, "InjectSkillpoints", new PyLong(item), new PyInt(1)));
+        Assert.Equal(2, reconciled);
         Assert.Equal(5_399_730, await rig.Store.FreeSkillPointsAsync(character));
     }
 
@@ -1460,7 +1472,18 @@ public class SkillHandlerTests
         var second = await rig.CreateItemAsync(new(91_009, character, station, 4, 1, true));
         await rig.GrantAsync(character, (3301, 1, 250));
         Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, [new(3301, 2)], true, [character]));
+        var reconciled = 0;
+        rig.Training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        {
+            Assert.Equal(34, accountId);
+            await using var connection = await rig.Source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            await CharacterTraining.LockAsync(connection, transaction, character, token);
+            await transaction.CommitAsync(token);
+            reconciled++;
+        };
         await rig.Handler.UseBoosterAsync(character, first, station, station, null);
+        Assert.Equal(1, reconciled);
         var trainingStart = (await rig.Training.ViewAsync(character, 34)).State.ActiveStart;
         rig.Wait(TimeSpan.FromSeconds(1));
 
@@ -1984,6 +2007,27 @@ public class SkillHandlerTests
         var (session, sink) = Rig.Session(7);
         await rig.Hook.OnCharacterEnteredAsync(session, 7, CancellationToken.None);
         Assert.Empty(sink.Sent);
+    }
+
+    [PgFact]
+    public async Task Skills_entry_registers_presence_only_when_entry_commits()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, _) = Rig.Session(7);
+        using (session.DeferNotifications())
+        {
+            await rig.Hook.OnCharacterEnteredAsync(session, 7, CancellationToken.None);
+            Assert.Null(rig.Sessions.Of(7));
+        }
+        Assert.Null(rig.Sessions.Of(7));
+
+        using (var batch = session.DeferNotifications())
+        {
+            await rig.Hook.OnCharacterEnteredAsync(session, 7, CancellationToken.None);
+            Assert.Null(rig.Sessions.Of(7));
+            batch.Commit();
+        }
+        Assert.Same(session, rig.Sessions.Of(7));
     }
 
     [PgFact]

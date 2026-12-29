@@ -189,6 +189,7 @@ public sealed partial class SkillHandlerService
             return new PyInt(0);
         if (catalog.ItemTypeId("Mini Skill Injector") == typeId)
             await dogmaStatic.EnsureTypesAsync([(int)typeId], call.Cancellation);
+        await ReconcileTrainingSlotsAsync(AccountOf(call), call.Cancellation);
         return new PyInt(await store.InTransactionAsync(async (connection, transaction, token) =>
         {
             await CharacterTraining.LockAsync(connection, transaction, character, token);
@@ -224,6 +225,7 @@ public sealed partial class SkillHandlerService
         else if (catalog.ItemTypeId("Mini Skill Injector") == item.TypeId)
         {
             await dogmaStatic.EnsureTypesAsync([item.TypeId], call.Cancellation);
+            await ReconcileTrainingSlotsAsync(AccountOf(call), call.Cancellation);
             var award = await store.InTransactionAsync(async (connection, transaction, token) =>
             {
                 await CharacterTraining.LockAsync(connection, transaction, character, token);
@@ -261,6 +263,7 @@ public sealed partial class SkillHandlerService
         await dogmaStatic.EnsureTypesAsync([current.TypeId], call.Cancellation);
         var type = dogmaStatic.Type(current.TypeId)
             ?? throw new InvalidOperationException("The injector's SDE type is unavailable.");
+        await ReconcileTrainingSlotsAsync(account, call.Cancellation);
         var committed = await store.InTransactionAsync(async (connection, transaction, token) =>
         {
             await CharacterTraining.LockAsync(connection, transaction, character, token);

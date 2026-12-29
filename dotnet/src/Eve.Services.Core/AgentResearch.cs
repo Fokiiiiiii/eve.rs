@@ -19,6 +19,9 @@ public interface IAgentResearchPort
 
     ResearchProjectStore Projects { get; }
 
+    ValueTask<ResearchProject?> RefreshAsync(long characterId, long agentId, DateTimeOffset now, CancellationToken cancellationToken) =>
+        new(Projects.ReadAsync(characterId, agentId, cancellationToken));
+
     /// <summary>Buys datacores for a project in one transaction: the RP, the ISK and the datacores. Refused with nothing written.</summary>
     ValueTask<AgentDatacorePurchase> BuyDatacoresAsync(long characterId, long agentId, long skillTypeId, long quantity, long stationId, CancellationToken cancellationToken);
 }

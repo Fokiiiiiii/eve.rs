@@ -447,9 +447,20 @@ public class DeathTests
         Assert.IsType<QueueSaved>(await training.SaveQueueAsync(character.Id, character.AccountId, [new(3301, 4)], true, [character.Id]));
         clock += 60 * 60_000;
         var deathTime = training.Now;
+        var reconciled = 0;
+        training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        {
+            Assert.Equal((long)character.AccountId, accountId);
+            await using var connection = await rig.Source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            await CharacterTraining.LockAsync(connection, transaction, character.Id, token);
+            await transaction.CommitAsync(token);
+            reconciled++;
+        };
 
         var death = await ships.DestroyCapsuleAsync(character.Id, capsule, null, "", Cockroach, home);
 
+        Assert.Equal(1, reconciled);
         Assert.NotNull(death);
         Assert.Single(death.Implants);
         Assert.Equal(9_980, (await rig.Skills.ForCharacterAsync(character.Id)).Single(skill => skill.TypeId == 3301).SkillPoints);

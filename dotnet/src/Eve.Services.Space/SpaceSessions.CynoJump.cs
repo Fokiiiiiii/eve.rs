@@ -11,7 +11,8 @@ public sealed partial class SpaceSessions
     public const int StructureJumpRangeMeters = 2_500;
 
     private sealed record StructureJumpReservation(long SourceId, string? RefundKey,
-        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete, Action? AfterCommit)
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete, Action? AfterCommit,
+        Func<CancellationToken, Task>? Cancel)
     {
         public TaskCompletionSource<bool> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -30,7 +31,8 @@ public sealed partial class SpaceSessions
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? complete = null,
         string? refundKey = null,
         bool shipcaster = false,
-        Action? afterCommit = null)
+        Action? afterCommit = null,
+        Func<CancellationToken, Task>? cancel = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -42,7 +44,7 @@ public sealed partial class SpaceSessions
             throw MovementRefused(policy, "jump");
 
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
-        var reservation = new StructureJumpReservation(structureId, refundKey, complete, afterCommit);
+        var reservation = new StructureJumpReservation(structureId, refundKey, complete, afterCommit, cancel);
         if (Interlocked.CompareExchange(ref pilot.PendingStructureJump, reservation, null) is not null)
             throw JumpRefused("STARGATE_JUMP_IN_PROGRESS");
 
@@ -90,6 +92,16 @@ public sealed partial class SpaceSessions
         SendJumpQueueUpdate(session, pilot.CharacterId, destination);
         return Py.Tuple(boundObjectId is null ? None : new PyStr(boundObjectId),
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
+    }
+
+    private void CancelStructureJump(StructureJumpReservation? reservation)
+    {
+        if (reservation?.Cancel is not { } cancel) return;
+        Background(async () =>
+        {
+            await reservation.Ready.Task;
+            await cancel(CancellationToken.None);
+        });
     }
 
     public bool IsStructureJumpPending(ClientSession session, long structureId) =>

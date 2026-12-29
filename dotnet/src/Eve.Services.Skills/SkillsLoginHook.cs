@@ -16,7 +16,8 @@ public sealed class SkillsLoginHook(CharacterTraining training, SkillCatalog cat
     {
         var account = session.UserId ?? 0;
         var view = await training.ViewAsync(characterId, account, cancellationToken);
-        sessions.Enter(characterId, session);
+        if (!session.DeferUntilNotificationCommit(() => sessions.Enter(characterId, session)))
+            sessions.Enter(characterId, session);
         announcer.Reschedule(characterId, account, view);
         if (view.Skills.FirstOrDefault(s => catalog.Get(s.TypeId) is not null) is not { } first)
         {

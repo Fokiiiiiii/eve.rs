@@ -20,6 +20,39 @@ public sealed class LocalChatGatewayTests
     private const string MembershipNotice = Prefix + "MembershipListNotice";
 
     [Fact]
+    public async Task Local_entry_notices_wait_for_character_entry_commit()
+    {
+        var sessions = new ConnectedSessions();
+        var notices = new NoticeHub();
+        var observer = Session(1001, 2001, 30_000_001, 0);
+        var entering = Session(0, 2002, 30_000_001, 0);
+        var subscriber = notices.Subscribe(9001);
+        subscriber.Character = 1001;
+        _ = new LocalChatGateway(sessions, notices).Handlers();
+        sessions.Add(observer);
+        sessions.Add(entering);
+        while (subscriber.Frames.Reader.TryRead(out _)) { }
+
+        var before = entering.SnapshotAttributes();
+        using (entering.DeferNotifications())
+        {
+            entering.Change(("charid", new PyLong(1002)));
+            Assert.False(subscriber.Frames.Reader.TryRead(out _));
+            entering.RestoreAttributes(before);
+        }
+        Assert.False(subscriber.Frames.Reader.TryRead(out _));
+
+        using (var batch = entering.DeferNotifications())
+        {
+            entering.Change(("charid", new PyLong(1002)));
+            Assert.False(subscriber.Frames.Reader.TryRead(out _));
+            batch.Commit();
+        }
+        Assert.True(subscriber.Frames.Reader.TryRead(out var frame));
+        Assert.Equal(Prefix + "JoinNotice", (await ReadNoticeAsync(new MemoryStream(frame))).Type);
+    }
+
+    [Fact]
     public void Broadcast_resuming_after_disconnect_does_not_keep_the_session_alive()
     {
         var sessions = new ConnectedSessions();

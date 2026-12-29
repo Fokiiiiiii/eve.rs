@@ -533,7 +533,7 @@ public sealed class AgentDialogueMachine(AgentDialogueSources sources)
         long characterId, AgentMissionAgentData agent, DateTimeOffset now, long stationId, CancellationToken cancellationToken)
     {
         var research = sources.Research!;
-        var project = await research.Projects.ReadAsync(characterId, agent.AgentId, cancellationToken);
+        var project = await research.RefreshAsync(characterId, agent.AgentId, now, cancellationToken);
         var field = project is null ? null : research.FieldsFor(agent.AgentId).FirstOrDefault(candidate => candidate.SkillTypeId == project.SkillTypeId && candidate.DatacoreTypeId > 0);
         if (project is null || field is null)
             return await AnswerAsync(characterId, agent, InvalidInputLabel, null, idle: true, cancellationToken);

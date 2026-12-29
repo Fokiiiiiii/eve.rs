@@ -15,7 +15,8 @@ public sealed class LoyaltyPointsService(
     Func<long, long, CancellationToken, ValueTask<bool>>? isDirector = null,
     Func<long, CancellationToken, ValueTask<bool>>? isEligibleDestination = null,
     Func<LoyaltyPointTransferRequest, CancellationToken, Task>? transfer = null,
-    Func<long, CancellationToken, Task<decimal?>>? concordExchangeRate = null) : IService
+    Func<long, CancellationToken, Task<decimal?>>? concordExchangeRate = null,
+    Func<long, long, CancellationToken, ValueTask<bool>>? isBrandManager = null) : IService
 {
     private static readonly string[] BalanceColumns = ["issuerCorpID", "loyaltyPoints"];
     private const long EvermarkIssuerCorporationId = 1_000_419; // V24.01 appConst.corpHeraldry
@@ -147,19 +148,23 @@ public sealed class LoyaltyPointsService(
         var corporationId = characterId > 0 && corporationOfCharacter is not null
             ? await corporationOfCharacter(characterId, call.Cancellation) ?? 0
             : 0;
-        if (characterId <= 0 || corporationId <= 0 || isDirector is null ||
-            !await isDirector(characterId, corporationId, call.Cancellation))
+        if (characterId <= 0 || corporationId <= 0)
+            return Py.Rowset(BalanceColumns, Array.Empty<PyValue>());
+        var director = isDirector is not null && await isDirector(characterId, corporationId, call.Cancellation);
+        var brandManager = !director && isBrandManager is not null
+            && await isBrandManager(characterId, corporationId, call.Cancellation);
+        if (!director && !brandManager)
             return Py.Rowset(BalanceColumns, Array.Empty<PyValue>());
         var holder = new LoyaltyHolder(LoyaltyHolderKind.Corporation, corporationId);
-        return await BalanceRowsAsync(holder, call.Cancellation);
+        return await BalanceRowsAsync(holder, call.Cancellation, brandManager ? EvermarkIssuerCorporationId : null);
     }
 
-    private async ValueTask<PyValue> BalanceRowsAsync(LoyaltyHolder holder, CancellationToken cancellationToken)
+    private async ValueTask<PyValue> BalanceRowsAsync(LoyaltyHolder holder, CancellationToken cancellationToken, long? issuerId = null)
     {
         var balances = readBalances is null
             ? await store.ReadAsync(holder, cancellationToken)
             : await readBalances(holder, cancellationToken);
-        return Py.Rowset(BalanceColumns, balances.Select(balance => new PyTuple(
+        return Py.Rowset(BalanceColumns, balances.Where(balance => issuerId is null || balance.IssuerCorpId == issuerId).Select(balance => new PyTuple(
         [
             new PyInt(balance.IssuerCorpId),
             new PyInt(balance.Amount),

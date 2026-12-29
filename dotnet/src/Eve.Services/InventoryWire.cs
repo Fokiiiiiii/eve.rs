@@ -17,11 +17,13 @@ public static class InventoryWire
         [("itemID", 20), ("typeID", 3), ("ownerID", 3), ("locationID", 20), ("flagID", 2), ("quantity", 3), ("groupID", 3), ("categoryID", 3), ("customInfo", 129)];
 
     /// <summary>The header of the row descriptor: the stored columns, and the two the client works out (stack size and singleton).</summary>
-    public static readonly PyValue DescriptorHeader = new PyObjectEx(
+    public static readonly PyValue DescriptorHeader = CreateDescriptorHeader(false);
+
+    private static PyValue CreateDescriptorHeader(bool tupleItemId) => new PyObjectEx(
         ObjectExKind.Ex1,
         Py.Tuple(
             new PyToken("blue.DBRowDescriptor"),
-            Py.Tuple(Py.Tuple([.. Stored.Select(c => (PyValue)Py.Tuple(new PyStr(c.Name), new PyInt(c.Type)))])),
+            Py.Tuple(Py.Tuple([.. Stored.Select(c => (PyValue)Py.Tuple(new PyStr(c.Name), new PyInt(tupleItemId && c.Name == "itemID" ? DbType.Str : c.Type)))])),
             new PyList([
                 Py.Tuple(new PyStr("stacksize"), new PyToken("eve.common.script.sys.eveCfg.StackSize")),
                 Py.Tuple(new PyStr("singleton"), new PyToken("eve.common.script.sys.eveCfg.Singleton")),
@@ -30,6 +32,7 @@ public static class InventoryWire
         []);
 
     private static readonly Descriptor RowDescriptor = Descriptor.FromHeader(DescriptorHeader);
+    private static readonly Descriptor ChargeRowDescriptor = Descriptor.FromHeader(CreateDescriptorHeader(true));
 
     /// <summary>A whole number as JavaScript's marshal writes it: an integer that fits 32 bits is an int, a larger one a long.</summary>
     public static PyValue Id(long value) => value is >= int.MinValue and <= int.MaxValue ? new PyInt(value) : new PyLong(value);
@@ -41,6 +44,11 @@ public static class InventoryWire
     public static PyValue PackedRow(ItemRow item, PyValue? customInfo = null) => new PyPackedRow(RowDescriptor, [
         new PyLong(item.ItemId), new PyInt(item.TypeId), new PyInt(item.OwnerId), new PyLong(item.LocationId), new PyInt(item.Flag),
         new PyInt(item.Quantity), new PyInt(item.GroupId), new PyInt(item.CategoryId), customInfo ?? new PyStr("")]);
+
+    public static PyValue PackedChargeRow(ItemRow item, PyValue? customInfo = null) => new PyPackedRow(ChargeRowDescriptor, [
+        Py.Tuple(Id(item.LocationId), new PyInt(item.Flag), new PyInt(item.TypeId)), new PyInt(item.TypeId),
+        new PyInt(item.OwnerId), new PyLong(item.LocationId), new PyInt(item.Flag), new PyInt(item.Quantity),
+        new PyInt(item.GroupId), new PyInt(item.CategoryId), customInfo ?? new PyStr("")]);
 
     private static long StackSize(ItemRow item) => item.Quantity < 0 ? 1 : item.Quantity;
 

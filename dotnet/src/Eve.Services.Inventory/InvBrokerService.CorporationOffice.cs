@@ -93,6 +93,32 @@ public sealed partial class InvBrokerService
             change.PreviousFlag, office),
     };
 
+    public async Task NotifyContractSplitAsync(long characterId, IReadOnlyList<ItemChanged> changes)
+    {
+        if (characterSessions?.Of(characterId) is not { } session)
+        {
+            await NotifyCorporationHangarObserversAsync(changes, null);
+            return;
+        }
+        var office = await OfficeAtAsync(session, CancellationToken.None);
+        var item = changes[0].After;
+        if (item.OwnerId != characterId)
+        {
+            var station = DockedLocationOf(session);
+            var visible = station is { } location && CorporationIdOf(session) == item.OwnerId
+                && (item.LocationId == location || office?.Contains(item.LocationId) == true)
+                && await CorporationAccessAsync(characterId, item.OwnerId, location, item.Flag,
+                    CorporationHangarOperation.Query, CancellationToken.None);
+            if (!visible)
+            {
+                await NotifyCorporationHangarObserversAsync(changes, null);
+                return;
+            }
+        }
+        var outcome = new ShipChanged(changes[0].After.Id, 0, [], [], changes);
+        await SendDockedMoveAsync(session, characterId, outcome, office);
+    }
+
     private async Task SendDockedMoveAsync(ClientSession session, long character, ShipChanged changed, NpcCorporationOffice? office)
     {
         if (office is null)

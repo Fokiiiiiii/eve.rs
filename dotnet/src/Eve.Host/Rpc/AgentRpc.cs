@@ -100,6 +100,16 @@ internal sealed partial class CharacterServicesComposition
         return (roles.AtAll & Eve.Corporations.CorporationRoles.Director) != 0;
     }
 
+    private async ValueTask<bool> IsCorporationBrandManagerAsync(long characterId, long corporationId, CancellationToken token)
+    {
+        var corporation = await corporations.GetAsync(corporationId, token);
+        var member = await corporations.MemberAsync(characterId, token);
+        if (corporation is null || corporation.IsNpc || member?.CorporationId != corporationId) return false;
+        var titles = await corporations.TitlesAsync(corporationId, token);
+        var roles = Eve.Corporations.CorporationRoles.Session(corporation, member, null, titles);
+        return (roles.CorpRole & Eve.Corporations.CorporationRoles.BrandManager) != 0;
+    }
+
     private async ValueTask<bool> HasPochvenLpStoreStandingAsync(long characterId, long stationId, CancellationToken token)
     {
         var station = stations.Get(stationId);
@@ -208,6 +218,7 @@ internal sealed partial class CharacterServicesComposition
                     return null;
                 },
                 isDirector: IsCorporationDirectorAsync,
+                isBrandManager: IsCorporationBrandManagerAsync,
                 isEligibleDestination: async (corporationId, token) =>
                 {
                     var corporation = await corporations.GetAsync(corporationId, token);

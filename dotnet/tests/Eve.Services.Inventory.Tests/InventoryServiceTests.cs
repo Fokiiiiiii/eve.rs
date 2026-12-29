@@ -222,6 +222,16 @@ public class InventoryWireTests
     }
 
     [Fact]
+    public void A_fitted_charge_keeps_its_tuple_identity_and_quantity_through_marshalling()
+    {
+        var row = InventoryWire.PackedChargeRow(new ItemRow(91, 230, 140000001, 1000000000001, 27, 8, 85, 8));
+        var decoded = Assert.IsType<PyPackedRow>(MarshalCodec.Decode(MarshalCodec.Encode(row)));
+        var fields = decoded.Fields().ToDictionary(field => field.Key, field => field.Value);
+        Assert.Equal(Py.Tuple(new PyLong(1000000000001), new PyInt(27), new PyInt(230)), fields["itemID"]);
+        Assert.Equal(new PyInt(8), fields["stacksize"]);
+    }
+
+    [Fact]
     public void An_id_is_an_int_when_it_fits_and_a_long_when_it_does_not_as_the_reference_writes_it()
     {
         Assert.Equal(new PyInt(60015249), InventoryWire.Id(60015249));
@@ -1056,6 +1066,29 @@ public class InvBrokerTests
     }
 
     [PgFact]
+    public async Task Remote_ship_contents_require_the_owned_ship_and_its_actual_location()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, Rig.OtherStation, singleton: true);
+        var module = await rig.AddAsync(2046, Rig.Character, ship, flag: 11, singleton: true);
+        var foreign = await rig.AddAsync(Rig.Cockroach, Rig.Character + 1, Rig.OtherStation, singleton: true);
+        await rig.AddAsync(2046, Rig.Character + 1, foreign, flag: 11, singleton: true);
+        var session = Rig.Session();
+        var manager = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, new PyLong(Rig.Station)));
+        async Task<PyList> Contents(long id, long location)
+        {
+            var result = (PyObject)await rig.CallAsync(session, "GetContainerContents", manager,
+                new PyLong(id), new PyLong(location), PyNone.Instance);
+            return (PyList)((PyDict)result.Args).Entries.Single(entry => entry.Key == new PyStr("lines")).Value;
+        }
+
+        var row = Assert.IsType<PyTuple>(Assert.Single((await Contents(ship, Rig.OtherStation)).Items));
+        Assert.Equal(InventoryWire.Id(module), row.Items[0]);
+        Assert.Empty((await Contents(ship, Rig.Station)).Items);
+        Assert.Empty((await Contents(foreign, Rig.OtherStation)).Items);
+    }
+
+    [PgFact]
     public async Task The_contents_come_as_a_rowset_of_the_same_rows()
     {
         await using var rig = await Rig.CreateAsync();
@@ -1228,6 +1261,45 @@ public class InvBrokerTests
 
         Assert.Equal(PyBool.True, await rig.CallAsync(session, "MultiMerge", inventory, new PyList([operation]), new PyLong(ship)));
         Assert.Equal(10, (await rig.Items.GetAsync(source))!.Quantity);
+        Assert.Equal(25, (await rig.Items.GetAsync(destination))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task MultiMerge_combines_cargo_stacks_on_the_active_ship_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, 30100032, singleton: true);
+        var source = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 15);
+        var destination = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 20);
+        var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
+            rig.Ships, rig.Statics, () => Rig.ClockMs, new FakeSpace());
+        var session = Rig.Session(station: null);
+        session.Set("shipid", new PyLong(ship));
+        session.Set("solarsystemid", new PyInt(30100032));
+        var bound = Rig.OidOf(await service.GetInventoryFromId(new ServiceCall
+        {
+            Method = "GetInventoryFromId", Args = [new PyLong(ship)], Session = session,
+        }));
+        var operation = Py.Tuple(new PyLong(source), new PyLong(destination), new PyInt(5));
+
+        var result = await ((IService)service).CallAsync(new ServiceCall
+        {
+            Method = "MultiMerge", Args = [new PyList([operation]), new PyLong(ship)],
+            Session = session, BoundObjectId = bound,
+        });
+        Assert.Equal(PyBool.True, result);
+        Assert.Equal(10, (await rig.Items.GetAsync(source))!.Quantity);
+        Assert.Equal(25, (await rig.Items.GetAsync(destination))!.Quantity);
+
+        var remote = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 10);
+        var remoteOperation = Py.Tuple(new PyLong(remote), new PyLong(destination), new PyInt(5));
+        var remoteResult = await ((IService)service).CallAsync(new ServiceCall
+        {
+            Method = "MultiMerge", Args = [new PyList([remoteOperation]), new PyLong(Rig.Station)],
+            Session = session, BoundObjectId = bound,
+        });
+        Assert.Equal(PyNone.Instance, remoteResult);
+        Assert.Equal(10, (await rig.Items.GetAsync(remote))!.Quantity);
         Assert.Equal(25, (await rig.Items.GetAsync(destination))!.Quantity);
     }
 

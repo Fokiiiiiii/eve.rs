@@ -8,6 +8,8 @@ namespace Eve.Host.Persistence;
 internal sealed class ContractNotifications(CharacterSessions sessions, ItemTypeCatalog? types = null)
 {
     internal const string Topic = "contracts.client_notification";
+    internal const string SplitTopic = "contracts.inventory_split";
+    internal sealed record SplitPayload(long CharacterId, Eve.Ships.ItemChanged[] Changes);
 
     internal sealed record Payload(string Name, long ContractId, long CharacterId, long CorporationId, long AllianceId,
         ItemChange? Inventory = null);
@@ -54,6 +56,17 @@ internal sealed class ContractNotifications(CharacterSessions sessions, ItemType
                     recipient.SendNotification(payload.Name, "clientID", args);
                 return Task.CompletedTask;
             });
+        });
+
+    public void SubscribeSplit(EventBus events, Eve.Services.Inventory.InvBrokerService inventory) => events.Subscribe(
+        "contracts.inventory_splits", [SplitTopic], (context, _) =>
+        {
+            var payload = context.Event.Payload<SplitPayload>()
+                ?? throw new InvalidOperationException("Contract split event has no payload.");
+            if (payload.CharacterId <= 0 || payload.Changes is not { Length: 2 })
+                throw new InvalidOperationException("Contract split event is invalid.");
+            context.AfterCommit(_ => inventory.NotifyContractSplitAsync(payload.CharacterId, payload.Changes));
+            return Task.CompletedTask;
         });
 
     internal static IReadOnlyList<ClientSession> Recipients(Payload payload, CharacterSessions sessions) =>

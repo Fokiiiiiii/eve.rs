@@ -746,11 +746,11 @@ public sealed partial class PgItemStore
 
     public async Task<ItemMergeResult?> MergeAsync(
         long sourceId, long destinationId, long quantity, long ownerId, long sourceLocationId, long destinationLocationId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, int? expectedFlag = null)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var merged = await MergeAsync(connection, transaction, sourceId, destinationId, quantity, ownerId, sourceLocationId, destinationLocationId, cancellationToken);
+        var merged = await MergeAsync(connection, transaction, sourceId, destinationId, quantity, ownerId, sourceLocationId, destinationLocationId, cancellationToken, expectedFlag);
         if (merged is null) return null;
         await transaction.CommitAsync(cancellationToken);
         return merged;
@@ -758,7 +758,7 @@ public sealed partial class PgItemStore
 
     public async Task<ItemMergeResult?> MergeAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long sourceId, long destinationId, long quantity,
-        long ownerId, long sourceLocationId, long destinationLocationId, CancellationToken cancellationToken = default)
+        long ownerId, long sourceLocationId, long destinationLocationId, CancellationToken cancellationToken = default, int? expectedFlag = null)
     {
         if (sourceId <= 0 || destinationId <= 0 || sourceId == destinationId || ownerId <= 0
             || sourceLocationId <= 0 || destinationLocationId <= 0)
@@ -772,6 +772,7 @@ public sealed partial class PgItemStore
         var destinationItem = destinationId == firstId ? first : second;
         if (sourceItem is null || destinationItem is null || sourceItem.OwnerId != ownerId || destinationItem.OwnerId != ownerId
             || sourceItem.LocationId != sourceLocationId || destinationItem.LocationId != destinationLocationId
+            || expectedFlag is { } flag && (sourceItem.Flag != flag || destinationItem.Flag != flag)
             || sourceItem.TypeId != destinationItem.TypeId || sourceItem.Singleton || destinationItem.Singleton
             || sourceItem.Quantity <= 0 || destinationItem.Quantity <= 0)
             return null;

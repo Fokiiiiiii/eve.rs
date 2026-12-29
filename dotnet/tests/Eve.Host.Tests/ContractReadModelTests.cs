@@ -11,6 +11,63 @@ namespace Eve.Host.Tests;
 public sealed class ContractReadModelTests
 {
     [PgFact]
+    public async Task Contract_split_persists_both_inventory_changes_with_the_split()
+    {
+        const long location = 1_000_000_000_001;
+        var suffix = Guid.NewGuid().ToString("N");
+        var inventorySchema = $"split_i_{suffix}";
+        var eventsSchema = $"split_e_{suffix}";
+        var schedulerSchema = $"split_s_{suffix}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await PgItemStore.MigrateAsync(source, inventorySchema);
+        await Eve.Scheduler.DurableScheduler.MigrateAsync(source, schedulerSchema);
+        await Eve.Events.EventBus.MigrateAsync(source, eventsSchema);
+        try
+        {
+            var items = new PgItemStore(source, inventorySchema);
+            long itemId, corporateItemId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                itemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(34, 100, location, ItemFlags.Hangar, Quantity: 5), CancellationToken.None);
+                corporateItemId = await items.CreateAsync(connection, transaction,
+                    new NewItem(34, 200, location, ItemFlags.CorpSAG1, Quantity: 5), CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+            var scheduler = new Eve.Scheduler.DurableScheduler(source, () => 1000, schema: schedulerSchema);
+            var events = new Eve.Events.EventBus(source, scheduler, schema: eventsSchema);
+            var writer = new PersistenceContractWriteModel(source, items, new WalletTransactions(source), () => 1000, events: events,
+                hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(false));
+            await Assert.ThrowsAsync<ContractUserErrorException>(() => writer.SplitStackAsync(
+                corporateItemId, 2, 100, 200, location, true, ItemFlags.CorpSAG1, default).AsTask());
+            Assert.Equal(5, (await items.GetAsync(corporateItemId))!.Quantity);
+            Assert.True(await writer.SplitStackAsync(itemId, 2, 100, 200, location, false, ItemFlags.Hangar, default));
+
+            var stacks = await new PgItemStore(source, inventorySchema).InLocationAsync(location, 100);
+            Assert.Equal(new long[] { 2, 3 }, stacks.Select(item => item.Quantity).Order().ToArray());
+            await using var command = source.CreateCommand($"SELECT payload::text FROM {eventsSchema}.outbox WHERE topic=$1");
+            command.Parameters.AddWithValue(ContractNotifications.SplitTopic);
+            var json = Assert.IsType<string>(await command.ExecuteScalarAsync());
+            var payload = System.Text.Json.JsonSerializer.Deserialize<ContractNotifications.SplitPayload>(json,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            Assert.NotNull(payload);
+            Assert.Equal(100, payload.CharacterId);
+            Assert.Equal(2, payload.Changes.Length);
+            Assert.Equal((itemId, 5L, 3L), (payload.Changes[0].After.Id, payload.Changes[0].PreviousQuantity, payload.Changes[0].After.Quantity));
+            Assert.Equal(2L, payload.Changes[1].After.Quantity);
+        }
+        finally
+        {
+            foreach (var schema in new[] { eventsSchema, schedulerSchema, inventorySchema })
+            {
+                await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+                await cleanup.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
+    [PgFact]
     public async Task Corporate_auction_claim_records_the_bid_wallet_division()
     {
         var schema = $"contract_bid_wallet_{Guid.NewGuid():N}";

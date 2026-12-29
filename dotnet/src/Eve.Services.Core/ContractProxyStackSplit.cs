@@ -23,7 +23,7 @@ public sealed partial class ContractProxyService
         };
         var flag = ContractInt(call.Arg(4));
         var (corporationId, _) = await ReadCurrentOrganizationIdsAsync(call);
-        if (stationId <= 0 || stationId != (call.Session.GetInt("stationid") ?? call.Session.GetInt("stationid2") ?? 0))
+        if (stationId <= 0 || stationId != (call.Session.DockedLocationId ?? call.Session.GetInt("stationid2")))
             throw MachoErrors.ThrowUserError("ConNotInStation");
         if (forCorporation && !await HasContractManagerRoleAsync(call, characterId, corporationId))
             throw MachoErrors.ThrowUserError("ConNotContractManager");

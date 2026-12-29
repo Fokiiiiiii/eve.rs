@@ -75,6 +75,8 @@ public partial class HostServerTests
                 }
                 return Task.FromResult(new CommandReply(true, 0, null));
             }
+            if (method.Name == nameof(ISimulation.BindAsync))
+                return Task.FromResult(new CommandReply(true, 0, null));
             if (method.Name == nameof(ISimulation.TrySetSlimFieldAsync)) return Task.FromResult(true);
             if (method.ReturnType == typeof(Task<string>)) return Task.FromResult<string?>(null);
             if (method.ReturnType == typeof(Task)) return Task.CompletedTask;
@@ -399,37 +401,49 @@ public partial class HostServerTests
         var attributes = (await fixture.Rig.Sde.ReadAsync("typeDogma", [35_841])).Single().Doc.GetProperty("dogmaAttributes");
         var capacity = attributes.EnumerateArray().Single(value => value.GetProperty("attributeID").GetInt32() == 482)
             .GetProperty("value").GetDouble();
+        Assert.True(capacity > 0);
         Start(configure: registry =>
         {
             registry.Register(fixture.CreateProductionService());
             registry.Register(new BeyonceService(fixture.Rig.Space, () => fixture.Rig.Now));
         }, sessionOpened: fixture.OpenSession);
         var (front, open) = await OpenFrontAsync();
-        Assert.Equal(capacity, await ReadPanelAsync(1));
+        const string componentCall = "CallComponentFromClient";
+        var componentArgs = Py.Tuple(new PyLong(JumpBridgeSource), new PyStr("structureJumpBridge"), new PyStr("GetJumpBridgeInfo"));
+        var bindArgs = Py.Tuple(Py.Tuple(new PyInt(fixture.OriginSystemId), new PyInt(5)),
+            Py.Tuple(new PyStr(componentCall), componentArgs, PyNone.Instance));
+        var bound = Assert.IsType<PyTuple>(await CallPanelAsync(Packets.CallWithKwargs(
+            open, 1, "beyonce", "MachoBindObject", bindArgs, TransportKwargs())));
+        AssertCapacity(bound.Items[1]);
 
-        async Task<double> ReadPanelAsync(uint callId)
+        var oid = BoundObjects.ExtractName(bound.Items[0]);
+        Assert.NotNull(oid);
+        AssertCapacity(await CallPanelAsync(Packets.BoundCall(open, 2, oid, componentCall, componentArgs, PyNone.Instance)));
+
+        async Task<PyValue?> CallPanelAsync(PyValue request)
         {
-            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
-                open, callId, "beyonce", "MachoBindObject",
-                Py.Tuple(Py.Tuple(new PyInt(fixture.OriginSystemId), new PyInt(5)),
-                    Py.Tuple(new PyStr("CallComponentFromClient"),
-                        Py.Tuple(new PyLong(JumpBridgeSource), new PyStr("structureJumpBridge"), new PyStr("GetJumpBridgeInfo")),
-                        PyNone.Instance)), TransportKwargs()))));
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(request)));
             while (true)
             {
-                var response = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
+                var send = Assert.IsType<Send>(await front.ReceiveAsync());
+                var response = MarshalCodec.Decode(send.Payload);
                 var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
                 if (packet.Type is MachoMessage.Notification or MachoMessage.SessionChangeNotification)
                     continue;
-                Assert.Equal(MachoMessage.CallRsp, packet.Type);
-                var bound = Assert.IsType<PyTuple>(Result(response));
-                var info = Assert.IsType<PyObjectEx>(bound.Items[1]);
-                var header = Assert.IsType<PyTuple>(info.Header);
-                Assert.Equal(new PyToken("jumpbridge.common.jump_bridge_authorized_info.JumpBridgeAuthorizedInfo"), header.Items[0]);
-                var constructor = Assert.IsType<PyTuple>(header.Items[1]);
-                Assert.Equal(PyBool.True, constructor.Items[0]);
-                return Assert.IsType<PyReal>(constructor.Items[1]).Value;
+                Assert.True(packet.Type == MachoMessage.CallRsp,
+                    packet.Type == MachoMessage.ErrorResponse ? $"GetJumpBridgeInfo failed: {packet.Payload}" : $"Unexpected packet: {packet.Type}");
+                return Result(response);
             }
+        }
+
+        void AssertCapacity(PyValue? result)
+        {
+            var info = Assert.IsType<PyObjectEx>(result);
+            var header = Assert.IsType<PyTuple>(info.Header);
+            Assert.Equal(new PyToken("jumpbridge.common.jump_bridge_authorized_info.JumpBridgeAuthorizedInfo"), header.Items[0]);
+            var constructor = Assert.IsType<PyTuple>(header.Items[1]);
+            Assert.Equal(PyBool.True, constructor.Items[0]);
+            Assert.Equal(capacity, Assert.IsType<PyReal>(constructor.Items[1]).Value);
         }
     }
 
@@ -679,9 +693,24 @@ public partial class HostServerTests
         Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
         Assert.Equal(0m, await fixture.CorporationDivisionBalanceAsync());
-        Assert.Single(await fixture.CharacterJournalAsync(), entry =>
+        await using var restarted = fixture.RecoveryScheduler();
+        await restarted.RunDueAsync();
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+        Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
+        Assert.Equal(0m, await fixture.CorporationDivisionBalanceAsync());
+        var pilotEntries = await fixture.CharacterJournalAsync();
+        var divisionEntries = await fixture.CorporationJournalAsync();
+        Assert.Equal(2, pilotEntries.Count);
+        Assert.Equal(2, divisionEntries.Count);
+        var pilotRefund = Assert.Single(pilotEntries, entry =>
             entry.RefTypeId == 140 && entry.Amount == paid && entry.ReferenceId == JumpBridgeSource);
-        Assert.Empty(await fixture.CorporationJournalAsync());
+        var divisionRefund = Assert.Single(divisionEntries, entry =>
+            entry.RefTypeId == 140 && entry.Amount == -paid && entry.ReferenceId == JumpBridgeSource);
+        Assert.Equal(fixture.CharacterCorporationId, pilotRefund.CounterpartyId);
+        Assert.Equal(fixture.CharacterId, divisionRefund.CounterpartyId);
+        Assert.Equal(refundKey + ":0", divisionRefund.OperationKey);
+        Assert.Equal(refundKey + ":1", pilotRefund.OperationKey);
+        Assert.Empty(await fixture.Wallets.JournalAsync(fixture.CharacterCorporationId));
 
         Assert.True(session.IsClosed);
         fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.OriginSystemId,
@@ -705,15 +734,27 @@ public partial class HostServerTests
         Assert.Equal(100_000m - paid, await fixture.CharacterBalanceAsync());
         Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
         await fixture.Rig.Foundations.Scheduler.StopAsync();
-        var restarted = fixture.RecoveryScheduler();
+        await using var restarted = fixture.RecoveryScheduler();
+        await using var secondRunner = fixture.RecoveryScheduler();
+        var reservation = Assert.Single(await restarted.ListAsync(StructureJumpBridgeTravel.RefundJobKind, "pending"));
         fixture.Rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
-        await restarted.RunDueAsync();
-        await restarted.RunDueAsync();
+        var runs = await Task.WhenAll(restarted.RunDueAsync(maxJobs: 1), secondRunner.RunDueAsync(maxJobs: 1));
+        Assert.Equal(1, runs.Sum());
+        Assert.Equal(0, await restarted.RunDueAsync(maxJobs: 1));
         Assert.Empty(await restarted.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
         Assert.Equal(0m, await fixture.CorporationDivisionBalanceAsync());
         Assert.Equal(100_000m, await fixture.CharacterBalanceAsync());
         Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
         Assert.Empty(await fixture.CorporationJournalAsync());
+        Assert.Empty(await fixture.Wallets.JournalAsync(fixture.CharacterCorporationId));
+        var pilotEntries = await fixture.CharacterJournalAsync();
+        Assert.Equal(2, pilotEntries.Count);
+        Assert.Single(pilotEntries, entry =>
+            entry.RefTypeId == 140 && entry.Amount == -paid && entry.ReferenceId == JumpBridgeSource);
+        var refund = Assert.Single(pilotEntries, entry =>
+            entry.RefTypeId == 140 && entry.Amount == paid && entry.ReferenceId == JumpBridgeSource);
+        Assert.Equal(reservation.Key + ":0", refund.OperationKey);
+        Assert.Equal(fixture.CharacterCorporationId, refund.CounterpartyId);
     }
 
     [PgFact]

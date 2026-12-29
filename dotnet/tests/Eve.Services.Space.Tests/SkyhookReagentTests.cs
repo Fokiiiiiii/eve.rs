@@ -378,7 +378,12 @@ public sealed class SkyhookReagentTests
         rig.Containers.LaunchOrbital = (who, id, _, _, token) => service.DeployAsync(who, id, token);
         rig.Beyonce.CallSkyhook = (who, id, method, args, token) =>
             CharacterServicesComposition.CallSkyhookComponentAsync(service, who, id, method, args, token);
-        rig.Registry.Register(new PlanetOrbitalRegistryService(null!, () => rig.Now,
+        await PlanetStore.MigrateAsync(rig.Source, rig.InventorySchema);
+        var planets = new PlanetMgrService(rig.Source, new PlanetStore(rig.Source, rig.InventorySchema),
+            await PlanetCatalogLoader.LoadAsync(rig.Source), new DeterministicResourceField(), rig.Items,
+            rig.WalletTransactions, rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask,
+            _ => Task.CompletedTask, rig.InventorySchema);
+        rig.Registry.Register(new PlanetOrbitalRegistryService(planets, () => rig.Now,
             (id, _) => Task.FromResult(service.GetOrbitalSettings(id)), service.UpdateOrbitalSettingsAsync,
             (_, _, _) => Task.FromResult(false)));
 
@@ -403,11 +408,18 @@ public sealed class SkyhookReagentTests
         Assert.Equal(Reagent, SkillPlanWire.VarintOf(SkillPlanWire.Message(SkillPlanWire.Message(pending, 4)!.Value, 3)!.Value, 1));
 
         const string registry = "planetOrbitalRegistryBroker";
-        var settings = Assert.IsType<PyTuple>(await rig.RegisteredCallAsync(session, registry, "GetSettingsInfo", new PyLong(id)));
+        var bind = Assert.IsType<PyTuple>(await rig.WireCallAsync(session, registry, "MachoBindObject",
+            [new PyInt(SystemId), Py.Tuple(new PyStr("GetSettingsInfo"), Py.Tuple(new PyLong(id)), PyNone.Instance)]));
+        var oid = Rig.OidOf(bind.Items[0]);
+        var settings = Assert.IsType<PyTuple>(bind.Items[1]);
         Assert.Equal(6, settings.Items.Count);
-        Assert.Same(PyNone.Instance, await rig.RegisteredCallAsync(session, registry, "UpdateSettings", new PyLong(id),
-            new PyInt(17), new PyObject(new PyStr("utillib.KeyVal"), Assert.IsType<PyObject>(settings.Items[1]).Args), settings.Items[2], settings.Items[3], settings.Items[4], settings.Items[5]));
-        Assert.Equal(17, service.Get(id)!.Settings!.ReinforceHour);
+        var taxRates = new PyObject(new PyStr("utillib.KeyVal"), Assert.IsType<PyObject>(settings.Items[1]).Args);
+        Assert.Same(PyNone.Instance, await rig.WireCallAsync(session, registry, "UpdateSettings",
+            [new PyLong(id), new PyInt(17), taxRates, settings.Items[2], settings.Items[3], settings.Items[4], settings.Items[5]],
+            oid: oid));
+        var updatedSettings = Assert.IsType<PyTuple>(
+            await rig.WireCallAsync(session, registry, "GetSettingsInfo", [new PyLong(id)], oid: oid));
+        Assert.Equal(new PyInt(17), updatedSettings.Items[0]);
 
         rig.Now += 1_800_000 + 3_600_000;
         await service.SettleAsync();

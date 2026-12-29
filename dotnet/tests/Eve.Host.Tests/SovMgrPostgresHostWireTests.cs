@@ -24,7 +24,35 @@ public partial class HostServerTests
     public Task Skyhook_acquisition_refunds_once_if_the_deployed_custody_does_not_match() =>
         RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true);
 
-    private async Task RunSovMgrRoundTripAsync(bool insufficientFunds, bool custodyConflict = false)
+    [PgFact]
+    public Task Skyhook_acquisition_resumes_refund_after_interruption_without_retrying_custody() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, interruption: RefundInterruption.AfterWalletCommit);
+
+    [PgFact]
+    public Task Skyhook_acquisition_recovers_a_legacy_pending_receipt_with_a_committed_refund() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, interruption: RefundInterruption.LegacyPendingAfterWalletCommit);
+
+    [PgFact]
+    public Task Skyhook_acquisition_rpc_retry_completes_a_refund_interrupted_before_wallet_commit() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, interruption: RefundInterruption.BeforeWalletCommit);
+
+    [PgFact]
+    public Task Skyhook_acquisition_uses_a_new_payment_after_a_refund() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, acquireWithDifferentAccessList: true);
+
+    [PgFact]
+    public Task Skyhook_acquisition_keeps_the_new_payment_when_an_older_refund_resumes() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, interruption: RefundInterruption.BeforeWalletCommit,
+            acquireWithDifferentAccessList: true);
+
+    [PgFact]
+    public Task Skyhook_acquisition_preserves_a_payment_used_by_a_completed_overlapping_receipt() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true, interruption: RefundInterruption.AfterDebitBeforeCustody);
+
+    private enum RefundInterruption { None, AfterDebitBeforeCustody, BeforeWalletCommit, AfterWalletCommit, LegacyPendingAfterWalletCommit }
+
+    private async Task RunSovMgrRoundTripAsync(bool insufficientFunds, bool custodyConflict = false,
+        RefundInterruption interruption = RefundInterruption.None, bool acquireWithDifferentAccessList = false)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required.");
@@ -146,20 +174,35 @@ public partial class HostServerTests
                     ? new Eve.Relations.Affiliation(corporationId, allianceId, null)
                     : new Eve.Relations.Affiliation(0, null, null)));
 
+            var refundInterrupted = false;
+
             async ValueTask<bool> ChargeSkyhooksAsync(
                 IReadOnlyList<SovSkyhookAcquisitionCharge> charges,
                 CancellationToken cancellationToken)
             {
                 if (charges.Count == 0)
                     return true;
+                var interrupt = !refundInterrupted && interruption is
+                    (RefundInterruption.BeforeWalletCommit or RefundInterruption.AfterWalletCommit or RefundInterruption.LegacyPendingAfterWalletCommit) &&
+                    charges.Any(charge => charge.IsRefund);
+                if (interrupt && interruption == RefundInterruption.BeforeWalletCommit)
+                {
+                    refundInterrupted = true;
+                    throw new IOException("Interrupted before the refund committed.");
+                }
                 await using var connection = await source.OpenConnectionAsync(cancellationToken);
                 await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
                 foreach (var charge in charges)
                     await walletTransactions.AdjustAsync(
-                        connection, transaction, charge.CorporationId, -charge.AmountIsk, 0,
-                        charge.ReferenceTypeId, "Skyhook acquisition", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                        charge.OperationKey, cancellationToken);
+                        connection, transaction, charge.CorporationId, charge.IsRefund ? charge.AmountIsk : -charge.AmountIsk, 0,
+                        charge.ReferenceTypeId, charge.IsRefund ? "Skyhook acquisition refund" : "Skyhook acquisition",
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), charge.OperationKey, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
+                if (interrupt)
+                {
+                    refundInterrupted = true;
+                    throw new IOException("Interrupted after the refund committed.");
+                }
                 return true;
             }
 
@@ -176,7 +219,7 @@ public partial class HostServerTests
                 return await command.ExecuteScalarAsync(cancellationToken) is true;
             }
 
-            var writer = new PersistenceSovFwWriteOperations(
+            PersistenceSovFwWriteOperations CreateWriter() => new(
                 table => cache.Read(table).Data as JsonObject ?? new JsonObject(),
                 (table, path, data) => cache.Write(table, path, data),
                 cache.FlushTableAsync,
@@ -189,8 +232,12 @@ public partial class HostServerTests
                 new SemaphoreSlim(1, 1),
                 ChargeSkyhooksAsync,
                 HasWalletOperationAsync);
+            var writer = CreateWriter();
             if (custodyConflict)
-                writer.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) => Task.FromResult(false);
+                writer.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) =>
+                    interruption == RefundInterruption.AfterDebitBeforeCustody
+                        ? throw new IOException("Interrupted after the debit and before custody committed.")
+                        : Task.FromResult(false);
             var hubWrites = new SovHubWriteOperations(
                 writer.CanManageHubAsync,
                 writer.SetFuelAccessGroupAsync,
@@ -203,32 +250,126 @@ public partial class HostServerTests
             var sov = SovFwService.Create(model.ReadSnapshotAsync, model.IsOnLocalFuelAccessGroupAsync, hubWrites, skyhookWrites)
                 .Single(service => service.Name == "sovMgr");
 
-            Start(
-                configure: registry => registry.Register(sov),
-                sessionOpened: session =>
-                {
-                    session.CharacterId = characterId;
-                    session.Set("charid", new PyLong(characterId));
-                    session.Set("corpid", new PyLong(corporationId));
-                    session.Set("allianceid", new PyLong(allianceId));
-                    session.Set("solarsystemid2", new PyLong(systemId));
-                });
+            void OpenSovSession(ClientSession session)
+            {
+                session.CharacterId = characterId;
+                session.Set("charid", new PyLong(characterId));
+                session.Set("corpid", new PyLong(corporationId));
+                session.Set("allianceid", new PyLong(allianceId));
+                session.Set("solarsystemid2", new PyLong(systemId));
+            }
+
+            Start(configure: registry => registry.Register(sov), sessionOpened: OpenSovSession);
             var (front, open) = await OpenFrontAsync();
 
             if (custodyConflict)
             {
                 var request = new PyList([new PyLong(acquiredSkyhookId)]);
-                Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 1, "sovMgr", "AcquireSkyhooks",
-                    request, new PyLong(initialGroupId))).Items);
-                await writer.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
-                Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 2, "sovMgr", "AcquireSkyhooks",
+                var acquireBeforeRefund = acquireWithDifferentAccessList && interruption == RefundInterruption.BeforeWalletCommit;
+                uint callId = 0;
+
+                async Task AcquireWithDifferentAccessListAsync()
+                {
+                    writer.CommitDeployedSkyhookAcquisitionAsync = null;
+                    var acquired = Assert.IsType<PyList>(await HostRpcAsync(front, open, ++callId, "sovMgr", "AcquireSkyhooks",
+                        request, new PyLong(nextGroupId)));
+                    Assert.Equal(new PyInt(acquiredSkyhookId), Assert.Single(acquired.Items));
+                }
+
+                if (interruption != RefundInterruption.None)
+                {
+                    var session = new ClientSession();
+                    OpenSovSession(session);
+                    await Assert.ThrowsAsync<IOException>(async () => await sov.CallAsync(new ServiceCall
+                    {
+                        Method = "AcquireSkyhooks",
+                        Session = session,
+                        Args = [request, new PyLong(initialGroupId)],
+                    }));
+                    var interrupted = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                    var (receiptKey, receipt) = Assert.Single(interrupted["skyhookAcquisitionSettlements"]!.AsObject());
+                    if (interruption == RefundInterruption.AfterDebitBeforeCustody)
+                    {
+                        Assert.Equal("pending", receipt!["state"]!.GetValue<string>());
+                        await AcquireWithDifferentAccessListAsync();
+                        writer.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) => Task.FromResult(false);
+                        await writer.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                        var journalAfterReplay = Assert.Single(await walletTransactions.JournalAsync(corporationId));
+                        Assert.Equal(-1_250m, journalAfterReplay.Amount);
+                        Assert.Equal(10_000_000m - 1_250m, (await wallets.GetAsync(corporationId))!.Isk);
+                        var saved = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                        Assert.Equal("refunded", saved["skyhookAcquisitionSettlements"]![receiptKey]!["state"]!.GetValue<string>());
+                        var savedHook = saved["skyhooks"]![acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture)]!;
+                        Assert.Equal(nextGroupId, savedHook["accessListID"]!.GetValue<long>());
+                        return;
+                    }
+                    Assert.Equal("refunding", receipt!["state"]!.GetValue<string>());
+                    if (interruption == RefundInterruption.BeforeWalletCommit)
+                    {
+                        Assert.Equal(10_000_000m - 1_250m, (await wallets.GetAsync(corporationId))!.Isk);
+                        Assert.Single(await walletTransactions.JournalAsync(corporationId));
+                        if (acquireBeforeRefund)
+                        {
+                            await AcquireWithDifferentAccessListAsync();
+                            Assert.Equal(10_000_000m - 2 * 1_250m, (await wallets.GetAsync(corporationId))!.Isk);
+                        }
+                        writer.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) =>
+                            throw new InvalidOperationException("Custody was retried while a refund was pending.");
+                        Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, ++callId, "sovMgr", "AcquireSkyhooks",
+                            request, new PyLong(initialGroupId))).Items);
+                        Assert.Equal(10_000_000m - (acquireBeforeRefund ? 1_250m : 0m), (await wallets.GetAsync(corporationId))!.Isk);
+                    }
+                    if (interruption == RefundInterruption.LegacyPendingAfterWalletCommit)
+                    {
+                        receipt["state"] = "pending";
+                        Assert.True(cache.Write("sovereignty", $"/skyhookAcquisitionSettlements/{receiptKey}", receipt).Success);
+                        await cache.FlushTableAsync("sovereignty");
+                    }
+                }
+                else
+                {
+                    Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, ++callId, "sovMgr", "AcquireSkyhooks",
+                        request, new PyLong(initialGroupId))).Items);
+                }
+
+                var restarted = CreateWriter();
+                restarted.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) =>
+                    throw new InvalidOperationException("Custody was retried after the refund committed.");
+                await restarted.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                await restarted.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, ++callId, "sovMgr", "AcquireSkyhooks",
                     request, new PyLong(initialGroupId))).Items);
                 var refunded = await store.LoadTableAsync("sovereignty", createIfMissing: false);
-                Assert.Equal("refunded", Assert.Single(refunded["skyhookAcquisitionSettlements"]!.AsObject()).Value!["state"]!.GetValue<string>());
+                var original = Assert.Single(refunded["skyhookAcquisitionSettlements"]!.AsObject(), pair =>
+                    pair.Value?["accessListID"]?.GetValue<long>() == initialGroupId).Value!;
+                Assert.Equal("refunded", original["state"]!.GetValue<string>());
                 var key = acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                Assert.Equal(corporationId + 1, refunded["skyhooks"]![key]!["corporationID"]!.GetValue<long>());
-                Assert.Equal(10_000_000m, (await wallets.GetAsync(corporationId))!.Isk);
+                Assert.Equal(acquireBeforeRefund ? corporationId : corporationId + 1, refunded["skyhooks"]![key]!["corporationID"]!.GetValue<long>());
+                Assert.Equal(10_000_000m - (acquireBeforeRefund ? 1_250m : 0m), (await wallets.GetAsync(corporationId))!.Isk);
                 Assert.Equal(1_250m, await wallets.LastIskChangeAsync(corporationId));
+
+                if (acquireWithDifferentAccessList)
+                {
+                    if (!acquireBeforeRefund)
+                        await AcquireWithDifferentAccessListAsync();
+                    var replayed = Assert.IsType<PyList>(await HostRpcAsync(front, open, ++callId, "sovMgr", "AcquireSkyhooks",
+                        request, new PyLong(nextGroupId)));
+                    Assert.Equal(new PyInt(acquiredSkyhookId), Assert.Single(replayed.Items));
+                    await restarted.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                    var saved = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                    Assert.Equal(corporationId, saved["skyhooks"]![key]!["corporationID"]!.GetValue<long>());
+                    Assert.Equal(nextGroupId, saved["skyhooks"]![key]!["accessListID"]!.GetValue<long>());
+                    Assert.Equal(10_000_000m - 1_250m, (await wallets.GetAsync(corporationId))!.Isk);
+                }
+
+                var journal = await walletTransactions.JournalAsync(corporationId);
+                Assert.Equal(acquireWithDifferentAccessList ? 3 : 2, journal.Count);
+                var refund = Assert.Single(journal, entry => entry.Amount == 1_250m && entry.RefTypeId == 184);
+                Assert.Single(journal, entry =>
+                    entry.Amount == -1_250m && entry.RefTypeId == 184 && entry.OperationKey + ":refund" == refund.OperationKey);
+                if (acquireWithDifferentAccessList)
+                    Assert.Single(journal, entry =>
+                        entry.Amount == -1_250m && entry.RefTypeId == 184 && entry.OperationKey + ":refund" != refund.OperationKey);
                 return;
             }
 

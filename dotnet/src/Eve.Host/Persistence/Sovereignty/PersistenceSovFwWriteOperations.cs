@@ -342,6 +342,7 @@ public sealed class PersistenceSovFwWriteOperations(
                  NullablePositive(receipt["accessListID"]) != accessListId))
                 return Array.Empty<long>();
 
+            var resuming = receipt is not null;
             if (receipt is null)
             {
                 if (!TrySystem(durableRoot, solarSystemId, out var system) ||
@@ -355,6 +356,7 @@ public sealed class PersistenceSovFwWriteOperations(
                 var expectedRows = new JsonObject();
                 var desiredRows = new JsonObject();
                 var charges = new List<SovSkyhookAcquisitionCharge>();
+                var refundingCharges = SkyhookChargesInState(durableRoot, "refunding");
                 foreach (var skyhookId in requested)
                 {
                     var key = skyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -412,10 +414,15 @@ public sealed class PersistenceSovFwWriteOperations(
                         var operationKey = "sov-skyhook-acquire:" +
                             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                                 System.Text.Encoding.UTF8.GetBytes(operationIdentity))).ToLowerInvariant();
-                        charges.Add(new(hub.CorporationId.Value, price, refTypeId, operationKey));
+                        var charge = new SovSkyhookAcquisitionCharge(hub.CorporationId.Value, price, refTypeId, operationKey);
+                        // An overlapping request shares the current payment until it is being refunded.
+                        for (var attempt = 1; refundingCharges.Contains(charge.OperationKey) ||
+                            await hasWalletOperationAsync(RefundOf(charge), call.Cancellation); attempt++)
+                            charge = charge with { OperationKey = FormattableString.Invariant($"{operationKey}:retry:{attempt}") };
+                        charges.Add(charge);
                         updated["productionActive"] = false;
                         updated["acquisitionPaidISK"] = price;
-                        updated["acquisitionWalletOperationKey"] = operationKey;
+                        updated["acquisitionWalletOperationKey"] = charge.OperationKey;
                     }
 
                     updated["resourceVersion"] = Guid.NewGuid().ToString("N");
@@ -475,7 +482,7 @@ public sealed class PersistenceSovFwWriteOperations(
             if (receiptState == "completed")
                 return await ReadCommittedAcquisitionsAsync(
                     receiptIds, solarSystemId, hub, accessListId, CancellationToken.None);
-            if (receiptState != "pending")
+            if (receiptState is not ("pending" or "refunding"))
                 return Array.Empty<long>();
 
             var receiptCharges = new List<SovSkyhookAcquisitionCharge>();
@@ -499,6 +506,13 @@ public sealed class PersistenceSovFwWriteOperations(
                     amount,
                     referenceTypeId,
                     charge["operationKey"]!.ToString()));
+            }
+
+            if (receiptState == "refunding" ||
+                (resuming && await HasSkyhookRefundAsync(durableRoot, receiptCharges, call.Cancellation)))
+            {
+                await RefundSkyhookAcquisitionAsync(receiptKey, receipt, receiptCharges, CancellationToken.None);
+                return Array.Empty<long>();
             }
 
             if (receiptCharges.Count > 0 && !await TryChargeSkyhooksAsync(receiptCharges, call.Cancellation))
@@ -572,15 +586,54 @@ public sealed class PersistenceSovFwWriteOperations(
         return true;
     }
 
+    private static SovSkyhookAcquisitionCharge RefundOf(SovSkyhookAcquisitionCharge charge) =>
+        charge with { OperationKey = charge.OperationKey + ":refund", IsRefund = true };
+
+    private static HashSet<string> SkyhookChargesInState(JsonObject root, string state)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        if (root["skyhookAcquisitionSettlements"] is not JsonObject receipts)
+            return keys;
+        foreach (var (_, node) in receipts)
+            if (node is JsonObject receipt && receipt["state"]?.ToString() == state &&
+                receipt["charges"] is JsonArray charges)
+                foreach (var charge in charges.OfType<JsonObject>())
+                    if (charge["operationKey"]?.ToString() is { } key)
+                        keys.Add(key);
+        return keys;
+    }
+
+    private async Task<bool> HasSkyhookRefundAsync(
+        JsonObject root, IReadOnlyList<SovSkyhookAcquisitionCharge> charges, CancellationToken token)
+    {
+        var refundingCharges = SkyhookChargesInState(root, "refunding");
+        // The wallet also identifies refunds that committed before the receipt state was saved.
+        foreach (var charge in charges)
+            if (refundingCharges.Contains(charge.OperationKey) || await hasWalletOperationAsync(RefundOf(charge), token))
+                return true;
+        return false;
+    }
+
     private async Task RefundSkyhookAcquisitionAsync(string receiptKey, JsonObject receipt,
         IReadOnlyList<SovSkyhookAcquisitionCharge> charges, CancellationToken token)
     {
+        // A retry must finish the refund even if the custody conflict has cleared.
+        if (receipt["state"]?.ToString() != "refunding")
+        {
+            receipt = (JsonObject)receipt.DeepClone();
+            receipt["state"] = "refunding";
+            await SaveSkyhookRefundStateAsync(receiptKey, receipt, token);
+        }
+
+        // An overlapping receipt can have already used this debit to complete the acquisition.
+        var root = await readPersistedTableAsync("sovereignty", token);
+        var completedCharges = SkyhookChargesInState(root, "completed");
         var refunds = new List<SovSkyhookAcquisitionCharge>();
         foreach (var charge in charges)
         {
-            if (!await hasWalletOperationAsync(charge, token))
+            if (completedCharges.Contains(charge.OperationKey) || !await hasWalletOperationAsync(charge, token))
                 continue;
-            var refund = charge with { OperationKey = charge.OperationKey + ":refund", IsRefund = true };
+            var refund = RefundOf(charge);
             if (!await hasWalletOperationAsync(refund, token))
                 refunds.Add(refund);
         }
@@ -590,12 +643,18 @@ public sealed class PersistenceSovFwWriteOperations(
         refunded["state"] = "refunded";
         refunded["resolvedAtUnixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         refunded["resolution"] = "sovereignty-or-skyhook-state-changed";
-        var result = write("sovereignty", $"/skyhookAcquisitionSettlements/{receiptKey}", refunded);
+        await SaveSkyhookRefundStateAsync(receiptKey, refunded, CancellationToken.None);
+    }
+
+    private async Task SaveSkyhookRefundStateAsync(string receiptKey, JsonObject receipt, CancellationToken token)
+    {
+        var result = write("sovereignty", $"/skyhookAcquisitionSettlements/{receiptKey}", receipt);
         if (!result.Success)
-            throw new InvalidOperationException($"Could not resolve Skyhook acquisition receipt {receiptKey}: {result.ErrorMsg}");
-        await flushTableAsync("sovereignty", CancellationToken.None);
-        var saved = await readPersistedTableAsync("sovereignty", CancellationToken.None);
-        if ((saved["skyhookAcquisitionSettlements"] as JsonObject)?[receiptKey]?["state"]?.ToString() != "refunded")
+            throw new InvalidOperationException($"Could not record Skyhook acquisition refund {receiptKey}: {result.ErrorMsg}");
+        await flushTableAsync("sovereignty", token);
+        var saved = await readPersistedTableAsync("sovereignty", token);
+        if ((saved["skyhookAcquisitionSettlements"] as JsonObject)?[receiptKey]?["state"]?.ToString() !=
+            receipt["state"]?.ToString())
             throw new InvalidOperationException($"Skyhook acquisition receipt {receiptKey} refund was not durable.");
     }
 
@@ -633,7 +692,7 @@ public sealed class PersistenceSovFwWriteOperations(
         {
             var initial = await readPersistedTableAsync("sovereignty", cancellationToken);
             var pendingKeys = (initial["skyhookAcquisitionSettlements"] as JsonObject)?
-                .Where(pair => pair.Value is JsonObject receipt && receipt["state"]?.ToString() == "pending")
+                .Where(pair => pair.Value is JsonObject receipt && receipt["state"]?.ToString() is "pending" or "refunding")
                 .Select(pair => pair.Key)
                 .ToArray() ?? Array.Empty<string>();
 
@@ -642,7 +701,7 @@ public sealed class PersistenceSovFwWriteOperations(
                 cancellationToken.ThrowIfCancellationRequested();
                 var root = await readPersistedTableAsync("sovereignty", cancellationToken);
                 var receipt = (root["skyhookAcquisitionSettlements"] as JsonObject)?[receiptKey] as JsonObject;
-                if (receipt is null || receipt["state"]?.ToString() != "pending")
+                if (receipt is null || receipt["state"]?.ToString() is not ("pending" or "refunding"))
                     continue;
 
                 var corporationId = Positive(Integer(receipt["corporationID"]));
@@ -718,7 +777,8 @@ public sealed class PersistenceSovFwWriteOperations(
                     }
                 }
 
-                if (!rowsAreCurrent)
+                if (receipt["state"]?.ToString() == "refunding" || !rowsAreCurrent ||
+                    await HasSkyhookRefundAsync(root, charges, cancellationToken))
                 {
                     await RefundSkyhookAcquisitionAsync(receiptKey, receipt, charges, cancellationToken);
                     continue;

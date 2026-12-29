@@ -25,16 +25,15 @@ impl Scene {
         self.abyssal_traces.values().filter(|trace| seen.contains(&trace.item_id)).collect()
     }
 
-    fn sees_abyssal_trace(&self, observer: SessionId, item_id: i64) -> bool {
+    fn trace_view(&self, observer: SessionId) -> Option<&BTreeSet<i64>> {
         self.pilots
             .get(&observer)
-            .map(|pilot| pilot.sees_abyssal_traces.contains(&item_id))
-            .or_else(|| {
-                self.controlled_structures
-                    .get(&observer)
-                    .map(|view| view.sees_abyssal_traces.contains(&item_id))
-            })
-            .unwrap_or(false)
+            .map(|pilot| &pilot.sees_abyssal_traces)
+            .or_else(|| self.controlled_structures.get(&observer).map(|view| &view.sees_abyssal_traces))
+    }
+
+    fn sees_abyssal_trace(&self, observer: SessionId, item_id: i64) -> bool {
+        self.trace_view(observer).is_some_and(|seen| seen.contains(&item_id))
     }
 
     fn set_sees_abyssal_trace(&mut self, observer: SessionId, item_id: i64, seen: bool) {
@@ -108,12 +107,13 @@ impl Scene {
     fn trace_changes(&self, observer: SessionId) -> (Vec<i64>, Vec<i64>) {
         // The trace map is keyed by item ID. Its iteration order is the same
         // as the two sorted sets the reconciliation would otherwise construct.
+        let seen = self.trace_view(observer);
         object_changes(
             self.view_point(observer),
             self.abyssal_traces.values().map(|trace| {
                 (trace.item_id, Vec3::new(trace.position[0], trace.position[1], trace.position[2]))
             }),
-            |id| self.sees_abyssal_trace(observer, id),
+            |id| seen.is_some_and(|set| set.contains(&id)),
         )
     }
 
@@ -202,6 +202,32 @@ mod tests {
         for (session, observer) in &a.controlled_structures {
             assert_eq!(observer.sees_abyssal_traces, b.controlled_structures[session].sees_abyssal_traces);
         }
+    }
+
+    #[test]
+    fn trace_view_preserves_holder_precedence_and_missing_membership() {
+        let mut scene = make_scene(2, 3, false);
+        let structure = |ids: [i64; 1]| crate::scene::ControlledStructureObserver {
+            structure_id: 60_000_001,
+            character_id: 1,
+            previous_ship: None,
+            needs_initial_ballpark: false,
+            bound: true,
+            sees: Default::default(),
+            sees_wrecks: Default::default(),
+            sees_abyssal_traces: ids.into_iter().collect(),
+            sees_asteroids: Default::default(),
+        };
+        scene.pilots.get_mut(&100).unwrap().sees_abyssal_traces = [98_902].into_iter().collect();
+        scene.controlled_structures.insert(200, structure([98_903]));
+        // Even if a session appears in both maps, the pilot's view takes precedence.
+        scene.controlled_structures.insert(100, structure([98_901]));
+        assert_eq!(scene.trace_changes(100), (vec![98_902], vec![98_901]));
+        assert!(scene.sees_abyssal_trace(100, 98_902));
+        assert!(!scene.sees_abyssal_trace(100, 98_901));
+        assert!(scene.sees_abyssal_trace(200, 98_903));
+        assert!(scene.trace_view(999).is_none());
+        assert!(!scene.sees_abyssal_trace(999, 98_903));
     }
 
     #[test]

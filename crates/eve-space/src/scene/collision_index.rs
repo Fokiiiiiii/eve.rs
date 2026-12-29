@@ -84,6 +84,10 @@ impl CollisionIndex {
         Self { nodes, slots, order }
     }
 
+    pub(super) fn leaf_bounds(&self, index: usize) -> Bounds {
+        self.nodes[self.slots[index]]
+    }
+
     pub(super) fn update(&mut self, index: usize, bounds: Bounds) {
         let mut i = self.slots[index];
         self.nodes[i] = bounds;

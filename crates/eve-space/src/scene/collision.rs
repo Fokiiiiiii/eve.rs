@@ -44,10 +44,10 @@ impl Scene {
         only: Option<SessionId>,
         starts: Option<&BTreeMap<SessionId, (i64, Vec3, bool)>>,
     ) {
-        self.resolve_collisions_with_active(now, ActiveShips::new(only), starts);
+        self.resolve_collisions_with_active::<true>(now, ActiveShips::new(only), starts);
     }
 
-    fn resolve_collisions_with_active(
+    fn resolve_collisions_with_active<const REUSE_BOUNDS: bool>(
         &mut self,
         now: i64,
         mut active: ActiveShips,
@@ -114,7 +114,9 @@ impl Scene {
         for _ in 0..4 {
             let mut collided = BTreeSet::new();
             for left_index in 0..ships.len() {
-                index.candidates(sphere(ships[left_index].2), left_index + 1, &mut hits);
+                // Each successful bump refits its affected leaves before the next row.
+                let bounds = if REUSE_BOUNDS { index.leaf_bounds(left_index) } else { sphere(ships[left_index].2) };
+                index.candidates(bounds, left_index + 1, &mut hits);
                 let mut pairs = Candidates::new(&hits);
                 while let Some(right_index) = pairs.next() {
                     let left_session = ships[left_index].0;
@@ -136,7 +138,8 @@ impl Scene {
                 if !active.contains(session) {
                     continue;
                 }
-                bodies.candidates(sphere(ship), 0, &mut hits);
+                let bounds = if REUSE_BOUNDS { index.leaf_bounds(i) } else { sphere(ship) };
+                bodies.candidates(bounds, 0, &mut hits);
                 let mut candidates = Candidates::new(&hits);
                 while let Some(j) = candidates.next() {
                     let body = &system.bodies[j];
@@ -648,13 +651,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn make_scene(count: usize) -> Scene {
+        make_scene_with_binding(count, true)
+    }
+
+    fn make_scene_with_binding(count: usize, bound: bool) -> Scene {
         let mut scene = Scene::new(system());
         for i in 0..count {
             let mut hull = spec();
             hull.ship_id += i as i64;
             hull.character_id += i as i64;
             scene.enter_in_space(i as u64 + 1, hull, [5_000.0 * i as f64, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
-            scene.bind(i as u64 + 1, NOON);
+            if bound {
+                scene.bind(i as u64 + 1, NOON);
+            }
         }
         scene.backlog.clear();
         scene
@@ -692,7 +701,7 @@ mod tests {
             }
             let explicit = ActiveShips(Some(baseline.pilots.keys().copied().collect()));
             let starts = swept.then_some(&starts);
-            baseline.resolve_collisions_with_active(now, explicit, starts);
+            baseline.resolve_collisions_with_active::<true>(now, explicit, starts);
             candidate.resolve_collisions(now, None, starts);
             assert!(!baseline.backlog.is_empty(), "the fixture must exercise real contacts");
             assert_same(&candidate, &baseline);
@@ -724,7 +733,7 @@ mod tests {
                             scene.resolve_collisions(NOON, None, None);
                         } else {
                             let explicit = ActiveShips(Some(scene.pilots.keys().copied().collect()));
-                            scene.resolve_collisions_with_active(NOON, explicit, None);
+                            scene.resolve_collisions_with_active::<true>(NOON, explicit, None);
                         }
                     }
                     if compact { candidate_times.push(start.elapsed()); }
@@ -743,4 +752,58 @@ mod tests {
             eprintln!("Full collision scope {count} pilots: compact {:?}, explicit {:?}", sum(candidate_times), sum(baseline_times));
         }
     }
+
+    #[test]
+    fn tick_perf_refitted_bounds_match_recomputed_collision_queries() {
+        // Contacts must refit both the ordinary pair queries and the body queries.
+        // Compare the exact old and new paths for full, local and swept settlement.
+        for (only, swept) in [(None, false), (Some(1), false), (None, true)] {
+            let (mut candidate, mut baseline) = (make_scene(4), make_scene(4));
+            let now = if swept { NOON + TICKS_PER_SECOND } else { NOON };
+            let mut starts = BTreeMap::new();
+            for scene in [&mut candidate, &mut baseline] {
+                for (session, start, end, velocity) in [
+                    (1, -200.0, if swept { 100.0 } else { 0.0 }, 300.0),
+                    (2, 0.0, if swept { 0.0 } else { 1.0 }, 0.0),
+                    (3, 200.0, if swept { 200.0 } else { -25.0 }, 0.0),
+                    (4, 1_000_000.0 - 1_300.0, 1_000_000.0 - 500.0, 800.0),
+                ] {
+                    let pilot = scene.pilots.get_mut(&session).unwrap();
+                    pilot.settled_at = now;
+                    pilot.protected_until = 0;
+                    pilot.ship.position = Vec3::new(end, 0.0, 0.0);
+                    pilot.ship.velocity = Vec3::new(velocity, 0.0, 0.0);
+                    starts.insert(session, (NOON, Vec3::new(start, 0.0, 0.0), false));
+                }
+            }
+            let starts = swept.then_some(&starts);
+            baseline.resolve_collisions_with_active::<false>(now, ActiveShips::new(only), starts);
+            candidate.resolve_collisions(now, only, starts);
+            assert!(!baseline.backlog.is_empty());
+            assert_same(&candidate, &baseline);
+        }
+
+        for count in [1, 16, 64, 128, 512] {
+            // A stationary unbound fleet still exercises every broad-phase query;
+            // avoid quadratic bind payload setup in the measurement fixture.
+            let (mut candidate, mut baseline) = (make_scene_with_binding(count, false), make_scene_with_binding(count, false));
+            let (mut candidate_time, mut baseline_time) = (Duration::ZERO, Duration::ZERO);
+            for round in 0..6 {
+                let mut measure = |scene: &mut Scene, compact: bool| {
+                    let start = Instant::now();
+                    for _ in 0..100 {
+                        if compact { scene.resolve_collisions(NOON, None, None); }
+                        else { scene.resolve_collisions_with_active::<false>(NOON, ActiveShips::new(None), None); }
+                    }
+                    if compact { candidate_time += start.elapsed(); }
+                    else { baseline_time += start.elapsed(); }
+                };
+                if round % 2 == 0 { measure(&mut baseline, false); measure(&mut candidate, true); }
+                else { measure(&mut candidate, true); measure(&mut baseline, false); }
+                assert_same(&candidate, &baseline);
+            }
+            eprintln!("Refitted bounds {count} pilots: cached {candidate_time:?}, recomputed {baseline_time:?}");
+        }
+    }
+
 }

@@ -497,6 +497,9 @@ impl Scene {
                 DroneCommand::Engage { target } => {
                     // A structure is a target like a ship; the drone flies to engagement range and attacks there.
                     if self.session_of(target).is_none() && self.struck_structure(target) {
+                        if let Some(ai) = self.drones.get_mut(&session) {
+                            ai.follow = None;
+                        }
                         out.extend(self.engage(session, target, now));
                         results.push((drone_id, None));
                         continue;

@@ -2151,6 +2151,68 @@ fn mine_repeatedly_rejects_depleted_rocks_and_cancels_when_control_range_is_lost
 }
 
 #[test]
+fn direct_structure_engage_replaces_the_drone_assignment() {
+    const STRUCTURE_ID: i64 = 98_100_020;
+    for assisting in [true, false] {
+        let (mut scene, drone, _) = launched();
+        let character_id = scene.pilots[&PLAYER].ship.spec.character_id;
+        let pilot_ship = scene.pilots[&PLAYER].ship.spec.ship_id;
+        spawn_rat_at(&mut scene, RAT_SHIP, 1_500.0);
+        let here = scene.pilots[&drone].ship.position;
+        let mut placement = crate::scene::tests::structure_placement(&scene, LATER);
+        placement.structure_id = STRUCTURE_ID;
+        placement.position = [here.x + placement.radius + 800.0, here.y, here.z];
+        placement.vitals = Vitals {
+            shield_capacity: 100.0,
+            armor_hp: 500.0,
+            structure_hp: 300.0,
+            ..Default::default()
+        };
+        scene.place_structure(placement, LATER);
+
+        let command = if assisting {
+            DroneCommand::Assist { character_id }
+        } else {
+            DroneCommand::Guard { character_id }
+        };
+        let assigned = scene.drone_command(PLAYER, &[DRONE_SHIP], command, LATER);
+        let activity = if assisting { "assist" } else { "guard" };
+        assert_eq!(
+            notified(&assigned, "OnDroneActivityChange"),
+            vec![&vec![Value::Long(DRONE_SHIP), crate::wire::id(character_id), Value::Str(activity.into())]]
+        );
+        assert!(scene.drones[&drone].follow.is_some());
+
+        let engaged =
+            scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::Engage { target: STRUCTURE_ID }, LATER);
+        assert!(engaged.iter().any(|out| matches!(out,
+            Out::DroneResults { results, .. } if results == &[(DRONE_SHIP, None)])));
+        assert!(scene.drones[&drone].follow.is_none());
+        assert_eq!(scene.drones[&drone].task, Task::Engage { target: STRUCTURE_ID });
+        assert_eq!(
+            notified(&engaged, "OnDroneActivityChange"),
+            vec![&vec![Value::Long(DRONE_SHIP), Value::None, Value::None]]
+        );
+        assert!(engaged.iter().any(|out| matches!(out,
+            Out::Notify { session: PLAYER, name: "OnDroneActivityChange", id_type: "charid", .. })));
+
+        // A threat that would have triggered the old assignment cannot replace this explicit order.
+        let (attacker_ship, target_ship) =
+            if assisting { (pilot_ship, RAT_SHIP) } else { (RAT_SHIP, pilot_ship) };
+        scene.aggressions.push(crate::weapons::Aggression {
+            attacker_ship,
+            target_ship,
+            module_type_id: 0,
+            source_owner_id: character_id,
+            target_type_id: 0,
+        });
+        scene.note_drone_threats(LATER + SECOND);
+        assert_eq!(scene.drones[&drone].task, Task::Engage { target: STRUCTURE_ID });
+        assert!(scene.drones[&drone].follow.is_none());
+    }
+}
+
+#[test]
 fn a_drone_sent_at_a_structure_in_its_reach_fires_at_its_layers_and_the_host_is_told_when_the_shield_is_gone()
 {
     const STRUCTURE_ID: i64 = 98_100_020;

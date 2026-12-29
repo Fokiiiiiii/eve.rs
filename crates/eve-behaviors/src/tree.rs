@@ -1238,7 +1238,12 @@ impl TaskCtx<'_, '_> {
     // ---- the tree ----
 
     pub fn sub_tasks(&self) -> Vec<TaskId> {
-        self.cx.core.slots[self.id].sub_tasks.clone()
+        self.sub_tasks_slice().to_vec()
+    }
+
+    /// Borrows the authored child order for lookups that do not invoke task callbacks.
+    pub(crate) fn sub_tasks_slice(&self) -> &[TaskId] {
+        &self.cx.core.slots[self.id].sub_tasks
     }
 
     pub fn sub_task_count(&self) -> usize {

@@ -26,7 +26,7 @@ pub mod composite {
 
     /// `Composite.OnEnter`: the first sub task starts.
     pub fn on_enter(t: &mut TaskCtx<'_, '_>) {
-        on_enter_with(t, |t| t.sub_tasks().first().copied());
+        on_enter_with(t, |t| t.sub_tasks_slice().first().copied());
     }
 
     /// `Composite.CleanUp`: the sub tasks that were started are cleaned up, then the task itself.
@@ -41,12 +41,12 @@ pub mod composite {
 
     /// `IsLastSubTask`.
     pub fn is_last_sub_task(t: &TaskCtx<'_, '_>, sub: TaskId) -> bool {
-        t.sub_tasks().last() == Some(&sub)
+        t.sub_tasks_slice().last() == Some(&sub)
     }
 
     /// `GetNextSubTask`: the one after `sub` (none when `sub` is the last; the client's index error).
     pub fn next_sub_task(t: &TaskCtx<'_, '_>, sub: TaskId) -> Option<TaskId> {
-        let subs = t.sub_tasks();
+        let subs = t.sub_tasks_slice();
         let at = subs.iter().position(|s| *s == sub)?;
         subs.get(at + 1).copied()
     }
@@ -129,7 +129,7 @@ impl Task for WeightedSelector {
         composite::on_enter_with(t, |t| {
             let weights: Vec<f64> =
                 t.required("subTaskWeights")?.items()?.iter().map(|w| w.as_float().unwrap_or(0.0)).collect();
-            let subs = t.sub_tasks();
+            let subs = t.sub_tasks_slice();
             if weights.len() < subs.len() {
                 t.raise(BehaviorError::WeightsMissing);
                 return None;
@@ -160,6 +160,42 @@ mod tests {
     use crate::tree::tests::Rig;
     use crate::tree::{Attrs, TaskCtx};
     use crate::value::Value;
+
+    #[test]
+    fn nested_composites_and_decorators_keep_child_selection_and_reset_order() {
+        use crate::decorators::ForceSuccess;
+        let mut rig = Rig::new();
+        rig.world = TestWorld::with_numbers(&[0.6, 0.6]);
+        let first = rig.leaf("first", Status::Success, 0);
+        let failure = rig.leaf("failure", Status::Failure, 0);
+        let decorated = rig.tree.add_task(Box::new(ForceSuccess), Attrs::new());
+        rig.tree.add_sub_task(decorated, failure);
+        let unchosen = rig.leaf("unchosen", Status::Failure, 0);
+        let chosen = rig.leaf("chosen", Status::Success, 0);
+        let weighted = rig.tree.add_task(
+            Box::new(WeightedSelector),
+            Attrs::new().with("subTaskWeights", Value::List(vec![Value::Int(1), Value::Int(1)])),
+        );
+        rig.tree.add_sub_task(weighted, unchosen);
+        rig.tree.add_sub_task(weighted, chosen);
+        let root = rig.sequence(&[first, decorated, weighted]);
+        rig.tree.start_root_task(root);
+
+        let order = [
+            "first:enter", "first:update", "first:exit",
+            "failure:enter", "failure:update", "failure:exit",
+            "chosen:enter", "chosen:update", "chosen:exit",
+        ];
+        rig.tick().unwrap();
+        assert_eq!(rig.tree.status_of(root), Status::Success);
+        assert_eq!(rig.take_log(), order);
+        rig.tick().unwrap();
+        let log = rig.take_log();
+        assert_eq!(&log[..3], ["first:cleanup", "failure:cleanup", "chosen:cleanup"]);
+        assert_eq!(&log[3..], order);
+        assert_eq!(rig.tree.status_of(root), Status::Success);
+        assert_eq!(rig.tree.status_of(unchosen), Status::Invalid);
+    }
 
     #[test]
     fn a_sequence_whose_last_task_is_still_running_waits_and_then_succeeds() {

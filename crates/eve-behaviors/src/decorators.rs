@@ -25,7 +25,7 @@ pub mod decorator {
             }
         }
         t.set_status_to_suspended();
-        let decorated = t.sub_tasks()[0];
+        let decorated = t.sub_tasks_slice()[0];
         t.start_task(decorated);
     }
 

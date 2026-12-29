@@ -112,27 +112,32 @@ pub fn add_to_set_on_channel(
     id: Value,
     catch_deleted: bool,
 ) -> SetAdd {
-    let last = if catch_deleted {
-        match t.get_last_blackboard_value_unless_deleted(address) {
+    let mut id = Some(id);
+    let update = |channel: &mut crate::blackboards::MessageChannel| {
+        let id = id.take().expect("channel callback runs once");
+        match channel.last_value_mut() {
+            Some(last) if last.truthy() => {
+                // A set insertion checks Python membership itself. Other truthy values
+                // retain the original membership and unchanged-send behavior.
+                if matches!(last, Value::Set(_)) {
+                    return last.set_add(id).then(|| last.clone());
+                }
+                (!last.contains(&id)).then(|| last.clone())
+            }
+            _ => Some(Value::set([id])),
+        }
+    };
+    let result = if catch_deleted {
+        match t.with_channel_unless_deleted(address, update) {
             Ok(value) => value,
             Err(_) => return SetAdd::Deleted,
         }
     } else {
-        t.get_last_blackboard_value(address)
+        t.with_channel(address, update)
     };
-    let stored = last.truthy();
-    let mut set = if stored { last } else { Value::set(std::iter::empty()) };
-    if set.contains(&id) {
+    let Some(set) = result.unwrap_or_else(|| Some(Value::set([id.expect("channel unavailable")]))) else {
         return SetAdd::AlreadyThere;
-    }
-    set.set_add(id);
-    if stored {
-        t.with_channel(address, |channel| {
-            if let Some(last) = channel.last_value_mut() {
-                *last = set.clone();
-            }
-        });
-    }
+    };
     t.send_blackboard_value(address, set);
     SetAdd::Added
 }
@@ -163,6 +168,103 @@ mod tests {
 
     fn addr() -> Address {
         Address::new(ScopeType::Item, "SEEN")
+    }
+
+    #[test]
+    fn single_id_insert_matches_original_values_history_and_errors() {
+        use crate::blackboards::{Observer, item_scope};
+
+    fn reference_add(
+        t: &mut TaskCtx<'_, '_>,
+        address: &Address,
+        id: Value,
+        catch_deleted: bool,
+    ) -> SetAdd {
+        let last = if catch_deleted {
+            match t.get_last_blackboard_value_unless_deleted(address) {
+                Ok(value) => value,
+                Err(_) => return SetAdd::Deleted,
+            }
+        } else {
+            t.get_last_blackboard_value(address)
+        };
+        let stored = last.truthy();
+        let mut set = if stored { last } else { Value::set(std::iter::empty()) };
+        if set.contains(&id) {
+            return SetAdd::AlreadyThere;
+        }
+        set.set_add(id);
+        if stored {
+            t.with_channel(address, |channel| {
+                if let Some(last) = channel.last_value_mut() {
+                    *last = set.clone();
+                }
+            });
+        }
+        t.send_blackboard_value(address, set);
+        SetAdd::Added
+    }
+
+        let observer = Observer { tree: 99, task: 1, handler: 0 };
+        let cases = [
+            Value::None,
+            Value::Set(Vec::new()),
+            Value::Set((0..512).map(Value::Int).collect()),
+            Value::Set(vec![Value::Bool(true), Value::Int(i64::MAX)]),
+            Value::List(vec![Value::Int(1)]),
+            Value::Dict(vec![(Value::Int(1), Value::from("value"))]),
+            Value::Int(7),
+            Value::List(Vec::new()),
+        ];
+        for initial in cases {
+            for id in [Value::Int(1), Value::Int(512), Value::Float(1.0), Value::from("nested")] {
+                for catch_deleted in [false, true] {
+                    let run = |reference: bool| {
+                        let initial = initial.clone();
+                        let id = id.clone();
+                        with_task(
+                            |_| {},
+                            move |t| {
+                                t.with_channel(&addr(), |c| c.add_observer(observer));
+                                t.send_blackboard_value(&addr(), initial);
+                                let add = if reference { reference_add } else { add_to_set_on_channel };
+                                let result = add(t, &addr(), id, catch_deleted);
+                                let history = t.with_channel(&addr(), |c| c.messages()).unwrap();
+                                (result, history)
+                            },
+                        )
+                    };
+                    let (old, old_answer) = run(true);
+                    let (new, new_answer) = run(false);
+                    assert_eq!(old_answer, new_answer);
+                    assert_eq!(old.last_error, new.last_error);
+                    assert_eq!(format!("{:?}", old.shared.pending), format!("{:?}", new.shared.pending));
+                }
+            }
+        }
+        for deleted in [false, true] {
+            for catch_deleted in [false, true] {
+                let run = |reference: bool| {
+                    with_task(
+                        move |rig| {
+                            if deleted {
+                                rig.shared.blackboards.get_blackboard(item_scope(1)).unwrap();
+                                rig.shared.blackboards.remove_blackboard(item_scope(1));
+                            }
+                        },
+                        move |t| {
+                            let address = if deleted { addr() } else { Address::new(ScopeType::Dungeon, "absent") };
+                            let add = if reference { reference_add } else { add_to_set_on_channel };
+                            add(t, &address, Value::Int(1), catch_deleted)
+                        },
+                    )
+                };
+                let (old, old_answer) = run(true);
+                let (new, new_answer) = run(false);
+                assert_eq!(old_answer, new_answer);
+                assert_eq!(old.last_error, new.last_error);
+            }
+        }
     }
 
     #[test]

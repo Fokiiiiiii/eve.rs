@@ -1508,6 +1508,23 @@ impl TaskCtx<'_, '_> {
         }
     }
 
+    /// Access a channel without raising a deletion error for tasks that handle it themselves.
+    pub(crate) fn with_channel_unless_deleted<R>(
+        &mut self,
+        address: &Address,
+        f: impl FnOnce(&mut crate::blackboards::MessageChannel) -> R,
+    ) -> Result<Option<R>, BlackboardDeleted> {
+        let Some(scope) = self.cx.scope_of(address) else { return Ok(None) };
+        match self.cx.shared.blackboards.message_channel(scope, &address.name) {
+            Ok(channel) => Ok(Some(f(channel))),
+            Err(BlackboardError::Deleted) => Err(BlackboardDeleted),
+            Err(error) => {
+                self.cx.raise(error.into());
+                Ok(None)
+            }
+        }
+    }
+
     // ---- items ----
 
     /// `SubscribeItem(itemID, messageId, handler)`.

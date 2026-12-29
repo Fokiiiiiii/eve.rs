@@ -12,6 +12,7 @@
 //! first start ([`fetch`]) and loads it once; `sde/fetch.sh` is the shell
 //! equivalent of the fetch half.
 
+mod borrowed_json;
 pub mod ensure;
 pub mod fetch;
 pub mod jsonl;

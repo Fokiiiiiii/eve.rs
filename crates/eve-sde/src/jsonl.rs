@@ -55,7 +55,7 @@ where
     })
 }
 
-fn for_each_line<E>(
+pub(crate) fn for_each_line<E>(
     path: &Path,
     mut on_line: impl FnMut(u64, &str) -> Result<(), E>,
 ) -> Result<u64, E>

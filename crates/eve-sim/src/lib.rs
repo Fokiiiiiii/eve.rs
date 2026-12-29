@@ -47,14 +47,7 @@ async fn write_all<W: AsyncWrite + Unpin>(
             let start = bytes.len();
             message.encode_into(bytes);
             if bytes.len() - start - 4 > MAX_FRAME {
-                let payload = bytes.split_off(start + 4);
-                bytes.truncate(start);
-                let mut fragments = payload.chunks(MAX_FRAME).peekable();
-                while let Some(fragment) = fragments.next() {
-                    let more = if fragments.peek().is_some() { MORE_FRAGMENTS } else { 0 };
-                    bytes.extend_from_slice(&((fragment.len() as u32) | more).to_le_bytes());
-                    bytes.extend_from_slice(fragment);
-                }
+                fragment_in_place(bytes, start);
             }
         }
         header.clear();
@@ -68,6 +61,26 @@ async fn write_all<W: AsyncWrite + Unpin>(
         *bytes = Vec::new();
     }
     Ok(())
+}
+
+// Insert fragment headers from the end, leaving the already-encoded first payload and
+// any preceding frames in place. Moving backwards preserves the remaining source bytes.
+fn fragment_in_place(bytes: &mut Vec<u8>, start: usize) {
+    let payload_start = start + 4;
+    let payload_len = bytes.len() - payload_start;
+    let fragments = payload_len.div_ceil(MAX_FRAME);
+    bytes.resize(bytes.len() + (fragments - 1) * 4, 0);
+    for index in (0..fragments).rev() {
+        let offset = index * MAX_FRAME;
+        let len = (payload_len - offset).min(MAX_FRAME);
+        let source = payload_start + offset;
+        let header = start + offset + index * 4;
+        if index != 0 {
+            bytes.copy_within(source..source + len, header + 4);
+        }
+        let more = if index + 1 < fragments { MORE_FRAGMENTS } else { 0 };
+        bytes[header..header + 4].copy_from_slice(&((len as u32) | more).to_le_bytes());
+    }
 }
 
 async fn write_before(deadline: Instant, write: impl Future<Output = io::Result<()>>) -> io::Result<()> {
@@ -414,30 +427,43 @@ mod tests {
         const ID_TYPE: &str = "clientID";
         const OVERHEAD: usize = 1 + 8 + 2 + NAME.len() + 2 + ID_TYPE.len() + 4;
         let next = Message::HelloAck { version: PROTOCOL_VERSION, poll_hz: 4 };
-        for size in [MAX_FRAME - 1, MAX_FRAME, MAX_FRAME + 1] {
+        for size in [MAX_FRAME - 1, MAX_FRAME, MAX_FRAME + 1, 2 * MAX_FRAME, 3 * MAX_FRAME + 13] {
             let snapshot = Message::Notify {
                 session_id: 7,
                 name: NAME.into(),
                 id_type: ID_TYPE.into(),
-                args: vec![0x4d; size - OVERHEAD].into(),
+                args: (0..size - OVERHEAD).map(|index| (index % 251) as u8).collect::<Vec<_>>().into(),
             };
+            let previous = next.encode();
+            let original = snapshot.encode();
+            let expected: Vec<u8> = previous
+                .iter()
+                .copied()
+                .chain(original[4..].chunks(MAX_FRAME).enumerate().flat_map(|(index, chunk)| {
+                    let more = if (index + 1) * MAX_FRAME < size { MORE_FRAGMENTS } else { 0 };
+                    ((chunk.len() as u32) | more).to_le_bytes().into_iter().chain(chunk.iter().copied())
+                }))
+                .chain(previous.iter().copied())
+                .collect();
             let mut output = Vec::new();
-            write_all(&mut output, &[snapshot.clone(), next.clone()], &mut Vec::new()).await.unwrap();
-            let first = u32::from_le_bytes(output[..4].try_into().unwrap());
-            let cursor = if size > MAX_FRAME {
-                assert_eq!(first, MORE_FRAGMENTS | MAX_FRAME as u32);
-                let end = 4 + MAX_FRAME;
-                assert_eq!(u32::from_le_bytes(output[end..end + 4].try_into().unwrap()), 1);
-                let mut assembled = output[4..end].to_vec();
-                assembled.push(output[end + 4]);
-                assert_eq!(Message::decode(&assembled).unwrap(), snapshot);
-                end + 5
-            } else {
-                assert_eq!(first, size as u32);
-                assert_eq!(Message::decode(&output[4..4 + size]).unwrap(), snapshot);
-                4 + size
-            };
-            assert_eq!(&output[cursor..], next.encode());
+            write_all(&mut output, &[next.clone(), snapshot.clone(), next.clone()], &mut Vec::new())
+                .await
+                .unwrap();
+            assert_eq!(output, expected);
+            let mut cursor = previous.len();
+            let mut assembled = Vec::new();
+            loop {
+                let header = u32::from_le_bytes(output[cursor..cursor + 4].try_into().unwrap());
+                let len = (header & !MORE_FRAGMENTS) as usize;
+                cursor += 4;
+                assembled.extend_from_slice(&output[cursor..cursor + len]);
+                cursor += len;
+                if header & MORE_FRAGMENTS == 0 {
+                    break;
+                }
+            }
+            assert_eq!(Message::decode(&assembled).unwrap(), snapshot);
+            assert_eq!(&output[cursor..], previous);
         }
     }
 

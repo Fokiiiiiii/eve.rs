@@ -144,7 +144,60 @@ fn normalize_ship_name_key(value: &str) -> String {
 #[derive(Debug, Default)]
 pub struct WreckCatalog {
     by_type: BTreeMap<i64, ItemType>,
-    by_name: HashMap<String, Vec<i64>>,
+    by_name: HashMap<String, NameMatches>,
+}
+
+/// The common case needs no separate allocation; duplicate names keep their original lookup order.
+#[derive(Debug)]
+enum NameMatches {
+    One(i64),
+    Many(Box<[i64]>),
+}
+
+impl NameMatches {
+    fn as_slice(&self) -> &[i64] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+}
+
+/// Collect only duplicate names in growable lists. Build the final index directly, without rehashing singletons.
+#[derive(Default)]
+struct NameIndexBuilder {
+    names: HashMap<String, NameMatches>,
+    duplicates: HashMap<String, Vec<i64>>,
+}
+
+impl NameIndexBuilder {
+    fn add(&mut self, name: String, id: i64, deduplicate: bool) {
+        use std::collections::hash_map::Entry;
+        match self.names.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(NameMatches::One(id));
+            }
+            Entry::Occupied(entry) => {
+                // During construction `names` holds the first ID; only finish installs Many.
+                let first = entry.get().as_slice()[0];
+                if first == id {
+                    return;
+                }
+                let ids = self.duplicates.entry(entry.key().clone()).or_insert_with(|| vec![first]);
+                if !deduplicate || !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) -> HashMap<String, NameMatches> {
+        for (name, ids) in self.duplicates {
+            *self.names.get_mut(&name).expect("duplicate name has a first ID") =
+                NameMatches::Many(ids.into_boxed_slice());
+        }
+        self.names
+    }
 }
 
 #[derive(Default)]
@@ -176,15 +229,15 @@ impl WreckTypes {
     }
 
     pub(crate) fn into_catalog(self) -> WreckCatalog {
-        let mut by_name = HashMap::<String, Vec<i64>>::new();
+        let mut by_name = NameIndexBuilder::default();
         // BTreeMap order preserves the tie-break for names shared by several types.
         for item in self.by_type.values() {
             let name = normalize_item_name(&item.name);
             if !name.is_empty() {
-                by_name.entry(name).or_default().push(item.type_id);
+                by_name.add(name, item.type_id, false);
             }
         }
-        WreckCatalog { by_type: self.by_type, by_name }
+        WreckCatalog { by_type: self.by_type, by_name: by_name.finish() }
     }
 }
 
@@ -200,32 +253,29 @@ impl WreckCatalog {
         Ok(types.into_catalog())
     }
 
-    fn add(&mut self, item: ItemType) {
-        let normalized = normalize_item_name(&item.name);
-        if !normalized.is_empty() {
-            let entries = self.by_name.entry(normalized).or_default();
-            if !entries.contains(&item.type_id) {
-                entries.push(item.type_id);
-            }
-        }
-        self.by_type.insert(item.type_id, item);
-    }
-
     /// A catalog of these types, for tests: `(type id, name, group name, race id, graphic id)`.
     pub fn of(items: impl IntoIterator<Item = (i64, &'static str, &'static str, i64, i64)>) -> Self {
-        let mut catalog = Self::default();
+        let mut by_type = BTreeMap::new();
+        let mut by_name = NameIndexBuilder::default();
         let mut groups = HashMap::<&str, Arc<str>>::new();
         for (type_id, name, group_name, race_id, graphic_id) in items {
             let group_name = groups.entry(group_name).or_insert_with(|| Arc::from(group_name));
-            catalog.add(ItemType {
+            let normalized = normalize_item_name(name);
+            if !normalized.is_empty() {
+                by_name.add(normalized, type_id, true);
+            }
+            by_type.insert(
                 type_id,
-                name: name.to_string(),
-                group_name: Some(Arc::clone(group_name)),
-                race_id,
-                graphic_id,
-            });
+                ItemType {
+                    type_id,
+                    name: name.to_string(),
+                    group_name: Some(Arc::clone(group_name)),
+                    race_id,
+                    graphic_id,
+                },
+            );
         }
-        catalog
+        Self { by_type, by_name: by_name.finish() }
     }
 
     /// `resolveItemByName`, as far as the wreck rules use it (`resolveWreckLookupByCandidate`): the one type a name is, or, when several are (an exact name
@@ -235,16 +285,16 @@ impl WreckCatalog {
         if query.is_empty() {
             return None;
         }
-        let single_or_suggested = |ids: Vec<i64>| -> Option<&ItemType> {
-            match ids.as_slice() {
+        let single_or_suggested = |ids: &[i64]| -> Option<&ItemType> {
+            match ids {
                 [only] => self.by_type.get(only).filter(|item| item.is_wreck()),
                 _ => ids.iter().take(5).filter_map(|id| self.by_type.get(id)).find(|item| {
                     item.is_wreck() && item.name.trim().to_lowercase() == candidate.trim().to_lowercase()
                 }),
             }
         };
-        if let Some(exact) = self.by_name.get(&query).filter(|ids| !ids.is_empty()) {
-            return single_or_suggested(exact.clone());
+        if let Some(exact) = self.by_name.get(&query) {
+            return single_or_suggested(exact.as_slice());
         }
         // no exact name: the types whose name holds the query
         let partial: Vec<i64> = self
@@ -253,7 +303,7 @@ impl WreckCatalog {
             .filter(|item| normalize_item_name(&item.name).contains(&query))
             .map(|item| item.type_id)
             .collect();
-        if partial.is_empty() { None } else { single_or_suggested(partial) }
+        if partial.is_empty() { None } else { single_or_suggested(&partial) }
     }
 
     /// `resolveShipWreckType`: the wreck a ship of this type leaves.
@@ -396,6 +446,39 @@ fn build_ship_wreck_candidate_names(ship: &ItemType) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_index_singletons_and_duplicates_preserve_the_five_candidate_limit() {
+        let catalog = WreckCatalog::of([
+            (90, "Same Wreck", "Frigate", 0, 0),
+            (10, "Same Wreck", "Frigate", 0, 0),
+            (30, "Same Wreck", "Frigate", 0, 0),
+            (10, "Same Wreck", "Frigate", 0, 0),
+            (40, "Same Wreck", "Frigate", 0, 0),
+            (50, "Same Wreck", "Frigate", 0, 0),
+            (20, "Same Wreck", "Wreck", 0, 0),
+            (1, "Unique Wreck", "Wreck", 0, 0),
+        ]);
+        assert!(matches!(catalog.by_name["unique wreck"], NameMatches::One(1)));
+        assert_eq!(catalog.by_name["same wreck"].as_slice(), [90, 10, 30, 40, 50, 20]);
+        assert!(catalog.resolve_wreck_lookup_by_candidate("Same Wreck").is_none());
+        assert_eq!(catalog.named_wreck_kind("Unique Wreck").unwrap().type_id, 1);
+        assert_eq!(catalog.named_wreck_kind("Unique").unwrap().type_id, 1);
+
+        // SDE items are assembled in type-ID order, rather than input order.
+        let groups = HashMap::<i64, Arc<str>>::from([(1, Arc::from("Wreck"))]);
+        let mut types = WreckTypes::default();
+        for id in [90, 10, 30, 10] {
+            types.record(
+                id,
+                &serde_json::json!({"name": {"en": "Shared Wreck"}, "groupID": 1}),
+                &groups,
+            );
+        }
+        let catalog = types.into_catalog();
+        assert_eq!(catalog.by_name["shared wreck"].as_slice(), [10, 30, 90]);
+        assert_eq!(catalog.named_wreck_kind("Shared Wreck").unwrap().type_id, 10);
+    }
 
     #[test]
     fn types_share_their_group_name_and_keep_missing_or_empty_group_semantics() {

@@ -338,6 +338,36 @@ impl Shared {
         }
     }
 
+    /// Deliver batches in order, placing any callbacks' new messages in the
+    /// following round. Reuse the drained storage across rounds and small
+    /// repeated polls without retaining an unusually large idle queue.
+    pub fn deliver_pending_rounds(
+        &mut self,
+        max_rounds: usize,
+        mut deliver: impl FnMut(&mut Self, &Delivery),
+    ) {
+        const MAX_IDLE_CAPACITY: usize = 64;
+        let mut batch = Vec::new();
+        for _ in 0..max_rounds {
+            if self.pending.is_empty() {
+                break;
+            }
+            std::mem::swap(&mut batch, &mut self.pending);
+            for delivery in &batch {
+                deliver(self, delivery);
+            }
+            batch.clear();
+        }
+        if self.pending.is_empty() {
+            if self.pending.capacity() > MAX_IDLE_CAPACITY {
+                self.pending = Vec::new();
+            }
+            if batch.capacity() <= MAX_IDLE_CAPACITY && batch.capacity() > self.pending.capacity() {
+                self.pending = batch;
+            }
+        }
+    }
+
     /// A message the world sends about a subject (`ballpark.eventMessenger.SendMessage`, a notify event of the service manager): every subscriber, in
     /// whichever tree, is told through `pending` (the system that owns the trees delivers it).
     pub fn tell_subscribers(&mut self, subject: Subject, key: impl Into<EventKey>, args: &[Value]) {
@@ -1849,6 +1879,52 @@ pub(crate) mod tests {
         rig.last_error = rig.tick().err();
         let answer = out.lock().unwrap().take();
         (rig, answer)
+    }
+
+    #[test]
+    fn delivery_rounds_reuse_small_storage_without_reordering_or_retaining_large_batches() {
+        fn call(id: i64) -> Delivery {
+            Delivery::Call { observer: Observer { tree: id, task: 1, handler: 2 }, args: Vec::new() }
+        }
+        let mut shared = Shared::new(10);
+        shared.pending.extend([call(1), call(2)]);
+        let mut delivered = Vec::new();
+        let mut run = |shared: &mut Shared, delivery: &Delivery| {
+            let Delivery::Call { observer, .. } = delivery else { panic!("wrong delivery") };
+            let id = observer.tree;
+            delivered.push(id);
+            if id < 5 {
+                shared.pending.extend([call(id + 10), call(id + 20)]);
+            } else if id == 11 {
+                shared.pending.push(call(99));
+            }
+        };
+        shared.deliver_pending_rounds(1, &mut run);
+        assert_eq!(shared.pending, [call(11), call(21), call(12), call(22)]);
+        shared.deliver_pending_rounds(1, &mut run);
+        assert_eq!(shared.pending, [call(99)]);
+        shared.deliver_pending_rounds(0, &mut run);
+        assert_eq!(shared.pending, [call(99)]);
+        shared.deliver_pending_rounds(1, &mut run);
+        assert_eq!(delivered, [1, 2, 11, 21, 12, 22, 99]);
+        assert!(shared.pending.is_empty());
+        let capacity = shared.pending.capacity();
+        assert!(capacity >= 1 && capacity <= 64);
+        for _ in 0..10 {
+            let pointer = shared.pending.as_ptr();
+            shared.pending.push(call(5));
+            shared.deliver_pending_rounds(16, |_, delivery| assert_eq!(delivery, &call(5)));
+            assert_eq!(shared.pending.as_ptr(), pointer, "an ordinary poll reuses the allocation");
+            assert_eq!(shared.pending.capacity(), capacity);
+        }
+
+        shared.pending.extend((0..4096).map(call));
+        shared.deliver_pending_rounds(16, |_, _| {});
+        assert!(shared.pending.is_empty());
+        assert!(shared.pending.capacity() <= 64, "a large drained queue is not retained while idle");
+        shared.pending.push(call(1));
+        shared.deliver_pending_rounds(16, |shared, delivery| shared.pending.push(delivery.clone()));
+        assert_eq!(shared.pending, [call(1)], "a self-sustaining cycle stops at the round limit");
     }
 
     #[test]

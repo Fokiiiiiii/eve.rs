@@ -404,24 +404,18 @@ fn deliver_pending(
     trees: &HashMap<TreeId, SessionId>,
     world: &mut SceneWorld<'_>,
 ) {
-    for _ in 0..DELIVERY_ROUNDS {
-        if shared.pending.is_empty() {
-            return;
+    shared.deliver_pending_rounds(DELIVERY_ROUNDS, |shared, delivery| {
+        let tree = match delivery {
+            Delivery::Blackboard { observer, .. }
+            | Delivery::Event { observer, .. }
+            | Delivery::Call { observer, .. } => observer.tree,
+        };
+        let Some(session) = trees.get(&tree) else { return };
+        let Some(brain) = brains.get_mut(session) else { return };
+        if let Err(error) = brain.tree.deliver(&mut brain.ctx, shared, world, delivery) {
+            fault(brain, shared, world, error);
         }
-        let batch: Vec<Delivery> = std::mem::take(&mut shared.pending);
-        for delivery in batch {
-            let tree = match &delivery {
-                Delivery::Blackboard { observer, .. }
-                | Delivery::Event { observer, .. }
-                | Delivery::Call { observer, .. } => observer.tree,
-            };
-            let Some(session) = trees.get(&tree) else { continue };
-            let Some(brain) = brains.get_mut(session) else { continue };
-            if let Err(error) = brain.tree.deliver(&mut brain.ctx, shared, world, &delivery) {
-                fault(brain, shared, world, error);
-            }
-        }
-    }
+    });
 }
 
 #[cfg(test)]

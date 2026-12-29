@@ -13,7 +13,7 @@ internal sealed class AgentMissionExpiryJobs(
     EventBus events,
     PersistenceTransactionMailbox? mailbox = null)
 {
-    public const string ExpiredTopic = "agent.mission.expired";
+    public const string ExpiredTopic = AgentMissionStore.ExpiredTopic;
     private const string ExpiredSubscriber = "agents.mission.expired.notify";
 
     public void Register()

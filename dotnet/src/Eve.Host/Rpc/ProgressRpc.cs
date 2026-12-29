@@ -91,6 +91,8 @@ internal sealed partial class CharacterServicesComposition
             new MissionTrackerMgrService(
                 readAllMissionObjectives: async (characterId, agentId, session, ct) =>
                 {
+                    if (await ReadEpicDeliveryTrackerAsync(characterId, agentId, session, ct) is { } deliveryObjectives)
+                        return deliveryObjectives;
                     var context = await ReadMissionTrackerContextAsync(characterId, agentId, session, ct);
                     return MissionTrackerGameStoreProjection.ReadAllObjectives(
                         context.MissionRecord, agentId, context.InActiveDungeon == true, context.DungeonState);

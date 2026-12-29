@@ -28,13 +28,14 @@ public class BasicKillOffersTests
     public void A_mission_completed_before_the_replay_delay_is_offered_again()
     {
         var completedLongAgo = new Dictionary<long, DateTimeOffset> { [3318] = Now - BasicKillOffers.ReplayDelay - TimeSpan.FromMinutes(1) };
-        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), completedLongAgo, Now, AllStart));
+        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), completedLongAgo, Now, AllStart, _ => 0));
     }
 
     [Fact]
-    public void A_level_5_security_agent_offers_the_lowest_level_5_basic_kill_mission()
+    public void A_level_5_security_agent_can_offer_either_eligible_mission()
     {
-        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), NoneDone, Now, AllStart));
+        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), NoneDone, Now, AllStart, _ => 0));
+        Assert.Equal(3319, BasicKillOffers.Pick(Catalog, Agent(5), NoneDone, Now, AllStart, _ => 1));
     }
 
     [Fact]
@@ -50,9 +51,26 @@ public class BasicKillOffersTests
         Assert.Equal(888, BasicKillOffers.Pick(Catalog, Agent(2), NoneDone, Now, AllStart));
         Assert.Equal(890, BasicKillOffers.Pick(Catalog, Agent(3), NoneDone, Now, AllStart));
         Assert.Equal(891, BasicKillOffers.Pick(Catalog, Agent(4), NoneDone, Now, AllStart));
-        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), NoneDone, Now, AllStart));
+        Assert.Equal(3318, BasicKillOffers.Pick(Catalog, Agent(5), NoneDone, Now, AllStart, _ => 0));
         Assert.Null(BasicKillOffers.Pick(Catalog, Agent(0), NoneDone, Now, AllStart));
         Assert.Null(BasicKillOffers.Pick(Catalog, Agent(6), NoneDone, Now, AllStart));
+    }
+
+    [Fact]
+    public void Mining_and_courier_selection_can_choose_each_eligible_mission()
+    {
+        var mining = MissionStaticCatalog.FromRows(3405148, [Kill(891, 891), Kill(1376, 1376)], []);
+        var courier = MissionStaticCatalog.FromRows(3405148, [Part(891, "First", courier: true), Part(1376, "Second", courier: true)], []);
+        var miningAgent = Agent(4, kind: "mining");
+        var courierAgent = Agent(4, kind: "courier");
+        Assert.Equal(891, BasicKillOffers.PickMining(mining, miningAgent, NoneDone, Now, AllStart, _ => true, _ => 0));
+        Assert.Equal(1376, BasicKillOffers.PickMining(mining, miningAgent, NoneDone, Now, AllStart, _ => true, _ => 1));
+        Assert.Equal(891, BasicKillOffers.PickCourier(courier, courierAgent, NoneDone, Now, AllStart, _ => 0));
+        Assert.Equal(1376, BasicKillOffers.PickCourier(courier, courierAgent, NoneDone, Now, AllStart, _ => 1));
+        Assert.Equal(1376, BasicKillOffers.PickMining(mining, miningAgent, new Dictionary<long, DateTimeOffset> { [891] = Now },
+            Now, AllStart, _ => true, _ => 0));
+        Assert.Equal(1376, BasicKillOffers.PickCourier(courier, courierAgent, new Dictionary<long, DateTimeOffset> { [891] = Now },
+            Now, AllStart, _ => 0));
     }
 
     [Fact]
@@ -86,7 +104,7 @@ public class BasicKillOffersTests
     public void An_agent_begins_a_story_with_its_first_part_and_goes_on_part_by_part()
     {
         var story = Story();
-        Assert.Equal(899, BasicKillOffers.Pick(story, Agent(4), NoneDone, Now, AllStart));
+        Assert.Equal(899, BasicKillOffers.Pick(story, Agent(4), NoneDone, Now, AllStart, _ => 0));
         Assert.Null(BasicKillOffers.PickCourier(story, Agent(4, division: 22, kind: "courier"), NoneDone, Now, AllStart));
         Assert.Equal(892, BasicKillOffers.PickNextPart(story, Agent(4), 899, AllStart));
         Assert.Equal(891, BasicKillOffers.PickNextPart(story, Agent(4), 892, AllStart));
@@ -103,7 +121,7 @@ public class BasicKillOffersTests
         Assert.Equal(1376, BasicKillOffers.Pick(Story(), Agent(4), NoneDone, Now, dungeon => dungeon != 899));
         Assert.Equal(892, BasicKillOffers.PickCourier(Story(), Agent(4, division: 22, kind: "courier"), NoneDone, Now, dungeon => dungeon != 899));
         var tail = MissionStaticCatalog.FromRows(3405148, [Part(891, "A Tale - The End (3 of 3)"), Kill(1376, 2189)], []);
-        Assert.Equal(891, BasicKillOffers.Pick(tail, Agent(4), NoneDone, Now, AllStart));
+        Assert.Equal(891, BasicKillOffers.Pick(tail, Agent(4), NoneDone, Now, AllStart, _ => 0));
     }
 
     [Fact]

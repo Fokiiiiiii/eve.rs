@@ -13,6 +13,14 @@ public sealed partial class SpaceContainers
 {
     private const int MissionContainerGroup = 952;
 
+    public Func<ClientSession, Item, long, IReadOnlyList<long>, long?, CancellationToken, Task<long?>>? DeliverEpicCargoAsync { get; set; }
+
+    public void RemoveEpicDeliveryContainer(long containerId)
+    {
+        _placed.TryRemove(containerId, out _);
+        _sim.RemoveDeployed(containerId);
+    }
+
     /// <summary>The one container of a site: the one it has already, or a new one. 0 when its type has no static data.</summary>
     public async Task<long> EnsureMissionContainerAsync(int solarSystemId, long siteId, int typeId, double[] position)
     {

@@ -12,6 +12,9 @@ using Eve.Services.Corporations;
 using Eve.Services.Core;
 using Eve.Ships;
 using Eve.Wallet;
+using Eve.Universe;
+using Eve.Sde;
+using System.Text.Json;
 using Npgsql;
 
 namespace Eve.Host.Tests;
@@ -35,6 +38,8 @@ public class MissionCompletionTransactionTests
             EventBus otherBus, string missingRelationsSchema)
         {
             Source = source;
+            Events = bus;
+            Scheduler = scheduler;
             Store = new AgentMissionStore(source, schemas[3]);
             Relations = new RelationStore(source, scheduler, bus, schemas[2]);
             Loyalty = new LoyaltyPointStore(source, schemas[5]);
@@ -43,6 +48,10 @@ public class MissionCompletionTransactionTests
         }
 
         public NpgsqlDataSource Source { get; }
+        public EventBus Events { get; }
+        public DurableScheduler Scheduler { get; }
+        public string EventsSchema => _schemas[1];
+        public string SchedulerSchema => _schemas[0];
         public AgentMissionStore Store { get; }
         public PgItemStore Items { get; set; } = default!;
         public Eve.Agents.StorylineCounters Counters { get; set; } = default!;
@@ -93,6 +102,83 @@ public class MissionCompletionTransactionTests
             }
             await Source.DisposeAsync();
         }
+    }
+
+    [PgFact]
+    public async Task Epic_container_delivery_rejects_wrong_or_short_cargo_and_commits_once()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long agent = 3019358;
+        const long shipId = 123;
+        const long containerId = 456;
+        const int antibiotics = 43;
+        var store = fixture.Store;
+        var delivery = new MissionContainerDelivery(30783, antibiotics, 1, false);
+        await store.OfferAsync(Pilot, agent, new AgentMissionContent(14128, 0, "Rendering Assistance", "kill", false),
+            Start, "offer:epic-delivery");
+        await store.AcceptAsync(Pilot, agent, Start, "accept:epic-delivery");
+        await store.MarkObjectiveCompletedAsync(Pilot, agent, Start, "old-dungeon-clear");
+        var old = (await store.ReadAsync(Pilot, agent))!;
+        Assert.True(old.ObjectiveCompleted);
+
+        long cargoId;
+        long wrongId;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await store.BindDungeonAsync(connection, transaction, old, 77, default, containerId));
+            cargoId = await fixture.Items.CreateAsync(connection, transaction, new NewItem(antibiotics, Pilot, shipId, ItemFlags.Cargo, 3));
+            wrongId = await fixture.Items.CreateAsync(connection, transaction, new NewItem(Datacore, Pilot, shipId, ItemFlags.Cargo, 3));
+            await transaction.CommitAsync();
+        }
+        var mission = (await store.ReadAsync(Pilot, agent))!;
+        Assert.False(mission.ObjectiveCompleted);
+
+        async Task<AgentMissionChange?> Deliver(long[] ids, long? count, bool commit)
+        {
+            await using var connection = await fixture.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var result = await CharacterServicesComposition.ConsumeEpicCargoInAsync(fixture.Items, store, connection, transaction,
+                mission, delivery, shipId, containerId, ids, count, Start, default);
+            if (commit && result is not null) await transaction.CommitAsync();
+            return result?.Change;
+        }
+
+        Assert.Null(await Deliver([wrongId], null, true));
+        Assert.Null(await Deliver([cargoId, wrongId], null, true));
+        Assert.Null(await Deliver([cargoId], 0, true));
+        Assert.Null(await Deliver([], null, true));
+        Assert.NotNull(await Deliver([cargoId], 1, false));
+        Assert.False((await store.ReadAsync(Pilot, agent))!.ContainerDelivered);
+        Assert.Equal(3L, (await fixture.Items.GetAsync(cargoId))!.Quantity);
+
+        var deliveries = await Task.WhenAll(Deliver([cargoId], null, true), Deliver([cargoId], null, true));
+        Assert.Single(deliveries.OfType<AgentMissionChange>());
+        var reopened = new AgentMissionStore(fixture.Source, store.Schema);
+        var ready = (await reopened.ReadAsync(Pilot, agent))!;
+        Assert.True(ready.ContainerDelivered);
+        Assert.True(ready.ObjectiveCompleted);
+        Assert.Equal(2L, (await fixture.Items.GetAsync(cargoId))!.Quantity);
+        Assert.Equal(3L, (await fixture.Items.GetAsync(wrongId))!.Quantity);
+
+        var wallet = new WalletTransactions(fixture.Source, fixture.LoyaltySchema);
+        var account = new WalletAccount(Pilot);
+        var balance = await wallet.AccountBalanceAsync(account) ?? 0;
+        const decimal reward = 100000m;
+        Task<long?> TurnIn(AgentMissionRecord expected) => CharacterServicesComposition.CompleteInTransactionAsync(
+            fixture.Source, reopened, fixture.Relations, fixture.Items,
+            Pilot, agent, Start, "complete:epic-delivery", [], [], default, deliveredMission: expected,
+            walletRewards: [new MissionWalletReward(reward, Corporation, 33, "Rendering Assistance", "wallet:epic-delivery")],
+            settleWalletRewards: async (connection, transaction, rewards, token) =>
+            {
+                foreach (var entry in rewards)
+                    await wallet.AdjustAsync(connection, transaction, Pilot, entry.Amount, entry.CounterpartyId, entry.RefTypeId,
+                        entry.Reason, Start.ToUnixTimeMilliseconds(), entry.OperationKey, token);
+            });
+        Assert.Null(await TurnIn(ready with { AcceptedAt = Start.AddMilliseconds(-1) }));
+        Assert.NotNull(await TurnIn(ready));
+        Assert.Null(await TurnIn(ready));
+        Assert.Equal(balance + reward, await wallet.AccountBalanceAsync(account));
     }
 
     [PgFact]
@@ -211,6 +297,224 @@ public class MissionCompletionTransactionTests
         {
             await using var drop = fixture.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
+    public async Task Sixteenth_completion_issues_one_level_matched_storyline_and_replays_after_restart()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long faction = 500003;
+        const long nearAgent = 3008501;
+        const long farAgent = 3008502;
+        const int sourceSystem = 30000001;
+        const int otherSystem = 30000002;
+        var sourceAgent = new AgentMissionAgentData(Agent, 2, 24, 4, 60000001, Corporation, false, false, null,
+            false, "encounter", "", null, null, null, sourceSystem, null, null, null, BaseLocationId: 60000001);
+        var near = new AgentMissionAgentData(nearAgent, AgentMissionKindRules.TypeStorylineMissionAgent, 22, 1, 60000002,
+            Corporation, false, false, null, true, "storyline", "", null, null, null, sourceSystem, null, null, null,
+            BaseLocationId: 60000002);
+        var far = near with { AgentId = farAgent, SolarSystemId = otherSystem, BaseLocationId = 60000003 };
+        var agents = new Dictionary<long, AgentMissionAgentData> { [Agent] = sourceAgent, [nearAgent] = near, [farAgent] = far };
+        var factions = new Dictionary<long, long> { [Corporation] = faction };
+        var levels = MissionLevelTags.FromJson("""
+            {"schema":"eve.rs.mission-level-tags.v1","tags":[
+              {"missionID":9601,"level":4,"provenance":"client","confidence":"high"},
+              {"missionID":9602,"level":1,"provenance":"client","confidence":"high"}]}
+            """, "fixture");
+        using var mission = JsonDocument.Parse("""
+            {"name":{"en":"Storyline"},"nameID":1250,"courierMission":{"objectiveTypeID":34,"objectiveQuantity":1},
+             "missionRewards":{"reward":{"rewardTypeID":29,"rewardQuantity":150000}}}
+            """);
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9601, mission.RootElement.Clone()), new SdeRow(9602, mission.RootElement.Clone())], [], levels: levels);
+        var store = new AgentMissionStore(fixture.Source, fixture.Store.Schema, events: fixture.Events);
+        var counters = fixture.Counters;
+        var offers = new StorylineOffers(store, counters, catalog, id => id is 9601 or 9602, factions);
+        var graph = new StargateGraph([(sourceSystem, otherSystem), (otherSystem, sourceSystem)]);
+        Task<AgentMissionRewards> Quote(long characterId, long agentId, AgentMissionContent content, CancellationToken token) =>
+            Task.FromResult(new AgentMissionRewards(29, 150000, null, 0, null, 0));
+        var deliveries = new List<AgentMissionChange>();
+        void Register(EventBus bus, DurableScheduler scheduler)
+        {
+            StorylineMilestones.Register(bus, scheduler, store, counters, offers, catalog, agents, factions, id => id is 9601 or 9602,
+                () => graph, _ => 0.7m, () => Start.AddMinutes(1), Quote);
+            bus.Subscribe("test.storyline-offer", [AgentMissionStore.OfferedTopic], (context, _) =>
+            {
+                if (context.Event.Payload<AgentMissionChange>() is { AgentId: nearAgent } offer) deliveries.Add(offer);
+                return Task.CompletedTask;
+            });
+        }
+        Register(fixture.Events, fixture.Scheduler);
+        await fixture.Events.PumpAsync();
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var i = 0; i < 15; i++) await counters.IncrementAsync(connection, transaction, Pilot, faction, 4);
+            await transaction.CommitAsync();
+        }
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, store, fixture.Relations,
+            fixture.Items, Pilot, Agent, Start.AddMinutes(1), "storyline:completion", [], [], default,
+            counters: counters, counted: (faction, 4)));
+        await fixture.Events.PumpAsync();
+        var offered = (await store.ReadAsync(Pilot, nearAgent))!;
+        Assert.Equal((AgentMissionState.Offered, 9601L, 150000m),
+            (offered.State, offered.Content.MissionId, offered.Content.Rewards!.RewardQuantity));
+        Assert.Null(await store.ReadAsync(Pilot, farAgent));
+        Assert.Empty(deliveries);
+
+        await using var scheduler = new DurableScheduler(fixture.Source, () => Start.AddMinutes(1).ToUnixTimeMilliseconds(), schema: fixture.SchedulerSchema);
+        var restarted = new EventBus(fixture.Source, scheduler, schema: fixture.EventsSchema);
+        Register(restarted, scheduler);
+        await restarted.PumpAsync();
+        await restarted.PumpAsync();
+        Assert.Single(deliveries);
+        Assert.Equal(9601, (await new AgentMissionStore(fixture.Source, fixture.Store.Schema).ReadAsync(Pilot, nearAgent))!.Content.MissionId);
+    }
+
+    [PgFact]
+    public async Task Storyline_retry_survives_restart_until_an_agent_is_available()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long faction = 500003;
+        const long storylineAgent = 3008501;
+        const int system = 30000001;
+        var sourceAgent = new AgentMissionAgentData(Agent, 2, 24, 4, 60000001, Corporation, false, false, null,
+            false, "encounter", "", null, null, null, system, null, null, null, BaseLocationId: 60000001);
+        var target = new AgentMissionAgentData(storylineAgent, AgentMissionKindRules.TypeStorylineMissionAgent, 22, 1, 60000002,
+            Corporation, false, false, null, true, "storyline", "", null, null, null, system, null, null, null,
+            BaseLocationId: 60000002);
+        var agents = new Dictionary<long, AgentMissionAgentData> { [Agent] = sourceAgent, [storylineAgent] = target };
+        var factions = new Dictionary<long, long> { [Corporation] = faction };
+        var levels = MissionLevelTags.FromJson("""
+            {"schema":"eve.rs.mission-level-tags.v1","tags":[
+              {"missionID":9601,"level":4,"provenance":"client","confidence":"high"},
+              {"missionID":9602,"level":1,"provenance":"client","confidence":"high"}]}
+            """, "fixture");
+        using var mission = JsonDocument.Parse("""
+            {"name":{"en":"Storyline"},"nameID":1250,"courierMission":{"objectiveTypeID":34,"objectiveQuantity":1},
+             "missionRewards":{"reward":{"rewardTypeID":29,"rewardQuantity":150000}}}
+            """);
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9601, mission.RootElement.Clone()), new SdeRow(9602, mission.RootElement.Clone())], [], levels: levels);
+        var store = new AgentMissionStore(fixture.Source, fixture.Store.Schema, events: fixture.Events);
+        var offers = new StorylineOffers(store, fixture.Counters, catalog, id => id is 9601 or 9602, factions);
+        var graph = new StargateGraph([]);
+        long clock = Start.AddMinutes(1).ToUnixTimeMilliseconds();
+        Task<AgentMissionRewards> Quote(long characterId, long agentId, AgentMissionContent content, CancellationToken token) =>
+            Task.FromResult(new AgentMissionRewards(29, 150000, null, 0, null, 0));
+        void Register(EventBus bus, DurableScheduler scheduler) =>
+            StorylineMilestones.Register(bus, scheduler, store, fixture.Counters, offers, catalog, agents, factions,
+                id => id is 9601 or 9602, () => graph, _ => 0.7m, () => DateTimeOffset.FromUnixTimeMilliseconds(clock), Quote);
+        await using var firstScheduler = new DurableScheduler(fixture.Source, () => clock, schema: fixture.SchedulerSchema);
+        Register(fixture.Events, firstScheduler);
+        await fixture.Events.PumpAsync();
+        await store.OfferAsync(Pilot, storylineAgent, new AgentMissionContent(9602, 1250, "", "storyline", true), Start, "busy:offer");
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var i = 0; i < 15; i++) await fixture.Counters.IncrementAsync(connection, transaction, Pilot, faction, 4);
+            await transaction.CommitAsync();
+        }
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, store, fixture.Relations,
+            fixture.Items, Pilot, Agent, Start.AddMinutes(1), "retry:completion", [], [], default,
+            counters: fixture.Counters, counted: (faction, 4)));
+        await fixture.Events.PumpAsync();
+        Assert.Single(await firstScheduler.ListAsync(StorylineMilestones.RetryKind, "pending"));
+        clock = Start.AddMinutes(2).ToUnixTimeMilliseconds();
+        await store.OfferAsync(Pilot, Agent, Kill, Start.AddMinutes(2), "retry:second-offer");
+        await store.AcceptAsync(Pilot, Agent, Start.AddMinutes(2), "retry:second-accept");
+        Assert.NotNull(await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, store, fixture.Relations,
+            fixture.Items, Pilot, Agent, Start.AddMinutes(2), "retry:second-completion", [], [], default,
+            counters: fixture.Counters, counted: (faction, 4)));
+        await fixture.Events.PumpAsync();
+        Assert.Single(await firstScheduler.ListAsync(StorylineMilestones.RetryKind, "pending"));
+
+        await using var restartedScheduler = new DurableScheduler(fixture.Source, () => clock, schema: fixture.SchedulerSchema);
+        var restartedEvents = new EventBus(fixture.Source, restartedScheduler, schema: fixture.EventsSchema);
+        Register(restartedEvents, restartedScheduler);
+        for (var i = 0; i < 10; i++)
+        {
+            clock += 60_000;
+            Assert.Equal(1, await restartedScheduler.RunDueAsync());
+            Assert.Single(await restartedScheduler.ListAsync(StorylineMilestones.RetryKind, "pending"));
+        }
+        await store.RemoveOfferAsync(Pilot, storylineAgent, DateTimeOffset.FromUnixTimeMilliseconds(clock));
+        clock += 60_000;
+        Assert.Equal(1, await restartedScheduler.RunDueAsync());
+        Assert.Empty(await restartedScheduler.ListAsync(StorylineMilestones.RetryKind, "pending"));
+        var offer = (await new AgentMissionStore(fixture.Source, fixture.Store.Schema).ReadAsync(Pilot, storylineAgent))!;
+        Assert.Equal((AgentMissionState.Offered, 9601L), (offer.State, offer.Content.MissionId));
+        await restartedEvents.PumpAsync();
+        await restartedEvents.PumpAsync();
+        Assert.Equal(9601, (await store.ReadAsync(Pilot, storylineAgent))!.Content.MissionId);
+    }
+
+    [PgFact]
+    public async Task Quit_cargo_cleanup_replays_after_restart_and_a_new_offer()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var changes = new List<ItemChanged>();
+        Task Cleanup(AgentMissionRecord record, CancellationToken token) =>
+            CharacterServicesComposition.TakeCargoAsync(fixture.Source, fixture.Items, record.CharacterId,
+                MissionCourierRules.CargoTag(record), Datacore, token, changes.Add);
+        CharacterServicesComposition.RegisterMissionQuitCleanup(fixture.Events, Cleanup);
+        await fixture.Events.PumpAsync();
+        var store = new AgentMissionStore(fixture.Source, fixture.Store.Schema, events: fixture.Events);
+        var agent = Agent + 1;
+        var content = new AgentMissionContent(9401, 0, "Courier", "courier", false);
+        await store.OfferAsync(Pilot, agent, content, Start, "cleanup:offer");
+        await store.AcceptAsync(Pilot, agent, Start, "cleanup:accept");
+        var record = (await store.ReadAsync(Pilot, agent))!;
+        var tag = MissionCourierRules.CargoTag(record);
+        await fixture.GrantAsync(Datacore, 3, tag);
+        await fixture.GrantAsync(Datacore, 7, "unrelated");
+        await store.QuitAsync(Pilot, agent, Start.AddMinutes(1), "cleanup:quit");
+        await store.OfferAsync(Pilot, agent, content with { MissionId = 9402 }, Start.AddMinutes(2), "cleanup:next");
+
+        await using var scheduler = new DurableScheduler(fixture.Source, () => Start.ToUnixTimeMilliseconds(), schema: fixture.SchedulerSchema);
+        var restarted = new EventBus(fixture.Source, scheduler, schema: fixture.EventsSchema);
+        CharacterServicesComposition.RegisterMissionQuitCleanup(restarted, Cleanup);
+        await restarted.PumpAsync();
+        await restarted.PumpAsync();
+        var items = (await fixture.Items.OwnedByAsync(Pilot)).Where(item => item.TypeId == Datacore).ToArray();
+        Assert.Equal("unrelated", Assert.Single(items).CustomInfo);
+        Assert.Equal(7, items[0].Quantity);
+        Assert.Single(changes);
+        Assert.Equal(9402, (await store.ReadAsync(Pilot, agent))!.Content.MissionId);
+    }
+
+    [PgFact]
+    public async Task Turn_in_at_or_after_deadline_cannot_pay_and_records_failure()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        foreach (var (offset, character, agent) in new[] { (-1, Pilot + 1, Agent + 1), (0, Pilot + 2, Agent + 2), (1, Pilot + 3, Agent + 3) })
+        {
+            var content = Kill with { MissionId = Kill.MissionId + offset + 2, ExpirationMinutes = 30 };
+            await fixture.Store.OfferAsync(character, agent, content, Start, $"offer:{character}");
+            await fixture.Store.AcceptAsync(character, agent, Start, $"accept:{character}");
+            var rewards = 0;
+            var gains = new[] { new MissionStandingGain(agent, 0.01, true) };
+            var result = await CharacterServicesComposition.CompleteInTransactionAsync(fixture.Source, fixture.Store, fixture.Relations,
+                fixture.Items, character, agent, Start.AddMinutes(30).AddMilliseconds(offset), $"complete:{character}", gains, [], default,
+                walletRewards: [new MissionWalletReward(100, Corporation, 1, "", $"reward:{character}")],
+                settleWalletRewards: (_, _, _, _) => { rewards++; return Task.CompletedTask; });
+            var record = (await new AgentMissionStore(fixture.Source, fixture.Store.Schema).ReadAsync(character, agent))!;
+            if (offset < 0)
+            {
+                Assert.NotNull(result);
+                Assert.Equal(1, rewards);
+                Assert.Equal(AgentMissionState.Completed, record.State);
+                Assert.Equal(0.1, await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, agent, character, 0), 10);
+            }
+            else
+            {
+                Assert.Null(result);
+                Assert.Equal(0, rewards);
+                Assert.Equal(AgentMissionState.Failed, record.State);
+                Assert.True(await fixture.Relations.ValueAsync(RelationKinds.Standing.Name, agent, character, 0) <= 0);
+                Assert.Equal(content.MissionId, Assert.Single(await fixture.Store.ReadFailedAsync(character)).MissionId);
+            }
         }
     }
 

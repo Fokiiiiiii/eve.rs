@@ -35,6 +35,27 @@ public class StorylineOffersTests
         Assert.Equal(1, StorylineOffers.PickTrade(pool, new HashSet<long> { 2 })!.MissionId);
     }
 
+    [Fact]
+    public void Trade_selection_filters_faction_and_level_and_can_repeat_a_completed_mission()
+    {
+        var levels = MissionLevelTags.FromJson("""
+            {"schema":"eve.rs.mission-level-tags.v1","tags":[
+              {"missionID":9600,"level":4,"provenance":"client","confidence":"high"},
+              {"missionID":9601,"level":4,"provenance":"client","confidence":"high"},
+              {"missionID":9602,"level":1,"provenance":"client","confidence":"high"}]}
+            """, "fixture");
+        var wrongFaction = TradeStep.Replace("\"_key\": 9601", "\"_key\": 9600, \"factionID\": 500001", StringComparison.Ordinal);
+        var catalog = MissionStaticCatalog.FromRows(3405148,
+            [new SdeRow(9600, JsonDocument.Parse(wrongFaction).RootElement.Clone()),
+             new SdeRow(9601, JsonDocument.Parse(TradeStep).RootElement.Clone()),
+             new SdeRow(9602, JsonDocument.Parse(TradeStep).RootElement.Clone())], [], levels: levels);
+        var pool = StorylineOffers.TradePool(catalog, _ => true);
+        Assert.Equal(9601, StorylineOffers.PickTradeForLevel(pool, new HashSet<long>(), catalog, Faction, 4)!.MissionId);
+        Assert.Equal(9602, StorylineOffers.PickTradeForLevel(pool, new HashSet<long>(), catalog, Faction, 1)!.MissionId);
+        Assert.Equal(9601, StorylineOffers.PickTradeForLevel(pool, new HashSet<long> { 9601 }, catalog, Faction, 4)!.MissionId);
+        Assert.Null(StorylineOffers.PickTradeForLevel(pool, new HashSet<long>(), catalog, Faction, 3));
+    }
+
     private static AgentMissionAgentData StorylineAgentData() => new(
         AgentId: StorylineAgent, AgentTypeId: AgentMissionKindRules.TypeStorylineMissionAgent, DivisionId: 22, Level: 1, StationId: 60012607,
         CorporationId: Corporation, IsLocatorAgent: false, IsInSpace: false, CareerId: null, ImportantMission: true, MissionKind: "storyline",
@@ -65,17 +86,28 @@ public class StorylineOffersTests
             await AgentMissionStore.MigrateAsync(source, schema);
             var store = new AgentMissionStore(source, schema);
             var counters = new StorylineCounters(source, schema);
-            var catalog = MissionStaticCatalog.FromRows(3405148, [new SdeRow(9601, JsonDocument.Parse(TradeStep).RootElement.Clone())], []);
-            var offers = new StorylineOffers(store, counters, catalog, id => id == 9601, new Dictionary<long, long> { [Corporation] = Faction });
+            var levelTags = MissionLevelTags.FromJson("""
+                {"schema":"eve.rs.mission-level-tags.v1","tags":[
+                  {"missionID":9601,"level":4,"provenance":"client","confidence":"high"},
+                  {"missionID":9602,"level":1,"provenance":"client","confidence":"high"},
+                  {"missionID":9600,"level":4,"provenance":"client","confidence":"high"}]}
+                """, "fixture");
+            var wrongFaction = TradeStep.Replace("\"_key\": 9601", "\"_key\": 9600, \"factionID\": 500001", StringComparison.Ordinal);
+            var catalog = MissionStaticCatalog.FromRows(3405148,
+                [new SdeRow(9601, JsonDocument.Parse(TradeStep).RootElement.Clone()),
+                 new SdeRow(9602, JsonDocument.Parse(TradeStep).RootElement.Clone()),
+                 new SdeRow(9600, JsonDocument.Parse(wrongFaction).RootElement.Clone())], [], levels: levelTags);
+            var offers = new StorylineOffers(store, counters, catalog, id => id is 9601 or 9602 or 9600,
+                new Dictionary<long, long> { [Corporation] = Faction });
             return new Rig(source, schema, store, counters, offers);
         }
 
         /// <summary>One completed regular mission of the faction and level, counted as the completion does (in its transaction).</summary>
-        public async Task CompleteRegularAsync(long characterId)
+        public async Task CompleteRegularAsync(long characterId, long level = Level)
         {
             await using var connection = await Source.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            await Counters.IncrementAsync(connection, transaction, characterId, Faction, Level);
+            await Counters.IncrementAsync(connection, transaction, characterId, Faction, level);
             await transaction.CommitAsync();
         }
 
@@ -119,6 +151,29 @@ public class StorylineOffersTests
         await rig.Offers.MarkAcceptedAsync(agent, PilotAccepts);
         Assert.Equal((16L, 1L), await rig.Counters.ReadAsync(PilotAccepts, Faction, Level));
         Assert.Null(await rig.Offers.PickAsync(agent, PilotAccepts));
+    }
+
+    [AgentsPgFact]
+    public async Task Storyline_uses_the_qualifying_level_and_consumes_only_that_counter_after_restart()
+    {
+        await using var rig = await Rig.CreateAsync(Environment.GetEnvironmentVariable("EVE_PG_URL")!);
+        var agent = StorylineAgentData();
+        for (var i = 0; i < 16; i++)
+        {
+            await rig.CompleteRegularAsync(PilotDeclines, 1);
+            await rig.CompleteRegularAsync(PilotAccepts, 4);
+            await rig.CompleteRegularAsync(PilotAccepts, 1);
+        }
+        Assert.Equal(9602, (await rig.Offers.PickAsync(agent, PilotDeclines))!.MissionId);
+        var picked = (await rig.Offers.PickForLevelAsync(agent, PilotAccepts, 4))!;
+        Assert.Equal(9601, picked.MissionId);
+        await rig.Store.OfferAsync(PilotAccepts, StorylineAgent, picked, Start, "offer:level-four");
+        var accepted = (await rig.Store.AcceptAsync(PilotAccepts, StorylineAgent, Start.AddMinutes(1), "accept:level-four"))!;
+        await rig.Offers.MarkAcceptedAsync(agent, accepted);
+        await rig.Offers.MarkAcceptedAsync(agent, accepted);
+        var reopened = new StorylineCounters(rig.Source, rig.Schema);
+        Assert.Equal((16L, 0L), await reopened.ReadAsync(PilotAccepts, Faction, 1));
+        Assert.Equal((16L, 1L), await reopened.ReadAsync(PilotAccepts, Faction, 4));
     }
 
     [AgentsPgFact]

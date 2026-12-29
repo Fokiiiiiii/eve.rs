@@ -279,6 +279,32 @@ public class AgentMissionStoreTests
     }
 
     [PgFact]
+    public async Task Completing_after_deadline_returns_no_success_and_preserves_failure_history()
+    {
+        await using var rig = await Rig.Create();
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:late-completion");
+        await rig.Store.AcceptAsync(Character, Agent, Rig.Start, "accept:late-completion");
+        Assert.Null(await rig.Store.CompleteAsync(Character, Agent, Rig.Start.AddDays(7), "complete:late"));
+        Assert.Equal(AgentMissionState.Failed, (await rig.Restart().ReadAsync(Character, Agent))!.State);
+        Assert.Equal(Courier.MissionId, Assert.Single(await rig.Store.ReadFailedAsync(Character)).MissionId);
+    }
+
+    [PgFact]
+    public async Task Accepted_expiry_is_failure_history_and_offer_expiry_is_not()
+    {
+        await using var rig = await Rig.Create();
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:accepted");
+        await rig.Store.AcceptAsync(Character, Agent, Rig.Start, "accept:accepted");
+        await rig.Store.OfferAsync(Character, Agent + 1, Courier with { MissionId = 5002 }, Rig.Start, "offer:open");
+        var changes = await rig.Store.ExpireDueAsync(Rig.Start.AddDays(7));
+        Assert.Equal(2, changes.Count);
+        Assert.Equal(AgentMissionState.Failed, (await rig.Restart().ReadAsync(Character, Agent))!.State);
+        Assert.Equal(AgentMissionState.Allocated, (await rig.Store.ReadAsync(Character, Agent + 1))!.State);
+        Assert.Equal(Courier.MissionId, Assert.Single(await rig.Store.ReadFailedAsync(Character)).MissionId);
+        Assert.Empty(await rig.Store.ExpireDueAsync(Rig.Start.AddDays(7)));
+    }
+
+    [PgFact]
     public async Task Accepting_an_offer_restarts_its_authored_mission_deadline()
     {
         await using var rig = await Rig.Create();
@@ -372,6 +398,26 @@ public class AgentMissionStoreTests
         await rig.Store.ResetAsync(Character, Agent, Rig.Start, "reset:1");
 
         Assert.NotNull(await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:2"));
+    }
+
+    [PgFact]
+    public async Task Removing_an_offer_preserves_the_decline_penalty_after_restart()
+    {
+        await using var rig = await Rig.Create();
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start, "offer:first");
+        await rig.Store.DeclineAsync(Character, Agent, Rig.Start, "decline:first");
+        await rig.Store.OfferAsync(Character, Agent, Courier, Rig.Start + Hour, "offer:removed");
+        await rig.Store.RemoveOfferAsync(Character, Agent, Rig.Start + Hour);
+
+        var restarted = rig.Restart();
+        Assert.Equal(Rig.Start + Hour * 4, (await restarted.ReadAsync(Character, Agent))!.DeclineUntil);
+        await restarted.OfferAsync(Character, Agent, Courier, Rig.Start + Hour * 2, "offer:next");
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var decline = await restarted.DeclineInAsync(connection, transaction, Character, Agent, Rig.Start + Hour * 2, "decline:second");
+        Assert.NotNull(decline);
+        Assert.True(decline.Penalized);
+        await transaction.CommitAsync();
     }
 
     [PgFact]

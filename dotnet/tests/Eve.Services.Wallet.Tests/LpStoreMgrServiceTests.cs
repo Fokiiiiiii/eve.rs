@@ -271,18 +271,47 @@ public class LpStoreMgrServiceTests
     }
 
     [LpPgFact]
-    public async Task A_singleton_offer_cannot_expand_into_an_unbounded_item_grant()
+    public async Task Singleton_offers_support_256_and_257_purchases_and_roll_back_on_insufficient_resources()
     {
-        await using var rig = await Rig.CreateAsync(new ItemType(Reward, 4, 6));
-        await rig.Store.ReplaceAsync(Corporation, [new LpStoreOffer(Corporation, Offer, Reward, 257, 0, 0, 0, [])], DateTimeOffset.UtcNow);
-        var service = rig.Service((_, _, _) => ValueTask.FromResult(false));
-
-        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
-            "TakeOfferForCharacter", rig.Pilot(new Sink()), new PyInt(Corporation), new PyInt(Offer), new PyInt(1))).AsTask());
-
-        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
-        Assert.Empty(await rig.ItemsAt(Character, Reward));
-        Assert.Equal(0, await rig.PurchaseRows(Character));
+        foreach (var category in new[] { 6, 9 })
+        foreach (var count in new[] { 256, 257 })
+        {
+            await using var rig = await Rig.CreateAsync(new ItemType(Reward, 4, category));
+            var holder = new LoyaltyHolder(LoyaltyHolderKind.Character, Character);
+            await rig.Store.ReplaceAsync(Corporation,
+                [new LpStoreOffer(Corporation, Offer, Reward, category == 9 ? 5 : 1, 2, 3, 0,
+                    [new LpStoreRequirement(Required, 1)])], DateTimeOffset.UtcNow);
+            await rig.Loyalty.ApplyAndCommitAsync(holder, Corporation, 2L * count, "seed", "seed:bulk");
+            await rig.SeedIsk(Character, 3m * count);
+            await rig.SeedItem(Character, Required, count);
+            var sink = new Sink();
+            var service = rig.Service((_, _, _) => ValueTask.FromResult(false));
+            var session = rig.Pilot(sink);
+            Assert.Equal(PyBool.True, await service.CallAsync(Call("TakeOfferForCharacter", session,
+                new PyInt(Corporation), new PyInt(Offer), new PyInt(count))));
+            var items = await rig.ItemsAt(Character, Reward);
+            Assert.Equal(count, items.Count);
+            Assert.All(items, item =>
+            {
+                Assert.True(item.Singleton);
+                Assert.Equal(1, item.Quantity);
+                Assert.Equal(category == 9, item.BlueprintCopy);
+                Assert.Equal(category == 9 ? 5 : null, item.BlueprintRuns);
+            });
+            Assert.Empty(await rig.ItemsAt(Character, Required));
+            Assert.Equal(0, await rig.LpBalance(holder, Corporation));
+            Assert.Equal(0m, await rig.Isk(Character, 1000));
+            Assert.Equal(1, await rig.PurchaseRows(Character));
+            var notices = sink.Packets.Count;
+            await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call("TakeOfferForCharacter", session,
+                new PyInt(Corporation), new PyInt(Offer), new PyInt(1))).AsTask());
+            Assert.Equal(count, (await rig.ItemsAt(Character, Reward)).Count);
+            Assert.Empty(await rig.ItemsAt(Character, Required));
+            Assert.Equal(0, await rig.LpBalance(holder, Corporation));
+            Assert.Equal(0m, await rig.Isk(Character, 1000));
+            Assert.Equal(notices, sink.Packets.Count);
+            Assert.Equal(1, await rig.PurchaseRows(Character));
+        }
     }
 
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>

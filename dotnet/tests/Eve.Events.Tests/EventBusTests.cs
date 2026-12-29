@@ -63,6 +63,32 @@ public class EventBusTests
     }
 
     [PgFact]
+    public async Task Pending_entity_lookup_matches_nested_and_direct_ship_ids_only()
+    {
+        await using var rig = await Rig.Create();
+        rig.Bus.Subscribe("settle", ["space.npc.destroyed"], (_, _) => Task.CompletedTask);
+        rig.Bus.Subscribe("guard", ["npc.killed"], (_, _) => Task.CompletedTask);
+        await rig.Bus.PumpAsync();
+        await rig.Publish("space.npc.destroyed", new { kill = new { shipId = 101L } });
+        await rig.Publish("space.npc.destroyed", new { kill = new { shipId = 999L } });
+        await rig.Publish("npc.killed", new { shipId = 102L });
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var pending = await rig.Bus.PendingEntityIdsAsync(connection, transaction,
+            [("settle", "space.npc.destroyed", "kill.shipId"), ("guard", "npc.killed", "shipId")],
+            [101, 102, 103], CancellationToken.None);
+        Assert.Equal(new long[] { 101, 102 }, pending.Order().ToArray());
+        await Sql.ExecuteAsync(connection, transaction,
+            $"INSERT INTO {rig.EventsSchema}.dead_letters (subscriber, event_id, topic, payload, occurred_ms, error, failed_ms) VALUES ($1, $2, $3, $4::text::jsonb, $5, $6, $7)",
+            CancellationToken.None, "settle", 999L, "space.npc.destroyed", "{\"kill\":{\"shipId\":103}}", 1L, "failed", 1L);
+        var withDeadLetters = await rig.Bus.PendingEntityIdsAsync(connection, transaction,
+            [("settle", "space.npc.destroyed", "kill.shipId"), ("guard", "npc.killed", "shipId")],
+            [101, 102, 103], CancellationToken.None, includeDeadLetters: true);
+        Assert.Equal(new long[] { 101, 102, 103 }, withDeadLetters.Order().ToArray());
+        await transaction.CommitAsync();
+    }
+
+    [PgFact]
     public async Task Idle_pump_issues_no_subscriber_writes_and_resumes_in_subscription_order()
     {
         await using var rig = await Rig.Create();

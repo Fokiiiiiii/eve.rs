@@ -76,7 +76,28 @@ internal sealed class IncursionNotices(
         lock (_influenceGate)
         {
             if (endedTale is { } ended && _influenceVersions.GetValueOrDefault(ended) < version)
+            {
                 _influenceVersions[ended] = version;
+                // Agency also refreshes when a tale ends, but the incursion service
+                // clears its active incursion on this event without matching the tale ID.
+                // Outside the affected systems, notify only sessions with no other active tale.
+                foreach (var (session, character, system) in recipients.Where(r => !affected.Contains(r.System) && !bySystem[r.System].Any()))
+                {
+                    if (session.IsClosed || session.CharacterId != character || system != SystemOf(session))
+                        continue;
+                    if (_projections.TryGetValue(session, out var projection))
+                    {
+                        lock (projection)
+                        {
+                            if (projection.Tale is not null && projection.Tale.Id != ended)
+                                continue;
+                            session.SendNotification("OnTaleRemove", "solarsystemid2", Py.Number(ended), Py.Number(IncursionRules.TemplateClassId), new PyInt(0));
+                        }
+                    }
+                    else
+                        session.SendNotification("OnTaleRemove", "solarsystemid2", Py.Number(ended), Py.Number(IncursionRules.TemplateClassId), new PyInt(0));
+                }
+            }
             foreach (var report in changedReports)
             {
                 var taleId = report["taleID"]!.GetValue<long>();

@@ -88,7 +88,7 @@ public sealed class IncursionNoticeTests
         await notices.OnCharacterEnteredAsync(outside, 101, CancellationToken.None);
         static IReadOnlyList<JsonObject> Report(double influence) => [new JsonObject
         {
-            ["taleID"] = 12, ["templateClassID"] = 2, ["incursedSystems"] = new JsonArray(JsonValue.Create(30000142L)),
+            ["taleID"] = 12L, ["templateClassID"] = 2L, ["incursedSystems"] = new JsonArray(JsonValue.Create(30000142L)),
             ["influence"] = influence, ["lastUpdated"] = 1000L, ["hasFinalEncounter"] = false,
         }];
 
@@ -111,7 +111,39 @@ public sealed class IncursionNoticeTests
         await notices.OnChangedAsync([system], 12, CancellationToken.None);
         beforeEnd.SetResult(Report(0.9));
         await delayedBeforeEnd;
-        Assert.Single(outsidePackets.Packets);
+        Assert.Equal(["OnInfluenceUpdate", "OnTaleRemove"], outsidePackets.Packets.Select(NotificationName));
+        Assert.Equal(12, Assert.IsType<PyInt>(NotificationArguments(outsidePackets.Packets[^1])[0]).Value);
+    }
+
+    [Fact]
+    public async Task Ended_tale_refreshes_the_outside_agency_without_clearing_another_incursion()
+    {
+        var reports = new[] {
+            JsonNode.Parse("""
+                {"taleID":12,"templateClassID":2,"incursedSystems":[30000142],"influence":0.5,"lastUpdated":1000,"hasFinalEncounter":false}
+                """)!.AsObject(),
+            JsonNode.Parse("""
+                {"taleID":13,"templateClassID":2,"incursedSystems":[30000144],"influence":0.8,"lastUpdated":1000,"hasFinalEncounter":false}
+                """)!.AsObject(),
+        };
+        IReadOnlyList<JsonObject> active = reports;
+        var sessions = new CharacterSessions();
+        var notices = new IncursionNotices(sessions, (system, _) => Task.FromResult<IReadOnlyList<JsonObject>>(
+            system.HasValue ? active.Where(report => report["incursedSystems"]!.AsArray().Any(id => id!.GetValue<long>() == system.Value)).ToArray() : active), _ => { });
+        var outsidePackets = new Sink();
+        var localPackets = new Sink();
+        var otherPackets = new Sink();
+        var outside = CreateSession(sessions, outsidePackets, 101, 30000145);
+        var local = CreateSession(sessions, localPackets, 102, 30000142);
+        var other = CreateSession(sessions, otherPackets, 103, 30000144);
+        await notices.OnCharacterEnteredAsync(outside, 101, CancellationToken.None);
+        await notices.OnCharacterEnteredAsync(local, 102, CancellationToken.None);
+        await notices.OnCharacterEnteredAsync(other, 103, CancellationToken.None);
+        active = [reports[1]];
+        await notices.OnChangedAsync([30000142], 12, CancellationToken.None);
+        Assert.Equal("OnTaleRemove", NotificationName(Assert.Single(outsidePackets.Packets)));
+        Assert.Equal(["OnTaleData", "OnTaleRemove"], localPackets.Packets.Select(NotificationName));
+        Assert.Equal("OnTaleData", NotificationName(Assert.Single(otherPackets.Packets)));
     }
 
     private static ClientSession CreateSession(CharacterSessions sessions, Sink sink, int character, int system)

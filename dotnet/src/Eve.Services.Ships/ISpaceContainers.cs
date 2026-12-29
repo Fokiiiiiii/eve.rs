@@ -14,6 +14,8 @@ public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool Maintenanc
 /// </summary>
 public interface ISpaceContainers
 {
+    public const string EpicDeliveryMarker = "agent-mission-delivery";
+
     Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token) =>
         throw new NotSupportedException("Space container creation is unavailable.");
 

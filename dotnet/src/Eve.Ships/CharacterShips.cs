@@ -248,15 +248,17 @@ public sealed partial class CharacterShips(
             return new NothingHappened();
         }
 
-        if (sourceOwnerId is not null && structureSourceFlag is null && (authorizeOfficeTake is null ||
-            !await authorizeOfficeTake(connection, transaction, cancellationToken)))
+        var unfittingStructure = structureFitting is not null && flag == ItemFlags.Hangar;
+        // Controlled unfitting is authorized by the structure lock and fitting checks in this transaction.
+        if (sourceOwnerId is not null && structureSourceFlag is null
+            && !(unfittingStructure && lockStructure is not null && officeSource is null)
+            && (authorizeOfficeTake is null || !await authorizeOfficeTake(connection, transaction, cancellationToken)))
             return new NothingHappened();
 
         var activeShip = activeSnapshot.Ship;
         var station = activeShip.LocationId;
         var dockedAt = activeSnapshot.Character.StructureId ?? activeSnapshot.Character.StationId;
         var fittingStructure = structureFitting is not null;
-        var unfittingStructure = fittingStructure && flag == ItemFlags.Hangar;
         if (structureHull is not null &&
             (station != structureHull.Id || dockedAt != station || activeShip.Flag != ItemFlags.Hangar
                 || activeSnapshot.Character.CorporationId != structureHull.OwnerId))

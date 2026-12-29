@@ -551,8 +551,12 @@ public partial class HostServerTests
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(ItemFlags.Hangar, 1)));
             Assert.Equal(InventoryWire.Id(fitted.Id), unfit.Result);
             Assert.Equal(["OnMultiEvent", "OnItemsChanged"], unfit.Notices);
-            Assert.Equal((characterId, ItemFlags.Hangar),
-                ((await items.GetAsync(fitted.Id))!.OwnerId, (await items.GetAsync(fitted.Id))!.Flag));
+            var unfitted = Assert.IsType<Item>(await items.GetAsync(fitted.Id));
+            Assert.Equal((characterId, ServiceToggleStructure, ItemFlags.Hangar),
+                (unfitted.OwnerId, unfitted.LocationId, unfitted.Flag));
+            var wrongOwnerFitting = Assert.IsType<Item>(await items.GetAsync(wrongOwnerModuleId));
+            Assert.Equal(ServiceToggleCorporation + 1, wrongOwnerFitting.OwnerId);
+            Assert.Equal(StructureServiceIds.ServiceSlotFirst + 1, wrongOwnerFitting.Flag);
 
             var explicitFit = await InventoryCall(Packets.BoundCall(open, ++inventoryCallId, controlledOid, "Add",
                 Py.Tuple(InventoryWire.Id(fitted.Id), InventoryWire.Id(ServiceToggleStructure)), MoveKwargs(fitted.Flag, 1)));

@@ -694,14 +694,14 @@ public Task<MarketReceipt> ModifyAsync(long actorId,long orderId,decimal newPric
                 expectedIssuedMs is { } shownIssued && shownIssued != order.Row.IssuedMs ||
                 expectedVolume is { } shownVolume && shownVolume != order.Row.VolumeRemaining && order.Row.Price != newPrice)
                 throw new MarketError("MARKET_ORDER_STALE");
-            // Modification waits five minutes after the later of issue and last modification.
-            var readyAt = Math.Max(order.Row.IssuedMs,await LastModifiedAsync(c,tx,orderId,token)) + MarketRules.ModificationDelayMs;
-            if (time < readyAt) throw new MarketError("MARKET_MODIFY_TOO_SOON",("remainingSeconds",(readyAt-time+999)/1000));
             var context=await Context(c,tx,actor.Id,station,token);
             var location=new MarketLocation(actor.StationId,actor.SolarSystemId,actor.ConstellationId,actor.RegionId);
             if (topology.OrderDistance(location,station.Location) > context.Limits.ModifyRange)
                 throw new MarketError("MARKET_REMOTE_SKILL_REQUIRED");
             if (order.Row.Price == newPrice) return await Save(new(operationKey,orderId,0,0m,[],[]));
+            // Modification waits five minutes after the later of issue and last modification.
+            var readyAt = Math.Max(order.Row.IssuedMs,await LastModifiedAsync(c,tx,orderId,token)) + MarketRules.ModificationDelayMs;
+            if (time < readyAt) throw new MarketError("MARKET_MODIFY_TOO_SOON",("remainingSeconds",(readyAt-time+999)/1000));
 
             var oldVolume=order.Row.VolumeRemaining;
             var oldValue=checked(order.Row.Price*oldVolume);

@@ -61,7 +61,7 @@ public sealed class LpStorePurchases
 
     private const string Reason = "LP store purchase";
     private const long JunkLocation = 6;
-    private const long MaximumGeneratedItems = 256;
+    private const int ItemBatchSize = 256;
 
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
@@ -236,16 +236,17 @@ public sealed class LpStorePurchases
             // Blueprint offers quote runs per copy; ships quote units per offer.
             var itemCount = announceEmblem is not null ? 0 : singleton ? grantedQuantity : 1;
             var stackQuantity = singleton ? 1 : grantedQuantity;
-            if (itemCount > MaximumGeneratedItems) throw Refused("INVALID_QUANTITY");
-            for (var index = 0L; index < itemCount; index++)
+            var reward = new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton,
+                BlueprintCopy: blueprintRuns.HasValue, BlueprintRuns: blueprintRuns);
+            for (var remaining = itemCount; remaining > 0;)
             {
-                var itemId = await _items.CreateAsync(connection, transaction,
-                    new NewItem(rewardType.TypeId, request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton,
-                        BlueprintCopy: blueprintRuns.HasValue, BlueprintRuns: blueprintRuns),
-                    cancellationToken);
-                changes.Add(new LpStoreItemChange(itemId, rewardType.TypeId, rewardType.GroupId, rewardType.CategoryId,
-                    request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false,
-                    BlueprintCopy: blueprintRuns.HasValue));
+                var batchSize = (int)Math.Min(remaining, ItemBatchSize);
+                var itemIds = await _items.CreateCopiesAsync(connection, transaction, reward, batchSize, cancellationToken);
+                foreach (var itemId in itemIds)
+                    changes.Add(new LpStoreItemChange(itemId, rewardType.TypeId, rewardType.GroupId, rewardType.CategoryId,
+                        request.CharacterId, request.LocationId, ItemFlags.Hangar, stackQuantity, singleton, 0, 0, Created: true, Removed: false,
+                        BlueprintCopy: blueprintRuns.HasValue));
+                remaining -= batchSize;
             }
 
             var required = requiredByType.OrderBy(pair => pair.Key).Select(pair => new { typeId = pair.Key, quantity = pair.Value }).ToArray();

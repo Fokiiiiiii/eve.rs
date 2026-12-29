@@ -18,7 +18,8 @@ public sealed partial class CharacterShips
             : await characters.LockAndGetAsync(connection, transaction, Math.Max(characterId, recipientId), cancellationToken);
         var sender = firstId == characterId ? first : second;
         if (first?.CorporationId != corporationId || second?.CorporationId != corporationId ||
-            sender is null || sender.StructureId is not null || sender.StationId != stationId)
+            sender is null || (sender.StructureId ?? sender.StationId) != stationId ||
+            sender.StructureId is not null && sourceFlag != ItemFlags.CorpDeliveries)
             return new NothingHappened();
 
         var changes = new List<ItemChanged>();

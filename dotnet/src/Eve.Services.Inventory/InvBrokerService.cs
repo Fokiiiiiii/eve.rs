@@ -137,7 +137,8 @@ public sealed partial class InvBrokerService(
             {
                 var office = await OfficeAtAsync(observer, CancellationToken.None);
                 if (office is null && (hasCorporationOffice is null
-                    || !await hasCorporationOffice(corporationId, stationId.Value, CancellationToken.None))) continue;
+                    || !await hasCorporationOffice(corporationId, stationId.Value, CancellationToken.None)))
+                    contexts = contexts.Where(context => context.FlagId == ItemFlags.CorpDeliveries).ToArray();
                 contexts = contexts.Where(context => context.Office is null || context.Office == office).ToArray();
                 var seen=new HashSet<long>();
                 foreach (var change in changes)
@@ -301,12 +302,14 @@ public sealed partial class InvBrokerService(
     private async Task SubscribeCorporationHangarFlagsAsync(Context context,ClientSession session,IEnumerable<int> flags,
         CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } characterId || hasCorporationOffice is null) return;
+        if (session.CharacterId is not { } characterId) return;
         var corporationId=CorporationIdOf(session);
-        if (corporationId<=0 || corporationId==characterId ||
-            !await hasCorporationOffice(corporationId,context.ItemId,cancellationToken)) return;
+        if (corporationId<=0 || corporationId==characterId) return;
+        var deliveries = context.FlagId == ItemFlags.CorpDeliveries;
+        if (!deliveries && (hasCorporationOffice is null ||
+            !await hasCorporationOffice(corporationId,context.ItemId,cancellationToken))) return;
         foreach (var flag in flags.Distinct())
-            if (ItemFlags.IsCorporationHangar(flag) &&
+            if ((!deliveries || flag == ItemFlags.CorpDeliveries) && ItemFlags.IsCorporationHangar(flag) &&
                 await CorporationAccessAsync(characterId,corporationId,context.ItemId,flag,
                     CorporationHangarOperation.Query,cancellationToken))
                 context.CorporationHangarFlags.TryAdd(flag,0);
@@ -516,6 +519,17 @@ public sealed partial class InvBrokerService(
                 : [];
         if (context.Kind == Kind.CorporationOffice)
             return await OfficeContentsAsync(context, session, cancellationToken);
+        if (context is { Kind: Kind.Hangar, FlagId: ItemFlags.CorpDeliveries })
+        {
+            var corporation = CorporationIdOf(session);
+            if (session.CharacterId is not { } member || corporation <= 0
+                || DockedLocationOf(session) != context.ItemId
+                || !await CorporationAccessAsync(member, corporation, context.ItemId, ItemFlags.CorpDeliveries,
+                    CorporationHangarOperation.Query, cancellationToken))
+                return [];
+            var deliveries = await items.InLocationAsync(context.ItemId, corporation, cancellationToken);
+            return await RowsAsync(deliveries.Where(item => item.Flag == ItemFlags.CorpDeliveries), cancellationToken);
+        }
         if (context.Kind == Kind.CapsuleerDeliveries)
             return await CapsuleerDeliveriesContentsAsync(session, context.ItemId, cancellationToken);
         if (context.Kind == Kind.AssetSafetyWrap)
@@ -937,7 +951,8 @@ public sealed partial class InvBrokerService(
         {
             var controlled = context.Kind is Kind.Structure or Kind.Hangar
                 ? await ControlledStructureAsync(call.Session, context.ItemId, call.Cancellation) : null;
-            var contents = controlled is not null && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
+            var contents = controlled is not null && context.FlagId != ItemFlags.CorpDeliveries
+                && flag == ItemFlags.Hangar && DockedLocationOf(call.Session) == context.ItemId
                 && space?.IsInSpace(call.Session) != true
                 ? await HangarAsync(call.Session, context.ItemId, call.Cancellation)
                 : context.Kind == Kind.CorporationOffice
@@ -959,13 +974,20 @@ public sealed partial class InvBrokerService(
                 await SubscribeCorporationHangarFlagsAsync(context,call.Session,
                     flag is { } requested ? [requested] : CorporationDivisionFlags(),call.Cancellation);
             result = context.Kind == Kind.Ship && flag is null && StationOf(call.Session) is not null
-                ? InventoryWire.Set(chosen.Select(r => InventoryWire.PackedRow(r, r.CategoryId == PlayerCategory ? new PyStr("") : PyNone.Instance)))
+                ? InventoryWire.Set(chosen.Select(r => PackedInventoryRow(context, call.Session, r, r.CategoryId == PlayerCategory ? new PyStr("") : PyNone.Instance)))
                 : chosen.Count == 0 && flag is not null
                     ? InventoryWire.EmptySet()
-                    : new PyList([.. chosen.Select(row => controlled is not null ? InventoryWire.PackedRow(row, new PyStr("")) : InventoryWire.PackedRow(row))]);
+                    : new PyList([.. chosen.Select(row => PackedInventoryRow(context, call.Session, row, controlled is not null ? new PyStr("") : null))]);
         }
         return await CompleteInventoryRpcAsync(call, result);
     }
+
+    private PyValue PackedInventoryRow(Context context, ClientSession session, ItemRow row, PyValue? customInfo = null) =>
+        context.Kind == Kind.Ship && session.GetInt("shipid") == context.ItemId
+        && row.LocationId == context.ItemId && Eve.Fitting.Slots.IsSlotFlag(row.Flag)
+        && statics.CategoryId("Charge") is { } chargeCategory && row.CategoryId == chargeCategory
+            ? InventoryWire.PackedChargeRow(row, customInfo)
+            : InventoryWire.PackedRow(row, customInfo);
 
     /// <summary><c>ListByFlags(flags)</c>: the rows in any of the flags, as a Python set.</summary>
     [Method("ListByFlags")]
@@ -986,7 +1008,7 @@ public sealed partial class InvBrokerService(
             : await ContentsAsync(context, call.Session, call.Cancellation);
         if (context.Kind == Kind.Hangar)
             await SubscribeCorporationHangarFlagsAsync(context,call.Session,wanted,call.Cancellation);
-        return InventoryWire.Set(contents.Where(r => wanted.Contains(r.Flag)).Select(r => InventoryWire.PackedRow(r)));
+        return InventoryWire.Set(contents.Where(r => wanted.Contains(r.Flag)).Select(r => PackedInventoryRow(context, call.Session, r)));
     }
 
     /// <summary><c>GetItems(itemIDs)</c>: the rows of these items where they are in the inventory (none, when no ids are given).</summary>
@@ -1160,10 +1182,20 @@ public sealed partial class InvBrokerService(
         {
             if (IdOf(call.Arg(0)) is not { } itemId)
                 return InventoryWire.Rowset([]);
-            if (context is not null && DockedLocationOf(call.Session) is { } docked
-                && IdOf(call.Arg(1)) is { } requested && requested != docked)
-                return InventoryWire.Rowset([]);
-            context = await ContainerContentsContextAsync(call.Session, itemId, call.Cancellation);
+            if (IdOf(call.Arg(1)) is { } requested && requested > 0 && requested != itemId
+                && call.Session.CharacterId is { } owner
+                && await items.GetAsync(itemId, call.Cancellation) is { OwnerId: var shipOwner, Singleton: true, Quantity: 1 } ship
+                && shipOwner == owner
+                && await types.GetAsync(ship.TypeId, call.Cancellation) is { CategoryId: ShipCategory }
+                && await ships.IsOwnedDockedInventoryAsync(itemId, owner, requested, call.Cancellation))
+                context = new Context(Kind.Ship, itemId, 0, CharacterShips.CargoFlag);
+            else
+            {
+                if (context is not null && DockedLocationOf(call.Session) is { } docked
+                    && IdOf(call.Arg(1)) is { } location && location != docked)
+                    return InventoryWire.Rowset([]);
+                context = await ContainerContentsContextAsync(call.Session, itemId, call.Cancellation);
+            }
         }
         if (context is null)
             return InventoryWire.Rowset([]);
@@ -1721,7 +1753,7 @@ public sealed partial class InvBrokerService(
 
         var office = context.Kind == Kind.CorporationOffice
             ? await CurrentOfficeAsync(context, call.Session, call.Cancellation) : null;
-        if (context.Kind == Kind.CorporationOffice && office is null)
+        if (context.Kind == Kind.CorporationOffice && (office is null || !office.Matches(sourceContainer)))
             return None;
         Item? storage = null;
         if (context.Kind is Kind.Ship or Kind.Container)
@@ -1759,9 +1791,8 @@ public sealed partial class InvBrokerService(
             {
                 if (office is not null)
                 {
-                    return office.Matches(sourceContainer) && MatchesOfficeSource(from, office) && MatchesOfficeSource(to, office) &&
-                        await AuthorizeOfficeStackAsync(character, office, from.Flag, connection, transaction, token) &&
-                        (from.Flag == to.Flag || await AuthorizeOfficeStackAsync(character, office, to.Flag, connection, transaction, token));
+                    return MatchesOfficeSource(from, office) && MatchesOfficeSource(to, office) && from.Flag == to.Flag &&
+                        await AuthorizeOfficeStackAsync(character, office, from.Flag, connection, transaction, token);
                 }
                 if (from.LocationId != sourceContainer || to.LocationId != destination)
                     return false;
@@ -1815,9 +1846,9 @@ public sealed partial class InvBrokerService(
         {
             if (await CurrentOfficeAsync(context, call.Session, call.Cancellation) is not { } office)
                 return None;
-            var division = FlagOf(call) ?? ItemFlags.CorpSAG1;
-            if (!ItemFlags.IsCorporationHangar(division) ||
-                !await CanTakeOfficeDivisionAsync(character, office, division, call.Cancellation))
+            if (FlagOf(call) is not { } division || !ItemFlags.IsCorporationHangar(division))
+                return None;
+            if (!await CanTakeOfficeDivisionAsync(character, office, division, call.Cancellation))
                 throw OfficeAccessDenied();
 
             var officeChanges = await ships.StackAllAsync(character, office.OfficeId, division, call.Cancellation, office.CorporationId,
@@ -2214,6 +2245,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
         {
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) == true
                 ? PyBool.True : None;
+        }
+        if (context.SpaceContainerAtBind?.CustomInfo == ISpaceContainers.EpicDeliveryMarker && space?.IsInSpace(call.Session) == true)
+        {
+            if (quantityValue is not (null or PyNone) && quantity is null) return None;
+            return await space.MoveAllAsync(call.Session, ids, source, context.ItemId,
+                flag == 0 ? CharacterShips.ContainerFlag : (int)flag, quantity, call.Cancellation) == true ? PyBool.True : None;
         }
         if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
             return refitted;

@@ -13,7 +13,7 @@ public sealed partial class InvBrokerService
     public async ValueTask<PyValue> DeliverToCorpMember(ServiceCall call)
     {
         if (call.Session.CharacterId is not { } characterId
-            || DockedLocationOf(call.Session) is not { } stationId || stations.Get(stationId) is null
+            || DockedLocationOf(call.Session) is not { } stationId
             || IdOf(call.Arg(0)) is not { } recipientId || recipientId <= 0
             || IdOf(call.Arg(1)) != stationId
             || IdOf(call.Arg(4)) is not { } ownerId
@@ -22,6 +22,9 @@ public sealed partial class InvBrokerService
 
         var corporationId = CorporationIdOf(call.Session);
         var flag = (int)sourceFlag;
+        if (stations.Get(stationId) is null
+            && (call.Session.GetInt("structureid") != stationId || flag != ItemFlags.CorpDeliveries))
+            throw MachoErrors.ThrowUserError("CanOnlyDoInStations");
         if (corporationId <= 0 || ownerId != corporationId ||
             (!ItemFlags.IsCorporationHangar(flag) && flag != ItemFlags.CapsuleerDeliveries))
             throw OfficeAccessDenied();

@@ -77,10 +77,14 @@ public sealed partial class SpaceSessions
         return ships.FirstOrDefault();
     }
 
+    internal Task<IReadOnlyList<long>> ReserveSiteGuestIdsAsync(int count, CancellationToken token) =>
+        _bounties is { } store ? store.ReserveNpcShipIdsAsync(count, token)
+            : throw new InvalidOperationException("Persistent site guests require the NPC identity store.");
+
     /// <summary>NPCs of one profile at a site's place that do not count for the site's waves; returns their ids.</summary>
     internal async Task<IReadOnlyList<long>> SpawnSiteGuestsAsync(
         int solarSystemId, double[] position, string profileId, int count, bool stationary, CancellationToken cancellationToken,
-        Func<Task>? onFirstAttack = null)
+        Func<Task>? onFirstAttack = null, IReadOnlyList<long>? reservedShipIds = null, long guestSiteId = 0)
     {
         if (Npcs?.Authority.Profile(profileId) is not { } profile)
         {
@@ -95,7 +99,8 @@ public sealed partial class SpaceSessions
         }
         var ships = new List<long>();
         await SpawnGroupAsync([.. Enumerable.Repeat(profile, count)], new SpawnAnchor(solarSystemId, 0, position, profile.SpawnDistanceMeters, SiteNpcSpreadMeters),
-            cancellationToken, shipIds: ships, stationary: stationary, onFirstAttack: onFirstAttack);
+            cancellationToken, shipIds: ships, stationary: stationary, reservedShipIds: reservedShipIds,
+            onFirstAttack: onFirstAttack, guestSiteId: guestSiteId);
         return ships;
     }
 

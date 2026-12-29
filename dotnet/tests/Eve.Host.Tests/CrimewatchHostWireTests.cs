@@ -474,6 +474,9 @@ public partial class HostServerTests
         const long characterId = 90000111;
         const long targetId = 90000112;
         const long moduleId = 90000113;
+        // crimewatch/const.py gives the client's 60-second weapons and 15-minute PvP timers.
+        const long weaponsDurationMs = 60_000;
+        const long pvpDurationMs = 900_000;
         const long nowStart = 1_800_000_000_000;
         const long systemId = 30000142;
         const long targetShipId = 90000114;
@@ -497,7 +500,7 @@ public partial class HostServerTests
         {
             while (true)
             {
-                await delayReady.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(await delayReady.WaitAsync(TimeSpan.FromSeconds(5)), "The module timer did not schedule its next refresh.");
                 if (!delays.TryDequeue(out var next)) continue;
                 // LocalTimers creates the replacement wait before it cancels the previous entry.
                 // Let Set finish so a superseded wait cannot be mistaken for the live refresh.
@@ -558,9 +561,9 @@ public partial class HostServerTests
 
             var firstRefresh = await NextLiveDelayAsync();
             Assert.Equal(TimeSpan.FromSeconds(1), firstRefresh.After);
-            SetClock(nowStart + CombatState.WeaponsDurationMs / 2);
+            SetClock(nowStart + weaponsDurationMs / 2);
             await runtime.RefreshModuleCombatActivityAsync(characterId, moduleId);
-            SetClock(nowStart + CombatState.WeaponsDurationMs + 1);
+            SetClock(nowStart + weaponsDurationMs + 1);
             Assert.True(firstRefresh.Done.TrySetResult());
 
             var secondRefresh = await NextLiveDelayAsync();
@@ -568,7 +571,7 @@ public partial class HostServerTests
             var stillActive = await runtime.ClientTimersOfAsync(characterId);
             Assert.Equal(new TimerView(101, null), stillActive.Weapons);
             Assert.Equal(new TimerView(201, null), stillActive.Pvp);
-            SetClock(nowStart + CombatState.WeaponsDurationMs + CombatState.WeaponsDurationMs / 2 + 1);
+            SetClock(nowStart + weaponsDurationMs + weaponsDurationMs / 2 + 1);
             Assert.True(secondRefresh.Done.TrySetResult());
 
             CombatTimers timers = await runtime.ClientTimersOfAsync(characterId);
@@ -578,9 +581,12 @@ public partial class HostServerTests
                 await Task.Delay(10);
                 timers = await runtime.ClientTimersOfAsync(characterId);
             }
-            Assert.Equal(new TimerView(102, now + CombatState.WeaponsDurationMs), timers.Weapons);
-            Assert.Equal(new TimerView(202, now + CombatState.PvpDurationMs), timers.Pvp);
-            Assert.Equal(now + CombatState.WeaponsDurationMs, (await store.StateOfAsync(characterId)).WeaponsUntilMs);
+            Assert.Equal(new TimerView(102, now + weaponsDurationMs), timers.Weapons);
+            Assert.Equal(new TimerView(202, now + pvpDurationMs), timers.Pvp);
+            var restartedStore = new PgCrimewatchStore(dataSource, schema);
+            var persisted = await restartedStore.StateOfAsync(characterId);
+            Assert.Equal(now + weaponsDurationMs, persisted.WeaponsUntilMs);
+            Assert.Equal(now + pvpDurationMs, persisted.PvpUntilMs);
 
             static MachoPacket DecodeNotification(Send message) =>
                 Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(message.Payload)));
@@ -596,9 +602,9 @@ public partial class HostServerTests
             var stopped = Assert.IsType<PyTuple>(await HostBoundRpcAsync(
                 front, open, 3, oid, "GetClientStates", new PyTuple([]), kwargs));
             var stoppedTimers = Assert.IsType<PyTuple>(stopped.Items[0]);
-            Assert.Equal([new PyInt(102), new PyLong(Eve.Services.Py.FileTimeFromUnixMs(now + CombatState.WeaponsDurationMs))],
+            Assert.Equal([new PyInt(102), new PyLong(Eve.Services.Py.FileTimeFromUnixMs(now + weaponsDurationMs))],
                 Assert.IsType<PyTuple>(stoppedTimers.Items[0]).Items);
-            Assert.Equal([new PyInt(202), new PyLong(Eve.Services.Py.FileTimeFromUnixMs(now + CombatState.PvpDurationMs))],
+            Assert.Equal([new PyInt(202), new PyLong(Eve.Services.Py.FileTimeFromUnixMs(now + pvpDurationMs))],
                 Assert.IsType<PyTuple>(stoppedTimers.Items[1]).Items);
         }
         finally

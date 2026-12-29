@@ -306,7 +306,7 @@ public sealed partial class CharacterShips
         return new Room(capacity, await VolumeOfAsync(await items.InContainerAsync(containerId, cancellationToken), cancellationToken));
     }
 
-    private async Task<bool> IsOwnedDockedInventoryAsync(long itemId, long ownerId, long stationId, CancellationToken cancellationToken)
+    public async Task<bool> IsOwnedDockedInventoryAsync(long itemId, long ownerId, long stationId, CancellationToken cancellationToken)
     {
         var seen = new HashSet<long>();
         var current = itemId;

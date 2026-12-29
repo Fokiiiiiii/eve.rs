@@ -8,8 +8,8 @@ Needs tools/dev/run-eve-live.sh (the scratch schemas, EVE_PG_URL) and the generi
 server's offer rule (EpicArcOffers.Pick). Per step the pilot is seeded where the step needs it: docked at the agent's station, or in space in
 the agent's system (the in-space agents). The seeding is the database state a pilot would have; the server answers from it.
 
-Kill steps: the pilot shoots the dungeon with the QA Smartbomb of the Cockroach (test ship standard). Fetch kills: the objective item is
-handed in at the agent (a turn-in). Talk steps complete when the pilot talks to the next step's agent.
+Kill steps: the pilot shoots the dungeon with the QA Smartbomb of the Cockroach (test ship standard). Container deliveries use the agent's
+cargo and the dungeon container's inventory. Fetch objectives are handed in at the agent. Talk steps complete at the next step's agent.
 
 Courier steps (14134, 14140, 14386, 14413) are not built on this branch: the walk stops there unless ARC29_SEED_COURIER=1, which records
 the courier completion in the journal (a seeded completion, reported as such). ARC29_FROM and ARC29_TO (indexes into the path) let a long
@@ -57,7 +57,8 @@ REWARD_REF_TYPE = 33
 COMPLETE = 380  # the dialogue's Complete Mission token (AgentDialogueToken.Complete, the reference's value)
 COMPLETED, ACCEPTED = 4, 2  # AgentMissionState
 
-Step = namedtuple("Step", "mission agent system in_space station kind dungeon objective quantity reward next_agents drop_off branches", defaults=((), None, ()))
+Step = namedtuple("Step", "mission agent system in_space station kind dungeon objective quantity reward next_agents drop_off branches delivery",
+                  defaults=((), None, (), None))
 
 # its station, the kind (kill, talk or courier), the kill's dungeon, the objective item and quantity (fetch), the ISK reward (SDE)
 ARC = int(os.environ.get("EVE_WALK_ARC", "29"))  # the epic arc walked (29: The Blood-Stained Stars)
@@ -116,8 +117,12 @@ def arc_path(arc: int) -> list:
         # MissionStaticCatalog.DialogueBranches): the mission completes only once one of them is chosen
         branches = tuple(sorted(following)) if (kind == "talk" and len(following) >= 2
                                                 and all(steps[nxt]["agentID"] == agent for nxt in following)) else ()
+        container = kill.get("dropItemInMissionContainer")
+        gift = mission.get("initialAgentGiftTypeID")
+        gift_quantity = mission.get("initialAgentGiftQuantity")
+        delivery = (gift, gift_quantity, container) if container and gift and gift_quantity and gift_quantity > 0 else None
         path.append(Step(key, agent, system, in_space, station, kind, kill.get("dungeonID"), objective, quantity, reward, next_agents,
-                         None, branches))
+                         None, branches, delivery))
     return path
 
 ARC_WALK_RUN = uuid.uuid4().hex[:10]
@@ -288,6 +293,44 @@ def fire(who, dogma, bomb: int, mission: int) -> list:
             seen += watch({"events": who}, 5.0)["events"]
     raise AssertionError(f"mission {mission}: the smartbomb stayed out of range")
 
+def drop_epic_cargo(who, ballpark, gates: dict[int, int], seen: list, character: int, ship: int, step: Step) -> list:
+    cargo, quantity, container_type = step.delivery
+    items = f"{schema('INVENTORY')}.items"
+    agents = f"{schema('AGENTS')}.missions"
+    query = (f"SELECT m.delivery_container_id FROM {agents} m JOIN {items} i ON i.id = m.delivery_container_id "
+             f"WHERE m.character_id = {character} AND m.agent_id = {step.agent} AND m.mission_id = {step.mission} "
+             f"AND i.type_id = {container_type} AND i.owner_id = {character}")
+    deadline = time.time() + 240
+    while time.time() < deadline:
+        if target := sql(query):
+            container_id = int(target)
+            try:
+                inventory = who.call("invbroker", "MachoBindObject", (step.system, 5),
+                                     ("GetInventoryFromId", (container_id, 0), None))[1]
+            except packet.MachoError as error:
+                if "TargetTooFar" in repr(error.payload):
+                    who.call_bound(ballpark[0], "CmdFollowBall", container_id, 0)
+                elif "FakeItemNotFound" in repr(error.payload):
+                    take_gates(who, ballpark, gates, seen)
+                else:
+                    raise
+            else:
+                if inventory is not None:
+                    source = sql(f"SELECT id FROM {items} WHERE owner_id = {character} AND type_id = {cargo} "
+                                 f"AND location_id = {ship} AND flag = {CARGO} AND quantity >= {quantity} ORDER BY id LIMIT 1")
+                    assert source, f"mission {step.mission}: the agent's delivery cargo is missing from the ship"
+                    before = held(character, cargo)
+                    who.call_bound(inventory, "Add", int(source), ship, qty=quantity)
+                    assert sql(f"SELECT container_delivered FROM {agents} WHERE character_id = {character} "
+                               f"AND agent_id = {step.agent} AND mission_id = {step.mission}") == "t"
+                    assert held(character, cargo) == before - quantity
+                    assert objective_done(character, step) == (step.objective is None)
+                    return seen
+                take_gates(who, ballpark, gates, seen)
+        seen = timed_events(who, 3.0)
+    raise AssertionError(f"mission {step.mission}: could not approach and open the delivery container; gates taken {gates}")
+
+
 def fight(character: int, ship: int, step: Step, bomb: int) -> None:
     """The pilot in space in the agent's system shoots the dungeon with the QA Smartbomb until the step's outcome is in the database."""
     fetch = step.objective is not None
@@ -307,11 +350,16 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             journal = sql(f"SELECT action FROM {schema('AGENTS')}.journal WHERE character_id = {character} ORDER BY id")
             raise AssertionError(f"mission {step.mission}: the dungeon {step.dungeon} brought no NPC into space; events {dict(names)}; "
                                  f"pose {pose!r}; journal {journal!r}")
-        dogma = who.call("dogmaIM", "MachoBindObject", (step.system, 5), None)
-        _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship, bomb))
-        assert error is None, f"mission {step.mission}: bringing the smartbomb online: {error}"
-        started = time.time()
         gates: dict[int, int] = {}
+        if step.delivery:
+            seen = drop_epic_cargo(who, ballpark, gates, seen, character, ship, step)
+        dogma = None
+        if step.delivery is None or fetch:
+            dogma = who.call("dogmaIM", "MachoBindObject", (step.system, 5), None)
+            _, error = outcome(lambda: who.call_bound(dogma[0], "SetModuleOnline", ship, bomb))
+            assert error is None, f"mission {step.mission}: bringing the smartbomb online: {error}"
+
+        started = time.time()
         while time.time() - started < 900:
             done = held(character, step.objective) >= step.quantity if fetch else objective_done(character, step)
             if done:
@@ -330,7 +378,8 @@ def fight(character: int, ship: int, step: Step, bomb: int) -> None:
             sample = sql(f"SELECT definition, state, result FROM {schema('CONTENT')}.instances WHERE kind = 'dungeon' AND owner = {character} ORDER BY id")
             raise AssertionError(f"mission {step.mission}: the dungeon {step.dungeon} was not cleared in 900 s; gates taken {gates}; NPC rows {alive!r}; content {contents!r}; "
                                  f"failed sample {sample!r}; character {character}; {outcome_trace(character, step)}")
-        stop(who, dogma, bomb)  # the repeating bomb is left off, so the next session can start it
+        if dogma is not None:
+            stop(who, dogma, bomb)  # the next session can start the smartbomb again
     if fetch:
         assert held(character, step.objective) >= step.quantity, f"mission {step.mission}: the objective item was not granted"
         assert completed(character, step.mission) == 0, f"mission {step.mission}: a fetch step completed without the turn-in"
@@ -369,8 +418,7 @@ def drop_off_of(who, agent: int, cargo: int, quantity: int) -> int:
     return found[1]
 
 def load_cargo(who, character: int, ship: int, step: Step) -> None:
-    """The pilot puts the courier's cargo, handed over in the pickup station's hangar, in the ship's hold (the client's invCache Add with the
-    cargo flag): the delivery counts only what is in the drop-off station's hangar or the hold of the ship docked there."""
+    """Load the mission cargo from the agent's hangar into the ship using invCache Add."""
     items = f"{schema('INVENTORY')}.items"
     stacks = [row.split("|") for row in sql(f"SELECT id, quantity FROM {items} WHERE owner_id = {character} AND type_id = {step.objective} "
                                             f"AND location_id = {step.station} AND flag = {HANGAR}").split()]
@@ -545,6 +593,9 @@ def test_arc_is_walked_step_by_step_in_the_order_the_server_offers_it():
             offer(who, character, step)
             if step.kind == "courier":
                 step = step._replace(drop_off=drop_off_of(who, step.agent, step.objective, step.quantity))
+            if step.delivery and not step.in_space:
+                cargo, quantity, _ = step.delivery
+                load_cargo(who, character, ship, step._replace(objective=cargo, quantity=quantity))
         if step.kind == "talk":
             pending_talks.append(step)
         if step.kind == "kill":

@@ -5,6 +5,7 @@
 //! `doc` the whole record. A build is loaded in one transaction, replacing the
 //! tables of the previous load, and recorded in `sde."_build"`.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -65,6 +66,63 @@ impl From<std::io::Error> for LoadError {
 pub struct LoadReport {
     pub build_number: Option<i64>,
     pub tables: Vec<(String, u64)>,
+}
+
+#[derive(Default)]
+struct SeenKeys {
+    integers: HashSet<i64>,
+    text: HashSet<Box<str>>,
+}
+
+impl SeenKeys {
+    fn insert(&mut self, key: String) -> bool {
+        // Only canonical signed decimal spellings map to integers. All other
+        // keys retain their distinct text identity, including leading zeroes.
+        match key.as_bytes() {
+            [b'0'] | [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => {
+                if let Ok(number) = key.parse::<i64>() {
+                    return self.integers.insert(number);
+                }
+            }
+            _ => {}
+        }
+        self.text.insert(key.into_boxed_str())
+    }
+}
+
+#[cfg(test)]
+mod seen_key_tests {
+    use super::*;
+
+    #[test]
+    fn integer_key_index_preserves_exact_text_identity() {
+        let keys = [
+            "0", "-0", "+0", "00", "-00", "1", "01", "+1", "-1", "-01", "1.0", "1e0",
+            "9223372036854775807", "9223372036854775808", "-9223372036854775808",
+            "-9223372036854775809", "", " 1", "1 ", "1_000", "１", "界", "0.0", "-0.0",
+        ];
+        let mut reference = HashSet::new();
+        let mut seen = SeenKeys::default();
+        for key in keys.into_iter().chain(keys.into_iter().rev()) {
+            assert_eq!(seen.insert(key.to_owned()), reference.insert(key.to_owned()), "{key:?}");
+        }
+        assert_eq!(seen.integers.len(), 5);
+        assert_eq!(seen.text.len() + seen.integers.len(), reference.len());
+        for value in -10_000..10_000 {
+            let key = value.to_string();
+            assert_eq!(seen.insert(key.clone()), reference.insert(key));
+        }
+        for value in -10_000..10_000 {
+            let key = format!("{value:06}");
+            assert_eq!(seen.insert(key.clone()), reference.insert(key));
+        }
+        for json in [r#"{"_key":1}"#, r#"{"_key":"1"}"#, r#"{"_key":1.0}"#, r#"{"_key":"1.0"}"#] {
+            let record: Value = serde_json::from_str(json).unwrap();
+            let key = jsonl::key_of(&record).unwrap();
+            assert_eq!(seen.insert(key.clone()), reference.insert(key));
+        }
+        assert_eq!(seen.text.len() + seen.integers.len(), reference.len());
+    }
 }
 
 /// Escape `text` for a field of PostgreSQL's COPY text format.
@@ -203,7 +261,7 @@ fn load_selected(
         ))?;
 
         let mut writer = tx.copy_in(&format!("COPY {schema}.{table} (ord, key, doc) FROM STDIN"))?;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = SeenKeys::default();
         let mut line = String::new();
         let mut json = Vec::new();
         let count = jsonl::for_each_record::<LoadError>(&file.path, |ordinal, record: Value| {
@@ -211,7 +269,7 @@ fn load_selected(
             line.clear();
             write!(&mut line, "{ordinal}\t").expect("writing to String cannot fail");
             copy_escape(&key, &mut line);
-            if !seen.insert(key.into_boxed_str()) {
+            if !seen.insert(key) {
                 let key = jsonl::key_of(&record).expect("the record's key was validated");
                 return Err(LoadError::DuplicateKey { table: file.table.clone(), key });
             }

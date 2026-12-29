@@ -10,12 +10,47 @@ pub(super) fn spares(spare: Spare, body: &crate::world::Body, now: i64) -> bool 
     super::docking::is_dock_body(body) && (spare.0 > now || spare.1 == Some(body.id))
 }
 
+/// All eligible ships are already active in ordinary scene settlement. A set is
+/// needed only for a local settlement whose collisions can activate other ships.
+struct ActiveShips(Option<BTreeSet<SessionId>>);
+
+impl ActiveShips {
+    fn new(only: Option<SessionId>) -> Self {
+        Self(only.map(|session| BTreeSet::from([session])))
+    }
+
+    fn contains(&self, session: &SessionId) -> bool {
+        self.0.as_ref().is_none_or(|active| active.contains(session))
+    }
+
+    fn insert(&mut self, session: SessionId) {
+        if let Some(active) = &mut self.0 {
+            active.insert(session);
+        }
+    }
+
+    fn extend(&mut self, sessions: impl Iterator<Item = SessionId>) {
+        if let Some(active) = &mut self.0 {
+            active.extend(sessions);
+        }
+    }
+}
+
 impl Scene {
     /// Resolves swept contacts and remaining overlaps after ordinary movement settlement.
     pub(super) fn resolve_collisions(
         &mut self,
         now: i64,
         only: Option<SessionId>,
+        starts: Option<&BTreeMap<SessionId, (i64, Vec3, bool)>>,
+    ) {
+        self.resolve_collisions_with_active(now, ActiveShips::new(only), starts);
+    }
+
+    fn resolve_collisions_with_active(
+        &mut self,
+        now: i64,
+        mut active: ActiveShips,
         starts: Option<&BTreeMap<SessionId, (i64, Vec3, bool)>>,
     ) {
         // a ship that is out of the sphere of the station it undocked from is no longer spared by it
@@ -46,10 +81,6 @@ impl Scene {
                 (*session, (pilot.protected_until, pilot.leaving_station), &mut pilot.ship)
             })
             .collect();
-        let mut active: BTreeSet<SessionId> = match only {
-            Some(session) => [session].into_iter().collect(),
-            None => ships.iter().map(|(session, _, _)| *session).collect(),
-        };
         if !ships.iter().any(|(session, _, _)| active.contains(session)) {
             return;
         }
@@ -491,12 +522,12 @@ pub(super) fn bump_ship_body_swept(
 }
 
 // ponytail: one swept impact per ship per settlement; iterate events further if multi-contact ticks appear in play.
-pub(super) fn resolve_swept_collisions(
+fn resolve_swept_collisions(
     ships: &mut [(SessionId, Spare, &mut Ship)],
     (bodies, body_index): (&[crate::world::Body], &CollisionIndex),
     starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     now: i64,
-    active: &mut BTreeSet<SessionId>,
+    active: &mut ActiveShips,
     bumped: &mut BTreeSet<SessionId>,
 ) {
     // In a stationary scene or a second settlement at the same time, no path can hit anything.
@@ -608,4 +639,108 @@ pub(super) fn settle_bumped_ship(ship: &mut Ship) {
         0.0
     };
     ship.course = Course::Goto;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::tests::{NOON, spec, system};
+    use std::time::{Duration, Instant};
+
+    fn make_scene(count: usize) -> Scene {
+        let mut scene = Scene::new(system());
+        for i in 0..count {
+            let mut hull = spec();
+            hull.ship_id += i as i64;
+            hull.character_id += i as i64;
+            scene.enter_in_space(i as u64 + 1, hull, [5_000.0 * i as f64, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
+            scene.bind(i as u64 + 1, NOON);
+        }
+        scene.backlog.clear();
+        scene
+    }
+
+    fn assert_same(a: &Scene, b: &Scene) {
+        assert_eq!(a.backlog, b.backlog);
+        for (session, pilot) in &a.pilots {
+            assert_eq!(pilot.ship, b.pilots[session].ship);
+            assert_eq!(pilot.sees, b.pilots[session].sees);
+        }
+    }
+
+    #[test]
+    fn tick_perf_full_collision_scope_matches_explicit_membership() {
+        // Compare the exact same full solver against its previous membership semantics.
+        for swept in [false, true] {
+            let (mut candidate, mut baseline) = (make_scene(4), make_scene(4));
+            let now = if swept { NOON + TICKS_PER_SECOND } else { NOON };
+            let mut starts = BTreeMap::new();
+            for scene in [&mut candidate, &mut baseline] {
+                for (session, start, end, velocity) in [
+                    (1, -200.0, if swept { 100.0 } else { 0.0 }, 300.0),
+                    (2, 0.0, if swept { 0.0 } else { 1.0 }, 0.0),
+                    (3, 200.0, if swept { 200.0 } else { -25.0 }, 0.0),
+                    (4, 1_000_000.0 - 1_300.0, 1_000_000.0 - 500.0, 800.0),
+                ] {
+                    let pilot = scene.pilots.get_mut(&session).unwrap();
+                    pilot.settled_at = now;
+                    pilot.protected_until = 0;
+                    pilot.ship.position = Vec3::new(end, 0.0, 0.0);
+                    pilot.ship.velocity = Vec3::new(velocity, 0.0, 0.0);
+                    starts.insert(session, (NOON, Vec3::new(start, 0.0, 0.0), false));
+                }
+            }
+            let explicit = ActiveShips(Some(baseline.pilots.keys().copied().collect()));
+            let starts = swept.then_some(&starts);
+            baseline.resolve_collisions_with_active(now, explicit, starts);
+            candidate.resolve_collisions(now, None, starts);
+            assert!(!baseline.backlog.is_empty(), "the fixture must exercise real contacts");
+            assert_same(&candidate, &baseline);
+        }
+
+        // A local settlement cannot activate an unrelated, overlapping pair, but
+        // a collision with an active ship still propagates through the contact chain.
+        let mut local = make_scene(5);
+        for (session, x) in [(1, 0.0), (2, 80.0), (3, 175.0), (4, 5000.0), (5, 5001.0)] {
+            local.pilots.get_mut(&session).unwrap().ship.position = Vec3::new(x, 0.0, 0.0);
+        }
+        local.resolve_collisions(NOON, Some(1), None);
+        assert_ne!(local.pilots[&2].ship.position.x, 80.0);
+        assert_ne!(local.pilots[&3].ship.position.x, 175.0);
+        assert_eq!(local.pilots[&4].ship.position.x, 5000.0);
+        assert_eq!(local.pilots[&5].ship.position.x, 5001.0);
+
+        // The full-set allocation is removed on every ordinary pass. Time the
+        // complete collision pass with the same stationary scene, alternating AB/BA.
+        for count in [1, 16, 64] {
+            let (mut candidate, mut baseline) = (make_scene(count), make_scene(count));
+            let mut candidate_times = Vec::new();
+            let mut baseline_times = Vec::new();
+            for round in 0..6 {
+                let mut measure = |scene: &mut Scene, compact: bool| {
+                    let start = Instant::now();
+                    for _ in 0..100 {
+                        if compact {
+                            scene.resolve_collisions(NOON, None, None);
+                        } else {
+                            let explicit = ActiveShips(Some(scene.pilots.keys().copied().collect()));
+                            scene.resolve_collisions_with_active(NOON, explicit, None);
+                        }
+                    }
+                    if compact { candidate_times.push(start.elapsed()); }
+                    else { baseline_times.push(start.elapsed()); }
+                };
+                if round % 2 == 0 {
+                    measure(&mut baseline, false);
+                    measure(&mut candidate, true);
+                } else {
+                    measure(&mut candidate, true);
+                    measure(&mut baseline, false);
+                }
+                assert_same(&candidate, &baseline);
+            }
+            let sum = |values: Vec<Duration>| values.into_iter().sum::<Duration>();
+            eprintln!("Full collision scope {count} pilots: compact {:?}, explicit {:?}", sum(candidate_times), sum(baseline_times));
+        }
+    }
 }

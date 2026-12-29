@@ -49,8 +49,26 @@ pub(super) struct CollisionIndex {
     order: Vec<usize>,
 }
 
+/// The cached celestial tree only exposes queries: its leaves never need refitting.
+#[derive(Debug, Default)]
+pub(super) struct StaticCollisionIndex(CollisionIndex);
+
+impl StaticCollisionIndex {
+    pub(super) fn new(bounds: impl ExactSizeIterator<Item = Bounds>) -> Self {
+        Self(CollisionIndex::build::<false>(bounds))
+    }
+
+    pub(super) fn candidates(&self, bounds: Bounds, start: usize, hits: &mut Vec<usize>) {
+        self.0.candidates(bounds, start, hits);
+    }
+}
+
 impl CollisionIndex {
     pub(super) fn new(bounds: impl ExactSizeIterator<Item = Bounds>) -> Self {
+        Self::build::<true>(bounds)
+    }
+
+    fn build<const REVERSE: bool>(bounds: impl ExactSizeIterator<Item = Bounds>) -> Self {
         let count = bounds.len();
         let leaves = count.next_power_of_two();
         let mut nodes = vec![Bounds::EMPTY; 2 * leaves];
@@ -72,10 +90,12 @@ impl CollisionIndex {
                 .total_cmp(&nodes[b].lo[primary])
                 .then_with(|| nodes[a].lo[secondary].total_cmp(&nodes[b].lo[secondary]))
         });
-        let mut slots = vec![0; count];
+        let mut slots = if REVERSE { vec![0; count] } else { Vec::new() };
         for (i, &original) in order.iter().enumerate() {
             nodes[leaves + i] = nodes[original];
-            slots[original] = leaves + i;
+            if REVERSE {
+                slots[original] = leaves + i;
+            }
         }
         nodes[0] = Bounds::EMPTY;
         for i in (1..leaves).rev() {
@@ -222,6 +242,38 @@ mod tests {
         for (a, b) in candidate.nodes.iter().zip(&baseline.nodes) {
             assert_eq!(a.lo.map(f64::to_bits), b.lo.map(f64::to_bits));
             assert_eq!(a.hi.map(f64::to_bits), b.hi.map(f64::to_bits));
+        }
+    }
+
+    #[test]
+    fn static_bvh_has_no_reverse_slots_and_preserves_query_order() {
+        for count in [0, 1, 2, 3, 15, 16, 17, 56, 64, 65, 512, 513] {
+            let bounds: Vec<_> = (0..count)
+                .map(|i| {
+                    if i % 11 == 10 {
+                        Bounds::EMPTY
+                    } else {
+                        Bounds::sphere(Vec3::new((i % 19) as f64 * 16.0, (i % 13) as f64, 0.0), 8.0)
+                    }
+                })
+                .collect();
+            let dynamic = CollisionIndex::new(bounds.iter().copied());
+            let static_index = StaticCollisionIndex::new(bounds.iter().copied());
+            assert_eq!(static_index.0.slots.capacity(), 0);
+            assert_eq!(static_index.0.order, dynamic.order);
+            assert_eq!(static_index.0.nodes.len(), dynamic.nodes.len());
+            for (a, b) in static_index.0.nodes.iter().zip(&dynamic.nodes) {
+                assert_eq!(a.lo.map(f64::to_bits), b.lo.map(f64::to_bits));
+                assert_eq!(a.hi.map(f64::to_bits), b.hi.map(f64::to_bits));
+            }
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for (i, bound) in bounds.iter().copied().enumerate() {
+                for start in [0, i + 1] {
+                    dynamic.candidates(bound, start, &mut a);
+                    static_index.candidates(bound, start, &mut b);
+                    assert_eq!(a, b);
+                }
+            }
         }
     }
 

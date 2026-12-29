@@ -1149,7 +1149,7 @@ pub(crate) struct AbyssalRewardCacheReceipt {
 #[derive(Debug)]
 pub struct Scene {
     system: Arc<SolarSystem>,
-    collision_bodies: (std::sync::Weak<SolarSystem>, collision_index::CollisionIndex),
+    collision_bodies: (std::sync::Weak<SolarSystem>, collision_index::StaticCollisionIndex),
     pub(crate) pilots: pilots::Pilots,
     pub(crate) tournament: tournament::TournamentTracker,
     pub(crate) tournament_metrics: tournament_metrics::DamageLedger,

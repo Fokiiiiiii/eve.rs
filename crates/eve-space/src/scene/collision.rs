@@ -1,4 +1,4 @@
-use super::collision_index::{Bounds, Candidates, CollisionIndex};
+use super::collision_index::{Bounds, Candidates, CollisionIndex, StaticCollisionIndex};
 use super::*;
 
 /// Until when the protection spares a ship from every station, and the station it is still leaving (a ship that undocked: `leaving_station`).
@@ -89,7 +89,7 @@ impl Scene {
         if !self.collision_bodies.0.ptr_eq(&system_key) {
             self.collision_bodies = (
                 system_key,
-                CollisionIndex::new(
+                StaticCollisionIndex::new(
                     system.bodies.iter().map(|body| Bounds::path(body.position, body.position, body.radius)),
                 ),
             );
@@ -527,7 +527,7 @@ pub(super) fn bump_ship_body_swept(
 // ponytail: one swept impact per ship per settlement; iterate events further if multi-contact ticks appear in play.
 fn resolve_swept_collisions(
     ships: &mut [(SessionId, Spare, &mut Ship)],
-    (bodies, body_index): (&[crate::world::Body], &CollisionIndex),
+    (bodies, body_index): (&[crate::world::Body], &StaticCollisionIndex),
     starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     now: i64,
     active: &mut ActiveShips,

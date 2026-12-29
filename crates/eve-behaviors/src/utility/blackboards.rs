@@ -5,9 +5,10 @@ pub use crate::env::ResponseThresholds;
 use crate::tree::TaskCtx;
 use crate::value::Value;
 
-/// Dense, sorted integer ID sets can be checked by a linear merge without allocating a second set.
-fn all_detected_ids_present(existing: &[Value], detected: &[Value]) -> bool {
-    if existing.len() >= 128
+/// The sorted-integer fast path is restricted to large, dense lists.
+#[inline]
+fn dense_sorted_int_ids(existing: &[Value], detected: &[Value]) -> bool {
+    existing.len() >= 128
         && detected.len() >= existing.len() / 4
         && detected
             .windows(2)
@@ -15,7 +16,11 @@ fn all_detected_ids_present(existing: &[Value], detected: &[Value]) -> bool {
         && existing
             .windows(2)
             .all(|pair| matches!((&pair[0], &pair[1]), (Value::Int(a), Value::Int(b)) if a <= b))
-    {
+}
+
+/// Dense, sorted integer ID sets can be checked by a linear merge without allocating a second set.
+fn all_detected_ids_present(existing: &[Value], detected: &[Value]) -> bool {
+    if dense_sorted_int_ids(existing, detected) {
         let mut at = 0;
         for value in detected {
             let Value::Int(wanted) = value else { unreachable!("validated integer list") };
@@ -32,6 +37,40 @@ fn all_detected_ids_present(existing: &[Value], detected: &[Value]) -> bool {
     detected.iter().all(|id| existing.contains(id))
 }
 
+/// Only entered after detecting a change, keeping the frequent unchanged path separate.
+#[inline(never)]
+fn append_missing_ids(current: &mut Value, detected: &[Value]) {
+    let Value::Set(existing) = current else { unreachable!("existing set") };
+    if dense_sorted_int_ids(existing, detected) {
+        let original_len = existing.len();
+        let mut at = 0;
+        for value in detected {
+            let Value::Int(wanted) = value else { unreachable!("validated integer list") };
+            while at < original_len && matches!(existing.get(at), Some(Value::Int(id)) if id < wanted) {
+                at += 1;
+            }
+            if at == original_len || existing.get(at) != Some(value) {
+                // Keep the original authored order; even a smaller new ID is appended.
+                existing.push(Value::Int(*wanted));
+            }
+        }
+        return;
+    }
+    for id in detected {
+        current.set_add(id.clone());
+    }
+}
+
+/// Returns whether the current set should be sent again, including the legacy strict-equality rule.
+fn update_existing_ids(current: &mut Value, detected: &[Value]) -> bool {
+    let Value::Set(existing) = current else { unreachable!("existing set") };
+    if all_detected_ids_present(existing, detected) {
+        return false;
+    }
+    append_missing_ids(current, detected);
+    true
+}
+
 /// `update_blackboard_set_if_changed`: adds ids to the set on a channel and tells the channel, unless they were all in it already. The set on the
 /// channel is one object that every reader shares, so it is changed in place before it is sent again.
 pub fn update_blackboard_set_if_changed(
@@ -43,15 +82,8 @@ pub fn update_blackboard_set_if_changed(
     let update = t.with_channel(address, |channel| match channel.last_value_mut() {
         None | Some(Value::None) => initial_set(),
         Some(current @ Value::Set(_)) => {
-            let Value::Set(existing) = current else { unreachable!() };
-            if all_detected_ids_present(existing, detected_ids) {
-                return None;
-            }
             // The last stored set grows before the new message is sent, just as it did before.
-            for id in detected_ids {
-                current.set_add(id.clone());
-            }
-            Some(current.clone())
+            update_existing_ids(current, detected_ids).then(|| current.clone())
         }
         Some(_) => Some(Value::Set(Vec::new())),
     });
@@ -134,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn sorted_id_membership_matches_strict_linear_checks_for_dense_and_fallback_inputs() {
+    fn sorted_id_merge_matches_linear_updates_for_dense_and_fallback_inputs() {
         let sorted: Vec<_> = (0..512).map(Value::Int).collect();
         let mut unsorted = sorted.clone();
         unsorted.swap(0, 511);
@@ -148,8 +180,10 @@ mod tests {
         reversed.reverse();
         let mut typed = sorted.clone();
         typed[1] = Value::Bool(true);
+        let below: Vec<_> = (-1..512).map(Value::Int).collect();
+        let even: Vec<_> = (0..512).map(|id| Value::Int(id * 2)).collect();
 
-        for existing in [&sorted, &unsorted, &mixed, &duplicate] {
+        for existing in [&sorted, &unsorted, &mixed, &duplicate, &even] {
             for detected in [
                 &sorted[..],
                 &sorted[0..128],
@@ -159,11 +193,19 @@ mod tests {
                 &reversed[..],
                 &typed[..],
                 &duplicate[..],
+                &below[..],
+                &even[..],
             ] {
-                assert_eq!(
-                    all_detected_ids_present(existing, detected),
-                    detected.iter().all(|id| existing.contains(id))
-                );
+                let expected_changed = !detected.iter().all(|id| existing.contains(id));
+                let mut expected = Value::Set(existing.clone());
+                if expected_changed {
+                    for id in detected {
+                        expected.set_add(id.clone());
+                    }
+                }
+                let mut actual = Value::Set(existing.clone());
+                assert_eq!(update_existing_ids(&mut actual, detected), expected_changed);
+                assert_eq!(actual, expected, "merge preserves original and newly appended order");
             }
         }
 

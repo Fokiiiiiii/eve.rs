@@ -153,10 +153,14 @@ impl Address {
 
     /// An address from a `Value` tuple `(scope type name, channel name)`.
     pub fn from_value(value: &Value) -> Option<Address> {
+        let (scope_type, name) = Self::parts(value)?;
+        Some(Address::new(scope_type, name))
+    }
+
+    /// The borrowed address for lookups that do not need an owned channel name.
+    pub(crate) fn parts(value: &Value) -> Option<(ScopeType, &str)> {
         match value.items()? {
-            [Value::Str(scope), Value::Str(name)] => {
-                Some(Address { scope_type: ScopeType::from_name(scope)?, name: name.clone() })
-            }
+            [Value::Str(scope), Value::Str(name)] => Some((ScopeType::from_name(scope)?, name)),
             _ => None,
         }
     }

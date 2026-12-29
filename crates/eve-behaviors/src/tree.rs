@@ -1130,9 +1130,34 @@ impl TaskCtx<'_, '_> {
     /// `self.GetLastBlackboardValue(self.attributes.<attribute>)`: the last value on the channel the attribute addresses (raises when the attribute is
     /// missing or is no address).
     pub fn value_at(&mut self, attribute: &str) -> Option<Value> {
-        let address = self.required_address(attribute)?;
-        let value = self.get_last_blackboard_value(&address);
+        let value = match self.read_addressed_value(attribute) {
+            Ok(value) => value,
+            Err(error) => {
+                self.raise(error);
+                return None;
+            }
+        };
         if self.faulted() { None } else { Some(value) }
+    }
+
+    fn read_addressed_value(&mut self, attribute: &str) -> Result<Value, BehaviorError> {
+        let slot = &self.cx.core.slots[self.id];
+        let value = slot
+            .attributes
+            .get(attribute)
+            .ok_or_else(|| BehaviorError::TaskAttributeMissing(attribute.to_string()))?;
+        let (scope_type, name) = Address::parts(value).ok_or_else(|| {
+            BehaviorError::Authoring(format!(
+                "attribute {attribute} of {} is not a blackboard address",
+                slot.type_name
+            ))
+        })?;
+        let id = self
+            .cx
+            .ctx
+            .id_for_scope(scope_type)
+            .ok_or(BehaviorError::BlackboardContextIdNotInBehaviorContext(scope_type))?;
+        Ok(self.cx.shared.blackboards.message_channel(Scope { scope_type, id }, name)?.last_message_value())
     }
 
     /// A value the task uses as an id (an item, a ball, a group): what a blackboard holds where the client passes it on to the server. Anything that
@@ -1917,6 +1942,55 @@ pub(crate) mod tests {
         rig.tick().unwrap();
         assert!(rig.tree.has_reset_request(), "the request waits");
         assert_eq!(rig.tree.status_of(blocker), Status::Blocking, "and nothing was cleaned up");
+    }
+
+    #[test]
+    fn value_at_borrows_address_and_preserves_lookup_creation_and_errors() {
+        use crate::blackboards::item_scope;
+        let mut rig = Rig::new();
+        let id = rig.leaf("reader", Status::Success, 0);
+        let mut cx = Cx {
+            core: &mut rig.tree.core,
+            ctx: &mut rig.ctx,
+            shared: &mut rig.shared,
+            world: &mut rig.world,
+        };
+        let mut t = TaskCtx { cx: &mut cx, id };
+        t.set_attribute("address", Address::new(ScopeType::Item, "stored").to_value());
+        t.set_attribute("empty", Value::List(vec![Value::from("item"), Value::from("empty")]));
+        t.set_attribute("fresh", Address::new(ScopeType::Item, "fresh").to_value());
+        t.set_attribute("invalid", Value::None);
+        t.set_attribute("noScope", Address::new(ScopeType::Dungeon, "never").to_value());
+
+        let board = t.cx.shared.blackboards.get_blackboard(item_scope(1)).unwrap();
+        let original = Value::List(vec![Value::Int(7)]);
+        board.send_message("stored", 1, original.clone());
+        assert_eq!(t.value_at("address"), Some(original.clone()));
+        let Some(Value::List(mut received)) = t.value_at("address") else { panic!("value not read") };
+        received.push(Value::Int(8));
+        assert_eq!(t.value_at("address"), Some(original));
+        assert_eq!(t.value_at("empty"), Some(Value::None));
+        let board = t.cx.shared.blackboards.blackboard(&item_scope(1)).unwrap();
+        assert!(board.has_channel("empty"));
+
+        assert!(t.value_at("missing").is_none());
+        assert!(t.value_at("fresh").is_none(), "a preceding fault still suppresses the value");
+        let board = t.cx.shared.blackboards.blackboard(&item_scope(1)).unwrap();
+        assert!(board.has_channel("fresh"), "lookup creation still occurs with a preceding fault");
+        assert_eq!(t.cx.core.fault.take(), Some(BehaviorError::TaskAttributeMissing("missing".to_string())));
+        assert!(t.value_at("invalid").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::Authoring("attribute invalid of Leaf is not a blackboard address".to_string()))
+        );
+        assert!(t.value_at("noScope").is_none());
+        assert_eq!(
+            t.cx.core.fault.take(),
+            Some(BehaviorError::BlackboardContextIdNotInBehaviorContext(ScopeType::Dungeon))
+        );
+        t.cx.shared.blackboards.remove_blackboard(item_scope(1));
+        assert!(t.value_at("address").is_none());
+        assert_eq!(t.cx.core.fault.take(), Some(BehaviorError::BlackboardDeleted));
     }
 
     #[test]

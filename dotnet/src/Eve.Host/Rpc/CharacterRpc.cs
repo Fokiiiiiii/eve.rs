@@ -37,15 +37,14 @@ namespace Eve.Host;
 
 internal sealed partial class CharacterServicesComposition
 {
+    private HomeStationResolver CreateHomeStationResolver() => new(
+        (characterId, token) => characters.GetAsync(characterId, token), stations, catalog,
+        ReadHomeStationStructureAsync, ReadHomeStationOfficeLocationsAsync);
+
     /// <summary>Skills, the character manager, and the online status of characters.</summary>
     private IReadOnlyList<IService> CharacterRpc()
     {
-        var homeStations = new Eve.Services.CharacterInfo.HomeStationResolver(
-            (characterId, token) => characters.GetAsync(characterId, token),
-            stations,
-            catalog,
-            ReadHomeStationStructureAsync,
-            ReadHomeStationOfficeLocationsAsync);
+        var homeStations = CreateHomeStationResolver();
         if (spaceSessions is { } space)
             space.ResolvePodHomeAsync = async (character, token) =>
                 await homeStations.ResolveHomeAsync(character, token) is { } location

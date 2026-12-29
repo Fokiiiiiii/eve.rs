@@ -35,6 +35,8 @@ pub const BATTERY_PLACED: u8 = 169;
 pub const BATTERY_TARGET: u8 = 170;
 /// The answer to `BATTERY_TARGET`: pending flag and the targets the battery holds.
 pub const BATTERY_TARGETS: u8 = 171;
+pub const SENTRY_SHOT_REQUEST: u8 = 172;
+pub const SENTRY_SHOT_AUTHORIZATION: u8 = 173;
 /// Starts (`on`) or stops a battery's fire at a target it holds (protocol 104). Answered by `BATTERY_FIRED` under the request id.
 pub const BATTERY_FIRE: u8 = 190;
 /// The answer to `BATTERY_FIRE`: `reason` is empty when accepted, `active` says the battery fires, `target` is what it fires at (0 for none).

@@ -48,6 +48,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             throw new InvalidOperationException("The planet launch placement handler is already registered.");
         scheduler.Register(LaunchPlacementJobKind, PlaceLaunchCanJobAsync);
         RegisterOrbitalJobs(scheduler);
+        scheduler.Register(OfficeCombatDeadlineJob, CompleteOfficeCombatDeadlineAsync);
+        scheduler.Register(OfficeCombatProjectionJob, PresentOfficeCombatAsync);
     }
 
     /// <summary><c>MachoBindObject(planetID, (method, args, kwargs))</c>: binds the planet, then makes the nested call.</summary>
@@ -560,7 +562,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         }
         if (officeOwner is { } officeOwnerId)
         {
-            try { PlaceOffice(planetId, body, officeOwnerId); }
+            try { await PlaceOfficeAsync(planetId, body, officeOwnerId, cancellationToken); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
         if (hadPins || hasPins)

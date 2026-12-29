@@ -3,6 +3,7 @@ using Eve.Market;
 using Eve.Marshal;
 using Eve.Sde;
 using Eve.Structures;
+using Npgsql;
 
 namespace Eve.Host;
 
@@ -46,6 +47,10 @@ public sealed class PersistenceMarketStructureDirectory(
         if (structureId <= 0) return null;
         return MarketAt(structureId, await structures.GetAsync(structureId,cancellationToken));
     }
+
+    public async ValueTask<bool> LockForOrderAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long structureId, CancellationToken cancellationToken) =>
+        MarketAt(structureId, await structures.GetAsync(connection, transaction, structureId, forUpdate: true, cancellationToken)) is not null;
 
     private MarketStructure? MarketAt(long structureId, StructureRecord? record)
     {

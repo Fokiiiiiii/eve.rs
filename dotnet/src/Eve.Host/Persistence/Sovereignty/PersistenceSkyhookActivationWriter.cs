@@ -44,6 +44,7 @@ public sealed class PersistenceSkyhookActivationWriter(
     SemaphoreSlim? sharedWriteGate = null)
 {
     private readonly SemaphoreSlim _gate = sharedWriteGate ?? new(1, 1);
+    internal Func<SkyhookResourceSnapshot, JsonObject, JsonObject, CancellationToken, Task>? CommitProjectionAsync { get; init; }
 
     public async ValueTask<Eve.Services.Core.SkyhookResourceSnapshot?> PersistAsync(
         Eve.Services.ServiceCall call,
@@ -79,12 +80,15 @@ public sealed class PersistenceSkyhookActivationWriter(
             updatedRow["productionActive"] = active;
             var version = Guid.NewGuid().ToString("N");
             updatedRow["resourceVersion"] = version;
-            var result = write("sovereignty", path, updatedRow);
-            if (!result.Success)
-                throw new InvalidOperationException($"Could not persist Skyhook activation for {expected.SkyhookId}: {result.ErrorMsg}");
-
-            // Finish the one-row commit after the cache mutation has been staged.
-            await flushTableAsync("sovereignty", CancellationToken.None);
+            if (CommitProjectionAsync is { } commit)
+                await commit(current, row, updatedRow, cancellationToken);
+            else
+            {
+                var result = write("sovereignty", path, updatedRow);
+                if (!result.Success)
+                    throw new InvalidOperationException($"Could not persist Skyhook activation for {expected.SkyhookId}: {result.ErrorMsg}");
+                await flushTableAsync("sovereignty", CancellationToken.None);
+            }
             var persisted = await readSkyhookAsync(expected.SkyhookId, CancellationToken.None);
             return persisted is { } readback &&
                 readback.CorporationId == expected.CorporationId &&

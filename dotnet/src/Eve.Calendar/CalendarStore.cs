@@ -63,6 +63,8 @@ public sealed record CalendarResponse(long EventId, long CharacterId, short Stat
 
 public sealed record ControlTowerFuelEventChange(long EventId, long CorporationId, long? OldDateTime, long? NewDateTime);
 
+public sealed record MoonCalendarChange(long EventId, long? OldDateTime, long? NewDateTime);
+
 public sealed record CalendarEventInput(
     long OwnerId,
     long CreatorId,
@@ -113,10 +115,10 @@ public sealed class CalendarStore : ICalendarStore
     private readonly NpgsqlDataSource _source;
     private readonly string _schema;
 
-    public CalendarStore(NpgsqlDataSource source)
+    public CalendarStore(NpgsqlDataSource source, string schema = DefaultSchema)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
-        _schema = DefaultSchema;
+        _schema = schema;
     }
 
     public static IReadOnlyList<Migration> MigrationSet() =>
@@ -170,6 +172,51 @@ public sealed class CalendarStore : ICalendarStore
             """), ct, corporationId, CalendarTags.Corporation, deadline, PosFuelEventTitle,
             $"The fuel reserves for {towerName} cannot pay for another cycle at this time.", modified, PosFuelAutoEventType, towerId);
         return new((long)saved!, corporationId, oldDate, deadline);
+    }
+
+    public const int MoonExtractionAutoEventType = 2;
+    public const string MoonExtractionEventTitle = "Moon extraction arrival";
+
+    public async Task<(long EventId, MoonCalendarChange? Change)> SetMoonExtractionEventAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, long extractionId, long corporationId, long? date, long modified, CancellationToken token)
+    {
+        long eventId = 0;
+        long? oldDate = null;
+        bool deleted = false;
+        await using (var command = Sql.Command(connection, transaction, Q("""
+            SELECT event_id, event_date_time, is_deleted FROM {schema}.events
+            WHERE moon_extraction_id = $1 FOR UPDATE
+            """), extractionId))
+        await using (var reader = await command.ExecuteReaderAsync(token))
+        {
+            if (await reader.ReadAsync(token))
+            {
+                eventId = reader.GetInt64(0);
+                oldDate = reader.GetInt64(1);
+                deleted = reader.GetBoolean(2);
+            }
+        }
+        if (deleted || oldDate == date)
+            return (eventId, null);
+        if (date is null)
+        {
+            await Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.events SET is_deleted = true, date_modified = $2 WHERE event_id = $1"),
+                token, eventId, modified);
+            return (eventId, new(eventId, oldDate, null));
+        }
+        if (eventId > 0)
+        {
+            await Sql.ExecuteAsync(connection, transaction, Q("UPDATE {schema}.events SET event_date_time = $2, date_modified = $3 WHERE event_id = $1"),
+                token, eventId, date, modified);
+        }
+        else
+        {
+            eventId = (long)(await Sql.ScalarAsync(connection, transaction, Q("""
+                INSERT INTO {schema}.events (owner_id, creator_id, tag, event_date_time, title, event_text, date_modified, auto_event_type, moon_extraction_id)
+                VALUES ($1, $1, $2, $3, $4, '', $5, $6, $7) RETURNING event_id
+                """), token, corporationId, CalendarTags.Corporation, date, MoonExtractionEventTitle, modified, MoonExtractionAutoEventType, extractionId))!;
+        }
+        return (eventId, new(eventId, oldDate, date));
     }
 
     public async Task<IReadOnlyList<CalendarEvent>> ListMonthAsync(

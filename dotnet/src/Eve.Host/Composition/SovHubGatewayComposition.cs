@@ -25,21 +25,20 @@ internal sealed partial class CharacterServicesComposition
                     return;
                 foreach (var change in changes)
                     ShipNotifications.SendItemChange(session, change, item => StructureFuelBayNotifications.RowOf(item, dogma));
-            }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId), foundations.Events);
+            }, PublishSovHubChange, systemId => mercenaryDens?.WorkforceBySkyhook(systemId), foundations.Events)
+        {
+            AnnounceWorkforce = PublishSovWorkforceChange,
+            ReadDens = () => mercenaryDens?.WorkforceDens ?? [],
+            MayManageAsync = async (connection, transaction, character, corporation, token) =>
+                await corporations.GetForUpdateAsync(connection, transaction, corporation, token) is { IsNpc: false, Deleted: false } owner &&
+                await corporations.HasLockedRoleAsync(connection, transaction, owner, character, CorporationRoles.Director, token),
+        };
         skyhookAccounting = persistence;
         if (definitions.Count != 0)
         {
             await persistence.InitializeFuelAccountingAsync();
             sovWriteOperations.HubGateway = persistence;
             sovereigntyReadModel.HubGateway = persistence;
-        }
-        if (mercenaryDens is { } dens)
-        {
-            dens.WorkforceChanged = systemId =>
-            {
-                if (persistence.ReadSystem(systemId) is { } state)
-                    PublishSovHubChange(0, SovHubAction.ReadResources, state);
-            };
         }
         if (cosmicSites is not null && stargateGraph is { } gates)
         {
@@ -58,6 +57,17 @@ internal sealed partial class CharacterServicesComposition
                     .Where(row => row.Value <= Eve.Services.Space.Sites.SovUpgradeSites.DetectorMaxJumps && cosmicSites.BandOf(row.Key) == "nullsec").Select(row => row.Key).Order()],
                 system => solarSystems.Get(system) is { } place ? pirateRegions?.PirateOfRegion(place.RegionId) : null);
         }
+        if (skyhooks is not null)
+        {
+            if (mailCache.Read("sovereignty", "/skyhooks").Data is not System.Text.Json.Nodes.JsonObject)
+            {
+                if (!mailCache.Write("sovereignty", "/skyhooks", new System.Text.Json.Nodes.JsonObject()).Success)
+                    throw new InvalidOperationException("Could not initialize the sovereignty Skyhook projection.");
+                await mailCache.FlushTableAndWaitAsync("sovereignty");
+            }
+            await skyhooks.StartAsync();
+        }
+        await sovWriteOperations.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
         return new SovHubGateway(definitions, persistence.ExecuteAsync,
             (account, character) => characterSessions.Of(character) is { } session && session.UserId == account &&
                 Eve.Services.GameMasterRoles.Has(session, Eve.Services.GameMasterRoles.Programmer),
@@ -86,6 +96,23 @@ internal sealed partial class CharacterServicesComposition
         return ship;
     }
 
+    private void PublishSovWorkforceChange(long character, SovHubView hub, SovWorkforce before, SovWorkforce after,
+        bool configured, bool stateChanged)
+    {
+        var recipients = characterSessions.All().Where(session => !session.IsClosed &&
+                (session.CharacterId == character || hub.AllianceId > 0 && session.GetInt("allianceid") == hub.AllianceId))
+            .Select(session => session.CharacterId).OfType<long>().Distinct();
+        var configuration = configured ? SovHubGateway.WorkforceNotice(hub, before, after, false) : null;
+        var state = stateChanged ? SovHubGateway.WorkforceNotice(hub, before, after, true) : null;
+        foreach (var id in recipients)
+        {
+            if (configuration is not null)
+                notices.Publish(SovHubGateway.WorkforceConfiguredNotice, configuration, character: id);
+            if (state is not null)
+                notices.Publish(SovHubGateway.WorkforceStateChangedNotice, state, character: id);
+        }
+    }
+
     private void PublishSovHubChange(long character, SovHubAction action, SovHubView state)
     {
         var recipients = new HashSet<long>();
@@ -94,13 +121,13 @@ internal sealed partial class CharacterServicesComposition
                 (state.CorporationId > 0 && session.GetInt("corpid") == state.CorporationId ||
                  state.AllianceId > 0 && session.GetInt("allianceid") == state.AllianceId))
                 recipients.Add(id);
-        if (action == SovHubAction.Configure)
+        if (action is SovHubAction.Configure or SovHubAction.Uninstall)
             recipients.Add(character);
         var payload = SovHubGateway.Upgrades(state);
         var resources = SovHubGateway.ResourcesNotice(state);
         foreach (var id in recipients)
         {
-            if (action == SovHubAction.Configure)
+            if (action is SovHubAction.Configure or SovHubAction.Uninstall)
                 notices.Publish(SovHubGateway.ConfiguredNotice, payload, character: id);
             notices.Publish(SovHubGateway.SimulatedNotice, payload, character: id);
             notices.Publish(SovHubGateway.ResourcesSimulatedNotice, resources, character: id);

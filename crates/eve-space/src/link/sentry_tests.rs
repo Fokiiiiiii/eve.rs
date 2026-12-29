@@ -50,6 +50,29 @@ fn sentry_frames_roundtrip_under_their_kinds_at_the_current_protocol() {
 }
 
 #[test]
+fn sentry_round_authorization_follows_the_host_wire_layout() {
+    let mut payload = vec![173];
+    payload.extend_from_slice(&16_u64.to_le_bytes());
+    payload.extend_from_slice(&21_i64.to_le_bytes());
+    payload.extend_from_slice(&30_000_001_i32.to_le_bytes());
+    payload.extend_from_slice(&230_i32.to_le_bytes());
+    for damage in [10.0_f64, 20.0, 30.0, 40.0] {
+        payload.extend_from_slice(&damage.to_le_bytes());
+    }
+    let message = Message::decode(&payload).expect("the host payload decodes");
+    assert_eq!(
+        message,
+        Message::SentryShotAuthorization {
+            request_id: 16,
+            battery_id: 21,
+            solar_system_id: 30_000_001,
+            charge_type_id: 230,
+            damage: [10.0, 20.0, 30.0, 40.0],
+        }
+    );
+}
+
+#[test]
 fn legacy_sentry_damage_remains_decodable() {
     let mut frame = battery().encode();
     frame.truncate(frame.len() - 32);

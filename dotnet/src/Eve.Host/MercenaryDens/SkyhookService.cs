@@ -22,6 +22,8 @@ public sealed record SkyhookSources(
     internal SemaphoreSlim DeploymentGate { get; init; } = new(1, 1);
     internal SemaphoreSlim? SovereigntyGate { get; init; }
     internal Func<NpgsqlConnection, NpgsqlTransaction, Skyhook, Skyhook, long, CancellationToken, Task<Action>>? StageProductionAsync { get; init; }
+    internal Func<NpgsqlConnection, NpgsqlTransaction, Skyhook, long, CancellationToken, Task<Action?>>? StageStateAsync { get; init; }
+    internal Func<NpgsqlConnection, NpgsqlTransaction, Skyhook, long, SimPlaceWreck, CancellationToken, Task<Action>>? StageDestructionAsync { get; init; }
     public long OnliningMs { get; init; } = 1_800_000;
     public int ExitHour { get; init; } = SkyhookRules.DefaultExitHour;
     public IReadOnlyDictionary<long, SkyhookReagentDefinition> Reagents { get; init; } = new Dictionary<long, SkyhookReagentDefinition>();
@@ -149,10 +151,11 @@ public sealed partial class SkyhookService
     /// <summary>Writes the rows of the skyhooks that are online, in case the last write before a stop did not get through.</summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        foreach (var hook in _store.All.Where(hook => hook.Online))
+        foreach (var hook in _store.All)
         {
             await _sources.SaveRecordAsync(hook, false, cancellationToken);
-            await UpdateWindowAsync(hook, cancellationToken);
+            if (hook.Online)
+                await UpdateWindowAsync(hook, cancellationToken);
         }
     }
 
@@ -171,7 +174,8 @@ public sealed partial class SkyhookService
     {
         foreach (var id in _store.All.Where(hook => !ReferenceEquals(Advance(hook, _world.Now), hook)).Select(hook => hook.ItemId))
         {
-            if (await _store.ChangeAsync(id, hook => Advance(hook, _world.Now), cancellationToken: cancellationToken) is not { } changed)
+            var at = _world.Now;
+            if (await ChangeStateAsync(id, hook => Advance(hook, at), true, cancellationToken) is not { } changed)
                 continue;
             if (changed.Before.State != changed.After.State)
                 await TellStateAsync(changed.Before, changed.After, cancellationToken);
@@ -195,16 +199,52 @@ public sealed partial class SkyhookService
             return null;
         if (known.State == state)
             return false;
-        if (await _store.ChangeAsync(skyhookId, hook => hook with
+        if (await ChangeStateAsync(skyhookId, hook => hook with
             {
                 State = state, QuietSinceMs = now, AttackToldState = 0, DamageCheckpoint = null,
                 OnlineAtMs = state == OrbitalState.Offline ? now + _sources.OnliningMs : Math.Min(hook.OnlineAtMs, now),
                 TimerStartMs = state == OrbitalState.ArmorReinforce ? now : 0,
                 TimerEndMs = state == OrbitalState.ArmorReinforce ? SkyhookRules.ExitAt(now, hook.Settings?.ReinforceHour ?? _sources.ExitHour, roll) : 0,
-            }, cancellationToken: cancellationToken) is not { } changed)
+            }, false, cancellationToken) is not { } changed)
             return null;
         await TellStateAsync(changed.Before, changed.After, cancellationToken);
         return true;
+    }
+
+    private async Task<(Skyhook Before, Skyhook After)?> ChangeStateAsync(long id, Func<Skyhook, Skyhook> change,
+        bool naturalTransition, CancellationToken token)
+    {
+        if (_sources.StageStateAsync is not { } stage || _sources.SovereigntyGate is not { } gate)
+            return await _store.ChangeAsync(id, change, cancellationToken: token);
+
+        await gate.WaitAsync(token);
+        try
+        {
+            Skyhook? before = null;
+            Action? committed = null;
+            var changed = await _store.ChangeAsync(id, hook =>
+            {
+                before = hook;
+                return change(hook);
+            }, async (connection, transaction, after) =>
+            {
+                if (before is null || ReferenceEquals(before, after))
+                    return false;
+                if (before.Producing != after.Producing)
+                {
+                    var at = naturalTransition && !before.Online ? before.OnlineAtMs : _world.Now;
+                    committed = await stage(connection, transaction, after, at, token);
+                }
+                return true;
+            }, token);
+            if (changed is not null)
+                committed?.Invoke();
+            return changed;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private async Task HitAsync(SimStructureDamaged hit)
@@ -262,21 +302,53 @@ public sealed partial class SkyhookService
         }
     }
 
-    private async Task DestroyAsync(long skyhookId, long aggressorId)
+    internal async Task<bool> DestroyAsync(long skyhookId, long aggressorId, bool sovereigntyLocked = false,
+        CancellationToken cancellationToken = default)
     {
-        if (_store.Get(skyhookId) is not { } hook)
-            return;
+        var stage = _sources.StageDestructionAsync;
+        var gate = stage is not null && !sovereigntyLocked ? _sources.SovereigntyGate : null;
+        if (gate is not null)
+            await gate.WaitAsync(cancellationToken);
+
+        Skyhook hook;
         SimPlaceWreck? wreck = null;
         var removed = false;
-        await StructureDamagePersistence.RetryBoundaryAsync(skyhookId, async () =>
+        try
         {
-            removed = await _store.RemoveAsync(skyhookId, beforeCommit: async (connection, transaction) =>
+            if (_store.Get(skyhookId) is not { } current)
+                return false;
+            hook = current;
+            Action? committed = null;
+            await StructureDamagePersistence.RetryBoundaryAsync(skyhookId, async () =>
             {
-                wreck = await _world.StoreSkyhookWreckAsync(connection, transaction, hook, aggressorId);
-            });
-        }, _world.Log);
+                removed = await _store.RemoveAsync(skyhookId, beforeCommit: async (connection, transaction) =>
+                {
+                    wreck = await _world.StoreSkyhookWreckAsync(connection, transaction, current, aggressorId);
+                    if (stage is not null)
+                        committed = await stage(connection, transaction, current, aggressorId, wreck, cancellationToken);
+                });
+            }, _world.Log);
+            if (removed)
+                committed?.Invoke();
+        }
+        finally
+        {
+            gate?.Release();
+        }
         if (!removed)
-            return;
+            return false;
+
+        if (stage is null && wreck is not null)
+        {
+            await StructureDamagePersistence.RetryBoundaryAsync(skyhookId,
+                () => _sources.SaveRecordAsync(hook, true, CancellationToken.None), _world.Log);
+            await FinishDestructionAsync(hook, aggressorId, wreck);
+        }
+        return true;
+    }
+
+    internal async Task FinishDestructionAsync(Skyhook hook, long aggressorId, SimPlaceWreck? wreck)
+    {
         if (hook.Silo is { } silo)
         {
             _parents.TryRemove(silo.ItemId, out _);
@@ -284,13 +356,12 @@ public sealed partial class SkyhookService
             _world.Sim.RemoveStructure(silo.ItemId);
             _sources.WindowChanged?.Invoke(hook, "Ended");
         }
-        _world.Sim.RemoveStructure(skyhookId);
+        _world.Sim.RemoveStructure(hook.ItemId);
         if (wreck is not null)
             _world.Sim.PlaceWreck(wreck);
-        await StructureDamagePersistence.RetryBoundaryAsync(skyhookId,
-            () => _sources.SaveRecordAsync(hook, true, CancellationToken.None), _world.Log);
         _sources.SystemChanged?.Invoke(hook.SolarSystemId);
-        await NotifyAsync(hook, NoticeDestroyed, $"destroyed:{skyhookId}", []);
+        if (hook.PlanetId > 0 && hook.PlanetTypeId > 0)
+            await NotifyAsync(hook, NoticeDestroyed, $"destroyed:{hook.ItemId}", []);
         if (Destroyed is { } destroyed)
             await destroyed(hook, aggressorId);
     }

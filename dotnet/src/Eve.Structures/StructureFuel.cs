@@ -111,6 +111,7 @@ public enum ServiceOnlineOutcome
     NoStructure,
     UnknownService,
     NotEnoughFuel,
+    Disabled,
 }
 
 public enum StructureServiceModuleOutcome
@@ -120,6 +121,7 @@ public enum StructureServiceModuleOutcome
     NoStructure,
     UnknownService,
     NotEnoughFuel,
+    Disabled,
 }
 
 /// <summary>The durable fuel cycle of one fitted service module, which may provide several client services but is charged once per cycle.</summary>
@@ -258,6 +260,8 @@ public sealed class StructureFuel
         var record = await _store.GetAsync(connection, transaction, structureId, true, cancellationToken);
         if (record is null || record.Snapshot.DestroyedMs > 0)
             return ServiceOnlineOutcome.NoStructure;
+        if (record.Snapshot.State is StructureState.HullReinforce or StructureState.HullVulnerable)
+            return ServiceOnlineOutcome.Disabled;
         if (_rules.RuleOf(serviceId) is not { } rule)
             return ServiceOnlineOutcome.UnknownService;
         if ((await _store.ServicesAsync(connection, transaction, structureId, cancellationToken)).GetValueOrDefault(serviceId) == ServiceState.Online)
@@ -285,6 +289,8 @@ public sealed class StructureFuel
         var record = await _store.GetAsync(connection, transaction, structureId, true, cancellationToken);
         if (record is null || record.Snapshot.DestroyedMs > 0)
             return StructureServiceModuleOutcome.NoStructure;
+        if (record.Snapshot.State is StructureState.HullReinforce or StructureState.HullVulnerable)
+            return StructureServiceModuleOutcome.Disabled;
         var services = serviceIds.Distinct().Order().ToArray();
         var mappedServices = _rules.ServicesOfModule(moduleTypeId).Order().ToArray();
         if (services.Length == 0 || !services.SequenceEqual(mappedServices)

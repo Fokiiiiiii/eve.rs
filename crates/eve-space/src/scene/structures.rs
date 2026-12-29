@@ -15,6 +15,7 @@ use crate::world::{
 };
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
+const CUSTOMS_OFFICE_GROUP_ID: i32 = 1_025;
 const FW_CONTROL_BUNKER_VULNERABLE_STATE: i32 = 110;
 
 impl Scene {
@@ -253,6 +254,9 @@ impl Scene {
         if let Some(saved) = placement.checkpoint.filter(|s| s.state == placement.status.state) {
             health.restore_checkpoint(saved, now);
         }
+        if placement.group_id == CUSTOMS_OFFICE_GROUP_ID && placement.status.state == ARMOR_REINFORCE {
+            health.reinforce_at_quarter_shield(now);
+        }
         if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
             health.reinforce_at_quarter_shield(now);
         }
@@ -320,7 +324,6 @@ impl Scene {
             }
         }
         Arc::make_mut(&mut self.system).bodies.remove(index);
-        self.pending_structure_damage.remove(&structure_id);
         self.structure_health.remove(&structure_id);
         self.structure_modules.remove(&structure_id);
         let stamp = self.next_stamp(at);
@@ -348,7 +351,7 @@ impl Scene {
                 && status.upkeep_state != crate::fighters::STRUCTURE_FULL_POWER);
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
-            && body.group_id == MOBILE_DEPOT_GROUP
+            && matches!(body.group_id, MOBILE_DEPOT_GROUP | CUSTOMS_OFFICE_GROUP_ID)
             && previous.state == ARMOR_REINFORCE
             && status.state == ARMOR_VULNERABLE
             && let Some(health) = self.structure_health.get_mut(&structure_id)
@@ -359,6 +362,8 @@ impl Scene {
             && body.group_id != MOBILE_DEPOT_GROUP
             && (if body.type_id == SKYHOOK_SILO_TYPE {
                 status.state == SHIELD_VULNERABLE
+            } else if body.group_id == CUSTOMS_OFFICE_GROUP_ID {
+                status.state == SHIELD_VULNERABLE && previous.state != status.state
             } else if reinforced_once(body.group_id) {
                 previous.state != status.state
                     && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
@@ -370,7 +375,6 @@ impl Scene {
             })
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
-            self.pending_structure_damage.remove(&structure_id);
             let before = health.state_at(at);
             if body.type_id == SKYHOOK_SILO_TYPE {
                 health.set_silo_shield(1.0, at);
@@ -544,24 +548,6 @@ impl Scene {
         out
     }
 
-    /// Coalesce ordinary hits until the damage-cap second ends. Phase changes are sent immediately.
-    pub(super) fn flush_structure_damage(&mut self, now: i64, out: &mut Vec<Out>) {
-        let second = now.div_euclid(super::TICKS_PER_SECOND);
-        self.pending_structure_damage.retain(|&id, saved| {
-            if now != i64::MAX && saved.at.div_euclid(super::TICKS_PER_SECOND) >= second {
-                return true;
-            }
-            out.push(Out::StructureDamaged {
-                structure_id: id,
-                depleted: None,
-                over_threshold: false,
-                attack: None,
-                checkpoint: Some(*saved),
-            });
-            false
-        });
-    }
-
     pub(crate) fn damage_structure_from(
         &mut self,
         structure_id: i64,
@@ -601,6 +587,15 @@ impl Scene {
         if depot_state == Some(ARMOR_REINFORCE) {
             return (Vec::new(), None);
         }
+        let customs_state = match &body.detail {
+            Detail::Structure { status, .. } if body.group_id == CUSTOMS_OFFICE_GROUP_ID => {
+                Some(status.state)
+            }
+            _ => None,
+        };
+        if customs_state == Some(ARMOR_REINFORCE) {
+            return (Vec::new(), None);
+        }
         let silo = body.type_id == SKYHOOK_SILO_TYPE;
         if silo
             && !matches!(&body.detail, Detail::Structure { status, .. } if status.state == SHIELD_VULNERABLE)
@@ -630,7 +625,10 @@ impl Scene {
         }
         let attack_state = match &body.detail {
             Detail::Structure { status, .. }
-                if (silo || body.category_id == STRUCTURE_CATEGORY || reinforced_state.is_some())
+                if (silo
+                    || body.category_id == STRUCTURE_CATEGORY
+                    || reinforced_state.is_some()
+                    || customs_state.is_some())
                     && aggressor_id > 0 =>
             {
                 Some(status.state)
@@ -640,6 +638,7 @@ impl Scene {
         let durable_state = match &body.detail {
             Detail::Structure { status, .. }
                 if (body.group_id == SKYHOOK_GROUP && !silo)
+                    || customs_state.is_some()
                     || (body.category_id == STRUCTURE_CATEGORY
                         && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
                         && reinforced_state.is_none()
@@ -653,13 +652,15 @@ impl Scene {
         let before = attack_state.map(|_| health.state_at(now));
         // the host limits the notices itself, and has to know that it is shot and what is left: one report a second
         let first_of_second = !health.hit_this_second(now);
-        let shield_before = (depot_state == Some(SHIELD_VULNERABLE)).then(|| health.state_at(now).shield);
+        let shield_before = (depot_state == Some(SHIELD_VULNERABLE)
+            || customs_state == Some(SHIELD_VULNERABLE))
+        .then(|| health.state_at(now).shield);
         let Some(mut hit) = health.apply(now, raw) else { return (Vec::new(), None) };
         if let Some(before) = shield_before
             && before >= 0.25
             && health.state_at(now).shield <= 0.25
         {
-            // The depot's vulnerable shield layer ends at 25%. Discard overkill before a second hit can land.
+            // Depots and player customs offices enter reinforcement at a quarter shield.
             health.reinforce_at_quarter_shield(now);
             hit.taken.shield = (before - 0.25) * health.health_snapshot().vitals().shield_capacity;
             hit.taken.armor = 0.0;
@@ -715,7 +716,7 @@ impl Scene {
                 // Only the active layer counts. The shield starts a repair window below 95%.
                 let starts_attack = match state {
                     _ if silo => after.shield < before.shield,
-                    _ if reinforced_state.is_some() => first_of_second,
+                    _ if reinforced_state.is_some() || customs_state.is_some() => first_of_second,
                     110 => before.shield >= 0.95 && after.shield < 0.95 && hit.taken.shield > 0.0,
                     112 => before.armor >= 1.0 && hit.taken.armor > 0.0,
                     102 | 114..=116 => before.structure >= 1.0 && hit.taken.structure > 0.0,
@@ -730,16 +731,9 @@ impl Scene {
                 })
             });
             let pause = hit.over_threshold && !already_paused;
-            if let Some(saved) = checkpoint {
-                if !pause && attack.is_none() {
-                    if applied.is_some_and(|damage| damage > 0.0) {
-                        self.pending_structure_damage.insert(structure_id, saved);
-                    }
-                    return (Vec::new(), applied);
-                }
-                self.pending_structure_damage.remove(&structure_id);
-            }
-            return if pause || attack.is_some() {
+            // A checkpoint must leave the scene with the hit so it can survive a simulation restart.
+            let changed_checkpoint = checkpoint.is_some() && applied.is_some_and(|damage| damage > 0.0);
+            return if pause || attack.is_some() || changed_checkpoint {
                 (
                     vec![Out::StructureDamaged {
                         structure_id,
@@ -754,7 +748,6 @@ impl Scene {
                 (Vec::new(), applied)
             };
         }
-        self.pending_structure_damage.remove(&structure_id);
         // one notice per emptied layer, from the shallowest: the host's timeline takes the shield's depletion before the armor's
         let told = hit
             .emptied

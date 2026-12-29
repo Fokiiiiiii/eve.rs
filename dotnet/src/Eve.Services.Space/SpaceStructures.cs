@@ -47,6 +47,8 @@ public sealed class SpaceStructures
         _source = source;
         _store = store;
         _timers = timers;
+        _timers.HasPendingDamage = id => !_damage.DrainAsync(id).IsCompleted;
+        _timers.SynchronizeRepairDamageAsync = SynchronizeRepairDamageAsync;
         _statics = statics;
         _items = items;
         _moonExtractions = moonExtractions;
@@ -92,6 +94,10 @@ public sealed class SpaceStructures
                 if (_statics.Type(record.TypeId) is { } type)
                 {
                     if (!await _sim.PlaceStructureAsync(await PlacementAsync(connection, record, type, cancellationToken), cancellationToken))
+                        return;
+                    if (record.TypeId == StructureStore.AnsiblexJumpBridgeTypeId &&
+                        record.Doc["ansiblexCapacitor"]?["revision"]?.GetValue<long>() is > 0 and { } revision &&
+                        !await _space.SetJumpBridgeChargeRevisionAsync(record.Snapshot.StructureId, revision, cancellationToken))
                         return;
                 }
                 else
@@ -151,8 +157,16 @@ public sealed class SpaceStructures
                 return;
             var saved = damaged.Checkpoint;
             var state = record.Snapshot.State;
-            if (saved is not null && (saved.State != state || !StructureState.IsVulnerable(state)))
-                return;
+            long? damageAtMs = null;
+            if (saved is not null)
+            {
+                if (saved.State != state || !StructureState.IsVulnerable(state) || saved.At < UnixEpochFileTime ||
+                    record.Doc["damageCheckpoint"]?["At"]?.GetValue<long>() > saved.At)
+                    return;
+                damageAtMs = (saved.At - UnixEpochFileTime) / 10_000;
+                if (damageAtMs < record.Snapshot.StateStartedMs)
+                    return;
+            }
 
             // A sample below the attack threshold records health without starting a repair timer.
             if (saved is null || damaged.Depleted != 0 || damaged.OverThreshold || damaged.Attack is not null)
@@ -168,7 +182,7 @@ public sealed class SpaceStructures
                     ? new StructureAttackHit(hit.AggressorId, hit.State, hit.Shield, hit.Armor, hit.Hull)
                     : null;
                 var change = await _timers.ApplyAsync(connection, transaction, id,
-                    new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold, attack), cancellationToken);
+                    new Damaged(layer, damaged.Depleted != 0, damaged.OverThreshold, attack), cancellationToken, damageAtMs);
                 if (change is null || change.Refusal is not null)
                     return;
                 // One shot can cross several vulnerable layers. Commit the whole hit before the next notice.
@@ -176,10 +190,10 @@ public sealed class SpaceStructures
                 {
                     if (change.Next.State == StructureState.ArmorVulnerable && saved.Condition.ArmorDamage >= 1)
                         change = await _timers.ApplyAsync(connection, transaction, id,
-                            new Damaged(StructureLayer.Armor, true, damaged.OverThreshold), cancellationToken);
+                            new Damaged(StructureLayer.Armor, true, damaged.OverThreshold), cancellationToken, damageAtMs);
                     if (change?.Next.State == StructureState.HullVulnerable && saved.Condition.Damage >= 1)
                         await _timers.ApplyAsync(connection, transaction, id,
-                            new Damaged(StructureLayer.Hull, true, damaged.OverThreshold), cancellationToken);
+                            new Damaged(StructureLayer.Hull, true, damaged.OverThreshold), cancellationToken, damageAtMs);
                 }
             }
             if (saved is not null && damaged.Depleted == 0)
@@ -197,6 +211,22 @@ public sealed class SpaceStructures
             return;
         }
         _sim.SetStructureState(new SimSetStructureState(change.SolarSystemId, change.StructureId, StatusOf(change.State, change.Upkeep, change.Timer, change.UnanchorEndsMs)));
+    }
+
+    private async Task<bool> SynchronizeRepairDamageAsync(int system, long structureId, CancellationToken token)
+    {
+        if (!_sim.IsConnected)
+            return true;
+        try
+        {
+            // The scene-body reply follows any damage already emitted on this simulation link.
+            await _sim.GetSceneBodyAsync(new SimGetSceneBody(SimClient.NextRequestId(), SimSceneKey.SolarSystem(system), structureId), token);
+            return true;
+        }
+        catch (SimUnavailableException)
+        {
+            return !_sim.IsConnected;
+        }
     }
 
     private void OnReceived(SimMessage message)

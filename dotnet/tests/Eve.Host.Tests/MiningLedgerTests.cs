@@ -99,7 +99,7 @@ public sealed class MiningLedgerTests
     }
 
     [Fact]
-    public async Task Entries_older_than_the_retention_are_pruned_when_a_newer_one_is_written_and_the_game_store_rows_are_copied_once()
+    public async Task Entries_older_than_the_retention_are_pruned_when_a_newer_one_is_written_and_legacy_character_and_observer_rows_sharing_an_id_are_copied_once()
     {
         var connectionString = Environment.GetEnvironmentVariable("EVE_PG_URL");
         Assert.False(string.IsNullOrWhiteSpace(connectionString));
@@ -133,7 +133,7 @@ public sealed class MiningLedgerTests
                       "shipTypeID": 11019, "moduleTypeID": 3651, "observerItemID": 0, "yieldKind": "ore",
                       "characterVisibleAfter": "133900000000000000" } ] } },
                   "observers": { "100": { "itemID": 100, "corporationID": 98000001, "solarSystemID": 30000142, "itemName": "Zeta",
-                    "entries": [ { "entryID": 79, "eventDate": "134100000000000001", "observerVisibleAfter": "134100000000000001" } ] } }
+                    "entries": [ { "entryID": 77, "eventDate": "134100000000000001", "observerVisibleAfter": "134100000000000001" } ] } }
                 }
                 """)!.AsObject();
             var now = 134100000000000100;
@@ -152,6 +152,19 @@ public sealed class MiningLedgerTests
 
             Assert.Equal(3, await CountAsync(source, $"{spaceSchema}.mining_ledger_entries"));
             Assert.Equal(1, await CountAsync(source, $"{spaceSchema}.mining_ledger_observers"));
+            await using var matchingEntries = source.CreateCommand(
+                $"""
+                SELECT owner_kind, owner_id FROM {spaceSchema}.mining_ledger_entries
+                WHERE entry_id = 77 ORDER BY owner_kind
+                """);
+            await using var rows = await matchingEntries.ExecuteReaderAsync();
+            Assert.True(await rows.ReadAsync());
+            Assert.Equal("character", rows.GetString(0));
+            Assert.Equal(1001L, rows.GetInt64(1));
+            Assert.True(await rows.ReadAsync());
+            Assert.Equal("observer", rows.GetString(0));
+            Assert.Equal(100L, rows.GetInt64(1));
+            Assert.False(await rows.ReadAsync());
         }
         finally
         {

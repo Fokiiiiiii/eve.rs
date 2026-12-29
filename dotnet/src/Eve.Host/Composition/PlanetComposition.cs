@@ -26,6 +26,8 @@ internal sealed partial class CharacterServicesComposition
                 Eve.Corporations.CorporationRoles.Director, token),
             notifyColonyPresence: (owner, planet) => NotifyPlanetChanged(owner, planet, presenceChanged: true));
         planetMgr.RegisterJobs(foundations.Scheduler);
+        planetMgr.EnableCustomsCombat((connection, transaction, office, token) =>
+            ships.RemoveContainerAsync(connection, transaction, office, withContents: true, token));
         await planetMgr.PlaceOfficesAsync();
         // a pilot that enters a system brings its offices back into the simulation's scene (as the cans and the structures are)
         if (spaceSessions is not null)

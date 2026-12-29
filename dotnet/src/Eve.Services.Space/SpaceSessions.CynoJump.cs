@@ -9,6 +9,20 @@ namespace Eve.Services.Space;
 public sealed partial class SpaceSessions
 {
     public const int StructureJumpRangeMeters = 2_500;
+    public Func<ServiceCall, long, ValueTask<PyValue>>? ReadJumpBridgeInfo { get; set; }
+
+    public Task<bool> SetJumpBridgeChargeRevisionAsync(long structureId, long revision, CancellationToken token) =>
+        _sim.TrySetSlimFieldAsync(structureId, "component_jumpBridge", new SimSlimInt(revision), token);
+
+    public async ValueTask<double?> JumpBridgeBaseCostAsync(ClientSession session, CancellationToken token)
+    {
+        if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot) || pilot.CharacterId != session.CharacterId ||
+            await FlownShipAsync(pilot, token) is not { } flown)
+            return null;
+        const int baseJumpBridgeCapacitorCost = 6364;
+        var value = flown.World.Get(flown.Ship.Id, baseJumpBridgeCapacitorCost);
+        return double.IsFinite(value) && value >= 0 ? value : null;
+    }
 
     private sealed record StructureJumpReservation(long SourceId, string? RefundKey,
         Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? Complete)
@@ -157,7 +171,8 @@ public sealed partial class SpaceSessions
     /// </summary>
     public async Task<PyValue> BridgeJumpAsync(
         ClientSession session, long shipId, long bridgeShipId, long fieldId, int destinationSystem, string? boundObjectId, CancellationToken cancellationToken,
-        Action? onAccepted = null, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null)
+        Action? onAccepted = null, (PgJumpSpoolStore Store, JumpSpool Spool)? driveJump = null,
+        (Func<CancellationToken, Task<bool>> Check, Func<Task> Refund)? fleetBridgeArrival = null)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -183,6 +198,7 @@ public sealed partial class SpaceSessions
         {
             pilot.DriveJump = driveJump;
             pilot.CynoJumpPending = true;
+            pilot.FleetBridgeArrival = fleetBridgeArrival;
             reply = await _sim.CommandAsync((ulong)session.SessionId, SimCommands.BridgeJump, [bridgeShipId, fieldId, destinationSystem], cancellationToken);
         }
         catch (SimUnavailableException error)
@@ -201,6 +217,7 @@ public sealed partial class SpaceSessions
         {
             pilot.CynoJumpPending = false;
             pilot.DriveJump = null;
+            pilot.FleetBridgeArrival = null;
             _log?.Invoke($"bridge jump of session {session.SessionId} through ship {bridgeShipId} refused: {reply.Reason}");
             throw BridgeRefusal(reply.Reason);
         }

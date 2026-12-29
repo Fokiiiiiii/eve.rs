@@ -53,6 +53,10 @@ public sealed class StructureTimers
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task<StructureUnanchorDrop>>? _completeUnanchor;
     private readonly Func<NpgsqlConnection, NpgsqlTransaction, StructureRecord, CancellationToken, Task<StructureUnanchorDrop?>>? _completeDestruction;
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, long, long, CancellationToken, Task<bool>>? IsActiveWarHeadquartersAsync { get; init; }
+    public Func<long, bool>? HasPendingDamage { get; set; }
+    public Func<int, long, CancellationToken, Task<bool>>? SynchronizeRepairDamageAsync { get; set; }
+
     /// <summary>Updates dependents in the same transaction as a service state change.</summary>
     public Func<NpgsqlConnection, NpgsqlTransaction, long, int, bool, long, CancellationToken, Task>? ChangeServiceDependentsAsync { get; set; }
 
@@ -88,14 +92,33 @@ public sealed class StructureTimers
     private async Task HandleAsync(JobContext job, CancellationToken cancellationToken)
     {
         var payload = job.Payload<TimerJob>() ?? throw new InvalidOperationException("structure.timer job without a payload");
+        if (HasPendingDamage?.Invoke(payload.StructureId) == true)
+        {
+            DeferForDamage();
+            return;
+        }
+        if (SynchronizeRepairDamageAsync is { } synchronize &&
+            await _store.GetAsync(job.Connection, job.Transaction, payload.StructureId, false, cancellationToken) is { } record &&
+            record.Snapshot.DestroyedMs == 0 && record.Snapshot.StateEndsMs > 0 && record.Snapshot.StateEndsMs <= job.NowMs &&
+            record.Snapshot.State is (StructureState.OnliningVulnerable or StructureState.ShieldVulnerable or
+                StructureState.ArmorVulnerable or StructureState.HullVulnerable) &&
+            (!await synchronize(record.SolarSystemId, payload.StructureId, cancellationToken) ||
+                HasPendingDamage?.Invoke(payload.StructureId) == true))
+        {
+            DeferForDamage();
+            return;
+        }
         await ApplyAsync(job.Connection, job.Transaction, payload.StructureId, new TimerDue(), cancellationToken);
+
+        // The runner holds the job row. Release it so the damage transaction can move the deadline.
+        void DeferForDamage() => job.RunAgainAt(job.NowMs + 100, payload);
     }
 
     /// <summary>
     /// Applies an event to a structure in the caller's transaction. Returns null when there is no such structure. A refused event (see <see cref="StructureTransition.Refusal"/>) changes nothing and
     /// publishes nothing. Call <see cref="DurableScheduler.Wake"/> after the commit to have a new deadline picked up at once.
     /// </summary>
-    public async Task<StructureTransition?> ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, StructureEvent e, CancellationToken cancellationToken = default)
+    public async Task<StructureTransition?> ApplyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, StructureEvent e, CancellationToken cancellationToken = default, long? damageAtMs = null)
     {
         var record = await _store.GetAsync(connection, transaction, structureId, true, cancellationToken);
         if (record is null)
@@ -103,7 +126,11 @@ public sealed class StructureTimers
             return null;
         }
         var rules = _rules.RulesOf(record.TypeId, record.SolarSystemId) with { AnchoringMs = record.Snapshot.AnchoringMs };
-        var now = _scheduler.Now;
+        var now = damageAtMs is { } at ? Math.Min(at, _scheduler.Now) : _scheduler.Now;
+        if (IsActiveWarHeadquartersAsync is { } isHeadquarters && e is Damaged { Depleted: true } depleting &&
+            (depleting.Layer == StructureLayer.Shield && record.Snapshot.State == StructureState.ShieldVulnerable && rules.CanArmorReinforce(record.Snapshot.Upkeep) ||
+             depleting.Layer == StructureLayer.Armor && record.Snapshot.State == StructureState.ArmorVulnerable && rules.CanHullReinforce(record.Snapshot.Upkeep)))
+            rules = rules with { ActiveWarHeadquarters = await isHeadquarters(connection, transaction, structureId, now, cancellationToken) };
         var roll = _roll();
         var transition = StructureStateMachine.Apply(record.Snapshot, rules, e, now, roll);
         StructureUnanchorDrop? unanchorDrop = null;
@@ -296,10 +323,14 @@ public sealed class StructureTimers
     }
 
     /// <summary>Creates the structure and anchors it (the 15 minute anchoring vulnerability begins). Returns null when the id is taken.</summary>
-    public async Task<StructureTransition?> AnchorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, NewStructure structure, CancellationToken cancellationToken = default) =>
-        await _store.CreateAsync(connection, transaction, structure, cancellationToken)
-            ? await ApplyAsync(connection, transaction, structure.StructureId, new AnchorPlaced(), cancellationToken)
-            : null;
+    public async Task<StructureTransition?> AnchorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, NewStructure structure, CancellationToken cancellationToken = default)
+    {
+        if (!await _store.CreateAsync(connection, transaction, structure, cancellationToken))
+            return null;
+        if (structure.TypeId == StructureStore.AnsiblexJumpBridgeTypeId)
+            await _store.SaveAnsiblexCapacitorAsync(connection, transaction, structure.StructureId, 0, _scheduler.Now, 0, cancellationToken);
+        return await ApplyAsync(connection, transaction, structure.StructureId, new AnchorPlaced(), cancellationToken);
+    }
 
     /// <summary>Puts a pirate FOB in space: its row and its deadline job, invulnerable until its insurgency exposes it. Returns null when the id is taken.</summary>
     public async Task<StructureTransition?> DeployFobAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, NewStructure fob, CancellationToken cancellationToken = default) =>

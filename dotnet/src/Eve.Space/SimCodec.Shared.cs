@@ -41,6 +41,8 @@ public static partial class SimCodec
         public const byte BatteryPlaced = 169;
         public const byte BatteryTarget = 170;
         public const byte BatteryTargets = 171;
+        public const byte SentryShotRequest = 172;
+        public const byte SentryShotAuthorization = 173;
         /// <summary>Starts or stops a battery's fire at a target it holds (protocol 104).</summary>
         public const byte BatteryFire = 190;
         /// <summary>The answer to <see cref="BatteryFire"/> (protocol 104).</summary>

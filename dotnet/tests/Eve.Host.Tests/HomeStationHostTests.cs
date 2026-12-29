@@ -286,6 +286,40 @@ public sealed class HomeStationHostTests
     }
 
     [PgFact]
+    public async Task Recovery_moves_an_offline_home_from_a_lost_structure_even_without_any_goods()
+    {
+        await using var rig = await HomeStationPgRig.CreateAsync();
+        var character = await rig.CreateCharacterAsync();
+        var structureId = await rig.SeedStructureAsync();
+        var at = DateTimeOffset.UtcNow;
+        Assert.Equal(HomeStationChangeResult.Changed,
+            await rig.Characters.TryChangeHomeStationAsync(character.Id, structureId, true, at.ToFileTime()));
+        var before = (await rig.Characters.GetAsync(character.Id))!;
+        var structures = new Eve.Structures.StructureStore(rig.Source, rig.StructureSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var record = (await structures.GetAsync(connection, transaction, structureId, true))!;
+            await structures.SaveAsync(connection, transaction, record.Snapshot with { DestroyedMs = at.ToUnixTimeMilliseconds() });
+            await transaction.CommitAsync();
+        }
+
+        var events = new Eve.Events.EventBus(rig.Source,
+            new Eve.Scheduler.DurableScheduler(rig.Source, at.ToUnixTimeMilliseconds, null, rig.SchedulerSchema),
+            null, rig.EventsSchema);
+        var recovery = new Eve.Host.Persistence.Structures.GoneStructureGoods(rig.Source, structures,
+            new PgItemStore(rig.Source, rig.InventorySchema), rig.Characters, null!, () => throw new InvalidOperationException(),
+            () => null, _ => rig.InitialHomeStation.Id, events, null, at.ToUnixTimeMilliseconds,
+            _ => { });
+        await recovery.RecoverAsync();
+        await recovery.RecoverAsync();
+
+        var after = (await rig.Characters.GetAsync(character.Id))!;
+        Assert.Equal(rig.InitialHomeStation.Id, after.HomeStationId);
+        Assert.Equal(before.NextRemoteHomeStationChangeFileTime, after.NextRemoteHomeStationChangeFileTime);
+    }
+
+    [PgFact]
     public async Task Registered_home_station_self_destruct_clone_moves_capsule_to_home_and_rejects_replay()
     {
         await using var rig = await HomeStationPgRig.CreateAsync();
@@ -594,6 +628,8 @@ public sealed class HomeStationHostTests
             FittingSchema = schemas["EVE_FITTING_SCHEMA"];
             CorporationSchema = schemas["EVE_CORPORATIONS_SCHEMA"];
             StructureSchema = schemas["EVE_STRUCTURES_SCHEMA"];
+            SchedulerSchema = schemas["EVE_SCHEDULER_SCHEMA"];
+            EventsSchema = schemas["EVE_EVENTS_SCHEMA"];
             InitialHomeStation = initialHomeStation;
             LocalOfficeStation = localOfficeStation;
             RemoteOfficeStation = remoteOfficeStation;
@@ -607,6 +643,8 @@ public sealed class HomeStationHostTests
         public PgCharacterStore Characters { get; }
         public string CorporationSchema { get; }
         public string StructureSchema { get; }
+        public string SchedulerSchema { get; }
+        public string EventsSchema { get; }
         public Station InitialHomeStation { get; }
         public Station LocalOfficeStation { get; }
         public Station RemoteOfficeStation { get; }

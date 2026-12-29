@@ -105,6 +105,8 @@ internal sealed class StructureServiceModuleAuthority(
         var outcome = online
             ? await fuel.OnlineModuleAsync(connection, transaction, locationId, moduleId, item.TypeId, serviceIds, cancellationToken)
             : await fuel.OfflineModuleAsync(connection, transaction, locationId, moduleId, cancellationToken);
+        if (outcome == StructureServiceModuleOutcome.Disabled)
+            return await RollbackAsync(transaction, new StructureServiceModuleToggleResult(null, []), cancellationToken);
         if (outcome == StructureServiceModuleOutcome.NotEnoughFuel)
             return await RollbackAsync(transaction, Refused("NotEnoughFuel"), cancellationToken);
         if (outcome is StructureServiceModuleOutcome.NoStructure or StructureServiceModuleOutcome.UnknownService)

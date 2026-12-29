@@ -330,6 +330,37 @@ public class StructureFuelTests
     }
 
     [PgFact]
+    public async Task A_service_module_stays_offline_during_hull_reinforcement_and_vulnerability_after_restart()
+    {
+        await using var rig = await Rig.Create();
+        await rig.Working(Structure);
+        var bay = new FakeBay { Stock = { [Structure] = 5000 } };
+        var fuel = Fuel(rig, bay);
+        const long moduleId = 901;
+        const int moduleType = 35892;
+        int[] services = [StructureServiceIds.Market];
+
+        foreach (var state in new[] { StructureState.HullReinforce, StructureState.HullVulnerable })
+        {
+            var snapshot = await rig.Snapshot(Structure);
+            await rig.Commit(async (connection, transaction) =>
+            {
+                await rig.Store.SaveAsync(connection, transaction, snapshot with { State = state });
+                return true;
+            });
+            await rig.Restart();
+            fuel = Fuel(rig, bay);
+            Assert.Equal(StructureServiceModuleOutcome.Disabled,
+                await rig.Commit((c, t) => fuel.OnlineModuleAsync(c, t, Structure, moduleId, moduleType, services)));
+            Assert.Equal(ServiceOnlineOutcome.Disabled,
+                await rig.Commit((c, t) => fuel.OnlineAsync(c, t, Structure, StructureServiceIds.Market)));
+            Assert.Equal(5000, bay.Stock[Structure]);
+            Assert.Empty(await rig.Commit((c, t) => rig.Store.ServiceModuleFuelCyclesAsync(c, t, Structure)));
+            Assert.False((await Services(rig, Structure)).ContainsKey(StructureServiceIds.Market));
+        }
+    }
+
+    [PgFact]
     public async Task Service_module_fuel_retries_without_charge_and_survives_restart_with_fractional_cycles()
     {
         await using var rig = await Rig.Create();

@@ -73,7 +73,10 @@ public sealed class SpaceContainersUnanchorDropsTests
         await rig.BindBeyonceAsync(session);
         var system = checked((int)session.GetInt("solarsystemid")!.Value);
         rig.Sim.MeasureAnswer = 25;
-        var cargo = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(character.ShipId)]));
+        var broker = Rig.OidOf(Assert.IsType<PyTuple>(await rig.WireCallAsync(session, "invbroker", "MachoBindObject",
+            [Py.Tuple(InventoryWire.Id(system), new PyInt(5)), PyNone.Instance])).Items[0]);
+        var cargo = Rig.OidOf(await rig.WireCallAsync(session, "invbroker", "GetInventoryFromId",
+            [InventoryWire.Id(character.ShipId), new PyInt(0)], broker));
         var type = rig.Statics.Type(StructureUnanchorDrop.FittingsContainerTypeId)!;
 
         foreach (var (marker, restored) in new[]

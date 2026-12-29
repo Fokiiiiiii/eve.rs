@@ -77,6 +77,16 @@ public sealed class SovHubGatewayTests
         Assert.Equal((hub, source, 17u), (commands[1].HubId, commands[1].FuelItemId, commands[1].FuelAmount));
         Assert.Equal(400u, (await Send(handlers, "fuel.api.Add", character, Join(Identifier(1, source), Identifier(3, hub)))).StatusCode);
         Assert.Equal(2, commands.Count);
+        var uninstall = await Send(handlers, "upgrade.api.Uninstall", character,
+            Message(1, Join(Identifier(1, hub), Identifier(3, type))));
+        Assert.Equal(200u, uninstall.StatusCode);
+        Assert.Equal("eve_public.sovereignty.hub.upgrade.api.UninstallResponse", uninstall.ResponseTypeName);
+        Assert.Empty(uninstall.Payload);
+        Assert.Equal((SovHubAction.Uninstall, hub, type),
+            (commands[2].Action, commands[2].HubId, commands[2].UninstallTypeId));
+        Assert.Equal(400u, (await Send(handlers, "upgrade.api.Uninstall", character,
+            Message(1, Identifier(1, hub)))).StatusCode);
+        Assert.Equal(3, commands.Count);
         var notice = SovHubGateway.ResourcesNotice(state);
         Assert.Equal((ulong)hub, Field(Field(notice, 1).Bytes, 1).Scalar);
         Assert.Equal((ulong)state.SystemId, Field(Field(notice, 2).Bytes, 1).Scalar);
@@ -156,6 +166,105 @@ public sealed class SovHubGatewayTests
         var reloaded = JsonNode.Parse(system.ToJsonString())!.AsObject();
         var afterAnHour = PersistenceSovHubGateway.SettleFuel(1, 2, reloaded, definitions, 500, 0, 0, start + 3_600_000);
         Assert.Equal(3u, afterAnHour.Fuel[fuel]);
+    }
+
+    [Fact]
+    public void Den_workforce_changes_at_the_anarchy_threshold_after_a_reinforcement_pause()
+    {
+        const long started = 1_800_000_000_000;
+        const int system = 30_000_142;
+        var den = new MercenaryDen(1, 85_230, system, 40_000_001, 11, 2, 90_000_001, 98_000_001, 0,
+            [0, 0, 0], started - 1, 1_000, started)
+        {
+            Active = true, Paused = true, State = OrbitalState.ArmorReinforce,
+            Anarchy = 39, AnarchyAtMs = started, PausedAtMs = started + 7_200_000,
+            TimerEndMs = started + 18_000_000,
+        };
+        var crossing = started + 28_080_000;
+        Assert.Equal(crossing, Assert.Single(MercenaryDenRules.WorkforceChanges(den, started, crossing)));
+        Assert.Equal(0, MercenaryDenRules.WorkforceAt(den, crossing - 1));
+        Assert.Equal(100, MercenaryDenRules.WorkforceAt(den, crossing));
+    }
+
+    [PgFact]
+    public async Task Den_workforce_reduces_upkeep_only_after_the_threshold_and_reloads_after_removal()
+    {
+        const int system = 30_000_142, upgrade = 81_615, fuel = 81_143;
+        const long hub = 10_200_002, hook = 10_200_003, denId = 10_200_004, hour = 3_600_000;
+        const long start = 1_800_000_000_000;
+        var now = start + 2 * hour;
+        var schema = "sov_den_fuel_" + Guid.NewGuid().ToString("N")[..10];
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await SovDevelopmentIndex.MigrateAsync(source, schema);
+            await using var store = new PersistenceStore(source, schema);
+            await store.EnsureSchemaAsync();
+            await using var owner = await OwnerSession.StartAsync(store, PersistenceRoles.World, schema);
+            await using var cache = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await cache.LoadAsync("sovereignty");
+            Assert.True(cache.Write("sovereignty", null, new JsonObject
+            {
+                ["systems"] = new JsonObject
+                {
+                    ["30000142"] = new JsonObject
+                    {
+                        ["infrastructureHubID"] = hub,
+                        ["hubReagentsSettledMs"] = start,
+                        ["hubReagents"] = new JsonObject { ["81143"] = 20 },
+                        ["hubUpgradeConfiguration"] = new JsonArray(new JsonObject { ["typeID"] = upgrade, ["online"] = true }),
+                    },
+                },
+                ["skyhooks"] = new JsonObject
+                {
+                    ["10200003"] = new JsonObject
+                    {
+                        ["itemID"] = hook, ["typeID"] = SkyhookRules.TypeId, ["solarSystemID"] = system,
+                        ["workforce"] = 1_000, ["productionActive"] = true,
+                    },
+                },
+            }).Success);
+            await cache.FlushTableAndWaitAsync("sovereignty");
+
+            var dens = new OrbitalStore<MercenaryDen>(source, schema, "mercenary_dens");
+            var den = new MercenaryDen(denId, 85_230, system, 40_000_001, 11, hook, 90_000_001,
+                98_000_001, 0, [0, 0, 0], start - hour, 1_000, start)
+            {
+                Active = true, Paused = false, Anarchy = 39, AnarchyAtMs = start + hour - 17_280_000,
+            };
+            await dens.AddAsync(den);
+            using var gate = new SemaphoreSlim(1);
+            PersistenceSovHubGateway Hubs(GameStoreCache current, OrbitalStore<MercenaryDen> orbitals) => new(
+                source, store, owner, current, gate, new PgItemStore(source),
+                new Dictionary<int, SovHubUpgradeDefinition> { [upgrade] = new(upgrade, 0, 950, fuel, 4, 0, "", 0, 0) },
+                new Eve.Universe.StargateGraph([]), () => now, (_, _) => ValueTask.FromResult((0L, 0L)),
+                (_, _, _, _) => ValueTask.FromResult(false), (_, _, _, _) => Task.FromResult(0L), (_, _) => { })
+            {
+                ReadDens = () => orbitals.All,
+            };
+            var gateway = Hubs(cache, dens);
+            JsonObject SystemRow(GameStoreCache current) =>
+                Assert.IsType<JsonObject>(current.Read("sovereignty", "/systems/30000142").Data);
+            Assert.Equal(16u, gateway.ReadView(hub, system, SystemRow(cache)).Fuel[fuel]);
+
+            Action? committed = null;
+            Assert.True(await dens.RemoveAsync(denId, beforeCommit: async (connection, transaction) =>
+                committed = await gateway.StageSkyhookProjectionsAsync(connection, transaction, system, [], now,
+                    CancellationToken.None, dens.All, [])));
+            committed!();
+            await using var reopened = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await reopened.LoadAsync("sovereignty");
+            var reloaded = new OrbitalStore<MercenaryDen>(source, schema, "mercenary_dens");
+            await reloaded.LoadAsync();
+            Assert.Empty(reloaded.All);
+            now += hour;
+            Assert.Equal(12u, Hubs(reopened, reloaded).ReadView(hub, system, SystemRow(reopened)).Fuel[fuel]);
+        }
+        finally
+        {
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await command.ExecuteNonQueryAsync();
+        }
     }
 
     [PgFact]
@@ -246,8 +355,16 @@ public sealed class SovHubGatewayTests
                 (_, _, _, _) => ValueTask.FromResult(false),
                 (id, _, _, _) => Task.FromResult(id == character ? ship : 0L),
                 (_, changed) => changes.AddRange(changed),
-                denWorkforceOf: id => MercenaryDenRules.WorkforceBySkyhook(dens.All, id, now), events: bus);
-            SovHubGateway Gateway(GameStoreCache snapshot) => new(definitions, Hubs(snapshot).ExecuteAsync);
+                denWorkforceOf: id => MercenaryDenRules.WorkforceBySkyhook(dens.All, id, now), events: bus)
+            {
+                MayManageAsync = (_, _, actor, corp, _) => Task.FromResult(actor == character && corp == corporation),
+            };
+            SovHubGateway Gateway(GameStoreCache snapshot)
+            {
+                var persistence = Hubs(snapshot);
+                return new(definitions, persistence.ExecuteAsync, readWorkforce: persistence.ReadWorkforce,
+                    mayReadAccount: (account, actor) => account == 1 && actor == character);
+            }
             var handlers = Gateway(cache).Handlers();
 
             var firstSave = await Send(handlers, "upgrade.api.ProcessConfiguration", character,
@@ -377,9 +494,57 @@ public sealed class SovHubGatewayTests
             Assert.Equal(2ul, Field(fuelRow, 3).Scalar);
             await CheckResources(restartedReads, hub, 7_860, 8_860);
             await CheckResources(restartedReads, peerHub, 1_000, 0);
-            Assert.True(restarted.Write("sovereignty", $"/systems/{system}/infrastructureHubID", JsonValue.Create(0L)).Success);
-            await restarted.FlushTableAndWaitAsync("sovereignty");
-            await CheckResources(restartedReads, peerHub, 0, 0);
+            var network = await Send(restartedReads, "workforce.api.GetNetworkableHubs", character, Identifier(1, hub));
+            Assert.Equal(200u, network.StatusCode);
+            var networked = Field(network.Payload, 1).Bytes;
+            Assert.Equal((ulong)peerHub, Field(Field(networked, 1).Bytes, 1).Scalar);
+            Assert.Equal((ulong)peerSystem, Field(Field(networked, 2).Bytes, 1).Scalar);
+            Assert.Equal(1_000ul, Field(Field(Field(Field(networked, 4).Bytes, 2).Bytes, 1).Bytes, 2).Scalar);
+
+            var export = Message(2, Message(3, Join(Varint(2, 2_000), Identifier(3, peerSystem))));
+            Assert.Equal(403u, (await Send(restartedReads, "workforce.api.Configure", character + 1,
+                Join(Identifier(1, hub), export))).StatusCode);
+            Assert.Equal(200u, (await Send(restartedReads, "workforce.api.Configure", character,
+                Join(Identifier(1, hub), export))).StatusCode);
+            await using var afterWorkforce = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await afterWorkforce.LoadAsync("sovereignty");
+            var afterWorkforceReads = Gateway(afterWorkforce).Handlers();
+            await CheckResources(afterWorkforceReads, hub, 6_860, 8_860);
+            await CheckResources(afterWorkforceReads, peerHub, 2_000, 0);
+
+            var uninstall = Message(1, Join(Identifier(1, hub), Identifier(3, firstType)));
+            Assert.Equal(403u, (await Send(afterWorkforceReads, "upgrade.api.Uninstall", character + 1, uninstall)).StatusCode);
+            Assert.Equal(200u, (await Send(afterWorkforceReads, "upgrade.api.Uninstall", character, uninstall)).StatusCode);
+            await using var afterUninstall = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await afterUninstall.LoadAsync("sovereignty");
+            var afterUninstallReads = Gateway(afterUninstall).Handlers();
+            Assert.Equal(new long[] { secondType }, UpgradeTypes(await Send(afterUninstallReads, "upgrade.api.GetHubUpgrades", character, Identifier(1, hub))));
+            Assert.Equal(404u, (await Send(afterUninstallReads, "upgrade.api.Uninstall", character, uninstall)).StatusCode);
+            var settledFuel = Field((await Send(afterUninstallReads, "fuel.api.Get", character, Identifier(1, hub))).Payload, 1).Bytes;
+            Assert.Equal(5ul, Field(settledFuel, 2).Scalar);
+            Assert.Equal(0ul, ProtoReader.Fields(settledFuel).SingleOrDefault(field => field.Number == 3).Scalar);
+
+            // Reconcile an old active projection for a hook whose deployed record already has production paused.
+            var projectionPath = $"/skyhooks/{skyhook}";
+            var previous = Assert.IsType<JsonObject>(afterUninstall.Read("sovereignty", projectionPath).Data);
+            var paused = (JsonObject)previous.DeepClone();
+            paused["productionActive"] = false;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var committed = await Hubs(afterUninstall).StageSkyhookProjectionAsync(
+                    connection, transaction, skyhook, (int)system, previous, paused, now, CancellationToken.None);
+                await transaction.CommitAsync();
+                committed();
+            }
+            await using var repaired = new GameStoreCache(store, owner, new GameStoreCacheOptions { ProcessRole = PersistenceRoles.World });
+            await repaired.LoadAsync("sovereignty");
+            await CheckResources(Gateway(repaired).Handlers(), hub, 0, 0);
+            await CheckResources(Gateway(repaired).Handlers(), peerHub, 0, 0);
+
+            Assert.True(afterUninstall.Write("sovereignty", $"/systems/{system}/infrastructureHubID", JsonValue.Create(0L)).Success);
+            await afterUninstall.FlushTableAndWaitAsync("sovereignty");
+            await CheckResources(afterUninstallReads, peerHub, 0, 0);
         }
         finally
         {
@@ -392,7 +557,7 @@ public sealed class SovHubGatewayTests
     private static Task<GatewayAnswer> Send(IReadOnlyDictionary<string, GatewayHandler> handlers, string method, long character, byte[] payload)
     {
         var type = $"eve_public.sovereignty.hub.{method}Request";
-        return handlers[type](new GatewayRequest([], type, payload, character), CancellationToken.None);
+        return handlers[type](new GatewayRequest([], type, payload, character) { AuthenticatedAccountId = 1 }, CancellationToken.None);
     }
 
     private static long[] UpgradeTypes(GatewayAnswer answer)

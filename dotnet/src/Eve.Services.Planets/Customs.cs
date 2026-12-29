@@ -51,7 +51,9 @@ public sealed partial class PlanetMgrService
         await using var command = new NpgsqlCommand($"""
             INSERT INTO {inventorySchema}.items (id, type_id, owner_id, location_id, flag, quantity, singleton, custom_name, blueprint_copy, blueprint_locked,
                 blueprint_runs, material_efficiency, time_efficiency, custom_info)
-            OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, 0, 1, true, NULL, false, false, NULL, 0, 0, NULL)
+            OVERRIDING SYSTEM VALUE
+            SELECT $1, $2, $3, $4, 0, 1, true, NULL, false, false, NULL, 0, 0, NULL
+            WHERE NOT EXISTS (SELECT 1 FROM {store.Schema}.customs_offices WHERE office_id = $1 AND destroyed_ms > 0)
             ON CONFLICT (id) DO UPDATE SET type_id = EXCLUDED.type_id WHERE items.type_id <> EXCLUDED.type_id
             """, connection, transaction)
         {
@@ -83,18 +85,22 @@ public sealed partial class PlanetMgrService
     /// Puts a planet's customs office in space: the simulation's ball of it, an orbital of the planet, at <see cref="Customs.OfficePosition"/>. The
     /// simulation keeps a ball that is in space as it is, so this may be called again. Nothing is put without a simulation.
     /// </summary>
-    private void PlaceOffice(long planetId, PlanetBody body, long ownerId)
+    private async Task PlaceOfficeAsync(long planetId, PlanetBody body, long ownerId, CancellationToken token)
     {
-        if (simulation is null)
-        {
-            Console.Error.WriteLine($"eve-host: the customs office of planet {planetId} is not put in space: no simulation");
+        if (simulation is null || dogma is null)
             return;
-        }
-        simulation.PlaceStructure(new SimPlaceStructure(Customs.OfficeId(planetId), (int)body.SolarSystemId, "Customs Office", Customs.OfficeTypeId, Customs.OfficeGroupId,
-            Customs.OfficePosition(body), Customs.OfficeRadius, ownerId, 0, 0,
-            // no hit points and no resonances of its own (twelve values: four kinds in each of the three layers, all one)
-            new SimStructureHealth(0, 0, 0, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 0, [0, 0, 0], [0, 0, 0]),
-            new SimStructureStatus(StructureState.ShieldVulnerable, UpkeepState.FullPower, null, null, null), planetId));
+        await dogma.EnsureTypesAsync([Customs.OfficeTypeId], token);
+        if (dogma.Type(Customs.OfficeTypeId) is not { } type)
+            return;
+
+        await using var connection = await source.OpenConnectionAsync(token);
+        var id = Customs.OfficeId(planetId);
+        var combat = await ReadOfficeCombatAsync(connection, null, id, token);
+        if (combat.DestroyedMs > 0)
+            return;
+        await simulation.PlaceStructureAsync(new SimPlaceStructure(id, (int)body.SolarSystemId, type.Name, type.TypeId, type.GroupId,
+            Customs.OfficePosition(body), Customs.OfficeRadius, ownerId, 0, 0, OfficeHealth(type),
+            OfficeStatus(combat, ownerId), planetId, Checkpoint: combat.Checkpoint), token);
     }
 
     /// <summary>
@@ -125,7 +131,7 @@ public sealed partial class PlanetMgrService
             {
                 try
                 {
-                    PlaceOffice(planetId, await BodyAsync(planetId, cancellationToken), ownerId);
+                    await PlaceOfficeAsync(planetId, await BodyAsync(planetId, cancellationToken), ownerId, cancellationToken);
                 }
                 catch (Exception error)
                 {

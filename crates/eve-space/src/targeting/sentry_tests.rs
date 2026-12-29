@@ -52,17 +52,34 @@ fn an_automatic_battery_damages_only_the_attacker_and_observes_its_cycle() {
     scene.set_sentry_pilot(TOWER, Some(attacker));
     let first = settle_twice(&mut scene, now);
     let at = now + 200 * SECOND;
+    let request = shot_request(&first);
+    assert_eq!(scene.pilots[&B].ship.health.state_at(at).shield, 1.0);
+    let hit = scene.authorize_sentry_shot(BATTERY, request, 230, [10.0, 20.0, 30.0, 40.0], at);
+    assert!(scene.authorize_sentry_shot(BATTERY, request, 230, [10.0, 20.0, 30.0, 40.0], at).is_empty());
     let left = scene.pilots[&B].ship.health.state_at(at).shield;
     // The target fixture has 220 shield and resonances [0, 0.8, 0.6, 0.5]: this hit removes 54 points.
     assert!((left - 166.0 / 220.0).abs() < 0.000001);
     assert_eq!(scene.pilots[&A].ship.health.state_at(at).shield, 1.0);
-    assert!(first.iter().any(|out| matches!(out, Out::Notify { session: B, name: "OnDamageMessage", .. })));
-    scene.settle_batteries(at + SECOND);
-    assert!(scene.pilots[&B].ship.health.state_at(at + SECOND).shield >= left);
-    scene.settle_batteries(at + 5 * SECOND);
-    assert!(scene.pilots[&B].ship.health.state_at(at + 5 * SECOND).shield < left);
+    assert!(hit.iter().any(|out| matches!(out, Out::Notify { session: B, name: "OnDamageMessage", .. })));
+    assert!(scene.settle_batteries(at + SECOND).is_empty());
+    let second = shot_request(&scene.settle_batteries(at + 5 * SECOND));
+    assert!(scene.authorize_sentry_shot(BATTERY, second, 0, [0.0; 4], at + 5 * SECOND).is_empty());
+    assert!(scene.pilots[&B].ship.health.state_at(at + 5 * SECOND).shield >= left);
+    assert!(scene.settle_batteries(at + 6 * SECOND).is_empty());
     scene.settle_batteries(at + 10 * SECOND);
     assert!(scene.batteries[&BATTERY].firing.is_none());
+
+    fn shot_request(events: &[Out]) -> u64 {
+        let mut shots = events.iter().filter_map(|event| match event {
+            Out::SentryShotRequest { request_id, battery_id: BATTERY, tower_id: TOWER, .. } => {
+                Some(*request_id)
+            }
+            _ => None,
+        });
+        let request = shots.next().expect("the sentry asks the host for one round");
+        assert_eq!(shots.next(), None);
+        request
+    }
 }
 
 fn policy(standing: Option<f64>, security_status: Option<f64>) -> SentryPolicy {

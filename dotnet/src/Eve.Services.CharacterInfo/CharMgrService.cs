@@ -1285,9 +1285,8 @@ public sealed class HomeStationResolver(
         if (structure is { PersistentlyDeployed: true, Location: { } location })
             return location with { IsFallback = false };
 
-        if (character.HomeStationId > 0 && (structure is null || structure.IsLost) &&
-            SchoolStation(character) is { } schoolStation)
-            return FromStation(schoolStation, true);
+        if (character.HomeStationId > 0 && (structure is null || structure.IsLost))
+            return ResolveNpcFallback(character);
 
         return stations.Get(character.StationId) is { } current
             ? FromStation(current, true)
@@ -1323,6 +1322,9 @@ public sealed class HomeStationResolver(
             ? location with { IsFallback = false }
             : null;
     }
+
+    public HomeStationLocation? ResolveNpcFallback(Character character) =>
+        (SchoolStation(character) ?? stations.Get(character.StationId)) is { } station ? FromStation(station, true) : null;
 
     private Station? SchoolStation(Character character)
     {

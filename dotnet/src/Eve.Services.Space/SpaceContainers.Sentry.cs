@@ -21,6 +21,86 @@ public sealed partial class SpaceContainers
     public sealed record SentryFactsRequest(long CharacterId, long OwnerCorporationId, long OwnerAllianceId, bool UseAllianceStandings);
 
     private readonly ConcurrentDictionary<long, SemaphoreSlim> _sentryGates = new();
+    private readonly ConcurrentDictionary<long, (long Epoch, ulong RequestId)> _sentryRounds = new();
+    private long _sentryEpoch;
+
+    private async Task AuthorizeSentryShotAsync(SimSentryShotRequest shot, long epoch)
+    {
+        if (shot.RequestId == 0 || shot.BatteryId <= 0 || shot.TowerId <= 0 || shot.TowerId == shot.BatteryId)
+            return;
+        var gate = _batteryGates.GetOrAdd(shot.BatteryId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (epoch != Volatile.Read(ref _sentryEpoch) ||
+                _sentryRounds.TryGetValue(shot.BatteryId, out var previous) && previous.Epoch == epoch && previous.RequestId >= shot.RequestId)
+                return;
+            _sentryRounds[shot.BatteryId] = (epoch, shot.RequestId);
+            var response = new SimSentryShotAuthorization(shot.RequestId, shot.BatteryId, shot.SolarSystemId, 0, [0, 0, 0, 0]);
+            try
+            {
+                response = await SettleSentryRoundAsync(shot, response).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                _log?.Invoke($"sentry round for battery {shot.BatteryId} could not settle: {error.Message}");
+                response = response with { ChargeTypeId = -1 };
+            }
+            while (epoch == Volatile.Read(ref _sentryEpoch) && _sim.IsConnected &&
+                !await _sim.QueueOneWayAsync(response).ConfigureAwait(false))
+                await Task.Delay(25).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<SimSentryShotAuthorization> SettleSentryRoundAsync(
+        SimSentryShotRequest shot, SimSentryShotAuthorization refused)
+    {
+        if (_source is null || _deployed is null || _space?.IsHighSecuritySystem(shot.SolarSystemId) is null)
+            return refused;
+        await using var connection = await _source.OpenConnectionAsync().ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync().ConfigureAwait(false);
+        var tower = await _deployed.LockAndGetAsync(connection, transaction, shot.TowerId).ConfigureAwait(false);
+        if (tower is not { Kind: ControlTowerKind } || tower.SolarSystemId != shot.SolarSystemId ||
+            tower.ActivateAtMs == NeverAnchored || tower.ActivateAtMs > _nowUnixMs() ||
+            await _deployed.TowerStateAsync(connection, transaction, shot.TowerId).ConfigureAwait(false) != TowerOnline)
+            return refused;
+        var battery = await _deployed.LockAndGetAsync(connection, transaction, shot.BatteryId).ConfigureAwait(false);
+        if (battery is null || battery.ControlTowerId != tower.DeployableId || battery.SolarSystemId != tower.SolarSystemId ||
+            battery.OwnerId != tower.OwnerId ||
+            await _deployed.TowerStateAsync(connection, transaction, shot.BatteryId).ConfigureAwait(false) != TowerOnline ||
+            await _deployed.BatteryControllerAsync(connection, transaction, shot.BatteryId).ConfigureAwait(false) > 0)
+            return refused;
+        var contents = await _items.LockContainerAsync(connection, transaction, shot.BatteryId).ConfigureAwait(false);
+        await _statics.EnsureTypesAsync(contents.Select(item => item.TypeId).Append(battery.TypeId)).ConfigureAwait(false);
+        if (!IsPlayerControlledBattery(battery.TypeId) || _statics.Type(battery.TypeId) is not { } type ||
+            contents.FirstOrDefault(item => item.OwnerId == battery.OwnerId && item.Flag == ItemFlags.HiSlot0 &&
+                item.Quantity > 0 && CharacterShips.BatteryAccepts(_statics, type, _statics.Type(item.TypeId))) is not { } charge ||
+            _statics.Type(charge.TypeId) is not { } chargeType)
+            return refused;
+
+        var multiplier = type.Attributes.GetValueOrDefault(64, 1);
+        var components = new[] { 114, 118, 117, 116 }
+            .Select(attribute => multiplier * chargeType.Attributes.GetValueOrDefault(attribute)).ToArray();
+        if (components.Any(component => !double.IsFinite(component) || component < 0) || components.Sum() <= 0)
+            return refused;
+
+        if (type.GroupId != CharacterShips.PosLaserBatteryGroup)
+        {
+            var perCycle = Math.Max(1, (long)type.Attributes.GetValueOrDefault(56, 1));
+            if (charge.Quantity < perCycle)
+                return refused;
+            if (charge.Quantity == perCycle)
+                await _items.DeleteAsync(connection, transaction, charge.Id).ConfigureAwait(false);
+            else
+                await _items.SetQuantityAsync(connection, transaction, charge.Id, charge.Quantity - perCycle).ConfigureAwait(false);
+        }
+        await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+        return refused with { ChargeTypeId = charge.TypeId, DamageComponents = components };
+    }
 
     /// <summary>Reads what the host knows of a pilot toward a tower's sentry policy. Null when the pilot's identity is not known, so it is not a target.</summary>
     public Func<SentryFactsRequest, CancellationToken, Task<SentryPilotFacts?>>? SentryPilotFactsOf { get; set; }

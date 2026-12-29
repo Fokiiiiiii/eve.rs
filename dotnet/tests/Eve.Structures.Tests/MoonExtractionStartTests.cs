@@ -142,7 +142,7 @@ public class MoonExtractionStartTests
     }
 
     [PgFact]
-    public async Task Calendar_event_ids_are_one_past_the_highest_and_only_for_extractions_added_to_the_calendar()
+    public async Task Without_a_calendar_provider_an_extraction_never_exposes_a_phantom_event_id()
     {
         await using var rig = await Rig.Create();
         var (store, moons) = await Services(rig);
@@ -154,7 +154,7 @@ public class MoonExtractionStartTests
         var booked = (await Start(rig, moons, Other, 518_460, addToCalendar: true)).Extraction!;
 
         Assert.Equal(0, plain.CalendarEventId);
-        Assert.Equal(1, booked.CalendarEventId);
+        Assert.Equal(0, booked.CalendarEventId);
         Assert.True(booked.ExtractionId > plain.ExtractionId);
     }
 

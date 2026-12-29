@@ -311,8 +311,6 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task MailSend()
     {
-        await Eve.Calendar.CalendarStore.MigrateAsync(source, CancellationToken.None);
-        calendarStore = new Eve.Calendar.CalendarStore(source);
         calendarAudience = new PersistenceCalendarAudienceReader(
             async (corporationId, ct) =>
                 (await corporations.MembersAsync(corporationId, ct)).Select(member => member.CharacterId).ToArray(),

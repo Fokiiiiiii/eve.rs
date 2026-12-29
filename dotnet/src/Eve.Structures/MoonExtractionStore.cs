@@ -102,10 +102,10 @@ public sealed class MoonExtractionStore
         await Sql.ExecuteAsync(connection, transaction, Q("""
             UPDATE {schema}.structure_moon_extractions SET start_ms = $2, chunk_available_ms = $3, natural_decay_ms = $4, state = $5,
                 ready_notified_ms = $6, fracture_started_ms = $7, fracture_complete_ms = $8, completed_ms = $9, completed_reason = $10,
-                field_decayed_ms = $11, chunk_exploded_ms = $12
+                field_decayed_ms = $11, chunk_exploded_ms = $12, calendar_event_id = $13
             WHERE extraction_id = $1
             """), cancellationToken, e.ExtractionId, e.StartMs, e.ChunkAvailableMs, e.NaturalDecayMs, e.State, e.ReadyNotifiedMs,
-            e.FractureStartedMs, e.FractureCompleteMs, e.CompletedMs, e.CompletedReason, e.FieldDecayedMs, e.ChunkExplodedMs);
+            e.FractureStartedMs, e.FractureCompleteMs, e.CompletedMs, e.CompletedReason, e.FieldDecayedMs, e.ChunkExplodedMs, e.CalendarEventId);
 
     /// <summary>The extraction of a structure that is active or fracturing, or null.</summary>
     public async Task<MoonExtraction?> ActiveForStructureAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, long structureId, CancellationToken cancellationToken = default)

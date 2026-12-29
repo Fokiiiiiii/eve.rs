@@ -100,7 +100,8 @@ public sealed class StructureCynoJammerNotificationTests
         onlineJammer = true;
         await bus.PublishAsync(PersistenceSovHubGateway.CynoSuppressionChangedTopic,
             new PersistenceSovHubGateway.CynoSuppressionChanged(Jita, false));
-        var restarted = new EventBus(source, scheduler, null, schema);
+        await using var restartedScheduler = new DurableScheduler(source, () => StartMs, null, schema);
+        var restarted = new EventBus(source, restartedScheduler, null, schema);
         new StructureCynoJammerNotifications((_, _, _, _) => Task.FromResult(state), sessions,
             (_, _, _, _) => Task.FromResult(onlineJammer ? (long?)0 : null)).Subscribe(restarted);
         await restarted.PumpAsync();

@@ -43,6 +43,35 @@ public class StructureTimersTests
     }
 
     [PgFact]
+    public async Task A_due_armor_repair_gives_an_already_received_hit_time_to_pause_it()
+    {
+        await using var rig = await Rig.Create();
+        const long structureId = 1001;
+        await rig.Working(structureId);
+        var reinforcement = await rig.Apply(structureId, new Damaged(StructureLayer.Shield, true, false));
+        rig.Now = reinforcement!.Next.StateEndsMs;
+        await rig.Tick();
+        var repair = await rig.Snapshot(structureId);
+        Assert.Equal(StructureState.ArmorVulnerable, repair.State);
+        Assert.True(repair.StateEndsMs > rig.Now);
+
+        rig.Timers.HasPendingDamage = id => id == structureId;
+        rig.Now = repair.StateEndsMs;
+        await rig.Tick();
+        Assert.Equal(StructureState.ArmorVulnerable, (await rig.Snapshot(structureId)).State);
+
+        var hit = await rig.Apply(structureId, new Damaged(StructureLayer.Armor, false, true));
+        Assert.Equal(repair.StateEndsMs + RepairResumeMs, hit!.Next.StateEndsMs);
+        rig.Timers.HasPendingDamage = null;
+        await rig.Restart();
+        await rig.Tick();
+        Assert.Equal(StructureState.ArmorVulnerable, (await rig.Snapshot(structureId)).State);
+        rig.Now = hit.Next.StateEndsMs;
+        await rig.Tick();
+        Assert.Equal(StructureState.ShieldVulnerable, (await rig.Snapshot(structureId)).State);
+    }
+
+    [PgFact]
     public async Task A_restart_fires_the_deadline_once_and_a_replayed_handler_changes_nothing()
     {
         await using var rig = await Rig.Create();

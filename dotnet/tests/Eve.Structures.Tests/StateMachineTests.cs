@@ -242,6 +242,23 @@ public class StateMachineTests
     }
 
     [Fact]
+    public void Active_war_headquarters_use_the_clients_24_hour_armor_and_hull_bases()
+    {
+        // structures/const.py specifies 86400 seconds before applying the configured exit hour and jitter.
+        var state = Working() with { ReinforceWeekday = NoReinforceWeekday, ReinforceHour = 6 };
+        var armor = Do(state, Medium with { ActiveWarHeadquarters = true }, new Damaged(StructureLayer.Shield, true, false), T0);
+        Assert.Equal(StructureState.ArmorReinforce, armor.State);
+        Assert.Equal(T0 + 86_400 * Second + 6 * Hour, armor.StateEndsMs);
+        var normal = Do(state, Medium, new Damaged(StructureLayer.Shield, true, false), T0);
+        Assert.Equal(T0 + 5 * Day + 6 * Hour, normal.StateEndsMs);
+
+        var hull = Do(state with { State = StructureState.ArmorVulnerable }, Large with { ActiveWarHeadquarters = true },
+            new Damaged(StructureLayer.Armor, true, false), T0);
+        Assert.Equal(StructureState.HullReinforce, hull.State);
+        Assert.Equal(T0 + 86_400 * Second + 6 * Hour, hull.StateEndsMs);
+    }
+
+    [Fact]
     public void Large_armor_loss_reinforces_the_hull_on_the_hour_the_shield_fight_fixed()
     {
         var s = Do(Working() with { ReinforceWeekday = 255, ReinforceHour = 10 }, Large, new Damaged(StructureLayer.Shield, true, false), T0);

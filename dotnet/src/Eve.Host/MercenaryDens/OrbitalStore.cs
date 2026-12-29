@@ -118,6 +118,39 @@ public sealed class OrbitalStore<T>(NpgsqlDataSource source, string schema, stri
         }
     }
 
+    internal async Task<bool> ChangeBatchAsync(IReadOnlyList<long> itemIds,
+        Func<NpgsqlConnection, NpgsqlTransaction, IReadOnlyDictionary<long, T>, Task<IReadOnlyList<T>?>> change,
+        CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            await using var connection = await source.OpenConnectionAsync(token);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            var locked = new Dictionary<long, T>();
+            await using (var command = Sql.Command(connection, transaction,
+                Sql.In(schema, $"SELECT item_id, data::text FROM {{schema}}.{table} WHERE item_id = ANY($1) ORDER BY item_id FOR UPDATE"),
+                itemIds.ToArray()))
+            await using (var reader = await command.ExecuteReaderAsync(token))
+                while (await reader.ReadAsync(token))
+                    locked.Add(reader.GetInt64(0), JsonSerializer.Deserialize<T>(reader.GetString(1), Json)
+                        ?? throw new InvalidOperationException($"An empty row in {table}."));
+            if (await change(connection, transaction, locked) is not { } updates)
+                return false;
+            foreach (var row in updates)
+                await Sql.ExecuteAsync(connection, transaction, Sql.In(schema, $"UPDATE {{schema}}.{table} SET data = $2::jsonb WHERE item_id = $1"),
+                    token, row.ItemId, JsonSerializer.Serialize(row, Json));
+            await transaction.CommitAsync(CancellationToken.None);
+            foreach (var row in updates)
+                _all[row.ItemId] = row;
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<bool> RemoveAsync(long itemId, CancellationToken cancellationToken = default,
         Func<NpgsqlConnection, NpgsqlTransaction, Task>? beforeCommit = null)
     {

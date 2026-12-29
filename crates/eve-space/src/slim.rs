@@ -10,7 +10,8 @@ use crate::world::{
 };
 
 /// Dynamic fields read by client components and celestialCheckers.IsSelfDestructing.
-const STRUCTURE_SLIM_FIELDS: [&str; 3] = ["component_activate", "component_reinforce", "selfDestructTime"];
+const STRUCTURE_SLIM_FIELDS: [&str; 4] =
+    ["component_activate", "component_reinforce", "selfDestructTime", "component_jumpBridge"];
 
 type Entries = Vec<(&'static str, Value)>;
 
@@ -209,9 +210,20 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
         // a customs office: an orbital of its planet, at the level the client's office window reads (the spaceport model)
         entries.push(("planetID", id(*planet_id)));
         entries.push(("level", int(1)));
-        if body.group_id == 1_025 && !slim_fields.contains_key("orbitalState") {
-            // Planet-generated customs offices already stand at their planet.
-            entries.push(("orbitalState", int(-4)));
+        if body.group_id == 1_025 {
+            if status.state == crate::world::ARMOR_REINFORCE {
+                entries.push(("orbitalState", int(12)));
+                if let Some((_, end, _)) = status.timer {
+                    entries.push(("orbitalTimestamp", filetime(end)));
+                }
+            } else {
+                let orbital_state =
+                    slim_fields.get("orbitalState").map_or(int(-4), crate::deployable::slim_value);
+                entries.push(("orbitalState", orbital_state));
+                if let Some(timestamp) = slim_fields.get("orbitalTimestamp") {
+                    entries.push(("orbitalTimestamp", crate::deployable::slim_value(timestamp)));
+                }
+            }
         }
     }
     entries.push(("corpID", id(*corporation_id)));
@@ -243,6 +255,9 @@ fn structure_fields(body: &Body, entries: &mut Entries) {
     }
     if body.group_id == 1_408 {
         entries.push(("targetSolarsystemID", optional_id(i64::from(*jump_bridge_destination))));
+        if !slim_fields.contains_key("component_jumpBridge") {
+            entries.push(("component_jumpBridge", int(0)));
+        }
     }
 }
 

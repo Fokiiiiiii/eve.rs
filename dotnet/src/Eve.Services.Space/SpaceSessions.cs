@@ -92,6 +92,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public GateJump? PendingGateJump;
         public StructureJumpReservation? PendingStructureJump;
         public bool CynoJumpPending;
+        public (Func<CancellationToken, Task<bool>> Check, Func<Task> Refund)? FleetBridgeArrival;
         public (PgJumpSpoolStore Store, JumpSpool Spool)? DriveJump;
         public ConduitArrival? ConduitArrival;
         public bool CynoArrival;

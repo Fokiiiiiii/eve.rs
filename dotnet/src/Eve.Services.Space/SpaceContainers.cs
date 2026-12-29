@@ -130,7 +130,11 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             _space.PrepareBeltsForBindAsync = null;
     }
 
-    private void Forgotten() => _placed.Clear();
+    private void Forgotten()
+    {
+        _placed.Clear();
+        Interlocked.Increment(ref _sentryEpoch);
+    }
 
     public bool IsInSpace(ClientSession session) => _space.IsInSpace(session);
 
@@ -1153,6 +1157,11 @@ private void OnReceived(SimMessage message)
         {
             // Queue in simulation order before dispatching the asynchronous database writes.
             var pending = PersistDamageAsync(damage);
+            _space.Background(() => pending);
+        }
+        else if (message is SimSentryShotRequest shot)
+        {
+            var pending = AuthorizeSentryShotAsync(shot, Volatile.Read(ref _sentryEpoch));
             _space.Background(() => pending);
         }
         else if (message is SimDeployed lit)

@@ -59,6 +59,22 @@ public sealed class SentryCodecTests
     }
 
     [Fact]
+    public void Sentry_round_wire_messages_carry_the_same_request_identity_and_the_settled_damage()
+    {
+        var request = new SimSentryShotRequest(16, 21, 30_000_001, 45);
+        var requestFrame = SimCodec.Encode(request);
+        Assert.Equal((byte)172, requestFrame[4]);
+        Assert.Equal(request, SimCodec.Decode(requestFrame.AsMemory(4)));
+        var response = new SimSentryShotAuthorization(16, 21, 30_000_001, 230, [10, 20, 30, 40]);
+        var responseFrame = SimCodec.Encode(response);
+        Assert.Equal((byte)173, responseFrame[4]);
+        var decoded = Assert.IsType<SimSentryShotAuthorization>(SimCodec.Decode(responseFrame.AsMemory(4)));
+        Assert.Equal((response.RequestId, response.BatteryId, response.SolarSystemId, response.ChargeTypeId),
+            (decoded.RequestId, decoded.BatteryId, decoded.SolarSystemId, decoded.ChargeTypeId));
+        Assert.Equal(response.DamageComponents, decoded.DamageComponents);
+    }
+
+    [Fact]
     public void The_sentry_encoder_refuses_numbers_the_simulation_cannot_read()
     {
         Assert.Throws<ArgumentException>(() => SimCodec.Encode(new SimSentryPolicy(1, 2, true, double.NaN, null, false, false, 3, 0)));

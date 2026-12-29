@@ -1358,6 +1358,13 @@ public sealed record SimSentryPolicy(long TowerId, int SolarSystemId, bool Onlin
 /// <summary>The host binds a battery to a tower's sentry policy; a tower id of 0 unbinds it (protocol 106). No answer.</summary>
 public sealed record SimSentryBattery(long BatteryId, int SolarSystemId, long TowerId, double CycleMs = 0, double Damage = 0,
     IReadOnlyList<double>? DamageComponents = null) : SimMessage;
+/// <summary>A sentry has selected a target and needs the host to settle the round before it fires.</summary>
+public sealed record SimSentryShotRequest(ulong RequestId, long BatteryId, int SolarSystemId, long TowerId) : SimMessage;
+
+/// <summary>The committed charge and damage, or charge type 0 when the round could not be authorized.</summary>
+public sealed record SimSentryShotAuthorization(ulong RequestId, long BatteryId, int SolarSystemId, int ChargeTypeId,
+    IReadOnlyList<double> DamageComponents) : SimMessage;
+
 /// <summary>What the host knows of a pilot's ship toward a tower's policy (protocol 106); a ship id of 0 forgets every pilot of the tower. No answer.</summary>
 public sealed record SimSentryPilot(long TowerId, int SolarSystemId, long ShipId, long CorporationId, long AllianceId, double? SecurityStatus,
     double Standing, bool AtWar, long RetaliateUntil = 0) : SimMessage;

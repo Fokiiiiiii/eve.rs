@@ -187,7 +187,7 @@ public static partial class MiningLedgerStore
         await using var command = new NpgsqlCommand(
             $"INSERT INTO {Table(schema, "mining_ledger_entries")} (entry_id, owner_kind, owner_id, character_id, corporation_id, solar_system_id, event_date, " +
             "visible_after, type_id, quantity, quantity_wasted, quantity_critical, ship_type_id, module_type_id, observer_item_id, yield_kind) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (entry_id) DO NOTHING",
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (owner_kind, owner_id, entry_id) DO NOTHING",
             connection, transaction);
         command.Parameters.AddWithValue(entry.EntryId);
         command.Parameters.AddWithValue(entry.OwnerKind);

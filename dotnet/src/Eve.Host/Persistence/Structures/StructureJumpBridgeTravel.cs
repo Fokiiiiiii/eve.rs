@@ -9,6 +9,7 @@ using Eve.Scheduler;
 using Eve.Services.Core;
 using Eve.Services.Space;
 using Eve.Ships;
+using Eve.Space;
 using Eve.Structures;
 using Eve.Universe;
 using Eve.Wallet;
@@ -29,7 +30,8 @@ internal sealed class StructureJumpBridgeTravel(
     WalletTransactions wallets,
     EventBus events,
     DurableScheduler scheduler,
-    Func<long, CancellationToken, Task<long?>>? fuelReturnStation)
+    Func<long, CancellationToken, Task<long?>>? fuelReturnStation,
+    AnsiblexComponent? component)
 {
     private sealed record AcceptedJump(long SourceStructureId, PyValue Result);
 
@@ -53,16 +55,82 @@ internal sealed class StructureJumpBridgeTravel(
     internal const string RefundJobKind = "space.ansiblex.refund";
 
     private sealed record ReservedFuel(long ItemId, long OwnerId, long Quantity);
-    private sealed record Reservation(long StructureId, long CharacterId, long CorporationId, decimal Fee, ReservedFuel[] Fuel);
+    private sealed record Reservation(long StructureId, long CharacterId, long CorporationId, decimal Fee, ReservedFuel[] Fuel,
+        double CapacitorSpent = 0);
+    private sealed record CapacitorChanged(long StructureId, long Revision);
+    private const string CapacitorChangedTopic = "structure.ansiblex.capacitor_changed";
 
-    public void RegisterRecovery() => scheduler.Register(RefundJobKind, RefundAsync);
+    public void RegisterRecovery()
+    {
+        scheduler.Register(RefundJobKind, RefundAsync);
+        if (space is null)
+            return;
+        space.ReadJumpBridgeInfo = ReadComponentAsync;
+        events.Subscribe("structure.ansiblex.capacitor_scene", [CapacitorChangedTopic], async (context, token) =>
+        {
+            var change = context.Event.Payload<CapacitorChanged>()
+                ?? throw new InvalidDataException("Missing Ansiblex capacitor update.");
+            if (!await space.SetJumpBridgeChargeRevisionAsync(change.StructureId, change.Revision, token))
+                throw new SimUnavailableException("The Ansiblex capacitor update could not be sent.");
+        }, startAt: StartAt.Beginning);
+    }
+
+    internal async ValueTask<PyValue> ReadComponentAsync(ServiceCall call, long structureId)
+    {
+        if (space is null || !space.IsInSpace(call.Session) || space.ShipIdOf(call.Session) is null)
+            return PyNone.Instance;
+        var travel = await directory.GetJumpBridgeTravelStateAsync(call, structureId, call.Cancellation);
+        if (travel is not { CharacterHasAccess: true } || space.SolarSystemOf(call.Session) != travel.SolarSystemId ||
+            await structures.GetAsync(structureId, call.Cancellation) is not { TypeId: AnsiblexTypeId, Snapshot.DestroyedMs: 0 } record ||
+            record.SolarSystemId != travel.SolarSystemId)
+            return PyNone.Instance;
+
+        var at = scheduler.Now;
+        var (capacity, recharge) = await CapacitorModelAsync(call.Cancellation);
+        var available = AnsiblexCapacitor.Read(record, capacity, at).ChargeAt(at, capacity, recharge);
+        var validShip = await ShipCanUseBridgeAsync(call.Session, call.Cancellation);
+        return new PyObjectEx(ObjectExKind.Ex1, Py.Tuple(
+            new PyToken("jumpbridge.common.jump_bridge_authorized_info.JumpBridgeAuthorizedInfo"),
+            Py.Tuple(validShip ? PyBool.True : PyBool.False, new PyReal(available))), [], []);
+    }
+
+    private async ValueTask<bool> ShipCanUseBridgeAsync(ClientSession session, CancellationToken token)
+    {
+        if (space is null || await space.ActiveShipMassAsync(session, token) is not { } mass || mass > MaximumShipMassKg ||
+            space.ShipTypeIdOf(session) is not { } typeId)
+            return false;
+        if (component is null)
+            return true;
+        await dogma.EnsureTypesAsync([typeId], token);
+        return !await dogma.TypeListNamesAsync(component.RestrictionTypeList, typeId, token);
+    }
+
+    private async ValueTask<(double Capacity, double RechargeMs)> CapacitorModelAsync(CancellationToken token)
+    {
+        await dogma.EnsureTypesAsync([AnsiblexTypeId], token);
+        var type = dogma.Type(AnsiblexTypeId);
+        var capacity = type?.Attributes.GetValueOrDefault(482) ?? 0;
+        var recharge = type?.Attributes.GetValueOrDefault(55) ?? 0;
+        return (double.IsFinite(capacity) && capacity > 0 ? capacity : 0,
+            double.IsFinite(recharge) && recharge > 0 ? recharge : 0);
+    }
+
+    private async Task SaveChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
+        AnsiblexCapacitor before, double charge, long at, CancellationToken token)
+    {
+        var revision = checked(before.Revision + 1);
+        await structures.SaveAnsiblexCapacitorAsync(connection, transaction, structureId, charge, at, revision, token);
+        await events.PublishInTransactionAsync(connection, transaction, CapacitorChangedTopic,
+            new CapacitorChanged(structureId, revision), $"structure:{structureId}", token);
+    }
 
     private async Task RefundAsync(JobContext job, CancellationToken token)
     {
         var reservation = job.Payload<Reservation>() ?? throw new InvalidDataException("Missing Ansiblex payment.");
         if (job.Key is not { } refundKey ||
             reservation.StructureId <= 0 || reservation.CharacterId <= 0 || reservation.CorporationId <= 0 ||
-            reservation.Fee < 0 || reservation.Fuel is not { Length: > 0 } ||
+            reservation.Fee < 0 || !double.IsFinite(reservation.CapacitorSpent) || reservation.CapacitorSpent < 0 ||
+            reservation.Fuel is not { Length: > 0 } ||
             reservation.Fuel.Any(fuel => fuel.ItemId <= 0 || fuel.OwnerId <= 0 || fuel.Quantity <= 0))
             throw new InvalidDataException("Invalid Ansiblex payment.");
 
@@ -96,6 +164,16 @@ internal sealed class StructureJumpBridgeTravel(
                 changes.Add(new ItemChanged(new Item(id, LiquidOzoneTypeId, fuel.OwnerId, reservation.StructureId,
                     StructureFuelBayFlag, fuel.Quantity, false, null), CharacterShips.JunkLocation, StructureFuelBayFlag, 0));
             }
+        }
+
+        if (reservation.CapacitorSpent > 0 && structure is { Snapshot.DestroyedMs: 0, TypeId: AnsiblexTypeId })
+        {
+            var (capacity, recharge) = await CapacitorModelAsync(token);
+            if (capacity <= 0)
+                throw new InvalidOperationException("The static data for an Ansiblex capacitor refund is unavailable.");
+            var saved = AnsiblexCapacitor.Read(structure, capacity, job.NowMs);
+            var restored = Math.Min(capacity, saved.ChargeAt(job.NowMs, capacity, recharge) + reservation.CapacitorSpent);
+            await SaveChargeAsync(job.Connection, job.Transaction, reservation.StructureId, saved, restored, job.NowMs, token);
         }
 
         var settlement = reservation.Fee > 0
@@ -231,6 +309,31 @@ internal sealed class StructureJumpBridgeTravel(
         if (mass > MaximumShipMassKg)
             throw MachoErrors.ThrowUserError("CannotUseJumpGateShipTooHeavy");
 
+        if (component is not null && !await ShipCanUseBridgeAsync(call.Session, call.Cancellation))
+        {
+            var activeTypeId = space.ShipTypeIdOf(call.Session);
+            throw MachoErrors.ThrowUserError("JumpBridgeRestrictedShip",
+                ("shipName", new PyStr(activeTypeId is { } typeId ? dogma.Type(typeId)?.Name ?? "" : "")));
+        }
+
+        var chargeAt = scheduler.Now;
+        var spent = 0d;
+        var availableCharge = 0d;
+        AnsiblexCapacitor savedCharge = default;
+        if (component is { } rules)
+        {
+            var baseCost = await space.JumpBridgeBaseCostAsync(call.Session, call.Cancellation);
+            var (capacity, recharge) = await CapacitorModelAsync(call.Cancellation);
+            if (baseCost is not { } baseUnits || capacity <= 0 || recharge <= 0 ||
+                rules.Cost(baseUnits, systems, travel.AllianceCapital, destination.SolarSystemId) is not { } required)
+                throw MachoErrors.ThrowUserError("StructureServiceUnavailable");
+            spent = required;
+            savedCharge = AnsiblexCapacitor.Read(sourceRecord, capacity, chargeAt);
+            availableCharge = savedCharge.ChargeAt(chargeAt, capacity, recharge);
+            if (spent > availableCharge)
+                throw MachoErrors.ThrowUserError("JumpBridgeCapacitorLow", ("requiredCapacitor", new PyReal(spent)));
+        }
+
         var ozoneRequired = Math.Max(50L, checked((long)Math.Ceiling(mass * (distanceLy ?? 0) * 0.000003 + 50)));
         var fuel = (await items.LockContainerAsync(connection, transaction, structureId, call.Cancellation))
             .Where(item => item.TypeId == LiquidOzoneTypeId && item.Flag == StructureFuelBayFlag &&
@@ -281,11 +384,14 @@ internal sealed class StructureJumpBridgeTravel(
                         remainingByType.Select(pair => new StructureFuelRemaining(pair.Key, pair.Value)).ToArray()),
                     $"structure:{structureId}", cancellationToken);
 
+            if (spent > 0)
+                await SaveChargeAsync(connection, transaction, structureId, savedCharge, availableCharge - spent, chargeAt, cancellationToken);
+
             await scheduler.ScheduleAsync(connection, transaction,
                 new JobSpec(RefundJobKind, scheduler.Now + SpaceJumpDrive.SpoolGraceMs)
                 {
                     Key = refundKey,
-                    Payload = new Reservation(structureId, characterId, sourceRecord.OwnerCorporationId, 0m, reservedFuel.ToArray()),
+                    Payload = new Reservation(structureId, characterId, sourceRecord.OwnerCorporationId, 0m, reservedFuel.ToArray(), spent),
                 }, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             events.Wake();

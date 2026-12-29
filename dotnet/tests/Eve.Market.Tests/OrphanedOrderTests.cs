@@ -32,6 +32,44 @@ public sealed class OrphanedOrderTests
     }
 
     [PgFact]
+    public async Task A_structure_removed_after_the_broker_quote_cannot_hold_new_buy_escrow()
+    {
+        await using var rig = await TradeRig.Create();
+        var pilot = await StructureTrader(rig);
+        var balance = (await rig.WalletStore.GetAsync(pilot))!.Isk;
+        var quoting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var removal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var directory = new TestStructureMarket(Location(rig, StructureId), 98_000_001, 1)
+        {
+            AfterQuote = async () =>
+            {
+                quoting.TrySetResult();
+                await removal.Task.WaitAsync(timeout.Token);
+            },
+        };
+        rig.Trading.StructureDirectory = directory;
+        var place = rig.Trading.PlaceAsync(rig.Buy(pilot, 5m, 100, 1) with { StationId = StructureId }, "stale venue", timeout.Token);
+        try
+        {
+            await quoting.Task.WaitAsync(timeout.Token);
+            directory.Removed = true;
+            await using var connection = await rig.Source.OpenConnectionAsync(timeout.Token);
+            await using var transaction = await connection.BeginTransactionAsync(timeout.Token);
+            Assert.Equal(0, await rig.Trading.CloseAtGoneStructureAsync(connection, transaction, StructureId, timeout.Token));
+            await transaction.CommitAsync(timeout.Token);
+        }
+        finally
+        {
+            removal.TrySetResult();
+        }
+
+        var error = await Assert.ThrowsAsync<MarketError>(() => place);
+        Assert.Equal("MARKET_STATION_NOT_FOUND", error.Code);
+        Assert.Equal(balance, (await rig.WalletStore.GetAsync(pilot))!.Isk);
+    }
+
+    [PgFact]
     public async Task A_structure_that_goes_away_gives_the_sellers_goods_to_the_host_to_return()
     {
         await using var rig = await TradeRig.Create();

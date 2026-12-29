@@ -96,6 +96,8 @@ public sealed class MoonExtractions
         _effectiveRules = effectiveRules;
     }
 
+    public Func<NpgsqlConnection, NpgsqlTransaction, MoonExtraction, CancellationToken, Task<long>>? SyncCalendarAsync { get; init; }
+
     private static string KeyOf(long extractionId) => $"extraction:{extractionId}";
 
     /// <summary>Registers the four job handlers. Call it once, before the foundations start.</summary>
@@ -153,9 +155,11 @@ public sealed class MoonExtractions
         var yieldMultiplier = profile.YieldMultiplier * rules.YieldMultiplier;
         var volume = YieldPerDayM3 * duration / 86_400 * yieldMultiplier;
         var ore = profile.Resources.ToDictionary(share => share.Key, share => share.Value * volume);
-        var (extractionId, eventId) = await _store.NextIdsAsync(connection, transaction, addToCalendar, cancellationToken);
+        var (extractionId, _) = await _store.NextIdsAsync(connection, transaction, addToCalendar: false, cancellationToken);
         var extraction = new MoonExtraction(extractionId, structureId, profile.MoonId, structure.SolarSystemId, structure.OwnerCorporationId, now, chunkAvailable,
-            chunkAvailable + rules.AutoFractureDelayMs, duration, yieldMultiplier, eventId, "active", 0, 0, 0, ore, now, 0, "", 0, rules.FieldDecayMs);
+            chunkAvailable + rules.AutoFractureDelayMs, duration, yieldMultiplier, 0, "active", 0, 0, 0, ore, now, 0, "", 0, rules.FieldDecayMs);
+        if (addToCalendar && SyncCalendarAsync is { } sync)
+            extraction = extraction with { CalendarEventId = await sync(connection, transaction, extraction, cancellationToken) };
         if (await _store.InsertExtractionAsync(connection, transaction, extraction, cancellationToken) != 1)
             throw new InvalidOperationException("An allocated moon extraction ID already exists.");
         await ScheduleAsync(connection, transaction, extraction, cancellationToken);
@@ -243,6 +247,8 @@ public sealed class MoonExtractions
             ChunkAvailableMs = checked(extraction.ChunkAvailableMs + shift),
             NaturalDecayMs = checked(extraction.NaturalDecayMs + shift),
         };
+        if (advanced.CalendarEventId > 0 && SyncCalendarAsync is { } sync)
+            advanced = advanced with { CalendarEventId = await sync(connection, transaction, advanced, cancellationToken) };
         await _store.UpdateAsync(connection, transaction, advanced, cancellationToken);
         await ScheduleAsync(connection, transaction, advanced, cancellationToken);
         await _events.PublishInTransactionAsync(connection, transaction, AdvancedTopic,
@@ -259,6 +265,12 @@ public sealed class MoonExtractions
         var open = await _store.OpenAsync(connection, transaction, null, false, cancellationToken);
         foreach (var extraction in open)
         {
+            if (extraction.CalendarEventId > 0 && SyncCalendarAsync is { } sync)
+            {
+                var id = await sync(connection, transaction, extraction, cancellationToken);
+                if (id != extraction.CalendarEventId)
+                    await _store.UpdateAsync(connection, transaction, extraction with { CalendarEventId = id }, cancellationToken);
+            }
             await ScheduleAsync(connection, transaction, extraction, cancellationToken);
         }
         return open.Count;
@@ -366,7 +378,10 @@ public sealed class MoonExtractions
     {
         var now = _scheduler.Now;
         var key = KeyOf(e.ExtractionId);
-        await _store.UpdateAsync(connection, transaction, e with { State = "completed", CompletedReason = reason, CompletedMs = now }, cancellationToken);
+        var completed = e with { State = "completed", CompletedReason = reason, CompletedMs = now };
+        if (e.CalendarEventId > 0 && reason is (Cancelled or Offlined) && SyncCalendarAsync is { } sync)
+            await sync(connection, transaction, completed, cancellationToken);
+        await _store.UpdateAsync(connection, transaction, completed, cancellationToken);
         await _scheduler.CancelAsync(connection, transaction, ArrivalJobKind, key, cancellationToken);
         await _scheduler.CancelAsync(connection, transaction, ChunkExplosionJobKind, key, cancellationToken);
         if (cancelFractureJob)

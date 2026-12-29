@@ -3210,6 +3210,27 @@ impl Message {
                 };
                 Message::SentryBattery { battery_id, solar_system_id, tower_id, shot }
             }
+            kind::SENTRY_SHOT_REQUEST => Message::SentryShotRequest {
+                request_id: r.u64()?,
+                battery_id: r.i64()?,
+                solar_system_id: r.i32()?,
+                tower_id: r.i64()?,
+            },
+            kind::SENTRY_SHOT_AUTHORIZATION => {
+                let (request_id, battery_id, solar_system_id, charge_type_id) =
+                    (r.u64()?, r.i64()?, r.i32()?, r.i32()?);
+                let damage = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+                if damage.iter().any(|value| !value.is_finite() || *value < 0.0) {
+                    return Err(DecodeError::BadValue("sentry shot damage"));
+                }
+                Message::SentryShotAuthorization {
+                    request_id,
+                    battery_id,
+                    solar_system_id,
+                    charge_type_id,
+                    damage,
+                }
+            }
             kind::SENTRY_PILOT => {
                 let tower_id = r.i64()?;
                 let solar_system_id = r.i32()?;

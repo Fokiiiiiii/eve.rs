@@ -114,9 +114,12 @@ public sealed record StructureRules(StructureSize Size, SecurityBand Band, bool 
         _ => StructureSize.Flex,
     };
 
-    /// <summary>Duration of the armor reinforcement. Medium structures depend on the space; Large and X-Large are 24 hours everywhere.</summary>
+    public bool ActiveWarHeadquarters { get; init; }
+
+    /// <summary>Duration of the armor reinforcement. Medium structures depend on the space; active war headquarters use 24 hours.</summary>
     public long ArmorReinforceMs => Size switch
     {
+        _ when ActiveWarHeadquarters => StructureTimes.Day,
         StructureSize.Medium => Band switch
         {
             SecurityBand.Wormhole or SecurityBand.Pochven => 216_000 * StructureTimes.Second,
@@ -128,7 +131,7 @@ public sealed record StructureRules(StructureSize Size, SecurityBand Band, bool 
 
     public long HullReinforceMs => Size == StructureSize.Flex
         ? StructureTimes.FlexHullReinforceMs
-        : Band switch
+        : ActiveWarHeadquarters ? StructureTimes.Day : Band switch
         {
             SecurityBand.Wormhole or SecurityBand.Pochven => 129_600 * StructureTimes.Second,
             SecurityBand.HighSec => 388_800 * StructureTimes.Second,

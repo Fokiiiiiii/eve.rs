@@ -1697,6 +1697,15 @@ private static void WriteStructureDamageCorrelation(
                     }
                 }
                 break;
+            case SimSentryShotRequest m:
+                w.U8(Kind.SentryShotRequest); w.U64(m.RequestId); w.I64(m.BatteryId); w.I32(m.SolarSystemId); w.I64(m.TowerId);
+                break;
+            case SimSentryShotAuthorization m:
+                if (m.DamageComponents.Count != 4 || m.DamageComponents.Any(value => !double.IsFinite(value) || value < 0))
+                    throw new ArgumentException("Sentry damage must have four finite nonnegative components.", nameof(m));
+                w.U8(Kind.SentryShotAuthorization); w.U64(m.RequestId); w.I64(m.BatteryId); w.I32(m.SolarSystemId); w.I32(m.ChargeTypeId);
+                foreach (var component in m.DamageComponents) w.F64(component);
+                break;
             case SimSentryPilot m:
                 if (!double.IsFinite(m.Standing)) throw new ArgumentException("The sentry standing must be finite.", nameof(m));
                 w.U8(Kind.SentryPilot); w.I64(m.TowerId); w.I32(m.SolarSystemId); w.I64(m.ShipId); w.I64(m.CorporationId); w.I64(m.AllianceId);

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Host;
+using Eve.Host.Persistence.Structures;
 using Eve.Identity;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -263,11 +264,42 @@ internal sealed partial class CharacterServicesComposition
         var structureModuleStates = new PgStructureServiceModuleStates(modules);
         structureTimers = new Eve.Structures.StructureTimers(structureStore, foundations.Scheduler, foundations.Events, rules,
             completeUnanchor: unanchorDrop.CompleteAsync, completeDestruction: destructionLoot.CompleteAsync,
-            moduleStates: structureModuleStates);
+            moduleStates: structureModuleStates)
+        {
+            IsActiveWarHeadquartersAsync = async (connection, transaction, structureId, at, token) =>
+                (await foundations.Relations.WarsForHeadquartersAsync([structureId], connection, transaction, token))
+                    .Any(war => Eve.Relations.WarRelationTimes.IsHostile(war, at)),
+        };
         var installedClones = new PgJumpCloneStore(source, characterSchema);
+        var homeStations = CreateHomeStationResolver();
         goneStructureGoods = new Eve.Host.Persistence.Structures.GoneStructureGoods(source, structureStore, items, characters, corporations,
-            () => structureAssetSafetyReadModel, () => industryReady, raffles, () => foundations.Scheduler.Now,
+            () => structureAssetSafetyReadModel, () => industryReady, character => homeStations.ResolveNpcFallback(character)?.Id,
+            foundations.Events, raffles, () => foundations.Scheduler.Now,
             message => Console.Error.WriteLine($"eve-host: gone structures: {message}"));
+        foundations.Events.Subscribe("structure.home_moved_notify", [GoneStructureGoods.HomeMovedTopic], (context, _) =>
+        {
+            var move = context.Event.Payload<GoneStructureGoods.HomeMoved>()
+                ?? throw new InvalidOperationException("Missing structure home relocation.");
+            context.AfterCommit(_ =>
+            {
+                foreach (var character in move.CharacterIds)
+                    characterSessions.Of(character)?.SendNotification("OnHomeStationMovedFromStructure", "charid");
+                return Task.CompletedTask;
+            });
+            return Task.CompletedTask;
+        }, startAt: Eve.Events.StartAt.Beginning);
+        storeRuntime.ResolveGiftLocationAsync = async (connection, transaction, recipient, proposed, token) =>
+        {
+            foreach (var id in new[] { proposed, recipient.HomeStationId }.Distinct())
+            {
+                if (stations.Get(id) is not null)
+                    return id;
+                if (id > 0 && await structureStore.GetAsync(connection, transaction, id, true, token) is { Snapshot.DestroyedMs: 0 } record &&
+                    record.Snapshot.State != Eve.Structures.StructureState.Unanchored)
+                    return id;
+            }
+            return homeStations.ResolveNpcFallback(recipient)?.Id ?? 0;
+        };
         structureTimers.ReleaseHeldItemsAsync = (connection, transaction, record, token) =>
             goneStructureGoods.ReleaseHeldAsync(connection, transaction, record.Snapshot.StructureId, token);
         marketTrading.ReturnFromGoneStructure = (connection, transaction, location, ownerId, token) =>
@@ -500,8 +532,15 @@ internal sealed partial class CharacterServicesComposition
         // ST-6a: the moon drill starts a chunk (StartNewExtraction); the fracture and the cancel follow in (d)
         var moonRules = await MoonRulesSource.LoadAsync(sde);
         var moonRigRules = new MoonRigReadModel(items, dogma, moonRules, structureStore);
+        await Eve.Calendar.CalendarStore.MigrateAsync(source, CancellationToken.None);
+        calendarStore = new Eve.Calendar.CalendarStore(source);
+        var moonCalendar = new MoonExtractionCalendar(calendarStore, foundations.Events, now);
+        moonCalendar.Subscribe(characterSessions);
         moonExtractions = new Eve.Structures.MoonExtractions(structureStore, moonExtractionStore, foundations.Scheduler, foundations.Events, moonRules,
-            moonRigRules.ReadAsync);
+            moonRigRules.ReadAsync)
+        {
+            SyncCalendarAsync = moonCalendar.SyncAsync,
+        };
         moonExtractions.Register();
         moonExtractions.Subscribe();
         structureGm = new StructureGmAuthority(source, structureStore, structureTimers, moonExtractions, foundations.Scheduler, foundations.Events);

@@ -366,6 +366,9 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             return replay;
         }
         var station=await ResolveVenueAsync(actor.Id,request.StationId,true,token);
+        if (request.Duration > 0 && station.IsStructure &&
+            (StructureDirectory is not { } directory || !await directory.LockForOrderAsync(c,tx,station.Id,token)))
+            throw new MarketError("MARKET_STATION_NOT_FOUND");
         var context = await Context(c,tx,actor.Id,station,token);
         var current = new MarketLocation(actor.StationId,actor.SolarSystemId,actor.ConstellationId,actor.RegionId);
         var location = station.Location;

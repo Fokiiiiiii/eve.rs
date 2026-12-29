@@ -282,6 +282,19 @@ public sealed partial class GameStoreCache
         }
     }
 
+    /// <summary>Reflects a flat row saved in a caller-owned transaction after the table was flushed.</summary>
+    public void RememberCommittedRow(string table, string key, JsonObject row)
+    {
+        if (GameStoreTables.RowGroupsFor(table)?.Contains(key) == true)
+            throw new ArgumentException("The row is a grouped collection.", nameof(key));
+        var state = StateOf(table) ?? throw new InvalidOperationException($"Table {table} is not loaded.");
+        lock (state.Gate)
+        {
+            state.Root[key] = row.DeepClone();
+            state.Baseline[key] = Serialize(row);
+        }
+    }
+
     // ── transient paths: kept in memory, never flushed ──────────────────────
 
     /// <summary>Marks (or clears) paths as memory-only. Clearing a path clears everything beneath it.</summary>

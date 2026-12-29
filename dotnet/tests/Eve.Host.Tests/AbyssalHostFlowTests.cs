@@ -1405,7 +1405,7 @@ public sealed partial class AbyssalHostFlowTests
         public List<string> Problems { get; } = [];
         public long Now { get; set; } = 1_790_000_000_000;
 
-        public static async Task<Rig> Create(ISimulation? realSimulation = null)
+        public static async Task<Rig> Create(ISimulation? realSimulation = null, Func<DogmaStatic, Task<DogmaStatic>>? configureDogma = null)
         {
             var url = Environment.GetEnvironmentVariable("EVE_PG_URL")!;
             var cs = new NpgsqlConnectionStringBuilder(PgConnection.ForTest(url));
@@ -1440,6 +1440,8 @@ public sealed partial class AbyssalHostFlowTests
                 (key, fallback) => mapping.GetValueOrDefault(key, fallback), text => rig?.Problems.Add(text));
             var sde = new SdeReader(source);
             var statics = await DogmaStatic.LoadAsync(sde);
+            if (configureDogma is not null)
+                statics = await configureDogma(statics);
             var characters = new PgCharacterStore(source, schemas[0]);
             var items = new PgItemStore(source, schemas[1]);
             var spaces = new PgSpaceItemStore(source, schemas[4]);

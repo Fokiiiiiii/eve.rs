@@ -11,6 +11,9 @@ use super::*;
 use crate::link::BatteryPlacement;
 use crate::visibility::{CloakState, Presence};
 use eve_marshal::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SENTRY_SHOT: AtomicU64 = AtomicU64::new(1);
 
 /// A POS battery in a scene.
 #[derive(Debug, Clone)]
@@ -28,6 +31,7 @@ pub(crate) struct Battery {
     pub(super) firing: Option<i64>,
     pub(crate) shot: Option<(f64, [f64; 4])>,
     next_shot: i64,
+    pending_shot: Option<(u64, i64, i64)>,
     /// The tower whose sentry policy drives the battery while no pilot holds it (protocol 106); `None` when it is not a sentry.
     pub(super) sentry_tower: Option<i64>,
 }
@@ -90,6 +94,7 @@ impl Battery {
             firing: None,
             shot: None,
             next_shot: 0,
+            pending_shot: None,
             sentry_tower: None,
         }
     }
@@ -501,24 +506,55 @@ impl Scene {
         }
         self.prune_sentry_pilots();
         self.sentry_pass(now);
-        let mut shots = Vec::new();
+        let solar_system_id = self.solar_system_id();
         for battery in self.batteries.values_mut() {
             if battery.online
                 && battery.holder.is_none()
-                && battery.sentry_tower.is_some()
-                && let (Some(target), Some((cycle_ms, damage))) = (battery.firing, battery.shot)
+                && let (Some(target), Some(tower_id), Some((cycle_ms, _))) =
+                    (battery.firing, battery.sentry_tower, battery.shot)
+                && battery.pending_shot.is_none()
                 && now >= battery.next_shot
                 && self.deployables.contains_key(&battery.id)
             {
+                let request_id = NEXT_SENTRY_SHOT.fetch_add(1, Ordering::Relaxed);
                 battery.next_shot = now.saturating_add((cycle_ms * 10_000.0).round() as i64);
-                shots.push((battery.id, target, damage));
+                battery.pending_shot = Some((request_id, tower_id, target));
+                out.push(Out::SentryShotRequest {
+                    request_id,
+                    battery_id: battery.id,
+                    solar_system_id,
+                    tower_id,
+                });
             }
         }
-        for (id, target, damage) in shots {
-            let Some(session) = self.session_of(target) else { continue };
-            let weapon = self.deployables[&id].spec.charge_type_id;
-            out.extend(self.damage_ship_from_structure(None, id, weapon, (session, target), damage, now));
-        }
         out
+    }
+
+    pub(crate) fn authorize_sentry_shot(
+        &mut self,
+        battery_id: i64,
+        request_id: u64,
+        charge_type_id: i32,
+        damage: [f64; 4],
+        now: i64,
+    ) -> Vec<Out> {
+        let Some(battery) = self.batteries.get_mut(&battery_id) else { return Vec::new() };
+        let Some((pending, tower, target)) = battery.pending_shot else { return Vec::new() };
+        if request_id != pending {
+            return Vec::new();
+        }
+        battery.pending_shot = None;
+        if !battery.online || battery.holder.is_some() || battery.sentry_tower != Some(tower) {
+            return Vec::new();
+        }
+        if charge_type_id == 0 {
+            battery.shot = None;
+            return Vec::new();
+        }
+        if charge_type_id < 0 || battery.firing != Some(target) {
+            return Vec::new();
+        }
+        let Some(session) = self.session_of(target) else { return Vec::new() };
+        self.damage_ship_from_structure(None, battery_id, charge_type_id, (session, target), damage, now)
     }
 }

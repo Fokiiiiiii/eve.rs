@@ -1881,6 +1881,42 @@ public class ControlTowerHostTests
     }
 
     [PgFact]
+    public async Task Automatic_POS_battery_spends_each_round_once_and_reopens_empty()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (_, tower) = await OnlineTowerAsync(rig);
+        var battery = await CreateStarbaseStorageAsync(rig, tower, 16690, 449);
+        var owner = (await rig.Deployed.GetAsync(tower))!.OwnerId;
+        var rounds = await CreateStorageStackAsync(rig, 230, owner, battery, ItemFlags.HiSlot0, 2);
+        var system = (await rig.Deployed.GetAsync(tower))!.SolarSystemId;
+
+        async Task<SimSentryShotAuthorization> RequestAsync(ulong requestId)
+        {
+            rig.Sim.Report(new SimSentryShotRequest(requestId, battery, system, tower));
+            await rig.Space.QuiesceAsync();
+            return Assert.Single(rig.Sim.Heard.OfType<SimSentryShotAuthorization>(),
+                reply => reply.RequestId == requestId);
+        }
+
+        Assert.Equal(230, (await RequestAsync(1)).ChargeTypeId);
+        Assert.Equal(1L, (await rig.Items.GetAsync(rounds))!.Quantity);
+        Assert.Equal(230, (await RequestAsync(1)).ChargeTypeId);
+        Assert.Equal(1L, (await rig.Items.GetAsync(rounds))!.Quantity);
+        Assert.Equal(230, (await RequestAsync(2)).ChargeTypeId);
+        Assert.Equal(0, (await RequestAsync(3)).ChargeTypeId);
+        Assert.Null(await rig.Items.GetAsync(rounds));
+
+        rig.Containers.Dispose();
+        await using var restartedScheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
+        using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
+            new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
+            () => rig.Now, deployed: rig.Deployed, scheduler: restartedScheduler, source: rig.Source);
+        await restarted.RestoreDeployedAsync(system);
+        Assert.Equal(0, (await RequestAsync(4)).ChargeTypeId);
+        Assert.Empty(await rig.Items.InContainerAsync(battery));
+    }
+
+    [PgFact]
     public async Task Starbase_battery_loads_compatible_charges_and_reads_them_after_reopening()
     {
         await using var rig = await Rig.CreateAsync();
@@ -3712,9 +3748,10 @@ public class ControlTowerHostTests
         var states = await Task.WhenAll(towers.Select(id => rig.Deployed.TowerStateAsync(id)));
         Assert.Single(states, state => state == SpaceContainers.TowerAnchoring);
         Assert.Single(states, state => state == SpaceContainers.TowerUnanchored);
+        await using var restartedScheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
         using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
             new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
-            () => rig.Now, deployed: rig.Deployed, scheduler: rig.Scheduler, source: rig.Source);
+            () => rig.Now, deployed: rig.Deployed, scheduler: restartedScheduler, source: rig.Source);
         await restarted.RestoreDeployedAsync((int)LowSecSystem);
         var restoredStates = await Task.WhenAll(towers.Select(id => rig.Deployed.TowerStateAsync(id)));
         Assert.Equal(states, restoredStates);
@@ -3762,9 +3799,10 @@ public class ControlTowerHostTests
         Assert.IsType<PyNone>(await rig.WireCallAsync(session, "ship", "Scoop", [InventoryWire.Id(tower)],
             Rig.OidOf(bound.Items[0])));
         Assert.Null(await rig.Deployed.GetAsync(tower));
+        await using var restartedScheduler = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, null, rig.SchedulerSchema);
         using var restarted = new SpaceContainers(rig.Sim, rig.Ships, rig.Items, rig.SpaceItems,
             new PgWorkCycleLedger(rig.Source, rig.SpaceSchema), new EventBusFacts(rig.Events), rig.Statics, rig.Space,
-            () => rig.Now, deployed: rig.Deployed, scheduler: rig.Scheduler, source: rig.Source);
+            () => rig.Now, deployed: rig.Deployed, scheduler: restartedScheduler, source: rig.Source);
         await restarted.RestoreDeployedAsync((int)LowSecSystem);
         rig.Sim.PositionAnswers[session.GetInt("shipid")!.Value] = position;
         await restarted.UnanchorControlTowerAsync(session, battery);

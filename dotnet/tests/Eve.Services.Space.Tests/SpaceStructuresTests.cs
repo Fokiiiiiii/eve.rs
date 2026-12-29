@@ -30,12 +30,13 @@ public sealed class SpaceStructuresTests
     }
 
     /// <summary>A structure of the store in the given state (created, then given the snapshot).</summary>
-    private static async Task SaveAsync(Rig rig, StructureStore store, long id, int system, StructureSnapshot snapshot)
+    private static async Task SaveAsync(Rig rig, StructureStore store, long id, int system, StructureSnapshot snapshot,
+        int typeId = Astrahus)
     {
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         var created = new NewStructure(
-            id, Astrahus, system, 1_000_000.0, 2_000.0, 3_000.0, 0.0, Corporation, 0, "Test Astrahus", "", 0,
+            id, typeId, system, 1_000_000.0, 2_000.0, 3_000.0, 0.0, Corporation, 0, "Test Structure", "", 0,
             StructureTimes.DefaultReinforceWeekday, StructureTimes.DefaultReinforceHour);
         await store.CreateAsync(connection, transaction, created);
         await store.SaveAsync(connection, transaction, snapshot with { StructureId = id });
@@ -73,6 +74,32 @@ public sealed class SpaceStructuresTests
 
         await structures.RestoreAsync(System + 1);
         Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>());
+    }
+
+    [PgFact]
+    public async Task A_restarted_scene_restores_the_Ansiblex_charge_revision_after_placement()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (store, timers) = await RecordsAsync(rig);
+        await SaveAsync(rig, store, StructureId, System,
+            new StructureSnapshot { State = StructureState.ShieldVulnerable, Upkeep = UpkeepState.FullPower },
+            StructureStore.AnsiblexJumpBridgeTypeId);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await store.SaveAnsiblexCapacitorAsync(connection, transaction, StructureId, 4_000, rig.Now, 7,
+                CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+
+        var restarted = new SpaceStructures(rig.Sim, rig.Space, rig.Source,
+            new StructureStore(rig.Source, rig.StructureSchema), timers, rig.Statics);
+        await restarted.RestoreAsync(System);
+
+        var messages = rig.Sim.Heard.Where(message => message is SimPlaceStructure or SimSetSlimField);
+        Assert.Collection(messages,
+            message => Assert.Equal(StructureId, Assert.IsType<SimPlaceStructure>(message).StructureId),
+            message => Assert.Equal(new SimSetSlimField(StructureId, "component_jumpBridge", new SimSlimInt(7)), message));
     }
 
     [PgFact]
@@ -153,6 +180,72 @@ public sealed class SpaceStructuresTests
         var repaired = rig.Sim.Heard.OfType<SimPlaceStructure>().Last();
         Assert.Equal(StructureState.ShieldVulnerable, repaired.Status.State);
         Assert.Null(repaired.Checkpoint);
+    }
+
+    [PgFact]
+    public async Task A_repair_waits_for_a_predeadline_hit_still_on_the_simulation_link()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (store, timers) = await RecordsAsync(rig);
+        timers.Register();
+        var repairAt = rig.Now + StructureTimes.RepairMs;
+        await SaveAsync(rig, store, StructureId, System, new StructureSnapshot
+        {
+            State = StructureState.ArmorVulnerable, Upkeep = UpkeepState.FullPower,
+            StateStartedMs = rig.Now, StateEndsMs = repairAt,
+        });
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await timers.EnsureScheduledAsync(connection, transaction);
+            await transaction.CommitAsync();
+        }
+        _ = new SpaceStructures(rig.Sim, rig.Space, rig.Source, store, timers, rig.Statics);
+
+        var hitAt = repairAt - 1;
+        var checkpoint = new SimStructureCheckpoint(StructureState.ArmorVulnerable, hitAt * 10_000 + UnixEpochFileTime,
+            new SimCondition(0, 0.4, 0, 1), 0, 300, 0);
+        rig.Sim.SceneBodyRequested = request =>
+        {
+            Assert.Equal(StructureId, request.ItemId);
+            Assert.Equal(SimSceneKey.SolarSystem(System), request.Scene);
+            rig.Sim.SceneBodyRequested = null;
+            rig.Sim.Deliver(new SimStructureDamaged(StructureId, 0, true, Checkpoint: checkpoint));
+        };
+
+        rig.Now = repairAt;
+        await rig.Scheduler.RunDueAsync();
+        await rig.Space.QuiesceAsync();
+        var saved = Assert.IsType<StructureRecord>(await store.GetAsync(StructureId));
+        Assert.Equal(StructureState.ArmorVulnerable, saved.Snapshot.State);
+        Assert.Equal(hitAt, saved.Snapshot.TimerPausedMs);
+        Assert.Equal(repairAt + StructureTimes.RepairResumeMs, saved.Snapshot.StateEndsMs);
+        Assert.Null(rig.Sim.SceneBodyRequested);
+
+        rig.Now = saved.Snapshot.StateEndsMs;
+        await rig.Scheduler.RunDueAsync();
+        Assert.Equal(StructureState.ShieldVulnerable, (await store.GetAsync(StructureId))!.Snapshot.State);
+    }
+
+    [PgFact]
+    public async Task An_ordinary_hit_reaches_the_store_before_the_simulation_reconnects()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (store, timers) = await RecordsAsync(rig);
+        await SaveAsync(rig, store, StructureId, System, new StructureSnapshot
+        {
+            State = StructureState.ShieldVulnerable, StateStartedMs = rig.Now, Upkeep = UpkeepState.FullPower,
+        });
+        var structures = new SpaceStructures(rig.Sim, rig.Space, rig.Source, store, timers, rig.Statics);
+        var checkpoint = new SimStructureCheckpoint(StructureState.ShieldVulnerable, rig.Now * 10_000 + UnixEpochFileTime,
+            new SimCondition(0, 0, 0.98, 1), 20, 0, 0);
+        rig.Sim.Deliver(new SimStructureDamaged(StructureId, 0, false, Checkpoint: checkpoint));
+        rig.Sim.Lose();
+
+        await structures.RestoreAsync(System);
+        var placed = Assert.Single(rig.Sim.Heard.OfType<SimPlaceStructure>());
+        Assert.Equal(checkpoint, placed.Checkpoint);
+        Assert.Null(placed.Status.Timer);
     }
 
     [PgFact]

@@ -62,6 +62,8 @@ public sealed partial class PersistenceNewEdenStoreRuntime(
     private const int DailyLoginRewardTypeId = 49810;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    internal Func<NpgsqlConnection, NpgsqlTransaction, Character, long, CancellationToken, Task<long>>? ResolveGiftLocationAsync { get; set; }
+
     private long DeliveryStationId(Eve.Characters.Character recipient, long characterId)
     {
         var docked = sessions.Of(characterId)?.DockedLocationId ?? 0;

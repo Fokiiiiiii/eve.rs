@@ -429,11 +429,20 @@ public sealed class StructureUnanchorDropTests
             await using (var connection = await fixture.Source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
-                await using var corporation = new NpgsqlCommand(
-                    $"INSERT INTO {schemas[1]}.corporations (id, ceo_id) VALUES ($1, $2); INSERT INTO {schemas[1]}.members (corporation_id, character_id, roles) VALUES ($1, $2, 0)", connection, transaction);
-                corporation.Parameters.AddWithValue(CorporationId);
-                corporation.Parameters.AddWithValue(director);
-                await corporation.ExecuteNonQueryAsync();
+                await using (var corporation = new NpgsqlCommand(
+                    $"INSERT INTO {schemas[1]}.corporations (id, ceo_id) VALUES ($1, $2)", connection, transaction))
+                {
+                    corporation.Parameters.AddWithValue(CorporationId);
+                    corporation.Parameters.AddWithValue(director);
+                    await corporation.ExecuteNonQueryAsync();
+                }
+                await using (var member = new NpgsqlCommand(
+                    $"INSERT INTO {schemas[1]}.members (corporation_id, character_id) VALUES ($1, $2)", connection, transaction))
+                {
+                    member.Parameters.AddWithValue(CorporationId);
+                    member.Parameters.AddWithValue(director);
+                    await member.ExecuteNonQueryAsync();
+                }
                 serviceModule = await fixture.Items.CreateAsync(connection, transaction,
                     new NewItem(35_892, CorporationId, StructureId, 164, Singleton: true));
                 hangarItem = await fixture.Items.CreateAsync(connection, transaction,

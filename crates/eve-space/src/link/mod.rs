@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 132;
+pub const PROTOCOL_VERSION: u16 = 133;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1311,6 +1311,19 @@ pub enum Message {
         tower_id: i64,
         shot: Option<(f64, [f64; 4])>,
     },
+    SentryShotRequest {
+        request_id: u64,
+        battery_id: i64,
+        solar_system_id: i32,
+        tower_id: i64,
+    },
+    SentryShotAuthorization {
+        request_id: u64,
+        battery_id: i64,
+        solar_system_id: i32,
+        charge_type_id: i32,
+        damage: [f64; 4],
+    },
     /// What the host knows of a pilot's ship toward a tower's policy (protocol 106); `ship_id` 0 forgets every pilot of the tower. No answer.
     SentryPilot {
         tower_id: i64,
@@ -2125,6 +2138,8 @@ impl Message {
             Self::SentryPolicy { .. } => kind::SENTRY_POLICY,
             Self::SentryBattery { .. } => kind::SENTRY_BATTERY,
             Self::SentryPilot { .. } => kind::SENTRY_PILOT,
+            Self::SentryShotRequest { .. } => kind::SENTRY_SHOT_REQUEST,
+            Self::SentryShotAuthorization { .. } => kind::SENTRY_SHOT_AUTHORIZATION,
             Self::GetAbyssalParticipantPose { .. } => kind::GET_ABYSSAL_PARTICIPANT_POSE,
             Self::GetAbyssalParticipantPoseReply { .. } => kind::GET_ABYSSAL_PARTICIPANT_POSE_REPLY,
             Self::Enter(_) => kind::ENTER,

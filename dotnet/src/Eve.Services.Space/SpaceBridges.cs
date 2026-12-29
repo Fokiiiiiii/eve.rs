@@ -347,12 +347,19 @@ public sealed class SpaceBridges(
         {
             await CheckStructureDestinationAsync(bridge, cancellationToken);
             var passage = await space.BridgeJumpAsync(session, shipId, bridge.BridgerShipId, bridge.FieldId, solarSystemId, boundObjectId, cancellationToken,
-                () => accepted = true, (spools, pending));
+                () => accepted = true, (spools, pending),
+                bridge.StructureDestination ? (token => StructureDestinationAvailableAsync(bridge, token), RefundAsync) : null);
             // the passenger's client replaces its cached jump timers with the fatigue just written, as a clone jump tells its pilot
             SendJumpTimers(session, next, now);
             return passage;
         }
         catch when (!accepted)
+        {
+            await RefundAsync();
+            throw;
+        }
+
+        async Task RefundAsync()
         {
             try
             {
@@ -372,19 +379,19 @@ public sealed class SpaceBridges(
             {
                 log?.Invoke($"the bridge fuel and fatigue of passenger {character} could not be restored after refusal: {refundError.Message}");
             }
-            throw;
         }
     }
 
     private async Task CheckStructureDestinationAsync(JumpBridgeRecord bridge, CancellationToken token)
     {
-        if (!bridge.StructureDestination)
-            return;
-        if (StructureBeaconAsync is null || space.CynoJammedAsync is null ||
-            await StructureBeaconAsync(bridge.FieldId, token) is not { TypeId: StructureBeaconTravel.PharoluxCynoBeaconType, ServiceOnline: true } beacon ||
-            beacon.SolarSystemId != bridge.DestinationSystemId || await space.CynoJammedAsync(bridge.DestinationSystemId, token))
+        if (bridge.StructureDestination && !await StructureDestinationAvailableAsync(bridge, token))
             throw new InvalidOperationException();
     }
+
+    private async Task<bool> StructureDestinationAvailableAsync(JumpBridgeRecord bridge, CancellationToken token) =>
+        StructureBeaconAsync is { } readBeacon && space.CynoJammedAsync is { } jammed &&
+        await readBeacon(bridge.FieldId, token) is { TypeId: StructureBeaconTravel.PharoluxCynoBeaconType, ServiceOnline: true } beacon &&
+        beacon.SolarSystemId == bridge.DestinationSystemId && !await jammed(bridge.DestinationSystemId, token);
 
     internal void SendFuelChanges(long characterId, IReadOnlyList<ItemChanged> changes)
     {

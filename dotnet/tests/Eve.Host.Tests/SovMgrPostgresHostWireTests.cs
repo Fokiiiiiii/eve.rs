@@ -20,7 +20,11 @@ public partial class HostServerTests
     public Task Skyhook_acquisition_with_insufficient_funds_is_declined_and_goes_through_when_asked_again_once_funded() =>
         RunSovMgrRoundTripAsync(insufficientFunds: true);
 
-    private async Task RunSovMgrRoundTripAsync(bool insufficientFunds)
+    [PgFact]
+    public Task Skyhook_acquisition_refunds_once_if_the_deployed_custody_does_not_match() =>
+        RunSovMgrRoundTripAsync(insufficientFunds: false, custodyConflict: true);
+
+    private async Task RunSovMgrRoundTripAsync(bool insufficientFunds, bool custodyConflict = false)
     {
         var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
             ?? throw new InvalidOperationException("EVE_PG_URL is required.");
@@ -185,6 +189,8 @@ public partial class HostServerTests
                 new SemaphoreSlim(1, 1),
                 ChargeSkyhooksAsync,
                 HasWalletOperationAsync);
+            if (custodyConflict)
+                writer.CommitDeployedSkyhookAcquisitionAsync = (_, _, _, _, _) => Task.FromResult(false);
             var hubWrites = new SovHubWriteOperations(
                 writer.CanManageHubAsync,
                 writer.SetFuelAccessGroupAsync,
@@ -208,6 +214,23 @@ public partial class HostServerTests
                     session.Set("solarsystemid2", new PyLong(systemId));
                 });
             var (front, open) = await OpenFrontAsync();
+
+            if (custodyConflict)
+            {
+                var request = new PyList([new PyLong(acquiredSkyhookId)]);
+                Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 1, "sovMgr", "AcquireSkyhooks",
+                    request, new PyLong(initialGroupId))).Items);
+                await writer.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
+                Assert.Empty(Assert.IsType<PyList>(await HostRpcAsync(front, open, 2, "sovMgr", "AcquireSkyhooks",
+                    request, new PyLong(initialGroupId))).Items);
+                var refunded = await store.LoadTableAsync("sovereignty", createIfMissing: false);
+                Assert.Equal("refunded", Assert.Single(refunded["skyhookAcquisitionSettlements"]!.AsObject()).Value!["state"]!.GetValue<string>());
+                var key = acquiredSkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                Assert.Equal(corporationId + 1, refunded["skyhooks"]![key]!["corporationID"]!.GetValue<long>());
+                Assert.Equal(10_000_000m, (await wallets.GetAsync(corporationId))!.Isk);
+                Assert.Equal(1_250m, await wallets.LastIskChangeAsync(corporationId));
+                return;
+            }
 
             if (insufficientFunds)
             {

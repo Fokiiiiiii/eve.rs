@@ -4422,27 +4422,87 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
 }
 
 #[test]
-fn skyhook_partial_damage_is_checkpointed_and_restored_in_each_vulnerable_layer() {
-    for (state, expected) in [(210, (0.9, 1.0, 1.0)), (212, (0.0, 0.8, 1.0)), (214, (0.0, 0.0, 0.666667))] {
+fn customs_office_combat_holds_a_players_quarter_shield_and_destroys_the_npc_office() {
+    use crate::health::Layer;
+    for (owner, state, expected) in [(98_000_001, 210, Layer::Shield), (1_000_148, 110, Layer::Structure)] {
+        let mut original = scene();
+        let mut placement = structure_placement(&original, NOON);
+        placement.type_id = 2233;
+        placement.group_id = 1025;
+        placement.planet_id = 40_000_001;
+        placement.owner_id = owner;
+        placement.status.state = state;
+        placement.limits.per_second = [10_000.0; 3];
+        original.place_structure(placement.clone(), NOON);
+        let events = original.damage_structure(STRUCTURE, [10_000.0, 0.0, 0.0, 0.0], NOON);
+        let checkpoint = events
+            .iter()
+            .filter_map(|out| match out {
+                Out::StructureDamaged { depleted: Some(layer), checkpoint: Some(saved), .. }
+                    if *layer == expected =>
+                {
+                    Some(*saved)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("the first reinforcement or hull loss must reach the host");
+        if state == 110 {
+            assert_eq!(checkpoint.condition.damage, 1.0);
+            continue;
+        }
+        assert_eq!(checkpoint.condition.shield_charge, 0.25);
+        assert_eq!(checkpoint.condition.armor_damage, 0.0);
+        assert_eq!(checkpoint.condition.damage, 0.0);
+        assert!(original.damage_structure(STRUCTURE, [1_000.0; 4], NOON + SECOND).is_empty());
+
+        let mut restored = scene();
+        placement.status = crate::world::StructureStatus {
+            state: 211,
+            timer: Some((NOON, NOON + 10 * SECOND, None)),
+            ..Default::default()
+        };
+        placement.checkpoint = Some(crate::link::StructureCheckpoint { state: 211, ..checkpoint });
+        restored.place_structure(placement, NOON + SECOND);
+        assert_eq!(structure_field(&restored, "orbitalState"), Some(crate::wire::int(12)));
+        assert_eq!(restored.structure_health[&STRUCTURE].state_at(NOON + SECOND).shield, 0.25);
+        assert!(restored.damage_structure(STRUCTURE, [1_000.0; 4], NOON + SECOND).is_empty());
+        restored.set_structure_state(
+            STRUCTURE,
+            crate::world::StructureStatus { state: 212, ..Default::default() },
+            NOON + 10 * SECOND,
+        );
+        assert!(restored.damage_structure(STRUCTURE, [10_000.0; 4], NOON + 10 * SECOND).iter().any(
+            |event| matches!(
+                event,
+                Out::StructureDamaged { depleted: Some(crate::health::Layer::Structure), .. }
+            ),
+        ));
+    }
+}
+
+#[test]
+fn a_second_skyhook_hit_is_checkpointed_before_poll_and_restored_in_each_vulnerable_layer() {
+    for (state, expected) in [(210, (0.85, 1.0, 1.0)), (212, (0.0, 0.7, 1.0)), (214, (0.0, 0.0, 0.5))] {
         let mut original = scene();
         let mut placement = reinforced_once_placement(&original, 4_736, 81_080);
         placement.status.state = state;
         original.place_structure(placement.clone(), NOON);
         let at = NOON + SECOND;
-        let (out, _) = original.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], at, 7);
-        let checkpoint = out
-            .iter()
-            .find_map(|event| match event {
-                Out::StructureDamaged { checkpoint: Some(saved), .. } => Some(*saved),
-                _ => None,
-            })
-            .expect("the hit carries its checkpoint");
+        original.damage_structure_from(STRUCTURE, [100.0, 0.0, 0.0, 0.0], at, 7);
+        let (out, _) = original.damage_structure_from(STRUCTURE, [50.0, 0.0, 0.0, 0.0], at, 7);
+        let [Out::StructureDamaged { checkpoint: Some(checkpoint), attack: None, depleted: None, .. }] =
+            out.as_slice()
+        else {
+            panic!("the ordinary hit must carry a checkpoint in its own batch: {out:?}");
+        };
         let damaged = original.structure_health[&STRUCTURE].state_at(at);
         assert!((damaged.shield - expected.0).abs() < 0.000001);
         assert!((damaged.armor - expected.1).abs() < 0.000001);
         assert!((damaged.structure - expected.2).abs() < 0.000001);
         let mut restored = scene();
-        placement.checkpoint = Some(checkpoint);
+        drop(original);
+        placement.checkpoint = Some(*checkpoint);
         restored.place_structure(placement, at);
         let after = restored.structure_health[&STRUCTURE].state_at(at);
         assert_eq!(
@@ -4859,14 +4919,17 @@ fn structure_restart_keeps_damage_and_only_the_current_seconds_cap() {
         repair_pause: [300.0, 150.0, 80.0],
     };
     live.place_structure(placement.clone(), NOON);
-    live.damage_structure(STRUCTURE, [100.0, 0.0, 0.0, 0.0], NOON);
-    live.damage_structure(STRUCTURE, [50.0, 0.0, 0.0, 0.0], NOON);
-    let mut notices = Vec::new();
-    live.flush_structure_damage(NOON + SECOND, &mut notices);
-    let [Out::StructureDamaged { checkpoint: Some(saved), .. }] = notices.as_slice() else {
-        panic!("expected one coalesced sample: {notices:?}");
+    let first = live.damage_structure(STRUCTURE, [100.0, 0.0, 0.0, 0.0], NOON);
+    let second = live.damage_structure(STRUCTURE, [50.0, 0.0, 0.0, 0.0], NOON);
+    let [Out::StructureDamaged { checkpoint: Some(initial), .. }] = first.as_slice() else {
+        panic!("expected a checkpoint with the first hit: {first:?}");
     };
+    let [Out::StructureDamaged { checkpoint: Some(saved), .. }] = second.as_slice() else {
+        panic!("expected a checkpoint with the second hit: {second:?}");
+    };
+    assert_eq!(initial.taken, [100.0, 0.0, 0.0]);
     assert_eq!(saved.taken, [150.0, 0.0, 0.0]);
+    drop(live);
     placement.checkpoint = Some(*saved);
     let message = crate::link::Message::PlaceStructure(Box::new(placement));
     let frame = message.encode();

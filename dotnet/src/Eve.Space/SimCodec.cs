@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 132;
+    public const ushort ProtocolVersion = 133;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -1646,6 +1646,12 @@ public static partial class SimCodec
                     message = new SimSentryBattery(battery, solarSystem, tower, cycle, damage, components);
                     break;
                 }
+            case Kind.SentryShotRequest:
+                message = new SimSentryShotRequest(r.U64(), r.I64(), r.I32(), r.I64());
+                break;
+            case Kind.SentryShotAuthorization:
+                message = new SimSentryShotAuthorization(r.U64(), r.I64(), r.I32(), r.I32(), [r.F64(), r.F64(), r.F64(), r.F64()]);
+                break;
             case Kind.SentryPilot:
                 {
                     var tower = r.I64();

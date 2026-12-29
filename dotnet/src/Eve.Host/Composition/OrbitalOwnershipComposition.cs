@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Eve.Corporations;
+using Eve.Dogma;
 using Eve.Events;
 using Eve.GameStore;
 using Eve.Host.MercenaryDens;
@@ -19,19 +20,19 @@ namespace Eve.Host;
 internal sealed partial class CharacterServicesComposition
 {
     private OrbitalOwnership OrbitalOwnershipProvider() =>
-        new(source, corporations, items, planetMgr, structureStore, mailStore, mailStoreOwner, mailCache,
+        new(source, corporations, items, planetMgr, structureStore, dogma, mailStore, mailStoreOwner, mailCache,
             deployedSkyhookStore, orbitalDeploymentGate, sovereigntyWriteGate, sim, spaceSessions!, foundations.Events, foundations.Scheduler);
 }
 
 internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore corporations, PgItemStore items,
-    PlanetMgrService planetMgr, StructureStore structureStore, PersistenceStore mailStore, OwnerSession mailStoreOwner,
+    PlanetMgrService planetMgr, StructureStore structureStore, DogmaStatic dogma, PersistenceStore mailStore, OwnerSession mailStoreOwner,
     GameStoreCache mailCache, OrbitalStore<Skyhook>? deployedSkyhookStore, SemaphoreSlim orbitalDeploymentGate,
     SemaphoreSlim sovereigntyWriteGate, ISimulation? sim, SpaceSessions space, EventBus events, DurableScheduler scheduler)
 {
     internal async Task TransferAsync(ClientSession session, int systemId, long itemId,
         long oldOwnerId, long newOwnerId, CancellationToken cancellationToken)
     {
-        if (session.CharacterId is not { } actor)
+        if (session.CharacterId is not { } actor || oldOwnerId <= 0 || newOwnerId <= 0 || oldOwnerId == newOwnerId)
             return;
 
         const string table = "sovereignty";
@@ -42,6 +43,7 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
         JsonObject? projection = null;
         long allianceId = 0;
         long? siloId = null;
+        var upwellTransferred = false;
 
         // Deployment and the sovereignty projection both change the planet's orbital assignment.
         await orbitalDeploymentGate.WaitAsync(cancellationToken);
@@ -74,6 +76,12 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
                     if (!await TransferAsync(connection, transaction, null))
                         return;
                     await transaction.CommitAsync(CancellationToken.None);
+                }
+
+                if (upwellTransferred)
+                {
+                    events.Wake();
+                    return;
                 }
 
                 if (projection is not null)
@@ -132,6 +140,26 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
                     itemId, systemId, oldOwnerId, newOwnerId, token);
             }
 
+            var candidate = await structureStore.GetAsync(connection, transaction, itemId, false, token);
+            if (current is null && candidate is { } found && found.TypeId != SkyhookRules.TypeId)
+            {
+                await dogma.EnsureTypesAsync([found.TypeId], token);
+                var hull = await items.LockAndGetAsync(connection, transaction, itemId, token);
+                var ordinary = await structureStore.GetAsync(connection, transaction, itemId, true, token);
+                if (ordinary is null || ordinary.TypeId != found.TypeId || ordinary.TypeId == SpaceSovHubs.TypeSovereigntyHub || dogma.Type(ordinary.TypeId)?.CategoryId != 65 ||
+                    ordinary.SolarSystemId != systemId || ordinary.Snapshot.DestroyedMs != 0 ||
+                    ordinary.Snapshot.State != StructureState.ShieldVulnerable || ordinary.Snapshot.UnanchorEndsMs != 0 ||
+                    ordinary.OwnerCorporationId != oldOwnerId || hull is not { Flag: ItemFlags.InSpace } ||
+                    hull.TypeId != ordinary.TypeId || hull.LocationId != systemId || hull.OwnerId != oldOwnerId)
+                    return false;
+
+                await items.MoveToOwnerAsync(connection, transaction, itemId, newOwnerId, systemId, ItemFlags.InSpace, token);
+                await structureStore.TransferOwnerAsync(connection, transaction, ordinary, newOwnerId, allianceId, token);
+                await events.PublishInTransactionAsync(connection, transaction, UpwellTransferredTopic,
+                    new UpwellTransferred(systemId, itemId, newOwnerId), key, token);
+                upwellTransferred = true;
+                return true;
+            }
             var structure = await structureStore.GetAsync(connection, transaction, itemId, true, token);
             projection = await mailStore.ReadRowAsync(connection, transaction, table, rowKey, token, forUpdate: true) is { } json
                 ? JsonNode.Parse(json) as JsonObject ?? throw new InvalidOperationException("The skyhook projection is not an object.")
@@ -204,7 +232,31 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
     private sealed record HubTransferred(int SystemId, long ItemId, long OldOwnerId, long NewOwnerId, long AllianceId,
         bool ClearSelfDestruct = false);
 
-    internal void SubscribeHubOwnership() =>
+    private const string UpwellTransferredTopic = "structure.ownership_transferred";
+    private sealed record UpwellTransferred(int SystemId, long ItemId, long NewOwnerId);
+
+    internal void SubscribeOwnership()
+    {
+        events.Subscribe("structure.ownership_scene", [UpwellTransferredTopic], async (context, token) =>
+        {
+            var change = context.Event.Payload<UpwellTransferred>()
+                ?? throw new InvalidOperationException("Missing Upwell ownership event payload.");
+            await sovereigntyWriteGate.WaitAsync(token);
+            try
+            {
+                if (sim is { } simulation && await structureStore.GetAsync(change.ItemId, token) is { } record &&
+                    record.Snapshot.DestroyedMs == 0 && record.SolarSystemId == change.SystemId &&
+                    record.OwnerCorporationId == change.NewOwnerId)
+                    await PublishOwnerAsync(simulation, change.ItemId, new SimSlimTuple([
+                        new SimSlimInt(record.OwnerCorporationId), new SimSlimInt(record.OwnerCorporationId), new SimSlimInt(record.AllianceId),
+                    ]), token);
+            }
+            finally
+            {
+                sovereigntyWriteGate.Release();
+            }
+        }, startAt: StartAt.Beginning);
+
         events.Subscribe("sovereignty.hub.ownership-scene", [HubTransferredTopic], async (context, token) =>
         {
             if (sim is not { } simulation)
@@ -230,6 +282,7 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
                 sovereigntyWriteGate.Release();
             }
         }, startAt: StartAt.Beginning);
+    }
 
     private async Task TransferHubAsync(ClientSession session, long actor, int systemId, string systemKey,
         long itemId, string hubKey, long oldOwnerId, long newOwnerId, CancellationToken token)

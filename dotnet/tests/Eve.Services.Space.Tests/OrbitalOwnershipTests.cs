@@ -57,9 +57,9 @@ public sealed class OrbitalOwnershipTests
         await cache.LoadAsync("sovereignty");
         using var deploymentGate = new SemaphoreSlim(1, 1);
         using var sovereigntyGate = new SemaphoreSlim(1, 1);
-        var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures,
+        var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures, rig.Statics,
             persistence, owner, cache, null, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events, rig.Scheduler);
-        transfers.SubscribeHubOwnership();
+        transfers.SubscribeOwnership();
         rig.Beyonce.TransferCorpAssetOwnershipAsync = transfers.TransferAsync;
 
         long hubId;
@@ -177,7 +177,7 @@ public sealed class OrbitalOwnershipTests
     }
 
     [PgFact]
-    public async Task Bound_orbital_transfer_checks_current_authority_preserves_policy_and_reloads_ownership()
+    public async Task Bound_orbital_and_Upwell_transfers_check_current_authority_and_reload_ownership()
     {
         await using var rig = await Rig.CreateAsync();
         var suffix = Guid.NewGuid().ToString("N")[..10];
@@ -211,8 +211,9 @@ public sealed class OrbitalOwnershipTests
         await cache.LoadAsync("sovereignty");
         using var deploymentGate = new SemaphoreSlim(1, 1);
         using var sovereigntyGate = new SemaphoreSlim(1, 1);
-        var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures,
+        var transfers = new OrbitalOwnership(rig.Source, corporations, rig.Items, planets, structures, rig.Statics,
             persistence, owner, cache, store, deploymentGate, sovereigntyGate, rig.Sim, rig.Space, rig.Events, rig.Scheduler);
+        transfers.SubscribeOwnership();
         rig.Beyonce.TransferCorpAssetOwnershipAsync = transfers.TransferAsync;
 
         var session = await rig.SessionAsync(founder);
@@ -257,6 +258,26 @@ public sealed class OrbitalOwnershipTests
             """))
             Assert.Equal(to.Id, Assert.IsType<long>(await read.ExecuteScalarAsync()));
         Assert.Single(rig.Sim.Heard.OfType<SimSetSlimField>(), update => update.ItemId == officeId);
+
+        long upwellId;
+        const int astrahus = 35_832;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            upwellId = await rig.Items.CreateAsync(connection, transaction, new(astrahus, from.Id, SystemId, ItemFlags.InSpace, Singleton: true));
+            Assert.True(await structures.CreateAsync(connection, transaction,
+                new NewStructure(upwellId, astrahus, SystemId, 1e11, 0, 0, 0, from.Id, 0, "Transfer Test Upwell", "")));
+            await transaction.CommitAsync();
+        }
+        await ExecuteAsync($"UPDATE {structuresSchema}.structures SET state = 110, upkeep = 1 WHERE structure_id = {upwellId}");
+        await TransferAsync(upwellId, to.Id, from.Id);
+        Assert.Equal(from.Id, (await structures.GetAsync(upwellId))!.OwnerCorporationId);
+        await Task.WhenAll(TransferAsync(upwellId, from.Id, to.Id), TransferAsync(upwellId, from.Id, to.Id));
+        await rig.Events.PumpAsync();
+        Assert.Equal(to.Id, (await new StructureStore(rig.Source, structuresSchema).GetAsync(upwellId))!.OwnerCorporationId);
+        Assert.Equal(to.Id, (await new PgItemStore(rig.Source, rig.InventorySchema).GetAsync(upwellId))!.OwnerId);
+        var upwellUpdate = Assert.Single(rig.Sim.Heard.OfType<SimSetSlimField>(), update => update.ItemId == upwellId);
+        Assert.Equal("ownerID", upwellUpdate.FieldName);
 
         // Remove the first orbital to exercise a skyhook at the same planet.
         await ExecuteAsync($"DELETE FROM {rig.InventorySchema}.items WHERE id = {officeId}");

@@ -53,10 +53,11 @@ internal sealed partial class CharacterServicesComposition
         Eve.Events.EventBus events,
         Func<long> now,
         Eve.Scheduler.DurableScheduler scheduler,
-        Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null)
+        Func<long, CancellationToken, Task<long?>>? fuelReturnStation = null,
+        AnsiblexComponent? capacitorComponent = null)
     {
         var travel = new StructureJumpBridgeTravel(database, structures, items, dogma, directory, space, systems,
-            wallets, events, scheduler, fuelReturnStation);
+            wallets, events, scheduler, fuelReturnStation, capacitorComponent);
         travel.RegisterRecovery();
         return new("structureJumpBridgeMgr", travel.TravelAsync,
             jumpBridgeDestination: directory.GetJbStructureDestinationAsync,
@@ -98,7 +99,7 @@ internal sealed partial class CharacterServicesComposition
                 ReadAutoMoonMiningCycleOutputAsync),
             CreateStructureJumpBridgeTravelService(source, structureStore, items, dogma,
                 structureDirectoryReadModel, spaceSessions, solarSystems, economyWallets,
-                foundations.Events, now, foundations.Scheduler, AnsiblexFuelReturnStationAsync),
+                foundations.Events, now, foundations.Scheduler, AnsiblexFuelReturnStationAsync, AnsiblexComponent.LoadConfigured()),
             new Eve.Services.Core.StructureRpcService("structureCargoDelivery", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureCompressionMgr", structureRpcCallbacks),
             new Eve.Services.Core.StructureRpcService("structureControl", structureRpcCallbacks),

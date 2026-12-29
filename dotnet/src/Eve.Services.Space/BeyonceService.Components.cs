@@ -26,6 +26,8 @@ public sealed partial class BeyonceService
         {
             return None;
         }
+        if (component == "structureJumpBridge" && method == "GetJumpBridgeInfo" && space.ReadJumpBridgeInfo is { } bridge)
+            return await bridge(call, (long)itemId);
         if (component == "filamentSpoolup" && method == "JumpThroughRandomFilamentGate" && space.JumpThroughFilament is { } jump)
             return await jump(call.Session, (long)itemId, call.Cancellation);
         if (component == "microJumpDriver" && method == "StartMicroJumpDriveForShip")

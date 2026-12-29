@@ -94,8 +94,6 @@ public sealed partial class PersistenceNewEdenStoreRuntime
         var giftLocationId = terms.Kind == "item" && targetId != payerId
             ? DeliveryStationId(target, targetId)
             : 0;
-        if (terms.Kind == "item" && targetId != payerId && giftLocationId <= 0)
-            return PyNone.Instance;
 
         var fingerprint = RequestFingerprint(
             request, terms, quantity, payerId, targetId, request.CentsPerPlex);
@@ -121,6 +119,14 @@ public sealed partial class PersistenceNewEdenStoreRuntime
                 if (receipt?["fingerprint"]?.GetValue<string>() != fingerprint || receipt["response"] is not JsonObject savedResponse)
                     return PyNone.Instance;
                 return ToPyValue(savedResponse);
+            }
+
+            if (terms.Kind == "item" && targetId != payerId)
+            {
+                if (ResolveGiftLocationAsync is { } resolve)
+                    giftLocationId = await resolve(connection, transaction, target, giftLocationId, cancellationToken).ConfigureAwait(false);
+                if (giftLocationId <= 0)
+                    return PyNone.Instance;
             }
 
             var accountId = checked((int)payerAccountId);

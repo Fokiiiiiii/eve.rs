@@ -481,6 +481,12 @@ pub enum Out {
         session: SessionId,
         placement: Box<crate::link::DeployedPlacement>,
     },
+    SentryShotRequest {
+        request_id: u64,
+        battery_id: i64,
+        solar_system_id: i32,
+        tower_id: i64,
+    },
     /// A hit emptied a layer of a structure or paused its repair; the host decides what that means (protocol 60).
     StructureDamaged {
         structure_id: i64,
@@ -771,6 +777,7 @@ impl Out {
             | Out::DirectionalTargets { session, .. } => *session,
             // a structure's notice is for the host, not a pilot: no pilot has this session
             Out::StructureDamaged { .. }
+            | Out::SentryShotRequest { .. }
             | Out::SimDamageableEntityUpserted { .. }
             | Out::SimDamageableEntityRemoved { .. }
             | Out::AbyssalFieldMembership { .. }
@@ -1235,7 +1242,6 @@ pub struct Scene {
     pub(crate) sim_damageable_entities: BTreeSet<i64>,
     /// The health of each structure in space, by id (`crate::health::StructureHealth`).
     pub(crate) structure_health: BTreeMap<i64, crate::health::StructureHealth>,
-    pending_structure_damage: BTreeMap<i64, crate::link::StructureCheckpoint>,
     /// Module capacitor and targeting state keyed by physical structure id.
     pub(crate) structure_modules: BTreeMap<i64, ControlledStructureModules>,
     /// The POS batteries of the scene (protocol 102): each has its own lock state, independent of any pilot ship.
@@ -1332,7 +1338,6 @@ impl Scene {
             control_lease_generations: BTreeMap::new(),
             sim_damageable_entities: BTreeSet::new(),
             structure_health: BTreeMap::new(),
-            pending_structure_damage: BTreeMap::new(),
             structure_modules: BTreeMap::new(),
             batteries: BTreeMap::new(),
             sentry_policies: BTreeMap::new(),
@@ -1479,7 +1484,6 @@ impl Scene {
             self.pilots.retain(|&session, _| !crate::npc::is_npc_session(session));
         }
         let mut notices = Vec::new();
-        self.flush_structure_damage(i64::MAX, &mut notices);
         notices.extend(removed.into_iter().map(|entity_id| Out::SimDamageableEntityRemoved {
             solar_system_id: self.solar_system_id(),
             entity_id,

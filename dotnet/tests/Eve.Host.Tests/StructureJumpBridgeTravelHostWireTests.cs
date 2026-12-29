@@ -75,6 +75,7 @@ public partial class HostServerTests
                 }
                 return Task.FromResult(new CommandReply(true, 0, null));
             }
+            if (method.Name == nameof(ISimulation.TrySetSlimFieldAsync)) return Task.FromResult(true);
             if (method.ReturnType == typeof(Task<string>)) return Task.FromResult<string?>(null);
             if (method.ReturnType == typeof(Task)) return Task.CompletedTask;
             if (method.ReturnType == typeof(void)) return null;
@@ -162,12 +163,25 @@ public partial class HostServerTests
         public static async Task<JumpBridgeFixture> CreateAsync(
             long fuelQuantity = 1_000_000,
             decimal rate = 0.025m,
-            decimal characterBalance = 100_000m)
+            decimal characterBalance = 100_000m,
+            bool capacitorFixture = false)
         {
             var simulationContract = DispatchProxy.Create<ISimulation, JumpBridgeSimulation>();
             var simulation = (JumpBridgeSimulation)(object)simulationContract;
-            var rig = await AbyssalHostFlowTests.Rig.Create(simulationContract);
-            var run = await rig.CreateRun(enter: false);
+            const int bantam = 582;
+            var rig = await AbyssalHostFlowTests.Rig.Create(simulationContract, capacitorFixture ? ConfigureCapacitorFixtureAsync : null);
+            var run = await rig.CreateRun(enter: false, shipTypeId: capacitorFixture ? bantam : null);
+
+            static async Task<DogmaStatic> ConfigureCapacitorFixtureAsync(DogmaStatic statics)
+            {
+                await statics.EnsureTypesAsync([bantam]);
+                var hull = statics.Type(bantam)!;
+                // The 3720952 SDE gives the Bantam a 4000 GJ base cost, absent from the 3396210 test SDE.
+                return statics.WithFixtures([hull with
+                {
+                    Attributes = new Dictionary<int, double>(hull.Attributes) { [6364] = 4_000 },
+                }]);
+            }
             var character = await rig.Characters.GetAsync(run.Data.CreatorCharacterId) ?? throw new InvalidOperationException("test character was not created");
             var shipId = character.ShipId ?? throw new InvalidOperationException("test ship was not created");
             var ship = await rig.Items.GetAsync(shipId) ?? throw new InvalidOperationException("test ship item was not created");
@@ -300,11 +314,12 @@ public partial class HostServerTests
             }
         }
 
-        public StructureTravelRpcService CreateProductionService() =>
+        public StructureTravelRpcService CreateProductionService(AnsiblexComponent? component = null,
+            (Eve.Scheduler.DurableScheduler Scheduler, Eve.Events.EventBus Events)? recovery = null) =>
             CharacterServicesComposition.CreateStructureJumpBridgeTravelService(
-                Rig.Source, Structures, Rig.Items, _dogma, Directory,
-                Rig.Space, _systems, Wallets, Rig.Foundations.Events, () => Rig.Now,
-                Rig.Foundations.Scheduler);
+                Rig.Source, new StructureStore(Rig.Source, _structureSchema), Rig.Items, _dogma, Directory,
+                Rig.Space, _systems, Wallets, recovery?.Events ?? Rig.Foundations.Events, () => Rig.Now,
+                recovery?.Scheduler ?? Rig.Foundations.Scheduler, capacitorComponent: component);
 
         public void OpenSession(ClientSession session)
         {
@@ -380,6 +395,126 @@ public partial class HostServerTests
             }
             await Rig.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public void Ansiblex_charge_uses_the_client_recharge_curve_and_capital_distance_bands()
+    {
+        var capacitor = new AnsiblexCapacitor(0, 100, 0);
+        var root = 1 - Math.Exp(-1);
+        Assert.Equal(120_000 * root * root, capacitor.ChargeAt(300, 120_000, 1_000), 7);
+        Assert.Equal(0, capacitor.ChargeAt(100, 120_000, 1_000));
+
+        var rules = new AnsiblexComponent(77, [1, 2, 3, 4, 5]);
+        var systems = new SolarSystemCatalog([
+            new SolarSystemInfo(30_000_001, "Capital", 1, 1, 0),
+            new SolarSystemInfo(30_000_002, "Five light years", 1, 1, 0, X: 5 * 9_460_000_000_000_000d),
+            new SolarSystemInfo(30_000_003, "Beyond five light years", 1, 1, 0, X: 5.1 * 9_460_000_000_000_000d),
+        ]);
+        Assert.Equal(4_000d, rules.Cost(4_000, systems, 30_000_001, 30_000_002));
+        Assert.Equal(8_000d, rules.Cost(4_000, systems, 30_000_001, 30_000_003));
+        Assert.Equal(20_000d, rules.Cost(4_000, systems, null, 30_000_003));
+    }
+
+    [PgFact]
+    public async Task Ansiblex_panel_and_travel_share_charge_and_reject_an_exhausted_bridge_after_reload()
+    {
+        await using var fixture = await JumpBridgeFixture.CreateAsync(capacitorFixture: true);
+        await using (var connection = await fixture.Rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await fixture.Structures.SaveAnsiblexCapacitorAsync(connection, transaction, JumpBridgeSource,
+                4_000, fixture.Rig.Now, 0, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+        Start(configure: registry =>
+        {
+            registry.Register(fixture.CreateProductionService(new AnsiblexComponent(77, [1, 1, 1, 1, 1])));
+            registry.Register(new BeyonceService(fixture.Rig.Space, () => fixture.Rig.Now));
+        }, sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+
+        Assert.Equal(4_000d, await ReadPanelAsync(1));
+        Assert.IsType<PyTuple>(await CallJumpSuccessAsync(front, open, 2, allowNotifications: true));
+        var reloaded = await fixture.Structures.GetAsync(JumpBridgeSource);
+        Assert.Equal(0d, reloaded!.Doc["ansiblexCapacitor"]!["charge"]!.GetValue<double>());
+        var session = fixture.Session(0);
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.OriginSystemId,
+            JumpBridgeSource, fixture.DestinationSystemId, JumpBridgeDestination));
+        await WaitUntilAsync(() => Task.FromResult(fixture.Rig.Space.SolarSystemOf(session) == fixture.DestinationSystemId));
+        await fixture.Rig.Space.QuiesceAsync();
+        fixture.Rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.DestinationSystemId, 1, fixture.OriginSystemId, 2));
+        await WaitUntilAsync(() => Task.FromResult(fixture.Rig.Space.SolarSystemOf(session) == fixture.OriginSystemId));
+        await fixture.Rig.Space.QuiesceAsync();
+        fixture.Rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+        Assert.Equal(0d, await ReadPanelAsync(3));
+
+        Assert.Equal("JumpBridgeCapacitorLow", UserErrorKey(await CallJumpFailureAsync(front, open, 4)));
+        Assert.Single(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
+
+        fixture.Rig.Now += 86_400_000;
+        Assert.True(await ReadPanelAsync(5) >= 4_000);
+        Assert.IsType<PyTuple>(await CallJumpSuccessAsync(front, open, 6, allowNotifications: true));
+
+        async Task<double> ReadPanelAsync(uint callId)
+        {
+            await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.CallWithKwargs(
+                open, callId, "beyonce", "MachoBindObject",
+                Py.Tuple(Py.Tuple(new PyInt(fixture.OriginSystemId), new PyInt(5)),
+                    Py.Tuple(new PyStr("CallComponentFromClient"),
+                        Py.Tuple(new PyLong(JumpBridgeSource), new PyStr("structureJumpBridge"), new PyStr("GetJumpBridgeInfo")),
+                        PyNone.Instance)), TransportKwargs()))));
+            while (true)
+            {
+                var response = MarshalCodec.Decode(Assert.IsType<Send>(await front.ReceiveAsync()).Payload);
+                var packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(response));
+                if (packet.Type is MachoMessage.Notification or MachoMessage.SessionChangeNotification)
+                    continue;
+                Assert.Equal(MachoMessage.CallRsp, packet.Type);
+                var bound = Assert.IsType<PyTuple>(Result(response));
+                var info = Assert.IsType<PyObjectEx>(bound.Items[1]);
+                var header = Assert.IsType<PyTuple>(info.Header);
+                Assert.Equal(new PyToken("jumpbridge.common.jump_bridge_authorized_info.JumpBridgeAuthorizedInfo"), header.Items[0]);
+                var constructor = Assert.IsType<PyTuple>(header.Items[1]);
+                Assert.Equal(PyBool.True, constructor.Items[0]);
+                return Assert.IsType<PyReal>(constructor.Items[1]).Value;
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Ansiblex_refunds_pending_fuel_and_charge_once_after_scheduler_restart()
+    {
+        await using var fixture = await JumpBridgeFixture.CreateAsync(capacitorFixture: true);
+        var rig = fixture.Rig;
+        var attributes = (await rig.Sde.ReadAsync("typeDogma", [35_841])).Single().Doc.GetProperty("dogmaAttributes");
+        var capacity = attributes.EnumerateArray().Single(value => value.GetProperty("attributeID").GetInt32() == 482)
+            .GetProperty("value").GetDouble();
+        var rules = new AnsiblexComponent(77, [1, 1, 1, 1, 1]);
+        Start(configure: registry => registry.Register(fixture.CreateProductionService(rules)),
+            sessionOpened: fixture.OpenSession);
+        var (front, open) = await OpenFrontAsync();
+
+        Assert.IsType<PyTuple>(await CallJumpSuccessAsync(front, open, 1, allowNotifications: true));
+        Assert.Single(await rig.Foundations.Scheduler.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
+        Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
+        var reserved = await fixture.Structures.GetAsync(JumpBridgeSource);
+        Assert.Equal(capacity - 4_000, reserved!.Doc["ansiblexCapacitor"]!["charge"]!.GetValue<double>());
+
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.Schemas[5]);
+        var events = new Eve.Events.EventBus(rig.Source, restarted, schema: rig.Schemas[6]);
+        fixture.CreateProductionService(rules, (restarted, events));
+        rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
+        await restarted.RunDueAsync();
+        await restarted.RunDueAsync();
+
+        Assert.Empty(await restarted.ListAsync(StructureJumpBridgeTravel.RefundJobKind));
+        Assert.Equal(fixture.FuelQuantity, await fixture.FuelAfterAsync());
+        var restored = await fixture.Structures.GetAsync(JumpBridgeSource);
+        var capacitor = restored!.Doc["ansiblexCapacitor"]!;
+        Assert.Equal(capacity, capacitor["charge"]!.GetValue<double>());
+        Assert.Equal(2L, capacitor["revision"]!.GetValue<long>());
     }
 
     [PgFact]
@@ -579,7 +714,16 @@ public partial class HostServerTests
         var (front, open) = await OpenFrontAsync();
 
         const decimal paid = 25m;
-        await fixture.SeedLegacyReservationAsync(paid);
+        const string refundKey = "legacy-bridge:refund";
+        var session = fixture.Session(0);
+        var scheduler = fixture.Rig.Foundations.Scheduler;
+        await fixture.Rig.Space.StructureJumpAsync(session, JumpBridgeSource, fixture.DestinationSystemId,
+            JumpBridgeDestination, null, CancellationToken.None,
+            reserve: _ => new ValueTask(fixture.SeedLegacyReservationAsync(paid)),
+            complete: (connection, transaction, token) =>
+                scheduler.CancelAsync(connection, transaction, StructureJumpBridgeTravel.RefundJobKind, refundKey, token),
+            refundKey: refundKey);
+        Assert.True(fixture.Rig.Space.IsStructureJumpPending(session, JumpBridgeSource));
         Assert.True(await fixture.FuelAfterAsync() < fixture.FuelQuantity);
 
         fixture.Rig.Now += SpaceJumpDrive.SpoolGraceMs + 1;
@@ -594,7 +738,7 @@ public partial class HostServerTests
         Assert.Single(await fixture.CorporationJournalAsync(), entry =>
             entry.RefTypeId == 140 && entry.Amount == -paid && entry.ReferenceId == JumpBridgeSource);
 
-        var session = fixture.Session(0);
+        Assert.True(session.IsClosed);
         fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.OriginSystemId,
             JumpBridgeSource, fixture.DestinationSystemId, JumpBridgeDestination));
         await fixture.Rig.Space.QuiesceAsync();

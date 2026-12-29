@@ -512,6 +512,16 @@ public class CynoJumpHostTests
         await bridge.JumpThroughAsync(passenger, ship, StructureBeacon, Destination, bound, CancellationToken.None);
         Assert.True(await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium) < initialFuel);
         Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.BridgeJump);
+
+        var origin = (await rig.Characters.GetAsync(member.CharacterId))!.SolarSystemId;
+        rig.Space.CynoJammedAsync = (_, _) => ValueTask.FromResult(true);
+        rig.Sim.Deliver(new SimJumped((ulong)passenger.SessionId, origin, 0, Destination, 0));
+        await rig.Space.QuiesceAsync();
+        Assert.True(passenger.IsClosed);
+        Assert.Equal(origin, (await rig.Characters.GetAsync(member.CharacterId))!.SolarSystemId);
+        Assert.Equal(initialFuel, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        var restored = await new PgJumpFatigueStore(rig.Source, rig.SpaceSchema).GetAsync(member.CharacterId);
+        Assert.Equal(0, restored.CooldownUntilMs);
     }
 
     [PgTheory]

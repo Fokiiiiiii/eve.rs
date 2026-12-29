@@ -209,6 +209,9 @@ impl Sim {
                 Message::ShipForceFieldHarmonic { session_id: session, ship_id, harmonic }
             }
             Out::DeployedLit { placement, .. } => Message::Deployed(placement),
+            Out::SentryShotRequest { request_id, battery_id, solar_system_id, tower_id } => {
+                Message::SentryShotRequest { request_id, battery_id, solar_system_id, tower_id }
+            }
             Out::StructureDamaged { structure_id, depleted, over_threshold, attack, checkpoint } => {
                 Message::StructureDamaged { structure_id, depleted, over_threshold, attack, checkpoint }
             }
@@ -929,6 +932,7 @@ impl Sim {
             | Message::ShipForceFieldPassword { .. }
             | Message::SentryPolicy { .. }
             | Message::SentryBattery { .. }
+            | Message::SentryShotAuthorization { .. }
             | Message::SentryPilot { .. }
             | Message::RemoveMoonChunk { .. }
             | Message::PlaceProbe(..)
@@ -2497,6 +2501,19 @@ impl Sim {
                     });
                 }
                 Vec::new()
+            }
+            Message::SentryShotAuthorization {
+                request_id,
+                battery_id,
+                solar_system_id,
+                charge_type_id,
+                damage,
+            } => {
+                if let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id)) {
+                    scene.authorize_sentry_shot(battery_id, request_id, charge_type_id, damage, now)
+                } else {
+                    Vec::new()
+                }
             }
             Message::SentryBattery { battery_id, solar_system_id, tower_id, shot } => {
                 if let Some(scene) = self.scenes.get_mut(&SceneKey::solar_system(solar_system_id)) {

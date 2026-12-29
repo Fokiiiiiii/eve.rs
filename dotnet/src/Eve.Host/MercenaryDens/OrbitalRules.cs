@@ -143,15 +143,45 @@ public static class MercenaryDenRules
         den.Active ? WorkforceTaken(den.PlanetWorkforce, StageOf(den.Anarchy)) : 0;
 
     internal static IReadOnlyDictionary<long, long> WorkforceBySkyhook(IEnumerable<MercenaryDen> dens, long systemId, long nowMs) =>
-        dens.Where(den => den.SolarSystemId == systemId && den.Active)
+        dens.Where(den => den.SolarSystemId == systemId && (den.Active || den.ActivateAtMs <= nowMs))
             .GroupBy(den => den.SkyhookId)
-            .ToDictionary(group => group.Key, group => group.Sum(den =>
-            {
-                var current = den.State == OrbitalState.ArmorReinforce && den.TimerEndMs <= nowMs
-                    ? Resume(den, den.TimerEndMs) : den;
-                var level = Grow(current.Anarchy, current.AnarchyAtMs, current.Paused, nowMs).Level;
-                return WorkforceTaken(current.PlanetWorkforce, StageOf(level));
-            }));
+            .ToDictionary(group => group.Key, group => group.Sum(den => WorkforceAt(den, nowMs)));
+
+    internal static long WorkforceAt(MercenaryDen den, long nowMs)
+    {
+        if (!den.Active && den.ActivateAtMs > nowMs)
+            return 0;
+        var (level, at, resume) = WorkforceGrowth(den);
+        var anarchy = resume > nowMs ? level : Grow(level, at, false, nowMs).Level;
+        return WorkforceTaken(den.PlanetWorkforce, StageOf(anarchy));
+    }
+
+    internal static IEnumerable<long> WorkforceChanges(MercenaryDen den, long afterMs, long throughMs)
+    {
+        var (level, started, resume) = WorkforceGrowth(den);
+        if (resume > throughMs || den.PlanetWorkforce <= 0)
+            yield break;
+        foreach (var stage in Stages)
+        {
+            if (stage.Stage < 3 || stage.Lower <= level)
+                continue;
+            var at = Math.Max(resume, started + (stage.Lower - level) * LevelSeconds * 1000L);
+            if (at > afterMs && at <= throughMs)
+                yield return at;
+        }
+    }
+
+    private static (int Level, long StartedMs, long ResumeMs) WorkforceGrowth(MercenaryDen den)
+    {
+        var started = den.Active ? den.AnarchyAtMs : den.ActivateAtMs;
+        var paused = den.Active && den.Paused || den.State == OrbitalState.ArmorReinforce;
+        if (!paused)
+            return (den.Anarchy, started, 0);
+        if (den.State != OrbitalState.ArmorReinforce || den.TimerEndMs <= 0)
+            return (den.Anarchy, started, long.MaxValue);
+        var resume = Math.Max(den.ActivateAtMs, den.TimerEndMs);
+        return (den.Anarchy, started + Math.Max(0, resume - den.PausedAtMs), resume);
+    }
 
     /// <summary>The fewest and the most infomorphs an hour gives at a stage of the development.</summary>
     public static (int Lower, int Upper) InfomorphBand(int developmentStage)

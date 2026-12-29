@@ -190,6 +190,34 @@ public sealed partial class PgCharacterStore
         return ids;
     }
 
+    public async Task<IReadOnlyList<long>> MoveLostHomesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long formerHome, Func<Character, long?> fallback, CancellationToken token)
+    {
+        var moves = new List<(long Character, long Home)>();
+        await using (var command = new NpgsqlCommand(
+            $"SELECT {Columns} FROM {_schema}.characters WHERE home_station_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+            connection, transaction))
+        {
+            command.Parameters.AddWithValue(formerHome);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                var character = Read(reader);
+                if (fallback(character) is > 0 and var home && home != formerHome)
+                    moves.Add((character.Id, home));
+            }
+        }
+        foreach (var (character, home) in moves)
+        {
+            await using var update = new NpgsqlCommand(
+                $"UPDATE {_schema}.characters SET home_station_id = $2 WHERE id = $1", connection, transaction);
+            update.Parameters.AddWithValue(character);
+            update.Parameters.AddWithValue(home);
+            await update.ExecuteNonQueryAsync(token);
+        }
+        return [.. moves.Select(move => move.Character)];
+    }
+
     /// <summary>The live characters in a caller's transaction. By default their rows are locked against deletion.</summary>
     public async Task<IReadOnlyList<Character>> GetLiveManyAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, IEnumerable<long> ids,

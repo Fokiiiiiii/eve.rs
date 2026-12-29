@@ -128,7 +128,7 @@ public sealed class OrbitalWorld(
 
     /// <summary>Stores the skyhook wreck and removes the inventory item in the orbital's deletion transaction.</summary>
     internal async Task<SimPlaceWreck> StoreSkyhookWreckAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        Skyhook hook, long aggressorId)
+        Skyhook hook, long aggressorId, PgSpaceItemStore? legacyPlacements = null)
     {
         var type = await TypeAsync(SkyhookRules.WreckTypeId);
         var radius = type.Attributes.GetValueOrDefault(RadiusAttribute) is > 0 and var known ? known : 1_000;
@@ -137,9 +137,17 @@ public sealed class OrbitalWorld(
         double[] direction = [1, 0, 0];
         var pose = new SpaceItem(0, hook.SolarSystemId, position, direction, radius, WreckGroup, 0, 0, 0, 0, 0,
             Now + (long)SpaceContainers.CanLifetime.TotalMilliseconds);
+        await ships.RemoveContainerAsync(connection, transaction, hook.ItemId, withContents: true);
+        if (hook.Silo is { } silo)
+            await ships.RemoveContainerAsync(connection, transaction, silo.ItemId, withContents: true);
+        if (legacyPlacements is not null)
+        {
+            await legacyPlacements.RemoveAsync(connection, transaction, hook.ItemId);
+            if (hook.Silo is { } oldSilo)
+                await legacyPlacements.RemoveAsync(connection, transaction, oldSilo.ItemId);
+        }
         var made = await ships.LeaveWreckInTransactionAsync(connection, transaction, type.TypeId, hook.CorporationId,
             hook.SolarSystemId, [], CancellationToken.None, warFactionId: 0, pose: pose, destroyedTypeId: 0);
-        await ships.RemoveContainerAsync(connection, transaction, hook.ItemId, withContents: true);
         return new SimPlaceWreck(SimSceneKey.SolarSystem(hook.SolarSystemId), made.Wreck.Id, WreckGroup,
             new SimWreckKind(type.TypeId, type.Name, type.GraphicId), position, direction, radius, 0,
             by is null ? SimCredit.Nobody : new SimCredit(by.Id, by.CorporationId, by.AllianceId ?? 0, 0), true);

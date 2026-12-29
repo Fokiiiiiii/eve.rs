@@ -1,5 +1,6 @@
 using Eve.Characters;
 using Eve.Corporations;
+using Eve.Events;
 using Eve.Inventory;
 using Eve.Services.Core;
 using Eve.Structures;
@@ -19,16 +20,25 @@ internal sealed class GoneStructureGoods(
     CorporationStore corporations,
     Func<PersistenceStructureAssetSafetyReadModel> assetSafety,
     Func<IndustryReadyJobs?> industry,
+    Func<Character, long?> npcHome,
+    EventBus events,
     RaffleProxyStore? raffles,
     Func<long> now,
     Action<string> log)
 {
+    internal const string HomeMovedTopic = "structure.home_moved";
+    internal sealed record HomeMoved(long[] CharacterIds);
+
     private const long CharacterOwnerMin = 140_000_000;
     private const long CharacterOwnerMaxExclusive = 200_000_000;
 
     /// <summary>Ends the jobs and raffles at the structure in the transaction that removes it, so that nothing there stays locked.</summary>
     public async Task ReleaseHeldAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken)
     {
+        var moved = await characters.MoveLostHomesAsync(connection, transaction, structureId, npcHome, cancellationToken);
+        if (moved.Count > 0)
+            await events.PublishInTransactionAsync(connection, transaction, HomeMovedTopic,
+                new HomeMoved([.. moved]), $"structure:{structureId}", cancellationToken);
         if (industry() is { } jobs)
             await jobs.EndFacilityJobsAsync(connection, transaction, items, structureId, cancellationToken);
         if (raffles is not null)
@@ -49,7 +59,9 @@ internal sealed class GoneStructureGoods(
             return;
         var home = corporation
             ? (await corporations.GetAsync(ownerId, cancellationToken))?.StationId ?? 0
-            : (await characters.GetAsync(ownerId, cancellationToken))?.HomeStationId ?? 0;
+            : await characters.GetAsync(ownerId, cancellationToken) is { } pilot
+                ? pilot.HomeStationId == structureId ? npcHome(pilot) ?? 0 : pilot.HomeStationId
+                : 0;
         if (home <= 0 || home == structureId)
         {
             log($"the goods of owner {ownerId} stay at structure {structureId}, which is gone: {state}, and the owner has no home station");
@@ -73,7 +85,6 @@ internal sealed class GoneStructureGoods(
         {
             if (structure.Snapshot.DestroyedMs <= 0) continue;
             var structureId = structure.Snapshot.StructureId;
-            if ((await items.InContainerAsync(structureId, cancellationToken)).Count == 0) continue;
             try
             {
                 await using var connection = await source.OpenConnectionAsync(cancellationToken);
@@ -84,7 +95,8 @@ internal sealed class GoneStructureGoods(
                 foreach (var owner in owners)
                     await ReturnAsync(connection, transaction, structureId, owner, cancellationToken);
                 await transaction.CommitAsync(cancellationToken);
-                log($"handed over the goods of {owners.Length} owners left at structure {structureId}, which is gone");
+                if (owners.Length != 0)
+                    log($"handed over the goods of {owners.Length} owners left at structure {structureId}, which is gone");
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {

@@ -606,8 +606,15 @@ public sealed partial class SpaceSessions
             var world = Wormholes;
             Eve.Wormholes.WormholeChange? collapse = null;
             var arrivedAt = _nowUnixMs();
+            var fleetBridgeArrival = jumped.FromGate == 0 ? pilot.FleetBridgeArrival : null;
+            var bridgeRejected = false;
             async Task<bool> SettleGateAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token)
             {
+                if (fleetBridgeArrival is { } arrival && !await arrival.Check(token))
+                {
+                    bridgeRejected = true;
+                    return false;
+                }
                 if (passage is not null)
                 {
                     if (world is null)
@@ -728,6 +735,8 @@ public sealed partial class SpaceSessions
                 (ulong)session.SessionId);
             if (transition.Moved is null)
             {
+                if (bridgeRejected && fleetBridgeArrival is { } arrival)
+                    await arrival.Refund();
                 _log?.Invoke($"jump of character {pilot.CharacterId} to system {jumped.ToSystem} failed: {transition.Refusal}");
                 if (transition.Refusal != "STALE_JUMP_ARRIVAL")
                     session.Close();

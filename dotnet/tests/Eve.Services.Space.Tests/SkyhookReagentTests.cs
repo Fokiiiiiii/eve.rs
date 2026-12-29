@@ -167,7 +167,7 @@ public sealed class SkyhookReagentTests
     }
 
     [PgFact]
-    public async Task A_lethal_skyhook_report_retries_orbital_and_projection_writes_and_leaves_one_wreck()
+    public async Task Skyhook_destruction_retries_its_projection_and_inventory_in_one_transaction()
     {
         await using var rig = await Rig.CreateAsync();
         var schema = "skyhook_" + Guid.NewGuid().ToString("N")[..12];
@@ -190,6 +190,7 @@ public sealed class SkyhookReagentTests
 
         await using (var command = rig.Source.CreateCommand($"""
             CREATE SEQUENCE {schema}.skyhook_delete_attempt;
+            CREATE TABLE {schema}.destroyed_projection (item_id bigint PRIMARY KEY);
             CREATE FUNCTION {schema}.fail_skyhook_delete_once() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 IF nextval('{schema}.skyhook_delete_attempt') = 1 THEN
@@ -207,16 +208,31 @@ public sealed class SkyhookReagentTests
         var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters, corporations, () => rig.Now, rig.Log.Add);
         var notice = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var projectionAttempts = 0;
+        var committedWreck = new TaskCompletionSource<SimPlaceWreck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var gate = new SemaphoreSlim(1, 1);
         var service = new SkyhookService(store, world, new SkyhookSources(
             (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
             (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
-            (_, destroyed, _) => destroyed && ++projectionAttempts == 1
-                ? Task.FromException(new TimeoutException()) : Task.CompletedTask,
+            (_, _, _) => Task.CompletedTask,
             (_, type, _, _, _, _) =>
             {
                 notice.SetResult(type);
                 return Task.CompletedTask;
-            }));
+            })
+        {
+            SovereigntyGate = gate,
+            StageDestructionAsync = async (connection, transaction, hook, _, wreck, token) =>
+            {
+                projectionAttempts++;
+                await using var command = new Npgsql.NpgsqlCommand(
+                    $"INSERT INTO {schema}.destroyed_projection (item_id) VALUES ($1)", connection, transaction);
+                command.Parameters.AddWithValue(hook.ItemId);
+                await command.ExecuteNonQueryAsync(token);
+                if (projectionAttempts == 1)
+                    throw new TimeoutException();
+                return () => committedWreck.TrySetResult(wreck);
+            },
+        });
 
         // the game master's /skyhook state changes the deployed skyhook, with the timer a reinforcement needs
         Assert.Null(await service.SetStateAsync(id + 1, OrbitalState.ShieldVulnerable));
@@ -226,9 +242,14 @@ public sealed class SkyhookReagentTests
         Assert.True(await service.SetStateAsync(id, OrbitalState.HullVulnerable));
         Assert.Equal((OrbitalState.HullVulnerable, 0L), (service.Get(id)!.State, service.Get(id)!.TimerEndMs));
 
+        var before = service.Get(id)!;
         rig.Sim.Report(new SimStructureDamaged(id, 3, false, new SimStructureAttack(0, 0, 0, 0, 0)));
+        var savedWreck = await committedWreck.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await service.FinishDestructionAsync(before, 0, savedWreck);
         Assert.Equal(284, await notice.Task.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(2, projectionAttempts);
+        Assert.Equal(3, projectionAttempts);
+        await using var read = rig.Source.CreateCommand($"SELECT item_id FROM {schema}.destroyed_projection");
+        Assert.Equal(id, Assert.IsType<long>(await read.ExecuteScalarAsync()));
         Assert.Null(service.Get(id));
         Assert.Null(await rig.Items.GetAsync(id));
         var reloaded = new OrbitalStore<Skyhook>(rig.Source, schema, "skyhooks");
@@ -237,6 +258,69 @@ public sealed class SkyhookReagentTests
         var wreck = Assert.Single(rig.Sim.Heard.OfType<SimPlaceWreck>());
         Assert.Equal(SkyhookRules.WreckTypeId, wreck.Kind.TypeId);
         Assert.Equal(wreck.WreckId, Assert.Single(await rig.SpaceItems.InSystemAsync(SystemId)).ItemId);
+    }
+
+    [PgFact]
+    public async Task Legacy_skyhook_cleanup_removes_the_hull_and_placement_on_commit_and_keeps_one_wreck_on_retry()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await Eve.Structures.StructureStore.MigrateAsync(rig.Source, rig.StructureSchema);
+        var structures = new Eve.Structures.StructureStore(rig.Source, rig.StructureSchema);
+        const long owner = 98_000_001;
+        long id;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            id = await rig.Items.CreateAsync(connection, transaction,
+                new Eve.Inventory.NewItem(SkyhookRules.TypeId, owner, SystemId, CharacterShips.InSpaceFlag, 1, true));
+            await structures.CreateAsync(connection, transaction,
+                new Eve.Structures.NewStructure(id, SkyhookRules.TypeId, SystemId, 100, 200, 300, 0, owner, 0, "Test Skyhook", ""));
+            await rig.SpaceItems.SaveAsync(connection, transaction,
+                new SpaceItem(id, SystemId, [100, 200, 300], [1, 0, 0], 45_000, SkyhookRules.GroupId, owner, 0, 0, 0, 0, long.MaxValue));
+            await transaction.CommitAsync();
+        }
+        var world = new OrbitalWorld(rig.Sim, rig.Space, rig.Statics, rig.Ships, rig.Characters,
+            new CorporationStore(rig.Source, rig.Characters, rig.Wallets, rig.WalletTransactions, rig.Skills, () => rig.Now),
+            () => rig.Now, rig.Log.Add);
+        var row = new System.Text.Json.Nodes.JsonObject
+        {
+            ["typeID"] = SkyhookRules.TypeId, ["solarSystemID"] = SystemId, ["planetID"] = Planet,
+            ["ownerCorpID"] = owner,
+        };
+        var fail = true;
+        var projections = new List<SimPlaceWreck>();
+        var cleanup = new LegacySkyhookCleanup(rig.Source, rig.Items, structures, rig.SpaceItems, world,
+            (_, _) => Task.FromResult<IReadOnlyList<PlanetBody>>([]),
+            async (connection, transaction, hook, _, wreck, token) =>
+            {
+                var record = (await structures.GetAsync(connection, transaction, hook.ItemId, true, token))!;
+                await structures.SaveAsync(connection, transaction, record.Snapshot with { DestroyedMs = rig.Now }, token);
+                if (fail)
+                    throw new InvalidOperationException("Test interruption before the cleanup commits.");
+                return () =>
+                {
+                    row["destroyed"] = true;
+                    if (wreck is not null)
+                        projections.Add(wreck);
+                };
+            });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cleanup.DestroyAsync(id, row, 0, CancellationToken.None));
+        Assert.NotNull(await rig.Items.GetAsync(id));
+        Assert.NotNull(await rig.SpaceItems.GetAsync(id));
+        Assert.Equal(0, (await structures.GetAsync(id))!.Snapshot.DestroyedMs);
+        Assert.Empty(projections);
+
+        fail = false;
+        Assert.True(await cleanup.DestroyAsync(id, row, 0, CancellationToken.None));
+        Assert.True(await cleanup.DestroyAsync(id, row, 0, CancellationToken.None));
+        var wreck = Assert.Single(projections);
+        Assert.Equal(SkyhookRules.WreckTypeId, wreck.Kind.TypeId);
+        Assert.Equal(new[] { 100d, 200d, 300d }, wreck.Position);
+        Assert.Null(await rig.Items.GetAsync(id));
+        Assert.Null(await rig.SpaceItems.GetAsync(id));
+        Assert.Equal(wreck.WreckId, Assert.Single(await rig.SpaceItems.InSystemAsync(SystemId)).ItemId);
+        Assert.True((await new Eve.Structures.StructureStore(rig.Source, rig.StructureSchema).GetAsync(id))!.Snapshot.DestroyedMs > 0);
     }
 
     [PgFact]

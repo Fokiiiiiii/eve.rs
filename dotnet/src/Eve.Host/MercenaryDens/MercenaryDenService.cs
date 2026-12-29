@@ -4,6 +4,7 @@ using Eve.Services;
 using Eve.Services.Ships;
 using Eve.Ships;
 using Eve.Space;
+using Npgsql;
 
 namespace Eve.Host.MercenaryDens;
 
@@ -70,7 +71,10 @@ public sealed class MercenaryDenService
     /// <summary>The growth of a den was paused, went on or was changed by an operation.</summary>
     public Action<MercenaryDen>? EvolutionChanged { get; set; }
 
-    internal Action<int>? WorkforceChanged { get; set; }
+    internal SemaphoreSlim? SovereigntyGate { get; init; }
+    internal Func<NpgsqlConnection, NpgsqlTransaction, int, IReadOnlyCollection<MercenaryDen>,
+        IReadOnlyCollection<MercenaryDen>, long, CancellationToken, Task<Action>>? StageWorkforceAsync { get; init; }
+    internal IReadOnlyCollection<MercenaryDen> WorkforceDens => _store.All;
 
     internal IReadOnlyDictionary<long, long> WorkforceBySkyhook(long systemId) =>
         MercenaryDenRules.WorkforceBySkyhook(_store.All, systemId, _world.Now);
@@ -182,11 +186,54 @@ public sealed class MercenaryDenService
         foreach (var known in _store.All)
         {
             var recharge = await _world.ShieldRechargeMsAsync(known.TypeId);
-            if (ReferenceEquals(Settled(known), known) || await _store.ChangeAsync(known.ItemId, Settled, cancellationToken: cancellationToken) is not { } changed)
+            if (ReferenceEquals(Settled(known), known) || await ChangeWorkforceAsync(known.ItemId, Settled, cancellationToken: cancellationToken) is not { } changed)
                 continue;
             Tell(changed.Before, changed.After);
 
             MercenaryDen Settled(MercenaryDen den) => MercenaryDenRules.Recover(MercenaryDenRules.Advance(den, _world.Now, _sources.Operations), recharge, _world.Now);
+        }
+    }
+
+    private async Task<(MercenaryDen Before, MercenaryDen After)?> ChangeWorkforceAsync(
+        long id, Func<MercenaryDen, MercenaryDen> change,
+        Func<NpgsqlConnection, NpgsqlTransaction, MercenaryDen, Task<bool>>? with = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (StageWorkforceAsync is not { } stage || SovereigntyGate is not { } gate)
+            return await _store.ChangeAsync(id, change, with, cancellationToken);
+
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            MercenaryDen? before = null;
+            Action? committed = null;
+            var changed = await _store.ChangeAsync(id, current =>
+            {
+                before = current;
+                return change(current);
+            }, async (connection, transaction, after) =>
+            {
+                if (before is null || ReferenceEquals(before, after) ||
+                    with is not null && !await with(connection, transaction, after))
+                    return false;
+
+                var at = _world.Now;
+                var projected = MercenaryDenRules.WorkforceAt(before, at);
+                if (projected != MercenaryDenRules.WorkforceTaken(before) || projected != MercenaryDenRules.WorkforceAt(after, at))
+                {
+                    var previous = _store.All;
+                    var updated = previous.Select(den => den.ItemId == id ? after : den).ToArray();
+                    committed = await stage(connection, transaction, after.SolarSystemId, previous, updated, at, cancellationToken);
+                }
+                return true;
+            }, cancellationToken);
+            if (changed is not null)
+                committed?.Invoke();
+            return changed;
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
@@ -198,17 +245,10 @@ public sealed class MercenaryDenService
             TellComponents(after);
         if (before.Paused != after.Paused || before.Active != after.Active)
             EvolutionChanged?.Invoke(after);
-        TellWorkforce(before, after);
         foreach (var gone in before.Activities.Where(activity => after.Activities.All(kept => kept.Id != activity.Id)))
             ActivityChanged?.Invoke(after, DenActivityChange.Removed, gone, 0, null);
         foreach (var made in after.Activities.Where(activity => before.Activities.All(known => known.Id != activity.Id)))
             ActivityChanged?.Invoke(after, DenActivityChange.Added, made, 0, null);
-    }
-
-    private void TellWorkforce(MercenaryDen before, MercenaryDen after)
-    {
-        if (MercenaryDenRules.WorkforceTaken(before) != MercenaryDenRules.WorkforceTaken(after))
-            WorkforceChanged?.Invoke(after.SolarSystemId);
     }
 
     // ── operations ─────────────────────────────────────────────────────────
@@ -241,7 +281,7 @@ public sealed class MercenaryDenService
         if (ActivityOf(activityId) is not { } found)
             return;
         DenOperation? applied = null;
-        if (await _store.ChangeAsync(found.Den.ItemId, den =>
+        if (await ChangeWorkforceAsync(found.Den.ItemId, den =>
             {
                 var done = MercenaryDenRules.Complete(den, activityId, _world.Now, _sources.Operations);
                 applied = done?.Applied;
@@ -250,7 +290,6 @@ public sealed class MercenaryDenService
             return;
         ActivityChanged?.Invoke(changed.After, DenActivityChange.Completed, found.Activity, 0, applied);
         EvolutionChanged?.Invoke(changed.After);
-        TellWorkforce(changed.Before, changed.After);
     }
 
     // ── infomorphs ─────────────────────────────────────────────────────────
@@ -283,7 +322,7 @@ public sealed class MercenaryDenService
             throw MachoErrors.ThrowUserError("MercenaryDenNoUnitsFitInShipCargo");
 
         IReadOnlyList<ItemChanged>? changes = null;
-        if (await _store.ChangeAsync(denId,
+        if (await ChangeWorkforceAsync(denId,
                 den => MercenaryDenRules.Advance(den, _world.Now, _sources.Operations) is var current && current.Infomorphs >= taken ? current with { Infomorphs = current.Infomorphs - taken } : den,
                 async (connection, transaction, after) =>
                 {
@@ -316,7 +355,7 @@ public sealed class MercenaryDenService
         var recharge = await _world.ShieldRechargeMsAsync(known.TypeId);
         var roll = Random.Shared.NextDouble();
         var left = hit.Attack is { } seen ? new OrbitalLayers(seen.Shield, seen.Armor, seen.Hull) : new OrbitalLayers(hit.Depleted > 0 ? 0 : 1, 1, 1);
-        if (await _store.ChangeAsync(hit.StructureId, den =>
+        if (await ChangeWorkforceAsync(hit.StructureId, den =>
             {
                 var after = MercenaryDenRules.Hit(MercenaryDenRules.Advance(den, now, _sources.Operations), hit.Depleted > 0, left.Shield, recharge, now, roll);
                 return after.State != OrbitalState.ArmorReinforce && left.Shield < MercenaryDenRules.AttackNoticeShield && after.AttackToldMs + MercenaryDenRules.AttackNoticeMs <= now
@@ -345,11 +384,33 @@ public sealed class MercenaryDenService
 
     private async Task DestroyAsync(long denId, long aggressorId)
     {
-        if (_store.Get(denId) is not { } known || !await _store.RemoveAsync(denId))
-            return;
+        var gate = SovereigntyGate;
+        if (gate is not null)
+            await gate.WaitAsync();
+        MercenaryDen known;
+        try
+        {
+            if (_store.Get(denId) is not { } current)
+                return;
+            known = current;
+            Action? committed = null;
+            var at = _world.Now;
+            if (!await _store.RemoveAsync(denId, beforeCommit: async (connection, transaction) =>
+                {
+                    if (StageWorkforceAsync is not { } stage || MercenaryDenRules.WorkforceAt(current, at) == 0)
+                        return;
+                    var previous = _store.All;
+                    var updated = previous.Where(den => den.ItemId != denId).ToArray();
+                    committed = await stage(connection, transaction, current.SolarSystemId, previous, updated, at, CancellationToken.None);
+                }))
+                return;
+            committed?.Invoke();
+        }
+        finally
+        {
+            gate?.Release();
+        }
         var den = MercenaryDenRules.Advance(known, _world.Now, _sources.Operations);
-        if (MercenaryDenRules.WorkforceTaken(den) > 0)
-            WorkforceChanged?.Invoke(den.SolarSystemId);
         IReadOnlyList<WreckContent> contents = den.Infomorphs > 0 && Random.Shared.Next(2) == 0 ? [new WreckContent(MercenaryDenRules.InfomorphTypeId, den.Infomorphs, false)] : [];
         await _world.LeaveWreckAsync(denId, den.SolarSystemId, MercenaryDenRules.WreckTypeId, den.CharacterId, den.Position, aggressorId, contents);
         foreach (var activity in known.Activities)

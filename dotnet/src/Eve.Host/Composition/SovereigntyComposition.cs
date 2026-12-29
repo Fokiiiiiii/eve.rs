@@ -254,7 +254,6 @@ internal sealed partial class CharacterServicesComposition
 
     private async Task SkyhookJobs()
     {
-        await sovWriteOperations.ReplayPendingSkyhookAcquisitionsAsync(CancellationToken.None);
         foundations.Scheduler.Register(
             "sovereignty.skyhook-acquisition.reconcile",
             async (_, token) => await sovWriteOperations.ReplayPendingSkyhookAcquisitionsAsync(token));
@@ -266,7 +265,21 @@ internal sealed partial class CharacterServicesComposition
             (table, token) => mailCache.FlushTableAsync(table, token),
             ReadSkyhookAsync,
             AuthorizeSkyhookAsync,
-            sovereigntyWriteGate);
+            sovereigntyWriteGate)
+        {
+            CommitProjectionAsync = async (hook, previous, after, token) =>
+            {
+                var accounting = skyhookAccounting ?? throw new InvalidOperationException("Sovereignty hub accounting is unavailable.");
+                var key = hook.SkyhookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                await mailCache.FlushTableAndWaitAsync("sovereignty", token);
+                await using var connection = await source.OpenConnectionAsync(token);
+                await using var transaction = await connection.BeginTransactionAsync(token);
+                var committed = await accounting.StageSkyhookProjectionsAsync(connection, transaction,
+                    checked((int)hook.SolarSystemId), [(key, previous, after)], now(), token);
+                await transaction.CommitAsync(CancellationToken.None);
+                committed();
+            },
+        };
         skyhookResourceService = new Eve.Services.Core.SkyhookResourceService(
             ReadSkyhookAsync,
             ReadCorporationSkyhooksAsync,

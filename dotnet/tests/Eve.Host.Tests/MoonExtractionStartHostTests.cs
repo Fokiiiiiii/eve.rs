@@ -1,3 +1,4 @@
+using Eve.Calendar;
 using Eve.Characters;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -57,6 +58,7 @@ public sealed class MoonExtractionStartHostTests
 
         public NpgsqlDataSource Source { get; }
         public string EventsSchema => _schema + "_evt";
+        public string CalendarSchema => _schema + "_cal";
         public DurableScheduler Scheduler { get; }
         public TestClock Clock { get; }
         public EventBus Bus { get; }
@@ -90,7 +92,11 @@ public sealed class MoonExtractionStartHostTests
             var clock = new TestClock();
             var scheduler = new DurableScheduler(source, () => clock.Now, new SchedulerOptions { Concurrency = 1 }, schema + "_sch", _ => { });
             var bus = new EventBus(source, scheduler, new EventBusOptions(), schema + "_evt", _ => { });
-            var moons = new MoonExtractions(structures, store, scheduler, bus, rules);
+            await Eve.Data.Migrations.ApplyAsync(source, schema + "_cal", CalendarStore.MigrationSet());
+            var sessions = new CharacterSessions();
+            var calendar = new MoonExtractionCalendar(new CalendarStore(source, schema + "_cal"), bus, () => clock.Now);
+            calendar.Subscribe(sessions);
+            var moons = new MoonExtractions(structures, store, scheduler, bus, rules) { SyncCalendarAsync = calendar.SyncAsync };
             moons.Register();
             Route? route = null;
             var authority = new StructureMoonAuthority(source, structures, items, moons, rules, new StructurePilotStore(structures),
@@ -104,6 +110,7 @@ public sealed class MoonExtractionStartHostTests
                 readState: async () => (JsonObject?)await store.ReadLegacyAsync(),
                 mutationBackend: authority.CallAsync,
                 readAccess: authority.ValidateReadAccessAsync), sink, scheduler, clock, bus, profiles);
+            sessions.Enter(Character, route.Session);
             return route;
         }
 
@@ -171,6 +178,7 @@ public sealed class MoonExtractionStartHostTests
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_inventorySchema}\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_schema}_sch\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
             await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_schema}_evt\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
+            await using (var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{CalendarSchema}\" CASCADE", connection)) await command.ExecuteNonQueryAsync();
             if (Profiles is not null)
             {
                 foreach (var suffix in new[] { "_chr", "_skl", "_mod" })
@@ -587,11 +595,16 @@ public sealed class MoonExtractionStartHostTests
     }
 
     [PgFact]
-    public async Task The_started_chunk_is_read_back_by_the_moon_service_in_the_client_shape()
+    public async Task The_moon_rpc_links_the_corporation_calendar_event_and_cancels_it_after_reopening()
     {
         await using var route = await Route.CreateAsync(PgUrl());
         await route.RefineryAsync();
+        var calendar = new CalendarStore(route.Source, route.CalendarSchema);
+        var unrelated = await calendar.CreateEventAsync(new CalendarEventInput(Character, Character, CalendarTags.Personal,
+            Py.FileTimeFromUnixMs(route.Clock.Now), null, "Existing event", "", 0), []);
         var started = await route.Moon.CallAsync(route.Start(calendar: true));
+        await route.Bus.PumpAsync();
+        Assert.Contains("OnNewCalendarEvent", NotificationNames(route.Packets));
 
         async Task<JsonObject?> ReadLegacy() => await route.Store.ReadLegacyAsync();
         var reader = new MoonExtractionsRpcService(ReadLegacy);
@@ -603,7 +616,21 @@ public sealed class MoonExtractionStartHostTests
         }));
 
         Assert.Equal(Field(started, "extractionID"), Field(pair.Items[0], "extractionID"));
-        Assert.Equal(new PyInt(1), pair.Items[1]);
+        var id = Assert.IsType<PyInt>(pair.Items[1]).Value;
+        Assert.NotEqual(unrelated, (long)id);
+        var reopened = new CalendarStore(route.Source, route.CalendarSchema);
+        var calendarEvent = Assert.IsType<CalendarEvent>(await reopened.GetEventAsync(id, Corporation));
+        Assert.Equal(CalendarTags.Corporation, calendarEvent.Tag);
+        Assert.Equal(2, calendarEvent.AutoEventType);
+        Assert.Equal(Py.FileTimeFromUnixMs(route.Clock.Now + 518_460_000), calendarEvent.EventDateTime);
+        Assert.False(calendarEvent.IsDeleted);
+
+        route.Session.Set("corprole", new PyLong(2048));
+        await route.Moon.CallAsync(Mutation("CancelExtraction", route.Session));
+        await route.Bus.PumpAsync();
+        Assert.Contains("OnRemoveCalendarEvent", NotificationNames(route.Packets));
+        Assert.True((await reopened.GetEventByIdAsync(id))!.IsDeleted);
+        Assert.False((await reopened.GetEventByIdAsync(unrelated))!.IsDeleted);
     }
 
     [PgFact]

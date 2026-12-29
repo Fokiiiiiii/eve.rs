@@ -1159,6 +1159,27 @@ impl Message {
                 out.extend_from_slice(&owner_corporation_id.to_le_bytes());
                 out.extend_from_slice(&owner_alliance_id.to_le_bytes());
             }
+            Self::SentryShotRequest { request_id, battery_id, solar_system_id, tower_id } => {
+                out.extend_from_slice(&request_id.to_le_bytes());
+                out.extend_from_slice(&battery_id.to_le_bytes());
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&tower_id.to_le_bytes());
+            }
+            Self::SentryShotAuthorization {
+                request_id,
+                battery_id,
+                solar_system_id,
+                charge_type_id,
+                damage,
+            } => {
+                out.extend_from_slice(&request_id.to_le_bytes());
+                out.extend_from_slice(&battery_id.to_le_bytes());
+                out.extend_from_slice(&solar_system_id.to_le_bytes());
+                out.extend_from_slice(&charge_type_id.to_le_bytes());
+                for component in damage {
+                    out.extend_from_slice(&component.to_le_bytes());
+                }
+            }
             Self::SentryBattery { battery_id, solar_system_id, tower_id, shot } => {
                 out.extend_from_slice(&battery_id.to_le_bytes());
                 out.extend_from_slice(&solar_system_id.to_le_bytes());

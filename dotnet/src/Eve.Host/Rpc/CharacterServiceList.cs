@@ -94,7 +94,7 @@ internal sealed partial class CharacterServicesComposition
             beyonce.ScanSites = scanBookmarkSites;
             beyonce.SpaceContainers = spaceContainers;
             var ownership = OrbitalOwnershipProvider();
-            ownership.SubscribeHubOwnership();
+            ownership.SubscribeOwnership();
             beyonce.TransferCorpAssetOwnershipAsync = ownership.TransferAsync;
             if (sim is { } simulation)
             {

@@ -189,16 +189,18 @@ public sealed partial class SkillHandlerService
             return new PyInt(0);
         if (catalog.ItemTypeId("Mini Skill Injector") == typeId)
             await dogmaStatic.EnsureTypesAsync([(int)typeId], call.Cancellation);
-        await ReconcileTrainingSlotsAsync(AccountOf(call), call.Cancellation);
-        return new PyInt(await store.InTransactionAsync(async (connection, transaction, token) =>
+        var account = AccountOf(call);
+        var (award, afterCommit) = await store.InTransactionAsync(async (connection, transaction, token) =>
         {
-            await CharacterTraining.LockAsync(connection, transaction, character, token);
-            var total = await InjectorTotalAsync(connection, transaction, character, AccountOf(call), token);
+            var (at, announce) = await training.LockForTrainingAsync(connection, transaction, character, account, token);
+            var total = await InjectorTotalAsync(connection, transaction, character, account, token, at);
             var remaining = NonDiminishingInjections is { } read && InjectorScale((int)typeId) != 0
                 ? await read(connection, transaction, character, 0, token)
                 : 0;
-            return InjectorAward(total, (int)typeId, quantity, remaining, preview: true);
-        }, call.Cancellation));
+            return (InjectorAward(total, (int)typeId, quantity, remaining, preview: true), announce);
+        }, call.Cancellation);
+        if (afterCommit is not null) await afterCommit();
+        return new PyInt(award);
     }
 
     [Method("CheckInjectionConstraints")]
@@ -225,13 +227,14 @@ public sealed partial class SkillHandlerService
         else if (catalog.ItemTypeId("Mini Skill Injector") == item.TypeId)
         {
             await dogmaStatic.EnsureTypesAsync([item.TypeId], call.Cancellation);
-            await ReconcileTrainingSlotsAsync(AccountOf(call), call.Cancellation);
-            var award = await store.InTransactionAsync(async (connection, transaction, token) =>
+            var account = AccountOf(call);
+            var (award, afterCommit) = await store.InTransactionAsync(async (connection, transaction, token) =>
             {
-                await CharacterTraining.LockAsync(connection, transaction, character, token);
-                var total = await InjectorTotalAsync(connection, transaction, character, AccountOf(call), token);
-                return InjectorAward(total, item.TypeId, quantity, 0);
+                var (at, announce) = await training.LockForTrainingAsync(connection, transaction, character, account, token);
+                var total = await InjectorTotalAsync(connection, transaction, character, account, token, at);
+                return (InjectorAward(total, item.TypeId, quantity, 0), announce);
             }, call.Cancellation);
+            if (afterCommit is not null) await afterCommit();
             if (award == 0)
                 throw new InvalidOperationException("The mini skill injector is missing valid SDE attributes.");
         }
@@ -263,10 +266,9 @@ public sealed partial class SkillHandlerService
         await dogmaStatic.EnsureTypesAsync([current.TypeId], call.Cancellation);
         var type = dogmaStatic.Type(current.TypeId)
             ?? throw new InvalidOperationException("The injector's SDE type is unavailable.");
-        await ReconcileTrainingSlotsAsync(account, call.Cancellation);
         var committed = await store.InTransactionAsync(async (connection, transaction, token) =>
         {
-            await CharacterTraining.LockAsync(connection, transaction, character, token);
+            var (atFileTime, afterCommit) = await training.LockForTrainingAsync(connection, transaction, character, account, token);
             if (await items.LockAndGetAsync(connection, transaction, itemId, token) is not { } item
                 || !IsSkillInjectorInUsableLocation(item, call.Session, character) || item.TypeId != current.TypeId
                 || item.Singleton && quantity != 1 || !item.Singleton && quantity > item.Quantity)
@@ -274,7 +276,6 @@ public sealed partial class SkillHandlerService
             if (item.TypeId == dailyAlphaTypeId
                 && !await store.TryUseDailyAlphaSkillInjectorAsync(connection, transaction, character, item.TypeId, nowUnixMs(), token))
                 throw MachoErrors.ThrowUserError("AlreadyInjectedToday", ("type", new PyInt(item.TypeId)));
-            var atFileTime = Py.FileTimeFromUnixMs(nowUnixMs());
             var total = await InjectorTotalAsync(connection, transaction, character, account, token, atFileTime);
             var remaining = NonDiminishingInjections is { } consume && InjectorScale(item.TypeId) != 0
                 ? await consume(connection, transaction, character, (int)Math.Min(quantity, int.MaxValue), token)
@@ -295,8 +296,9 @@ public sealed partial class SkillHandlerService
             var after = item.Singleton || quantity == item.Quantity
                 ? before with { LocationId = 6 }
                 : before with { Quantity = item.Quantity - quantity };
-            return (Balance: newBalance, Award: award, Before: before, After: after, Uses: Math.Min(quantity, remaining), Paused: paused);
+            return (Balance: newBalance, Award: award, Before: before, After: after, Uses: Math.Min(quantity, remaining), Paused: paused, AfterCommit: afterCommit);
         }, call.Cancellation);
+        if (committed.AfterCommit is not null) await committed.AfterCommit();
         announcer.AnnounceInjectedPoints(call.Session, committed.Before, committed.After, committed.Balance, committed.Uses);
         if (committed.Paused is { } paused)
             await announcer.AnnounceRemappedAsync(call.Session, paused);

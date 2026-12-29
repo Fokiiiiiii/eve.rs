@@ -199,6 +199,9 @@ internal sealed class StructureJumpBridgeTravel(
         var currentSystem = space.SolarSystemOf(call.Session);
         if (currentSystem != travel.SolarSystemId)
             throw Notify("You are not in the same solar system as that jump bridge.");
+        // Restoration may wait for damage from an earlier simulation link to commit.
+        if (travel is { SourceServiceOnline: true, DestinationServiceOnline: true, CharacterHasAccess: true, DestinationStructureId: > 0 })
+            await space.RestoreJumpDestinationAsync(travel.DestinationSolarSystemId, call.Cancellation);
         await using var connection = await database.OpenConnectionAsync(call.Cancellation);
         await using var transaction = await connection.BeginTransactionAsync(call.Cancellation);
         if (!travel.SourceServiceOnline)
@@ -349,7 +352,7 @@ internal sealed class StructureJumpBridgeTravel(
                     arrivalSettlement = await wallets.AdjustAsync(db, tx, corporationWallet, fee, characterId,
                         JournalRefType, FeeReason, now(), key + ":arrival", $"structure:{structureId}", token, referenceId: structureId);
                 return true;
-            }, refundKey, afterCommit: () => Announce(arrivalSettlement));
+            }, refundKey, afterCommit: () => Announce(arrivalSettlement), destinationRestored: true);
         sessionJump.Accepted = new AcceptedJump(structureId, result);
         return result;
     }

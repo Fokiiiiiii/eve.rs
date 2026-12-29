@@ -448,14 +448,12 @@ public class DeathTests
         clock += 60 * 60_000;
         var deathTime = training.Now;
         var reconciled = 0;
-        training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        training.ReconcileTrainingSlotsAsync = (connection, transaction, accountId, _, _) =>
         {
             Assert.Equal((long)character.AccountId, accountId);
-            await using var connection = await rig.Source.OpenConnectionAsync(token);
-            await using var transaction = await connection.BeginTransactionAsync(token);
-            await CharacterTraining.LockAsync(connection, transaction, character.Id, token);
-            await transaction.CommitAsync(token);
+            Assert.Same(connection, transaction.Connection);
             reconciled++;
+            return Task.FromResult<Func<Task>?>(null);
         };
 
         var death = await ships.DestroyCapsuleAsync(character.Id, capsule, null, "", Cockroach, home);

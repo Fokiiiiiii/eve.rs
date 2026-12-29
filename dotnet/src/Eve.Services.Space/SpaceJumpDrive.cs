@@ -169,6 +169,9 @@ public sealed class SpaceJumpDrive(
         var next = new JumpFatigueState(now + fatigueMs, now + cooldownMs, now);
         var pending = new JumpSpool(character, shipId, targetId, targetSolarSystemId, now + (long)spool, fuelId, quantity, state);
 
+        if (targetTypeId == StructureBeaconTravel.PharoluxCynoBeaconType)
+            await space.RestoreJumpDestinationAsync(targetSolarSystemId, cancellationToken);
+
         // Reserve the fuel and fatigue before asking the simulation. A refusal rolls this same durable spool back.
         if (!await ships.DebitJumpAsync(fatigue, spools, pending, next, cancellationToken))
         {

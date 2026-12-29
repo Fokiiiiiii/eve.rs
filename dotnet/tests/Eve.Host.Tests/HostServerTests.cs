@@ -1916,7 +1916,7 @@ public partial class HostServerTests : IAsyncLifetime
         var online = new Eve.Services.CharacterInfo.OnlineStatusService(new Eve.Services.CharacterSessions(),
             (_, _) => ValueTask.FromResult<IReadOnlyCollection<long>>([]));
         var multiLoginBlocker = new Eve.Services.CharacterSelect.MultiLoginBlockerService();
-        var populationCap = new Eve.Services.CharacterSelect.PopulationCapService(null!, null!);
+        var populationCap = new Eve.Services.CharacterSelect.PopulationCapService(null!, null!, null!, null!);
         var config = new Eve.Services.CharacterInfo.ConfigService(null!, null!, null!, null!);
         var securityMgr = new Eve.Services.Core.SecurityMgrService();
         var alert = new Eve.Services.Core.AlertService();

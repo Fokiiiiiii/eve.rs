@@ -5434,7 +5434,12 @@ public class CorporationProtocolTests
         Assert.Equal(1, debtorReads);
         Assert.Equal(1, creditorReads);
 
+        var refusal = await Assert.ThrowsAsync<CorporationError>(() => rig.Store.LeaveAsync(member, npcCorporationId));
+        Assert.Equal("CORPORATION_ROLES_MUST_BE_DROPPED", refusal.Code);
+        var membership = Assert.IsType<Member>(await rig.Store.MemberAsync(member));
+        await rig.Store.UpdateMemberAsync(founder, membership with { Masks = new RoleMasks(), TitleMask = 0 });
         await rig.Store.LeaveAsync(member, npcCorporationId);
+        Assert.Equal(npcCorporationId, (await rig.Characters.GetAsync(member))!.CorporationId);
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(Call(session, "GetCorporationBills"))).Items);
         Assert.Empty(Assert.IsType<PyList>(await service.CallAsync(Call(session, "GetCorporationBillsReceivable"))).Items);
         Assert.Equal(1, debtorReads);

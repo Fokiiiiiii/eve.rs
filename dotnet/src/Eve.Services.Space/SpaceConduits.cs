@@ -173,6 +173,8 @@ public sealed class SpaceConduits(
         IReadOnlyDictionary<long, JumpFatigueState> states;
         try
         {
+            if (structureTypeId is not null)
+                await space.RestoreJumpDestinationAsync(destinationSystem, cancellationToken);
             (answer, states) = await space.SettleConduitJumpAsync(session, character, shipId, fieldId, origin, destinationSystem,
                 boundObjectId, fatigue, (int)fuelType, quantity, participants, AfterJump, cancellationToken);
         }

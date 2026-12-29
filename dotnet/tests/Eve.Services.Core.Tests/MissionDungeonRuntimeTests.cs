@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Eve.Agents;
 using Eve.Data;
+using Eve.Marshal;
 using Eve.Sde;
 using Eve.Universe;
 using Npgsql;
@@ -96,7 +97,8 @@ public class MissionDungeonRuntimeTests
         public async Task<long?> CompleteMissionAsync(long characterId, long agentId, DateTimeOffset now, string reference,
             IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume, long loyaltyPoints,
             long issuerCorporationId, CancellationToken cancellationToken, long deliveryStationId = 0, long activeShipId = 0,
-            IReadOnlyList<MissionWalletReward>? walletRewards = null, IReadOnlyList<MissionItemReward>? itemRewards = null)
+            IReadOnlyList<MissionWalletReward>? walletRewards = null, IReadOnlyList<MissionItemReward>? itemRewards = null,
+            AgentMissionRecord? deliveredMission = null)
         {
             if (Store is null) return null;
             if (consume.Any(need => Held.GetValueOrDefault(need.TypeId) < need.Quantity)) return null;
@@ -126,6 +128,64 @@ public class MissionDungeonRuntimeTests
         [new SdeRow(9101, JsonDocument.Parse(KillMission).RootElement.Clone()), new SdeRow(9102, JsonDocument.Parse(TalkMission).RootElement.Clone())],
         []);
 
+    private static MissionStaticCatalog RenderingAssistanceCatalog(bool hasCargo)
+    {
+        using var mission = JsonDocument.Parse(hasCargo ? """
+            {"_key":14128,"name":{"en":"Rendering Assistance"},"nameID":1234,"hasStandingRewards":false,
+             "killMission":{"dungeonID":3651,"dropItemInMissionContainer":30783},
+             "initialAgentGiftTypeID":43,"initialAgentGiftQuantity":1,
+             "missionRewards":{"reward":{"rewardTypeID":29,"rewardQuantity":100000}}}
+            """ : """
+            {"_key":14128,"name":{"en":"Rendering Assistance"},"nameID":1234,"hasStandingRewards":false,
+             "killMission":{"dungeonID":3651,"dropItemInMissionContainer":30783},
+             "missionRewards":{"reward":{"rewardTypeID":29,"rewardQuantity":100000}}}
+            """);
+        using var arc = JsonDocument.Parse("""
+            {"_key":29,"name":{"en":"The Blood-Stained Stars"},"missions":[{"_key":14128,"agentID":3019358,"nextMissions":[]}]}
+            """);
+        return MissionStaticCatalog.FromRows(3720952, [new SdeRow(14128, mission.RootElement.Clone())],
+            [new SdeRow(29, arc.RootElement.Clone())]);
+    }
+
+    [Fact]
+    public void Epic_delivery_requires_the_authored_container_and_cargo()
+    {
+        var delivery = RenderingAssistanceCatalog(hasCargo: true).ContainerDelivery(14128);
+        Assert.NotNull(delivery);
+        Assert.Equal((30783, 43, 1L, false), (delivery.ContainerTypeId, delivery.CargoTypeId, delivery.Quantity, delivery.HasFetchObjective));
+        Assert.Null(RenderingAssistanceCatalog(hasCargo: false).ContainerDelivery(14128));
+        var missing = MissionTrackerGameStoreProjection.ContainerDeliveryObjectives(3019358, delivery, false, 30003017, null, null);
+        Assert.Equal(new PyStr("DropOffItemsMissing"), Assert.IsType<PyTuple>(missing.Items[0]).Items[0]);
+        var rows = MissionTrackerGameStoreProjection.ContainerDeliveryObjectives(3019358, delivery, true, 30003017, 456, null);
+        Assert.Equal(new PyTuple([new PyStr("DropItemInMissionContainer"), new PyInt(30783), new PyInt(456),
+            new PyInt(43), new PyInt(1)]), rows.Items[0]);
+    }
+
+    [Fact]
+    public void Epic_delivery_distinguishes_rescue_from_a_single_drop()
+    {
+        using var doctor = JsonDocument.Parse("""
+            {"_key":14124,"name":{"en":"Delivering a Doctor"},
+             "killMission":{"dungeonID":3675,"dropItemInMissionContainer":30762,"objectiveTypeID":30761,"objectiveQuantity":1},
+             "initialAgentGiftTypeID":30768,"initialAgentGiftQuantity":1}
+            """);
+        using var farm = JsonDocument.Parse("""
+            {"_key":14135,"name":{"en":"An Economy Under Threat"},
+             "killMission":{"dungeonID":3692,"dropItemInMissionContainer":30793},
+             "initialAgentGiftTypeID":30794,"initialAgentGiftQuantity":1}
+            """);
+        using var arc = JsonDocument.Parse("""
+            {"_key":29,"name":{"en":"The Blood-Stained Stars"},"missions":[
+              {"_key":14124,"agentID":3019356,"nextMissions":[]},{"_key":14135,"agentID":3019359,"nextMissions":[]}]}
+            """);
+        var catalog = MissionStaticCatalog.FromRows(3720952,
+            [new SdeRow(14124, doctor.RootElement.Clone()), new SdeRow(14135, farm.RootElement.Clone())],
+            [new SdeRow(29, arc.RootElement.Clone())]);
+
+        Assert.Equal(new MissionContainerDelivery(30762, 30768, 1, true), catalog.ContainerDelivery(14124));
+        Assert.Equal(new MissionContainerDelivery(30793, 30794, 1, false), catalog.ContainerDelivery(14135));
+    }
+
     [AgentsPgFact]
     public async Task Clearing_an_epic_delivery_dungeon_without_delivery_does_not_complete_the_objective()
     {
@@ -134,11 +194,7 @@ public class MissionDungeonRuntimeTests
         await using var cleanup = new Cleanup(source, schema);
         await AgentMissionStore.MigrateAsync(source, schema);
         var store = new AgentMissionStore(source, schema);
-        var mission = JsonDocument.Parse("""
-            {"_key":14128,"name":{"en":"Delivery"},"nameID":1234,"hasStandingRewards":false,
-             "killMission":{"dungeonID":3651,"objectiveQuantity":0,"dropItemInMissionContainer":30783}}
-            """);
-        var catalog = MissionStaticCatalog.FromRows(3405148, [new SdeRow(14128, mission.RootElement.Clone())], []);
+        var catalog = RenderingAssistanceCatalog(hasCargo: true);
         var host = new FakeHost { Store = store };
         var runtime = new MissionDungeonRuntime(store, catalog, host,
             agent => agent == Agent ? new MissionAgentPlace(System, Corporation) : null, () => Start);
@@ -150,6 +206,33 @@ public class MissionDungeonRuntimeTests
 
         var afterClear = (await store.ReadAsync(Pilot, Agent))!;
         Assert.False(afterClear.ObjectiveCompleted);
+
+        // Older saves may already have an objective receipt from clearing the pocket.
+        await store.MarkObjectiveCompletedAsync(Pilot, Agent, Start, "legacy:clear", default, accepted.AcceptedAt);
+        Assert.Null(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
+    }
+
+    [AgentsPgFact]
+    public async Task An_epic_delivery_without_cargo_data_keeps_clear_and_turn_in()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var host = new FakeHost { Store = store };
+        var runtime = new MissionDungeonRuntime(store, RenderingAssistanceCatalog(hasCargo: false), host,
+            _ => new MissionAgentPlace(System, Corporation), () => Start);
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(14128, 1234, "Rendering Assistance", "", false), Start, "offer:no-cargo");
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:no-cargo");
+
+        var accepted = (await store.ReadAsync(Pilot, Agent))!;
+        await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.3651", 77, missionKey: accepted.MissionKey);
+        Assert.True((await store.ReadAsync(Pilot, Agent))!.ObjectiveCompleted);
+        Assert.NotNull(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.Null(await runtime.OnMissionTurnInAsync(Pilot, Agent));
+        Assert.Equal(100000m, Assert.Single(host.Credits).Amount);
     }
 
     [AgentsPgFact]

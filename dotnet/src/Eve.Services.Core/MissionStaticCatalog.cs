@@ -25,8 +25,10 @@ public sealed record MissionStaticReward(
 }
 
 /// <summary>A kill mission's objective (CCP <c>missions</c>.<c>killMission</c>). The dungeon is a client dungeon ID, not a row of <c>dungeons</c>.
-/// <c>DropItemTypeId</c> is the type of an item the mission container drops (<c>dropItemInMissionContainer</c>), when there is one.</summary>
+/// <c>DropItemTypeId</c> identifies the container into which the pilot must deliver an item (<c>dropItemInMissionContainer</c>).</summary>
 public sealed record MissionStaticKill(long? DungeonId, long? ObjectiveTypeId, long ObjectiveQuantity, long? DropItemTypeId);
+
+public sealed record MissionContainerDelivery(int ContainerTypeId, int CargoTypeId, long Quantity, bool HasFetchObjective);
 
 /// <summary>A courier mission's objective (CCP <c>missions</c>.<c>courierMission</c>).</summary>
 public sealed record MissionStaticCourier(long? ObjectiveTypeId, long ObjectiveQuantity, bool Singleton);
@@ -64,7 +66,7 @@ public sealed record EpicArcStep(long MissionId, long AgentId, IReadOnlyList<lon
 public sealed record EpicArcStatic(long ArcId, string NameEn, long RestartIntervalMinutes, long? FactionId, long? IconId, IReadOnlyList<EpicArcStep> Steps);
 
 /// <summary>
-/// The official mission data (CCP SDE build 3405148, schema <c>sde_mission</c>): the mission records and the epic arcs.
+/// The official mission data (CCP SDE, schema <c>sde_mission</c>): the mission records and the epic arcs.
 /// Every question the build cannot answer is answered with a named reason (see <see cref="MissionDataGaps"/>), and the
 
 /// </summary>
@@ -139,6 +141,19 @@ public sealed class MissionStaticCatalog
     public IReadOnlyList<EpicArcStatic> EpicArcs => _arcs;
 
     public MissionStatic? Mission(long missionId) => _missions.GetValueOrDefault(missionId);
+
+    public MissionContainerDelivery? ContainerDelivery(long missionId)
+    {
+        if (!IsEpicArcStep(missionId) || Mission(missionId) is not
+            {
+                Kill: { DungeonId: > 0, DropItemTypeId: > 0 and <= int.MaxValue and var containerId } kill,
+                InitialAgentGiftTypeId: > 0 and <= int.MaxValue and var cargoId,
+                InitialAgentGiftQuantity: > 0 and var quantity,
+            })
+            return null;
+
+        return new((int)containerId, (int)cargoId, quantity, kill is { ObjectiveTypeId: > 0, ObjectiveQuantity: > 0 });
+    }
 
     public EpicArcStatic? EpicArc(long arcId) => _arcs.FirstOrDefault(arc => arc.ArcId == arcId);
 

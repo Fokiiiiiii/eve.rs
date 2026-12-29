@@ -855,8 +855,11 @@ public sealed partial class AbyssalHostFlowTests
         await rig.Drain();
 
         var settled = Assert.Single((await rig.State(run.InstanceId)).Participants);
-        Assert.True(settled.ReturnedAtMs is not null || settled.DeathSettlementReceiptAtMs is not null,
-            string.Join(Environment.NewLine, rig.Problems));
+        Assert.True(settled.ReturnedAtMs is not null, string.Join(Environment.NewLine, rig.Problems));
+        Assert.Equal(AbyssalParticipantStatus.Returned, settled.Status);
+        Assert.NotNull(settled.DeathSettlementReceiptAtMs);
+        Assert.Null(settled.DestroyedAtMs);
+        Assert.Empty(rig.Simulator.ParticipantMoves);
         var character = (await rig.Characters.GetAsync(participant.CharacterId))!;
         var ship = await rig.Items.GetAsync(participant.ShipId);
         Assert.Equal(participant.ShipId, character.ShipId);
@@ -864,6 +867,42 @@ public sealed partial class AbyssalHostFlowTests
         Assert.NotNull(ship);
         Assert.Equal(participant.CharacterId, ship.OwnerId);
         Assert.Equal(participant.Origin.SolarSystemId, ship.LocationId);
+        Assert.NotNull((await rig.State(run.InstanceId)).TerminalCleanupCompletedAtMs);
+    }
+
+    [PgFact]
+    public async Task Expiry_reverses_an_abyssal_scene_move_if_entry_was_never_committed()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun(enter: false);
+        var session = await rig.ConnectPublic(run);
+        await rig.Service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "AbyssalEntranceGateActivation", Args = [new PyLong(run.Data.TraceItemId)],
+        });
+        var joined = await rig.State(run.InstanceId);
+        var participant = Assert.Single(joined.Participants);
+        var origin = SimSceneKey.SolarSystem(checked((int)participant.Origin.SolarSystemId));
+        var room = new SimSceneKey(joined.SpaceLocationId, run.InstanceId, 1);
+        Assert.Null(await rig.Space.MoveAbyssalParticipantAsync(joined.ContentId, participant.ShipId,
+            origin, room, [100, 200, 300], [0, 0, 1]));
+        Assert.Equal(origin.LocationId, (await rig.Items.GetAsync(participant.ShipId))!.LocationId);
+
+        rig.Now = joined.RunExpiresAtMs!.Value + 1;
+        await rig.Transaction(async (connection, transaction) =>
+            await rig.Runtime.ExpireIfDueAsync(connection, transaction, run.InstanceId));
+        await rig.Recover(run.InstanceId);
+        await rig.Drain();
+
+        var settled = await rig.State(run.InstanceId);
+        var returned = Assert.Single(settled.Participants);
+        Assert.Equal(AbyssalParticipantStatus.Returned, returned.Status);
+        Assert.Null(returned.DestroyedAtMs);
+        var move = Assert.Single(rig.Simulator.ParticipantMoves, move => move.Source == room);
+        Assert.Equal((origin, participant.ShipId), (move.Destination, move.ShipId));
+        Assert.Equal((long?)origin.LocationId, session.GetInt("solarsystemid"));
+        Assert.Equal(participant.ShipId, (await rig.Characters.GetAsync(participant.CharacterId))!.ShipId);
+        Assert.NotNull(settled.TerminalCleanupCompletedAtMs);
     }
 
     [PgFact]

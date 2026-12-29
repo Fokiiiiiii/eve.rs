@@ -167,6 +167,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId);
         if (type is null) return null;
+        if (item.CustomInfo == ISpaceContainers.EpicDeliveryMarker &&
+            (item.OwnerId != session.CharacterId || !_space.IsInPublicSystem(session, solarSystem)))
+            return null;
         if (type.GroupId is MobileDepotGroup or TractorGroup)
         {
             if (item.OwnerId != session.CharacterId || _deployed is null ||
@@ -477,6 +480,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
+        if (container.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+            return !toShip && destinationFlag is (null or CargoFlag or ContainerFlag) && DeliverEpicCargoAsync is { } deliver
+                ? await deliver(session, container, shipId, [itemId], quantity, cancellationToken)
+                : null;
         if (!toShip)
         {
             switch (_statics.Type(container.TypeId)?.GroupId)
@@ -588,6 +595,12 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (flag is CargoFlag or ContainerFlag &&
                 await _items.GetAsync(destinationId, cancellationToken) is { } candidate)
             {
+                if (candidate.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+                    return await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } delivery &&
+                        DeliverEpicCargoAsync is { } deliver &&
+                        await deliver(session, delivery.Item, shipId, itemIds, quantity, cancellationToken) is not null
+                        ? true : null;
+
                 await _statics.EnsureTypesAsync([candidate.TypeId], cancellationToken);
                 if (_statics.Type(candidate.TypeId)?.GroupId == MobileDepotGroup &&
                     await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } depot)
@@ -624,6 +637,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
+        if (container.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+            return null;
         if (IsPosStorage(container))
             return await MoveCorporateHangarAsync(session, container, characterId, shipId, true,
                 itemIds, flag, quantity, cancellationToken) > 0;

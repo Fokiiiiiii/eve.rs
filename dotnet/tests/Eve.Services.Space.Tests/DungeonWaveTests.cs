@@ -579,6 +579,36 @@ public sealed class DungeonWaveTests
     }
 
     [PgFact]
+    public async Task Cleared_epic_delivery_pocket_waits_for_delivery_across_absence_and_restart()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var started = await rig.Director.StartAsync(Pilot, SystemId, Origin, 3651, missionKey: "14128:3019358:1",
+            deliveryBeforeCombat: false);
+        Assert.True(started.Started, started.Refusal);
+        var instanceId = started.InstanceId!.Value;
+        await rig.RunDueAndDeliverAsync();
+        await rig.KillAsync(Assert.Single(rig.Spawner.Batches).Ships);
+        Assert.Equal("active", (await rig.Content.GetAsync(instanceId))!.State);
+
+        rig.Spawner.Present = false;
+        rig.Advance(DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        await rig.RestartAsync();
+        rig.Advance(DungeonWaveDirector.PilotAbsenceGrace + DungeonWaveDirector.Sweep);
+        await rig.RunDueAndDeliverAsync();
+        Assert.Empty(rig.Completions);
+        var pending = Assert.Single(await rig.Content.ObjectivesOfAsync(instanceId), objective => objective.State == "active");
+        Assert.Equal(DungeonWaveDirector.MissionDeliveryObjective, pending.Id);
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        Assert.True(await rig.Content.CompleteAsync(connection, transaction, instanceId));
+        await transaction.CommitAsync();
+        await rig.RunDueAndDeliverAsync();
+        Assert.Equal("content.dungeon.completed", Assert.Single(rig.Completions).Topic);
+    }
+
+    [PgFact]
     public async Task A_mission_dungeon_whose_mission_is_over_is_ended_with_its_NPCs_and_the_dungeon_can_start_again()
     {
         await using var rig = await WaveRig.CreateAsync();

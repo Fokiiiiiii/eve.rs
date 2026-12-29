@@ -2132,6 +2132,12 @@ private async ValueTask<bool> IsDockedShipContextAsync(ClientSession session, lo
             return await space.MoveAllAsync(call.Session, ids, source, context.ItemId, (int)flag, quantity, call.Cancellation) == true
                 ? PyBool.True : None;
         }
+        if (context.SpaceContainerAtBind?.CustomInfo == ISpaceContainers.EpicDeliveryMarker && space?.IsInSpace(call.Session) == true)
+        {
+            if (quantityValue is not (null or PyNone) && quantity is null) return None;
+            return await space.MoveAllAsync(call.Session, ids, source, context.ItemId,
+                flag == 0 ? CharacterShips.ContainerFlag : (int)flag, quantity, call.Cancellation) == true ? PyBool.True : None;
+        }
         if (await TryDepotMoveAsync(call, context, source, ids, (int)flag, quantity, bulk: true) is { } refitted)
             return refitted;
         if (context.Kind == Kind.Container && flag is CharacterShips.CargoFlag or CharacterShips.ContainerFlag &&

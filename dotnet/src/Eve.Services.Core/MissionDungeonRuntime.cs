@@ -127,7 +127,7 @@ public interface IMissionDungeonHost
         IReadOnlyList<MissionStandingGain> standings, IReadOnlyList<(int TypeId, long Quantity, string? Tag)> consume,
         long loyaltyPoints, long issuerCorporationId, CancellationToken cancellationToken,
         long deliveryStationId = 0, long activeShipId = 0, IReadOnlyList<MissionWalletReward>? walletRewards = null,
-        IReadOnlyList<MissionItemReward>? itemRewards = null);
+        IReadOnlyList<MissionItemReward>? itemRewards = null, AgentMissionRecord? deliveredMission = null);
 
     /// <summary>
 
@@ -216,11 +216,15 @@ public sealed class MissionDungeonRuntime(
         var started = 0;
         foreach (var record in await store.ReadAcceptedAsync(cancellationToken))
         {
-            if (record.ObjectiveCompleted || record.DungeonInstanceId.HasValue || catalog.Mission(record.Content.MissionId)?.Kill?.DungeonId is not { } dungeonId) continue;
+            var needsDelivery = NeedsContainerDelivery(record);
+            if ((!needsDelivery && record.ObjectiveCompleted) ||
+                record.DungeonInstanceId.HasValue && (!needsDelivery || record.DeliveryContainerId.HasValue) ||
+                catalog.Mission(record.Content.MissionId)?.Kill?.DungeonId is not { } dungeonId) continue;
             if (agentPlaceOf(record.AgentId) is not { } place) continue;
             if (!host.IsPilotInSystem(record.CharacterId, (int)place.SolarSystemId)) continue;
 
-            if (FetchOf(record.Content.MissionId) is { } fetched && await host.HeldQuantityAsync(record.CharacterId, (int)fetched.TypeId, cancellationToken) >= fetched.Quantity)
+            if (!needsDelivery && FetchOf(record.Content.MissionId) is { } fetched &&
+                await host.HeldQuantityAsync(record.CharacterId, (int)fetched.TypeId, cancellationToken) >= fetched.Quantity)
                 continue;
             if (await host.StartDungeonAsync(record.CharacterId, (int)place.SolarSystemId, dungeonId, record, cancellationToken) is null) started++;
         }
@@ -357,8 +361,16 @@ public sealed class MissionDungeonRuntime(
             (!legacyStartedAt.HasValue || item.AcceptedAt?.ToUnixTimeMilliseconds() <= legacyStartedAt) &&
             (item.DungeonInstanceId is null || item.DungeonInstanceId == instanceId)).Take(2).ToArray();
         // An older pocket has no mission key. Only attribute its outcome if it is unambiguous.
-        if (matches.Length != 1 || matches[0].ObjectiveCompleted) return;
+        if (matches.Length != 1) return;
         var record = matches[0];
+        var needsDelivery = NeedsContainerDelivery(record);
+        if (record.ObjectiveCompleted && !needsDelivery) return;
+
+        if (needsDelivery && outcome is "completed" or "abandoned")
+        {
+            await store.ReleaseDungeonAsync(record, instanceId, cancellationToken, reopenUndelivered: true);
+            return;
+        }
 
         if (outcome == "completed")
         {
@@ -391,6 +403,7 @@ public sealed class MissionDungeonRuntime(
         var record = await store.ReadAsync(characterId, agentId, cancellationToken);
         if (record is not { State: AgentMissionState.Accepted, AcceptedAt: { } acceptedAt })
             return null;
+        if (NeedsContainerDelivery(record)) return null;
         var sequence = acceptedAt.ToUnixTimeMilliseconds();
         var fetch = FetchOf(record.Content.MissionId);
         var station = fetch.HasValue ? agentPlaceOf(agentId)?.BaseStationId : null;
@@ -399,7 +412,7 @@ public sealed class MissionDungeonRuntime(
             $"turnin:{record.Content.MissionId}:{sequence}",
             $"turnin:{record.Content.MissionId}:{agentId}:{sequence}",
             cancellationToken, fetch is { } item ? [(checked((int)item.TypeId), item.Quantity, null)] : null,
-            station ?? 0);
+            station ?? 0, deliveredMission: record.ContainerDelivered ? record : null);
     }
 
     /// <summary>
@@ -432,6 +445,9 @@ public sealed class MissionDungeonRuntime(
     /// </summary>
     public bool IsFetchMission(long missionId) => FetchOf(missionId).HasValue;
 
+    private bool NeedsContainerDelivery(AgentMissionRecord record) =>
+        !record.ContainerDelivered && catalog.ContainerDelivery(record.Content.MissionId) is not null;
+
     private (long TypeId, long Quantity)? FetchOf(long missionId)
     {
         if (catalog.Mission(missionId)?.Kill is { ObjectiveTypeId: { } typeId, ObjectiveQuantity: > 0 } kill) return (typeId, kill.ObjectiveQuantity);
@@ -447,7 +463,8 @@ public sealed class MissionDungeonRuntime(
             missionRewardConfiguration, cancellationToken);
 
     private async Task<long?> CompleteWithRewardAsync(long owner, AgentMissionRecord record, string rewardKey, string reference, CancellationToken cancellationToken,
-        IReadOnlyList<(int TypeId, long Quantity, string? Tag)>? consume = null, long deliveryStationId = 0)
+        IReadOnlyList<(int TypeId, long Quantity, string? Tag)>? consume = null, long deliveryStationId = 0,
+        AgentMissionRecord? deliveredMission = null)
     {
         var mission = catalog.Mission(record.Content.MissionId)!;
         var place = agentPlaceOf(record.AgentId);
@@ -482,7 +499,7 @@ public sealed class MissionDungeonRuntime(
         AddItemReward(rewards.RewardTypeId, rewards.RewardQuantity);
         if (paysBonus) AddItemReward(rewards.BonusRewardTypeId, rewards.BonusRewardQuantity);
         return await host.CompleteMissionAsync(owner, record.AgentId, completedAt, reference, gains, consume ?? [],
-            rewards.LoyaltyPoints, issuerCorporationId, cancellationToken, deliveryStationId, activeShipId, walletRewards, itemRewards);
+            rewards.LoyaltyPoints, issuerCorporationId, cancellationToken, deliveryStationId, activeShipId, walletRewards, itemRewards, deliveredMission);
 
         void AddItemReward(long? typeId, decimal quantity)
         {

@@ -1047,6 +1047,36 @@ internal sealed partial class CharacterServicesComposition
         participant.DeathSettlementKey != death.SettlementKey)
         throw new InvalidDataException("The death settlement does not match its persisted request.");
     if (participant.DeathSettlementReceiptAtMs is not null) return;
+    var receipt = new AbyssalParticipantDestructionSettlementRequest(
+        death.InstanceId, death.RecipientCharacterId, death.ShipId, death.SettlementKey);
+    var space = spaceSessions
+        ?? throw new InvalidOperationException("Abyssal death settlement requires initialized SpaceSessions.");
+    if (instance.State == "expired" && participant.DeathSettlementCause == AbyssalDeathSettlementCause.RunExpired &&
+        participant.CurrentRoomIndex == 1 && participant.Status != AbyssalParticipantStatus.Destroyed &&
+        await characters.GetAsync(death.RecipientCharacterId, cancellationToken).ConfigureAwait(false) is { } persisted &&
+        persisted.ShipId == death.ShipId && persisted.SolarSystemId == participant.Origin.SolarSystemId)
+    {
+        // Entry updates the character and ship in one transaction. Lock and verify both before
+        // acknowledging an expiry that must leave the original hull intact.
+        var character = await characters.LockAndGetAsync(context.Connection, context.Transaction,
+            death.RecipientCharacterId, cancellationToken).ConfigureAwait(false);
+        var ship = await items.LockAndGetAsync(context.Connection, context.Transaction,
+            death.ShipId, cancellationToken).ConfigureAwait(false);
+        if (character?.ShipId != death.ShipId || character.SolarSystemId != participant.Origin.SolarSystemId ||
+            ship is null || ship.OwnerId != character.Id || ship.LocationId != participant.Origin.SolarSystemId ||
+            ship.Flag != CharacterShips.InSpaceFlag || ship.TypeId != participant.ShipTypeId ||
+            !ship.Singleton || ship.Quantity != 1)
+            throw new InvalidDataException("The unentered Abyssal participant has no matching origin ship.");
+
+        var error = await space.RestoreUncommittedAbyssalMoveAsync(data.ContentId, instance.Id,
+            data.SpaceLocationId, participant, cancellationToken).ConfigureAwait(false);
+        if (error is not null)
+            throw new InvalidOperationException($"Abyssal entry rollback failed: {error}");
+        await abyssalRuntime.RecordParticipantDestructionSettlementAsync(
+            context.Connection, context.Transaction, receipt, cancellationToken, unentered: true).ConfigureAwait(false);
+        return;
+    }
+
     var combat = participant.DeathSettlementCombatLoss?.Deserialize<AbyssalCombatLoss>(TracePoseJson);
     var outcome = await abyssalDeathSettlement.SettleAsync(
         death,
@@ -1054,9 +1084,6 @@ internal sealed partial class CharacterServicesComposition
         cancellationToken,
         combat is null ? null : (connection, transaction, lost, token) =>
             RecordAbyssalCombatLossAsync(connection, transaction, death, lost, combat, token)).ConfigureAwait(false);
-    var space = spaceSessions
-        ?? throw new InvalidOperationException("Abyssal death settlement requires initialized SpaceSessions.");
-
     AbyssalParticipantSettlementResult spaceSettlement;
     if (outcome.AuthorityAlreadyCompleted)
     {
@@ -1117,11 +1144,7 @@ internal sealed partial class CharacterServicesComposition
     await abyssalRuntime.RecordParticipantDestructionSettlementAsync(
         context.Connection,
         context.Transaction,
-        new AbyssalParticipantDestructionSettlementRequest(
-            death.InstanceId,
-            death.RecipientCharacterId,
-            death.ShipId,
-            death.SettlementKey),
+        receipt,
         cancellationToken).ConfigureAwait(false);
 }
 

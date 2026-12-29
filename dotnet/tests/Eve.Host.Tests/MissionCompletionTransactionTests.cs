@@ -105,6 +105,83 @@ public class MissionCompletionTransactionTests
     }
 
     [PgFact]
+    public async Task Epic_container_delivery_rejects_wrong_or_short_cargo_and_commits_once()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        const long agent = 3019358;
+        const long shipId = 123;
+        const long containerId = 456;
+        const int antibiotics = 43;
+        var store = fixture.Store;
+        var delivery = new MissionContainerDelivery(30783, antibiotics, 1, false);
+        await store.OfferAsync(Pilot, agent, new AgentMissionContent(14128, 0, "Rendering Assistance", "kill", false),
+            Start, "offer:epic-delivery");
+        await store.AcceptAsync(Pilot, agent, Start, "accept:epic-delivery");
+        await store.MarkObjectiveCompletedAsync(Pilot, agent, Start, "old-dungeon-clear");
+        var old = (await store.ReadAsync(Pilot, agent))!;
+        Assert.True(old.ObjectiveCompleted);
+
+        long cargoId;
+        long wrongId;
+        await using (var connection = await fixture.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await store.BindDungeonAsync(connection, transaction, old, 77, default, containerId));
+            cargoId = await fixture.Items.CreateAsync(connection, transaction, new NewItem(antibiotics, Pilot, shipId, ItemFlags.Cargo, 3));
+            wrongId = await fixture.Items.CreateAsync(connection, transaction, new NewItem(Datacore, Pilot, shipId, ItemFlags.Cargo, 3));
+            await transaction.CommitAsync();
+        }
+        var mission = (await store.ReadAsync(Pilot, agent))!;
+        Assert.False(mission.ObjectiveCompleted);
+
+        async Task<AgentMissionChange?> Deliver(long[] ids, long? count, bool commit)
+        {
+            await using var connection = await fixture.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var result = await CharacterServicesComposition.ConsumeEpicCargoInAsync(fixture.Items, store, connection, transaction,
+                mission, delivery, shipId, containerId, ids, count, Start, default);
+            if (commit && result is not null) await transaction.CommitAsync();
+            return result?.Change;
+        }
+
+        Assert.Null(await Deliver([wrongId], null, true));
+        Assert.Null(await Deliver([cargoId, wrongId], null, true));
+        Assert.Null(await Deliver([cargoId], 0, true));
+        Assert.Null(await Deliver([], null, true));
+        Assert.NotNull(await Deliver([cargoId], 1, false));
+        Assert.False((await store.ReadAsync(Pilot, agent))!.ContainerDelivered);
+        Assert.Equal(3L, (await fixture.Items.GetAsync(cargoId))!.Quantity);
+
+        var deliveries = await Task.WhenAll(Deliver([cargoId], null, true), Deliver([cargoId], null, true));
+        Assert.Single(deliveries.OfType<AgentMissionChange>());
+        var reopened = new AgentMissionStore(fixture.Source, store.Schema);
+        var ready = (await reopened.ReadAsync(Pilot, agent))!;
+        Assert.True(ready.ContainerDelivered);
+        Assert.True(ready.ObjectiveCompleted);
+        Assert.Equal(2L, (await fixture.Items.GetAsync(cargoId))!.Quantity);
+        Assert.Equal(3L, (await fixture.Items.GetAsync(wrongId))!.Quantity);
+
+        var wallet = new WalletTransactions(fixture.Source, fixture.LoyaltySchema);
+        var account = new WalletAccount(Pilot);
+        var balance = await wallet.AccountBalanceAsync(account) ?? 0;
+        const decimal reward = 100000m;
+        Task<long?> TurnIn(AgentMissionRecord expected) => CharacterServicesComposition.CompleteInTransactionAsync(
+            fixture.Source, reopened, fixture.Relations, fixture.Items,
+            Pilot, agent, Start, "complete:epic-delivery", [], [], default, deliveredMission: expected,
+            walletRewards: [new MissionWalletReward(reward, Corporation, 33, "Rendering Assistance", "wallet:epic-delivery")],
+            settleWalletRewards: async (connection, transaction, rewards, token) =>
+            {
+                foreach (var entry in rewards)
+                    await wallet.AdjustAsync(connection, transaction, Pilot, entry.Amount, entry.CounterpartyId, entry.RefTypeId,
+                        entry.Reason, Start.ToUnixTimeMilliseconds(), entry.OperationKey, token);
+            });
+        Assert.Null(await TurnIn(ready with { AcceptedAt = Start.AddMilliseconds(-1) }));
+        Assert.NotNull(await TurnIn(ready));
+        Assert.Null(await TurnIn(ready));
+        Assert.Equal(balance + reward, await wallet.AccountBalanceAsync(account));
+    }
+
+    [PgFact]
     public async Task Level_two_combat_standings_are_saved_for_all_three_owners_before_the_notification()
     {
         await using var fixture = await Fixture.CreateAsync();

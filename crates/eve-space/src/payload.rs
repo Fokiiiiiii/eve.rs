@@ -374,11 +374,11 @@ pub(crate) fn rigid_ball(system: &SolarSystem, index: usize) -> BallEntity {
     }
 }
 
-/// The empty table of drones (`droneState`).
-fn drone_state() -> Value {
+/// The live drone state that Michelle installs when it rebuilds the ballpark.
+fn drone_state(rows: Vec<Vec<Value>>) -> Value {
     let columns =
         ["droneID", "ownerID", "controllerID", "activityState", "typeID", "controllerOwnerID", "targetID"];
-    slim::rowset(&columns, [])
+    slim::rowset(&columns, rows.into_iter().map(list))
 }
 
 /// `SetState`: every ball of the system and the ships in view of `ego` (itself included, in the order they came into the scene), with slim
@@ -396,7 +396,7 @@ pub fn set_state(
         system,
         ego.spec.ship_id,
         ships,
-        StateObjects { wrecks, asteroids: &[], dbuffs: &[] },
+        StateObjects { wrecks, asteroids: &[], dbuffs: &[], drones: Vec::new() },
         &std::collections::BTreeMap::new(),
         now,
     )
@@ -417,6 +417,7 @@ pub(crate) fn dbuff_state(buffs: &[DisplayBuff], now: i64) -> Value {
 
 pub(crate) struct StateObjects<'a> {
     pub dbuffs: &'a [DisplayBuff],
+    pub drones: Vec<Vec<Value>>,
     pub wrecks: &'a [&'a Wreck],
     pub asteroids: &'a [&'a crate::wreck::Asteroid],
 }
@@ -454,7 +455,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     system: &SolarSystem,
     ego: EgoShipState,
     ships: &[&Ship],
-    StateObjects { wrecks, asteroids, dbuffs }: StateObjects<'_>,
+    StateObjects { wrecks, asteroids, dbuffs, drones }: StateObjects<'_>,
     structure_health: &std::collections::BTreeMap<i64, crate::health::StructureHealth>,
     now: i64,
 ) -> Result<Value, BallError> {
@@ -502,7 +503,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
         ("damageState", Value::Dict(damage)),
         ("dbuffState", dbuff_state(dbuffs, now)),
         ("aggressors", Value::Dict(Vec::new())),
-        ("droneState", drone_state()),
+        ("droneState", drone_state(drones)),
         ("slims", list(slims)),
         ("solItem", slim::system_row(system)),
         ("effectStates", list([])),

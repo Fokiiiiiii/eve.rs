@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net.Sockets;
 
 namespace Eve.Space.Tests;
@@ -24,6 +25,48 @@ public class SimClientTests
             Assert.True(DateTime.UtcNow < deadline, "gave up waiting");
             await Task.Delay(10);
         }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task A_ballpark_snapshot_is_delivered_once_before_the_next_notification(int overBoundary)
+    {
+        const string Name = "DoDestinyUpdate";
+        const string IdType = "clientID";
+        var payloadOverhead = 1 + sizeof(ulong) + sizeof(ushort) + Name.Length
+            + sizeof(ushort) + IdType.Length + sizeof(uint);
+        var args = new byte[SimCodec.MaxFrame + overBoundary - payloadOverhead];
+        args[0] = 0x7e;
+        args[^1] = 0x5b;
+        var logical = SimCodec.Encode(new SimNotify(7, Name, IdType, args)).AsMemory(sizeof(uint));
+        var next = new SimNotify(7, "OnBallsAdded", IdType, new byte[] { 42 });
+        using var wire = new MemoryStream();
+        if (overBoundary > 0)
+        {
+            var prefix = new byte[sizeof(uint)];
+            BinaryPrimitives.WriteUInt32LittleEndian(prefix, 0x80100000);
+            wire.Write(prefix);
+            wire.Write(logical.Span[..SimCodec.MaxFrame]);
+            BinaryPrimitives.WriteUInt32LittleEndian(prefix, (uint)overBoundary);
+            wire.Write(prefix);
+            wire.Write(logical.Span[SimCodec.MaxFrame..]);
+        }
+        else
+        {
+            wire.Write(SimCodec.Encode(new SimNotify(7, Name, IdType, args)));
+        }
+        wire.Write(SimCodec.Encode(next));
+        wire.Position = 0;
+
+        var snapshot = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, CancellationToken.None));
+        Assert.Equal((7UL, Name, IdType), (snapshot.SessionId, snapshot.Name, snapshot.IdType));
+        Assert.True(args.AsSpan().SequenceEqual(snapshot.Args.Span));
+        var following = Assert.IsType<SimNotify>(await SimClient.ReadAsync(wire, CancellationToken.None));
+        Assert.Equal(next.Name, following.Name);
+        Assert.True(next.Args.Span.SequenceEqual(following.Args.Span));
+        Assert.Equal(wire.Length, wire.Position);
     }
 
     [Fact]

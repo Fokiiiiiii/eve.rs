@@ -581,17 +581,27 @@ public sealed partial class SpaceSessions
         DetachBoundObjects(session, oid => Registry?.Lookup(oid, session) is ShipService or BeyonceService);
 
     private List<Func<CancellationToken, ValueTask>> AnnounceDockedRelocation(ClientSession session, SpaceMove moved,
-        SolarSystemInfo destination, long previousStationId, long previousStructureId)
+        SolarSystemInfo destination, long previousStationId, long previousStructureId, bool keepStructureBallpark = false)
     {
         var type = _statics.Type(moved.Ship.TypeId);
-        var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type), new PyStr($"Undocking:{previousStationId}"));
+        var row = InventoryWire.PackedRow(ShipRow(moved.Ship, type),
+            new PyStr(previousStructureId > 0 ? "UndockingStructure:" : $"Undocking:{previousStationId}"));
         session.SendNotification("OnItemsChanged", "charid", new PyList([row]), ChangedFrom(moved), None);
-        var releases = DetachRelocationBindings(session);
+        var releases = keepStructureBallpark
+            ? DetachLocationBindings(session, moved.Ship.Id, destination.Id)
+            : DetachRelocationBindings(session);
         var system = new PyInt(destination.Id);
         session.Set("stationid2", None);
-        session.Change(("stationid", None), ("structureid", None), ("solarsystemid", system),
+        (string Name, PyValue Value)[] attributes =
+        [
+            ("stationid", None), ("structureid", None), ("solarsystemid", system),
             ("solarsystemid2", system), ("constellationid", new PyInt(destination.ConstellationId)),
-            ("regionid", new PyInt(destination.RegionId)), ("locationid", system));
+            ("regionid", new PyInt(destination.RegionId)), ("locationid", system),
+        ];
+        if (keepStructureBallpark && session.GetInt("shipid") != moved.Ship.Id)
+            attributes = [.. attributes, ("shipid", InventoryWire.Id(moved.Ship.Id)),
+                ("shipTypeID", new PyInt(moved.Ship.TypeId)), ("shipName", new PyStr(moved.Ship.CustomName ?? type?.Name ?? "Ship"))];
+        session.Change(attributes);
         DockedLocationChanged?.Invoke(session, previousStationId, previousStructureId);
         return releases;
     }

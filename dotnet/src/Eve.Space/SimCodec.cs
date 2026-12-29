@@ -23,7 +23,7 @@ public sealed class SimLinkException(SimLinkError error, string message) : Excep
 /// <summary>The wire uses little-endian integers and length-prefixed text and byte strings.</summary>
 public static partial class SimCodec
 {
-    public const ushort ProtocolVersion = 131;
+    public const ushort ProtocolVersion = 132;
     private const int CheckpointBytes = 4 + 8 + 4 * 8 + 3 * 8;
 
     private static SimStructureCheckpoint? ReadCheckpoint(ref Reader r)
@@ -544,9 +544,11 @@ public static partial class SimCodec
                     var balls = new List<SimDeploymentBall>();
                     if (status == 0)
                     {
-                        var count = r.U16();
-                        if (count > 8192)
-                            throw new SimLinkException(SimLinkError.BadValue, "too many deployment balls");
+                        var count = r.U32();
+                        const int BallBytes = 8 + 4 + 3 * 8 + 8 + 1;
+                        if (count > (uint)Math.Max(0, r.Remaining - sizeof(ushort)) / BallBytes)
+                            throw new SimLinkException(SimLinkError.Truncated, "deployment balls");
+                        balls.Capacity = (int)count;
                         for (var index = 0; index < count; index++)
                         {
                             var item = r.I64(); var type = r.I32(); var position = ReadVector(ref r); var radius = r.F64(); var warpFlag = r.U8();

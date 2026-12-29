@@ -76,6 +76,102 @@ fn launched() -> (Scene, SessionId, Vec<Out>) {
 }
 
 #[test]
+fn repeated_ballpark_refresh_restores_live_drones_and_visible_traces() {
+    use crate::wire::{id, int, list, word};
+
+    fn field<'a>(value: &'a Value, label: &str) -> &'a Value {
+        let Value::Dict(entries) = value else { panic!("expected a dictionary") };
+        entries
+            .iter()
+            .find(|(key, _)| matches!(key, Value::Str(name) if name == label))
+            .map(|(_, v)| v)
+            .unwrap()
+    }
+
+    let (mut scene, _, _) = launched();
+    let observer = PLAYER + 50;
+    let player = crate::scene::tests::spec();
+    let ship = &scene.pilots[&PLAYER].ship;
+    let p = ship.position;
+    let system = scene.solar_system_id();
+    let trace = crate::link::AbyssalTrace {
+        solar_system_id: system,
+        item_id: 98_901,
+        type_id: 48_964,
+        group_id: 1991,
+        category_id: 2,
+        owner_id: player.owner_id,
+        radius: 50.0,
+        position: [p.x + 2000.0, p.y, p.z],
+        velocity: [0.0; 3],
+        direction: [1.0, 0.0, 0.0],
+        target_point: None,
+        speed_fraction: 0.0,
+        game_mode_id: 2,
+        filament_type_id: 47_761,
+        difficulty_tier: 1,
+        expires_at_ms: i64::MAX,
+    };
+    let mut placement = crate::scene::tests::structure_placement(&scene, LATER);
+    placement.position = [p.x + 100_000.0, p.y, p.z];
+    let structure_id = placement.structure_id;
+    scene.place_structure(placement, LATER);
+    scene.control_structure(observer, system, structure_id, player.character_id + 1, true, 1, LATER);
+    scene.bind(observer, LATER);
+    scene.ensure_abyssal_trace(trace.clone(), LATER).unwrap();
+    scene
+        .ensure_abyssal_trace(
+            crate::link::AbyssalTrace {
+                item_id: trace.item_id + 1,
+                position: [p.x + 1.0e10, p.y, p.z],
+                ..trace.clone()
+            },
+            LATER,
+        )
+        .unwrap();
+
+    for _ in 0..2 {
+        for session in [PLAYER, observer] {
+            let updates = scene.update_state(session, LATER);
+            let states = actions_named(&updates, "SetState");
+            let [state] = states.as_slice() else { panic!("expected one complete state") };
+            let [Value::Object { args: bag, .. }] = state.as_slice() else { panic!("expected SetState bag") };
+            let Value::Object { name, args: rowset } = field(bag, "droneState") else {
+                panic!("expected drone rowset")
+            };
+            assert_eq!(**name, word("eve.common.script.sys.rowset.Rowset"));
+            assert_eq!(
+                field(rowset, "lines"),
+                &list([list([
+                    id(DRONE_SHIP),
+                    int(player.owner_id),
+                    id(player.ship_id),
+                    int(0),
+                    int(2454),
+                    int(player.owner_id),
+                    Value::None,
+                ])])
+            );
+
+            let state_index = updates
+                .iter()
+                .position(|out| !actions_named(std::slice::from_ref(out), "SetState").is_empty())
+                .unwrap();
+            let adds = actions_named(&updates[state_index + 1..], "AddBalls2");
+            let [add] = adds.as_slice() else { panic!("expected one visible trace after SetState") };
+            let [Value::Tuple(data)] = add.as_slice() else { panic!("expected AddBalls2 payload") };
+            let [Value::Buffer(_), Value::List(entries)] = data.as_slice() else {
+                panic!("expected the trace ball and its slim item")
+            };
+            let [slim] = entries.as_slice() else { panic!("expected one trace slim item") };
+            assert_eq!(field(slim, "itemID"), &id(trace.item_id));
+            assert_eq!(actions_named(&updates, "AddBalls2").len(), 1);
+            assert!(scene.reconcile_abyssal_traces(LATER).is_empty());
+        }
+    }
+}
+
+#[test]
 fn an_existing_drone_attack_task_cannot_hurt_a_tethered_ship() {
     let (mut scene, drone, _) = launched();
     let mut target = crate::scene::tests::spec();
@@ -1554,7 +1650,7 @@ fn a_mining_drone_emits_one_host_cycle_after_its_timed_pass_and_return() {
         [(7, target)]
     );
     assert_ne!(cycles[0].2, 0);
-    assert!(scene.drones[&drone].awaiting_work);
+    assert!(scene.pending_drone_work.contains_key(&DRONE_SHIP));
     assert!(
         scene
             .advance_drones(ready_at + 2 * SECOND)
@@ -1629,6 +1725,13 @@ fn repeated_mining_reaches_the_rock_and_delivers_again_after_returning_and_retar
     }
 }
 
+fn hold_drone_work(scene: &mut Scene, drone: SessionId, target_id: i64, cycle_id: u64, command: u8) {
+    scene.drones.get_mut(&drone).unwrap().work_cycle_id = cycle_id;
+    scene
+        .pending_drone_work
+        .insert(DRONE_SHIP, PendingDroneWork { controller: PLAYER, target_id, cycle_id, command });
+}
+
 #[test]
 fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     let (mut scene, drone, _) = work_drone();
@@ -1655,11 +1758,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
             .iter()
             .any(|out| matches!(out, Out::DroneResults { results, .. } if results == &[(DRONE_SHIP, None)]))
     );
-    {
-        let ai = scene.drones.get_mut(&drone).expect("launched drone");
-        ai.awaiting_work = true;
-        ai.work_cycle_id = 1;
-    }
+    hold_drone_work(&mut scene, drone, target, 1, 7);
 
     assert!(
         scene
@@ -1696,7 +1795,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
             .is_empty()
     );
     assert_eq!(scene.asteroids[&target].units_remaining, 100);
-    assert!(scene.drones[&drone].awaiting_work);
+    assert!(scene.pending_drone_work.contains_key(&DRONE_SHIP));
 
     let mined = scene.drone_work_result(
         PLAYER,
@@ -1743,11 +1842,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
     );
     assert_eq!(scene.asteroids[&target].units_remaining, 40);
 
-    {
-        let ai = scene.drones.get_mut(&drone).expect("launched drone");
-        ai.awaiting_work = true;
-        ai.work_cycle_id = 2;
-    }
+    hold_drone_work(&mut scene, drone, target, 2, 7);
     let stale = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
@@ -1775,11 +1870,7 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
         .collect();
     assert_eq!(late_notices, [(PLAYER, late_args.as_slice()), (watcher, late_args.as_slice())]);
 
-    {
-        let ai = scene.drones.get_mut(&drone).expect("launched drone");
-        ai.awaiting_work = true;
-        ai.work_cycle_id = 3;
-    }
+    hold_drone_work(&mut scene, drone, target, 3, 7);
     let _ = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
@@ -1798,7 +1889,47 @@ fn mining_results_mirror_stock_monotonically_then_remove_depleted_rocks() {
 }
 
 #[test]
+fn a_committed_final_mining_grant_survives_recall_retarget_and_replay() {
+    let target = 90_014;
+    let next_target = 90_015;
+    for next in [DroneCommand::ReturnHome, DroneCommand::MineRepeatedly { target: next_target }] {
+        let (mut scene, drone, _) = work_drone();
+        let position = scene.ship(PLAYER, LATER).unwrap().position;
+        scene.place_asteroid(ore_asteroid(target, position, 40), LATER);
+        scene.place_asteroid(ore_asteroid(next_target, position, 100), LATER);
+        scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::MineRepeatedly { target }, LATER);
+        hold_drone_work(&mut scene, drone, target, 3, 7);
+        scene.drone_command(PLAYER, &[DRONE_SHIP], next, LATER);
+        let current_task = scene.drones[&drone].task;
+        let answer = || DroneWorkAnswer {
+            target_id: target,
+            cycle_id: 3,
+            accepted: true,
+            units_remaining: 0,
+            depleted_units: 40,
+            complete: true,
+        };
+
+        let told = scene.drone_work_result(PLAYER, DRONE_SHIP, answer(), LATER + SECOND);
+
+        assert!(!scene.asteroids.contains_key(&target));
+        assert_eq!(scene.asteroids[&next_target].units_remaining, 100);
+        assert_eq!(scene.drones[&drone].task, current_task);
+        assert!(
+            told.iter()
+                .any(|out| matches!(out, Out::Notify { name: "OnOreMinedByOther", session: PLAYER, .. }))
+        );
+        assert!(scene.drone_work_result(PLAYER, DRONE_SHIP, answer(), LATER + SECOND).is_empty());
+    }
+}
+
+#[test]
 fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete_even_if_empty() {
+    check_manual_salvage(false);
+    check_manual_salvage(true);
+}
+
+fn check_manual_salvage(recall_before_reply: bool) {
     let (mut scene, drone, _) = work_drone();
     let character_id = scene.pilots[&PLAYER].ship.spec.character_id;
     let corporation_id = i64::from(scene.pilots[&PLAYER].ship.spec.corporation_id);
@@ -1893,11 +2024,11 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
     assert!(scene.wreck(target).is_some_and(|wreck| wreck.is_empty));
     assert_eq!(scene.drones[&drone].task, Task::Salvage { target: Some(target) });
 
-    {
-        let ai = scene.drones.get_mut(&drone).expect("launched drone");
-        ai.awaiting_work = true;
-        ai.work_cycle_id = 2;
+    hold_drone_work(&mut scene, drone, target, 2, 8);
+    if recall_before_reply {
+        scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, ready + SECOND);
     }
+    let current_task = scene.drones[&drone].task;
     let _ = scene.drone_work_result(
         PLAYER,
         DRONE_SHIP,
@@ -1912,7 +2043,7 @@ fn auto_salvage_rejects_foreign_wrecks_but_manual_salvage_repeats_until_complete
         ready + 60 * SECOND,
     );
     assert!(scene.wreck(target).is_none());
-    assert_eq!(scene.drones[&drone].task, Task::Idle);
+    assert_eq!(scene.drones[&drone].task, if recall_before_reply { current_task } else { Task::Idle });
 }
 
 #[test]

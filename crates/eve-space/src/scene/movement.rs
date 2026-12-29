@@ -34,7 +34,7 @@ impl Scene {
             return;
         }
         let starts = self.settle_all_motion(now);
-        self.resolve_collisions(now, Some(session), Some(&starts));
+        self.resolve_collisions(now, None, Some(&starts));
     }
 
     /// As [`Scene::settle_pilot`]; a ship that follows or orbits another ship is moved after the ship it follows (`depth` stops a ring of ships

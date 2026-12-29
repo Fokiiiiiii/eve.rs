@@ -118,11 +118,21 @@ public sealed class BillMgrServiceTests
         Assert.Equal(0, payments);
         var unchanged = (await rig.OfficeStore.AutomaticPaySettingsAsync([corporation.Id]))[corporation.Id];
         Assert.Equal(1000, unchanged.DivisionId);
-        Assert.Empty(unchanged.EnabledBillTypes);
+        Assert.Equal(Enumerable.Range(1, 5), unchanged.EnabledBillTypes.Keys.Order());
+        Assert.All(unchanged.EnabledBillTypes.Values, enabled => Assert.False(enabled));
 
         await SetRoles(CorporationRoles.Accountant | CorporationRoles.WalletTakeRole(1002));
         Assert.IsType<PyNone>(await service.CallAsync(Call("SendAutomaticPaySettings", session, settings)));
-        Assert.Equal(1002, (await rig.OfficeStore.AutomaticPaySettingsAsync([corporation.Id]))[corporation.Id].DivisionId);
+        var absentOwnerId = 9_000_000_001L;
+        var snapshot = await rig.OfficeStore.AutomaticPaySettingsAsync([corporation.Id, absentOwnerId, corporation.Id, 0]);
+        Assert.Equal(2, snapshot.Count);
+        Assert.Equal(1002, snapshot[corporation.Id].DivisionId);
+        Assert.True(snapshot[corporation.Id].EnabledBillTypes[2]);
+        Assert.Equal(5, snapshot[corporation.Id].EnabledBillTypes.Count);
+        Assert.Equal(1000, snapshot[absentOwnerId].DivisionId);
+        Assert.Equal(5, snapshot[absentOwnerId].EnabledBillTypes.Count);
+        Assert.All(snapshot[absentOwnerId].EnabledBillTypes.Values, enabled => Assert.False(enabled));
+        Assert.Empty(await rig.OfficeStore.AutomaticPaySettingsAsync([0, -1]));
         Assert.IsType<PyNone>(await service.CallAsync(Call("PayCorporationBill", session, new PyInt(123), new PyInt(1002))));
         Assert.Equal(1, payments);
         await Denied("PayCorporationBill", new PyInt(123), new PyInt(1000));

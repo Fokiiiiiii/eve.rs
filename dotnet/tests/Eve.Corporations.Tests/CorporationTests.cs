@@ -918,6 +918,20 @@ public sealed class CorporationOfficeTests
         Assert.Single(await rig.OfficeStore.BillsForCreditorAsync(Station.OwnerId,
             id => id == Station.Id ? Station.OwnerId : null));
 
+        var initial = Assert.IsType<Eve.Marshal.PyDict>(
+            await billMgr.CallAsync(Call("GetAutomaticPaySettings", actor, corporation.Id)));
+        var initialOwner = Assert.Single(initial.Entries);
+        Assert.Equal(Eve.Services.Py.Number(corporation.Id), initialOwner.Key);
+        Assert.Equal(new Eve.Marshal.PyDict(
+        [
+            new(new Eve.Marshal.PyStr("divisionID"), new Eve.Marshal.PyInt(1000)),
+            new(new Eve.Marshal.PyInt(1), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(2), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(3), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(4), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(5), Eve.Marshal.PyBool.False),
+        ]), initialOwner.Value);
+
         var submitted = new Eve.Marshal.PyDict(
         [
             new(new Eve.Marshal.PyInt(corporation.Id), new Eve.Marshal.PyDict(
@@ -935,7 +949,11 @@ public sealed class CorporationOfficeTests
         Assert.Equal(new Eve.Marshal.PyDict(
         [
             new(new Eve.Marshal.PyStr("divisionID"), new Eve.Marshal.PyInt(1002)),
+            new(new Eve.Marshal.PyInt(1), Eve.Marshal.PyBool.False),
             new(new Eve.Marshal.PyInt(2), Eve.Marshal.PyBool.True),
+            new(new Eve.Marshal.PyInt(3), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(4), Eve.Marshal.PyBool.False),
+            new(new Eve.Marshal.PyInt(5), Eve.Marshal.PyBool.False),
         ]), corporationSettings.Value);
 
         var beforePayment = (await rig.Wallets.GetAsync(corporation.Id))!.Isk;

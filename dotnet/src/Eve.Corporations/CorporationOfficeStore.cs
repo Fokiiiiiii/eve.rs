@@ -215,28 +215,34 @@ public sealed class CorporationOfficeStore
     {
         var result = ownerIds.Where(ownerId => ownerId > 0).Distinct().ToDictionary(
             ownerId => ownerId,
-            _ => new CorporationBillAutomaticPaySettings(1000, new Dictionary<int, bool>()));
-        foreach (var ownerId in result.Keys.ToArray())
+            _ => new CorporationBillAutomaticPaySettings(1000, DefaultAutomaticPayBillTypes()));
+        if (result.Count == 0) return result;
+
+        await using var command = _source.CreateCommand($"""
+            SELECT owner_id,division_id,enabled_bill_types::text
+            FROM {_schema}.corporation_bill_auto_pay_settings
+            WHERE owner_id=ANY($1)
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = result.Keys.ToArray() });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
-            await using var command = _source.CreateCommand($"""
-                SELECT division_id,enabled_bill_types::text
-                FROM {_schema}.corporation_bill_auto_pay_settings
-                WHERE owner_id=$1
-                """);
-            command.Parameters.Add(new NpgsqlParameter { Value = ownerId });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken)) continue;
-            var divisionId = reader.GetInt32(0);
-            var persisted = JsonSerializer.Deserialize<Dictionary<string, bool>>(reader.GetString(1)) ?? [];
-            var billTypes = new Dictionary<int, bool>();
+            var divisionId = reader.GetInt32(1);
+            var persisted = JsonSerializer.Deserialize<Dictionary<string, bool>>(reader.GetString(2)) ?? [];
+            var billTypes = DefaultAutomaticPayBillTypes();
             foreach (var (key, enabled) in persisted)
                 if (int.TryParse(key, System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture, out var billTypeId))
                     billTypes[billTypeId] = enabled;
-            result[ownerId] = new CorporationBillAutomaticPaySettings(divisionId, billTypes);
+            result[reader.GetInt64(0)] = new CorporationBillAutomaticPaySettings(divisionId, billTypes);
         }
         return result;
     }
+
+    // The automatic-payment panel enumerates bill-type keys instead of supplying missing checkboxes.
+    // Absent entries are disabled, including in legacy rows created with only a subset of settings.
+    private static Dictionary<int, bool> DefaultAutomaticPayBillTypes() =>
+        Enumerable.Range(1, 5).ToDictionary(billTypeId => billTypeId, _ => false);
 
     public async Task SetAutomaticPaySettingsAsync(
         IReadOnlyDictionary<long, CorporationBillAutomaticPaySettings> settings,

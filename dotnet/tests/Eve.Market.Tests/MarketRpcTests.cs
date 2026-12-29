@@ -164,6 +164,41 @@ public class MarketRpcTests
     }
 
     [PgFact]
+    public async Task Corporate_buy_placement_and_repricing_require_wallet_division_take()
+    {
+        await using var rig = await TradeRig.Create(stationId: 60015249);
+        var (founder, corporationId, _) = await CorporationHistoryAsync(rig);
+        const int key = 1006;
+        var take = CorporationRoles.WalletTakeRole(key);
+        var actor = await JoinHistoryCorporationAsync(rig, founder, corporationId, "Wallet authority trader", CorporationRoles.Trader | take);
+        await rig.Corporations.SetAccountKeyAsync(actor, key);
+        async Task SetRolesAsync(long roles)
+        {
+            var member = (await rig.Corporations.MemberAsync(actor))!;
+            await rig.Corporations.UpdateMemberAsync(founder, member with { Masks = new RoleMasks(roles) });
+        }
+        await SetRolesAsync(CorporationRoles.Trader);
+        var source = new WalletAccount(corporationId, key);
+        var before = await rig.Wallets.AccountBalanceAsync(source);
+        await Assert.ThrowsAsync<CorporationError>(() => rig.Trading.PlaceAsync(rig.Buy(actor, 5m, 2, days: 30, corp: true), "corp-denied"));
+        Assert.Equal(before, await rig.Wallets.AccountBalanceAsync(source));
+        Assert.Empty(await rig.Trading.OwnerOrdersAsync(actor, true, false));
+
+        await SetRolesAsync(CorporationRoles.Trader | take);
+        var receipt = await rig.Trading.PlaceAsync(rig.Buy(actor, 5m, 2, days: 30, corp: true), "corp-allowed");
+        var orderId = Assert.IsType<long>(receipt.OrderId);
+        var afterPlace = await rig.Wallets.AccountBalanceAsync(source);
+        await SetRolesAsync(CorporationRoles.Trader);
+        rig.Now += MarketRules.ModificationDelayMs;
+        await Assert.ThrowsAsync<CorporationError>(() => rig.Trading.ModifyAsync(actor, orderId, 6m, "corp-reprice-denied"));
+        Assert.Equal(afterPlace, await rig.Wallets.AccountBalanceAsync(source));
+        Assert.Equal(5m, Assert.Single(await rig.Trading.OwnerOrdersAsync(actor, true, false)).Order.Price);
+        await SetRolesAsync(CorporationRoles.Trader | take);
+        await rig.Trading.ModifyAsync(actor, orderId, 6m, "corp-reprice-allowed");
+        Assert.Equal(6m, Assert.Single(await rig.Trading.OwnerOrdersAsync(actor, true, false)).Order.Price);
+    }
+
+    [PgFact]
     public async Task Timed_corporation_sell_debits_the_selected_wallet_division()
     {
         await using var rig = await TradeRig.Create(stationId: 60015249);

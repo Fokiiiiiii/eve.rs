@@ -262,7 +262,9 @@ public sealed class StructureCompressionAuthority
         var join = (await _items.InContainerAsync(connection, transaction, source.LocationId, cancellationToken))
             .FirstOrDefault(other => other.Id != source.Id && other.TypeId == typeId && other.Flag == source.Flag && other.OwnerId == source.OwnerId && !other.Singleton);
         long outputId;
-        if (join is not null && await _items.LockAndGetAsync(connection, transaction, join.Id, cancellationToken) is { } joined)
+        if (join is not null && await _items.LockAndGetAsync(connection, transaction, join.Id, cancellationToken) is { } joined
+            && joined.OwnerId == source.OwnerId && joined.LocationId == source.LocationId && joined.Flag == source.Flag
+            && joined.TypeId == typeId && !joined.Singleton && joined.Quantity > 0)
         {
             outputId = joined.Id;
             await _items.SetQuantityAsync(connection, transaction, joined.Id, joined.Quantity + quantity, cancellationToken);

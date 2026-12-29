@@ -354,7 +354,8 @@ public sealed partial class CharacterShips
     public async Task<ShipOutcome> MoveContainerAsync(
         long characterId, long itemId, long sourceLocationId, long destinationLocationId,
         long? quantity, int? requestedFlag = null, CancellationToken cancellationToken = default, long? sourceOwnerId = null,
-        long? destinationOwnerId = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null)
+        long? destinationOwnerId = null, int? structureSourceFlag = null, (long StationId, int Flag)? officeSource = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeOfficeTake = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -373,6 +374,9 @@ public sealed partial class CharacterShips
             || sourceLocationId == destinationLocationId || item.Id == sourceLocationId || item.Id == destinationLocationId
             || officeSource is null && sourceLocationId != dockedLocation &&
                 !await IsOwnedDockedInventoryAsync(sourceLocationId, sourceOwnerId ?? characterId, dockedLocation, cancellationToken))
+            return new NothingHappened();
+        if (sourceOwnerId is not null && structureSourceFlag is null && (authorizeOfficeTake is null ||
+            !await authorizeOfficeTake(connection, transaction, cancellationToken)))
             return new NothingHappened();
         if (structureSourceFlag is not null && (character.CorporationId != sourceOwnerId || character.ShipId is not { } activeId
                 || await items.GetAsync(activeId, cancellationToken) is not { Flag: ItemFlags.Hangar } activeShip
@@ -766,9 +770,24 @@ public sealed partial class CharacterShips
     {
         if (outputs.Count == 0) return null;
         await statics.EnsureTypesAsync([place.TypeId], cancellationToken);
-        if (statics.Type(place.TypeId) is not { CategoryId: 6 } shipType)
+        if (statics.Type(place.TypeId) is not { } placeType)
             return null;
-
+        if (placeType.CategoryId != 6)
+        {
+            if (!IsCargoContainerType(placeType) || statics.AttributeId("capacity") is not { } capacityAttribute)
+                return null;
+            await statics.EnsureTypesAsync(outputs.Keys, cancellationToken);
+            var containerContents = await items.InContainerAsync(connection, transaction, place.Id, cancellationToken);
+            var used = await VolumeOfAsync(containerContents, cancellationToken);
+            var required = outputs.Sum(pair => statics.Type(pair.Key) is { } type
+                ? ItemVolumes.Of(new Item(0, pair.Key, place.OwnerId, place.Id, flag, pair.Value, false, null),
+                    type.GroupId, ItemVolumeOf(type), type.PackagedVolume) : 0);
+            var free = Math.Max(0, placeType.Attributes.GetValueOrDefault(capacityAttribute, 0) - used);
+            return required <= free + RoomTolerance ? null :
+                new ShipRefused(ShipRefusal.NoSpaceForThat, ModuleTypeId: outputs.Keys.First(),
+                    Available: Math.Round(free, 6), Volume: Math.Round(required, 6));
+        }
+        var shipType = placeType;
         await statics.EnsureTypesAsync(outputs.Keys, cancellationToken);
         var batch = new List<Item>(outputs.Count);
         foreach (var (typeId, quantity) in outputs)

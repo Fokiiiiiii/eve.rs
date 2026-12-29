@@ -4351,6 +4351,54 @@ fn a_customs_office_is_an_orbital_of_its_planet_with_the_planet_and_level_in_its
     assert_eq!(field("groupID"), Some(crate::wire::int(1_025)));
 }
 
+#[test]
+fn player_customs_office_stops_overkill_until_reinforcement_ends() {
+    use crate::health::Layer;
+    let mut scene = scene();
+    let mut placement = structure_placement(&scene, NOON);
+    placement.group_id = 1_025;
+    placement.type_id = 2_233;
+    placement.planet_id = 40_486_618;
+    scene.place_structure(placement.clone(), NOON);
+
+    let hits = scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
+    assert!(matches!(hits[..], [Out::StructureDamaged { depleted: Some(Layer::Shield), .. }]));
+    let health = scene.structure_health[&STRUCTURE].state_at(NOON);
+    assert!(health.shield > 0.0 && health.shield < 1.0);
+    assert_eq!((health.armor, health.structure), (1.0, 1.0));
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    assert!(matches!(&body.detail, Detail::Structure { status, .. } if status.state == 12));
+    assert!(scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
+
+    let mut restored = self::scene();
+    placement.status.state = 12;
+    restored.place_structure(placement, NOON);
+    assert!(restored.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
+    restored.set_structure_state(
+        STRUCTURE,
+        crate::world::StructureStatus { state: 11, ..Default::default() },
+        NOON + 2 * SECOND,
+    );
+    let hits = restored.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + 3 * SECOND, 7).0;
+    assert!(matches!(hits[..], [Out::StructureDamaged { depleted: Some(Layer::Structure), .. }]));
+}
+
+#[test]
+fn npc_customs_office_does_not_enter_reinforcement() {
+    use crate::health::Layer;
+    let mut scene = scene();
+    let mut placement = structure_placement(&scene, NOON);
+    placement.group_id = 1_025;
+    placement.type_id = 2_233;
+    placement.planet_id = 40_486_618;
+    placement.owner_id = 1_000_125;
+    scene.place_structure(placement, NOON);
+    let hits = scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON);
+    assert!(
+        hits.iter().any(|hit| matches!(hit, Out::StructureDamaged { depleted: Some(Layer::Structure), .. }))
+    );
+}
+
 fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crate::link::StructurePlacement {
     let mut placement = structure_placement(scene, NOON);
     placement.group_id = group_id;

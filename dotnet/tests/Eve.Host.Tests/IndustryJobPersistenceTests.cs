@@ -27,6 +27,56 @@ public sealed class IndustryJobPersistenceTests
     private const int ManufacturingTimeSeconds = 600;
 
     [PgFact]
+    public async Task Structure_tax_is_credited_once_to_the_facility_owner_on_install_and_replay()
+    {
+        await using var rig = await IndustryRig.CreateAsync(solarSystemId: 30000142);
+        var founder = await rig.Owner(10_000_000m);
+        var corporation = await rig.Corporation(founder);
+        var owner = await rig.Owner();
+        rig.Structure = true;
+        rig.FacilityOwnerId = corporation;
+        rig.ServiceTaxRates = new Dictionary<int, decimal> { [Eve.Structures.StructureServiceIds.ManufacturingBasic] = 0.10m };
+        var blueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 86);
+        var payerBefore = await rig.Balance(owner);
+        var recipientBefore = await rig.Balance(corporation);
+        var job = await rig.Install(owner, blueprint, IndustryRules.Manufacturing, operationId: "facility-tax-replay");
+        await rig.RestartAndRunDueAsync();
+        Assert.Equal(job, await rig.Install(owner, blueprint, IndustryRules.Manufacturing, operationId: "facility-tax-replay"));
+        Assert.Equal(recipientBefore + 86m, await rig.Balance(corporation));
+        Assert.Equal(payerBefore - 120m, await rig.Balance(owner));
+    }
+
+    [PgFact]
+    public async Task Batch_delivery_keeps_earlier_success_when_a_later_facility_is_offline()
+    {
+        await using var rig = await IndustryRig.CreateAsync();
+        var owner = await rig.Owner();
+        await rig.Grant(owner, (3387, 1));
+        var firstBlueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        var secondBlueprint = await rig.Give(owner, Blueprint, 1, blueprint: true);
+        await rig.Give(owner, Material, 172);
+        var first = await rig.Install(owner, firstBlueprint, IndustryRules.Manufacturing);
+        var second = await rig.Install(owner, secondBlueprint, IndustryRules.Manufacturing);
+        rig.OfflineFacilityId = rig.Station.Id + 1;
+        await using (var command = rig.Source.CreateCommand($"UPDATE {rig.IndustrySchema}.jobs SET facility_id=$2 WHERE job_id=$1"))
+        {
+            command.Parameters.AddWithValue(second);
+            command.Parameters.AddWithValue(rig.OfflineFacilityId.Value);
+            await command.ExecuteNonQueryAsync();
+        }
+        rig.Now += (ManufacturingTimeSeconds + 1) * 1000L;
+        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.CompleteMany(owner, first, second));
+        Assert.Equal(IndustryReadyJobs.StatusDelivered, (await rig.JobRow(first)).Status);
+        Assert.Equal(IndustryReadyJobs.StatusInstalled, (await rig.JobRow(second)).Status);
+        Assert.False((await rig.Blueprint(firstBlueprint)).BlueprintLocked);
+        Assert.True((await rig.Blueprint(secondBlueprint)).BlueprintLocked);
+        Assert.Single(await rig.Items(owner, Product));
+        await Assert.ThrowsAsync<IndustryJobUserErrorException>(() => rig.CompleteMany(owner, first, second));
+        Assert.Single(await rig.Items(owner, Product));
+    }
+
+    [PgFact]
     public async Task Install_publishes_partial_and_removed_material_changes_once_for_a_replayed_request()
     {
         await using var rig = await IndustryRig.CreateAsync();
@@ -789,7 +839,8 @@ internal sealed class IndustryRig : IAsyncDisposable
             new AdjustedPriceCache(_prices, null, () => Now), corporations, events, stations,
             (facilityId, stationId, systemId, characterId, token) => ValueTask.FromResult<PersistenceIndustryJobOperations.IndustryFacility?>(
                 new PersistenceIndustryJobOperations.IndustryFacility(
-                    station.Id, station.SolarSystemId, station.OwnerId, 0.10m, 1d, true, null,
+                    facilityId, station.SolarSystemId, Structure ? FacilityOwnerId ?? station.OwnerId : station.OwnerId, 0.10m, 1d,
+                    facilityId != OfflineFacilityId, null,
                     Structure ? null : new HashSet<int> { 14, 15 }, Structure ? Activities : null,
                      Structure ? Bonuses : null, Structure ? ServiceTaxRates : null)),
             new FixedCostIndexes(0m),
@@ -833,6 +884,8 @@ internal sealed class IndustryRig : IAsyncDisposable
 
     /// <summary>When true the facility is an industry structure (no NPC station services); otherwise the NPC station with its Factory and Laboratory.</summary>
     public bool Structure { get; set; }
+    public long? FacilityOwnerId { get; set; }
+    public long? OfflineFacilityId { get; set; }
 
     /// <summary>The activities of a structure (what its online services run); null means every activity.</summary>
     public IReadOnlySet<int>? Activities { get; set; }
@@ -1029,6 +1082,13 @@ internal sealed class IndustryRig : IAsyncDisposable
         var request = new IndustryJobInstallRequest(
             new IndustryJobOperationContext(new IndustryJobActor(member, corporation, 0, 1000), "op-" + Guid.NewGuid().ToString("N")), job);
         return await _operations.InstallJobAsync(request, default);
+    }
+
+    public Task CompleteMany(long owner, params long[] jobIds)
+    {
+        var context = new IndustryJobOperationContext(new IndustryJobActor(owner, 0, 0, 1000), "complete-batch");
+        return _operations.CompleteManyJobsAsync(new IndustryJobBatch(context,
+            jobIds.Select(id => new IndustryJobAction(context, id, _station.SolarSystemId)).ToArray()), default).AsTask();
     }
 
     public Task Complete(long owner, long jobId, long corporation = 0) =>

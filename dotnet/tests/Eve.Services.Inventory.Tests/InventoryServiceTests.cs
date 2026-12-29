@@ -70,7 +70,11 @@ internal sealed class Rig : IAsyncDisposable
             dockableAssetLocation: dockableAssetLocation,
             capsuleerDeliveriesAccess: capsuleerDeliveriesAccess,
             crystalDamage: async (itemIds, token) => (await Items.GetManyAsync(itemIds, token))
-                .ToDictionary(item => item.Id, Eve.Ships.CrystalDamageState.DamageOf));
+                .ToDictionary(item => item.Id, Eve.Ships.CrystalDamageState.DamageOf))
+        {
+            LockCorporationHangarTakeAsync = corporationHangarAccess is null ? null : async (_, _, character, corporation, station, flag, token) =>
+                await corporationHangarAccess(character, corporation, station, flag, CorporationHangarOperation.Take, token),
+        };
     }
 
     /// <summary>Ships that these reads never ask anything of.</summary>

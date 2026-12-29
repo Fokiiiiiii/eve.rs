@@ -70,6 +70,23 @@ public sealed class BlueprintManagerServiceTests
     }
 
     [Fact]
+    public async Task Facility_listing_includes_blueprints_after_the_first_500()
+    {
+        var blueprints = Enumerable.Range(0, 501).Select(index => Original with { ItemId = Original.ItemId + index }).ToArray();
+        IService service = new BlueprintManagerService(
+            (id, _) => ValueTask.FromResult(blueprints.FirstOrDefault(blueprint => blueprint.ItemId == id)),
+            (_, _) => ValueTask.FromResult<IReadOnlyList<BlueprintRecord>>(blueprints),
+            (_, _) => ValueTask.FromResult<IReadOnlyDictionary<long, long>>(new Dictionary<long, long>()),
+            (_, _, _, _) => ValueTask.FromResult<Eve.Corporations.SessionRoles?>(null));
+
+        var listing = Assert.IsType<PyTuple>(await service.CallAsync(Call("GetBlueprintDataByOwner", Session(Owner), new PyLong(Owner), new PyLong(Station))));
+        var rows = Assert.IsType<PyList>(listing.Items[0]).Items;
+        Assert.Equal(501, rows.Count);
+        Assert.Equal(InventoryWire.Id(Original.ItemId + 500), Fields(rows[^1])["itemID"]);
+        Assert.Equal(new PyInt(501), Assert.Single(Assert.IsType<PyDict>(listing.Items[1]).Entries).Value);
+    }
+
+    [Fact]
     public async Task The_corporation_sees_its_own_blueprints_and_not_another_corporations()
     {
         var service = Service(corporationRoles: CorporationRoles(1L << 21));

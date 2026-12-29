@@ -199,6 +199,41 @@ public sealed partial class CharacterHostTests
         Assert.Equal(InventoryWire.EmptySet(), Result(await Call(unauthorized, "List", deniedOid, [], division)));
         Assert.Equal(InventoryWire.EmptySet(), Result(await Call(actor, "List", officeOid, [], division + 1)));
 
+        await using (var blockedConnection = await rig.Source.OpenConnectionAsync())
+        await using (var blockedTransaction = await blockedConnection.BeginTransactionAsync())
+        {
+            Assert.NotNull(await store.LockAndGetAsync(blockedConnection, blockedTransaction, shared));
+            await using var pidQuery = new NpgsqlCommand("SELECT pg_backend_pid()", blockedConnection, blockedTransaction);
+            var pid = (int)(await pidQuery.ExecuteScalarAsync())!;
+            var pending = Call(actor, "Add", personalOid,
+                [InventoryWire.Id(shared), InventoryWire.Id(office.OfficeId)], ItemFlags.Hangar);
+            var blocked = false;
+            for (var attempt = 0; attempt < 500 && !blocked; attempt++)
+            {
+                await using var queryBlocked = rig.Source.CreateCommand(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+                queryBlocked.Parameters.AddWithValue(pid);
+                blocked = (bool)(await queryBlocked.ExecuteScalarAsync())!;
+                if (!blocked) await Task.Delay(10);
+            }
+            Assert.True(blocked, "Withdrawal did not wait for the inventory row.");
+            await using (var revoke = rig.Source.CreateCommand($"UPDATE {rig.CorporationsSchema}.members SET roles_hq=$2 WHERE character_id=$1"))
+            {
+                revoke.Parameters.AddWithValue(mover);
+                revoke.Parameters.AddWithValue(query);
+                await revoke.ExecuteNonQueryAsync();
+            }
+            await blockedTransaction.CommitAsync();
+            Assert.Equal(MachoMessage.ErrorResponse, (await pending).Type);
+            Assert.Equal((corporation, folderId, division, 7L),
+                ((await store.GetAsync(shared))!.OwnerId, (await store.GetAsync(shared))!.LocationId,
+                 (await store.GetAsync(shared))!.Flag, (await store.GetAsync(shared))!.Quantity));
+            await using var restore = rig.Source.CreateCommand($"UPDATE {rig.CorporationsSchema}.members SET roles_hq=$2 WHERE character_id=$1");
+            restore.Parameters.AddWithValue(mover);
+            restore.Parameters.AddWithValue(query | take);
+            await restore.ExecuteNonQueryAsync();
+        }
+
         Denied(await Call(observer, "Add", readerPersonalOid,
             [InventoryWire.Id(shared), InventoryWire.Id(office.OfficeId)], ItemFlags.Hangar));
         Denied(await Call(actor, "Add", officeOid,

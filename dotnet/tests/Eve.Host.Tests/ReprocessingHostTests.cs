@@ -272,6 +272,34 @@ public sealed class ReprocessingHostTests : IAsyncLifetime
             Assert.Null(await items.GetAsync(corporationInput));
             Assert.Contains(await items.InLocationAsync(office.HangarLocationId, corporation.Id, default), item => item.TypeId == Tritanium && item.Flag == 115);
 
+            long corporateContainer, nestedOre;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                corporateContainer = await items.CreateAsync(connection, transaction,
+                    new NewItem(3296, corporation.Id, office.HangarLocationId, ItemFlags.CorpSAG1, 1, true));
+                nestedOre = await items.CreateAsync(connection, transaction,
+                    new NewItem(Veldspar, corporation.Id, corporateContainer, 64, 100));
+                await transaction.CommitAsync();
+            }
+            var deniedNested = Assert.IsType<PyTuple>(await service.CallAsync(PlantCall(memberSession, "GetQuotes",
+                new PyList([new PyLong(nestedOre)]), new PyInt(0))));
+            Assert.Empty(Assert.IsType<PyDict>(Assert.IsType<PyList>(deniedNested.Items[1]).Items[2]).Entries);
+            await service.CallAsync(PlantCall(memberSession, "Reprocess", new PyList([new PyLong(nestedOre)]),
+                new PyLong(corporateContainer), new PyLong(corporation.Id), new PyLong(corporateContainer), new PyInt(64)));
+            Assert.Equal(100, (await items.GetAsync(nestedOre))!.Quantity);
+            Assert.DoesNotContain(await items.InContainerAsync(corporateContainer), item => item.TypeId == Tritanium);
+            var nestedQuote = Assert.IsType<PyTuple>(await service.CallAsync(PlantCall(founderSession, "GetQuotes",
+                new PyList([new PyLong(nestedOre)]), new PyInt(0))));
+            Assert.Single(Assert.IsType<PyDict>(Assert.IsType<PyList>(nestedQuote.Items[1]).Items[2]).Entries);
+            var nestedResult = Assert.IsType<PyTuple>(await service.CallAsync(PlantCall(founderSession, "Reprocess",
+                new PyList([new PyLong(nestedOre)]), new PyLong(corporateContainer), new PyLong(corporation.Id),
+                PyNone.Instance, PyNone.Instance)));
+            Assert.Equal(nestedOre, Assert.IsType<PyLong>(Assert.Single(Assert.IsType<PyList>(Assert.IsType<PyList>(nestedResult.Items[1]).Items[0]).Items)).Value);
+            Assert.Null(await items.GetAsync(nestedOre));
+            Assert.Contains(await items.InContainerAsync(corporateContainer), item =>
+                item.TypeId == Tritanium && item.OwnerId == corporation.Id && item.Flag == 64 && item.Quantity > 0);
+
             long sharedStack;
             await using (var connection = await source.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())

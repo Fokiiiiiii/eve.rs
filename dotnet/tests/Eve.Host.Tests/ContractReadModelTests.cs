@@ -515,7 +515,8 @@ public sealed class ContractReadModelTests
             }
 
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets,
-                () => 1_800_000_000_000, contractsSchema);
+                () => 1_800_000_000_000, contractsSchema,
+                hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(true));
             var created = await writer.CreateContractAsync(new Eve.Services.Core.CreateItemExchangeRequest(
                 IssuerCharacterId: 100,
                 IssuerCorporationId: 200,
@@ -728,7 +729,8 @@ public sealed class ContractReadModelTests
             }
 
             var writer = new PersistenceContractWriteModel(source, itemStore, wallets,
-                () => 1_800_000_000_000, contractsSchema);
+                () => 1_800_000_000_000, contractsSchema,
+                hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(true));
             var created = await writer.CreateContractAsync(new CreateItemExchangeRequest(
                 IssuerCharacterId: 100,
                 IssuerCorporationId: 200,
@@ -939,6 +941,53 @@ public sealed class ContractReadModelTests
                 notice.Parameters.AddWithValue(successContract.ContractId);
                 Assert.Equal("100:0", await notice.ExecuteScalarAsync());
             }
+
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, 301);
+                await using var seedCorp = new NpgsqlCommand($"UPDATE {walletSchema}.balances SET isk=50000 WHERE owner_id=301 AND account_key=1000", connection, transaction);
+                await seedCorp.ExecuteNonQueryAsync();
+                await transaction.CommitAsync();
+            }
+            async Task<CreatedContract> CorporateCourierAsync()
+            {
+                long id;
+                await using (var connection = await source.OpenConnectionAsync())
+                await using (var transaction = await connection.BeginTransactionAsync())
+                {
+                    id = await itemStore.CreateAsync(connection, transaction, new NewItem(35, 100, 600, ItemFlags.Hangar));
+                    await transaction.CommitAsync();
+                }
+                var contract = await writer.CreateContractAsync(new CreateItemExchangeRequest(
+                    100, 200, false, 600, ItemFlags.Hangar, 0, 0, 1440, 0, 5000, 0, 0, 0, 1000,
+                    "Corporate courier", "", [new ContractOfferedItem(id, 1)], 500,
+                    ContractType: 3, EndStationId: 700, Collateral: 10000, NumDays: 7), CancellationToken.None);
+                await writer.AcceptContractAsync(contract.ContractId, 300, 301, 0, true, 1000, 600, CancellationToken.None);
+                return contract;
+            }
+            var corporateFailure = await CorporateCourierAsync();
+            var corpBefore = await wallets.AccountBalanceAsync(new WalletAccount(301), CancellationToken.None);
+            var deniedCorporateFailure = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                writer.CompleteContractAsync(corporateFailure.ContractId, 7, 300, 301, 0, 600, false, CancellationToken.None).AsTask());
+            Assert.Equal("ConContractNotAvailable", deniedCorporateFailure.Message);
+            Assert.Equal(corpBefore, await wallets.AccountBalanceAsync(new WalletAccount(301), CancellationToken.None));
+            Assert.Equal(1L, (await itemStore.GetAsync(corporateFailure.EscrowItemIds.Single()))!.OwnerId);
+            Assert.True(await writer.CompleteContractAsync(corporateFailure.ContractId, 7, 300, 301, 0, 600, true, CancellationToken.None));
+            Assert.Equal(301L, (await itemStore.GetAsync(corporateFailure.EscrowItemIds.Single()))!.OwnerId);
+
+            var corporateDelivery = await CorporateCourierAsync();
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await using var getWrap = new NpgsqlCommand($"SELECT plastic_wrap_item_id FROM {contractsSchema}.contract_records WHERE contract_id=$1", connection, transaction);
+                getWrap.Parameters.AddWithValue(corporateDelivery.ContractId);
+                var id = (long)(await getWrap.ExecuteScalarAsync() ?? 0L);
+                await itemStore.MoveToOwnerAsync(connection, transaction, id, 301, 700, ItemFlags.CorpDeliveries, CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+            Assert.True(await writer.CompleteContractAsync(corporateDelivery.ContractId, 4, 300, 301, 0, 700, false, CancellationToken.None));
+            Assert.Equal(100L, (await itemStore.GetAsync(corporateDelivery.EscrowItemIds.Single()))!.OwnerId);
 
             long rejectedCorpContractId;
             var nowFileTime = Eve.Services.Py.FileTimeFromUnixMs(1_800_000_000_000);
@@ -1380,6 +1429,84 @@ public sealed class ContractReadModelTests
         finally
         {
             await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Auction_reward_is_returned_once_in_either_claim_order_and_recovers_legacy_rows(bool issuerFirst)
+    {
+        var url = Environment.GetEnvironmentVariable("EVE_PG_URL")
+            ?? throw new InvalidOperationException("EVE_PG_URL must name the assigned PostgreSQL lane");
+        var schema = $"auction_reward_{Guid.NewGuid():N}";
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(url));
+        await PersistenceContractReadModel.MigrateAsync(source, schema);
+        await PgItemStore.MigrateAsync(source, schema);
+        await PgWalletStore.MigrateAsync(source, schema);
+        try
+        {
+            var items = new PgItemStore(source, schema);
+            var wallets = new WalletTransactions(source, schema);
+            long item;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await wallets.EnsureAsync(connection, transaction, 100);
+                await wallets.EnsureAsync(connection, transaction, 300);
+                await using var seed = new NpgsqlCommand($"UPDATE {schema}.balances SET isk=1000 WHERE account_key=1000", connection, transaction);
+                await seed.ExecuteNonQueryAsync();
+                item = await items.CreateAsync(connection, transaction, new NewItem(34, 100, 600, ItemFlags.Hangar));
+                await transaction.CommitAsync();
+            }
+            const long now = 1_800_000_000_000;
+            var scheduler = new Eve.Scheduler.DurableScheduler(source, () => now, schema: schema);
+            var expiry = new ContractExpiryJobs(source, items, wallets, scheduler, schema);
+            var writer = new PersistenceContractWriteModel(source, items, wallets, () => now, schema);
+            var created = await writer.CreateContractAsync(new CreateItemExchangeRequest(
+                100, 200, false, 600, ItemFlags.Hangar, 0, 0, 1440, 100, 25, 0, 0, 0, 1000,
+                "Auction", "", [new ContractOfferedItem(item, 1)], 500, ContractType: 2), CancellationToken.None);
+            Assert.True(await writer.PlaceBidAsync(created.ContractId, 300, 301, 0, false, 1000, 1000, CancellationToken.None));
+            var late = now + (long)TimeSpan.FromDays(2).TotalMilliseconds;
+            async Task ClaimAsync(bool issuer) => Assert.True(await expiry.ClaimAuctionAsync(
+                created.ContractId, late, issuer ? 100 : 300, issuer ? 200 : 301, issuer, false, CancellationToken.None));
+            await ClaimAsync(issuerFirst);
+            await ClaimAsync(!issuerFirst);
+            await ClaimAsync(issuerFirst);
+            Assert.Equal(1000m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            Assert.Equal(0m, await wallets.AccountBalanceAsync(new WalletAccount(300), CancellationToken.None));
+            await using (var read = source.CreateCommand($"SELECT reward_escrow FROM {schema}.contract_records WHERE contract_id=$1"))
+            {
+                read.Parameters.AddWithValue(created.ContractId);
+                Assert.Equal(0m, (decimal)(await read.ExecuteScalarAsync())!);
+            }
+
+            // A completed legacy auction has its own outstanding reward and no settlement journal.
+            long legacyId;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await using var debit = new NpgsqlCommand($"UPDATE {schema}.balances SET isk=isk-25 WHERE owner_id=100 AND account_key=1000", connection, transaction);
+                await debit.ExecuteNonQueryAsync();
+                await using var legacy = new NpgsqlCommand($"""
+                    INSERT INTO {schema}.contract_records (issuer_id, issuer_corporation_id, contract_type, status,
+                        start_station_id, date_expired_filetime, created_at_filetime, reward_escrow, issuer_wallet_account_key)
+                    VALUES (100, 200, 2, 4, 600, 1, 1, 25, 1000) RETURNING contract_id
+                    """, connection, transaction);
+                legacyId = (long)(await legacy.ExecuteScalarAsync())!;
+                await transaction.CommitAsync();
+            }
+            await expiry.RecoverCompletedAuctionRewardsAsync(late);
+            await expiry.RecoverCompletedAuctionRewardsAsync(late);
+            Assert.Equal(1000m, await wallets.AccountBalanceAsync(new WalletAccount(100), CancellationToken.None));
+            await using var legacyRead = source.CreateCommand($"SELECT reward_escrow FROM {schema}.contract_records WHERE contract_id=$1");
+            legacyRead.Parameters.AddWithValue(legacyId);
+            Assert.Equal(0m, (decimal)(await legacyRead.ExecuteScalarAsync())!);
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
             await cleanup.ExecuteNonQueryAsync();
         }
     }

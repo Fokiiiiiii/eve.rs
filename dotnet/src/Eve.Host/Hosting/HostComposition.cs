@@ -206,6 +206,7 @@ internal static class HostComposition
             var contractExpiryJobs = new Eve.Host.Persistence.ContractExpiryJobs(source, contractCustodyItems, contractWallets,
                 foundations.Scheduler, contractSchema, foundations.Events);
             contractExpiryJobs.Register();
+            await contractExpiryJobs.RecoverCompletedAuctionRewardsAsync(clock());
             var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractCustodyItems, contractWallets,
                 clock, contractSchema, contractExpiryJobs, foundations.Events,
                 new Eve.Corporations.CorporationOfficeStore(source, Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema)),

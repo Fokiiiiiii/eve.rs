@@ -46,7 +46,7 @@ public sealed partial class BlueprintManagerService(
 
     /// <summary>
 
-    /// listing is limited to <see cref="MaxBlueprintResults"/>.
+    /// Lists all accessible blueprints for the requested facility.
     /// </summary>
     [Method("GetBlueprintDataByOwner")]
     public async ValueTask<PyValue> GetBlueprintDataByOwner(ServiceCall call)
@@ -60,7 +60,7 @@ public sealed partial class BlueprintManagerService(
         var held = owned.Where(blueprint => CanRead(blueprint, call.Session, roles)).ToArray();
         var jobs = await readActiveJobs(owner, call.Cancellation);
         var listed = held.Where(blueprint => facility is null || blueprint.FacilityId == facility)
-            .Take(MaxBlueprintResults).Select(blueprint => Payload(blueprint, jobs.TryGetValue(blueprint.ItemId, out var job) ? job : null));
+            .Select(blueprint => Payload(blueprint, jobs.TryGetValue(blueprint.ItemId, out var job) ? job : null));
         var counts = new PyDict([.. held.GroupBy(blueprint => blueprint.FacilityId).Select(group =>
             new KeyValuePair<PyValue, PyValue>(group.Key is { } id ? InventoryWire.Id(id) : PyNone.Instance, new PyInt(group.Count())))]);
         return Py.Tuple(new PyList([.. listed]), counts);

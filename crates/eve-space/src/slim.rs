@@ -36,8 +36,8 @@ fn rotation(angles: [f64; 3]) -> Value {
 }
 
 /// What every slim item starts with.
-fn identity(body: &Body) -> Entries {
-    vec![
+fn identity(body: &Body) -> [(&'static str, Value); 6] {
+    [
         ("itemID", id(body.id)),
         ("typeID", int(i64::from(body.type_id))),
         ("ownerID", id(body.owner_id)),
@@ -105,9 +105,21 @@ pub fn rowset(columns: &[&'static str], lines: impl IntoIterator<Item = Value>) 
     }
 }
 
+/// A body's slim object. Ordinary celestials have exactly the identity
+/// fields, so their wire dictionary needs no intermediate heap vector.
+pub(crate) fn body_object(system: &SolarSystem, body: &Body) -> Value {
+    if matches!(body.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Belt | BodyKind::Star)
+        && !matches!(&body.detail, Detail::AirObject { .. })
+    {
+        crate::wire::slim_object(identity(body))
+    } else {
+        crate::wire::slim_object(body_entries(system, body))
+    }
+}
+
 /// The entries of a body's slim item, in the order the reference gives them.
 pub fn body_entries(system: &SolarSystem, body: &Body) -> Entries {
-    let mut entries = identity(body);
+    let mut entries = Vec::from(identity(body));
     if let Detail::AirObject { object_id, rotation: angles, targetable, .. } = &body.detail {
         entries.push(("dunObjectID", int(i64::from(*object_id))));
         entries.push(("dunRotation", rotation(*angles)));
@@ -572,6 +584,53 @@ mod tests {
         assert_eq!(rotation[0], int(-90));
         assert!(matches!(&rotation[1], Value::Real(pitch) if (*pitch + 45.0).abs() < 1e-8));
         assert_eq!(rotation[2], int(0));
+    }
+
+    #[test]
+    fn direct_body_objects_preserve_the_entry_wire_order_and_optional_fields() {
+        let system = SolarSystem {
+            id: 30000142,
+            name: "Jita".into(),
+            constellation_id: 20000020,
+            region_id: 10000002,
+            faction_id: None,
+            security: 0.9,
+            bodies: Vec::new(),
+        };
+        for kind in [
+            BodyKind::Planet, BodyKind::Moon, BodyKind::Belt, BodyKind::Star,
+            BodyKind::Station, BodyKind::Stargate, BodyKind::Structure,
+            BodyKind::Wormhole, BodyKind::MoonChunk, BodyKind::TournamentBeacon,
+            BodyKind::AbyssalConduit, BodyKind::AbyssalEnvironment,
+        ] {
+            for detail in [
+                Detail::None,
+                Detail::AirObject {
+                    object_id: 7,
+                    rotation: [10.0, 1.5, 0.0],
+                    direction: Vec3::ZERO,
+                    targetable: true,
+                },
+            ] {
+                let body = Body {
+                    id: 3_000_000_000,
+                    type_id: 11,
+                    group_id: 12,
+                    category_id: 2,
+                    owner_id: 1,
+                    name: "Jita IV — 月".into(),
+                    kind,
+                    position: Vec3::ZERO,
+                    radius: 1.0,
+                    graphic_id: Some(17),
+                    detail,
+                };
+                let expected = crate::wire::slim_object(body_entries(&system, &body));
+                let actual = body_object(&system, &body);
+                assert_eq!(actual, expected);
+                assert_eq!(eve_marshal::encode(&actual).unwrap(), eve_marshal::encode(&expected).unwrap());
+            }
+        }
     }
 
     #[test]

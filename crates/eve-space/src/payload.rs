@@ -508,7 +508,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     damage.extend(asteroids.iter().map(|asteroid| (id(asteroid.id), wreck_damage_state(now))));
 
     let mut slims: Vec<Value> =
-        system.bodies.iter().map(|b| slim_object(slim::body_entries(system, b))).collect();
+        system.bodies.iter().map(|b| slim::body_object(system, b)).collect();
     slims.extend(ships.iter().map(|ship| slim_object(slim::ship_entries(ship))));
     slims.extend(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())));
     slims.extend(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())));

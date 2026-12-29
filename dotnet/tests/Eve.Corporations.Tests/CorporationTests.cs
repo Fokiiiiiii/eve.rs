@@ -877,7 +877,8 @@ public sealed class CorporationOfficeTests
         }
         var (actor, corporation) = await CreateCorporationAsync(rig);
         await rig.SeedNpcCorporationAsync(Station.OwnerId);
-        await SetOfficeRoleAsync(rig, actor, CorporationRoles.RentOffice | CorporationRoles.Accountant);
+        await SetOfficeRoleAsync(rig, actor, CorporationRoles.RentOffice | CorporationRoles.Accountant |
+            CorporationRoles.WalletTakeRole(1000) | CorporationRoles.WalletTakeRole(1002));
         var officeManager = CreateService(rig);
         var quote = await QuoteAsync(officeManager, actor, corporation.Id);
         await officeManager.RentOffice(Call("RentOffice", actor, corporation.Id, new Eve.Marshal.PyReal((double)quote)));
@@ -912,9 +913,10 @@ public sealed class CorporationOfficeTests
             await billMgr.CallAsync(Call("GetCorporationBills", actor, corporation.Id)));
         Assert.Equal(new Eve.Marshal.PyList([expectedBill]), listedBills);
 
-        var receivableBeforePayment = Assert.IsType<Eve.Marshal.PyList>(
+        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await billMgr.CallAsync(Call("GetCorporationBillsReceivable", 0, Station.OwnerId)));
-        Assert.Equal(new Eve.Marshal.PyList([expectedBill]), receivableBeforePayment);
+        Assert.Single(await rig.OfficeStore.BillsForCreditorAsync(Station.OwnerId,
+            id => id == Station.Id ? Station.OwnerId : null));
 
         var submitted = new Eve.Marshal.PyDict(
         [

@@ -65,7 +65,7 @@ internal sealed class ShipcasterTravel(
         {
             if (state.Accepted is { } accepted)
             {
-                if (space?.SolarSystemOf(call.Session) == accepted.SourceSystemId)
+                if (space?.IsStructureJumpPending(call.Session, accepted.LauncherId) == true)
                 {
                     if (accepted.Method == request.Method && accepted.LauncherId == request.LauncherId &&
                         (request.Method == "CmdJumpThroughStarterShipcaster" ||
@@ -143,21 +143,18 @@ internal sealed class ShipcasterTravel(
             systems.Get(destinationSystemId) is null)
             throw Notify(StarterFailure);
 
+        var claimId = Guid.NewGuid();
         if (!await store.ClaimStarterJumpAsync(pilot.CharacterId, launcher.ItemId, destinationSystemId,
-                destinationPadId, now(), call.Cancellation).ConfigureAwait(false))
+                destinationPadId, now(), claimId, call.Cancellation).ConfigureAwait(false))
             throw Notify(StarterFailure);
 
-        var completed = false;
         try
         {
             var result = await (space ?? throw Notify(StarterFailure)).StructureJumpAsync(
                 call.Session, launcher.ItemId, destinationSystemId, destinationPadId, call.BoundObjectId,
-                call.Cancellation, async cancellationToken =>
-                {
-                    if (!await store.CompleteStarterJumpAsync(pilot.CharacterId, now(), cancellationToken).ConfigureAwait(false))
-                        throw new InvalidOperationException("The accepted starter shipcaster jump lost its persistent claim.");
-                    completed = true;
-                }, shipcaster: true);
+                call.Cancellation, complete: (connection, transaction, token) =>
+                    store.CompleteStarterJumpAsync(connection, transaction, pilot.CharacterId, claimId, now(), token),
+                shipcaster: true, cancel: token => store.ReleaseStarterJumpAsync(pilot.CharacterId, claimId, token));
             state.Accepted = request with
             {
                 DestinationSystemId = destinationSystemId,
@@ -169,8 +166,7 @@ internal sealed class ShipcasterTravel(
         }
         catch
         {
-            if (!completed)
-                await store.ReleaseStarterJumpAsync(pilot.CharacterId, CancellationToken.None).ConfigureAwait(false);
+            await store.ReleaseStarterJumpAsync(pilot.CharacterId, claimId, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
     }

@@ -1716,7 +1716,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimRefused { Command: SimCommands.StructureJump, Reason: "DESTINATION_UNAVAILABLE" } failedStructureJump
                     when _pilots.TryGetValue(failedStructureJump.SessionId, out var structurePilot):
-                    Interlocked.Exchange(ref structurePilot.PendingStructureJump, null);
+                    CancelStructureJump(Interlocked.Exchange(ref structurePilot.PendingStructureJump, null));
                     break;
                 case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
@@ -2186,6 +2186,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(pilot.ShipId, retained));
             return;
         }
+        CancelStructureJump(Interlocked.Exchange(ref pilot.PendingStructureJump, null));
         _shipStarbaseCredentials.TryRemove(id, out _);
         conduitArrival?.Receipt.TrySetResult(null);
         FlushProjectHits(pilot.ShipId);

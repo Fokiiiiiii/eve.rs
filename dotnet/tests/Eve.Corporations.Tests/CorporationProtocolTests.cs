@@ -5404,6 +5404,12 @@ public class CorporationProtocolTests
         var application = await rig.Store.ApplyAsync(member, corporation.Id, "");
         await rig.Store.RespondAsync(founder, application, 6, "", "");
         await rig.Store.RespondAsync(member, application, 2, "", "");
+        await using (var roles = rig.Source.CreateCommand($"UPDATE {rig.CorporationSchema}.members SET roles=$2 WHERE character_id=$1"))
+        {
+            roles.Parameters.AddWithValue(member);
+            roles.Parameters.AddWithValue(CorporationRoles.JuniorAccountant);
+            await roles.ExecuteNonQueryAsync();
+        }
         var debtorReads = 0;
         var creditorReads = 0;
         var service = new BillMgrService(rig.Store, rig.OfficeStore, rig.Transactions, _ => null, () => rig.Now,
@@ -5474,7 +5480,9 @@ public class CorporationProtocolTests
 
         var concordSession = new ClientSession();
         concordSession.Set("corpid",new PyInt(1000125));
-        Assert.Single(Assert.IsType<PyList>(await billService.CallAsync(Call(concordSession,"GetCorporationBillsReceivable"))).Items);
+        await Assert.ThrowsAsync<MachoWrappedException>(async () =>
+            await billService.CallAsync(Call(concordSession,"GetCorporationBillsReceivable")));
+        Assert.Single(await rig.Store.CorporationBillsReceivableAsync(1000125));
         Assert.IsType<PyNone>(await billService.CallAsync(new ServiceCall
         {
             Session=session,Method="PayCorporationBill",Args=[new PyLong(bill.BillId),new PyInt(1000)]

@@ -10,7 +10,7 @@ public sealed record BillMgrRpcCallbacks(
     Func<long, long, CancellationToken, ValueTask<bool>>? PayCharacterBillAsync = null,
     Func<long, CancellationToken, ValueTask<IReadOnlyList<PyValue>>>? GetCorporationBillsAsync = null,
     Func<long, CancellationToken, ValueTask<IReadOnlyList<PyValue>>>? GetCorporationBillsReceivableAsync = null,
-    Func<long, long, long, int, CancellationToken, ValueTask<bool>>? PayCorporationBillAsync = null);
+    Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, long, long, long, int, CancellationToken, ValueTask<bool>>? PayCorporationBillAsync = null);
 
 public sealed class BillMgrService(
     CorporationStore corporations,
@@ -75,6 +75,8 @@ public sealed class BillMgrService(
             {
                 var corporationId = await CurrentCorporationIdAsync(call);
                 if (corporationId <= 0) return new PyList([]);
+                var authority = await RequireAuthorityAsync(call, AccountantOrJuniorRoles);
+                if (authority.Corporation.Id != corporationId) throw BillAccessDenied();
                 IReadOnlyList<PyValue> bills = _callbacks.GetCorporationBillsReceivableAsync is { } readReceivable
                     ? await readReceivable(corporationId, call.Cancellation)
                     : (await officeStore.BillsForCreditorAsync(corporationId, stationOwnerOf, call.Cancellation))
@@ -99,6 +101,8 @@ public sealed class BillMgrService(
     {
         var corporationId = await CurrentCorporationIdAsync(call);
         if (corporationId <= 0) return new PyList([]);
+        var authority = await RequireAuthorityAsync(call, AccountantOrJuniorRoles);
+        if (authority.Corporation.Id != corporationId) throw BillAccessDenied();
         if (_callbacks.GetCorporationBillsAsync is { } readBills)
             return Py.List((await readBills(corporationId, call.Cancellation)).ToArray());
         var bills = (await officeStore.BillsForCorporationAsync(corporationId, call.Cancellation)).Select(WireBill)
@@ -121,8 +125,13 @@ public sealed class BillMgrService(
         var allowedOwnerIds = await AutomaticPayOwnerIdsAsync(authority, call.Cancellation);
         var submitted = ParseSettings(call.Arg(0));
         if (submitted.Keys.Any(ownerId => !allowedOwnerIds.Contains(ownerId)))
-            throw new CorporationError("CORPORATION_ACCESS_DENIED");
-        await officeStore.SetAutomaticPaySettingsAsync(submitted, call.Cancellation);
+            throw BillAccessDenied();
+        if (submitted.Values.Any(settings => !CorporationRoles.CanTakeWalletDivision(authority.Roles, settings.DivisionId)))
+            throw BillAccessDenied();
+        var actorId = call.Session.CharacterId.GetValueOrDefault();
+        await officeStore.SetAutomaticPaySettingsAsync(submitted, call.Cancellation,
+            (connection, transaction, token) => RequireLockedBillAccessAsync(connection, transaction, actorId,
+                authority.Corporation.Id, submitted.Values.Select(settings => settings.DivisionId).ToArray(), submitted.Keys.ToArray(), token));
         return PyNone.Instance;
     }
 
@@ -131,7 +140,12 @@ public sealed class BillMgrService(
           var authority = await RequireAuthorityAsync(call, CorporationRoles.Accountant);
           var billId = PositiveId(call.Arg(0));
           var accountKey = NormalizeWalletKey(call.Kwarg("fromAccountKey") ?? call.Arg(1));
+          if (!CorporationRoles.CanTakeWalletDivision(authority.Roles, accountKey))
+              throw BillAccessDenied();
           var paidAtMs = nowUnixMs();
+          var actorId = call.Session.CharacterId.GetValueOrDefault();
+          Task Authorize(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction, CancellationToken token) =>
+              RequireLockedBillAccessAsync(connection, transaction, actorId, authority.Corporation.Id, [accountKey], [authority.Corporation.Id], token);
           IReadOnlyList<WalletBalanceChange>? officeRentChanges = null;
           var paid = await officeStore.PayBillAsync(
               billId,
@@ -145,13 +159,17 @@ public sealed class BillMgrService(
                   officeRentChanges = await OfficeRentSettlement.SettleAsync(wallets, connection, transaction, bill,
                       new WalletAccount(authority.Corporation.Id, accountKey), creditorId.Value, paidAtMs, call.Cancellation);
               },
-              call.Cancellation);
+              call.Cancellation, Authorize);
           if (!paid)
-              paid = await corporations.PayCorporationBillAsync(billId,authority.Corporation.Id,
-                  call.Session.CharacterId.GetValueOrDefault(),accountKey,paidAtMs,call.Cancellation);
-          if (!paid && _callbacks.PayCorporationBillAsync is { } payOtherBill)
-              paid = await payOtherBill(billId, authority.Corporation.Id,
-                  call.Session.CharacterId.GetValueOrDefault(), accountKey, call.Cancellation);
+          {
+              Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? payOther =
+                  _callbacks.PayCorporationBillAsync is { } callback
+                      ? (connection, transaction, token) => callback(connection, transaction, billId,
+                          authority.Corporation.Id, actorId, accountKey, token).AsTask()
+                      : null;
+              paid = await corporations.PayCorporationBillAsync(billId, authority.Corporation.Id,
+                  actorId, accountKey, paidAtMs, call.Cancellation, Authorize, payOther);
+          }
           if (!paid) throw new CorporationError("BILL_NOT_PAYABLE");
           if (officeRentChanges is not null)
               foreach (var change in officeRentChanges)
@@ -187,11 +205,11 @@ public sealed class BillMgrService(
     {
         var actorId = call.Session.CharacterId.GetValueOrDefault();
         var corporationId = SessionCorporationId(call.Session);
-        if (actorId <= 0 || corporationId <= 0) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+        if (actorId <= 0 || corporationId <= 0) throw BillAccessDenied();
         var corporation = await corporations.GetAsync(corporationId, call.Cancellation);
         var member = await corporations.MemberAsync(actorId, call.Cancellation);
         if (corporation is null || corporation.IsNpc || member?.CorporationId != corporationId)
-            throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            throw BillAccessDenied();
         var titles = await corporations.TitlesAsync(corporationId, call.Cancellation);
         var roles = CorporationRoles.Session(
             corporation,
@@ -199,9 +217,21 @@ public sealed class BillMgrService(
             call.Session.GetInt("stationid"),
             titles);
         if ((roles.AtAll & requiredRoles) == 0)
-            throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            throw BillAccessDenied();
         return new CorporationAuthority(corporation, roles);
     }
+
+    private async Task RequireLockedBillAccessAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction transaction,
+        long actorId, long corporationId, IReadOnlyCollection<int> accountKeys, IReadOnlyCollection<long> ownerIds,
+        CancellationToken cancellationToken)
+    {
+        if (!await corporations.HasBillWalletAccessAsync(connection, transaction, actorId, corporationId,
+                accountKeys, ownerIds, cancellationToken))
+            throw BillAccessDenied();
+    }
+
+    private static Exception BillAccessDenied() => MachoErrors.ThrowUserError("CrpAccessDenied",
+        ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Wallet/WalletWindow/AccessRestricted"))));
 
     internal PyValue WireBill(CorporationOfficeRentBill bill) => Py.KeyVal(
         ("billID", Py.Number(bill.BillId)),
@@ -253,8 +283,8 @@ public sealed class BillMgrService(
                 var key = KeyText(rawKey);
                 if (key == "divisionID")
                 {
-                    if (TryIntegral(rawValue, out var parsedDivision) && parsedDivision is >= 1000 and <= 1006)
-                        divisionId = (int)parsedDivision;
+                    divisionId = TryIntegral(rawValue, out var parsedDivision) && parsedDivision is >= 1000 and <= 1006
+                        ? (int)parsedDivision : 0;
                     continue;
                 }
                 if (int.TryParse(key, NumberStyles.Integer, CultureInfo.InvariantCulture, out var billTypeId))
@@ -314,8 +344,8 @@ public sealed class BillMgrService(
 
     private static int NormalizeWalletKey(PyValue value)
     {
-        var key = TryIntegral(value, out var parsed) ? parsed : 1000;
-        return key is >= 1000 and <= 1006 ? (int)key : 1000;
+        if (value is PyNone) return 1000;
+        return TryIntegral(value, out var key) && key is >= 1000 and <= 1006 ? (int)key : 0;
     }
 
     private static long SessionCorporationId(ClientSession session)

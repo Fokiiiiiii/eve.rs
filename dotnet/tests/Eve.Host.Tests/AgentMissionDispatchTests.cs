@@ -522,7 +522,7 @@ public sealed class AgentMissionDispatchTests
             using var walletAnnouncer = new WalletAnnouncer(wallets, sessions);
             var research = new PersistenceAgentResearch(source, projects, wallets, items, new ItemTypeCatalog(new SdeReader(source)),
                 sessions, new Dictionary<long, IReadOnlyList<AgentResearchField>> { [Agent] = [new(skill, datacore, "Datacore")] },
-                Start.ToUnixTimeMilliseconds);
+                Start.ToUnixTimeMilliseconds, (_, _) => ValueTask.FromResult(30d));
             var purchase = await research.BuyDatacoresAsync(Pilot, Agent, skill, 1, station, default);
 
             Assert.Equal(new AgentDatacorePurchase(AgentDatacoreRefusal.None, 1), purchase);
@@ -530,7 +530,9 @@ public sealed class AgentMissionDispatchTests
             Assert.Equal(expectedBalance, (await balanceStore.GetAsync(Pilot))!.Isk);
             var delivered = Assert.Single(await items.InLocationAsync(station, Pilot));
             Assert.Equal((datacore, 1L), (delivered.TypeId, delivered.Quantity));
-            Assert.Equal((double)ResearchRules.DatacoreResearchPoints, (await projects.ReadAsync(Pilot, Agent))!.RemainderPoints);
+            var updatedProject = Assert.IsType<ResearchProject>(await projects.ReadAsync(Pilot, Agent));
+            Assert.Equal((double)ResearchRules.DatacoreResearchPoints, updatedProject.RemainderPoints);
+            Assert.Equal(30, updatedProject.PointsPerDay);
             Assert.Equal(["OnItemChange", "OnDatacoreBought"], sink.Packets.Select(NotificationName));
             Assert.Equal(Py.Tuple(new PyInt(Pilot), new PyInt(Agent), new PyReal((double)expectedBalance)),
                 NotificationArguments(sink.Packets[1]));

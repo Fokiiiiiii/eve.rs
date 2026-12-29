@@ -356,6 +356,8 @@ public static SkillAugmentationReader CreateAugmentationReader(
         long characterId, Eve.Inventory.Item candidate, Eve.Dogma.TypeDef candidateType, long? stationId, long? shipId, CancellationToken cancellationToken)
     {
         var owner = await characters.GetAsync(characterId, cancellationToken);
+        if (owner is not null)
+            await ReconcileTrainingSlotsAsync(owner.AccountId, cancellationToken);
         TrainingUpdate? rebased = null;
         var activation = await store.InTransactionAsync(async (connection, transaction, ct) =>
         {
@@ -433,6 +435,10 @@ public static SkillAugmentationReader CreateAugmentationReader(
         }
         return (activation.Changes, rebased);
     }
+
+    private Task ReconcileTrainingSlotsAsync(long accountId, CancellationToken cancellationToken) =>
+        accountId > 0 && training.ReconcileTrainingSlotsAsync is { } reconcile
+            ? reconcile(accountId, training.Now, cancellationToken) : Task.CompletedTask;
 
     private static long AccountOf(ServiceCall call) => call.Session.UserId ?? 0;
 

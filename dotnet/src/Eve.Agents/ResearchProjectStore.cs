@@ -49,7 +49,7 @@ public sealed class ResearchProjectStore
 
     /// <summary>The points a project holds at a moment: the banked remainder and the rate since the start.</summary>
     public static double AccruedPoints(ResearchProject project, DateTimeOffset now) =>
-        project.RemainderPoints + project.PointsPerDay * (now - project.StartedAt).TotalMilliseconds / MillisecondsPerDay;
+        project.RemainderPoints + project.PointsPerDay * Math.Max(0, (now - project.StartedAt).TotalMilliseconds) / MillisecondsPerDay;
 
     public async Task<ResearchProject?> ReadAsync(long characterId, long agentId, CancellationToken cancellationToken = default)
     {
@@ -140,13 +140,14 @@ public sealed class ResearchProjectStore
     public async Task RebaseAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ResearchProject project, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(
-            $"UPDATE {_schema}.research_projects SET started_at_ms = $3, remainder_points = $4 WHERE character_id = $1 AND agent_id = $2",
+            $"UPDATE {_schema}.research_projects SET started_at_ms = GREATEST(started_at_ms, $3), remainder_points = $4, points_per_day = $5 WHERE character_id = $1 AND agent_id = $2",
             connection, transaction)
         {
             Parameters =
             {
                 new() { Value = project.CharacterId }, new() { Value = project.AgentId },
                 new() { Value = project.StartedAt.ToUnixTimeMilliseconds() }, new() { Value = project.RemainderPoints },
+                new() { Value = project.PointsPerDay },
             },
         };
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) throw new InvalidOperationException("the research project is missing");

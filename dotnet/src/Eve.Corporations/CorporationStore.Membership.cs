@@ -35,6 +35,29 @@ public sealed partial class CorporationStore
         return (CorporationRoles.Session(corporation, member, character.StationId, titles).AtAll & role) != 0;
     }
 
+    public async Task<bool> HasBillWalletAccessAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long corporationId, IReadOnlyCollection<int> accountKeys, IReadOnlyCollection<long> ownerIds,
+        CancellationToken cancellationToken)
+    {
+        var allianceIds = ownerIds.Where(owner => owner != corporationId).Distinct().ToArray();
+        if (allianceIds.Length > 1) return false;
+        var alliance = allianceIds.Length == 0 ? null :
+            await AllianceAsync(connection, transaction, allianceIds[0], true, cancellationToken);
+        var corporation = await GetAsync(connection, transaction, corporationId, true, cancellationToken);
+        var character = await _characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken);
+        var member = await MemberAsync(connection, transaction, characterId, cancellationToken, locked: true);
+        if (corporation is null || corporation.IsNpc || corporation.Deleted || character?.CorporationId != corporationId ||
+            member?.CorporationId != corporationId)
+            return false;
+        var roles = CorporationRoles.Session(corporation, member, character.StationId,
+            await TitlesAsync(connection, transaction, corporationId, cancellationToken));
+        if ((roles.AtAll & CorporationRoles.Accountant) == 0 ||
+            accountKeys.Any(key => !CorporationRoles.CanTakeWalletDivision(roles, key)))
+            return false;
+        return allianceIds.Length == 0 ||
+            corporation.AllianceId == allianceIds[0] && alliance is { Deleted: false } && alliance.ActiveExecutorId == corporationId;
+    }
+
     /// <summary>Live member mail recipients captured with the corporation and membership rows locked in the caller's transaction.</summary>
     public async Task<IReadOnlyList<long>> ActiveMemberCharacterIdsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long corporationId, CancellationToken cancellationToken = default)

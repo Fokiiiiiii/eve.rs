@@ -547,7 +547,8 @@ impl WorldIndex {
                         region_id: info.region_id,
                         faction_id: info.faction_id,
                         security: info.security,
-                        bodies,
+                        // The static world outlives individual scenes; do not retain growth slack from assembly.
+                        bodies: bodies.into_boxed_slice().into_vec(),
                     }),
                 )
             })
@@ -596,9 +597,73 @@ mod tests {
     }
 
     #[test]
+    fn static_system_bodies_keep_wire_order_without_retaining_growth_slack() {
+        let directory = std::env::temp_dir().join(format!("eve-world-body-storage-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let populated = 30_000_001;
+        let empty = 30_000_002;
+        let tables = [
+            ("npcStations", vec![90, 80]),
+            ("mapPlanets", vec![41, 30]),
+            ("mapMoons", vec![50, 42, 34]),
+            ("mapAsteroidBelts", vec![40]),
+            ("mapStars", vec![12]),
+            ("mapStargates", vec![81, 61]),
+        ];
+        for (table, ids) in &tables {
+            let rows: String = ids
+                .iter()
+                .map(|id| {
+                    let row = serde_json::json!({"_key": id, "solarSystemID": populated});
+                    format!("{row}\n")
+                })
+                .collect();
+            std::fs::write(directory.join(format!("{table}.jsonl")), rows).unwrap();
+        }
+        let index = WorldIndex {
+            types: HashMap::new(),
+            category_of_group: HashMap::new(),
+            systems: [populated, empty]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        SystemInfo {
+                            name: format!("Synthetic {id}"),
+                            position: Vec3::ZERO,
+                            constellation_id: 1,
+                            region_id: 2,
+                            faction_id: None,
+                            security: 0.0,
+                        },
+                    )
+                })
+                .collect(),
+            corporations: HashMap::new(),
+            operations: HashMap::new(),
+        };
+        let systems = index.load_systems(&Sde::open(directory.as_path()));
+        for (table, _) in tables {
+            std::fs::remove_file(directory.join(format!("{table}.jsonl"))).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+        let systems = systems.unwrap();
+        let bodies = &systems[&populated].bodies;
+        // Station IDs first, then all celestial IDs, then gate IDs, even across table boundaries.
+        assert_eq!(
+            bodies.iter().map(|body| body.id).collect::<Vec<_>>(),
+            [80, 90, 12, 30, 34, 40, 41, 42, 50, 61, 81]
+        );
+        assert_eq!(bodies.len(), bodies.capacity());
+        assert!(systems[&empty].bodies.is_empty());
+        assert_eq!(systems[&empty].bodies.capacity(), 0);
+    }
+
+    #[test]
     fn systems_can_be_opened_after_the_static_body_files_are_removed() {
         let (world, _) = load_fixture("index", "", "", "");
         for (system_id, star_id, radius) in [(30_000_001, 11, 10.0), (30_000_002, 22, 20.0)] {
+            assert_eq!(world.shared_system(system_id).unwrap().bodies.capacity(), 1);
             let system = world.system(system_id).unwrap();
             assert_eq!(system.bodies.len(), 1);
             let star = &system.bodies[0];

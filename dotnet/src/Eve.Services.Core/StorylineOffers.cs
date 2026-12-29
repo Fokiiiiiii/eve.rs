@@ -20,9 +20,17 @@ public sealed partial class StorylineOffers(AgentMissionStore store, StorylineCo
 
     public async Task<AgentMissionContent?> PickAsync(AgentMissionAgentData agent, long characterId, CancellationToken cancellationToken = default)
     {
-        if (!IsStorylineAgent(agent) || await DueAsync(agent, characterId, cancellationToken) is null) return null;
+        if (!IsStorylineAgent(agent) || await DueAsync(agent, characterId, cancellationToken) is not { } due) return null;
+        return await PickForLevelAsync(agent, characterId, due.Level, cancellationToken);
+    }
+
+    public async Task<AgentMissionContent?> PickForLevelAsync(AgentMissionAgentData agent, long characterId, long level,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsStorylineAgent(agent) || !factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) || faction <= 0)
+            return null;
         var completed = (await store.ReadCompletedAsync(characterId, cancellationToken)).Select(item => item.MissionId).ToHashSet();
-        var mission = PickTrade(_pool, completed);
+        var mission = PickTradeForLevel(_pool, completed, catalog, faction, level);
         if (mission is null) return null;
         return new AgentMissionContent(mission.MissionId, mission.NameId, mission.NameEn, agent.MissionKind, agent.ImportantMission,
             mission.ExpirationMinutes);
@@ -57,18 +65,31 @@ public sealed partial class StorylineOffers(AgentMissionStore store, StorylineCo
         return pool;
     }
 
-    internal static MissionStatic? PickTrade(IReadOnlyList<(MissionStatic Mission, long? Previous)> pool, IReadOnlySet<long> completed) =>
+    internal static MissionStatic? PickTrade(IReadOnlyList<(MissionStatic Mission, long? Previous)> pool, IReadOnlySet<long> completed,
+        Func<MissionStatic, bool>? eligible = null) =>
         pool.FirstOrDefault(entry => !completed.Contains(entry.Mission.MissionId) &&
+            (eligible is null || eligible(entry.Mission)) &&
             (entry.Previous is not { } previous || completed.Contains(previous))).Mission;
 
+
+    internal static MissionStatic? PickTradeForLevel(IReadOnlyList<(MissionStatic Mission, long? Previous)> pool,
+        IReadOnlySet<long> completed, MissionStaticCatalog catalog, long faction, long level)
+    {
+        bool Eligible(MissionStatic candidate) => catalog.Level(candidate.MissionId).Level == level &&
+            (candidate.FactionId is not > 0 || candidate.FactionId == faction);
+        return PickTrade(pool, completed, Eligible) ?? PickTrade(pool, new HashSet<long>(), Eligible);
+    }
 
     public async Task MarkAcceptedAsync(AgentMissionAgentData agent, long characterId, CancellationToken cancellationToken = default)
     {
         if (!IsStorylineAgent(agent)) return;
         var record = await store.ReadAsync(characterId, agent.AgentId, cancellationToken);
         if (record is null || record.State != AgentMissionState.Accepted || !isTrade(record.Content.MissionId)) return;
-        if (await DueAsync(agent, characterId, cancellationToken) is not { } due) return;
-        await counters.MarkOfferedAsync(characterId, due.FactionId, due.Level, cancellationToken);
+        if (!factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) ||
+            catalog.Level(record.Content.MissionId).Level is not { } level) return;
+        var (completed, offered) = await counters.ReadAsync(characterId, faction, level, cancellationToken);
+        if (StorylineCounters.PendingOffers(completed, offered) > 0)
+            await counters.MarkOfferedAsync(characterId, faction, level, cancellationToken);
     }
 
     /// <summary>Consumes a due storyline offer in the accepted-mission event transaction.</summary>
@@ -77,8 +98,9 @@ public sealed partial class StorylineOffers(AgentMissionStore store, StorylineCo
         NpgsqlConnection connection, NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
         if (acceptance.Action != "accepted" || !IsStorylineAgent(agent) || !isTrade(acceptance.MissionId) ||
-            !factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) || faction <= 0) return;
-        await counters.MarkOneDueOfferAsync(connection, transaction, acceptance.CharacterId, faction,
+            !factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) || faction <= 0 ||
+            catalog.Level(acceptance.MissionId).Level is not { } level) return;
+        await counters.MarkOneDueOfferAsync(connection, transaction, acceptance.CharacterId, faction, level,
             acceptance.Reference, cancellationToken);
     }
 
@@ -87,8 +109,9 @@ public sealed partial class StorylineOffers(AgentMissionStore store, StorylineCo
         AgentMissionAgentData agent, AgentMissionChange acceptance, CancellationToken cancellationToken = default)
     {
         if (acceptance.Action != "accepted" || !IsStorylineAgent(agent) || !isTrade(acceptance.MissionId) ||
-            !factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) || faction <= 0) return;
-        await counters.MarkOneDueOfferAsync(acceptance.CharacterId, faction, acceptance.Reference, cancellationToken);
+            !factionOfCorporation.TryGetValue(agent.CorporationId, out var faction) || faction <= 0 ||
+            catalog.Level(acceptance.MissionId).Level is not { } level) return;
+        await counters.MarkOneDueOfferAsync(acceptance.CharacterId, faction, level, acceptance.Reference, cancellationToken);
     }
 
 

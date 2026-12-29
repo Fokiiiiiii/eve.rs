@@ -225,7 +225,10 @@ public sealed partial class SpaceSessions
         double? ScannedCharge = null,
         long GuardTarget = 0,
         SimSpawn? WeatherBaseline = null,
-        int WeatherId = 0);
+        int WeatherId = 0)
+    {
+        public long GuestSiteId { get; init; }
+    }
 
     private readonly ConcurrentDictionary<long, NpcShip> _npcShips = new();
 
@@ -341,14 +344,30 @@ public sealed partial class SpaceSessions
         {
             if (AbyssalNpcDestroyedAsync is { } record)
             {
-                await record(new AbyssalNpcDestroyedNotice(
+                var notice = new AbyssalNpcDestroyedNotice(
                     abyssal.InstanceId,
                     abyssal.ContentId,
                     npc.SolarSystemId,
                     abyssal.RoomIndex,
                     destroyed.ShipId,
                     npc.TypeId,
-                    destroyed.KillerShipId), CancellationToken.None).ConfigureAwait(false);
+                    destroyed.KillerShipId);
+                var delayMs = 100;
+                var stop = _npcDeathRetries?.Token ?? new CancellationToken(canceled: true);
+                while (true)
+                {
+                    try
+                    {
+                        await record(notice, stop).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (Exception error) when (!stop.IsCancellationRequested && error is NpgsqlException { IsTransient: true } or TimeoutException)
+                    {
+                        _log?.Invoke($"Retrying Abyssal NPC death {notice.EntityId} after a database failure: {error.Message}");
+                        await Task.Delay(delayMs, stop).ConfigureAwait(false);
+                        delayMs = Math.Min(5_000, delayMs * 2);
+                    }
+                }
             }
             else
             {
@@ -362,6 +381,7 @@ public sealed partial class SpaceSessions
         var death = new NpcDeath(kill, npc.SiteId, destroyed, now, attackers, damageTaken)
         {
             OnGrid = NpcDeathSettlingAsync is null ? null : GridPilots(destroyed.OnGridCharacterIds, npc.SolarSystemId),
+            GuestSiteId = npc.GuestSiteId,
         };
         async Task<NpcDeath> CaptureSharersAsync(CancellationToken token) =>
             profile.Bounty > 0 && profile.BountyPayoutMultiplier > 0
@@ -385,6 +405,7 @@ public sealed partial class SpaceSessions
         IReadOnlyList<ShipKillmailAttacker> Attackers, double DamageTaken, long[]? BountySharers = null)
     {
         public IReadOnlyList<NpcGridPilot>? OnGrid { get; init; }
+        public long GuestSiteId { get; init; }
     }
     private sealed record PochvenWreckDeath(SimDestroyed Destroyed, long KillerCharacterId,
         IReadOnlyList<ShipKillmailAttacker> Attackers, double DamageTaken);
@@ -491,7 +512,7 @@ public sealed partial class SpaceSessions
                 death.OnGrid ?? []), token);
         await context.PublishAsync("npc.killed", new { characterId = kill.FinalBlowCharacterId, typeId = kill.NpcTypeId,
             profile = profile.Id, solarSystemId = kill.SolarSystemId, shipId = kill.ShipId, site = death.SiteId == 0 ? (long?)null : death.SiteId,
-            bounty = profile.Bounty },
+            guestSite = death.GuestSiteId == 0 ? (long?)null : death.GuestSiteId, bounty = profile.Bounty },
             $"system:{kill.SolarSystemId}", token);
         context.AfterCommit(_ => { NotifyKill(); return Task.CompletedTask; });
     }
@@ -824,7 +845,8 @@ public sealed partial class SpaceSessions
         bool allowUnpilotedScene = false,
         IReadOnlyList<long>? reservedShipIds = null,
         string? behavior = null,
-        Func<Task>? onFirstAttack = null)
+        Func<Task>? onFirstAttack = null,
+        long guestSiteId = 0)
     {
         var composition = new List<(string Name, int Count)>();
         var unarmed = 0;
@@ -870,7 +892,8 @@ public sealed partial class SpaceSessions
                     34495 or 37473 or 86498 => "wormhole drifter",
                     _ => NpcBehavior,
                 }), identity);
-            var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId);
+            var npc = new NpcShip(profile, type.TypeId, anchor.SolarSystemId, anchor.BeltId, anchor.Group, anchor.SiteId)
+                { GuestSiteId = guestSiteId };
             if (_homefrontFields.TryGetValue(anchor.SolarSystemId, out var field) && anchor.ShipId == 0
                 && profile.Id.StartsWith("parity_homefront_operations_", StringComparison.Ordinal)
                 && Homefront.HomefrontRules.WithinField(field.Center, place))

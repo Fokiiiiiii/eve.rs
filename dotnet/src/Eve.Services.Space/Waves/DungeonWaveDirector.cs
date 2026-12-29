@@ -52,6 +52,7 @@ public sealed record DungeonInstanceData(long DungeonID, int SolarSystemId, doub
     public DungeonDesign? Design { get; init; }
     public long? Revision { get; init; }
     public string? ModId { get; init; }
+    public bool UsesMissionDelivery { get; init; }
     public long? EditorSession { get; init; }
     public long? EditorShip { get; init; }
 }
@@ -218,13 +219,16 @@ public sealed partial class DungeonWaveDirector
         await _scheduler.EnsureRecurringAsync(SweepJob, "sweep", Sweep);
     }
 
+    public const string MissionDeliveryObjective = "mission-container-delivery";
+
     /// <summary>
     /// Starts a dungeon for a pilot who is in space in the system: its waves are checked first (a wave the planner refuses, or a spawn query that names no pool or profile of the
     /// authority, refuses the whole dungeon, and nothing is started), then the instance is made in one transaction.
     /// </summary>
     public async Task<DungeonStart> StartAsync(long characterId, int solarSystemId, double[] origin, long dungeonID, CancellationToken cancellationToken = default,
         string? missionKey = null, Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task<bool>>? bindMission = null, TimeSpan? lifetime = null,
-        long? editorRoomId = null, long? revision = null, long? editorSession = null, long? editorShip = null)
+        long? editorRoomId = null, long? revision = null, long? editorSession = null, long? editorShip = null,
+        bool? deliveryBeforeCombat = null)
     {
         var saved = await ReadDesignAsync(dungeonID, revision, cancellationToken);
         var authored = saved?.Design.Build(Installed(dungeonID));
@@ -252,12 +256,19 @@ public sealed partial class DungeonWaveDirector
         }) with
         {
             MissionKey = missionKey, StartedBy = editorRoomId is null ? null : "levelEditor",
+            UsesMissionDelivery = deliveryBeforeCombat.HasValue,
         };
         if (missionKey is not null)
             data = await WithAuthoredMissionSpawnsAsync(data, cancellationToken);
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        StartResult started = await _content.StartSnapshotAsync(connection, transaction, Definition(plan!), characterId, data, editorRoomId is null
+        var definition = Definition(plan!);
+        if (deliveryBeforeCombat is { } first)
+        {
+            var delivery = new ObjectiveDef(MissionDeliveryObjective, "manual");
+            definition = definition with { Objectives = first ? [delivery, .. definition.Objectives] : [.. definition.Objectives, delivery] };
+        }
+        StartResult started = await _content.StartSnapshotAsync(connection, transaction, definition, characterId, data, editorRoomId is null
             ? $"dungeon:{characterId}:{dungeonID}" : $"levelEditor:{characterId}",
             (long)(lifetime ?? Lifetime).TotalMilliseconds, cancellationToken);
         if (started.Created && bindMission is not null && !await bindMission(connection, transaction, started.Id, cancellationToken))
@@ -355,8 +366,11 @@ public sealed partial class DungeonWaveDirector
     /// <summary>The radius of each gate type, from the SDE (type id to metres): the gates of a type not here are not placed.</summary>
     public IReadOnlyDictionary<long, double> GateRadii { get; set; } = new Dictionary<long, double>();
 
+    public DungeonLayout? LayoutOf(DungeonInstanceData data) =>
+        Snapshot(data) is { } dungeon ? DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii) : null;
+
     /// <summary>
-    /// The active dungeons: a mission pocket (its origin is 20 km ahead of the pilot) or an incursion site. Each is a deadspace pocket in the scene at its origin
+    /// The active dungeons: a mission pocket (its origin is 20 km ahead of the pilot) or an incursion site. Each is a deadspace pocket in the scene at its origin.
     /// </summary>
     public async Task<IReadOnlyList<DungeonPocket>> ActivePocketsAsync(CancellationToken cancellationToken = default)
     {
@@ -368,7 +382,7 @@ public sealed partial class DungeonWaveDirector
             if (instance.Data<DungeonInstanceData>() is { } data)
             {
                 var dungeon = Snapshot(data);
-                var layout = dungeon is null ? null : Eve.Dungeons.DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii);
+                var layout = dungeon is null ? null : DungeonRoomLayout.Build(dungeon, data.Origin, GateRadii);
                 pockets.Add(new DungeonPocket(instance.Id, data.SolarSystemId, data.Origin, layout, dungeon?.ArchetypeID,
                     instance.Owner, data.DungeonID, dungeon?.EntryObjectTypeID, data.Design?.Objects));
             }
@@ -783,7 +797,7 @@ public sealed partial class DungeonWaveDirector
                 }
                 continue;
             }
-            if (_spawner.IsPilotInSystem(instance.Owner, data.SolarSystemId))
+            if (data.UsesMissionDelivery || _spawner.IsPilotInSystem(instance.Owner, data.SolarSystemId))
             {
                 _absentSince.TryRemove(instance.Id, out _);
                 continue;

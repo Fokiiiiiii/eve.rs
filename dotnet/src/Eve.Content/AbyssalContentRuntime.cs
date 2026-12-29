@@ -874,7 +874,8 @@ public sealed class AbyssalContentRuntime
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         AbyssalParticipantDestructionSettlementRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool unentered = false)
     {
         var instance = await RequireInstanceAsync(connection, transaction, request.InstanceId, cancellationToken);
         var data = DataOf(instance);
@@ -903,12 +904,19 @@ public sealed class AbyssalContentRuntime
             throw Rule(AbyssalRuleCode.InvalidRequest, "a returned participant cannot receive a death settlement");
         }
 
+        if (unentered && (instance.State != "expired" ||
+            participant.DeathSettlementCause != AbyssalDeathSettlementCause.RunExpired ||
+            participant.Status == AbyssalParticipantStatus.Destroyed || participant.CurrentRoomIndex != 1))
+            throw Rule(AbyssalRuleCode.InvalidRequest, "an unentered settlement requires a first-room timeout");
+
         var now = _scheduler.Now;
         var settled = participant with
         {
-            Status = AbyssalParticipantStatus.Destroyed,
+            Status = unentered ? AbyssalParticipantStatus.Returned : AbyssalParticipantStatus.Destroyed,
+            CurrentRoomIndex = unentered ? 0 : participant.CurrentRoomIndex,
             LastSeenAtMs = now,
-            DestroyedAtMs = participant.DestroyedAtMs ?? now,
+            DestroyedAtMs = unentered ? null : participant.DestroyedAtMs ?? now,
+            ReturnedAtMs = unentered ? now : participant.ReturnedAtMs,
             DeathSettlementReceiptAtMs = now,
             ContentFinishedAtMs = now,
         };
@@ -919,10 +927,12 @@ public sealed class AbyssalContentRuntime
         }
         instance = await RequireInstanceAsync(connection, transaction, instance.Id, cancellationToken);
 
-        var operation = "death-settlement:" + request.SettlementKey;
-        await PublishLocationExitedAsync(connection, transaction, instance.Id, data.ContentId, participant.CharacterId,
-            participant.CurrentRoomIndex, data.Plan.Rooms[RoomIndex(data, participant.CurrentRoomIndex)].EnvironmentProfileId,
-            operation, cancellationToken);
+        if (!unentered)
+        {
+            await PublishLocationExitedAsync(connection, transaction, instance.Id, data.ContentId, participant.CharacterId,
+                participant.CurrentRoomIndex, data.Plan.Rooms[RoomIndex(data, participant.CurrentRoomIndex)].EnvironmentProfileId,
+                "death-settlement:" + request.SettlementKey, cancellationToken);
+        }
         await PublishAsync(connection, transaction, ParticipantContentFinishedTopic,
             new AbyssalParticipantContentFinishedEvent(instance.Id, data.ContentId, participant.CharacterId, data.Plan.VoidSpace is not null),
             Prefix(instance.Id) + "finished:" + participant.CharacterId.ToString(CultureInfo.InvariantCulture),

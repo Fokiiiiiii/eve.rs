@@ -27,13 +27,14 @@ public static class BasicKillOffers
         AgentMissionAgentData agent,
         IReadOnlyDictionary<long, DateTimeOffset> completedAt,
         DateTimeOffset now,
-        Func<long, bool> canStartDungeon)
+        Func<long, bool> canStartDungeon,
+        Func<int, int>? selectIndex = null)
     {
         if (!catalog.IsLoaded) return null;
         if (agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent || agent.MissionKind != "encounter") return null;
         if (agent.Level is < MinLevel or > MaxLevel) return null;
 
-        long? best = null;
+        var candidates = new List<long>();
         foreach (var mission in catalog.Missions)
         {
             if (mission.Kill?.DungeonId is not { } dungeonId) continue;
@@ -42,9 +43,11 @@ public static class BasicKillOffers
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
             if (!canStartDungeon(dungeonId)) continue;
             if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
-            best = best is null || mission.MissionId < best ? mission.MissionId : best;
+            candidates.Add(mission.MissionId);
         }
-        return best;
+        if (candidates.Count == 0) return null;
+        candidates.Sort();
+        return candidates[(selectIndex ?? Random.Shared.Next)(candidates.Count)];
     }
 
     /// <summary>
@@ -53,12 +56,12 @@ public static class BasicKillOffers
 
     /// </summary>
     public static long? PickMining(MissionStaticCatalog catalog, AgentMissionAgentData agent, IReadOnlyDictionary<long, DateTimeOffset> completedAt,
-        DateTimeOffset now, Func<long, bool> canStartDungeon, Func<long, bool> isMining)
+        DateTimeOffset now, Func<long, bool> canStartDungeon, Func<long, bool> isMining, Func<int, int>? selectIndex = null)
     {
         if (!catalog.IsLoaded || agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent || agent.MissionKind != "mining") return null;
         if (MissionCourierRules.JumpRange(agent.Level) is null) return null;
 
-        long? best = null;
+        var candidates = new List<long>();
         foreach (var mission in catalog.Missions)
         {
             if (mission.Kill?.DungeonId is not { } dungeonId || !isMining(mission.MissionId)) continue;
@@ -67,9 +70,11 @@ public static class BasicKillOffers
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
             if (!canStartDungeon(dungeonId)) continue;
             if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
-            best = best is null || mission.MissionId < best ? mission.MissionId : best;
+            candidates.Add(mission.MissionId);
         }
-        return best;
+        if (candidates.Count == 0) return null;
+        candidates.Sort();
+        return candidates[(selectIndex ?? Random.Shared.Next)(candidates.Count)];
     }
 
     /// <summary>
@@ -78,13 +83,13 @@ public static class BasicKillOffers
     /// (241 of the 1155 courier records carry one, levels 1 to 4); a level the destination rule does not state gets no offer.
     /// </summary>
     public static long? PickCourier(MissionStaticCatalog catalog, AgentMissionAgentData agent, IReadOnlyDictionary<long, DateTimeOffset> completedAt, DateTimeOffset now,
-        Func<long, bool>? canStart = null)
+        Func<long, bool>? canStart = null, Func<int, int>? selectIndex = null)
     {
         var canStartDungeon = canStart ?? (_ => true);
         if (!catalog.IsLoaded || agent.AgentTypeId != AgentMissionKindRules.TypeBasicAgent || agent.MissionKind != "courier") return null;
         if (MissionCourierRules.JumpRange(agent.Level) is null) return null;
 
-        long? best = null;
+        var candidates = new List<long>();
         foreach (var mission in catalog.Missions)
         {
             if (mission.Courier is null) continue;
@@ -92,9 +97,11 @@ public static class BasicKillOffers
             if (catalog.MissionAvailability(mission.MissionId).ArcId is not null) continue;
             if (completedAt.TryGetValue(mission.MissionId, out var at) && at + ReplayDelay > now) continue;
             if (catalog.Chains.IsContinuation(mission.MissionId, id => CanBeOffered(catalog, id, canStartDungeon))) continue;
-            best = best is null || mission.MissionId < best ? mission.MissionId : best;
+            candidates.Add(mission.MissionId);
         }
-        return best;
+        if (candidates.Count == 0) return null;
+        candidates.Sort();
+        return candidates[(selectIndex ?? Random.Shared.Next)(candidates.Count)];
     }
 
     /// <summary>

@@ -459,6 +459,26 @@ public sealed partial class SpaceSessions
         return null;
     }
 
+    public Task<string?> RestoreUncommittedAbyssalMoveAsync(string contentId, long instanceId, int spaceLocationId,
+        AbyssalParticipantData participant, CancellationToken cancellationToken)
+    {
+        var source = new SimSceneKey(spaceLocationId, instanceId, 1);
+        var pilot = _pilots.Values.FirstOrDefault(candidate => candidate.ShipId == participant.ShipId);
+        var wasMoved = pilot is not null
+            ? pilot.CharacterId == participant.CharacterId && pilot.SimulationScene == source &&
+                pilot.AbyssalContentId == contentId
+            : _abyssalOfflineResidents.TryGetValue(participant.ShipId, out var resident) &&
+                resident.CharacterId == participant.CharacterId && resident.Scene == source && resident.ContentId == contentId;
+        if (!wasMoved)
+            return Task.FromResult<string?>(null);
+
+        var origin = participant.Origin;
+        return MoveAbyssalParticipantAsync(contentId, participant.ShipId, source,
+            SimSceneKey.SolarSystem(checked((int)origin.SolarSystemId)),
+            [origin.ShipPosition.X, origin.ShipPosition.Y, origin.ShipPosition.Z],
+            [origin.ShipDirection.X, origin.ShipDirection.Y, origin.ShipDirection.Z], cancellationToken);
+    }
+
     private List<Func<CancellationToken, ValueTask>> ApplyAbyssalSessionHandoff(ClientSession session, SimSceneKey destination, Eve.Universe.SolarSystemInfo system)
     {
         var releases = DetachBoundObjects(session);

@@ -1,4 +1,6 @@
 //! The destiny stream's payloads: the state buffer, `AddBalls2`, `SetState`, and the actions a command is answered with.
+use std::borrow::Borrow;
+
 use eve_destiny::{BallEntity, BallError, encode_entity_ball_into};
 use eve_marshal::Value;
 
@@ -25,13 +27,27 @@ pub fn damage_state(state: &DamageState, now: i64) -> Value {
 /// A station always answers with the same recharge, whatever it is.
 pub(crate) const STATION_SHIELD_TAU_MS: f64 = 110_000.0;
 
-fn state_buffer(kind: u8, stamp: u32, balls: &[BallEntity]) -> Result<Value, BallError> {
+fn state_header(kind: u8, stamp: u32) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(5);
     bytes.push(kind);
     bytes.extend_from_slice(&stamp.to_le_bytes());
-    for ball in balls {
-        encode_entity_ball_into(ball, &mut bytes)?;
-    }
+    bytes
+}
+
+fn append_state_balls<B: Borrow<BallEntity>>(
+    bytes: &mut Vec<u8>,
+    balls: impl IntoIterator<Item = B>,
+) -> Result<(), BallError> {
+    balls.into_iter().try_for_each(|ball| encode_entity_ball_into(ball.borrow(), bytes))
+}
+
+fn state_buffer<B: Borrow<BallEntity>>(
+    kind: u8,
+    stamp: u32,
+    balls: impl IntoIterator<Item = B>,
+) -> Result<Value, BallError> {
+    let mut bytes = state_header(kind, stamp);
+    append_state_balls(&mut bytes, balls)?;
     Ok(Value::Buffer(bytes.into()))
 }
 
@@ -62,8 +78,7 @@ pub fn add_ship(stamp: u32, ship: &Ship, now: i64) -> Result<Value, BallError> {
 
 /// `AddBalls2` for several ships: the buffer with their balls, and their slim items with the damage state of each, in the order given.
 pub fn add_ships(stamp: u32, ships: &[&Ship], now: i64) -> Result<Value, BallError> {
-    let balls: Vec<BallEntity> = ships.iter().map(|ship| ship.ball()).collect();
-    let buffer = state_buffer(ADD_BALLS, stamp, &balls)?;
+    let buffer = state_buffer(ADD_BALLS, stamp, ships.iter().map(|ship| ship.ball()))?;
     let extras =
         ships.iter().map(|ship| tuple([ship_dict(ship), damage_state(&ship.health.state_at(now), now)]));
     Ok(action(stamp, "AddBalls2", [tuple([buffer, list(extras)])]))
@@ -460,16 +475,19 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     structure_health: &std::collections::BTreeMap<i64, crate::health::StructureHealth>,
     now: i64,
 ) -> Result<Value, BallError> {
-    let mut balls: Vec<BallEntity> = (0..system.bodies.len()).map(|i| rigid_ball(system, i)).collect();
-    balls.extend(ships.iter().map(|ship| {
+    // Construct each ball only as its bytes are appended, not a second
+    // full copy of the scene's ball geometry. Keep each source's order.
+    let mut ball_bytes = state_header(SET_STATE, stamp);
+    append_state_balls(&mut ball_bytes, (0..system.bodies.len()).map(|i| rigid_ball(system, i)))?;
+    append_state_balls(&mut ball_bytes, ships.iter().map(|ship| {
         let mut ball = ship.ball();
         if ship.spec.ship_id == ego.ship_id {
             ball.cloak_mode = f64::from(ego.cloak_mode);
         }
         ball
-    }));
-    balls.extend(wrecks.iter().map(|wreck| wreck.ball()));
-    balls.extend(asteroids.iter().map(|asteroid| asteroid.ball()));
+    }))?;
+    append_state_balls(&mut ball_bytes, wrecks.iter().map(|wreck| wreck.ball()))?;
+    append_state_balls(&mut ball_bytes, asteroids.iter().map(|asteroid| asteroid.ball()))?;
 
     let mut damage: Vec<(Value, Value)> = system
         .bodies
@@ -497,7 +515,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
 
     let state = key_val([
         ("stamp", id(i64::from(stamp))),
-        ("state", state_buffer(SET_STATE, stamp, &balls)?),
+        ("state", Value::Buffer(ball_bytes.into())),
         ("ego", id(ego.ship_id)),
         ("industryLevel", int(0)),
         ("researchLevel", int(0)),
@@ -554,4 +572,45 @@ pub(crate) fn cloak_ball(stamp: u32, ship_id: i64) -> Value {
 /// `UncloakBall` clears the owner's native cloaked flag.
 pub(crate) fn uncloak_ball(stamp: u32, ship_id: i64) -> Value {
     action(stamp, "UncloakBall", [id(ship_id)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eve_destiny::{IdRef, Kind, encode_entity_ball};
+
+    #[test]
+    fn state_buffer_streams_owned_and_borrowed_balls_in_input_order() {
+        let first = BallEntity { item_id: IdRef::Valid(1), kind: Kind::Station, ..Default::default() };
+        let second = BallEntity { item_id: IdRef::Valid(2), kind: Kind::Ship, ..Default::default() };
+        let third = BallEntity { item_id: IdRef::Valid(3), kind: Kind::Wreck, ..Default::default() };
+        let balls = [first, second, third];
+        let stamp = 42u32;
+
+        for count in 0..=balls.len() {
+            let mut expected = vec![SET_STATE];
+            expected.extend_from_slice(&stamp.to_le_bytes());
+            for ball in &balls[..count] {
+                expected.extend_from_slice(&encode_entity_ball(ball).unwrap());
+            }
+            let expected = Value::Buffer(expected.into());
+            assert_eq!(state_buffer(SET_STATE, stamp, &balls[..count]).unwrap(), expected);
+            assert_eq!(
+                state_buffer(SET_STATE, stamp, balls[..count].iter().cloned()).unwrap(),
+                expected,
+            );
+            let mut grouped = state_header(SET_STATE, stamp);
+            let split = count.min(1);
+            append_state_balls(&mut grouped, &balls[..split]).unwrap();
+            append_state_balls(&mut grouped, balls[split..count].iter().cloned()).unwrap();
+            assert_eq!(Value::Buffer(grouped.into()), expected);
+        }
+
+        let invalid = BallEntity { item_id: IdRef::Absent, kind: Kind::Ship, ..Default::default() };
+        let expected = encode_entity_ball(&invalid).unwrap_err();
+        assert_eq!(
+            state_buffer(SET_STATE, stamp, balls.into_iter().chain([invalid])),
+            Err(expected),
+        );
+    }
 }

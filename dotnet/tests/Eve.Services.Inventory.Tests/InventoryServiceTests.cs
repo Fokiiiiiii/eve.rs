@@ -74,8 +74,11 @@ internal sealed class Rig : IAsyncDisposable
             crystalDamage: async (itemIds, token) => (await Items.GetManyAsync(itemIds, token))
                 .ToDictionary(item => item.Id, Eve.Ships.CrystalDamageState.DamageOf))
         {
-            LockCorporationHangarTakeAsync = corporationHangarAccess is null ? null : async (_, _, character, corporation, station, flag, token) =>
-                await corporationHangarAccess(character, corporation, station, flag, CorporationHangarOperation.Take, token),
+            LockCorporationHangarTakeAsync = async (_, _, character, corporation, station, flag, token) =>
+                flag == ItemFlags.CapsuleerDeliveries
+                    ? capsuleerDeliveriesAccess is not null && await capsuleerDeliveriesAccess(character, corporation, token)
+                    : corporationHangarAccess is not null &&
+                        await corporationHangarAccess(character, corporation, station, flag, CorporationHangarOperation.Take, token),
         };
     }
 
@@ -1270,10 +1273,12 @@ public class InvBrokerTests
     [PgFact]
     public async Task MultiMerge_combines_cargo_stacks_on_the_active_ship_in_space()
     {
-        await using var rig = await Rig.CreateAsync();
-        var ship = await rig.AddAsync(Rig.Cockroach, Rig.Character, 30100032, singleton: true);
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
         var source = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 15);
         var destination = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship, flag: CharacterShips.CargoFlag, quantity: 20);
+        var undocked = await rig.Ships.UndockAsync(Rig.Character, expectedShipId: ship);
+        Assert.NotNull(undocked.Moved);
         var service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
             rig.Ships, rig.Statics, () => Rig.ClockMs, new FakeSpace());
         var session = Rig.Session(station: null);

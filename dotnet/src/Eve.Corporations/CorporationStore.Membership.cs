@@ -58,15 +58,29 @@ public sealed partial class CorporationStore
     public async Task<bool> HasHangarAccessAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         long characterId, long corporationId, long stationId, int divisionFlag, bool take, CancellationToken token = default)
     {
+        var roles = await LockInventoryMemberRolesAsync(connection, transaction, characterId, corporationId, token);
+        return CorporationRoles.HasHangarAccess(roles, stationId, divisionFlag, take);
+    }
+
+    public async Task<bool> HasCapsuleerDeliveriesTakeAccessAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long corporationId, long dockedLocation, CancellationToken token)
+    {
+        var roles = await LockInventoryMemberRolesAsync(connection, transaction, characterId, corporationId, token, dockedLocation);
+        return roles is not null && CorporationRoles.CanManageProjects(roles.CorpRole);
+    }
+
+    private async Task<SessionRoles?> LockInventoryMemberRolesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long corporationId, CancellationToken token, long? dockedLocation = null)
+    {
         var character = await _characters.LockAndGetAsync(connection, transaction, characterId, token);
         var corporation = await GetAsync(connection, transaction, corporationId, true, token);
         var member = await MemberAsync(connection, transaction, characterId, token, locked: true);
-        if (corporation is null || corporation.IsNpc || corporation.Deleted || character?.CorporationId != corporationId
-            || member?.CorporationId != corporationId)
-            return false;
-        var roles = CorporationRoles.Session(corporation, member, character.StationId,
+        if (corporation is not { IsNpc: false, Deleted: false } || character?.CorporationId != corporationId
+            || member?.CorporationId != corporationId
+            || dockedLocation is { } location && (character.StructureId ?? character.StationId) != location)
+            return null;
+        return CorporationRoles.Session(corporation, member, character.StationId,
             await TitlesAsync(connection, transaction, corporationId, token));
-        return CorporationRoles.HasHangarAccess(roles, stationId, divisionFlag, take);
     }
 
     public async Task<long?> MemberCorpRolesAsync(long corporationId, long actor, CancellationToken token = default)

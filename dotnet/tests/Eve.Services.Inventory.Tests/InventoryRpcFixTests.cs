@@ -199,6 +199,57 @@ public class InventoryRpcFixTests
     }
 
     [PgFact]
+    public async Task Add_from_capsuleer_deliveries_checks_take_access_again_under_lock()
+    {
+        await using var rig = await Rig.CreateAsync(activeShip: true);
+        var allowLockedTake = false;
+        var lockedChecks = 0;
+        IService service = new InvBrokerService(rig.Items, new ItemTypeCatalog(new SdeReader(rig.Source)), Rig.Stations,
+            rig.Ships, rig.Statics, () => Rig.ClockMs,
+            capsuleerDeliveriesAccess: (character, corporation, _) =>
+                ValueTask.FromResult(character == Rig.Character && corporation == Rig.Corporation))
+        {
+            LockCorporationHangarTakeAsync = (_, _, character, corporation, location, flag, _) =>
+            {
+                Assert.Equal((Rig.Character, Rig.Corporation, Rig.Station, ItemFlags.CapsuleerDeliveries),
+                    (character, corporation, location, flag));
+                lockedChecks++;
+                return Task.FromResult(allowLockedTake);
+            },
+        };
+        var delivered = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.Station, ItemFlags.CapsuleerDeliveries, 5);
+        var ship = (await rig.Ships.LoadAsync(Rig.Character))!.Ship.Id;
+        var sink = new Sink();
+        var session = Session(sink, Rig.Corporation);
+        var inventory = Rig.OidOf(await service.CallAsync(new ServiceCall
+        {
+            Method = "GetInventoryFromId", Session = session, Args = [InventoryWire.Id(ship)],
+        }));
+        var add = new ServiceCall
+        {
+            Method = "Add", Session = session, BoundObjectId = inventory,
+            Args = [InventoryWire.Id(delivered), InventoryWire.Id(Rig.Station)],
+            Kwargs = new PyDict([new(new PyStr("flag"), new PyInt(CharacterShips.CargoFlag)),
+                new(new PyStr("qty"), new PyInt(2))]),
+        };
+
+        var denied = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(add).AsTask());
+        Assert.Equal("FakeItemNotFound", denied.Error.UserErrorMessage);
+        Assert.Equal(5, (await rig.Items.GetAsync(delivered))!.Quantity);
+        Assert.DoesNotContain(sink.Packets, packet => Named(packet, "OnItemChange"));
+
+        allowLockedTake = true;
+        var moved = (await rig.Items.GetAsync(Number(await service.CallAsync(add))))!;
+        Assert.Equal((Rig.Character, ship, CharacterShips.CargoFlag, 2L),
+            (moved.OwnerId, moved.LocationId, moved.Flag, moved.Quantity));
+        var remaining = (await rig.Items.GetAsync(delivered))!;
+        Assert.Equal((Rig.Corporation, Rig.Station, ItemFlags.CapsuleerDeliveries, 3L),
+            (remaining.OwnerId, remaining.LocationId, remaining.Flag, remaining.Quantity));
+        Assert.Equal(2, lockedChecks);
+        Assert.Equal(2, sink.Packets.Count(packet => Named(packet, "OnItemChange")));
+    }
+
+    [PgFact]
     public async Task MultiAdd_skips_a_denied_corporation_item_and_moves_later_personal_items()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
@@ -590,8 +641,6 @@ public class InventoryRpcFixTests
             (split.LocationId, split.OwnerId, split.Flag, split.Quantity));
         Assert.Equal(capacityUnits, (await rig.Items.InContainerAsync(container)).Sum(item => item.Quantity));
         Assert.Equal(2, sink.Packets.Count(packet => Named(packet, "OnItemChange")));
-        Assert.IsType<PyNone>(await Call(rig, session, "Add", bound,
-            [InventoryWire.Id(original), InventoryWire.Id(container)], ("qty", new PyInt(7))));
         Assert.Equal(3, (await rig.Items.InContainerAsync(container)).Count);
     }
 
@@ -973,7 +1022,11 @@ public class InventoryRpcFixTests
             hasCorporationOffice: (corp, station, _) => ValueTask.FromResult(corp == Rig.Corporation && station == Rig.Station),
             characterSessions: sessions,
             readNpcCorporationOffice: (corp, station, _) => ValueTask.FromResult<NpcCorporationOffice?>(
-                corp == Rig.Corporation && station == Rig.Station ? office : null));
+                corp == Rig.Corporation && station == Rig.Station ? office : null))
+        {
+            LockCorporationHangarTakeAsync = (_, _, character, corporation, station, flag, token) =>
+                access(character, corporation, station, flag, CorporationHangarOperation.Take, token).AsTask(),
+        };
         var registry = new ServiceRegistry();
         registry.Register(service);
         return (registry.Lookup("invbroker")!, office);

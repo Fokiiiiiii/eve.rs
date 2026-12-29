@@ -136,6 +136,26 @@ impl PythonRandom {
     }
 }
 
+/// A long-lived random stream that needs no state allocation until its first draw.
+/// Once started, its original generator is kept for the lifetime of the scene.
+#[derive(Debug, Clone)]
+pub(crate) struct LazyPythonRandom {
+    seed: u64,
+    state: Option<Box<PythonRandom>>,
+}
+
+impl LazyPythonRandom {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self { seed, state: None }
+    }
+
+    #[inline]
+    pub(crate) fn random(&mut self) -> f64 {
+        let seed = self.seed;
+        self.state.get_or_insert_with(|| Box::new(PythonRandom::new(seed))).random()
+    }
+}
+
 // ─── where a warp ends ──────────────────────────────────────────────────────
 
 fn is_asteroid_belt(body: &Body) -> bool {
@@ -369,6 +389,33 @@ mod tests {
             [random.random(), random.random(), random.random()],
             [0.6982988071690184, 0.43264158720392076, 0.08769548440226826]
         );
+    }
+
+    #[test]
+    fn lazy_scene_random_preserves_draws_and_clone_state() {
+        for seed in [0x5348_4f54, 1_099_511_640_121] {
+            let mut lazy = LazyPythonRandom::new(seed);
+            let mut untouched = lazy.clone();
+            assert!(lazy.state.is_none() && untouched.state.is_none());
+
+            let mut eager = PythonRandom::new(seed);
+            let first = eager.random().to_bits();
+            assert_eq!(lazy.random().to_bits(), first);
+            assert!(lazy.state.is_some() && untouched.state.is_none());
+            assert_eq!(untouched.random().to_bits(), first);
+
+            for _ in 0..400 {
+                let expected = eager.random().to_bits();
+                assert_eq!(lazy.random().to_bits(), expected);
+                assert_eq!(untouched.random().to_bits(), expected);
+            }
+            let mut fork = lazy.clone();
+            for _ in 0..800 {
+                let expected = eager.random().to_bits();
+                assert_eq!(lazy.random().to_bits(), expected);
+                assert_eq!(fork.random().to_bits(), expected);
+            }
+        }
     }
 
     #[test]

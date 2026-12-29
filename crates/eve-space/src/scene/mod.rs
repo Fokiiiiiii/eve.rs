@@ -67,7 +67,7 @@ use crate::ship::{Course, Ship, ShipSpec};
 
 use crate::targeting::{Targeting, UNDOCK_PROTECTION};
 
-use crate::warp::{self, PythonRandom};
+use crate::warp::{self, LazyPythonRandom, PythonRandom};
 
 use crate::wire::{filetime, id, int, real, text, tuple, vector};
 
@@ -1178,7 +1178,7 @@ pub struct Scene {
     /// How many entity groups have been made in this scene.
     pub(crate) group_sequence: u64,
     /// The dice a shot is rolled with (`crate::weapons`).
-    pub(crate) rng: PythonRandom,
+    pub(crate) rng: LazyPythonRandom,
     /// The offensive acts since the brains last looked (`crate::brains` tells the NPCs that were their targets).
     pub(crate) aggressions: Vec<crate::weapons::Aggression>,
     /// Security status losses waiting for sentry brains; bounded and retained only while the ship's Crimewatch timer is active.
@@ -1309,7 +1309,7 @@ impl Scene {
             target_sequence: 0,
             npc_sequence: 0,
             group_sequence: 0,
-            rng: PythonRandom::new(0x5348_4f54),
+            rng: LazyPythonRandom::new(0x5348_4f54),
             aggressions: Vec::new(),
             pending_security_status_losses: Vec::new(),
             pending_empire_sentry_offenses: Vec::new(),

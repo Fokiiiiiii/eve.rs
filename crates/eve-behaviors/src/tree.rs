@@ -374,7 +374,7 @@ impl Shared {
         let scope = Scope { scope_type: timer.address.scope_type, id: timer.scope_id };
         let now = self.now;
         if let Ok(board) = self.blackboards.get_blackboard(scope) {
-            let (message, observers) = board.send_message(&timer.address.name, now, Value::None);
+            let (message, observers) = board.send_message_for_dispatch(&timer.address.name, now, Value::None);
             for observer in observers {
                 self.pending.push(Delivery::Blackboard {
                     observer,
@@ -888,7 +888,7 @@ impl Cx<'_> {
     pub fn send_to_channel(&mut self, scope: Scope, name: &str, value: Value) {
         let now = self.shared.now;
         let sent = match self.shared.blackboards.get_blackboard(scope) {
-            Ok(board) => board.send_message(name, now, value),
+            Ok(board) => board.send_message_for_dispatch(name, now, value),
             Err(error) => {
                 self.raise(error.into());
                 return;

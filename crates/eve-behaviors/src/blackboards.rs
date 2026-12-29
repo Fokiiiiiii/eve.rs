@@ -194,14 +194,22 @@ impl MessageChannel {
         self.messages.clear();
     }
 
-    /// Keeps a message (newest first).
-    fn push(&mut self, time: i64, value: Value) -> MessageData {
+    /// Keeps a message (newest first), making a separate snapshot only when it must be returned.
+    fn push(&mut self, time: i64, value: Value, return_message: bool) -> Option<MessageData> {
         let message = MessageData { time, value };
-        self.messages.push_front(message.clone());
-        while self.messages.len() > self.max_length {
+        if self.max_length == 0 {
+            return return_message.then_some(message);
+        }
+        if self.messages.len() == self.max_length {
             self.messages.pop_back();
         }
-        message
+        if return_message {
+            self.messages.push_front(message.clone());
+            Some(message)
+        } else {
+            self.messages.push_front(message);
+            None
+        }
     }
 
     pub fn last_message(&self) -> Option<&MessageData> {
@@ -327,11 +335,21 @@ impl Blackboard {
 
     /// `SendMessage`: keeps the message; who is to be told comes back.
     pub fn send_message(&mut self, name: &str, now: i64, value: Value) -> Sent {
+        self.send_message_impl(name, now, value, true)
+    }
+
+    /// The delivery path only needs the message snapshot if someone is to receive it.
+    pub(crate) fn send_message_for_dispatch(&mut self, name: &str, now: i64, value: Value) -> Sent {
+        self.send_message_impl(name, now, value, false)
+    }
+
+    fn send_message_impl(&mut self, name: &str, now: i64, value: Value, return_message: bool) -> Sent {
+        let return_message = return_message || !self.all_observers.is_empty();
         let channel = self.message_channel(name);
-        let message = channel.push(now, value);
+        let message = channel.push(now, value, return_message || !channel.observers.is_empty());
         let mut told = channel.observers.clone();
         told.extend(self.all_observers.iter().copied());
-        (Some(message), told)
+        (message, told)
     }
 
     /// `ClearAllMessages` of a channel: its observers (and the blackboard's) are told `None`.
@@ -499,6 +517,52 @@ mod tests {
 
     fn observer(handler: u16) -> Observer {
         Observer { tree: 1, task: 2, handler }
+    }
+
+    #[test]
+    fn dispatch_only_copies_messages_with_observers_and_respects_history_limits() {
+        let mut board = Blackboard::new(item_scope(5), 4);
+        let value = Value::List(vec![Value::from("owned message")]);
+        let Value::List(list) = &value else { unreachable!() };
+        let list_ptr = list.as_ptr();
+        let (message, told) = board.send_message_for_dispatch("A", 1, value);
+        assert!(message.is_none() && told.is_empty());
+        let Some(Value::List(list)) = board.message_channel("A").last_value_mut() else {
+            panic!("the message was not kept");
+        };
+        assert_eq!(list.as_ptr(), list_ptr, "unobserved values move into history");
+
+        for i in 2..=4 {
+            board.send_message_for_dispatch("A", i, Value::Int(i));
+        }
+        let capacity = board.message_channel("A").messages.capacity();
+        for i in 5..=32 {
+            board.send_message_for_dispatch("A", i, Value::Int(i));
+        }
+        let channel = board.message_channel("A");
+        assert_eq!(channel.messages.capacity(), capacity);
+        assert_eq!(channel.messages().iter().map(|m| m.time).collect::<Vec<_>>(), [32, 31, 30, 29]);
+
+        board.message_channel("A").add_observer(observer(1));
+        board.add_all_observer(observer(9));
+        let (message, told) = board.send_message_for_dispatch("A", 33, Value::List(vec![Value::Int(33)]));
+        assert_eq!(told, [observer(1), observer(9)]);
+        *board.message_channel("A").last_value_mut().unwrap() = Value::Int(34);
+        assert_eq!(message.unwrap().value, Value::List(vec![Value::Int(33)]), "delivery keeps its snapshot");
+
+        assert!(board.create_message_channel("ZERO", 0));
+        let (message, told) = board.send_message_for_dispatch("ZERO", 35, Value::Int(35));
+        assert_eq!(told, [observer(9)]);
+        assert_eq!(message.unwrap().value, Value::Int(35));
+        assert_eq!(board.message_channel("ZERO").messages.capacity(), 0);
+        assert!(board.message_channel("ZERO").last_message().is_none());
+
+        let mut unobserved = Blackboard::new(item_scope(6), 0);
+        assert_eq!(unobserved.send_message_for_dispatch("A", 1, Value::Int(1)), (None, Vec::new()));
+        let (message, told) = unobserved.send_message("A", 2, Value::Int(2));
+        assert_eq!(message.unwrap().value, Value::Int(2), "the public API still returns every message");
+        assert!(told.is_empty());
+        assert_eq!(unobserved.message_channel("A").messages.capacity(), 0);
     }
 
     #[test]

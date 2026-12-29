@@ -12,35 +12,25 @@ pub fn update_blackboard_set_if_changed(
     detected_ids: &[Value],
     address: &Address,
 ) -> bool {
-    let current = t.get_last_blackboard_value(address);
-    let mut id_set = match current {
-        Value::None => {
-            if detected_ids.is_empty() {
-                return false;
-            }
-            Value::set(detected_ids.iter().cloned())
-        }
-        Value::Set(ref existing) => {
+    let initial_set = || (!detected_ids.is_empty()).then(|| Value::set(detected_ids.iter().cloned()));
+    let update = t.with_channel(address, |channel| match channel.last_value_mut() {
+        None | Some(Value::None) => initial_set(),
+        Some(current @ Value::Set(_)) => {
+            let Value::Set(existing) = current else { unreachable!() };
             if detected_ids.iter().all(|id| existing.contains(id)) {
-                return false;
+                return None;
             }
-            let mut merged = current.clone();
+            // The last stored set grows before the new message is sent, just as it did before.
             for id in detected_ids {
-                merged.set_add(id.clone());
+                current.set_add(id.clone());
             }
-            // what every holder of the set sees changes with it
-            t.with_channel(address, |channel| {
-                if let Some(last) = channel.last_value_mut() {
-                    *last = merged.clone();
-                }
-            });
-            merged
+            Some(current.clone())
         }
-        other => other,
-    };
-    if !matches!(id_set, Value::Set(_)) {
-        id_set = Value::set(std::iter::empty());
-    }
+        Some(_) => Some(Value::Set(Vec::new())),
+    });
+    // A missing scope or deleted blackboard raised above. Preserve the former None-value
+    // fallback, including the return flag and attempted send when there are detected IDs.
+    let Some(id_set) = update.unwrap_or_else(initial_set) else { return false };
     t.send_blackboard_value(address, id_set);
     true
 }
@@ -114,6 +104,76 @@ mod tests {
 
     fn addr() -> Address {
         Address::new(ScopeType::Item, "SEEN")
+    }
+
+    #[test]
+    fn proximity_set_keeps_history_notification_order_and_fault_fallbacks() {
+        use crate::blackboards::{Observer, item_scope};
+        use crate::tree::{BehaviorError, Delivery};
+        let observer = Observer { tree: 99, task: 1, handler: 0 };
+        let (rig, answer) = with_task(
+            |_| {},
+            move |t| {
+                t.with_channel(&addr(), |channel| channel.add_observer(observer));
+                assert!(update_blackboard_set_if_changed(t, &[Value::Int(1)], &addr()));
+                assert!(!update_blackboard_set_if_changed(t, &[Value::Int(1)], &addr()));
+                // Existing strict membership and Python set equality differ for numeric kinds.
+                assert!(update_blackboard_set_if_changed(t, &[Value::Bool(true)], &addr()));
+                assert!(update_blackboard_set_if_changed(
+                    t,
+                    &[Value::Int(2), Value::Int(2), Value::Int(3)],
+                    &addr(),
+                ));
+                let history = t.with_channel(&addr(), |channel| channel.messages()).unwrap();
+                t.send_blackboard_value(&addr(), Value::Int(7));
+                assert!(update_blackboard_set_if_changed(t, &[], &addr()));
+                (history, t.get_last_blackboard_value(&addr()))
+            },
+        );
+        assert!(rig.last_error.is_none());
+        let (history, latest) = answer.unwrap();
+        let one = Value::Set(vec![Value::Int(1)]);
+        let grown = Value::Set(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        assert_eq!(history.iter().map(|message| &message.value).collect::<Vec<_>>(), [&grown, &grown, &one]);
+        assert_eq!(latest, Value::Set(Vec::new()));
+        let delivered: Vec<_> = rig
+            .shared
+            .pending
+            .iter()
+            .filter_map(|delivery| match delivery {
+                Delivery::Blackboard { observer: receiver, message: Some(message), .. }
+                    if *receiver == observer => Some(message.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, [one.clone(), one, grown, Value::Int(7), Value::Set(Vec::new())]);
+
+        for deleted in [false, true] {
+            let address = if deleted { addr() } else { Address::new(ScopeType::Dungeon, "absent") };
+            let (rig, answer) = with_task(
+                |rig| {
+                    if deleted {
+                        rig.shared.blackboards.get_blackboard(item_scope(1)).unwrap();
+                        rig.shared.blackboards.remove_blackboard(item_scope(1));
+                    }
+                },
+                move |t| {
+                    (
+                        update_blackboard_set_if_changed(t, &[], &address),
+                        update_blackboard_set_if_changed(t, &[Value::Int(1)], &address),
+                    )
+                },
+            );
+            assert_eq!(answer, Some((false, true)));
+            assert_eq!(
+                rig.last_error,
+                Some(if deleted {
+                    BehaviorError::BlackboardDeleted
+                } else {
+                    BehaviorError::BlackboardContextIdNotInBehaviorContext(ScopeType::Dungeon)
+                })
+            );
+        }
     }
 
     #[test]

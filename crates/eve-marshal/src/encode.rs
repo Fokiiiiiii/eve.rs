@@ -21,7 +21,7 @@ pub fn encode(value: &Value) -> Result<Vec<u8>> {
 pub fn encode_into(value: &Value, out: &mut Vec<u8>) -> Result<()> {
     out.push(MARSHAL_HEADER);
     out.extend_from_slice(&[0, 0, 0, 0]);
-    Encoder { out, depth: 0 }.value(value)
+    Encoder { out, depth: 0, row_scratch: Default::default() }.value(value)
 }
 
 /// Encode `value` and prefix the 4-byte little-endian payload length.
@@ -77,6 +77,7 @@ fn string_table_index(text: &str) -> Option<u8> {
 pub(crate) struct Encoder<'a> {
     pub(crate) out: &'a mut Vec<u8>,
     depth: usize,
+    pub(crate) row_scratch: packed_row::EncodeScratch,
 }
 
 impl<'a> Encoder<'a> {

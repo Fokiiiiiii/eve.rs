@@ -362,6 +362,13 @@ fn fixed_value(db_type: i64, packed: &[u8], offset: usize) -> Result<Value> {
 
 // ─── Encoding ───────────────────────────────────────────────────────────────
 
+#[derive(Default)]
+pub(crate) struct EncodeScratch {
+    bitmap: Vec<u8>,
+    fixed: Vec<u8>,
+    compressed: Vec<u8>,
+}
+
 pub(crate) fn encode(encoder: &mut Encoder<'_>, row: &PackedRow) -> Result<()> {
     let descriptor = &*row.descriptor;
     let layout = &descriptor.layout;
@@ -379,29 +386,36 @@ pub(crate) fn encode(encoder: &mut Encoder<'_>, row: &PackedRow) -> Result<()> {
         }
     }
 
-    let mut bitmap = vec![0u8; layout.bitmap_bytes];
-    let mut fixed = Vec::with_capacity(layout.data_bytes + layout.bitmap_bytes);
+    let scratch = &mut encoder.row_scratch;
+    scratch.bitmap.clear();
+    scratch.bitmap.reserve_exact(layout.bitmap_bytes);
+    scratch.bitmap.resize(layout.bitmap_bytes, 0);
+    scratch.fixed.clear();
+    scratch.fixed.reserve_exact(layout.data_bytes + layout.bitmap_bytes);
 
     for &(index, _) in layout.order.iter().filter(|(_, size)| *size > 1) {
         let value = &row.values[index];
         if matches!(value, Value::None) {
             let bit = layout.null_bit(index);
-            bitmap[bit >> 3] |= 1 << (bit & 7);
+            scratch.bitmap[bit >> 3] |= 1 << (bit & 7);
         }
-        fixed_bytes(descriptor.columns[index].db_type, value, &mut fixed)?;
+        fixed_bytes(descriptor.columns[index].db_type, value, &mut scratch.fixed)?;
     }
 
     for &(index, _) in layout.order.iter().filter(|(_, size)| *size == 1) {
         if pack_bool(&row.values[index]) {
             let slot = layout.bool_slot[index].expect("BOOL column has a bitmap slot");
-            bitmap[slot >> 3] |= 1 << (slot & 7);
+            scratch.bitmap[slot >> 3] |= 1 << (slot & 7);
         }
     }
 
-    fixed.extend_from_slice(&bitmap);
-    let compressed = compress_rle(&fixed);
-    encoder.size(compressed.len())?;
-    encoder.out.extend_from_slice(&compressed);
+    scratch.fixed.extend_from_slice(&scratch.bitmap);
+    compress_rle_into(&scratch.fixed, &mut scratch.compressed);
+    let compressed_len = scratch.compressed.len();
+    encoder.size(compressed_len)?;
+    encoder.out.extend_from_slice(&encoder.row_scratch.compressed);
+    // Variable-width values may themselves contain rows. The scratch borrow
+    // ends here, so nested rows can reuse the same buffers.
 
     for &(index, _) in layout.order.iter().filter(|(_, size)| *size == 0) {
         encoder.value(&row.values[index])?;
@@ -583,7 +597,14 @@ fn pack_bool(value: &Value) -> bool {
 /// announces `8 - n` literal bytes, a nibble of 8 or more a run of `n - 7`
 /// zero bytes. Trailing all-zero control bytes are dropped.
 pub fn compress_rle(input: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(input.len() + input.len() / 8 + 2);
+    let mut out = Vec::new();
+    compress_rle_into(input, &mut out);
+    out
+}
+
+fn compress_rle_into(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve_exact(input.len() + input.len() / 8 + 2);
     let mut second_nibble = false;
     let mut control_index = 0;
     let mut position = 0;
@@ -630,7 +651,6 @@ pub fn compress_rle(input: &[u8]) -> Vec<u8> {
         zero_chains -= 2;
         out.pop();
     }
-    out
 }
 
 /// Inverse of [`compress_rle`], producing exactly `expected` bytes (missing

@@ -3211,8 +3211,28 @@ fn a_gate_arrival_is_not_sent_to_destination_observers_until_the_jump_cloak_ends
     let traveller = jumped(&mut scene_by_a_gate());
     let arrival = destination.arrive(traveller, NOON + seconds(5)).unwrap();
 
-    assert!(arrival.is_empty(), "a jump-cloaked arrival is not yet delivered to observers: {arrival:?}");
+    assert_eq!(arrival.len(), 1);
+    assert!(matches!(&arrival[0], Out::Notify { session, .. } if *session == SESSION + 1));
+    assert_eq!(actions_of(&arrival[0]), [("OnClientControllerEvent".to_string(), vec![id(ARRIVAL_GATE), id(spec().ship_id), text("Arrival")])]);
     assert!(!destination.pilots[&(SESSION + 1)].sees.contains(&SESSION));
+}
+
+#[test]
+fn gate_departure_controller_event_reaches_nearby_bound_observers() {
+    let mut scene = scene_by_a_gate();
+    let position = scene.system.body(NEAR_GATE).unwrap().position;
+    let mut observer = spec();
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id += 100;
+    scene.enter_in_space(SESSION + 1, observer, [position.x, position.y, position.z], [1.0, 0.0, 0.0], NOON).unwrap();
+    scene.bind(SESSION + 1, NOON);
+    scene.command(SESSION, jump(NEAR_GATE, 0), NOON);
+    let (_, out) = scene.due_jumps(NOON + seconds(6));
+    let events: Vec<_> = out.iter().filter(|item| action_names(item).contains(&"OnClientControllerEvent".to_string())).collect();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events[0], Out::Notify { session, .. } if *session == SESSION + 1));
+    assert_eq!(actions_of(events[0]), [("OnClientControllerEvent".to_string(), vec![id(NEAR_GATE), id(spec().ship_id), text("Departure")])]);
 }
 
 #[test]
@@ -6367,6 +6387,39 @@ fn a_wormhole_end_the_host_places_takes_a_ship_through_to_its_far_end_and_places
     // it faces the far end
     let facing = (-dx * ship.direction.x) + (-dy * ship.direction.y) + (-dz * ship.direction.z);
     assert!(facing > 0.0, "the ship faces the far end");
+}
+
+#[test]
+fn wormhole_arrival_effect_reaches_nearby_observers_only_while_the_end_exists() {
+    let far = Vec3::new(2.0e9, 1.0e8, 5.0e8);
+    let traveller = || {
+        let mut source = scene_by_a_gate();
+        let at = source.ship(SESSION, NOON).unwrap().position;
+        source.place_wormhole(wormhole_placement(Vec3::new(at.x + 5_000.0, at.y, at.z), far, 5_000.0), NOON);
+        source.command(SESSION, jump(WORMHOLE_END, FAR_END), NOON);
+        source.due_jumps(NOON + seconds(6)).0.pop().unwrap()
+    };
+    let mut destination = other_scene();
+    let mut end = wormhole_placement(far, Vec3::ZERO, 3_000.0);
+    end.wormhole_id = FAR_END;
+    end.solar_system_id = OTHER_SYSTEM;
+    destination.place_wormhole(end, NOON);
+    let mut observer = spec();
+    observer.ship_id += 100;
+    observer.character_id += 100;
+    observer.owner_id += 100;
+    destination.enter_in_space(SESSION + 1, observer, [far.x + 20_000.0, far.y, far.z], [1.0, 0.0, 0.0], NOON).unwrap();
+    destination.bind(SESSION + 1, NOON);
+    let out = destination.arrive(traveller(), NOON + seconds(6)).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(matches!(&out[0], Out::Notify { session, .. } if *session == SESSION + 1));
+    let actions = actions_of(&out[0]);
+    assert_eq!(actions[0].0, "OnSpecialFX");
+    assert_eq!(actions[0].1[0], id(FAR_END));
+    assert_eq!(actions[0].1[5], text("effects.WormholeActivity"));
+
+    let mut missing = other_scene();
+    assert!(missing.arrive(traveller(), NOON + seconds(6)).unwrap().is_empty());
 }
 
 #[test]

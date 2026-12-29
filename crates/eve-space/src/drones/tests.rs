@@ -1535,6 +1535,28 @@ fn assisting_drones_are_grouped_by_the_followed_ship() {
 }
 
 #[test]
+fn assignment_activity_reports_assist_guard_and_clear() {
+    let (mut scene, _, _) = launched();
+    let character_id = scene.pilots[&PLAYER].ship.spec.character_id;
+    for (command, activity) in
+        [(DroneCommand::Assist { character_id }, "assist"), (DroneCommand::Guard { character_id }, "guard")]
+    {
+        let out = scene.drone_command(PLAYER, &[DRONE_SHIP], command, LATER);
+        let updates = notified(&out, "OnDroneActivityChange");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0],
+            &vec![Value::Long(DRONE_SHIP), crate::wire::id(character_id), Value::Str(activity.into())]
+        );
+    }
+
+    let out = scene.drone_command(PLAYER, &[DRONE_SHIP], DroneCommand::ReturnHome, LATER);
+    let updates = notified(&out, "OnDroneActivityChange");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0], &vec![Value::Long(DRONE_SHIP), Value::None, Value::None]);
+}
+
+#[test]
 fn assist_and_guard_follow_the_designated_pilots_combat_target() {
     let (mut scene, drone, _) = launched();
     let character_id = scene.pilots[&PLAYER].ship.spec.character_id;

@@ -159,7 +159,7 @@ public sealed partial class BookmarkStore
         var heldLists = access.RoleByGroup.Keys.ToArray();
         return InTransactionAsync(characterId, (connection, tx) =>
             ViewsAsync(connection, tx, characterId, access,
-                "(f.is_personal AND f.owner_id=$1) OR f.admin_group_id = ANY($2)", token, heldLists), token);
+                "NOT f.is_personal AND f.admin_group_id = ANY($2)", token, heldLists), token);
     }
 
     /// <summary>One folder the character can see, with its level and state; a folder it cannot see is refused as access denied.</summary>

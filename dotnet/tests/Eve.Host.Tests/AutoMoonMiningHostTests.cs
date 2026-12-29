@@ -97,6 +97,38 @@ public sealed class AutoMoonMiningHostTests
         Assert.Equal(new PyInt(332), Field(cycle, "16634"));
     }
 
+    [PgFact]
+    public async Task Structure_fuel_jettison_accepts_caretaker_or_station_manager_only_for_own_corporation()
+    {
+        await using var rig = await CharacterHostTests.CharacterHostRig.CreateAsync();
+        var characterId = await rig.CreateCharacterAsync();
+        await rig.AddCorporationMemberAsync(characterId);
+        var store = new Eve.Corporations.CorporationStore(rig.Source, rig.Characters,
+            new Eve.Wallet.PgWalletStore(rig.Source, rig.WalletSchema),
+            new Eve.Wallet.WalletTransactions(rig.Source, rig.WalletSchema),
+            new Eve.Skills.PgSkillStore(rig.Source, rig.SkillsSchema), () => rig.NowUnixMs, rig.CorporationsSchema);
+
+        foreach (var (roles, allowed) in new[]
+        {
+            (0L, false),
+            (Eve.Corporations.CorporationRoles.StarbaseCaretaker, true),
+            (Eve.Corporations.CorporationRoles.StationManager, true),
+            (Eve.Corporations.CorporationRoles.Director, true),
+        })
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var update = new NpgsqlCommand(
+                $"UPDATE {rig.CorporationsSchema}.members SET roles=$2 WHERE character_id=$1", connection);
+            update.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            update.Parameters.Add(new NpgsqlParameter { Value = roles });
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+            Assert.Equal(allowed, await CharacterServicesComposition.CanJettisonStructureFuelAsync(
+                store, characterId, CorporationId, CancellationToken.None));
+        }
+        Assert.False(await CharacterServicesComposition.CanJettisonStructureFuelAsync(
+            store, characterId, CorporationId + 1, CancellationToken.None));
+    }
+
     private static PyValue Field(PyValue value, string key) =>
         Assert.IsType<PyDict>(value).Entries.Single(entry =>
             JsSemantics.StringValue(entry.Key) == key ||

@@ -52,7 +52,7 @@ public sealed class MoonResourceProfiles(
             : Task.CompletedTask;
 
     private long? MoonAt(int typeId, int systemId, double x, double y, double z) =>
-        refineries.Contains(typeId) && rules.RulesOf(typeId, systemId).Band != SecurityBand.Pochven
+        (refineries.Contains(typeId) || typeId == 81_826) && rules.RulesOf(typeId, systemId).Band != SecurityBand.Pochven
             ? MoonMiningPointCatalog.FindNearest(systemId, x, y, z)
             : null;
 

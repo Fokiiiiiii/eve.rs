@@ -57,6 +57,7 @@ public static class CorporationRoles
     public const long DeliveriesHangarTake = 1L << 1;
     public const long DeliveriesHangarQuery = 1L << 2;
     public const long StationManager = 1L << 11;
+    public const long StarbaseCaretaker = 1L << 58;
     public const long BrandManager = 1L << 35;
     public const long RentOffice = 1L << 49;
     public const long PersonnelManager = 128;

@@ -81,9 +81,50 @@ public sealed class SignalTrackerRegistrationProviderTests
 
         active = true;
         await provider.RefreshAsync();
+        Assert.Equal(5, ownerSink.Packets.Count);
         var added = DeltaArguments(ownerSink.Packets[3], "OnSignalTrackerAnomalyUpdate");
         Assert.Equal(instance, Assert.Single(Assert.IsType<PyDict>(added[1]).Entries).Key);
+        Assert.Equal(new PyLong(instance.Value + 1), Assert.Single(Assert.IsType<PyDict>(
+            DeltaArguments(ownerSink.Packets[4], "OnSignalTrackerSignatureUpdate")[1]).Entries).Key);
         Assert.Single(otherSink.Packets);
+    }
+
+    [Fact]
+    public async Task Refresh_highlights_new_sites_without_repeating_updates_for_existing_sites()
+    {
+        const long systemId = 30_000_142;
+        var sessions = new CharacterSessions();
+        var sink = new RecordingSink();
+        var session = CreateSession(sessions, 42, systemId, sink);
+        var provider = new SignalTrackerRegistrationProvider(sessions);
+        PyList current = new([new PyDict([]), new PyDict([]), new PyDict([]), new PyDict([])]);
+        provider.ReadFullState = (_, _) => ValueTask.FromResult<PyValue>(current);
+        await provider.RegisterAsync(RegisterCall(session), (_, _) => ValueTask.FromResult<PyValue>(current));
+        session.RunAfterResponse();
+
+        var anomaly = Py.KeyVal(("targetID", new PyStr("ABC-123")));
+        var signature = Py.KeyVal(("targetID", new PyStr("DEF-456")));
+        current = new PyList([
+            new PyDict([new(new PyInt(1), anomaly)]),
+            new PyDict([new(new PyInt(2), signature)]),
+            new PyDict([]), new PyDict([])]);
+        await provider.RefreshAsync();
+
+        Assert.Equal(5, sink.Packets.Count);
+        var anomalyEvent = Assert.IsType<PyObject>(Assert.Single(DeltaArguments(sink.Packets[3], "OnCosmicAnomalyAdded")));
+        var fields = Assert.IsType<PyDict>(anomalyEvent.Args);
+        Assert.Equal("ABC-123", Str(Assert.Single(fields.Entries).Value));
+        Assert.Equal("DEF-456", Str(Assert.Single(DeltaArguments(sink.Packets[4], "OnCosmicSignatureAdded"))));
+        await provider.RefreshAsync();
+        Assert.Equal(5, sink.Packets.Count);
+
+        current = new PyList([
+            new PyDict([new(new PyInt(1), anomaly)]),
+            new PyDict([new(new PyInt(2), Py.KeyVal(("targetID", new PyStr("DEF-456")), ("difficulty", new PyInt(2))))]),
+            new PyDict([]), new PyDict([])]);
+        await provider.RefreshAsync();
+        Assert.Equal(6, sink.Packets.Count);
+        _ = DeltaArguments(sink.Packets[5], "OnSignalTrackerSignatureUpdate");
     }
 
     private static PyList FullStateWithStructures(long? structureId)
@@ -252,9 +293,14 @@ public sealed class SignalTrackerRegistrationProviderTests
         await provider.RefreshAsync();
 
         Assert.Equal(3, reads);
-        Assert.Equal(2, firstSink.Packets.Count);
+        Assert.Equal(3, firstSink.Packets.Count);
         var update = DeltaArguments(firstSink.Packets[1], "OnSignalTrackerAnomalyUpdate");
         Assert.Equal(new PyInt(201), Assert.Single(Assert.IsType<PyDict>(update[1]).Entries).Key);
+        var notification = Assert.IsType<Eve.Macho.MachoPacket>(Eve.Macho.MachoPacket.Decode(firstSink.Packets[1]));
+        Assert.Equal("OnSignalTrackerAnomalyUpdate", notification.Dest.BroadcastId);
+        var discovery = Assert.IsType<PyObject>(Assert.Single(DeltaArguments(firstSink.Packets[2], "OnCosmicAnomalyAdded")));
+        var fields = Assert.IsType<PyDict>(discovery.Args);
+        Assert.Equal("ABC-123", Str(Assert.Single(fields.Entries.Where(field => Equals(field.Key, new PyStr("targetID")))).Value));
         Assert.Single(secondSink.Packets);
     }
 

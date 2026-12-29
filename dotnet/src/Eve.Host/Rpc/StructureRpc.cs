@@ -68,18 +68,22 @@ internal sealed partial class CharacterServicesComposition
             ? stations.Get(corporation.StationId)?.Id
             : null;
 
+    internal static async ValueTask<bool> CanJettisonStructureFuelAsync(
+        Eve.Corporations.CorporationStore corporations, long characterId, long corporationId, CancellationToken token)
+    {
+        var member = await corporations.MemberAsync(characterId, token);
+        return member?.CorporationId == corporationId &&
+            (await corporations.HasRoleAsync(characterId, corporationId, Eve.Corporations.CorporationRoles.StationManager, token) ||
+             await corporations.HasRoleAsync(characterId, corporationId, Eve.Corporations.CorporationRoles.StarbaseCaretaker, token));
+    }
+
     private ValueTask JettisonStructureFuelAsync(ServiceCall call, long structureId, IReadOnlyList<long> itemIds)
     {
         if (sim is null)
             throw new InvalidOperationException("The simulation provider for structure fuel jettison is missing.");
         var backend = new StructureFuelJettisonBackend(source, structureStore, items, dogma, sim, spaceItemStore,
             foundations.Events,
-            async (characterId, corporationId, token) =>
-            {
-                var member = await corporations.MemberAsync(characterId, token);
-                return member?.CorporationId == corporationId &&
-                    await corporations.HasRoleAsync(characterId, corporationId, Eve.Corporations.CorporationRoles.StationManager, token);
-            }, now,
+            (characterId, corporationId, token) => CanJettisonStructureFuelAsync(corporations, characterId, corporationId, token), now,
             message => Console.Error.WriteLine($"eve-host: structure fuel jettison: {message}"));
         return backend.JettisonAsync(call, structureId, itemIds);
     }

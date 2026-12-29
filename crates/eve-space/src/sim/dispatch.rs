@@ -1104,7 +1104,7 @@ impl Sim {
                 return Ok(self.refresh_abyssal_npc(request_id, scene, session_id, *ship, *identity, now));
             }
             Message::EnsureAbyssalRewardCache { request_id, cache } => {
-                return Ok(self.ensure_abyssal_reward_cache(request_id, *cache, now));
+                return Ok(self.ensure_abyssal_reward_cache(request_id, cache, now));
             }
             Message::EnsureAbyssalLootContainer { request_id, content_id, placement } => {
                 return self.ensure_abyssal_loot_container(request_id, content_id, *placement, now);

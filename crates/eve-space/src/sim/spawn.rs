@@ -119,7 +119,7 @@ impl Sim {
     pub(super) fn ensure_abyssal_reward_cache(
         &mut self,
         request_id: u64,
-        cache: crate::link::AbyssalRewardCachePlacement,
+        cache: Box<crate::link::AbyssalRewardCachePlacement>,
         now: i64,
     ) -> Vec<Message> {
         let reply = |error: Option<String>| Message::EnsureAbyssalRewardCacheReply {

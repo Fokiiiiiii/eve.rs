@@ -646,12 +646,23 @@ fn abyssal_reward_cache_is_non_npc_damageable_and_retries_replay_confirmed_destr
         direction: [0.0, 0.0, 1.0],
     };
     let request = Message::EnsureAbyssalRewardCache { request_id: 1, cache: Box::new(cache.clone()) };
-    assert_eq!(Message::decode(&request.payload()).unwrap(), request);
+    let decoded = Message::decode(&request.payload()).unwrap();
+    assert_eq!(decoded, request);
+    let Message::EnsureAbyssalRewardCache { cache: received, .. } = &decoded else { panic!("cache fixture") };
+    let received = received.as_ref() as *const crate::link::AbyssalRewardCachePlacement;
     assert_eq!(
-        sim.handle(request.clone(), NOON).unwrap().last(),
+        sim.handle(decoded, NOON).unwrap().last(),
         Some(&Message::EnsureAbyssalRewardCacheReply { request_id: 1, outcome: Ok(()) })
     );
     let resident = sim.scenes.get_mut(&scene).unwrap();
+    let receipt = resident.abyssal_reward_caches.get(&cache.ship.ship_id).unwrap();
+    assert!(std::ptr::eq(receipt.placement.as_ref(), received));
+    assert_eq!(receipt.placement.as_ref(), &cache);
+    assert!(receipt.destruction.is_none());
+    assert!(
+        std::mem::size_of::<crate::scene::AbyssalRewardCacheReceipt>()
+            < std::mem::size_of::<crate::link::AbyssalRewardCachePlacement>()
+    );
     let session = resident.session_of(cache.ship.ship_id).unwrap();
     assert!(!crate::npc::is_npc_session(session));
     assert!(resident.pilots[&session].ship.npc.is_none());
@@ -668,7 +679,14 @@ fn abyssal_reward_cache_is_non_npc_damageable_and_retries_replay_confirmed_destr
     assert_eq!(destroyed.iter().filter(|out| matches!(out, Out::Destroyed { .. })).count(), 1);
     assert!(resident.wrecks.is_empty(), "source caches must never materialize reward cargo on their own");
     assert!(resident.session_of(cache.ship.ship_id).is_none());
+    let receipt = resident.abyssal_reward_caches.get(&cache.ship.ship_id).unwrap();
+    assert!(std::ptr::eq(receipt.placement.as_ref(), received));
+    let expected = destroyed.iter().find(|out| matches!(out, Out::Destroyed { .. })).unwrap();
+    assert_eq!(receipt.destruction.as_deref(), Some(expected));
+    let expected = Sim::messages([expected.clone()]);
     let replay = sim.handle(request.clone(), NOON + 2 * SECOND).unwrap();
+    assert_eq!(replay.len(), 2);
+    assert_eq!(&replay[..1], expected.as_slice());
     assert!(replay.iter().any(|message| matches!(message, Message::Destroyed { ship_id, ship_type_id: 47_951, .. } if *ship_id == cache.ship.ship_id)));
     assert!(
         matches!(replay.last(), Some(Message::EnsureAbyssalRewardCacheReply { outcome: Err(reason), .. }) if reason == "ABYSSAL_CACHE_ALREADY_DESTROYED")

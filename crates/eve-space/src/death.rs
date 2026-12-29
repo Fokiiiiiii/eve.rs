@@ -213,7 +213,7 @@ impl Scene {
             simulation_owned,
         });
         if let Some(receipt) = self.abyssal_reward_caches.get_mut(&ship_id) {
-            receipt.destruction = out.last().cloned();
+            receipt.destruction = out.last().cloned().map(Box::new);
         }
         out
     }

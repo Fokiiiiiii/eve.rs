@@ -304,7 +304,7 @@ impl Scene {
 
     pub(crate) fn ensure_abyssal_reward_cache(
         &mut self,
-        cache: crate::link::AbyssalRewardCachePlacement,
+        cache: Box<crate::link::AbyssalRewardCachePlacement>,
         now: i64,
     ) -> (Vec<Out>, Option<String>) {
         let failed = |reason: &str| (Vec::new(), Some(reason.to_string()));
@@ -316,11 +316,14 @@ impl Scene {
         }
         let id = cache.ship.ship_id;
         if let Some(receipt) = self.abyssal_reward_caches.get(&id) {
-            if receipt.placement != cache {
+            if receipt.placement.as_ref() != cache.as_ref() {
                 return failed("ABYSSAL_CACHE_IDENTITY_CONFLICT");
             }
             if let Some(destruction) = &receipt.destruction {
-                return (vec![destruction.clone()], Some("ABYSSAL_CACHE_ALREADY_DESTROYED".to_string()));
+                return (
+                    vec![destruction.as_ref().clone()],
+                    Some("ABYSSAL_CACHE_ALREADY_DESTROYED".to_string()),
+                );
             }
             return if self.session_of(id).is_some() {
                 (Vec::new(), None)

@@ -1140,8 +1140,9 @@ pub(crate) struct AbyssalNpcSpawnReceipt {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AbyssalRewardCacheReceipt {
-    pub(crate) placement: crate::link::AbyssalRewardCachePlacement,
-    pub(crate) destruction: Option<Out>,
+    // Keep the incoming allocation; do not reserve an entire placement or destruction in every bucket.
+    pub(crate) placement: Box<crate::link::AbyssalRewardCachePlacement>,
+    pub(crate) destruction: Option<Box<Out>>,
 }
 
 /// One solar system with the ships in it.

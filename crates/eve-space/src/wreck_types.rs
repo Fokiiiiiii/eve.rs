@@ -143,8 +143,28 @@ fn normalize_ship_name_key(value: &str) -> String {
 /// The item types the wreck rules look names and types up in.
 #[derive(Debug, Default)]
 pub struct WreckCatalog {
-    by_type: BTreeMap<i64, ItemType>,
+    by_type: ItemIndex,
     by_name: HashMap<String, NameMatches>,
+}
+
+#[derive(Debug, Default)]
+struct ItemIndex {
+    ordered: Box<[ItemType]>,
+    unordered: BTreeMap<i64, ItemType>,
+}
+
+impl ItemIndex {
+    fn get(&self, id: &i64) -> Option<&ItemType> {
+        if self.unordered.is_empty() {
+            self.ordered.binary_search_by_key(id, |item| item.type_id).ok().map(|index| &self.ordered[index])
+        } else {
+            self.unordered.get(id)
+        }
+    }
+
+    fn values(&self) -> impl Iterator<Item = &ItemType> {
+        self.ordered.iter().chain(self.unordered.values())
+    }
 }
 
 /// The common case needs no separate allocation; duplicate names keep their original lookup order.
@@ -202,10 +222,45 @@ impl NameIndexBuilder {
 
 #[derive(Default)]
 pub(crate) struct WreckTypes {
-    by_type: BTreeMap<i64, ItemType>,
+    ordered: Vec<ItemType>,
+    unordered: Option<BTreeMap<i64, ItemType>>,
 }
 
 impl WreckTypes {
+    fn insert(&mut self, key: i64, item: Option<ItemType>) {
+        // Official type rows are in ascending ID order. Keep the common
+        // construction path compact, but accept arbitrary order and duplicates.
+        if self.unordered.is_none() && self.ordered.last().is_some_and(|last| last.type_id > key) {
+            self.unordered = Some(
+                std::mem::take(&mut self.ordered)
+                    .into_iter()
+                    .map(|item| (item.type_id, item))
+                    .collect(),
+            );
+        }
+        if let Some(unordered) = &mut self.unordered {
+            if let Some(item) = item {
+                unordered.insert(key, item);
+            } else {
+                unordered.remove(&key);
+            }
+            return;
+        }
+        if self.ordered.last().is_some_and(|last| last.type_id == key) {
+            self.ordered.pop();
+        }
+        if let Some(item) = item {
+            self.ordered.push(item);
+        }
+    }
+
+    fn into_items(self) -> ItemIndex {
+        match self.unordered {
+            Some(unordered) => ItemIndex { ordered: Box::default(), unordered },
+            None => ItemIndex { ordered: self.ordered.into_boxed_slice(), unordered: BTreeMap::new() },
+        }
+    }
+
     pub(crate) fn record(&mut self, key: i64, row: &Value, groups: &HashMap<i64, Arc<str>>) {
         if key <= 0 {
             return;
@@ -213,31 +268,32 @@ impl WreckTypes {
         let name = row["name"]["en"].as_str().unwrap_or_default().trim();
         if name.is_empty() {
             // The last row for a key wins, even if it has no usable name.
-            self.by_type.remove(&key);
+            self.insert(key, None);
             return;
         }
-        self.by_type.insert(
+        self.insert(
             key,
-            ItemType {
+            Some(ItemType {
                 type_id: key,
                 name: name.to_owned(),
                 group_name: i(row, "groupID").and_then(|id| groups.get(&id)).cloned(),
                 race_id: i(row, "raceID").unwrap_or(0),
                 graphic_id: i(row, "graphicID").unwrap_or(0),
-            },
+            }),
         );
     }
 
     pub(crate) fn into_catalog(self) -> WreckCatalog {
+        let by_type = self.into_items();
         let mut by_name = NameIndexBuilder::default();
-        // BTreeMap order preserves the tie-break for names shared by several types.
-        for item in self.by_type.values() {
+        // Ascending type ID preserves the tie-break for shared names.
+        for item in by_type.values() {
             let name = normalize_item_name(&item.name);
             if !name.is_empty() {
                 by_name.add(name, item.type_id, false);
             }
         }
-        WreckCatalog { by_type: self.by_type, by_name: by_name.finish() }
+        WreckCatalog { by_type, by_name: by_name.finish() }
     }
 }
 
@@ -255,7 +311,7 @@ impl WreckCatalog {
 
     /// A catalog of these types, for tests: `(type id, name, group name, race id, graphic id)`.
     pub fn of(items: impl IntoIterator<Item = (i64, &'static str, &'static str, i64, i64)>) -> Self {
-        let mut by_type = BTreeMap::new();
+        let mut types = WreckTypes::default();
         let mut by_name = NameIndexBuilder::default();
         let mut groups = HashMap::<&str, Arc<str>>::new();
         for (type_id, name, group_name, race_id, graphic_id) in items {
@@ -264,18 +320,18 @@ impl WreckCatalog {
             if !normalized.is_empty() {
                 by_name.add(normalized, type_id, true);
             }
-            by_type.insert(
+            types.insert(
                 type_id,
-                ItemType {
+                Some(ItemType {
                     type_id,
                     name: name.to_string(),
                     group_name: Some(Arc::clone(group_name)),
                     race_id,
                     graphic_id,
-                },
+                }),
             );
         }
-        Self { by_type, by_name: by_name.finish() }
+        Self { by_type: types.into_items(), by_name: by_name.finish() }
     }
 
     /// `resolveItemByName`, as far as the wreck rules use it (`resolveWreckLookupByCandidate`): the one type a name is, or, when several are (an exact name
@@ -530,12 +586,12 @@ mod tests {
         let catalog = types.into_catalog();
         drop(groups);
         assert!(Arc::ptr_eq(
-            catalog.by_type[&601].group_name.as_ref().unwrap(),
-            catalog.by_type[&602].group_name.as_ref().unwrap()
+            catalog.by_type.get(&601).unwrap().group_name.as_ref().unwrap(),
+            catalog.by_type.get(&602).unwrap().group_name.as_ref().unwrap()
         ));
-        assert!(catalog.by_type[&26_506].is_wreck());
-        assert_eq!(catalog.by_type[&603].group_name(), "");
-        assert_eq!(catalog.by_type[&604].group_name(), "");
+        assert!(catalog.by_type.get(&26_506).unwrap().is_wreck());
+        assert_eq!(catalog.by_type.get(&603).unwrap().group_name(), "");
+        assert_eq!(catalog.by_type.get(&604).unwrap().group_name(), "");
         assert_eq!(kind(&catalog, 601).map(|k| k.0), Some(26_506));
         assert_eq!(kind(&catalog, 602).map(|k| k.0), Some(26_506));
         assert_eq!(kind(&catalog, 603).map(|k| k.0), Some(26_468));
@@ -618,6 +674,32 @@ mod tests {
         assert_eq!(normalize_item_name("  Caldari-Frigate  Wreck! "), "caldari frigate wreck");
         assert_eq!(normalize_item_name("---"), "");
         assert_eq!(normalize_ship_name_key("  #Ibis "), "Ibis");
+    }
+
+    #[test]
+    fn sorted_and_unordered_catalog_builds_keep_last_rows_and_type_order() {
+        let groups = HashMap::from([(1, Arc::<str>::from("Wreck"))]);
+        for (rows, unordered) in [
+            (vec![(1, "First"), (1, "Replaced"), (2, "Deleted"), (2, " "), (3, "Shared"), (4, "Shared")], false),
+            (vec![(4, "Shared"), (3, "Shared"), (2, "Deleted"), (1, "First"), (2, ""), (1, "Replaced")], true),
+        ] {
+            let mut types = WreckTypes::default();
+            for (id, name) in rows {
+                types.record(id, &serde_json::json!({"name":{"en":name},"groupID":1}), &groups);
+            }
+            assert_eq!(types.unordered.is_some(), unordered);
+            let catalog = types.into_catalog();
+            assert_eq!(!catalog.by_type.unordered.is_empty(), unordered);
+            assert_eq!(!catalog.by_type.ordered.is_empty(), !unordered);
+            assert_eq!(
+                catalog.by_type.values().map(|item| (item.type_id, item.name.as_str())).collect::<Vec<_>>(),
+                [(1, "Replaced"), (3, "Shared"), (4, "Shared")]
+            );
+            assert!(catalog.by_type.get(&2).is_none());
+            assert!(catalog.named_wreck_kind("Deleted").is_none());
+            assert!(catalog.named_wreck_kind("First").is_none());
+            assert_eq!(catalog.named_wreck_kind("Shared").unwrap().type_id, 3);
+        }
     }
 
     #[test]

@@ -227,9 +227,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             return SpaceTransition.Refused("NOT_IN_SPACE");
         }
         await items.MoveAsync(connection, transaction, ship.Id, stationId, ItemFlags.Hangar, cancellationToken);
-        if (destination is { } place)
-            await characters.SetLocationAsync(connection, transaction, characterId, place.SolarSystemId, place.ConstellationId, place.RegionId, cancellationToken);
-        await characters.SetStationAsync(connection, transaction, characterId, stationId, cancellationToken);
+        await characters.SetStationAsync(connection, transaction, characterId, stationId, cancellationToken, destination);
         if (condition is not null)
             await modules.SetShipConditionAsync(connection, transaction, ship.Id, condition, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
@@ -491,7 +489,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         return true;
     }
 
-    public async Task<SpaceTransition> RelocateAsync(long characterId, int solarSystemId, int constellationId, int regionId, CancellationToken cancellationToken = default)
+    public async Task<SpaceTransition> RelocateAsync(long characterId, int solarSystemId, int constellationId, int regionId,
+        CancellationToken cancellationToken = default, Character? offlineCharacter = null,
+        (double X, double Y, double Z, double Radius)? gate = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -507,6 +507,29 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NOT_DOCKED_OR_IN_SPACE");
         }
+
+        if (offlineCharacter is { } expected)
+        {
+            if (character.AccountId != expected.AccountId || ship.Id != expected.ShipId ||
+                ship.Flag != InSpaceFlag || ship.LocationId != character.SolarSystemId ||
+                character.SolarSystemId != expected.SolarSystemId ||
+                await _wreckSpaceItems.GetAsync(connection, transaction, ship.Id, cancellationToken, forUpdate: true)
+                    is not { Kind: SpaceItemKind.ActiveShip } pose ||
+                pose.CharacterId != characterId || pose.SolarSystemId != character.SolarSystemId)
+                return SpaceTransition.Refused("NOT_IN_SPACE");
+
+            // Use the public relocation anchor and facing for the next space login.
+            var position = gate is { } anchor
+                ? new[] { anchor.X + anchor.Radius + pose.Radius + 5_000, anchor.Y, anchor.Z }
+                : [1_000_000d, 0d, 0d];
+            await _wreckSpaceItems.SaveAsync(connection, transaction, pose with
+            {
+                SolarSystemId = solarSystemId,
+                Position = position,
+                Direction = gate is null ? [1d, 0d, 0d] : [-1d, 0d, 0d],
+            }, cancellationToken);
+        }
+
         await items.MoveAsync(connection, transaction, ship.Id, solarSystemId, InSpaceFlag, cancellationToken);
         await characters.SetLocationAsync(connection, transaction, characterId, solarSystemId, constellationId, regionId, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
@@ -528,18 +551,37 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             throw new ArgumentException("A fleet relocation needs distinct characters and valid public-system ships.", nameof(requests));
 
         var ordered = requests.OrderBy(request => request.CharacterId).ToArray();
-        foreach (var request in ordered)
-            await LockAsync(connection, transaction, request.CharacterId, cancellationToken);
+        var characterIds = ordered.Select(request => request.CharacterId).ToArray();
+        // Keep lock acquisition in character ID order before reading any ship rows.
+        await using (var locks = new Npgsql.NpgsqlCommand("""
+            SELECT pg_advisory_xact_lock(member_id)
+            FROM (
+                SELECT member_id FROM unnest($1::bigint[]) AS members(member_id)
+                ORDER BY member_id
+                OFFSET 0
+            ) AS ordered_members
+            """, connection, transaction))
+        {
+            locks.Parameters.AddWithValue(characterIds);
+            await locks.ExecuteNonQueryAsync(cancellationToken);
+        }
 
+        var characterRows = (await characters.GetManyAsync(connection, transaction, characterIds, cancellationToken))
+            .ToDictionary(character => character.Id);
+        if (ordered.Any(request =>
+            !characterRows.TryGetValue(request.CharacterId, out var character) || character.ShipId != request.ShipId))
+            return null;
+
+        var shipIds = ordered.Select(request => request.ShipId).ToArray();
+        var shipRows = (await items.GetManyAsync(connection, transaction, shipIds, forUpdate: true, cancellationToken))
+            .ToDictionary(ship => ship.Id);
         var loaded = new List<(SpaceRelocationRequest Request, Character Character, Item Ship)>(ordered.Length);
         foreach (var request in ordered)
         {
-            if (await characters.GetAsync(request.CharacterId, cancellationToken) is not { ShipId: { } activeShipId } character ||
-                activeShipId != request.ShipId ||
-                await items.LockAndGetAsync(connection, transaction, request.ShipId, cancellationToken) is not { } ship ||
+            if (!shipRows.TryGetValue(request.ShipId, out var ship) ||
                 ship.OwnerId != request.CharacterId || ship.LocationId != request.FromSolarSystemId || ship.Flag != InSpaceFlag)
                 return null;
-            loaded.Add((request, character, ship));
+            loaded.Add((request, characterRows[request.CharacterId], ship));
         }
 
         var moved = new List<SpaceMove>(loaded.Count);
@@ -884,9 +926,11 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
 
         await RecoverDronesAsync(connection, transaction, characterId, character.SolarSystemId, ship.Id, cancellationToken);
         await items.MoveAsync(connection, transaction, ship.Id, stationId, ItemFlags.Hangar, cancellationToken);
+        var currentPlace = (character.SolarSystemId, character.ConstellationId, character.RegionId);
+        var changedPlace = destination == currentPlace ? null : destination;
         if (stationId != character.StationId)
-            await characters.SetStationAsync(connection, transaction, characterId, stationId, cancellationToken);
-        if (destination is { } place && place != (character.SolarSystemId, character.ConstellationId, character.RegionId))
+            await characters.SetStationAsync(connection, transaction, characterId, stationId, cancellationToken, changedPlace);
+        else if (changedPlace is { } place)
             await characters.SetLocationAsync(connection, transaction, characterId, place.SolarSystemId, place.ConstellationId, place.RegionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;

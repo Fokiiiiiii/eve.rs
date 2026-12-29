@@ -11,6 +11,7 @@ using Eve.Services;
 using Eve.Services.Skills;
 using Eve.Universe;
 using Eve.Skills;
+using Eve.Ships;
 using Eve.Wallet;
 using Npgsql;
 
@@ -134,6 +135,9 @@ public sealed class Harness : IAsyncDisposable
             readActiveTrainingSlots: (id, _) => ValueTask.FromResult<IReadOnlyList<(int Slot, long EndsAt)>>(
                 ActiveTrainingSlots.GetValueOrDefault(id) ?? []));
         var dogma = new Eve.Dogma.DogmaStatic([], [], []);
+        SpaceItems = new PgSpaceItemStore(source, $"csspace_test_{suffix}");
+        Ships = new CharacterShips(source, dogma, Characters, Items, SkillStore,
+            new PgModuleStateStore(source, _fittingSchema), spaceSchema: SpaceItems.Schema);
         Handler = new SkillHandlerService(
             SkillStore, Skills, Training, Characters, Items, dogma, Announcer, () => ClockUnixMs,
             SkillHandlerService.CreateAugmentationReader(Items, dogma, SkillStore, () => ClockUnixMs, () => 0d));
@@ -145,6 +149,10 @@ public sealed class Harness : IAsyncDisposable
     public PgCharacterStore Characters { get; }
 
     public PgItemStore Items { get; }
+
+    public PgSpaceItemStore SpaceItems { get; }
+
+    public CharacterShips Ships { get; }
 
     public PgSkillStore SkillStore { get; }
 
@@ -206,6 +214,8 @@ public sealed class Harness : IAsyncDisposable
         await DurableScheduler.MigrateAsync(source, harness._schedulerSchema);
         await EventBus.MigrateAsync(source, harness._eventsSchema);
         await RelationStore.MigrateAsync(source, harness._relationsSchema);
+        if (systems is not null)
+            await PgSpaceItemStore.MigrateAsync(source, harness.SpaceItems.Schema);
         return harness;
     }
 
@@ -242,7 +252,7 @@ public sealed class Harness : IAsyncDisposable
         foreach (var schema in new[]
                  {
                      _characterSchema, _inventorySchema, _skillsSchema, _walletSchema, _fittingSchema, _corporationSchema,
-                     _schedulerSchema, _eventsSchema, _relationsSchema,
+                     _schedulerSchema, _eventsSchema, _relationsSchema, SpaceItems.Schema,
                  })
         {
             await using var command = Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");

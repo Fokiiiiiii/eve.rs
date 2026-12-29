@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Eve.Characters;
 using Eve.Corporations;
 using Eve.Inventory;
@@ -493,6 +495,129 @@ public class MarketRpcTests
             await rig.Corporations.UpdateMemberAsync(founder, member with { Masks = new RoleMasks(roleMask) });
         }
         return character;
+    }
+
+    [PgFact]
+    public async Task Order_book_reads_both_sides_in_one_execution_in_price_time_and_id_order()
+    {
+        await using var r = await TradeRig.Create();
+        var venue = MarketLocation.From(r.Station);
+        MarketNpcSeed Seed(string key, bool bid, decimal price, long issued) =>
+            new(key, Tritanium, bid, price, 5, 32767, venue, issued);
+        var rows = await r.Book.SeedNpcAsync([
+            Seed("ask-later", false, 10, r.Now + 1),
+            Seed("ask-first", false, 10, r.Now),
+            Seed("ask-next-id", false, 10, r.Now),
+            Seed("ask-cheaper", false, 9, r.Now + 2),
+            Seed("bid-lower", true, 6, r.Now),
+            Seed("bid-first", true, 8, r.Now),
+            Seed("bid-next-id", true, 8, r.Now),
+        ]);
+
+        var (book, commands) = await ObserveMarketCommands(() => r.Book.BookAsync(r.Station.RegionId, Tritanium, r.Now));
+        Assert.Single(commands, command => command is null ||
+            command.Contains(".orders", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(new[] { rows[3].Id, rows[1].Id, rows[2].Id, rows[0].Id }, book.Asks.Select(order => order.Id));
+        Assert.Equal(new[] { rows[5].Id, rows[6].Id, rows[4].Id }, book.Bids.Select(order => order.Id));
+
+        var empty = await r.Book.BookAsync(r.Station.RegionId, Plex, r.Now);
+        Assert.Empty(empty.Asks);
+        Assert.Empty(empty.Bids);
+    }
+
+    [PgFact]
+    public async Task Plex_best_reads_only_location_minima_and_keeps_all_visible_ties()
+    {
+        await using var r = await TradeRig.Create(stationId: 60003760);
+        var actor = await r.Actor();
+        var seat = await SeatAsync(r, actor);
+        var first = MarketLocation.From(r.Station);
+        var second = MarketLocation.From(r.Stations.All.First(station =>
+            station.RegionId == r.Station.RegionId && station.Id != r.Station.Id));
+        var hidden = first with { StationId = 1_000_000_000_001 };
+        r.Trading.StructureDirectory = new TestStructureMarket(hidden, 98000001, 2.5) { Allowed = false };
+        MarketNpcSeed Seed(string key, MarketLocation venue, decimal price, long volume, long issued, bool bid = false) =>
+            new(key, Plex, bid, price, volume, 32767, venue, issued);
+
+        var orders = await r.Book.SeedNpcAsync([
+            Seed("ask-first", first, 10, 2, r.Now),
+            Seed("ask-tied", first, 10, 7, r.Now + 1),
+            Seed("ask-older-away", second, 10, 3, r.Now - 1),
+            Seed("ask-extra-price", first, 12, 100, r.Now),
+            Seed("market-denied", hidden, 1, 99, r.Now),
+            Seed("bid", first, 8, 75, r.Now, bid: true),
+        ]);
+
+        var minima = await r.Book.BestAsksByLocationAsync(first.RegionId, Plex, r.Now);
+        Assert.Equal(new[] { orders[4].Id, orders[2].Id, orders[0].Id, orders[1].Id }, minima.Select(order => order.Id));
+
+        var best = Assert.IsType<PyDict>(Received(await seat.Proxy.GetPlexBest(Call(seat.Session, "GetPlexBest", 1))));
+        var row = Fields(Assert.Single(best.Entries).Value);
+        Assert.Equal(10, Num(Field(row, "price")));
+        Assert.Equal(12, Num(Field(row, "volRemaining")));
+        Assert.Equal(second.StationId, Num(Field(row, "stationID")));
+    }
+
+    [PgFact]
+    public async Task Station_asks_reads_character_location_only_when_the_session_has_no_location()
+    {
+        await using var r = await TradeRig.Create();
+        var seat = await SeatAsync(r, await r.Actor());
+        await r.Book.SeedNpcAsync([new("ask", Tritanium, false, 10, 100, 32767, MarketLocation.From(r.Station), r.Now)]);
+
+        var (stationAsks, commands) = await ObserveMarketCommands(
+            () => seat.Proxy.GetStationAsks(Call(seat.Session, "GetStationAsks", 1)).AsTask());
+        Assert.DoesNotContain(commands, command => command?.Contains(r.CharacterSchema + ".characters", StringComparison.OrdinalIgnoreCase) == true);
+
+        seat.Session.Set("stationid", PyNone.Instance);
+        var (fallback, fallbackCommands) = await ObserveMarketCommands(
+            () => seat.Proxy.GetStationAsks(Call(seat.Session, "GetStationAsks", 2)).AsTask());
+        Assert.Single(fallbackCommands, command => command?.Contains(r.CharacterSchema + ".characters", StringComparison.OrdinalIgnoreCase) == true);
+        Assert.Single(Assert.IsType<PyDict>(Received(stationAsks)).Entries);
+        Assert.Equal(MarshalCodec.Encode(Received(stationAsks)), MarshalCodec.Encode(Received(fallback)));
+    }
+
+    [PgFact]
+    public async Task Structure_station_asks_checks_access_without_reading_broker_tax()
+    {
+        await using var r = await TradeRig.Create();
+        var seat = await SeatAsync(r, await r.Actor());
+        var location = MarketLocation.From(r.Station) with { StationId = 1_000_000_000_001 };
+        var directory = new TestStructureMarket(location, 98000001, 2.5);
+        r.Trading.StructureDirectory = directory;
+        seat.Session.Set("stationid", PyNone.Instance);
+        seat.Session.Set("structureid", new PyLong(location.StationId));
+        await r.Book.SeedNpcAsync([new("structure-ask", Tritanium, false, 10, 100, 32767, location, r.Now)]);
+
+        var asks = await seat.Proxy.GetStationAsks(Call(seat.Session, "GetStationAsks", 1));
+        Assert.Single(Assert.IsType<PyDict>(Received(asks)).Entries);
+        Assert.Equal(location.StationId, Num(Field(CacheDetails(asks), "sessionInfoValue")));
+        Assert.Equal(0, directory.BrokerTaxReads);
+
+        directory.Allowed = false;
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(
+            () => seat.Proxy.GetStationAsks(Call(seat.Session, "GetStationAsks", 2)).AsTask());
+        Assert.Equal("StructureMarketDenied", UserError(refused).Label);
+        Assert.Equal(0, directory.BrokerTaxReads);
+    }
+
+    private static async Task<(T Result, string?[] Commands)> ObserveMarketCommands<T>(Func<Task<T>> read)
+    {
+        using var scope = new Activity("market read").Start();
+        var commands = new ConcurrentQueue<string?>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == scope.Id && activity.Kind == ActivityKind.Client)
+                    commands.Enqueue(activity.GetTagItem("db.query.text") as string);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = await read();
+        return (result, commands.ToArray());
     }
 
     [PgFact]

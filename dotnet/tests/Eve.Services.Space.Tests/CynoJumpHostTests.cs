@@ -3,6 +3,7 @@ using Eve.Macho;
 using Eve.Marshal;
 using Eve.Ships;
 using Eve.Space;
+using Eve.Structures;
 using Eve.Universe;
 
 namespace Eve.Services.Space.Tests;
@@ -1738,6 +1739,44 @@ public class CynoJumpHostTests
     /// <summary>A Pharolux cynosural beacon of a structure (SDE 35840) in the destination system, the target of a structure jump.</summary>
     private const long StructureBeacon = 1_000_000_050;
     private const int PharoluxBeaconType = 35_840;
+
+    [PgFact]
+    public async Task A_cold_structure_beacon_is_restored_before_spooling_and_a_failed_restore_takes_no_fuel()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (session, character, ship, oid) = await JumperAsync(rig, fuel: 50_000);
+        var drive = Drive(rig);
+        var fatigue = new PgJumpFatigueStore(rig.Source, rig.SpaceSchema);
+        var before = await fatigue.GetAsync(character.CharacterId);
+        rig.Sim.Heard.Clear();
+
+        rig.Space.PlaceStructuresAsync = (_, _) => Task.FromException(new SimUnavailableException("Restore interrupted."));
+        await Assert.ThrowsAsync<SimUnavailableException>(() =>
+            drive.JumpToStructureBeaconAsync(session, StructureBeacon, PharoluxBeaconType, Destination, oid, CancellationToken.None));
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Equal(Origin, session.GetInt("solarsystemid"));
+        Assert.Equal(50_000, await rig.Ships.FuelHeldAsync(character.CharacterId, ship, Helium));
+        Assert.Equal(before, await fatigue.GetAsync(character.CharacterId));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.CynoJump);
+
+        await StructureStore.MigrateAsync(rig.Source, rig.StructureSchema);
+        var structures = new StructureStore(rig.Source, rig.StructureSchema);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await structures.CreateAsync(connection, transaction, new NewStructure(
+                StructureBeacon, PharoluxBeaconType, Destination, 1_000_000, 2_000, 3_000, 0, 98_000_001, 0, "Test Beacon", ""));
+            var snapshot = (await structures.GetAsync(connection, transaction, StructureBeacon, false))!.Snapshot;
+            await structures.SaveAsync(connection, transaction, snapshot with { State = StructureState.ShieldVulnerable });
+            await structures.SetServiceAsync(connection, transaction, StructureBeacon, StructureServiceIds.CynoBeacon, ServiceState.Online, rig.Now);
+            await transaction.CommitAsync();
+        }
+        rig.Space.PlaceStructuresAsync = new SpaceStructureCynoBeacons(rig.Source, structures, rig.Statics, rig.Space).RestoreAsync;
+        await drive.JumpToStructureBeaconAsync(session, StructureBeacon, PharoluxBeaconType, Destination, oid, CancellationToken.None);
+        Assert.Collection(rig.Sim.Heard.Where(message => message is SimPlaceCynoBeacon or SimCommand { Code: SimCommands.CynoJump }),
+            message => Assert.Equal(StructureBeacon, Assert.IsType<SimPlaceCynoBeacon>(message).DeployableId),
+            message => Assert.Equal((double)StructureBeacon, Assert.IsType<SimCommand>(message).Args[0]));
+    }
 
     [PgFact]
     public async Task A_revelation_jumps_to_an_accessible_structure_beacon_as_it_does_to_a_field()

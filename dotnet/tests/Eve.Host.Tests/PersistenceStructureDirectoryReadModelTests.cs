@@ -139,7 +139,7 @@ public sealed class PersistenceStructureDirectoryReadModelTests
     [Theory]
     [InlineData(2)]
     [InlineData(128)]
-    public async Task Market_visibility_matches_single_checks_with_one_snapshot_per_table(int count)
+    public async Task Market_visibility_reads_only_requested_structures_with_one_snapshot_per_table(int count)
     {
         const long corporation = 98000001;
         var ids = Enumerable.Range(1, count).Select(n => 1_000_000_000_000L + n).ToArray();
@@ -158,6 +158,7 @@ public sealed class PersistenceStructureDirectoryReadModelTests
             };
         var reads = new List<string>();
         var affiliations = 0;
+        var requested = Array.Empty<long>();
         var directory = new PersistenceStructureDirectoryReadModel(
             (table, _) =>
             {
@@ -168,16 +169,19 @@ public sealed class PersistenceStructureDirectoryReadModelTests
             {
                 affiliations++;
                 return Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null));
-            }, null!, null);
-        var expected = new HashSet<long>();
-        foreach (var id in ids)
-            if (await directory.CharacterHasServiceAsync(90000001, id, StructureServiceIds.Market, default))
-                expected.Add(id);
-        reads.Clear();
-        affiliations = 0;
+            }, null!, null,
+            readStructuresByIds: (structureIds, _) =>
+            {
+                reads.Add("structuresByIds");
+                requested = structureIds;
+                return Task.FromResult(new JsonObject(structureIds.Select(id =>
+                    KeyValuePair.Create(id.ToString(), structures[id.ToString()]?.DeepClone()))));
+            });
+
         var actual = await directory.AccessibleMarketsAsync(90000001, ids, default);
-        Assert.True(expected.SetEquals(actual));
-        Assert.Equal(new[] { "structures", "structureProfiles", "accessGroups" }, reads);
+        Assert.Equal(ids.Where(id => id % 2 == 0), actual.Order());
+        Assert.Equal(ids, requested);
+        Assert.Equal(new[] { "structuresByIds", "structureProfiles", "accessGroups" }, reads);
         Assert.Equal(1, affiliations);
     }
 
@@ -232,6 +236,31 @@ public sealed class PersistenceStructureDirectoryReadModelTests
             new JsonObject { [$"{structureId}"] = row.DeepClone() }, CancellationToken.None);
         Assert.Equal(Assert.Single(expectedAccess).StructureId, Assert.Single(reusedAccess).StructureId);
         Assert.Equal((2, 0, 1, 1), (legacyReads, globalReads, systemReads, idReads));
+    }
+
+    [Fact]
+    public async Task Docking_existence_reads_one_structure_without_display_metadata()
+    {
+        const long structureId = 1_000_000_000_001;
+        var requested = new List<long>();
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (_, _) => throw new InvalidOperationException("no full-table read is needed"),
+            (_, _) => throw new InvalidOperationException("no affiliation is needed"),
+            null!, null,
+            readHeadquartersWars: (_, _) => throw new InvalidOperationException("no war metadata is needed"),
+            readStructuresByIds: (ids, _) =>
+            {
+                var id = Assert.Single(ids);
+                requested.Add(id);
+                return Task.FromResult(id == structureId
+                    ? new JsonObject { [$"{id}"] = new JsonObject
+                        { ["typeID"] = 35832, ["solarSystemID"] = 30000142, ["ownerCorpID"] = 98000001 } }
+                    : new JsonObject());
+            });
+
+        Assert.True(await directory.IsDeployedAsync(structureId, CancellationToken.None));
+        Assert.False(await directory.IsDeployedAsync(structureId + 1, CancellationToken.None));
+        Assert.Equal(new[] { structureId, structureId + 1 }, requested);
     }
 
     [Fact]

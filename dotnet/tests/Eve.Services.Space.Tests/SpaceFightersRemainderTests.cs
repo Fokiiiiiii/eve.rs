@@ -31,7 +31,8 @@ public sealed class SpaceFightersRemainderTests
 
     private static string UserMessage(PyValue payload) => new MachoError(MachoErrorType.WrappedException, payload).UserErrorMessage;
 
-    private static SpaceFighters Host(FakeSim sim, Rig rig) => new(sim, rig.Ships, rig.Statics, _ => SolarSystem);
+    private static SpaceFighters Host(FakeSim sim, Rig rig, TimeProvider? timeProvider = null) =>
+        new(sim, rig.Ships, rig.Statics, _ => SolarSystem, timeProvider: timeProvider);
 
     private sealed class FighterClock(Rig rig) : TimeProvider
     {
@@ -719,10 +720,12 @@ public sealed class SpaceFightersRemainderTests
         var pilot = await rig.NewCharacterAsync();
         var session = await rig.SessionAsync(pilot);
         var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
-        var cooldown = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        var clock = new FighterClock(rig);
+        var cooldown = rig.Now + 3_600_000;
+        var nextCharge = rig.Now + 4_000; // Templar slot 2 rearms every four seconds.
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId, (1, null, cooldown), (2, 1, 0)));
         var sim = new FakeSim();
-        using var fighters = Host(sim, rig);
+        using var fighters = Host(sim, rig, clock);
         await fighters.RebuildAsync(session, pilot.CharacterId);
         await using var connection = await rig.Source.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
@@ -737,20 +740,41 @@ public sealed class SpaceFightersRemainderTests
         sim.IsConnected = true;
         var rebuilding = fighters.RebuildAsync(session, pilot.CharacterId);
         sim.ActivateGate.SetResult();
-        await Task.Delay(100);
+        using var lockTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var waiting = rig.Source.CreateCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))
+            )
+            """);
+        waiting.Parameters.AddWithValue(connection.ProcessID);
+        while (await waiting.ExecuteScalarAsync(lockTimeout.Token) is false)
+            await Task.Delay(10, lockTimeout.Token);
         Assert.False(activation.IsCompleted);
+        Assert.False(rebuilding.IsCompleted);
+        Assert.Single(sim.Heard.OfType<SimLaunchFighter>());
         await transaction.CommitAsync();
+
         Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(await activation).Entries).Value);
         await rebuilding;
+        Assert.Equal(2, sim.Heard.OfType<SimLaunchFighter>().Count());
         var persisted = FighterFlightState.Read((await rig.Items.GetAsync(fighter))!.CustomInfo)!;
         Assert.Equal(0, persisted.Slots["2"].Charges);
+        Assert.Equal(nextCharge, persisted.Slots["2"].NextChargeMs);
         Assert.Equal(cooldown, persisted.Slots["1"].CooldownUntilMs);
         Assert.False(await rig.Ships.SetSquadronSlotAsync(pilot.CharacterId + 1, fighter, 2, new FighterSlotState(1, 0)));
-        using var restarted = Host(new FakeSim(), rig);
+
+        var fire = Call("CmdActivateAbilitySlots", session, new PyList([new PyLong(fighter)]), new PyInt(2), new PyInt(Target));
+        var afterRebuild = await fighters.CmdActivateAbilitySlotsAsync(fire);
+        Assert.Equal("That ability has no charges left.", UserMessage(Assert.Single(Assert.IsType<PyDict>(afterRebuild).Entries).Value));
+
+        using var restarted = Host(new FakeSim(), rig, clock);
         await restarted.RebuildAsync(session, pilot.CharacterId);
-        var refused = await restarted.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session,
-            new PyList([new PyLong(fighter)]), new PyInt(2), new PyInt(Target)));
+        rig.Now = nextCharge - 1;
+        var refused = await restarted.CmdActivateAbilitySlotsAsync(fire);
         Assert.Equal("That ability has no charges left.", UserMessage(Assert.Single(Assert.IsType<PyDict>(refused).Entries).Value));
+        rig.Now = nextCharge;
+        var rearmed = await restarted.CmdActivateAbilitySlotsAsync(fire);
+        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(rearmed).Entries).Value);
     }
 
     [PgFact]
@@ -762,8 +786,9 @@ public sealed class SpaceFightersRemainderTests
         var squadron = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
         // one charge left in the missiles
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, squadron, StateOf(pilot.ShipId, (2, 1, 0)));
+        var clock = new FighterClock(rig);
         var sim = new FakeSim();
-        var first = Host(sim, rig);
+        using var first = Host(sim, rig, clock);
         await first.RebuildAsync(session, pilot.CharacterId);
         var added = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAddedToController");
         Assert.Equal(5, added.Args.Length);
@@ -778,17 +803,17 @@ public sealed class SpaceFightersRemainderTests
         await WaitAsync(async () => (await rig.Items.GetAsync(squadron))?.CustomInfo?.Contains("\"Charges\":0") == true);
 
         // a host restart: a new host takes the squadron up again, and the missiles are out of charges
-        var second = Host(sim, rig);
+        using var second = Host(sim, rig, clock);
         await second.RebuildAsync(session, pilot.CharacterId);
         var refused = await second.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2), new PyInt(Target)));
         Assert.Equal("That ability has no charges left.", UserMessage(Assert.Single(Assert.IsType<PyDict>(refused).Entries).Value));
 
         // a cooldown that was running before the restart still runs after it
         var cooling = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 1);
-        var hourFromNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        var hourFromNow = rig.Now + 3_600_000;
         await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, cooling, StateOf(pilot.ShipId, (1, null, hourFromNow)));
         Events.Of(session);
-        var third = Host(sim, rig);
+        using var third = Host(sim, rig, clock);
         await third.RebuildAsync(session, pilot.CharacterId);
         var resumed = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAddedToController" && Events.Number(e.Args[0]) == cooling);
         var cooldown = Assert.Single(Assert.IsType<PyDict>(Events.Items(resumed.Args[4])[1]).Entries);

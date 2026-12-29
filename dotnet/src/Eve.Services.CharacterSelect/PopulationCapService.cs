@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Eve.Characters;
+using Eve.Inventory;
+using Eve.Universe;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -13,20 +15,19 @@ namespace Eve.Services.CharacterSelect;
 /// where a character may load (<c>GetCharacterLoadSlot</c>): one entry when its system has room, which the client loads
 /// without asking; several entries when the system is full, from which the pilot chooses (<c>MoveCharacterToNewSystem</c>).
 /// The answer comes from <see cref="SystemPopulation"/>, the characters in the game now. A chosen system is saved on the
-/// character, so the next load starts there. A docked character (a station on record) is never moved: when its system is
+/// character and active ship, so the next load starts there. A docked character is never moved: when its system is
 /// full the selection is refused.
 /// </summary>
 [Service("populationCap")]
 public sealed partial class PopulationCapService(
     PgCharacterStore characters,
     SystemPopulation population,
-    Func<long, CancellationToken, Task<Character?>>? readCharacterById = null,
-    Func<long, int, int, int, CancellationToken, Task>? writeCharacterSolarSystem = null)
+    Func<long, CancellationToken, Task<Item?>> readShipById,
+    Func<Character, SolarSystemInfo, CancellationToken, Task<bool>> relocate,
+    Func<long, CancellationToken, Task<Character?>>? readCharacterById = null)
 {
     /// <summary>The system a character loads into when none is on record (the reference's preselection).</summary>
     private const int DefaultLoadSystemId = 30000142;
-
-    private sealed record Decision(IReadOnlyList<int> Systems);
 
     [Method("MachoResolveObject")]
     public PyValue MachoResolveObject(ServiceCall _) => new PyInt(MachoMessage.ProxyNodeId);
@@ -80,7 +81,7 @@ public sealed partial class PopulationCapService(
         if (await OwnedCharacterAsync(call) is not { } character)
             return new PyDict([]);
         var home = HomeOf(character, call.Session);
-        var systems = Decide(character, home, call.Session.SessionId).Systems;
+        var systems = await DecideAsync(character, home, call);
         if (systems.Count == 1 && systems[0] != character.SolarSystemId)
             await MoveAsync(character, systems[0], call.Cancellation);
         return Slots(character.Id, systems);
@@ -94,31 +95,35 @@ public sealed partial class PopulationCapService(
             throw Info("That character is not available on this account.");
         var target = Number(call.Arg(1)) is { } systemId and > 0 ? systemId : 0;
         var slotKey = JsSemantics.StringValue(call.Arg(2));
-        var offered = Decide(character, HomeOf(character, call.Session), call.Session.SessionId).Systems;
-        if (target == 0 || !offered.Contains((int)target) || slotKey != LoadSlotKey(character.Id, target))
+        var offered = await DecideAsync(character, HomeOf(character, call.Session), call);
+        if (target is <= 0 or > int.MaxValue || !offered.Contains((int)target) || slotKey != LoadSlotKey(character.Id, target))
             throw Info("That solar system is not offered for this character.");
         await MoveAsync(character, (int)target, call.Cancellation);
         return PyNone.Instance;
     }
 
     /// <summary>The systems the character may load into now, or the refusal when no system takes it.</summary>
-    private Decision Decide(Character character, long home, long sessionId)
+    private async Task<IReadOnlyList<int>> DecideAsync(Character character, long home, ServiceCall call)
     {
-        if (population.HasRoom(home, character.Id, sessionId))
-            return new([(int)home]);
-        if (character.StationId > 0)
+        if (population.HasRoom(home, character.Id, call.Session.SessionId))
+            return [(int)home];
+        if (character.ShipId is not { } shipId ||
+            await readShipById(shipId, call.Cancellation) is not { } ship ||
+            ship.OwnerId != character.Id || ship.Flag != ItemFlags.InSpace || ship.LocationId != character.SolarSystemId)
             throw Full();
-        var alternatives = population.Alternatives((int)home, character.Id, sessionId);
-        return alternatives.Count == 0 ? throw Full() : new(alternatives);
+
+        var alternatives = population.Alternatives((int)home, character.Id, call.Session.SessionId);
+        return alternatives.Count == 0 ? throw Full() : alternatives;
     }
 
     private async ValueTask MoveAsync(Character character, int solarSystemId, CancellationToken cancellationToken)
     {
+        if (solarSystemId == character.SolarSystemId)
+            return;
         var system = population.Get(solarSystemId)
             ?? throw Info("That solar system is unknown.");
-        await (writeCharacterSolarSystem is null
-            ? characters.SetSolarSystemAsync(character.Id, system.Id, system.ConstellationId, system.RegionId, cancellationToken)
-            : writeCharacterSolarSystem(character.Id, system.Id, system.ConstellationId, system.RegionId, cancellationToken));
+        if (!await relocate(character, system, cancellationToken))
+            throw Full();
     }
 
     private static MachoWrappedException Full() =>

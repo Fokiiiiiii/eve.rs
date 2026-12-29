@@ -174,18 +174,19 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         return visible;
     }
 
-    private static long MarketLocationId(ClientSession session,long fallback)
+    private static long? SessionMarketLocationId(ClientSession session)
     {
-        var stationId=session.GetInt("stationid") ?? 0;
-        return stationId>0 ? stationId : session.GetInt("structureid") ?? fallback;
+        var stationId=session.GetInt("stationid");
+        return stationId>0 ? stationId : session.GetInt("structureid");
     }
 
     [Method("GetStationAsks")]
     public async ValueTask<PyValue> GetStationAsks(ServiceCall call)
     {
         var actor=call.Session.CharacterId;
-        var character=actor is { } id ? await characters.GetAsync(id,call.Cancellation) : null;
-        var locationId=MarketLocationId(call.Session,character?.StationId ?? 0);
+        var locationId=SessionMarketLocationId(call.Session)
+            ?? (actor is { } id ? (await characters.GetAsync(id,call.Cancellation))?.StationId : null)
+            ?? 0;
         IReadOnlyList<(MarketOrder Order,long Quantity)> rows=[];
         if(actor is { } characterId && locationId>0)
         {
@@ -299,7 +300,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var type=Int32(call.Arg(0));
         var actor=call.Session.CharacterId;
         var c=actor is { } id ? await characters.GetAsync(id,call.Cancellation) : null;
-        var locationId=MarketLocationId(call.Session,c?.StationId ?? 0);
+        var locationId=SessionMarketLocationId(call.Session) ?? c?.StationId ?? 0;
         var viewer=c is null ? default : new MarketLocation(locationId,c.SolarSystemId,c.ConstellationId,c.RegionId);
         var book=c is null || type<=0 ? new MarketBook([],[]) : await store.BookAsync(c.RegionId,type,now(),call.Cancellation);
         return await CachedOrderBook(call,book,viewer);
@@ -424,7 +425,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
     {
         var actor=call.Session.CharacterId;
         var character=actor is { } characterId ? await characters.GetAsync(characterId,call.Cancellation) : null;
-        var locationId=MarketLocationId(call.Session,character?.StationId ?? 0);
+        var locationId=SessionMarketLocationId(call.Session) ?? character?.StationId ?? 0;
         var viewer=character is null ? default : new MarketLocation(locationId,character.SolarSystemId,character.ConstellationId,character.RegionId);
         var book=character is null || character.RegionId<=0 ? new MarketBook([],[]) : await store.BookAsync(character.RegionId,PlexTypeId,now(),call.Cancellation);
         return await CachedOrderBook(call,book,viewer);
@@ -437,8 +438,8 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         var entries=new List<KeyValuePair<PyValue,PyValue>>();
         if(region>0 && call.Session.CharacterId is { } actorId)
         {
-            var book=await store.BookAsync(region,PlexTypeId,now(),call.Cancellation);
-            var asks=await VisibleOrders(actorId,book.Asks,call.Cancellation);
+            var lowestAsks=await store.BestAsksByLocationAsync(region,PlexTypeId,now(),call.Cancellation);
+            var asks=await VisibleOrders(actorId,lowestAsks,call.Cancellation);
             if(asks.Count>0)
             {
                 var best=asks[0];
@@ -470,7 +471,7 @@ public sealed partial class MarketProxyService(MarketStore store,MarketTrading t
         try
         {
             var receipt=await trading.PlaceAsync(request,Key(call,"buy"),call.Cancellation,
-                dockedLocationId:MarketLocationId(call.Session,0));
+                dockedLocationId:SessionMarketLocationId(call.Session) ?? 0);
             if(receipt.OrderId is null && receipt.FilledQuantity == 0)
                 throw MachoErrors.ThrowUserError("CustomInfo",("info",new PyStr("No matching sell orders were available at the requested price.")));
             await Publish(receipt,request,call.Session);

@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using Eve.Marshal;
+using Xunit.Abstractions;
 
 namespace Eve.Host.Tests;
 
@@ -7,7 +9,7 @@ namespace Eve.Host.Tests;
 /// replays the same file): every valid frame encodes to its bytes and decodes back, every invalid one is
 /// refused for the stated reason.
 /// </summary>
-public class HostCodecTests
+public class HostCodecTests(ITestOutputHelper output)
 {
     private static readonly JsonObject Fixtures = (JsonObject)JsonNode.Parse(
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "hostlink", "messages.json")))!;
@@ -114,6 +116,46 @@ public class HostCodecTests
             {
             }
         }
+    }
+
+    [Fact]
+    public void Preparing_a_send_frame_avoids_the_intermediate_payload_and_preserves_the_marshal_limit()
+    {
+        const ulong session = 0x0102_0304_0506_0708UL;
+        var savedList = MarshalCodec.DecodeExact(Convert.FromHexString("7e0100000055011b0101000000"));
+        var packet = new PyTuple([new PyBuffer(new byte[256 * 1024]), savedList]);
+        var payloadLength = MarshalCodec.Encode(packet).Length;
+
+        byte[] EncodeWithCopy() => HostCodec.Encode(new Send(session, MarshalCodec.Encode(packet, payloadLength)));
+        byte[] EncodeDirectly() => HostCodec.EncodeSendPacket(session, packet, payloadLength);
+        var expected = EncodeWithCopy();
+        Assert.Equal(expected, EncodeDirectly());
+
+        static long MinimumAllocation(Func<byte[]> encode)
+        {
+            var least = long.MaxValue;
+            for (var iteration = 0; iteration < 3; iteration++)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                encode();
+                least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+            return least;
+        }
+
+        var old = MinimumAllocation(EncodeWithCopy);
+        var current = MinimumAllocation(EncodeDirectly);
+        output.WriteLine($"Managed allocation for one Send: {old:N0} -> {current:N0} bytes.");
+        Assert.True(old - current >= payloadLength / 2);
+
+        var decoded = Assert.IsType<Send>(HostCodec.Decode(EncodeDirectly().AsMemory(4)));
+        Assert.Equal(session, decoded.SessionId);
+        var items = Assert.IsType<PyTuple>(MarshalCodec.DecodeExact(decoded.Payload)).Items;
+        var roundTrip = Assert.IsType<PyList>(items[1]);
+        Assert.Same(roundTrip, Assert.Single(roundTrip.Items));
+        var error = Assert.Throws<MarshalException>(
+            () => HostCodec.EncodeSendPacket(session, packet, payloadLength - 1));
+        Assert.Equal(MarshalErrorKind.EncodedSizeLimitExceeded, error.Kind);
     }
 
     [Fact]

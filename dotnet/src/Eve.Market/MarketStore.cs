@@ -308,31 +308,65 @@ public sealed partial class MarketStore
         return count;
     }
 
-    /// <summary>Both halves use one snapshot and the source's price / station / id ordering.</summary>
+    private string LiveBookRows => $"""
+        FROM {_schema}.orders
+        WHERE region_id=$1 AND type_id=$2 AND bid=$3 AND state=0 AND vol_remaining>0
+            AND (is_npc OR issued_ms + duration_days::bigint*86400000 > $4)
+        """;
+
+    /// <summary>Reads both sides in one snapshot, ordered by price, issue time, and order ID.</summary>
     public async Task<MarketBook> BookAsync(int region,int type,long nowMs,CancellationToken token = default)
     {
         await using var connection = await _source.OpenConnectionAsync(token);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead,token);
-        async Task<IReadOnlyList<MarketOrder>> Side(bool bid)
+        await using var batch = new NpgsqlBatch(connection,tx);
+        NpgsqlBatchCommand Side(bool bid) => new($"""
+            SELECT {BookColumns} {LiveBookRows}
+            ORDER BY price {(bid ? "DESC" : "ASC")},issued_ms,id
+            """)
         {
-            await using var command = new NpgsqlCommand($"""
-                SELECT {BookColumns} FROM {_schema}.orders
-                WHERE region_id=$1 AND type_id=$2 AND bid=$3 AND state=0 AND vol_remaining>0
-                    AND (is_npc OR issued_ms + duration_days::bigint*86400000 > $4)
-                ORDER BY price {(bid ? "DESC" : "ASC")},issued_ms,id
-                """,connection,tx)
-            {
-                Parameters = { new(){Value=region},new(){Value=type},new(){Value=bid},new(){Value=nowMs} },
-            };
-            var rows = new List<MarketOrder>();
-            await using var r = await command.ExecuteReaderAsync(token);
-            while (await r.ReadAsync(token)) rows.Add(Read(r));
-            return rows;
+            Parameters = { new(){Value=region},new(){Value=type},new(){Value=bid},new(){Value=nowMs} },
+        };
+        batch.BatchCommands.Add(Side(false));
+        batch.BatchCommands.Add(Side(true));
+
+        MarketBook book;
+        await using (var reader = await batch.ExecuteReaderAsync(token))
+        {
+            var asks = await ReadBookRowsAsync(reader,token);
+            await reader.NextResultAsync(token);
+            var bids = await ReadBookRowsAsync(reader,token);
+            book = new(asks,bids);
         }
-        var asks = await Side(false);
-        var bids = await Side(true);
         await tx.CommitAsync(token);
-        return new(asks,bids);
+        return book;
+    }
+
+    /// <summary>Reads the cheapest live asks at each location, including every ask tied at that price.</summary>
+    public async Task<IReadOnlyList<MarketOrder>> BestAsksByLocationAsync(
+        int region,int type,long nowMs,CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT {BookColumns} FROM (
+                SELECT {BookColumns},DENSE_RANK() OVER (PARTITION BY station_id ORDER BY price) AS price_rank
+                {LiveBookRows}
+            ) AS ranked_asks
+            WHERE price_rank=1
+            ORDER BY price,issued_ms,id
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value=region });
+        command.Parameters.Add(new NpgsqlParameter { Value=type });
+        command.Parameters.Add(new NpgsqlParameter { Value=false });
+        command.Parameters.Add(new NpgsqlParameter { Value=nowMs });
+        await using var reader = await command.ExecuteReaderAsync(token);
+        return await ReadBookRowsAsync(reader,token);
+    }
+
+    private static async Task<IReadOnlyList<MarketOrder>> ReadBookRowsAsync(NpgsqlDataReader reader,CancellationToken token)
+    {
+        var rows = new List<MarketOrder>();
+        while (await reader.ReadAsync(token)) rows.Add(Read(reader));
+        return rows;
     }
 
 

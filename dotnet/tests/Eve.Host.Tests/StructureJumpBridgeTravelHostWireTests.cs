@@ -43,6 +43,8 @@ public partial class HostServerTests
         {
             if (message is SimJumped jumped)
                 _structureJumpAccepted.Remove(jumped.SessionId);
+            else if (message is SimRefused { Command: SimCommands.StructureJump, Reason: "DESTINATION_UNAVAILABLE" } refused)
+                _structureJumpAccepted.Remove(refused.SessionId);
             _received?.Invoke(message);
         }
 

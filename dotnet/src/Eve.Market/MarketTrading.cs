@@ -122,11 +122,11 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             warFaction:(int)warFaction,solarSystem:marketSolarSystem,factionWarfareUpgradeLevel:upgrade,stationId:venue.Id);
     }
 
-    private async Task<MarketVenue> ResolveVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token) =>
-        await FindVenueAsync(actorId,locationId,requireAccess,token) ?? throw new MarketError("MARKET_STATION_NOT_FOUND");
+    private async Task<MarketVenue> ResolveVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token,bool readBrokerTax = true) =>
+        await FindVenueAsync(actorId,locationId,requireAccess,token,readBrokerTax) ?? throw new MarketError("MARKET_STATION_NOT_FOUND");
 
     /// <summary>The venue, or null when the structure is gone or has no market: an order there can still be closed.</summary>
-    private async Task<MarketVenue?> FindVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token)
+    private async Task<MarketVenue?> FindVenueAsync(long actorId,long locationId,bool requireAccess,CancellationToken token,bool readBrokerTax = true)
     {
         if (stations.Get(locationId) is { } station)
             return MarketVenue.From(station);
@@ -137,13 +137,13 @@ public sealed class MarketTrading(NpgsqlDataSource source,MarketStore store,PgCh
             return null;
         if (requireAccess && !await directory!.CanAccessMarketAsync(actorId,locationId,token))
             throw new MarketError("StructureMarketDenied",("structureName",structure.Name));
-        var brokerTax=requireAccess ? await directory!.BrokerTaxPercentAsync(actorId,locationId,token) : null;
+        var brokerTax=requireAccess && readBrokerTax ? await directory!.BrokerTaxPercentAsync(actorId,locationId,token) : null;
         return new MarketVenue(structure.Id,structure.OwnerCorporationId,null,structure.TypeId,structure.Name,
             structure.Location.SolarSystemId,structure.Location.ConstellationId,structure.Location.RegionId,true,brokerTax);
     }
 
     public async Task<MarketLocation> RequireMarketLocationAsync(long actorId,long locationId,CancellationToken token = default) =>
-        (await ResolveVenueAsync(actorId,locationId,true,token)).Location;
+        (await ResolveVenueAsync(actorId,locationId,true,token,readBrokerTax:false)).Location;
 
     public async Task<IReadOnlySet<long>> VisibleLocationsAsync(long actorId, IEnumerable<long> locations, CancellationToken token)
     {

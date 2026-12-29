@@ -10,6 +10,7 @@ use crate::world::{Body, BodyKind, Detail};
 
 const A: SessionId = 7;
 const B: SessionId = 8;
+const C: SessionId = 5;
 const SECOND: i64 = 10_000_000;
 const PLANET: i64 = 40_000_001;
 
@@ -123,6 +124,177 @@ fn tick_perf_fanout_preserves_one_body_and_recipient_order() {
         crate::sim::Sim::messages(scene.tell_split(B, own.clone(), watched.clone())),
         crate::sim::Sim::messages([Scene::update(B, own), Scene::update(A, watched)])
     );
+}
+
+#[test]
+fn shared_container_removal_preserves_recipient_and_destiny_order() {
+    let mut scene = both();
+    let id = 9_988_400_002_948;
+    let placed = scene.place_container(A, can_for(A, id, 275.0), NOON + SECOND);
+    assert!(placed.iter().any(|message| message.session() == B));
+    let removed = scene.remove_wreck(id, 3, NOON + 2 * SECOND);
+    assert_eq!(removed.iter().map(Out::session).collect::<Vec<_>>(), vec![A, B]);
+    for message in &removed {
+        assert_eq!(names(message), ["TerminalPlayDestructionEffect", "RemoveBalls"]);
+    }
+
+    let messages = crate::sim::Sim::messages(removed);
+    let [crate::link::Message::Notify { args: first, .. }, crate::link::Message::Notify { args: second, .. }] =
+        messages.as_slice()
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "encode identical removal arguments once");
+}
+
+#[test]
+fn asteroid_arrival_encodes_one_add_ball_for_both_observers() {
+    let mut scene = both();
+    let id = 9_988_400_002_949;
+    let position = scene.pilots[&A].ship.position;
+    let placed = scene.place_asteroid(
+        crate::wreck::Asteroid {
+            id,
+            type_id: 1230,
+            group_id: 450,
+            category_id: 25,
+            name: "Veldspar".into(),
+            graphic_id: None,
+            position,
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            radius: 50.0,
+            units_remaining: 100,
+        },
+        NOON + SECOND,
+    );
+    assert_eq!(placed.iter().map(Out::session).collect::<Vec<_>>(), vec![A, B]);
+    assert!(placed.iter().all(|message| names(message) == ["AddBalls2"]));
+    assert!(scene.sees_asteroid(A, id) && scene.sees_asteroid(B, id));
+    let messages = crate::sim::Sim::messages(placed);
+    let [crate::link::Message::Notify { args: first, .. }, crate::link::Message::Notify { args: second, .. }] =
+        messages.as_slice()
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "encode the same asteroid arrival just once");
+}
+
+#[test]
+fn tractored_position_encodes_once_and_follows_the_slim_item_for_each_observer() {
+    let mut scene = both();
+    let id = 9_988_400_002_949;
+    scene.place_container(A, can_for(A, id, 275.0), NOON + SECOND);
+    let position = [10.0, 20.0, 30.0];
+    let moved = scene.move_tractored_wreck(id, position, false, NOON + 2 * SECOND);
+    assert_eq!(moved.iter().map(Out::session).collect::<Vec<_>>(), vec![A, B, A, B]);
+    assert_eq!(names(&moved[0]), ["OnSlimItemChange"]);
+    assert_eq!(names(&moved[1]), ["OnSlimItemChange"]);
+    assert_eq!(names(&moved[2]), ["SetBallPosition"]);
+    assert_eq!(names(&moved[3]), ["SetBallPosition"]);
+    let messages = crate::sim::Sim::messages(moved);
+    let [
+        ..,
+        crate::link::Message::Notify { args: first, .. },
+        crate::link::Message::Notify { args: second, .. },
+    ] = messages.as_slice()
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "encode the same tractor position just once");
+    assert_eq!(scene.wreck(id).unwrap().position, Vec3::new(10.0, 20.0, 30.0));
+}
+
+fn third_viewer() -> Scene {
+    let mut scene = both();
+    let mut third = other_spec();
+    third.ship_id += 4;
+    third.character_id += 1;
+    third.owner_id += 1;
+    let here = scene.pilots[&A].ship.position;
+    let at = NOON + 2 * SECOND;
+    scene.enter_in_space(C, third, [here.x, here.y + 3_000.0, here.z], [1.0, 0.0, 0.0], at).unwrap();
+    scene.bind(C, at);
+    scene
+}
+
+fn assert_shared_notification(messages: &[crate::link::Message], indices: [usize; 2]) {
+    let [first, second] = indices.map(|index| match &messages[index] {
+        crate::link::Message::Notify { args, .. } => args,
+        other => panic!("expected a notification, got {other:?}"),
+    });
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "identical arguments should be encoded once");
+}
+
+#[test]
+fn jettison_shares_both_updates_without_reordering_the_effects_or_reply() {
+    let mut scene = both();
+    let id = 9_988_400_002_948;
+    let out = scene.place_container(A, can_for(A, id, 275.0), NOON + SECOND);
+    assert_eq!(out.iter().map(Out::session).collect::<Vec<_>>(), [A, A, B, B, A]);
+    for pair in out[..4].as_chunks::<2>().0 {
+        assert_eq!(names(&pair[0]), ["AddBalls2"]);
+        assert_eq!(names(&pair[1]), ["OnSpecialFX"]);
+        assert_eq!(stamps(&pair[0]), stamps(&pair[1]));
+    }
+    assert!(
+        matches!(out.last(), Some(Out::ContainerPlaced { session: A, container_id, .. }) if *container_id == id)
+    );
+    let messages = crate::sim::Sim::messages(out);
+    assert_shared_notification(&messages, [0, 2]);
+    assert_shared_notification(&messages, [1, 3]);
+}
+
+#[test]
+fn mining_depletion_shares_ore_notices_skips_the_miner_and_keeps_entry_order() {
+    let mut scene = third_viewer();
+    let id = 9_988_400_002_949;
+    let position = scene.pilots[&A].ship.position;
+    let at = NOON + 2 * SECOND;
+    scene.place_asteroid(
+        crate::wreck::Asteroid {
+            id,
+            type_id: 1230,
+            group_id: 450,
+            category_id: 25,
+            name: "Veldspar".into(),
+            graphic_id: None,
+            position,
+            direction: Vec3::new(0.0, 0.0, 1.0),
+            radius: 50.0,
+            units_remaining: 100,
+        },
+        at,
+    );
+    let out = scene.apply_mining_stock(id, 90, 10, Some(A), at);
+    assert_eq!(out.iter().map(Out::session).collect::<Vec<_>>(), [B, C, A, B, C]);
+    for notice in &out[..2] {
+        assert!(matches!(notice, Out::Notify { name: "OnOreMinedByOther", id_type: "charid", args, .. }
+            if args.as_slice() == [crate::wire::id(id), crate::wire::int(10)]));
+    }
+    assert!(out[2..].iter().all(|message| names(message) == ["OnSlimItemChange"]));
+    assert_eq!(scene.asteroids[&id].units_remaining, 90);
+    assert_shared_notification(&crate::sim::Sim::messages(out), [0, 1]);
+}
+
+#[test]
+fn container_rename_shares_location_labels_except_to_owner_then_sends_slim_items() {
+    let mut scene = third_viewer();
+    let id = 9_988_400_002_948;
+    let at = NOON + 2 * SECOND;
+    scene.place_container(A, can_for(A, id, 275.0), at);
+    let out = scene.rename_container(id, "Salvage Can", at + SECOND);
+    assert_eq!(out.iter().map(Out::session).collect::<Vec<_>>(), [B, C, A, B, C]);
+    for notice in &out[..2] {
+        assert!(matches!(notice, Out::Notify { name: "OnCfgDataChanged", id_type: "clientID", args, .. }
+            if matches!(args.as_slice(), [Value::Str(table), Value::List(columns)] if table == "evelocations"
+                && columns[0] == crate::wire::id(id) && columns[1] == crate::wire::slim_name("Salvage Can"))));
+    }
+    assert!(out[2..].iter().all(|message| names(message) == ["OnSlimItemChange"]));
+    assert_shared_notification(&crate::sim::Sim::messages(out), [0, 1]);
 }
 
 #[test]
@@ -964,6 +1136,10 @@ fn expiring_a_wreck_removes_it_from_pilot_structure_and_widow_views() {
         })
         .collect();
     assert_eq!(sessions, [A, structure_session, widow_session]);
+    assert!(removed.iter().all(|message| names(message) == ["RemoveBalls"]));
+    let messages = crate::sim::Sim::messages(removed);
+    assert_shared_notification(&messages, [0, 1]);
+    assert_shared_notification(&messages, [0, 2]);
     assert!(!scene.pilots[&A].sees_wrecks.contains(&id));
     assert!(!scene.controlled_structures[&structure_session].sees_wrecks.contains(&id));
     assert!(!scene.widowed[&widow_session].sees_wrecks.contains(&id));

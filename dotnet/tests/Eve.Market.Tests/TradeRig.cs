@@ -134,6 +134,8 @@ internal sealed class TestStructureMarket(MarketLocation location, long owner, d
         long structureId, CancellationToken cancellationToken) =>
         ValueTask.FromResult(!Removed && structureId == location.StationId);
 
+    public int BrokerTaxReads { get; private set; }
+
     public ValueTask<MarketStructure?> GetAsync(long structureId, CancellationToken cancellationToken) =>
         ValueTask.FromResult<MarketStructure?>(structureId == location.StationId
             ? new(structureId, 35832, owner, location, "Test Market") : null);
@@ -146,6 +148,7 @@ internal sealed class TestStructureMarket(MarketLocation location, long owner, d
 
     public async ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken)
     {
+        BrokerTaxReads++;
         if (AfterQuote is { } afterQuote)
             await afterQuote();
         return brokerPercent;

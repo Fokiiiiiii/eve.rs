@@ -38,13 +38,11 @@ impl Scene {
         let stamp = self.next_stamp(stamp_now);
         let Some(wreck) = self.wrecks.get(&id) else { return Vec::new() };
         let Ok(added) = payload::add_wreck(stamp, wreck, now) else { return Vec::new() };
-        self.watchers_of(wreck)
-            .into_iter()
-            .map(|watcher| {
-                self.set_sees_wreck(watcher, id, true);
-                Self::update(watcher, vec![added.clone()])
-            })
-            .collect()
+        let watchers = self.watchers_of(wreck);
+        for &watcher in &watchers {
+            self.set_sees_wreck(watcher, id, true);
+        }
+        Self::broadcast_update(watchers, vec![added])
     }
 
     fn update_container_anchor(
@@ -85,12 +83,12 @@ impl Scene {
             ));
         }
         if !actions.is_empty() {
-            out.extend(
-                self.wreck_view_sessions()
-                    .into_iter()
-                    .filter(|observer| self.sees_wreck(*observer, id))
-                    .map(|watcher| Self::update(watcher, actions.clone())),
-            );
+            let watchers = self
+                .wreck_view_sessions()
+                .into_iter()
+                .filter(|observer| self.sees_wreck(*observer, id))
+                .collect();
+            out.extend(Self::broadcast_update(watchers, actions));
         }
         out
     }
@@ -189,13 +187,26 @@ impl Scene {
         self.wreck_stamps.insert(id, (stamp, true));
         let played = payload::jettison_effect(stamp, id);
         let watchers = self.watchers_of(wreck);
-        let mut out = Vec::new();
-        for watcher in watchers {
+        let mut out = Vec::with_capacity(watchers.len() * 2 + 1);
+        for &watcher in &watchers {
             if let Some(pilot) = self.pilots.get_mut(&watcher) {
                 pilot.sees_wrecks.insert(id);
             }
-            out.push(Self::update(watcher, vec![added.clone()]));
-            out.push(Self::update(watcher, vec![played.clone()]));
+        }
+        match watchers.as_slice() {
+            [] => {}
+            &[watcher] => {
+                out.push(Self::update(watcher, vec![added]));
+                out.push(Self::update(watcher, vec![played]));
+            }
+            _ => {
+                let add = crate::scene::NotifyArgs::shared(payload::destiny_update(vec![added], false));
+                let effect = crate::scene::NotifyArgs::shared(payload::destiny_update(vec![played], false));
+                for watcher in watchers {
+                    out.push(Self::shared_update(watcher, &add));
+                    out.push(Self::shared_update(watcher, &effect));
+                }
+            }
         }
         out.push(Out::ContainerPlaced { session, container_id: id, position, direction: forward });
         out
@@ -223,12 +234,12 @@ impl Scene {
             "SetBallPosition",
             [crate::wire::id(wreck_id), crate::wire::real(x), crate::wire::real(y), crate::wire::real(z)],
         );
-        out.extend(
-            self.wreck_view_sessions()
-                .into_iter()
-                .filter(|observer| self.sees_wreck(*observer, wreck_id))
-                .map(|watcher| Self::update(watcher, vec![action.clone()])),
-        );
+        let watchers = self
+            .wreck_view_sessions()
+            .into_iter()
+            .filter(|observer| self.sees_wreck(*observer, wreck_id))
+            .collect();
+        out.extend(Self::broadcast_update(watchers, vec![action]));
         out
     }
 
@@ -242,30 +253,26 @@ impl Scene {
         let position = container.position;
         // SetLabel updates the owner's location cache. Other viewers also resolve the label
         // through evelocations, which Michelle only hints on ball addition.
-        let mut out: Vec<_> = self
+        let watchers = self
             .wreck_view_sessions()
             .into_iter()
             .filter(|session| self.sees_wreck(*session, item_id))
             .filter(|session| self.pilots.get(session).is_none_or(|p| p.ship.spec.character_id != owner))
-            .map(|session| {
-                Self::notify(
-                    session,
-                    "OnCfgDataChanged",
-                    vec![
-                        crate::wire::text("evelocations"),
-                        crate::wire::list([
-                            id(item_id),
-                            crate::wire::slim_name(name),
-                            id(i64::from(self.solar_system_id())),
-                            real(position.x),
-                            real(position.y),
-                            real(position.z),
-                            Value::None,
-                        ]),
-                    ],
-                )
-            })
             .collect();
+        let mut out = Self::broadcast_notification(watchers, "OnCfgDataChanged", "clientID", || {
+            vec![
+                crate::wire::text("evelocations"),
+                crate::wire::list([
+                    id(item_id),
+                    crate::wire::slim_name(name),
+                    id(i64::from(self.solar_system_id())),
+                    real(position.x),
+                    real(position.y),
+                    real(position.z),
+                    Value::None,
+                ]),
+            ]
+        });
         out.extend(self.change_wreck(item_id, None, None, now));
         out
     }
@@ -304,11 +311,12 @@ impl Scene {
         self.wreck_stamps.insert(wreck_id, (stamp, false));
         let Some(wreck) = self.wrecks.get(&wreck_id) else { return Vec::new() };
         let changed = payload::slim_item_change(stamp, wreck);
-        self.wreck_view_sessions()
+        let watchers = self
+            .wreck_view_sessions()
             .into_iter()
             .filter(|observer| self.sees_wreck(*observer, wreck_id))
-            .map(|watcher| Self::update(watcher, vec![changed.clone()]))
-            .collect()
+            .collect();
+        Self::broadcast_update(watchers, vec![changed])
     }
 
     /// A wreck or a can is taken out of space: whoever had it in view is told, with the destruction effect first when there is one.
@@ -349,7 +357,7 @@ impl Scene {
             ));
         }
         actions.push(payload::remove_ships(stamp, [wreck_id]));
-        watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())).collect()
+        Self::broadcast_update(watchers, actions)
     }
 
     /// The hull-to-hull distance from the pilot's ship to a wreck or a can, or `None` when the pilot has no ship or the wreck is not in the scene.
@@ -393,7 +401,7 @@ impl Scene {
             }
             if !watchers.is_empty() {
                 let removal = payload::remove_ships(self.next_stamp(now), [id]);
-                out.extend(watchers.into_iter().map(|w| Self::update(w, vec![removal.clone()])));
+                out.extend(Self::broadcast_update(watchers, vec![removal]));
             }
         }
         out

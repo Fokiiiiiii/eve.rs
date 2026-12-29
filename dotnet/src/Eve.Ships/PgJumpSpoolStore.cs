@@ -83,16 +83,20 @@ public sealed class PgJumpSpoolStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>Every spool in progress, as the host last saw it.</summary>
-    public async Task<IReadOnlyList<JumpSpool>> ListAsync(CancellationToken cancellationToken = default)
+    /// <summary>Lists spools in progress, optionally restricted to those that ended before a cutoff.</summary>
+    public async Task<IReadOnlyList<JumpSpool>> ListAsync(CancellationToken cancellationToken = default, long? endsBeforeMs = null)
     {
+        var cutoff = endsBeforeMs is null ? "" : "WHERE ends_at_ms < $1";
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand(
             $"""
             SELECT character_id, ship_id, field_id, destination_system, ends_at_ms, fuel_type_id, fuel_quantity,
                 prior_fatigue_until_ms, prior_cooldown_until_ms, prior_updated_at_ms, bridge_owner_id, bridge_ship_id FROM {_schema}.jump_spool
+            {cutoff}
             """,
             connection);
+        if (endsBeforeMs is { } before)
+            command.Parameters.Add(new NpgsqlParameter { Value = before });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var spools = new List<JumpSpool>();
         while (await reader.ReadAsync(cancellationToken))

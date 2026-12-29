@@ -3,15 +3,15 @@
 //! One host at a time; its scenes, ships and sessions end when it disconnects or is replaced.
 
 use std::future::{Future, pending};
-use std::io;
+use std::io::{self, IoSlice};
 use std::sync::Arc;
 use std::time::Duration;
 
-use eve_net::frame::FrameReader;
+use eve_net::frame::{FrameReader, write_all_vectored};
 use eve_space::link::{DecodeError, Message, PROTOCOL_VERSION, kind};
 use eve_space::sim::{POLL_HZ, Sim, Universe};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::time::{Instant, Interval, MissedTickBehavior, timeout};
+use tokio::time::{Instant, Interval, MissedTickBehavior, timeout, timeout_at};
 
 /// The largest frame accepted (a ship's numbers are a few hundred bytes; this is generous).
 const MAX_FRAME: usize = 1 << 20;
@@ -32,27 +32,48 @@ async fn write_all<W: AsyncWrite + Unpin>(
     messages: &[Message],
     bytes: &mut Vec<u8>,
 ) -> io::Result<()> {
+    const LARGE_NOTIFICATION_BYTES: usize = 256 * 1024;
     bytes.clear();
+    let mut header = Vec::new();
+    let mut deadline = None;
     for message in messages {
-        let payload = message.payload();
-        let mut fragments = payload.chunks(MAX_FRAME).peekable();
-        while let Some(fragment) = fragments.next() {
-            let more = if fragments.peek().is_some() { MORE_FRAGMENTS } else { 0 };
-            bytes.extend_from_slice(&((fragment.len() as u32) | more).to_le_bytes());
-            bytes.extend_from_slice(fragment);
+        let args = message.encode_notification_header(&mut header, LARGE_NOTIFICATION_BYTES);
+        if let Some(args) = args.filter(|args| header.len() - 4 + args.len() <= MAX_FRAME) {
+            let mut slices = [IoSlice::new(bytes), IoSlice::new(&header), IoSlice::new(args)];
+            let deadline = *deadline.get_or_insert_with(|| Instant::now() + WRITE_TIMEOUT);
+            write_before(deadline, write_all_vectored(writer, &mut slices)).await?;
+            bytes.clear();
+        } else {
+            let start = bytes.len();
+            message.encode_into(bytes);
+            if bytes.len() - start - 4 > MAX_FRAME {
+                let payload = bytes.split_off(start + 4);
+                bytes.truncate(start);
+                let mut fragments = payload.chunks(MAX_FRAME).peekable();
+                while let Some(fragment) = fragments.next() {
+                    let more = if fragments.peek().is_some() { MORE_FRAGMENTS } else { 0 };
+                    bytes.extend_from_slice(&((fragment.len() as u32) | more).to_le_bytes());
+                    bytes.extend_from_slice(fragment);
+                }
+            }
         }
+        header.clear();
     }
-    if bytes.is_empty() {
-        return Ok(());
+    if !bytes.is_empty() {
+        let deadline = deadline.unwrap_or_else(|| Instant::now() + WRITE_TIMEOUT);
+        write_before(deadline, writer.write_all(bytes)).await?;
     }
-    timeout(WRITE_TIMEOUT, writer.write_all(bytes))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing to the host"))??;
     // Do not pin a one-off oversized batch for the rest of the connection.
     if bytes.capacity() > MAX_FRAME {
         *bytes = Vec::new();
     }
     Ok(())
+}
+
+async fn write_before(deadline: Instant, write: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+    timeout_at(deadline, write)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out writing to the host"))?
 }
 
 /// Handles one host stream until it closes or sends an invalid message.
@@ -253,6 +274,138 @@ mod tests {
             assert_eq!(output, expected);
             output.clear();
         }
+    }
+
+    #[tokio::test]
+    async fn large_notifications_borrow_their_arguments_through_partial_host_writes() {
+        use std::io::IoSlice;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct ShortWriter<'a> {
+            expected: [&'a [u8]; 2],
+            borrowed: [bool; 2],
+            output: Vec<u8>,
+        }
+
+        impl AsyncWrite for ShortWriter<'_> {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                let count = bytes.len().min(32 * 1024);
+                self.output.extend_from_slice(&bytes[..count]);
+                Poll::Ready(Ok(count))
+            }
+
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                slices: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                for index in 0..self.expected.len() {
+                    let expected = self.expected[index];
+                    self.borrowed[index] |= slices.iter().any(|slice| {
+                        slice.len() == expected.len() && std::ptr::eq(slice.as_ptr(), expected.as_ptr())
+                    });
+                }
+                let mut remaining = 32 * 1024;
+                for slice in slices {
+                    let count = slice.len().min(remaining);
+                    self.output.extend_from_slice(&slice[..count]);
+                    remaining -= count;
+                }
+                Poll::Ready(Ok(32 * 1024 - remaining))
+            }
+
+            fn is_write_vectored(&self) -> bool {
+                true
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let small = Message::HelloAck { version: PROTOCOL_VERSION, poll_hz: POLL_HZ };
+        let messages = [
+            Message::Notify {
+                session_id: 1,
+                name: "DoDestinyUpdate".into(),
+                id_type: "clientID".into(),
+                args: vec![0x55; 384 * 1024].into(),
+            },
+            small.clone(),
+            Message::ServiceNotify {
+                session_id: 2,
+                service: "target".into(),
+                method: "FailLockTarget".into(),
+                args: vec![0x33; 288 * 1024],
+            },
+            small,
+        ];
+        let Message::Notify { args: first, .. } = &messages[0] else { unreachable!() };
+        let Message::ServiceNotify { args: second, .. } = &messages[2] else { unreachable!() };
+        let mut writer = ShortWriter { expected: [first, second], borrowed: [false; 2], output: Vec::new() };
+        let mut batch = Vec::new();
+        write_all(&mut writer, &messages, &mut batch).await.unwrap();
+
+        let expected: Vec<_> = messages.iter().flat_map(Message::encode).collect();
+        assert_eq!(writer.output, expected);
+        assert_eq!(writer.borrowed, [true; 2]);
+        assert!(batch.capacity() < first.len().min(second.len()));
+    }
+
+    #[test]
+    #[ignore = "timed frame-encoding workload"]
+    fn notification_frame_append_profile() {
+        use std::hint::black_box;
+
+        let messages: Vec<_> = (1..=512)
+            .map(|session_id| Message::Notify {
+                session_id,
+                name: "DoDestinyUpdate".into(),
+                id_type: "clientID".into(),
+                args: vec![0; 256].into(),
+            })
+            .collect();
+        let old_encode = |message: &Message, batch: &mut Vec<u8>| {
+            let payload = message.payload();
+            batch.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            batch.extend_from_slice(&payload);
+        };
+        let (mut materialized, mut direct) = (Vec::new(), Vec::new());
+        for (encode, batch) in [
+            (old_encode as fn(&Message, &mut Vec<u8>), &mut materialized),
+            (Message::encode_into, &mut direct),
+        ] {
+            for message in &messages {
+                encode(message, batch);
+            }
+        }
+        assert_eq!(materialized, direct);
+
+        let measure = |batch: &mut Vec<u8>, encode: fn(&Message, &mut Vec<u8>)| {
+            let start = Instant::now();
+            for _ in 0..1_000 {
+                batch.clear();
+                for message in black_box(&messages) {
+                    encode(message, batch);
+                }
+                black_box(&batch);
+            }
+            start.elapsed()
+        };
+        eprintln!(
+            "1,000 batches of 512 notifications: materialized {:?}, direct {:?}",
+            measure(&mut materialized, old_encode),
+            measure(&mut direct, Message::encode_into),
+        );
     }
 
     #[tokio::test]

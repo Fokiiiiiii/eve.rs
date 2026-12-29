@@ -65,6 +65,27 @@ public sealed class DynamicResourceCacheMgrTests
         Assert.Contains(map.Entries, entry => entry.Key == new PyInt(30_000_143) && entry.Value == new PyReal(1.49));
     }
 
+    [Fact]
+    public async Task Reserve_key_lists_only_check_whether_the_system_has_an_ess()
+    {
+        const int online = 30_000_142, offline = 30_000_143;
+        var requested = new List<int>();
+        var service = new DynamicResourceCacheMgrService(
+            readSystem: (_, _) => throw new InvalidOperationException("full bank state is unnecessary"),
+            quadrantOf: _ => "NW",
+            isEssOnline: (system, _) =>
+            {
+                requested.Add(system);
+                return Task.FromResult(system == online);
+            });
+
+        Assert.Equal(new PyList([new PyInt(57_714), new PyInt(57_715)]),
+            await Call(service, new ClientSession(), "GetESSReserveBankKeys", new PyInt(online)));
+        Assert.Equal(new PyList([]),
+            await Call(service, new ClientSession(), "GetESSReserveBankKeys", new PyInt(offline)));
+        Assert.Equal(new[] { online, offline }, requested);
+    }
+
     private static Task<PyValue> Call(IService service, ClientSession session, string method, params PyValue[] args) =>
         service.CallAsync(new ServiceCall { Method = method, Args = args, Session = session }).AsTask();
 

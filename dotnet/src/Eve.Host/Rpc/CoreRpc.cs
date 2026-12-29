@@ -187,7 +187,16 @@ internal sealed partial class CharacterServicesComposition
                 readActiveTrainingSlots: storeRuntime.GetActiveSlotsAsync,
                 readSelectionLocation: spaceSessions is { } space ? space.ReadSelectionLocationAsync : null),
             new MultiLoginBlockerService(session => CloneGradeSource.CloneGradeOf(session.Get("userid"))),
-            new PopulationCapService(characters, SystemPopulationModel),
+            new PopulationCapService(characters, SystemPopulationModel, items.GetAsync,
+                async (character, system, token) =>
+                {
+                    if (characterSessions.Of(character.Id) is not null)
+                        return false;
+                    var gate = system.Gates.FirstOrDefault();
+                    var move = await ships.RelocateAsync(character.Id, system.Id, system.ConstellationId, system.RegionId, token,
+                        character, gate is null ? null : (gate.X, gate.Y, gate.Z, gate.Radius));
+                    return move.Moved is not null;
+                }),
             new Eve.Services.CharacterInfo.ConfigService(characters, corporations, stations, solarSystems,
                 ct => market.LatestAverageSalesAsync(ct), items, dogma,
                 agentOwners: agentOwnerById,
@@ -265,7 +274,8 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.Core.FighterMgrService { Provider = FighterProvider() },
             EssMgr,
             new Eve.Services.Space.DynamicResourceCacheMgrService(readSystem: ReadEssSystemAsync, listSystems: ListEssSystemsAsync,
-                quadrantOf: EssQuadrantOf, listDbsSystems: ListDynamicBountyMapAsync),
+                quadrantOf: EssQuadrantOf, listDbsSystems: ListDynamicBountyMapAsync,
+                isEssOnline: (systemId, token) => Ess.IsOnlineAsync(systemId, token)),
             new Eve.Services.Core.ShipKillCounterService(ct => ReadGameStoreTableAsync("shipKillCounters", ct)),
     ];
 }

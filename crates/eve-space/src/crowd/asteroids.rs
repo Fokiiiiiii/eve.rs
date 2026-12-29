@@ -45,13 +45,10 @@ impl Scene {
             .into_iter()
             .filter(|observer| self.asteroid_visible_to(*observer, asteroid))
             .collect();
-        watchers
-            .into_iter()
-            .map(|watcher| {
-                self.set_sees_asteroid(watcher, id, true);
-                Self::update(watcher, vec![added.clone()])
-            })
-            .collect()
+        for &watcher in &watchers {
+            self.set_sees_asteroid(watcher, id, true);
+        }
+        Self::broadcast_update(watchers, vec![added])
     }
 
     /// Each grant reports its own depletion. Stock can only fall for one asteroid ID, so a late grant
@@ -69,17 +66,19 @@ impl Scene {
         };
         let mut out = Vec::new();
         if depleted > 0 {
-            for watcher in self.in_entry_order() {
-                let pilot = &self.pilots[&watcher];
-                if Some(watcher) != skip && pilot.bound && pilot.sees_asteroids.contains(&asteroid_id) {
-                    out.push(Out::Notify {
-                        session: watcher,
-                        name: "OnOreMinedByOther",
-                        id_type: "charid",
-                        args: vec![crate::wire::id(asteroid_id), crate::wire::int(depleted)].into(),
-                    });
-                }
-            }
+            let watchers = self
+                .pilots
+                .in_entry_order()
+                .iter()
+                .copied()
+                .filter(|&watcher| {
+                    let pilot = &self.pilots[&watcher];
+                    Some(watcher) != skip && pilot.bound && pilot.sees_asteroids.contains(&asteroid_id)
+                })
+                .collect();
+            out.extend(Self::broadcast_notification(watchers, "OnOreMinedByOther", "charid", || {
+                vec![crate::wire::id(asteroid_id), crate::wire::int(depleted)]
+            }));
         }
         if remaining < current {
             out.extend(self.change_asteroid(asteroid_id, remaining, now));
@@ -97,11 +96,12 @@ impl Scene {
         let stamp = self.next_stamp(now);
         let Some(asteroid) = self.asteroids.get(&asteroid_id) else { return Vec::new() };
         let changed = payload::slim_asteroid_change(stamp, asteroid);
-        self.view_sessions()
+        let watchers = self
+            .view_sessions()
             .into_iter()
             .filter(|observer| self.sees_asteroid(*observer, asteroid_id))
-            .map(|watcher| Self::update(watcher, vec![changed.clone()]))
-            .collect()
+            .collect();
+        Self::broadcast_update(watchers, vec![changed])
     }
 
     /// A fully depleted rock dissolves using the existing Destiny terminal effect and RemoveBalls path.
@@ -131,7 +131,7 @@ impl Scene {
         } else {
             vec![payload::remove_ships(stamp, [asteroid_id])]
         };
-        out.extend(watchers.into_iter().map(|watcher| Self::update(watcher, actions.clone())));
+        out.extend(Self::broadcast_update(watchers, actions));
         out
     }
 

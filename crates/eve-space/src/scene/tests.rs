@@ -105,7 +105,7 @@ fn stationary_snapshot_settlement_matches_per_pilot_order() {
                 .enter_in_space(
                     offset as u64 + 1,
                     ship,
-                    [-1_000_000_000.0 + offset as f64 * 30_000.0, 0.0, 0.0],
+                    [-1_000_000_000.0 + offset as f64 * 30_000.0, 10_000.0, 10_000.0],
                     [1.0, 0.0, 0.0],
                     NOON,
                 )
@@ -148,24 +148,129 @@ fn stationary_snapshot_settlement_matches_per_pilot_order() {
         eprintln!("snapshot settlement: original {old:?}, optimized {new:?} ({count} ships, 3 runs)");
     }
     for contact in [false, true] {
-        let mut original = make_scene(2);
-        let mut optimized = make_scene(2);
+        let mut original = make_scene(3);
+        let mut optimized = make_scene(3);
         for scene in [&mut original, &mut optimized] {
-            if contact {
-                scene.pilots.get_mut(&2).unwrap().ship.position = scene.pilots[&1].ship.position;
-            } else {
-                scene.pilots.get_mut(&1).unwrap().ship.velocity = Vec3::new(10.0, 0.0, 0.0);
+            for session in 1..=3 {
+                scene.bind(session, NOON);
             }
+            let target = scene.pilots[&2].ship.spec.ship_id;
+            let ship = &mut scene.pilots.get_mut(&3).unwrap().ship;
+            ship.course = Course::Orbit { target, distance: 500.0 };
+            ship.speed_fraction = 1.0;
+            if contact {
+                // These ships overlap, but do not involve the first session in the solver.
+                ship.position = Vec3::new(-999_970_000.0, 10_000.0, 10_000.0);
+            }
+            let ship = &mut scene.pilots.get_mut(&1).unwrap().ship;
+            ship.velocity = Vec3::new(10.0, 0.0, 0.0);
+            scene.backlog.clear();
         }
-        let now = if contact { NOON } else { NOON + TICKS_PER_SECOND };
+        let now = NOON + TICKS_PER_SECOND / 4;
         for session in original.pilots.keys().copied().collect::<Vec<_>>() {
             original.settle_pilot(session, now);
         }
         optimized.settle_snapshot(now);
-        for session in 1..=2 {
+        for session in 1..=3 {
             assert_eq!(original.pilots[&session].ship, optimized.pilots[&session].ship);
         }
-        assert_eq!(format!("{:?}", original.backlog), format!("{:?}", optimized.backlog));
+        assert_eq!(!original.backlog.is_empty(), contact);
+        let wire = |scene: &mut Scene| {
+            crate::sim::Sim::messages(std::mem::take(&mut scene.backlog))
+                .iter()
+                .map(crate::link::Message::encode)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wire(&mut original), wire(&mut optimized));
+    }
+}
+
+#[test]
+#[ignore = "timed scene workload"]
+fn moving_combat_scene_profile() {
+    use crate::brains::rat_tests::{rat_identity, rat_spec};
+    use crate::drones::{DroneCommand, DroneFlight, DroneWorkProfile};
+    use crate::npc::NpcPlace;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for count in [200, 1_000] {
+        let mut scene = Scene::new(system());
+        for session in 1..=count {
+            let mut hull = spec();
+            hull.ship_id += session as i64;
+            hull.character_id += session as i64;
+            hull.owner_id = hull.character_id;
+            let x = -2_000_000.0 + (session % 100) as f64 * 1_000.0;
+            let y = 10_000.0 + (session / 100) as f64 * 1_000.0;
+            scene.enter_in_space(session, hull, [x, y, 0.0], [0.0, 0.0, 1.0], NOON).unwrap();
+            let pilot = scene.pilots.get_mut(&session).unwrap();
+            pilot.ship.course = Course::Goto;
+            pilot.ship.speed_fraction = 1.0;
+        }
+        for controller in (1..=count).step_by(20) {
+            let origin = scene.pilots[&controller].ship.position;
+            let mut rat = rat_spec();
+            rat.ship_id += controller as i64;
+            let target = rat.ship_id;
+            scene.spawn_npc(
+                rat,
+                rat_identity(20_000.0),
+                NpcPlace {
+                    position: Vec3::new(origin.x, origin.y + 200.0, origin.z),
+                    speed_fraction: 1.0,
+                    course: Course::Orbit {
+                        target: scene.pilots[&controller].ship.spec.ship_id,
+                        distance: 500.0,
+                    },
+                    ..NpcPlace::at_rest(origin)
+                },
+                NOON,
+            );
+            let mut drone = spec();
+            drone.ship_id += 10_000 + controller as i64;
+            drone.type_id = 2454;
+            drone.category_id = 18;
+            drone.radius = 15.0;
+            drone.max_velocity = 2_800.0;
+            let drone_id = drone.ship_id;
+            scene
+                .launch_drone(
+                    controller,
+                    drone,
+                    DroneFlight {
+                        weapon: rat_identity(0.0).combat.weapons.pop(),
+                        graphic_id: 1_099,
+                        orbit_distance: 700.0,
+                        attack_range: 2_800.0,
+                        cruise_fraction: 660.0 / 2_800.0,
+                        work: DroneWorkProfile::default(),
+                        effect: None,
+                    },
+                    NOON,
+                )
+                .unwrap();
+            assert!(scene.session_of(drone_id).is_some());
+            let orders = scene.drone_command(controller, &[drone_id], DroneCommand::Engage { target }, NOON);
+            assert!(orders.iter().any(|out| matches!(out, Out::Notify { name: "OnDroneStateChange", .. })));
+            scene.bind(controller, NOON);
+        }
+        for step in 1..=4 {
+            black_box(scene.poll(NOON + step * TICKS_PER_SECOND / 4));
+        }
+        let start = Instant::now();
+        for step in 5..=20 {
+            black_box(scene.poll(NOON + step * TICKS_PER_SECOND / 4));
+        }
+        let polls = start.elapsed();
+        assert!(scene.pilots.values().any(|pilot| {
+            pilot.ship.spec.category_id == 11
+                && Scene::condition_of(pilot, NOON + 5 * TICKS_PER_SECOND) != Condition::FULL
+        }));
+        let start = Instant::now();
+        black_box(scene.deployment_balls(NOON + 21 * TICKS_PER_SECOND / 4));
+        let snapshot = start.elapsed();
+        eprintln!("{count} ships: 16 polls {polls:?}, moving snapshot {snapshot:?}");
     }
 }
 
@@ -5274,6 +5379,7 @@ fn probe_removal_reaches_pilot_and_structure_observer() {
         NOON,
     );
     scene.reconcile_deployables(NOON);
+    scene.deployables.get_mut(&probe_id).unwrap().watchers.insert(999);
     let out = scene.remove_probe(probe_id, NOON + SECOND);
     for session in [SESSION, 8] {
         assert_eq!(
@@ -5286,6 +5392,16 @@ fn probe_removal_reaches_pilot_and_structure_observer() {
             1
         );
     }
+    let messages = crate::sim::Sim::messages(out);
+    let [
+        crate::link::Message::Notify { session_id: SESSION, args: first, .. },
+        crate::link::Message::Notify { session_id: 8, args: second, .. },
+    ] = messages.as_slice()
+    else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "encode the probe removal once");
     assert!(scene.remove_probe(probe_id, NOON + SECOND).is_empty());
 }
 

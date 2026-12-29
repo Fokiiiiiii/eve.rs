@@ -33,7 +33,8 @@ public sealed partial class SpaceSessions
         string? refundKey = null,
         bool shipcaster = false,
         Action? afterCommit = null,
-        Func<CancellationToken, Task>? cancel = null)
+        Func<CancellationToken, Task>? cancel = null,
+        bool destinationRestored = false)
     {
         RequirePublicMoveSettled(session);
         if (!_pilots.TryGetValue((ulong)session.SessionId, out var pilot))
@@ -45,6 +46,8 @@ public sealed partial class SpaceSessions
             throw MovementRefused(policy, "jump");
 
         await PrepareSolarSystemAsync(destinationSystem, cancellationToken);
+        if (!destinationRestored)
+            await RestoreJumpDestinationAsync(destinationSystem, cancellationToken);
         var reservation = new StructureJumpReservation(structureId, refundKey, complete, afterCommit, cancel);
         if (Interlocked.CompareExchange(ref pilot.PendingStructureJump, reservation, null) is not null)
             throw JumpRefused("STARGATE_JUMP_IN_PROGRESS");
@@ -95,6 +98,9 @@ public sealed partial class SpaceSessions
             new PyLong(Py.FileTimeFromUnixMs(_nowUnixMs() + SessionChangeCooldownMs)));
     }
 
+    public Task RestoreJumpDestinationAsync(int solarSystemId, CancellationToken cancellationToken) =>
+        PlaceStructuresAsync?.Invoke(solarSystemId, cancellationToken) ?? Task.CompletedTask;
+
     private void CancelStructureJump(StructureJumpReservation? reservation)
     {
         if (reservation?.Cancel is not { } cancel) return;
@@ -109,6 +115,10 @@ public sealed partial class SpaceSessions
         _pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
         Volatile.Read(ref pilot.PendingStructureJump)?.SourceId == structureId;
 
+    private static MachoWrappedException CynoDestinationRefusal(string? reason) => reason == "DESTINATION_UNAVAILABLE"
+        ? MachoErrors.ThrowUserError("TargetingAttemptCancelled")
+        : JumpRefused(reason);
+
     private static MachoWrappedException StructureBridgeRefusal(string? reason, bool shipcaster) => reason switch
     {
         "TOO_FAR_FROM_STRUCTURE" when !shipcaster =>
@@ -119,7 +129,7 @@ public sealed partial class SpaceSessions
         "IN_WARP" => Notify("You cannot use an Ansiblex while in warp."),
         "STRUCTURE_NOT_FOUND" => Notify("That jump bridge is no longer available."),
         "WRONG_SOLAR_SYSTEM" => Notify("You are not in the same solar system as that jump bridge."),
-        _ => JumpRefused(reason ?? "UNKNOWN"),
+        _ => CynoDestinationRefusal(reason),
     };
 
     /// <summary>The jump bridges the fleets open and pass through (set by the composition; null when the host has no space).</summary>
@@ -393,7 +403,7 @@ public sealed partial class SpaceSessions
         "ACTIVE_INDUSTRIAL_CORE" => Notify("Your ship cannot perform a conduit jump while an Industrial Core is active."),
         "OUT_OF_CONDUIT_RANGE" => Notify("A ship in the group is too far from the conduit."),
         "PASSENGER_NOT_IN_SPACE" => Notify("A ship in the group is not in space."),
-        _ => JumpRefused(reason ?? "UNKNOWN"),
+        _ => CynoDestinationRefusal(reason),
     };
 
     /// <summary>The jump drive's cynosural jumps (set by the composition after the fleets; null when the host has no space).</summary>
@@ -407,7 +417,11 @@ public sealed partial class SpaceSessions
     /// the fuel and the cooldown first (<see cref="SpaceJumpDrive"/>).
     /// </summary>
     /// <summary>Places the structure's published Pharolux beacon in the matching loaded solar system.</summary>
-    public void PlaceCynoBeacon(Eve.Space.SimPlaceCynoBeacon beacon) => _sim.PlaceCynoBeacon(beacon);
+    internal async Task PlaceCynoBeaconAsync(SimPlaceCynoBeacon beacon, CancellationToken cancellationToken)
+    {
+        if (!await _sim.QueueOneWayAsync(beacon, cancellationToken))
+            throw new SimUnavailableException($"Cynosural beacon {beacon.DeployableId} could not be sent to the simulation.");
+    }
 
     /// <summary>Removes only this structure beacon from its known solar-system scene.</summary>
     public void RemoveCynoBeacon(int solarSystemId, long structureBeaconId) => _sim.RemoveCynoBeacon(solarSystemId, structureBeaconId);
@@ -463,7 +477,7 @@ public sealed partial class SpaceSessions
             {
                 throw Notify("Your ship does not have enough capacitor to activate its jump drive.");
             }
-            throw JumpRefused(reply.Reason);
+            throw CynoDestinationRefusal(reply.Reason);
         }
         onAccepted?.Invoke();
         await CancelDepartedShipCountdownAsync(pilot.ShipId, _nowUnixMs());

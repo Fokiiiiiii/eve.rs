@@ -31,17 +31,18 @@ impl Scene {
     }
 
     pub(super) fn settle_snapshot(&mut self, now: i64) {
-        if self.stationary_snapshot_has_no_contacts(now) {
-            let starts = self.settle_all_motion(now);
-            self.resolve_collisions(now, None, Some(&starts));
-        } else {
-            for resident in self.pilots.keys().copied().collect::<Vec<_>>() {
+        let Some(first) = self.pilots.keys().next().copied() else { return };
+        // Keep the first pilot's swept contacts, then skip the remaining passes only
+        // if nothing can move, lose tracking or bump again at the same timestamp.
+        self.settle_pilot(first, now);
+        if !self.snapshot_is_settled(now) {
+            for resident in self.pilots.keys().skip(1).copied().collect::<Vec<_>>() {
                 self.settle_pilot(resident, now);
             }
         }
     }
 
-    fn stationary_snapshot_has_no_contacts(&self, now: i64) -> bool {
+    fn snapshot_is_settled(&self, now: i64) -> bool {
         if self.pilots.len() < 2
             || !self.controlled_structures.is_empty()
             || self.wrecks.values().any(|wreck| wreck.pull.is_some())
@@ -49,16 +50,18 @@ impl Scene {
                 .deployables
                 .values()
                 .any(|item| matches!(&item.role, crate::deployable::Role::ForceField { .. }))
-            || self.pilots.values().any(|pilot| {
+            || self.pilots.iter().any(|(&session, pilot)| {
                 pilot.settled_at != now
                     || pilot.flight.is_some()
                     || pilot.docking.is_some()
                     || pilot.jump.is_some()
-                    || pilot.ship.course != Course::Stop
-                    || pilot.ship.velocity != Vec3::ZERO
+                    || pilot.leaving_station.is_some()
                     || !finite_vector(pilot.ship.position)
                     || !pilot.ship.spec.radius.is_finite()
                     || pilot.ship.spec.radius < 0.0
+                    || matches!(pilot.ship.course, Course::Follow { target, .. } | Course::Orbit { target, .. }
+                        if self.system.body(target).is_none()
+                            && self.session_of(target).is_some_and(|other| other != session && !self.can_track_ship(session, other)))
             })
             || self
                 .system
@@ -70,8 +73,9 @@ impl Scene {
         }
         let ships: Vec<_> = self
             .pilots
-            .values()
-            .map(|pilot| Bounds::sphere(pilot.ship.position, pilot.ship.spec.radius.next_up()))
+            .iter()
+            .filter(|(session, _)| !self.drones.contains_key(session))
+            .map(|(_, pilot)| Bounds::sphere(pilot.ship.position, pilot.ship.spec.radius.next_up()))
             .collect();
         let ship_index = CollisionIndex::new(ships.iter().copied());
         let body_index = CollisionIndex::new(

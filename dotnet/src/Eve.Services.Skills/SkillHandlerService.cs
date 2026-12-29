@@ -356,15 +356,14 @@ public static SkillAugmentationReader CreateAugmentationReader(
         long characterId, Eve.Inventory.Item candidate, Eve.Dogma.TypeDef candidateType, long? stationId, long? shipId, CancellationToken cancellationToken)
     {
         var owner = await characters.GetAsync(characterId, cancellationToken);
-        if (owner is not null)
-            await ReconcileTrainingSlotsAsync(owner.AccountId, cancellationToken);
         TrainingUpdate? rebased = null;
+        Func<Task>? afterCommit = null;
         var activation = await store.InTransactionAsync(async (connection, transaction, ct) =>
         {
-            await CharacterTraining.LockAsync(connection, transaction, characterId, ct);
+            var (nowFileTime, announce) = await training.LockForTrainingAsync(connection, transaction, characterId, owner?.AccountId ?? 0, ct);
+            afterCommit = announce;
             await store.LockActiveSkillBoostersAsync(connection, transaction, characterId, ct);
-            var nowMs = nowUnixMs();
-            var nowFileTime = Py.FileTimeFromUnixMs(nowMs);
+            var nowMs = (nowFileTime - Py.FileTimeFromUnixMs(0)) / 10_000;
             var state = await ReadLockedAugmentationStateAsync(
                 items, dogmaStatic, store, connection, transaction, characterId, nowMs, nowFileTime, nextBoosterRoll, ct);
 
@@ -427,6 +426,8 @@ public static SkillAugmentationReader CreateAugmentationReader(
             return (Accepted: true, ExistingTypeName: (string?)null, Changes: changes);
         }, cancellationToken);
 
+        if (afterCommit is not null) await afterCommit();
+
         if (!activation.Accepted)
         {
             throw MachoErrors.ThrowUserError("OnlyOneBoosterActiveBody",
@@ -435,10 +436,6 @@ public static SkillAugmentationReader CreateAugmentationReader(
         }
         return (activation.Changes, rebased);
     }
-
-    private Task ReconcileTrainingSlotsAsync(long accountId, CancellationToken cancellationToken) =>
-        accountId > 0 && training.ReconcileTrainingSlotsAsync is { } reconcile
-            ? reconcile(accountId, training.Now, cancellationToken) : Task.CompletedTask;
 
     private static long AccountOf(ServiceCall call) => call.Session.UserId ?? 0;
 

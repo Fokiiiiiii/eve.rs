@@ -93,10 +93,10 @@ public sealed partial class SpaceSessions
         }
     }
 
-    private void RecordKillmailDamage(SimNotify notify, Pilot pilot)
+    private void RecordKillmailDamage(SimNotify notify, Pilot pilot, PyTuple? args)
     {
         if (notify.Name != "OnDamageMessage" ||
-            MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple { Items.Count: 1 } args ||
+            args is not { Items.Count: 1 } ||
             args.Items[0] is not PyDict damage)
             return;
 

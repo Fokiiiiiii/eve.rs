@@ -15,7 +15,9 @@ public partial class HostServerTests
         await using var source = NpgsqlDataSource.Create("Host=localhost;Timeout=1");
         var service = new PopulationCapService(
             new PgCharacterStore(source),
-            new SystemPopulation(new CharacterSessions(), new SolarSystemCatalog([])));
+            new SystemPopulation(new CharacterSessions(), new SolarSystemCatalog([])),
+            (_, _) => Task.FromResult<Eve.Inventory.Item?>(null),
+            (_, _, _) => Task.FromResult(false));
 
         Start(
             configure: registry => registry.Register(service),

@@ -538,14 +538,12 @@ public class SkillHandlerTests
         var type = rig.CatalogForTest.ItemTypeId("Large Skill Injector")!.Value;
         var item = await rig.CreateItemAsync(new Eve.Inventory.NewItem(type, character, 60_000_001, 4, 1, false));
         var reconciled = 0;
-        rig.Training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        rig.Training.ReconcileTrainingSlotsAsync = (connection, transaction, accountId, _, _) =>
         {
             Assert.Equal(34, accountId);
-            await using var connection = await rig.Source.OpenConnectionAsync(token);
-            await using var transaction = await connection.BeginTransactionAsync(token);
-            await CharacterTraining.LockAsync(connection, transaction, character, token);
-            await transaction.CommitAsync(token);
+            Assert.Same(connection, transaction.Connection);
             reconciled++;
+            return Task.FromResult<Func<Task>?>(null);
         };
         Assert.Equal(new PyInt(400_000), await Rig.CallAsync(rig.Handler, session, "GetDiminishedSpFromInjectors", new PyInt(type), new PyInt(1), new PyInt(0)));
         Assert.Equal(1, reconciled);
@@ -1497,14 +1495,12 @@ public class SkillHandlerTests
         await rig.GrantAsync(character, (3301, 1, 250));
         Assert.IsType<QueueSaved>(await rig.Training.SaveQueueAsync(character, 34, [new(3301, 2)], true, [character]));
         var reconciled = 0;
-        rig.Training.ReconcileTrainingSlotsAsync = async (accountId, _, token) =>
+        rig.Training.ReconcileTrainingSlotsAsync = (connection, transaction, accountId, _, _) =>
         {
             Assert.Equal(34, accountId);
-            await using var connection = await rig.Source.OpenConnectionAsync(token);
-            await using var transaction = await connection.BeginTransactionAsync(token);
-            await CharacterTraining.LockAsync(connection, transaction, character, token);
-            await transaction.CommitAsync(token);
+            Assert.Same(connection, transaction.Connection);
             reconciled++;
+            return Task.FromResult<Func<Task>?>(null);
         };
         await rig.Handler.UseBoosterAsync(character, first, station, station, null);
         Assert.Equal(1, reconciled);

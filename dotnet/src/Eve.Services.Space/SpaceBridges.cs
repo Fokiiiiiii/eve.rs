@@ -329,6 +329,8 @@ public sealed class SpaceBridges(
 
         var pending = new JumpSpool(character, shipId, bridge.FieldId, solarSystemId, now,
             bridge.FuelTypeId, quantity, state, bridge.BridgerCharacterId, bridge.BridgerShipId);
+        if (bridge.StructureDestination)
+            await space.RestoreJumpDestinationAsync(solarSystemId, cancellationToken);
         await bridge.FuelGate.WaitAsync(cancellationToken);
         try
         {

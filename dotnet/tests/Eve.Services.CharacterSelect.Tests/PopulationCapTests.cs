@@ -1,4 +1,6 @@
 using Eve.Characters;
+using Eve.Inventory;
+using Eve.Ships;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
@@ -23,7 +25,7 @@ public class PopulationCapTests
     [
         Sys(Home, 10000002, 20000020, 0),
         Sys(Near, 10000002, 20000021, 1),
-        Sys(Nearer, 10000002, 20000021, 2),
+        Sys(Nearer, 10000002, 20000021, 2) with { Gates = [new(16, 100_000, 20_000, 30_000, 4_000)] },
         Sys(Far, 10000002, 20000022, 10),
         Sys(Wormhole, 11000001, 21000001, 0.5),
         Sys(Pochven, SystemPopulation.PochvenRegionId, 20000023, 0.25),
@@ -66,18 +68,29 @@ public class PopulationCapTests
         return dict.Entries.ToDictionary(entry => ((PyInt)entry.Key).Value, entry => ((PyStr)entry.Value).Value);
     }
 
+    private static PopulationCapService Service(Harness h) => new(h.Characters, h.Population!, h.Items.GetAsync,
+        async (character, system, token) =>
+        {
+            var gate = system.Gates.FirstOrDefault();
+            var move = await h.Ships.RelocateAsync(character.Id, system.Id, system.ConstellationId, system.RegionId,
+                token, character, gate is null ? null : (gate.X, gate.Y, gate.Z, gate.Radius));
+            return move.Moved is not null;
+        });
+
     private static async Task<(PopulationCapService Service, ClientSession Session, long Character)> PilotInHomeAsync(Harness h, string name)
     {
         var (session, _) = await h.LoginAsync(name);
         var id = await CreateAsync(h, session, "Pop " + name);
-        return (new PopulationCapService(h.Characters, h.Population!), session, id);
+        return (Service(h), session, id);
     }
 
-    /// <summary>A pilot with no station on record: the only kind the cap may move.</summary>
+    /// <summary>A pilot whose active ship is in space, with its last station still on record.</summary>
     private static async Task<(PopulationCapService Service, ClientSession Session, long Character)> UndockedPilotAsync(Harness h, string name)
     {
         var pilot = await PilotInHomeAsync(h, name);
-        await h.ExecuteAsync($"UPDATE {{characters}}.characters SET station_id = 0 WHERE id = {pilot.Character}");
+        var move = Assert.IsType<SpaceMove>((await h.Ships.UndockAsync(pilot.Character)).Moved);
+        await h.SpaceItems.SaveAsync(new SpaceItem(move.Ship.Id, Home, [100d, 200d, 300d], [0d, 0d, 1d],
+            20, 237, 0, pilot.Character, 0, 0, 0, long.MaxValue, Kind: SpaceItemKind.ActiveShip));
         return pilot;
     }
 
@@ -115,7 +128,7 @@ public class PopulationCapTests
     }
 
     [PgFact]
-    public async Task Moving_to_an_offered_system_saves_it_on_the_character_with_its_constellation_and_region()
+    public async Task Moving_to_an_offered_system_updates_the_character_ship_and_saved_pose()
     {
         await using var h = await Harness.CreateAsync(systems: Systems, populationCapacity: 2);
         var (service, session, character) = await UndockedPilotAsync(h, "move");
@@ -128,6 +141,13 @@ public class PopulationCapTests
         Assert.Equal(Nearer, saved!.SolarSystemId);
         Assert.Equal(20000021, saved.ConstellationId);
         Assert.Equal(10000002, saved.RegionId);
+        Assert.True(saved.StationId > 0);
+        var ship = Assert.IsType<Item>(await h.Items.GetAsync(saved.ShipId!.Value));
+        Assert.Equal((Nearer, ItemFlags.InSpace), ((int)ship.LocationId, ship.Flag));
+        var pose = Assert.IsType<SpaceItem>(await h.SpaceItems.GetAsync(ship.Id));
+        Assert.Equal(Nearer, pose.SolarSystemId);
+        Assert.Equal(new[] { 109_020d, 20_000d, 30_000d }, pose.Position);
+        Assert.Equal(new[] { -1d, 0d, 0d }, pose.Direction);
     }
 
     [PgFact]
@@ -322,7 +342,7 @@ public class PopulationCapTests
         var (owner, _) = await h.LoginAsync("owner");
         var character = await CreateAsync(h, owner, "Owned");
         var (stranger, _) = await h.LoginAsync("stranger");
-        var service = new PopulationCapService(h.Characters, h.Population!);
+        var service = Service(h);
 
         Assert.Empty(Slots(await CallAsync(service, stranger, "GetCharacterLoadSlot", new PyInt(character))));
     }

@@ -1669,6 +1669,22 @@ impl Sim {
     }
 
     /// Verify both ends before acknowledging a transit and letting the Host debit its mass.
+    fn jump_destination_ready(&self, command: &Command, now: i64) -> bool {
+        match *command {
+            Command::StructureJump { destination_system, destination_structure_id, .. } => self
+                .scenes
+                .get(&SceneKey::solar_system(destination_system))
+                .is_some_and(|scene| scene.structure_body(destination_structure_id).is_some()),
+            Command::CynoJump { destination_system, field_id, .. }
+            | Command::BridgeJump { destination_system, field_id, .. }
+            | Command::ConduitJump { destination_system, field_id, .. } => self
+                .scenes
+                .get(&SceneKey::solar_system(destination_system))
+                .is_some_and(|scene| scene.jump_field_position(field_id, now).is_some()),
+            _ => true,
+        }
+    }
+
     fn wormhole_destination_ready(&self, session_id: u64, end_id: i64) -> bool {
         let Some(source) = self.sessions.get(&session_id).and_then(|key| self.scenes.get(key)) else {
             return true; // The normal command handler reports that the pilot is missing.
@@ -1844,6 +1860,13 @@ impl Sim {
                         Some(Command::Jump { gate_id, .. })
                             if !self.wormhole_destination_ready(session_id, gate_id) =>
                         {
+                            vec![Out::Refused {
+                                session: session_id,
+                                command,
+                                reason: "DESTINATION_UNAVAILABLE",
+                            }]
+                        }
+                        Some(ref cmd) if !self.jump_destination_ready(cmd, now) => {
                             vec![Out::Refused {
                                 session: session_id,
                                 command,

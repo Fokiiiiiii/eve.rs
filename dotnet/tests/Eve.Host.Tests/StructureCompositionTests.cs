@@ -552,33 +552,42 @@ public sealed class StructureCompositionTests : IAsyncLifetime
         {
             var events = host.Events ?? throw new InvalidOperationException("Event bus is unavailable");
             var scheduler = host.Scheduler ?? throw new InvalidOperationException("Scheduler is unavailable");
-            var received = 0;
+            await scheduler.StopAsync();
+            await events.StopAsync();
+
+            const long towerId = 1001;
+            var received = new List<Eve.Services.Space.SpaceContainers.ControlTowerEligibilityChanged>();
             events.Subscribe("test.registered.tower", [Eve.Services.Space.SpaceContainers.ControlTowerEligibilityChangedTopic], (context, _) =>
             {
-                var change = context.Event.Payload<Eve.Services.Space.SpaceContainers.ControlTowerEligibilityChanged>()!;
-                if (change.CorporationId == Corporation)
-                    context.AfterCommit(_ => { Interlocked.Increment(ref received); return Task.CompletedTask; });
+                if (context.Event.Key == $"tower:{towerId}")
+                {
+                    var change = context.Event.Payload<Eve.Services.Space.SpaceContainers.ControlTowerEligibilityChanged>()!;
+                    context.AfterCommit(_ => { received.Add(change); return Task.CompletedTask; });
+                }
                 return Task.CompletedTask;
             }, Eve.Events.StartAt.Beginning);
-            var due = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 1000;
+            var due = scheduler.Now - 1;
+            var schema = Schema("EVE_SPACE_SCHEMA");
             await using (var command = source.CreateCommand($"""
-                INSERT INTO {Schema("EVE_SPACE_SCHEMA")}.deployed(deployable_id,kind,solar_system_id,name,type_id,group_id,x,y,z,radius,corporation_id,expires_at_ms,activate_at_ms)
-                VALUES (1001,'control_tower',30000142,'Tower',12235,365,0,0,0,1,98000001,9223372036854775807,{due})
+                INSERT INTO {schema}.deployed(deployable_id,kind,solar_system_id,name,type_id,group_id,x,y,z,radius,corporation_id,expires_at_ms,activate_at_ms,tower_state)
+                VALUES ({towerId},'control_tower',{Jita},'Tower',12235,365,0,0,0,1,{Corporation},{long.MaxValue},{due},'anchoring')
                 """))
                 await command.ExecuteNonQueryAsync();
-            await scheduler.ScheduleAsync(new Eve.Scheduler.JobSpec(Eve.Services.Space.SpaceContainers.AnchorJob, due)
+            const string anchorJob = Eve.Services.Space.SpaceContainers.AnchorJob;
+            var key = $"deployable:{towerId}";
+            await scheduler.ScheduleAsync(new JobSpec(anchorJob, due)
             {
-                Key = "deployable:1001",
-                Payload = new Eve.Services.Space.SpaceContainers.DisruptorAnchorDue(1001),
+                Key = key,
+                Payload = new Eve.Services.Space.SpaceContainers.DisruptorAnchorDue(towerId),
             });
-            Assert.True(await WaitForAsync(async () =>
-            {
-                await events.PumpAsync();
-                return Volatile.Read(ref received) > 0;
-            }, TimeSpan.FromSeconds(10)));
-            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.True(await scheduler.RunNowAsync(anchorJob, key));
+            var deployed = new PgDeployedStore(source, schema);
+            Assert.Equal(Eve.Services.Space.SpaceContainers.TowerOffline, await deployed.TowerStateAsync(towerId));
             await events.PumpAsync();
-            Assert.Equal(1, Volatile.Read(ref received));
+            Assert.Equal(Corporation, Assert.Single(received).CorporationId);
+            await events.PumpAsync();
+            Assert.Single(received);
         }
         finally
         {

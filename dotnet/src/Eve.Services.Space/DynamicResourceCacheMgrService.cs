@@ -13,7 +13,8 @@ public sealed class DynamicResourceCacheMgrService(
     Func<long, CancellationToken, ValueTask<EssMgrSystemData?>>? readSystem = null,
     Func<CancellationToken, ValueTask<IReadOnlyList<EssMgrSystemData>>>? listSystems = null,
     Func<int, string?>? quadrantOf = null,
-    Func<CancellationToken, ValueTask<IReadOnlyList<DynamicBountyMapEntry>>>? listDbsSystems = null) : IService
+    Func<CancellationToken, ValueTask<IReadOnlyList<DynamicBountyMapEntry>>>? listDbsSystems = null,
+    Func<int, CancellationToken, Task<bool>>? isEssOnline = null) : IService
 {
     private static readonly (string Name, double Value)[] DefaultSettings =
     [
@@ -118,8 +119,12 @@ public sealed class DynamicResourceCacheMgrService(
     {
         // the keys of the system's quadrant (CCP's ESS reserve key article); a system in no quadrant lists none
         var systemId = SystemIdArgument(call);
-        if (systemId <= 0 || quadrantOf?.Invoke(systemId) is not { } quadrant ||
-            readSystem is null || await readSystem(systemId, call.Cancellation) is null)
+        if (systemId <= 0 || quadrantOf?.Invoke(systemId) is not { } quadrant)
+            return new PyList([]);
+        var online = isEssOnline is not null
+            ? await isEssOnline(systemId, call.Cancellation)
+            : readSystem is not null && await readSystem(systemId, call.Cancellation) is not null;
+        if (!online)
             return new PyList([]);
 
         return new PyList([.. EssReserveKeys.All.Where(key => key.Quadrant == quadrant).Select(key => (PyValue)Py.Number(key.KeyTypeId))]);

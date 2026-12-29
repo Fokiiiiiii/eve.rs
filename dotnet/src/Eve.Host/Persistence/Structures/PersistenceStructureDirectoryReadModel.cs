@@ -208,16 +208,27 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             : new PyStr("");
     }
 
-public async ValueTask<Eve.Services.Core.PersistedStructureInfo?> GetStructureInfoAsync(
-        long structureId,
-        CancellationToken cancellationToken)
+    internal async Task<bool> IsDeployedAsync(long structureId, CancellationToken cancellationToken) =>
+        await ReadDeployedStructureAsync(structureId, cancellationToken) is not null;
+
+    private async Task<JsonObject?> ReadDeployedStructureAsync(long structureId, CancellationToken cancellationToken)
     {
         if (structureId <= 0)
             return null;
-
-        var structures = await readTable("structures", cancellationToken);
+        var structures = readStructuresByIds is { } readRequestedStructures
+            ? await readRequestedStructures([structureId], cancellationToken)
+            : await readTable("structures", cancellationToken);
         var key = structureId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (structures[key] is not JsonObject structure || !IsPersistentlyDeployedStructure(structure, structureId))
+        return structures[key] is JsonObject structure && IsPersistentlyDeployedStructure(structure, structureId)
+            ? structure
+            : null;
+    }
+
+    public async ValueTask<Eve.Services.Core.PersistedStructureInfo?> GetStructureInfoAsync(
+        long structureId,
+        CancellationToken cancellationToken)
+    {
+        if (await ReadDeployedStructureAsync(structureId, cancellationToken) is not { } structure)
             return null;
 
         var typeRows = await ReadStructureTypesAsync([structure], cancellationToken);
@@ -939,7 +950,9 @@ public async ValueTask<bool> IsValidWarHQAsync(
     {
         var visible = new HashSet<long>();
         if (characterId <= 0 || ids.Length == 0) return visible;
-        var structures = await readTable("structures", token);
+        var structures = readStructuresByIds is { } readRequestedStructures
+            ? await readRequestedStructures(ids, token)
+            : await readTable("structures", token);
         var profiles = await readTable("structureProfiles", token);
         var affiliation = await affiliationOf(characterId, token);
         var shared = (profiles, await ReadStructureAccessGroupsAsync(profiles, (characterId, affiliation), token), affiliation);

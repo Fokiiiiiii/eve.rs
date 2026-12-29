@@ -60,7 +60,7 @@ internal sealed partial class CharacterServicesComposition
             }),
         new Eve.Services.Core.DungeonService(ReadEditorRoomsAsync, dungeonReadModel.ReadRoomObjectPaletteAsync),
         new Eve.Services.Core.DungeonInstanceCacheMgrService(dungeonReadModel.ReadCacheSnapshotAsync, now,
-            dungeonReadModel.ReadSharedAnomalyCountsAsync),
+            dungeonReadModel.ReadSharedAnomalyCountsAsync, stargateGraph),
         new Eve.Services.Core.IncursionAnomalyService(
             "taleMgr",
             incursionAnomalyReadModel.ReadIncursionsAsync,
@@ -71,6 +71,11 @@ internal sealed partial class CharacterServicesComposition
 
     private IService ScanMgrRpc()
     {
+        async ValueTask<PyList?> ReadPrivateSites(long character, long system, CancellationToken token) =>
+            system is > 0 and <= int.MaxValue && spaceSessions?.ProbeScans is { } scans
+                ? MissionScannerSites.TrackerState((int)system, await scans.ReadPrivateSitesAsync((int)system, character, token))
+                : null;
+
         var service = new Eve.Services.Core.IncursionAnomalyService(
             "scanMgr",
             incursionAnomalyReadModel.ReadIncursionsAsync,
@@ -93,7 +98,9 @@ internal sealed partial class CharacterServicesComposition
             // a composition that never opened the structure store or the SDE (a partial test host) lists no structures
             readStructures: (systemId, token) => structureStore is null || sde is null
                 ? ValueTask.FromResult<IReadOnlyList<JsonObject>>([])
-                : new ValueTask<IReadOnlyList<JsonObject>>(SignalTrackerStructureSites.ReadAsync(source, structureStore, sde, systemId, token)));
+                : new ValueTask<IReadOnlyList<JsonObject>>(SignalTrackerStructureSites.ReadAsync(source, structureStore, sde, systemId, token)),
+            readPrivateSites: ReadPrivateSites);
+        signalTrackerRegistrationProvider.ReadPrivateState = ReadPrivateSites;
         signalTrackerRegistrationProvider.PrepareRefresh = async token =>
         {
             var read = await incursionAnomalyReadModel.PrepareAnomalyReadAsync(token);

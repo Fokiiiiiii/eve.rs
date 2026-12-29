@@ -136,7 +136,8 @@ public sealed class DungeonService(
 public sealed class DungeonInstanceCacheMgrService(
     Func<CancellationToken, ValueTask<DungeonCacheSnapshot>>? readSnapshot = null,
     Func<long>? nowUnixMs = null,
-    Func<long, CancellationToken, ValueTask<IReadOnlyDictionary<long, int>?>>? readSharedAnomalyCounts = null) : IService
+    Func<long, CancellationToken, ValueTask<IReadOnlyDictionary<long, int>?>>? readSharedAnomalyCounts = null,
+    Eve.Universe.StargateGraph? stargateGraph = null) : IService
 {
     private const long CombatArchetype = 24;
     private static readonly HashSet<long> CombatArchetypes = [CombatArchetype];
@@ -178,6 +179,14 @@ public sealed class DungeonInstanceCacheMgrService(
             return CountDict(counts);
 
         var snapshot = await _readSnapshot(call.Cancellation).ConfigureAwait(false);
+        if (call.Method == "GetOreAnomaliesCountInRange")
+        {
+            var origin = call.Session.GetInt("solarsystemid2") ?? call.Session.GetInt("solarsystemid") ?? 0;
+            if (stargateGraph is null || origin is <= 0 or > int.MaxValue) return new PyDict([]);
+            var nearby = stargateGraph.JumpsFrom((int)origin).Where(pair => pair.Value <= 5)
+                .Select(pair => (long)pair.Key).ToHashSet();
+            return ResourceCounts(snapshot, ice: false, nearby);
+        }
         return call.Method switch
         {
             "GetCombatAnomalyInstances" => GroupedEntries(snapshot, CombatArchetypes),
@@ -186,7 +195,7 @@ public sealed class DungeonInstanceCacheMgrService(
             "GetIceBeltInstances" => GroupedEntries(snapshot, IceArchetypes, withTarget: true, requireIceAuthority: true),
             "GetIceBeltsCount" => ResourceCounts(snapshot, ice: true),
             "GetOreAnomalyInstances" => GroupedEntries(snapshot, OreArchetypes),
-            "GetOreAnomaliesCount" or "GetOreAnomaliesCountInRange" => ResourceCounts(snapshot, ice: false),
+            "GetOreAnomaliesCount" => ResourceCounts(snapshot, ice: false),
             "GetBulwarkMiningSiteCounts" => BulwarkMiningCounts(snapshot),
             "GetFactionWarfareInstances" => GroupedEntries(snapshot, FactionWarfareArchetypes),
             "GetFactionWarfareBattlefieldInstances" => GroupedEntries(snapshot, BattlefieldArchetypes),
@@ -241,7 +250,7 @@ public sealed class DungeonInstanceCacheMgrService(
         return CountDict(counts);
     }
 
-    private PyValue ResourceCounts(DungeonCacheSnapshot snapshot, bool ice)
+    private PyValue ResourceCounts(DungeonCacheSnapshot snapshot, bool ice, IReadOnlySet<long>? systems = null)
     {
         var counts = new Dictionary<long, int>();
         if (ice)
@@ -277,7 +286,8 @@ public sealed class DungeonInstanceCacheMgrService(
             .GroupBy(site => site.SolarSystemId);
         foreach (var group in activeCounts)
             counts[group.Key] = group.Count();
-        return CountDict(counts);
+        return CountDict(systems is null ? counts : counts.Where(pair => systems.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value));
     }
 
     private static PyValue BulwarkMiningCounts(DungeonCacheSnapshot snapshot)

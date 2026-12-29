@@ -13,7 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Eve.Host.PublicGateway;
 
 /// <summary>What a request type answers: the status (the reference's codes, 200 for success), its message and the response type name.</summary>
-internal sealed record GatewayAnswer(uint StatusCode, string StatusMessage, string ResponseTypeName, byte[] Payload);
+internal sealed record GatewayAnswer(uint StatusCode, string StatusMessage, string ResponseTypeName, byte[] Payload, Func<Task>? AfterWritten = null);
 
 /// <summary>Answers one request type; the request is the decoded envelope (its character is the active identity).</summary>
 internal delegate Task<GatewayAnswer> GatewayHandler(GatewayRequest request, CancellationToken cancellationToken);
@@ -239,13 +239,27 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
             reader.AdvanceTo(read.Buffer.End);
             foreach (var frame in GatewayEnvelope.TakeFrames(pending))
             {
-                var response = await Answer(frame, routes, identity, cdnHost, context.Connection.Id, context.RequestAborted);
-                await context.Response.BodyWriter.WriteAsync(GatewayEnvelope.Frame(response), context.RequestAborted);
+                var (response, afterWritten) = await Answer(frame, routes, identity, cdnHost, context.Connection.Id, context.RequestAborted);
+                await WriteAnswerAsync(context.Response.BodyWriter, response, afterWritten, context.RequestAborted);
             }
             if (read.IsCompleted)
                 break;
         }
         await FinishGrpc(context, 0);
+    }
+
+    internal static async Task WriteAnswerAsync(System.IO.Pipelines.PipeWriter writer, byte[] response,
+        Func<Task>? afterWritten, CancellationToken cancellationToken)
+    {
+        try { await writer.WriteAsync(GatewayEnvelope.Frame(response), cancellationToken); }
+        finally
+        {
+            if (afterWritten is not null)
+            {
+                try { await afterWritten(); }
+                catch (Exception error) { Console.Error.WriteLine($"eve-host: public gateway response follow-up failed: {error.GetType().Name}"); }
+            }
+        }
     }
 
     /// <summary>Acknowledges each request frame with an empty response frame, as the reference does (Events/Publish and the Ping calls).</summary>
@@ -371,7 +385,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         }
     }
 
-    private static async Task<byte[]> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string? cdnHost, string connection, CancellationToken cancellationToken)
+    private static async Task<(byte[] Response, Func<Task>? AfterWritten)> Answer(byte[] frame, PublicGatewayRoutes routes, GatewayTokenIdentity? identity, string? cdnHost, string connection, CancellationToken cancellationToken)
     {
         GatewayRequest request;
         try
@@ -410,7 +424,7 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
                 answer = new GatewayAnswer(500, "internal error", "", []);
             }
         }
-        return GatewayEnvelope.EncodeResponse(request.CorrelationUuid, answer.StatusCode, answer.StatusMessage, answer.ResponseTypeName, answer.Payload, DateTimeOffset.UtcNow);
+        return (GatewayEnvelope.EncodeResponse(request.CorrelationUuid, answer.StatusCode, answer.StatusMessage, answer.ResponseTypeName, answer.Payload, DateTimeOffset.UtcNow), answer.AfterWritten);
     }
 
     private static async Task StartGrpc(HttpContext context)

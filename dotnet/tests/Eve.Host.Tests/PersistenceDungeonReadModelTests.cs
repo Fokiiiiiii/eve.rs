@@ -51,7 +51,8 @@ public sealed class PersistenceDungeonReadModelTests
             {"instancesByID":{
               "801":{"siteKind":"anomaly","lifecycleState":"active","solarSystemID":30000143,"dungeonID":5001,"archetypeID":24},
               "802":{"siteKind":"anomaly","lifecycleState":"paused","solarSystemID":30000142,"dungeonID":5001,"archetypeID":24},
-              "803":{"siteKind":"anomaly","lifecycleState":"active","instanceScope":"character","solarSystemID":30000142,"dungeonID":5001,"archetypeID":24}
+              "803":{"siteKind":"anomaly","lifecycleState":"active","instanceScope":"character","solarSystemID":30000142,"dungeonID":5001,"archetypeID":24},
+              "804":{"siteKind":"anomaly","lifecycleState":"active","ownership":{"visibilityScope":"private","missionOwnerCharacterID":42},"solarSystemID":30000142,"dungeonID":5001,"archetypeID":24}
             }}
             """)!.AsObject();
         counts = Assert.IsType<PyDict>(await service.CallAsync(Request("GetCombatAnomaliesCount")));

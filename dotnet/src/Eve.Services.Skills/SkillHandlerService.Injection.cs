@@ -23,6 +23,38 @@ public sealed partial class SkillHandlerService
         return await InjectSkillBooksAsync(call.Session, itemIds, call.Cancellation);
     }
 
+    public Func<ClientSession, Item, CancellationToken, Task<bool>>? CanUseSpaceContainerAsync { get; set; }
+
+    private async Task<bool> IsLocalConsumableAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long character, Item item, long? station, long? ship, ClientSession? session, CancellationToken cancellationToken)
+    {
+        var seen = new HashSet<long>();
+        var current = item;
+        while (seen.Add(current.Id))
+        {
+            if (current.OwnerId != character) return false;
+            if (station is > 0 && current.LocationId == station && current.Flag == ItemFlags.Hangar) return true;
+            if (ship is > 0 && current.LocationId == ship && current.Flag == ItemFlags.Cargo) return true;
+            if (current.Id != item.Id && current.Flag == ItemFlags.InSpace && session is not null && session.CharacterId == character &&
+                CanUseSpaceContainerAsync is { } canUse && session.GetInt("solarsystemid") == current.LocationId)
+                return await canUse(session, current, cancellationToken);
+            var parent = await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken);
+            if (parent is null || parent.OwnerId != character) return false;
+            if (current.Flag == ItemFlags.Cargo)
+            {
+                if (station is not > 0 || parent.LocationId != station || parent.Flag != ItemFlags.Hangar) return false;
+                await dogmaStatic.EnsureTypesAsync([parent.TypeId], cancellationToken);
+                var type = dogmaStatic.Type(parent.TypeId);
+                return type is not null && string.Equals(dogmaStatic.CategoryName(type.CategoryId), "Ship", StringComparison.OrdinalIgnoreCase);
+            }
+            if (current.Flag is not (ItemFlags.InSpace or ItemFlags.Hangar or PgItemStore.SecureUnlockedFlag) ||
+                !await Eve.Inventory.Mutation.ItemMutationService.IsContainerTypeAsync(dogmaStatic, parent.TypeId, cancellationToken))
+                return false;
+            current = parent;
+        }
+        return false;
+    }
+
     public async Task<PyValue> InjectSkillBooksAsync(ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken)
     {
         if (itemIds.Count > MaximumSkillOperationEntries)
@@ -31,6 +63,8 @@ public sealed partial class SkillHandlerService
             throw MachoErrors.ThrowUserError("SkillExtractorNotDockedInStation");
         var station = session.DockedLocationId;
         var shipId = session.GetInt("shipid");
+        using var access = PgItemStore.AuthorizeSecureContainerItems(session.SecureContainerGrants(), character,
+            station ?? session.GetInt("solarsystemid") ?? 0, nowUnixMs());
         var requested = itemIds.Distinct().ToArray();
         if (requested.Length == 0) return None;
         var injected = await store.InTransactionAsync(async (connection, transaction, token) =>
@@ -49,7 +83,7 @@ public sealed partial class SkillHandlerService
             {
                 if (await items.LockAndGetAsync(connection, transaction, itemId, token) is not { } item
                     || item.OwnerId != character
-                    || (item.LocationId != station && !(shipId is { } ship && item.LocationId == ship && item.Flag == CargoFlag))
+                    || !await IsLocalConsumableAsync(connection, transaction, character, item, station, shipId, session, token)
                     || catalog.Get(item.TypeId) is not { Published: true } skill)
                     throw MachoErrors.ThrowUserError("ItemNotASkill", ("skillName", new PyLong(itemId)));
                 if (current.Contains(skill.TypeId))

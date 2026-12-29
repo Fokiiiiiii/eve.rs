@@ -11,6 +11,28 @@ namespace Eve.Services.Dogma.Tests;
 public sealed class MissingDogmaRpcTests
 {
     [Fact]
+    public async Task Booster_use_forwards_the_requesting_session_to_the_inventory_authority()
+    {
+        var session = new ClientSession { CharacterId = 20 };
+        session.Set("solarsystemid", new PyInt(30_000_001));
+        session.Set("shipid", new PyLong(90_000_001));
+        var called = false;
+        var rpc = new PilotAugmentationRpc(null!, (actual, character, item, location, station, ship, _) =>
+        {
+            Assert.Same(session, actual);
+            Assert.Equal(20, character);
+            Assert.Equal(42, item);
+            Assert.Equal(43, location);
+            Assert.Null(station);
+            Assert.Equal(90_000_001, ship);
+            called = true;
+            throw new InvalidOperationException();
+        }, null!, null!);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rpc.UseBoosterAsync(session, 20, 42, 43, default));
+        Assert.True(called);
+    }
+
+    [Fact]
     public async Task GetLayerDamageValuesByItems_returns_an_empty_dict_without_a_bound_context()
     {
         var service = new DogmaIMService(new DogmaStatic([], [], []), null!, () => 0, null!);

@@ -488,6 +488,11 @@ internal sealed partial class CharacterServicesComposition
             deployedStore = new PgDeployedStore(source, spaceSchema);
             spaceSessions.DeployedRecords = deployedStore;
             spaceContainers = new SpaceContainers(sim, ships, items, new PgSpaceItemStore(source, spaceSchema), new PgWorkCycleLedger(source, spaceSchema), new Eve.Services.Space.EventBusFacts(foundations.Events), dogma, spaceSessions, now, message => Console.Error.WriteLine($"eve-host: cans: {message}"), deployed: deployedStore, scheduler: foundations.Scheduler, source: source);
+            skillHandler.CanUseSpaceContainerAsync = async (session, expected, token) =>
+            {
+                var opened = await spaceContainers.OpenAsync(session, expected.Id, token);
+                return opened == expected && await spaceContainers.MayTakeFromAsync(session, expected, token);
+            };
             spaceContainers.CharacterSessions = characterSessions;
             spaceContainers.CrimewatchStore = crimewatchStore;
             spaceContainers.SyncCrimewatchAsync = crimewatchRuntime.SyncAsync;
@@ -691,6 +696,10 @@ internal sealed partial class CharacterServicesComposition
             scanBookmarkSites = scanSites;
             var probeScans = new Eve.Services.Space.SpaceProbeScans(spaceSessions, sim, dogma, new Eve.Ships.PgProbeStore(source, spaceSchema), foundations.Scheduler, probes, now,
                 sites: scanSites);
+            var missionScanner = new MissionScannerSites(agentMissionStore, foundations.Content, dungeonCatalog, DungeonNameIdsAsync, now,
+                ReadMissionCharacterAsync, id => mailCache.Read("dungeonRuntimeState",
+                    FormattableString.Invariant($"/instancesByID/{id}")).Data as JsonObject);
+            probeScans.PrivateMissionSites = missionScanner.ReadAsync;
             // a signature counts once in a period, however often it is scanned
             probeScans.SignatureResolved = (character, system, signature, type) =>
                 _ = dailyGoals.RecordScanAsync(corporations, character, system, signature, type);

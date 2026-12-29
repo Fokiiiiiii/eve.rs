@@ -1,5 +1,6 @@
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Core;
 
 namespace Eve.Host;
 
@@ -12,6 +13,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     public Func<long, CancellationToken, ValueTask<PyValue>>? ReadFullState { get; set; }
+    public Func<long, long, CancellationToken, ValueTask<PyList?>>? ReadPrivateState { get; set; }
     public Func<CancellationToken, ValueTask<Func<long, CancellationToken, ValueTask<PyValue>>>>? PrepareRefresh { get; set; }
 
     public async ValueTask<PyValue> RegisterAsync(
@@ -41,6 +43,8 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         try
         {
             initialState = await readFullState(systemId, call.Cancellation);
+            if (ReadPrivateState is { } readPrivate)
+                registration.PrivateState = await readPrivate(characterId, systemId, call.Cancellation);
             lock (_gate)
             {
                 if (initialState is PyNone || !IsCurrent(characterId, systemId, registration))
@@ -75,7 +79,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
                 var current = system.Revision != revision ? system.FullState ?? initialState : initialState;
                 var replace = system.Revision != revision ||
                     (system.FullState is not null && !Equals(system.FullState, current));
-                SendFullState(registration, systemId, current, replace);
+                SendFullState(registration, systemId, IncursionAnomalyService.MergePrivateSites(current, registration.PrivateState), replace);
                 system.FullState ??= current;
                 registration.Ready = true;
                 registration.NeedsFullState = !Equals(system.FullState, current);
@@ -132,10 +136,22 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
                 if (fullState is PyNone)
                     continue;
 
+                Dictionary<Registration, PyList?>? privateStates = null;
+                if (ReadPrivateState is { } readPrivate)
+                {
+                    KeyValuePair<long, Registration>[] registrations;
+                    lock (_gate)
+                        registrations = [.. system.Registrations];
+                    privateStates = new();
+                    foreach (var (character, registration) in registrations)
+                        if (IsCurrent(character, systemId, registration))
+                            privateStates[registration] = await readPrivate(character, systemId, cancellationToken);
+                }
+
                 lock (_gate)
                 {
                     if (ReferenceEquals(_systems.GetValueOrDefault(systemId), system))
-                        UpdateSystem(systemId, system, fullState, publishFullState: false, shouldRemoveOldSites: true);
+                        UpdateSystem(systemId, system, fullState, publishFullState: false, shouldRemoveOldSites: true, privateStates);
                 }
             }
         }
@@ -145,18 +161,28 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
         }
     }
 
-    private void UpdateSystem(long systemId, SystemState system, PyValue current, bool publishFullState, bool shouldRemoveOldSites)
+    private void UpdateSystem(long systemId, SystemState system, PyValue current, bool publishFullState, bool shouldRemoveOldSites,
+        Dictionary<Registration, PyList?>? privateStates = null)
     {
         Prune(systemId, system);
         var previous = system.FullState;
-        var changed = !Equals(previous, current);
-        var updates = !publishFullState && changed ? StateChanges(previous, current) : null;
+        var sharedChanged = !Equals(previous, current);
+        var sharedUpdates = !publishFullState && sharedChanged ? StateChanges(previous, current) : null;
         foreach (var registration in system.Registrations.Values)
         {
+            var oldPrivate = registration.PrivateState;
+            if (privateStates is not null && privateStates.TryGetValue(registration, out var newPrivate))
+                registration.PrivateState = newPrivate;
             if (!registration.Ready)
                 continue;
+
+            var combined = IncursionAnomalyService.MergePrivateSites(current, registration.PrivateState);
+            var changed = sharedChanged || !Equals(oldPrivate, registration.PrivateState);
+            var updates = sharedUpdates;
+            if (!publishFullState && changed && (oldPrivate is not null || registration.PrivateState is not null))
+                updates = StateChanges(previous is null ? null : IncursionAnomalyService.MergePrivateSites(previous, oldPrivate), combined);
             if (registration.NeedsFullState || publishFullState || (changed && updates is null))
-                SendFullState(registration, systemId, current, registration.NeedsFullState || shouldRemoveOldSites);
+                SendFullState(registration, systemId, combined, registration.NeedsFullState || shouldRemoveOldSites);
             else if (updates is not null)
                 foreach (var (name, added, removed) in updates)
                     registration.Session.SendNotification(name, "charid", Py.Number(systemId), added, removed);
@@ -252,6 +278,7 @@ public sealed class SignalTrackerRegistrationProvider(CharacterSessions sessions
     private sealed class Registration(ClientSession session)
     {
         public ClientSession Session { get; } = session;
+        public PyList? PrivateState;
         public bool Ready;
         public bool NeedsFullState;
     }

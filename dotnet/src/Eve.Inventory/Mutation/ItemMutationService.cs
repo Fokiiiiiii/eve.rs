@@ -361,7 +361,7 @@ public sealed class ItemMutationService
                     || (container.Id == position.ShipId && position.SolarSystemId is { } solarSystemId && solarSystemId > 0
                         && container.LocationId == solarSystemId && container.Flag == ItemFlags.InSpace);
             }
-            if (!await IsContainerAsync(container.TypeId, cancellationToken))
+            if (!await IsContainerTypeAsync(_statics, container.TypeId, cancellationToken))
             {
                 return false;
             }
@@ -377,20 +377,14 @@ public sealed class ItemMutationService
             && string.Equals(_statics.CategoryName(type.CategoryId), "Ship", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<bool> IsContainerAsync(int typeId, CancellationToken cancellationToken)
+    public static async Task<bool> IsContainerTypeAsync(DogmaStatic statics, int typeId, CancellationToken cancellationToken)
     {
-        await _statics.EnsureTypesAsync([typeId], cancellationToken);
-        var type = _statics.Type(typeId);
-        if (type is null)
-        {
-            return false;
-        }
-        if (typeId == ItemVolumes.PlasticWrapTypeId) // which the V24.01 ItemChecker treats as a local container
-        {
-            return true;
-        }
-        var capacityId = _statics.AttributeId("capacity");
-        return _statics.GroupName(type.GroupId).Contains("container", StringComparison.OrdinalIgnoreCase)
+        await statics.EnsureTypesAsync([typeId], cancellationToken);
+        var type = statics.Type(typeId);
+        if (type is null) return false;
+        if (typeId == ItemVolumes.PlasticWrapTypeId) return true;
+        var capacityId = statics.AttributeId("capacity");
+        return statics.GroupName(type.GroupId).Contains("container", StringComparison.OrdinalIgnoreCase)
             && capacityId is { } attributeId && type.Attributes.GetValueOrDefault(attributeId, 0) > 0;
     }
 

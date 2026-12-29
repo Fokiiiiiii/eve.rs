@@ -72,7 +72,7 @@ internal sealed class Rig : IAsyncDisposable
 
     public SkillCatalog CatalogForTest { get; }
 
-    private static Eve.Dogma.DogmaStatic TestDogma() => new([], [
+    private static Eve.Dogma.DogmaStatic TestDogma() => new([new Eve.Dogma.AttributeDef(38, "capacity", 0, true, true, 0)], [
         new Eve.Dogma.EffectDef(7000, "implantMemory", Eve.Dogma.EffectDef.Passive,
             [new Eve.Dogma.Modifier(Eve.Dogma.ModifierFunc.Item, "charID", Eve.Dogma.Operation.ModAdd, 166, 177)]),
         // an implant that adds its bonus (attribute 9950) to the smuggling chance (445) of its pilot
@@ -96,7 +96,10 @@ internal sealed class Rig : IAsyncDisposable
         {
             [1087] = 2, [330] = 60_000, [1126] = 2,
         }, [7001]),
-    ]);
+        new Eve.Dogma.TypeDef(23, 12, 0, new Dictionary<int, double> { [38] = 100 }, []),
+        new Eve.Dogma.TypeDef(91_010, 25, 6, new Dictionary<int, double>(), []),
+    ], groupNames: new Dictionary<int, string> { [12] = "Cargo Container" },
+        categoryNames: new Dictionary<int, string> { [6] = "Ship" });
 
     /// <summary>The clock of the rig: it stands still until a test moves it.</summary>
     public long Now = ClockMs;
@@ -1484,6 +1487,272 @@ public class SkillHandlerTests
     }
 
     [PgFact]
+    public async Task Skill_book_in_an_owned_local_container_is_injected_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var session = Rig.Session(character).Session;
+        var foreign = await rig.CreateItemAsync(new(23, character + 1, station, 4, 1, true));
+        var foreignBook = await rig.CreateItemAsync(new(3300, character, foreign, 0, 1, true));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(foreignBook)])));
+        Assert.NotNull(await rig.ItemStore.GetAsync(foreignBook));
+        var outer = await rig.CreateItemAsync(new(23, character, station, 4, 1, true));
+        var inner = await rig.CreateItemAsync(new(23, character, outer, 0, 1, true));
+        var book = await rig.CreateItemAsync(new(3300, character, inner, 0, 2, false));
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3300)], result.Items);
+        Assert.Equal(1, (await rig.ItemStore.GetAsync(book))!.Quantity);
+        Assert.Contains(await rig.Store.ForCharacterAsync(character), skill => skill.TypeId == 3300);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal(1, (await rig.ItemStore.GetAsync(book))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task Booster_in_an_owned_local_container_is_consumed_but_remote_and_foreign_containers_are_not()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var remote = await rig.CreateItemAsync(new(23, character, station + 1, 4, 1, true));
+        var foreign = await rig.CreateItemAsync(new(23, character + 1, station, 4, 1, true));
+        var remoteBooster = await rig.CreateItemAsync(new(2838, character, remote, 0, 1, true));
+        var foreignBooster = await rig.CreateItemAsync(new(2838, character, foreign, 0, 1, true));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Handler.UseBoosterAsync(character, remoteBooster, remote, station, null));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Handler.UseBoosterAsync(character, foreignBooster, foreign, station, null));
+        Assert.NotNull(await rig.ItemStore.GetAsync(remoteBooster));
+        Assert.NotNull(await rig.ItemStore.GetAsync(foreignBooster));
+        var local = await rig.CreateItemAsync(new(23, character, station, 4, 1, true));
+        var booster = await rig.CreateItemAsync(new(2838, character, local, 0, 2, false));
+        var result = await rig.Handler.UseBoosterAsync(character, booster, local, station, null);
+        Assert.Equal(2, result.Changes.Count);
+        Assert.Equal(1, (await rig.ItemStore.GetAsync(booster))!.Quantity);
+        Assert.NotEmpty((await rig.Store.ActiveSkillBoostersAsync(character, Py.FileTimeFromUnixMs(rig.Now))));
+    }
+
+    [PgFact]
+    public async Task Skill_book_in_container_aboard_an_owned_docked_ship_can_be_injected()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var session = Rig.Session(character).Session;
+        var foreignShip = await rig.CreateItemAsync(new(91_010, character + 1, station, 4, 1, true));
+        var foreignContainer = await rig.CreateItemAsync(new(23, character, foreignShip, 5, 1, true));
+        var inaccessibleBook = await rig.CreateItemAsync(new(3300, character, foreignContainer, 0, 1, true));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(inaccessibleBook)])));
+        Assert.NotNull(await rig.ItemStore.GetAsync(inaccessibleBook));
+        var ship = await rig.CreateItemAsync(new(91_010, character, station, 4, 1, true));
+        var container = await rig.CreateItemAsync(new(23, character, ship, 5, 1, true));
+        var book = await rig.CreateItemAsync(new(3300, character, container, 0, 1, true));
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3300)], result.Items);
+        Assert.Null(await rig.ItemStore.GetAsync(book));
+        var directBook = await rig.CreateItemAsync(new(3301, character, ship, 5, 1, true));
+        var directResult = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(directBook)])));
+        Assert.Equal([new PyInt(3301)], directResult.Items);
+        Assert.Null(await rig.ItemStore.GetAsync(directBook));
+    }
+
+    [PgFact]
+    public async Task Booster_in_container_aboard_an_owned_docked_ship_can_be_consumed()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var distantShip = await rig.CreateItemAsync(new(91_010, character, station + 1, 4, 1, true));
+        var distantContainer = await rig.CreateItemAsync(new(23, character, distantShip, 5, 1, true));
+        var inaccessibleBooster = await rig.CreateItemAsync(new(2838, character, distantContainer, 0, 1, true));
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Handler.UseBoosterAsync(character, inaccessibleBooster, distantContainer, station, null));
+        Assert.NotNull(await rig.ItemStore.GetAsync(inaccessibleBooster));
+        var ship = await rig.CreateItemAsync(new(91_010, character, station, 4, 1, true));
+        var container = await rig.CreateItemAsync(new(23, character, ship, 5, 1, true));
+        var booster = await rig.CreateItemAsync(new(2838, character, container, 0, 1, true));
+        await rig.Handler.UseBoosterAsync(character, booster, container, station, null);
+        var activated = await rig.ItemStore.GetAsync(booster);
+        Assert.Equal(character, activated!.LocationId);
+        Assert.Equal(88, activated.Flag);
+        var directBooster = await rig.CreateItemAsync(new(91_009, character, ship, 5, 1, true));
+        await rig.Handler.UseBoosterAsync(character, directBooster, ship, station, null);
+        Assert.Equal(character, (await rig.ItemStore.GetAsync(directBooster))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Skill_book_and_booster_in_a_container_in_active_ship_cargo_can_be_used_in_space()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        var ship = await rig.CreateItemAsync(new(91_010, character, 30_000_001, 0, 1, true));
+        session.Set("stationid", PyNone.Instance);
+        session.Set("shipid", new PyLong(ship));
+        session.Set("solarsystemid", new PyInt(30_000_001));
+        var container = await rig.CreateItemAsync(new(23, character, ship, 5, 1, true));
+        var book = await rig.CreateItemAsync(new(3300, character, container, 0, 1, true));
+        var booster = await rig.CreateItemAsync(new(2838, character, container, 0, 1, true));
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3300)], result.Items);
+        Assert.Null(await rig.ItemStore.GetAsync(book));
+        await rig.Handler.UseBoosterAsync(character, booster, container, null, ship);
+        var activated = await rig.ItemStore.GetAsync(booster);
+        Assert.Equal(character, activated!.LocationId);
+        Assert.Equal(88, activated.Flag);
+    }
+
+    [PgFact]
+    public async Task Skill_book_in_space_container_requires_the_pilots_access_check()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        session.Set("stationid", PyNone.Instance);
+        session.Set("solarsystemid", new PyInt(30_000_001));
+        var container = await rig.CreateItemAsync(new(23, character, 30_000_001, 0, 1, true));
+        var book = await rig.CreateItemAsync(new(3300, character, container, 0, 1, true));
+        var allowed = false;
+        var calls = 0;
+        rig.Handler.CanUseSpaceContainerAsync = (actualSession, actualContainer, _) =>
+        {
+            Assert.Same(session, actualSession);
+            Assert.Equal(container, actualContainer.Id);
+            calls++;
+            return Task.FromResult(allowed);
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.NotNull(await rig.ItemStore.GetAsync(book));
+        allowed = true;
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3300)], result.Items);
+        Assert.Equal(2, calls);
+        Assert.Null(await rig.ItemStore.GetAsync(book));
+    }
+
+    [PgFact]
+    public async Task Booster_in_space_container_requires_the_pilots_access_check()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        session.Set("stationid", PyNone.Instance);
+        session.Set("solarsystemid", new PyInt(30_000_001));
+        var container = await rig.CreateItemAsync(new(23, character, 30_000_001, 0, 1, true));
+        var booster = await rig.CreateItemAsync(new(2838, character, container, 0, 1, true));
+        var allowed = false;
+        rig.Handler.CanUseSpaceContainerAsync = (actualSession, actualContainer, _) =>
+        {
+            Assert.Same(session, actualSession);
+            Assert.Equal(container, actualContainer.Id);
+            return Task.FromResult(allowed);
+        };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Handler.UseBoosterAsync(character, booster, container, null, null, default, session));
+        Assert.Equal(container, (await rig.ItemStore.GetAsync(booster))!.LocationId);
+        var otherSession = Rig.Session(character + 1).Session;
+        otherSession.Set("stationid", PyNone.Instance);
+        otherSession.Set("solarsystemid", new PyInt(30_000_001));
+        allowed = true;
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.Handler.UseBoosterAsync(character, booster, container, null, null, default, otherSession));
+        Assert.Equal(container, (await rig.ItemStore.GetAsync(booster))!.LocationId);
+        await rig.Handler.UseBoosterAsync(character, booster, container, null, null, default, session);
+        var activated = await rig.ItemStore.GetAsync(booster);
+        Assert.Equal(character, activated!.LocationId);
+        Assert.Equal(88, activated.Flag);
+    }
+
+    [PgFact]
+    public async Task Space_container_is_locked_before_checking_access_for_skills_and_boosters()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        session.Set("stationid", PyNone.Instance);
+        session.Set("solarsystemid", new PyInt(30_000_001));
+        var container = await rig.CreateItemAsync(new(23, character, 30_000_001, 0, 1, true));
+        var book = await rig.CreateItemAsync(new(3300, character, container, 0, 1, true));
+        var booster = await rig.CreateItemAsync(new(2838, character, container, 0, 1, true));
+        var checks = 0;
+        rig.Handler.CanUseSpaceContainerAsync = async (actualSession, actualContainer, token) =>
+        {
+            Assert.Same(session, actualSession);
+            Assert.Equal(container, actualContainer.Id);
+            await using var command = rig.Source.CreateCommand($"SELECT id FROM {rig.SchemaForTest}i.items WHERE id = $1 FOR UPDATE NOWAIT");
+            command.Parameters.Add(new NpgsqlParameter { Value = container });
+            var error = await Assert.ThrowsAsync<PostgresException>(() => command.ExecuteScalarAsync(token));
+            Assert.Equal("55P03", error.SqlState);
+            checks++;
+            return true;
+        };
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3300)], result.Items);
+        await rig.Handler.UseBoosterAsync(character, booster, container, null, null, default, session);
+        Assert.Equal(2, checks);
+        Assert.Null(await rig.ItemStore.GetAsync(book));
+        Assert.Equal(character, (await rig.ItemStore.GetAsync(booster))!.LocationId);
+    }
+
+    [PgFact]
+    public async Task Secure_container_skill_book_requires_the_current_password_grant()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        var session = Rig.Session(character).Session;
+        var container = await rig.CreateItemAsync(new(23, character, 60_000_001, 4, 1, true));
+        var book = await rig.CreateItemAsync(new(3301, character, container, 64, 1, true));
+        var revision = Guid.NewGuid();
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await Sql.ExecuteAsync(connection, transaction, $"""
+                INSERT INTO {rig.SchemaForTest}i.secure_containers(item_id) VALUES ($1)
+                """, default, container);
+            await Sql.ExecuteAsync(connection, transaction, $"""
+                INSERT INTO {rig.SchemaForTest}i.secure_container_passwords(item_id, password_type, verifier, revision, password_owner_id)
+                VALUES ($1, 1, decode(repeat('00', 48), 'hex'), $2, $3)
+                """, default, container, revision, character);
+            await transaction.CommitAsync();
+        }
+        var error = await Assert.ThrowsAsync<PostgresException>(() =>
+            Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal(Eve.Inventory.PgItemStore.SecurePasswordRequired, error.SqlState);
+        Assert.NotNull(await rig.ItemStore.GetAsync(book));
+        Assert.DoesNotContain(await rig.Store.ForCharacterAsync(character), skill => skill.TypeId == 3301);
+        session.GrantSecureContainerAccess(container, 1, Guid.NewGuid());
+        var stale = await Assert.ThrowsAsync<PostgresException>(() =>
+            Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal(Eve.Inventory.PgItemStore.SecurePasswordRequired, stale.SqlState);
+        Assert.NotNull(await rig.ItemStore.GetAsync(book));
+        Assert.DoesNotContain(await rig.Store.ForCharacterAsync(character), skill => skill.TypeId == 3301);
+
+        session.GrantSecureContainerAccess(container, 1, revision);
+        var result = Assert.IsType<PyList>(await Rig.CallAsync(rig.Handler, session, "InjectSkillIntoBrain", new PyList([new PyLong(book)])));
+        Assert.Equal([new PyInt(3301)], result.Items);
+        Assert.Null(await rig.ItemStore.GetAsync(book));
+    }
+
+    [PgFact]
+    public async Task Booster_unavailable_item_uses_client_inventory_error_without_consuming_items()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = rig.CharacterId;
+        const long station = 60_000_001;
+        var foreign = await rig.CreateItemAsync(new(2838, character + 1, station, 4, 1, true));
+        var wrongType = await rig.CreateItemAsync(new(23, character, station, 4, 1, true));
+        var remote = await rig.CreateItemAsync(new(2838, character, station + 1, 4, 1, true));
+        var local = await rig.CreateItemAsync(new(2838, character, station, 4, 1, true));
+        var staleLocation = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+            rig.Handler.UseBoosterAsync(character, local, station + 1, station, null));
+        Assert.Equal("FakeItemNotFound", staleLocation.Error.UserErrorMessage);
+        Assert.NotNull(await rig.ItemStore.GetAsync(local));
+        foreach (var itemId in new[] { foreign, wrongType, remote })
+        {
+            var error = await Assert.ThrowsAsync<MachoWrappedException>(() =>
+                rig.Handler.UseBoosterAsync(character, itemId, null, station, null));
+            Assert.Equal("FakeItemNotFound", error.Error.UserErrorMessage);
+            Assert.NotNull(await rig.ItemStore.GetAsync(itemId));
+        }
+        Assert.Empty(await rig.Store.ActiveSkillBoostersAsync(character, Py.FileTimeFromUnixMs(rig.Now)));
+    }
+
+    [PgFact]
     public async Task Booster_wire_exposes_each_occupied_slot_for_the_consume_menu()
     {
         await using var rig = await Rig.CreateAsync();
@@ -2182,7 +2451,13 @@ public class SkillHandlerTests
         Assert.Empty(Assert.IsType<PyTuple>(await Rig.CallAsync(rig.Handler, session, "PurchaseSkills", new PyList([]))).Items);
         Assert.Empty(Notes.Of(sink));
         await rig.FundWalletAsync(character, 1m);
-        await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "PurchaseSkills", requested));
+        var insufficient = await Assert.ThrowsAsync<MachoWrappedException>(() => Rig.CallAsync(rig.Handler, session, "PurchaseSkills", requested));
+        Assert.Equal("NotEnoughMoney", insufficient.Error.UserErrorMessage);
+        var details = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(insufficient.Error.Payload).Header).Items[1]);
+        var values = Assert.IsType<PyDict>(details.Items[1]).Entries.ToDictionary(entry => JsSemantics.StringValue(entry.Key)!, entry => entry.Value);
+        var skill = rig.CatalogForTest.Get(3300)!;
+        Assert.Equal(Py.Number(1d), values["balance"]);
+        Assert.Equal(Py.Number((double)decimal.Round(skill.BasePrice * 1.3m, 2, MidpointRounding.AwayFromZero)), values["amount"]);
         Assert.Empty(Notes.Of(sink));
         Assert.Empty(await rig.Store.ForCharacterAsync(character));
         Assert.Empty(await rig.Wallet.JournalAsync(character));

@@ -1219,6 +1219,69 @@ public class ScanProbeHostTests
     }
 
     [PgFact]
+    public async Task Only_the_owner_can_scan_and_warp_to_their_live_mission_sites()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (owner, ownerCharacter, ownerLaunchers) = await LaunchersInSpaceAsync(rig, 8);
+        var (other, otherCharacter, otherLaunchers) = await LaunchersInSpaceAsync(rig, 8);
+        var ownerBound = await rig.BindBeyonceAsync(owner);
+        var otherBound = await rig.BindBeyonceAsync(other);
+        var system = (int)owner.GetInt("solarsystemid")!.Value;
+        const long siteId = 5_300_000_000_910;
+        const string code = "TRN-101", anomalyCode = "TRN-102";
+        double[] origin = [1e9, 2e9, 3e9];
+        double[] anomalyOrigin = [4e9, 5e9, 6e9];
+        var signature = new ScanTargetSite(siteId, 19_728, 502, 3, origin, ProbeScanMath.SignatureStrength(1),
+            IsSignature: true, StrengthAttributeId: 1136, Code: code);
+        var anomaly = new ScanTargetSite(siteId + 1, 28_356, 885, 8, anomalyOrigin, 0, IsSignature: false, Code: anomalyCode);
+        var active = true;
+        rig.ProbeScans.PrivateMissionSites = (requestedSystem, character, _) =>
+            Task.FromResult<IReadOnlyList<ScanTargetSite>>(active && requestedSystem == system &&
+                character == ownerCharacter.CharacterId ? [signature, anomaly] : []);
+
+        async Task Scan(ClientSession session, long ship, long launcher)
+        {
+            await rig.Space.LaunchAsync(session, launcher, 4, CancellationToken.None);
+            var probes = Placed(rig).Where(probe => probe.ShipId == ship).ToArray();
+            double[][] spread = [[1e10, 0, 1e10], [-1e10, 0, 1e10], [-1e10, 0, -1e10], [1e10, 0, -1e10]];
+            var request = ScanRequest(probes.Select((probe, index) => (probe.ProbeId, spread[index], 1)).ToArray());
+            await rig.ProbeScans.RequestScansAsync(session, request, CancellationToken.None);
+            rig.Now += 1_250;
+            await rig.Scheduler.RunDueAsync();
+            rig.Now += 8_000;
+            await rig.Scheduler.RunDueAsync();
+        }
+
+        await Scan(other, otherCharacter.ShipId, otherLaunchers[0]);
+        Assert.Empty(ResultsTold(Events.Of(other)).Results);
+        var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallWithAsync(other,
+            "CmdWarpToStuff", otherBound, [new PyStr("scan"), new PyStr(code)]));
+        Assert.Equal("CustomNotify", refused.Error.UserErrorMessage);
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallWithAsync(other,
+            "CmdWarpToStuff", otherBound, [new PyStr("scan"), new PyStr(anomalyCode)]));
+        Assert.DoesNotContain(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.WarpToPoint);
+
+        await Scan(owner, ownerCharacter.ShipId, ownerLaunchers[0]);
+        var (results, _) = ResultsTold(Events.Of(owner));
+        Assert.Equal(siteId, Events.Number(Field(Assert.Single(results), "itemID")));
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(owner, "CmdWarpToStuff", ownerBound, [new PyStr("scan"), new PyStr(code)]));
+        var warp = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.WarpToPoint);
+        Assert.Equal([.. origin, 0d], warp.Args);
+        rig.Sim.Say(new SimWarpExited((ulong)owner.SessionId));
+
+        Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(owner, "CmdWarpToStuff", ownerBound,
+            [new PyStr("scan"), new PyStr(anomalyCode)]));
+        var anomalyWarp = rig.Sim.Heard.OfType<SimCommand>().Last(command => command.Code == SimCommands.WarpToPoint);
+        Assert.Equal([.. anomalyOrigin, 0d], anomalyWarp.Args);
+        rig.Sim.Say(new SimWarpExited((ulong)owner.SessionId));
+
+        active = false;
+        await Assert.ThrowsAsync<MachoWrappedException>(() => rig.BeyonceCallWithAsync(owner,
+            "CmdWarpToStuff", ownerBound, [new PyStr("scan"), new PyStr(code)]));
+        Assert.Equal(2, rig.Sim.Heard.OfType<SimCommand>().Count(command => command.Code == SimCommands.WarpToPoint));
+    }
+
+    [PgFact]
     public async Task A_warp_to_a_newly_scanned_site_publishes_its_live_containers_before_the_warp()
     {
         await using var rig = await Rig.CreateAsync();

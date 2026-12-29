@@ -200,9 +200,11 @@ public partial class HostServerTests
                 [systemB] = new(102, 2),
             },
             new Dictionary<long, int> { [systemB] = 2 });
+        var gates = new Eve.Universe.StargateGraph([((int)oreSystem, (int)triglavianSystem)]);
         var service = new DungeonInstanceCacheMgrService(
-            _ => ValueTask.FromResult(snapshot), () => 1000);
-        Start(configure: registry => registry.Register(service));
+            _ => ValueTask.FromResult(snapshot), () => 1000, stargateGraph: gates);
+        Start(configure: registry => registry.Register(service),
+            sessionOpened: session => session.Set("solarsystemid2", new PyInt((int)oreSystem)));
         var (front, open) = await OpenFrontAsync();
 
         var combat = DungeonRows(await HostRpcAsync(

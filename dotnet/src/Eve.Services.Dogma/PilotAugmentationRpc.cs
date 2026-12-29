@@ -14,10 +14,11 @@ namespace Eve.Services.Dogma;
 /// </summary>
 public sealed class PilotAugmentationRpc(
     PilotImplants implants,
-    Func<long, long, long?, long?, long?, CancellationToken, Task<(IReadOnlyList<ItemChanged> Changes, TrainingUpdate? Training)>> useBooster,
+    Func<ClientSession, long, long, long?, long?, long?, CancellationToken, Task<(IReadOnlyList<ItemChanged> Changes, TrainingUpdate? Training)>> useBooster,
     TrainingAnnouncer announcer,
     DogmaStatic statics,
-    Func<ClientSession, CancellationToken, Task>? refreshSpaceShip = null)
+    Func<ClientSession, CancellationToken, Task>? refreshSpaceShip = null,
+    Func<long>? nowUnixMs = null)
 {
     public async Task InjectImplantAsync(ClientSession session, long characterId, long itemId, CancellationToken cancellationToken)
     {
@@ -51,7 +52,9 @@ public sealed class PilotAugmentationRpc(
 
     public async Task UseBoosterAsync(ClientSession session, long characterId, long itemId, long? locationId, CancellationToken cancellationToken)
     {
-        var (changes, training) = await useBooster(characterId, itemId, locationId, session.DockedLocationId, session.GetInt("shipid"), cancellationToken);
+        using var access = Eve.Inventory.PgItemStore.AuthorizeSecureContainerItems(session.SecureContainerGrants(), characterId,
+            session.DockedLocationId ?? session.GetInt("solarsystemid") ?? 0, nowUnixMs?.Invoke() ?? 0);
+        var (changes, training) = await useBooster(session, characterId, itemId, locationId, session.DockedLocationId, session.GetInt("shipid"), cancellationToken);
         foreach (var change in changes)
         {
             ShipNotifications.SendItemChange(session, change, RowOf);

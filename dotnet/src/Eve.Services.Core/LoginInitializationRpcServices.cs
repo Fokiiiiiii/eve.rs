@@ -557,6 +557,33 @@ public static class MissionTrackerGameStoreProjection
     private const long PlaceholderCargoTypeId = 16135;
     private const long MissionDungeonDistanceMeters = 500_000;
 
+    public static void SetAuthoritativeObjective(JsonObject record, MissionDungeonLocation? dungeon,
+        CourierObjectiveView? courier, FetchObjectiveView? fetch, bool mining, bool conversation)
+    {
+        if (dungeon is not null)
+        {
+            record["missionSystemID"] = dungeon.SolarSystemId;
+            if (dungeon.X is { } x && dungeon.Y is { } y && dungeon.Z is { } z)
+                record["missionPosition"] = new JsonObject { ["x"] = x, ["y"] = y, ["z"] = z };
+        }
+        if (courier is not null)
+        {
+            record["objectiveMode"] = "courier";
+            record["cargo"] = new JsonObject { ["typeID"] = courier.TypeId, ["quantity"] = courier.Quantity };
+            record["dropoffLocation"] = new JsonObject { ["locationID"] = courier.Dropoff.Id };
+            record["hasCargo"] = courier.HasCargo;
+        }
+        else if (mining && fetch is not null)
+        {
+            record["objectiveMode"] = "mining";
+            record["cargo"] = new JsonObject { ["typeID"] = fetch.TypeId, ["quantity"] = fetch.Quantity };
+            record["dropoffLocation"] = new JsonObject { ["locationID"] = fetch.Station.Id };
+            record["hasCargo"] = fetch.HeldQuantity >= fetch.Quantity;
+        }
+        else if (conversation)
+            record["objectiveMode"] = "conversation";
+    }
+
     public static PyList ReadAllObjectives(
         JsonObject? characterMissionState,
         long agentId,
@@ -601,20 +628,20 @@ public static class MissionTrackerGameStoreProjection
 
         if (mode is "transport" or "courier")
         {
-            return new PyList([
-                List("TransportItemsMissing", new PyInt(typeId), new PyInt(quantity)),
-                List("TransportItemsPresent", new PyInt(typeId), destinationId > 0 ? new PyInt(destinationId) : PyNone.Instance, new PyInt(quantity)),
-                complete,
-            ]);
+            var missing = List("TransportItemsMissing", new PyInt(typeId), new PyInt(quantity));
+            var present = List("TransportItemsPresent", new PyInt(typeId), destinationId > 0 ? new PyInt(destinationId) : PyNone.Instance, new PyInt(quantity));
+            return Boolean(record["hasCargo"])
+                ? new PyList([present, missing, complete])
+                : new PyList([missing, present, complete]);
         }
 
         if (mode is "mining" or "mine")
         {
-            PyValue current = completed
+            PyValue current = completed && (record["hasCargo"] is null || Boolean(record["hasCargo"]))
                 ? List("FetchObjectAcquiredDungeonDone", new PyInt(typeId), new PyInt(missionId),
                     destinationId > 0 ? new PyInt(destinationId) : new PyInt(0), new PyInt(quantity))
                 : inActiveDungeon
-                    ? Marshal("MissionFetchMineTrigger", new PyInt(typeId))
+                    ? Marshal("MissionFetchMineTrigger", new PyInt(typeId), new PyInt(quantity))
                     : Marshal("TravelTo", new PyInt(systemId));
             return new PyList([current, complete]);
         }

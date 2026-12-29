@@ -322,7 +322,7 @@ public static SkillAugmentationReader CreateAugmentationReader(
         {
             return null;
         }
-        var use = await ConsumeAsync(characterId, candidate, candidateType, stationId, shipId, cancellationToken);
+        var use = await ConsumeAsync(characterId, candidate, candidateType, stationId, shipId, null, cancellationToken);
         await announcer.AnnounceLearningChangedAsync(characterId, use.Training);
         return true;
     }
@@ -337,23 +337,24 @@ public static SkillAugmentationReader CreateAugmentationReader(
         long? locationId,
         long? stationId,
         long? shipId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ClientSession? session = null)
     {
         var candidate = await items.GetAsync(itemId, cancellationToken);
         if (candidate is null || candidate.OwnerId != characterId || (locationId is { } location && location != candidate.LocationId))
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That booster is no longer available.")));
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
         await dogmaStatic.EnsureTypesAsync([candidate.TypeId], cancellationToken);
         if (dogmaStatic.Type(candidate.TypeId) is not { } candidateType || !IsBoosterType(candidateType))
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That item cannot be consumed as a booster.")));
+            throw MachoErrors.ThrowUserError("FakeItemNotFound");
         }
-        return await ConsumeAsync(characterId, candidate, candidateType, stationId, shipId, cancellationToken);
+        return await ConsumeAsync(characterId, candidate, candidateType, stationId, shipId, session, cancellationToken);
     }
 
     private async Task<(IReadOnlyList<ItemChanged> Changes, TrainingUpdate? Training)> ConsumeAsync(
-        long characterId, Eve.Inventory.Item candidate, Eve.Dogma.TypeDef candidateType, long? stationId, long? shipId, CancellationToken cancellationToken)
+        long characterId, Eve.Inventory.Item candidate, Eve.Dogma.TypeDef candidateType, long? stationId, long? shipId, ClientSession? session, CancellationToken cancellationToken)
     {
         var owner = await characters.GetAsync(characterId, cancellationToken);
         TrainingUpdate? rebased = null;
@@ -370,16 +371,15 @@ public static SkillAugmentationReader CreateAugmentationReader(
             var item = await items.LockAndGetAsync(connection, transaction, candidate.Id, ct);
             if (item is null || item.OwnerId != characterId || item.TypeId != candidate.TypeId)
             {
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("The booster item changed before activation.")));
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
             }
             if (item.LocationId == characterId && item.Flag == BoosterFlag && state.Active.ContainsKey(item.Id))
             {
                 return (Accepted: true, ExistingTypeName: (string?)null, Changes: new List<ItemChanged>());
             }
-            if (!((stationId == item.LocationId && item.Flag == HangarFlag) ||
-                  (shipId == item.LocationId && item.Flag == CargoFlag)))
+            if (!await IsLocalConsumableAsync(connection, transaction, characterId, item, stationId, shipId, session, ct))
             {
-                throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Consume boosters from your active ship's cargo or a station hangar.")));
+                throw MachoErrors.ThrowUserError("FakeItemNotFound");
             }
 
             foreach (var activeBooster in state.Active.Values)

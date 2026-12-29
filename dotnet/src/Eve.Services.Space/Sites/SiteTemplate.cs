@@ -76,7 +76,9 @@ public sealed record SiteTemplate(
     public bool HasResources => Rocks is { Count: > 0 } || Clouds is { Count: > 0 };
 
     /// <summary>The scanner identifies an exploration site's family independently of its solar system.</summary>
-    public int StrengthAttribute => Family switch
+    public int StrengthAttribute => StrengthAttributeForFamily(Family);
+
+    public static int StrengthAttributeForFamily(string? family) => family switch
     {
         "data" => 208,
         "gas" => 209,

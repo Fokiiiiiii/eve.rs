@@ -460,7 +460,13 @@ internal static class HostComposition
                 skinrWallets, foundations.Scheduler, notices, skinrSessions, legacy?.Cache, clock, gatewayCharacters.PlexOwnerIdsAsync,
                 (character, token) => space is not null && skinrSessions.Of(character) is { } session
                     ? space.VisibleShipIdsAsync(session, token)
-                    : Task.FromResult<IReadOnlyList<long>>([]));
+                    : Task.FromResult<IReadOnlyList<long>>([]),
+                connected, space is null ? null : space.GridRecipientsAsync, legacy?.Store, legacy?.Owner);
+            if (space is not null)
+            {
+                await skinrGateway.LoadVisibleLayoutsAsync();
+                space.BeforeShipsVisible = skinrGateway.PrimeVisibleShip;
+            }
             foreach (var (name, handler) in skinrGateway.Handlers())
                 gateway[name] = handler;
             foreach (var (name, handler) in PublicGateway.TitleGateway.Handlers(titleStore, titles, notices))
@@ -692,6 +698,7 @@ internal static class HostComposition
             gameRpcCallbacks: raffleProxyStore is null ? gameRpcCallbacks : (gameRpcCallbacks ?? new Eve.Services.Core.GameRpcCallbacks()) with { RaffleProxy = new Eve.Services.Core.RaffleProxyCallbacks(raffleProxyStore.InvokeAsync) },
             readJumpTimers: readJumpTimers,
             readDynamicBounty: readDynamicBounty,
+            readEpicArcStatus: gameRpcCallbacks?.ReadEpicArcStatus,
             readNonDiminishingInjections: readNonDiminishingInjections,
             readControlTowerRows: deployedRecords is { } deployed
                 ? new ControlTowerReadModel(deployed).ReadAsync

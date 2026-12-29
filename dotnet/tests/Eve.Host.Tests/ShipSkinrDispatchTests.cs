@@ -323,6 +323,10 @@ public sealed class ShipSkinrDispatchTests
         var pending = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(job), 2);
         Assert.Equal(1UL, Scalar(pending, 4));
         Assert.DoesNotContain(ProtoReader.Fields(pending), field => field.Number == 7);
+        var started = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(
+            job with { State = "running", StartedMs = 10_000 }), 2);
+        Assert.DoesNotContain(ProtoReader.Fields(started), field => field.Number == 4);
+        Assert.Equal(10UL, Scalar(Message(started, 5), 1));
 
         var completed = Message(ShipSkinrSequencingGateway.EncodeInitiateResponse(
             job with { State = "completed", CompletedMs = 21_000 }), 2);
@@ -371,6 +375,126 @@ public sealed class ShipSkinrDispatchTests
         var invalidRead = await draftHandlers[Draft + "GetRequest"](Request([]), CancellationToken.None);
         Assert.Equal(400u, invalidRead.StatusCode);
         Assert.Equal(Draft + "GetResponse", invalidRead.ResponseTypeName);
+    }
+
+    [Fact]
+    public void Component_license_notice_uses_client_quantity_fields()
+    {
+        var method = typeof(ShipSkinrSequencingGateway).GetMethod("ComponentLicenseKind",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var finite = (byte[])method.Invoke(null, [42, 1, (long?)7, false])!;
+        var infinite = (byte[])method.Invoke(null, [42, 1, null, true])!;
+
+        Assert.Equal(7UL, Scalar(finite, 3));
+        Assert.Equal(1UL, Scalar(infinite, 2));
+        Assert.DoesNotContain(ProtoReader.Fields(finite), field => field.Number == 2);
+        Assert.DoesNotContain(ProtoReader.Fields(infinite), field => field.Number == 3);
+    }
+
+    [Fact]
+    public void Sequencing_reads_client_component_license_quantity_fields()
+    {
+        var components = new Dictionary<int, ShipSkinrCatalog.Component>
+        {
+            [42] = new(42, 1, 1, 1, 0, 0, new Dictionary<int, int>(), new HashSet<int>(), true),
+        };
+        var catalog = (ShipSkinrCatalog)Activator.CreateInstance(typeof(ShipSkinrCatalog),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, null,
+            [components, new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<int, IReadOnlySet<int>>(),
+                new Dictionary<int, int>(), new Dictionary<int, int>(), new Dictionary<int, IReadOnlyDictionary<int, int>>()], null)!;
+        var gateway = new ShipSkinrSequencingGateway(
+            null!, null!, catalog, null!, new Dictionary<string, int>(), null!, "inventory",
+            null!, null!, new NoticeHub(), new CharacterSessions(), null);
+        var id = new ProtoWriter();
+        id.Uint(1, 42);
+        var component = new ProtoWriter();
+        component.Message(1, id.ToArray());
+        var slotComponent = new ProtoWriter();
+        slotComponent.Message(1, id.ToArray());
+        var configuration = new ProtoWriter();
+        configuration.Message(1, slotComponent.ToArray());
+        var slot = new ProtoWriter();
+        slot.Message(2, configuration.ToArray());
+        var layout = new ProtoWriter();
+        layout.Message(1, slot.ToArray());
+        var parse = typeof(ShipSkinrSequencingGateway).GetMethod("SequenceComponents",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        foreach (var infinite in new[] { false, true })
+        {
+            var kind = new ProtoWriter();
+            kind.Message(1, component.ToArray());
+            if (infinite) kind.Bool(2, true);
+            else kind.Uint(3, 7);
+            var request = new ProtoWriter();
+            request.Message(4, kind.ToArray());
+            var needs = Assert.IsAssignableFrom<System.Collections.IDictionary>(
+                parse.Invoke(gateway, [request.ToArray(), (ReadOnlyMemory<byte>)layout.ToArray(), 7L]));
+            var need = needs[42];
+            Assert.NotNull(need);
+            Assert.Equal(infinite, (bool)need.GetType().GetProperty("Infinite")!.GetValue(need)!);
+        }
+    }
+
+    [PgFact]
+    public async Task Owned_component_identifiers_and_license_attributes_match_the_client_descriptors()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "skin_components_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await PgShipSkinrStore.MigrateAsync(source, schema);
+            var store = new PgShipSkinrStore(source, schema);
+            await using var seed = source.CreateCommand(store.Q("""
+                INSERT INTO {schema}.skinr_component_licenses
+                    (character_id, component_id, finite_uses, infinite, first_acquired_ms, updated_ms)
+                VALUES (20, 42, 7, true, 12000, 12000)
+                """));
+            await seed.ExecuteNonQueryAsync();
+            var components = new Dictionary<int, ShipSkinrCatalog.Component>
+            {
+                [42] = new(42, 1, 1, 1, 0, 0, new Dictionary<int, int>(), new HashSet<int>(), true),
+            };
+            var catalog = (ShipSkinrCatalog)Activator.CreateInstance(typeof(ShipSkinrCatalog),
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, null,
+                [components, new Dictionary<int, IReadOnlySet<int>>(), new Dictionary<int, IReadOnlySet<int>>(),
+                    new Dictionary<int, int>(), new Dictionary<int, int>(), new Dictionary<int, IReadOnlyDictionary<int, int>>()], null)!;
+            var gateway = new ShipSkinrSequencingGateway(source, store, catalog, null!, new Dictionary<string, int>(), null!, schema,
+                null!, null!, new NoticeHub(), new CharacterSessions(), null);
+            const string api = "eve_public.cosmetic.ship.skin.thirdparty.component.license.";
+            var owned = await gateway.Handlers()[api + "api.GetOwnedRequest"](Request([]), CancellationToken.None);
+            Assert.Equal(200u, owned.StatusCode);
+            foreach (var field in new[] { 1, 2 })
+            {
+                var identifier = Assert.Single(Fields(owned.Payload, field)).Bytes;
+                Assert.Equal(20UL, Scalar(Message(identifier, 1), 1));
+                Assert.Equal(42UL, Scalar(Message(Message(identifier, 2), 1), 1));
+            }
+
+            var character = new ProtoWriter();
+            character.Uint(1, 20);
+            var componentId = new ProtoWriter();
+            componentId.Uint(1, 42);
+            var component = new ProtoWriter();
+            component.Message(1, componentId.ToArray());
+            var licenseId = new ProtoWriter();
+            licenseId.Message(1, character.ToArray());
+            licenseId.Message(2, component.ToArray());
+            var payload = new ProtoWriter();
+            payload.Message(1, licenseId.ToArray());
+            var finite = await gateway.Handlers()[api + "finite.api.GetRequest"](Request(payload.ToArray()), CancellationToken.None);
+            Assert.Equal(200u, finite.StatusCode);
+            var finiteAttributes = Message(finite.Payload, 1);
+            Assert.Equal(12UL, Scalar(Message(finiteAttributes, 1), 1));
+            Assert.Equal(7UL, Scalar(finiteAttributes, 2));
+            var infinite = await gateway.Handlers()[api + "infinite.api.GetRequest"](Request(payload.ToArray()), CancellationToken.None);
+            Assert.Equal(200u, infinite.StatusCode);
+            Assert.Equal(12UL, Scalar(Message(Message(infinite.Payload, 1), 1), 1));
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA {Sql.QuoteSchema(schema)} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     private static GatewayRequest Request(byte[] payload) =>

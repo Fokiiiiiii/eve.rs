@@ -9,12 +9,45 @@ namespace Eve.Host.PublicGateway;
 internal static class ShipSkinrSequenceJobs
 {
     public const string Kind = "ship-skinr.sequence.complete";
+    public const string StartKind = "ship-skinr.sequence.start";
     public const string CompletedTopic = "ship.skinr.sequence.completed";
 
     public static void Register(DurableScheduler scheduler, PgShipSkinrStore store, EventBus events)
     {
         scheduler.Register(Kind, (context, cancellationToken) =>
             CompleteAsync(context, store, events, cancellationToken));
+        scheduler.Register(StartKind, (context, cancellationToken) =>
+            StartAsync(context, store, scheduler, cancellationToken));
+    }
+
+    private static async Task StartAsync(JobContext context, PgShipSkinrStore store, DurableScheduler scheduler,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(context.Key, out var jobId))
+            throw new InvalidOperationException("the SKINR sequence scheduler key is not a UUID");
+        await using var command = new NpgsqlCommand(store.Q("""
+            UPDATE {schema}.skinr_sequencing_jobs
+            SET state = 'running', started_ms = $2, due_ms = $2 + (due_ms - created_ms)
+            WHERE job_id = $1 AND state = 'pending'
+            RETURNING character_id, due_ms
+            """), context.Connection, context.Transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = jobId });
+        command.Parameters.Add(new NpgsqlParameter { Value = context.NowMs });
+        await using var row = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await row.ReadAsync(cancellationToken)) return;
+        var character = row.GetInt64(0);
+        var due = row.GetInt64(1);
+        await row.DisposeAsync();
+        await scheduler.ScheduleAsync(context.Connection, context.Transaction,
+            new JobSpec(Kind, due) { Key = jobId.ToString("N"), OnDuplicate = OnDuplicate.Replace }, cancellationToken);
+        var id = new ProtoWriter();
+        id.Bytes(1, jobId.ToByteArray(bigEndian: true));
+        var notice = new ProtoWriter();
+        notice.Message(1, id.ToArray());
+        await GatewayNoticeDelivery.EnqueueAsync(scheduler, context.Connection, context.Transaction,
+            $"skinr:{jobId:N}:started", [new GatewayNoticeDelivery.Notice(
+                "eve_public.cosmetic.ship.skin.thirdparty.sequencing.job.api.StartedNotice", notice.ToArray())],
+            character, cancellationToken);
     }
 
     private static async Task CompleteAsync(
@@ -29,7 +62,7 @@ internal static class ShipSkinrSequenceJobs
         await using var select = new NpgsqlCommand(store.Q("""
             UPDATE {schema}.skinr_sequencing_jobs
             SET state = 'completed', completed_ms = $2
-            WHERE job_id = $1 AND state = 'pending' AND due_ms <= $2
+            WHERE job_id = $1 AND state IN ('pending', 'running') AND due_ms <= $2
             RETURNING character_id, skin_hex, ship_type_id, layout, editor_configurations,
                       name, line_name, licenses
             """), context.Connection, context.Transaction);

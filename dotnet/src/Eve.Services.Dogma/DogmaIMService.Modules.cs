@@ -41,10 +41,12 @@ public sealed partial class DogmaIMService
         }
         var target = IdOf(call.Arg(2)) ?? 0;
         var repeat = (int)Math.Clamp(IdOf(call.Arg(3)) ?? 1, 1, int.MaxValue);
-        if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character &&
-            await activateBooster(character, itemId, effect, call.Session.DockedLocationId, call.Session.GetInt("shipid"), call.Cancellation) is true)
+        if (BoundContextOf(call) is not null && call.Session.CharacterId is { } character)
         {
-            return new PyInt(1);
+            using var access = Eve.Inventory.PgItemStore.AuthorizeSecureContainerItems(call.Session.SecureContainerGrants(), character,
+                call.Session.DockedLocationId ?? call.Session.GetInt("solarsystemid") ?? 0, nowUnixMs());
+            if (await activateBooster(character, itemId, effect, call.Session.DockedLocationId, call.Session.GetInt("shipid"), call.Cancellation) is true)
+                return new PyInt(1);
         }
         if (await BatteryFireOrderAsync(call, itemId, effect, true, target))
         {

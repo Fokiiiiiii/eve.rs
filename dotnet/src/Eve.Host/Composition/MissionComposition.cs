@@ -65,6 +65,18 @@ internal sealed partial class CharacterServicesComposition
     {
         var missionRecord = await agentMissionService.ReadMissionRecordAsync(characterId, agentId, cancellationToken);
         if (missionRecord is null) return (null, null, false);
+        var stored = await agentMissionStore.ReadAsync(characterId, agentId, cancellationToken);
+        if (stored is not null && stored.State != AgentMissionState.Accepted) return (null, null, false);
+        if (stored is { State: AgentMissionState.Accepted } && agentMissionStatic.Mission(stored.Content.MissionId) is { } mission)
+        {
+            missionRecord = AgentMissionStoreRecords.Record(stored, "accepted", missionRecord);
+            var dungeon = await ReadMissionDungeonAsync(characterId, agentId, missionRecord, cancellationToken);
+            var courier = mission.Courier is null ? null : await CourierObjectiveAsync(characterId, stored, cancellationToken);
+            var mining = IsMiningMission(stored.Content.MissionId);
+            var fetch = mining ? await FetchObjectiveAsync(characterId, stored, cancellationToken) : null;
+            MissionTrackerGameStoreProjection.SetAuthoritativeObjective(missionRecord, dungeon, courier, fetch, mining,
+                agentMissionStatic.IsTalkStep(stored.Content.MissionId));
+        }
         var dungeonState = await ReadGameStoreTableAsync("dungeonRuntimeState", cancellationToken);
         if (spaceSessions is null) return (missionRecord, dungeonState, false);
         var shipId = spaceSessions.ShipIdOf(session);
@@ -1323,6 +1335,18 @@ internal sealed partial class CharacterServicesComposition
         }
     }
 
+
+    internal static async ValueTask<bool> EpicArcStatusAsync(AgentMissionStore store, MissionStaticCatalog catalog,
+        long agentId, long characterId, DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        var held = await store.ReadAsync(characterId, agentId, cancellationToken);
+        if (held is { State: AgentMissionState.Offered or AgentMissionState.Accepted })
+            return catalog.EpicArcs.Any(arc => arc.Steps.Any(step =>
+                step.AgentId == agentId && step.MissionId == held.Content.MissionId));
+        var completed = await store.ReadCompletedAsync(characterId, cancellationToken);
+        var failed = await store.ReadFailedAsync(characterId, cancellationToken);
+        return EpicArcOffers.Pick(catalog, agentId, completed, at, failed) is not null;
+    }
 
     internal async ValueTask<Eve.Agents.AgentMissionContent?> PickOfferAsync(AgentMissionAgentData agent, long characterId, CancellationToken ct)
     {

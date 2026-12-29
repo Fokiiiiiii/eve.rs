@@ -7,6 +7,56 @@ namespace Eve.Host.Tests;
 
 public partial class HostServerTests
 {
+    [PgFact]
+    public async Task Epic_arc_status_reads_held_offers_and_persisted_progress()
+    {
+        await using var source = Npgsql.NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "epic_status_" + Guid.NewGuid().ToString("N");
+        var now = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
+        try
+        {
+            await Eve.Agents.AgentMissionStore.MigrateAsync(source, schema);
+            var store = new Eve.Agents.AgentMissionStore(source, schema);
+            var arc = System.Text.Json.JsonDocument.Parse("""
+                {"_key":9001,"name":{"en":"Fixture Arc"},"arcRestartInterval":129600,
+                 "missions":[{"_key":9101,"agentID":5001,"nextMissions":[9102]},
+                             {"_key":9102,"agentID":5002,"nextMissions":[]}]}
+                """).RootElement.Clone();
+            var catalog = MissionStaticCatalog.FromRows(3405148, [], [new Eve.Sde.SdeRow(9001, arc)],
+                includeUnavailableArcs: true, siteStatus: new Dictionary<long, string> { [9101] = MissionSiteStatus.Generic, [9102] = MissionSiteStatus.Generic },
+                includeGenericArcs: true);
+            IService service = new EpicArcStatusService((agent, character, ct) =>
+                CharacterServicesComposition.EpicArcStatusAsync(store, catalog, agent, character, now, ct));
+            async Task<bool> Available(long character, long agent)
+            {
+                var session = new ClientSession();
+                session.Set("charid", new PyLong(character));
+                return await service.CallAsync(new ServiceCall
+                {
+                    Method = "AgentHasEpicMissionsForCharacter", Args = [new PyLong(agent)], Session = session,
+                }) == PyBool.True;
+            }
+            Assert.True(await Available(42, 5001));
+            Assert.False(await Available(42, 5002));
+            await store.OfferAsync(43, 5001, new Eve.Agents.AgentMissionContent(9999, 0, "Fixture", "encounter", false), now, "other-offer");
+            Assert.False(await Available(43, 5001));
+            await store.OfferAsync(42, 5001, new Eve.Agents.AgentMissionContent(9101, 0, "Fixture", "encounter", false), now, "offer");
+            Assert.True(await Available(42, 5001));
+            await store.AcceptAsync(42, 5001, now, "accept");
+            await store.MarkObjectiveCompletedAsync(42, 5001, now, "objective");
+            await store.CompleteAsync(42, 5001, now, "complete");
+            store = new Eve.Agents.AgentMissionStore(source, schema);
+            Assert.False(await Available(42, 5001));
+            Assert.True(await Available(42, 5002));
+            Assert.False(await Available(43, 5002));
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA {Eve.Data.Sql.QuoteSchema(schema)} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public async Task Agent_mgr_epic_arc_messages_preserve_the_nested_get_lookup_shape_through_host_rpc()
     {

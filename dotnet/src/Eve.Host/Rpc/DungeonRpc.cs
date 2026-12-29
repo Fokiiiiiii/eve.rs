@@ -60,7 +60,7 @@ internal sealed partial class CharacterServicesComposition
             }),
         new Eve.Services.Core.DungeonService(ReadEditorRoomsAsync, dungeonReadModel.ReadRoomObjectPaletteAsync),
         new Eve.Services.Core.DungeonInstanceCacheMgrService(dungeonReadModel.ReadCacheSnapshotAsync, now,
-            dungeonReadModel.ReadSharedAnomalyCountsAsync),
+            dungeonReadModel.ReadSharedAnomalyCountsAsync, stargateGraph),
         new Eve.Services.Core.IncursionAnomalyService(
             "taleMgr",
             incursionAnomalyReadModel.ReadIncursionsAsync,

@@ -222,9 +222,11 @@ public sealed partial class SkillHandlerService
                 return (Before: current, Granted: granted, Balance: balance);
             }, call.Cancellation);
         }
-        catch (Eve.Wallet.InsufficientFundsException)
+        catch (Eve.Wallet.InsufficientFundsException error)
         {
-            throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("Not enough ISK to purchase these skills.")));
+            if (error.AvailableBalance is not { } balance) throw;
+            throw MachoErrors.ThrowUserError("NotEnoughMoney",
+                ("balance", Py.Number((double)balance)), ("amount", Py.Number((double)cost)));
         }
         walletTransactions.AnnounceCommitted(new Eve.Wallet.WalletBalanceChange(character, 1000, committed.Balance));
         await announcer.AnnouncePurchasedAsync(call.Session, character, committed.Before, committed.Granted);

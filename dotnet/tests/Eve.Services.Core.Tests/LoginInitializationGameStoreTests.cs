@@ -127,6 +127,46 @@ public sealed class LoginInitializationGameStoreTests
     }
 
     [Fact]
+    public void Stored_mission_tracker_uses_authoritative_location_and_cargo_state()
+    {
+        var held = new Eve.Agents.AgentMissionRecord(42, 7001, Eve.Agents.AgentMissionState.Accepted,
+            new Eve.Agents.AgentMissionContent(9101, 0, "Fixture", "courier", false),
+            DateTimeOffset.UnixEpoch, null, DateTimeOffset.UnixEpoch, null, null, null);
+        var record = AgentMissionStoreRecords.Record(held, "accepted", null);
+        var pickup = new MissionStationLocation(60001, 1531, 300001);
+        var dropoff = new MissionStationLocation(60002, 1531, 300002);
+        var courier = new CourierObjectiveView(34, 10, 1, true, pickup, dropoff, 10001);
+        MissionTrackerGameStoreProjection.SetAuthoritativeObjective(record, null, courier, null, false, false);
+        var available = MissionTrackerGameStoreProjection.ReadAllObjectives(record, 7001, false);
+        var present = Assert.IsType<PyList>(available.Items[0]);
+        Assert.Equal(new PyStr("TransportItemsPresent"), present.Items[0]);
+        Assert.Equal(new PyInt(34), present.Items[1]);
+        Assert.Equal(new PyInt(60002), present.Items[2]);
+        Assert.Equal(new PyInt(10), present.Items[3]);
+        MissionTrackerGameStoreProjection.SetAuthoritativeObjective(record, null, courier with { HasCargo = false }, null, false, false);
+        Assert.Equal(new PyStr("TransportItemsMissing"), Assert.IsType<PyList>(MissionTrackerGameStoreProjection.ReadAllObjectives(record, 7001, false).Items[0]).Items[0]);
+
+        var mining = AgentMissionStoreRecords.Record(held with { Content = held.Content with { MissionTypeLabel = "mining" } }, "accepted", null);
+        var fetch = new FetchObjectiveView(35, 12, 1, 0, pickup, 10001);
+        MissionTrackerGameStoreProjection.SetAuthoritativeObjective(mining, new MissionDungeonLocation(300003, 1, 2, 3), null, fetch, true, false);
+        var travel = Assert.IsType<PyTuple>(MissionTrackerGameStoreProjection.ReadAllObjectives(mining, 7001, false).Items[0]);
+        Assert.Equal(new PyStr("TravelTo"), travel.Items[0]);
+        Assert.Equal(new PyInt(300003), travel.Items[1]);
+        var miningObjective = Assert.IsType<PyTuple>(MissionTrackerGameStoreProjection.ReadAllObjectives(mining, 7001, true).Items[0]);
+        Assert.Equal(new PyStr("MissionFetchMineTrigger"), miningObjective.Items[0]);
+        Assert.Equal(new PyInt(35), miningObjective.Items[1]);
+        Assert.Equal(new PyInt(12), miningObjective.Items[2]);
+        mining["objectiveCompleted"] = true;
+        Assert.Equal(new PyStr("MissionFetchMineTrigger"),
+            Assert.IsType<PyTuple>(MissionTrackerGameStoreProjection.ReadAllObjectives(mining, 7001, true).Items[0]).Items[0]);
+        MissionTrackerGameStoreProjection.SetAuthoritativeObjective(mining, new MissionDungeonLocation(300003, 1, 2, 3), null,
+            fetch with { HeldQuantity = 12 }, true, false);
+        var acquired = Assert.IsType<PyList>(MissionTrackerGameStoreProjection.ReadAllObjectives(mining, 7001, false).Items[0]);
+        Assert.Equal(new PyStr("FetchObjectAcquiredDungeonDone"), acquired.Items[0]);
+        Assert.Equal(new PyInt(60001), acquired.Items[3]);
+    }
+
+    [Fact]
     public void Active_mission_dungeon_uses_saved_instance_and_ship_position()
     {
         var mission = JsonNode.Parse("""

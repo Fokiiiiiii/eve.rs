@@ -157,7 +157,8 @@ internal sealed partial class CharacterServicesComposition
                 controlledStructureSnapshot: structureControlReadModel.DogmaAsync,
                 log: message => Console.Error.WriteLine($"eve-host: ammo: {message}"),
                 localTimers: foundations.LocalTimers,
-                augmentations: new PilotAugmentationRpc(pilotImplants, skillHandler.UseBoosterAsync, announcer, dogma, dogmaSync.RefreshSpaceShip),
+                augmentations: new PilotAugmentationRpc(pilotImplants, (session, character, item, location, station, ship, token) =>
+                    skillHandler.UseBoosterAsync(character, item, location, station, ship, token, session), announcer, dogma, dogmaSync.RefreshSpaceShip, now),
                 prepareSpaceDogma: spaceSessions is null ? null : spaceSessions.PrepareSpaceDogmaAsync,
                 structureServiceModuleToggle: structureServiceModuleAuthority.ToggleAsync,
                 updateDroneSettings: async (character, changes, token) =>

@@ -206,16 +206,22 @@ public sealed class ShipCosmeticsMgrRpcService : IService
             if (skin is { ShipTypeIds.Count: > 0 } && !skin.ShipTypeIds.Contains(item!.TypeId)) Notify("That SKIN is not valid for this ship type.");
         }
         var pilotId = characterId > 0 ? characterId : item.OwnerId;
-        var write = _store.Write("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}", new JsonObject
+        var gate = PublicGateway.ShipSkinrSequencingGateway.AppearanceGate(_store);
+        await gate.WaitAsync(call.Cancellation);
+        try
         {
-            ["shipID"] = shipId, ["ownerID"] = item.OwnerId, ["characterID"] = pilotId,
-            ["typeID"] = item.TypeId, ["skinID"] = skinId > 0 ? skinId : null, ["updatedAt"] = NowIso(),
-        });
-        if (!write.Success) throw new InvalidOperationException($"Could not save ship skin: {write.ErrorMsg}");
-        await _store.FlushTableAndWaitAsync("shipCosmetics");
-        if (_shipSkinChanged is { } publishSkin)
-            await publishSkin(call.Session, pilotId, shipId, skinId > 0 ? skinId : null);
-        return PyNone.Instance;
+            var write = _store.Write("shipCosmetics", $"/ships/{shipId.ToString(CultureInfo.InvariantCulture)}", new JsonObject
+            {
+                ["shipID"] = shipId, ["ownerID"] = item.OwnerId, ["characterID"] = pilotId,
+                ["typeID"] = item.TypeId, ["skinID"] = skinId > 0 ? skinId : null, ["updatedAt"] = NowIso(),
+            });
+            if (!write.Success) throw new InvalidOperationException($"Could not save ship skin: {write.ErrorMsg}");
+            await _store.FlushTableAndWaitAsync("shipCosmetics");
+            if (_shipSkinChanged is { } publishSkin)
+                await publishSkin(call.Session, pilotId, shipId, skinId > 0 ? skinId : null);
+            return PyNone.Instance;
+        }
+        finally { gate.Release(); }
     }
 
     private async ValueTask<PyValue> ActivateSkinLicenseAsync(ServiceCall call)

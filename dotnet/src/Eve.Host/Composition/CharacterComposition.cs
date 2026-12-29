@@ -378,6 +378,7 @@ internal sealed partial class CharacterServicesComposition
         }
         var warNegotiationStore = new Eve.Corporations.WarNegotiationStore(source, corporationSchema);
         gameRpcCallbacks = new Eve.Services.Core.GameRpcCallbacks(
+            ReadEpicArcStatus: (agent, character, ct) => EpicArcStatusAsync(agentMissionStore, agentMissionStatic, agent, character, DateTimeOffset.FromUnixTimeMilliseconds(now()), ct),
             ReadSharedSettings: () => mailCache.Read("sharedSettings", "/").Data as JsonObject,
                     ReadOverviewPresets: () => mailCache.Read("overviewSharedPresets", "/").Data as JsonObject,
                     WriteOverviewPresets: state => mailCache.Write("overviewSharedPresets", "/", state).Success,

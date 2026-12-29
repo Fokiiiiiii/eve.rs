@@ -105,6 +105,27 @@ public sealed class DungeonRpcServiceTests
     }
 
     [Fact]
+    public async Task Ore_counts_in_range_exclude_unreachable_systems()
+    {
+        var snapshot = DungeonCacheSnapshot.Empty with
+        {
+            OreAnomalySpawnCountsBySystem = new Dictionary<long, int> { [100] = 2, [101] = 3, [999] = 4 },
+        };
+        var graph = new Eve.Universe.StargateGraph([(100, 101), (999, 998)]);
+        var service = new DungeonInstanceCacheMgrService(_ => ValueTask.FromResult(snapshot), stargateGraph: graph);
+        var call = Request("GetOreAnomaliesCountInRange");
+        call.Session.Set("solarsystemid2", new PyInt(100));
+        var result = Assert.IsType<PyDict>(await service.CallAsync(call));
+        Assert.Equal(2L, Count(result, 100));
+        Assert.Equal(3L, Count(result, 101));
+        Assert.DoesNotContain(result.Entries, entry => Integer(entry.Key) == 999);
+        call.Session.Set("solarsystemid2", new PyInt(999));
+        var moved = Assert.IsType<PyDict>(await service.CallAsync(call));
+        Assert.Equal(4L, Count(moved, 999));
+        Assert.DoesNotContain(moved.Entries, entry => Integer(entry.Key) == 100);
+    }
+
+    [Fact]
     public async Task Instance_cache_projects_site_archetypes_counts_signatures_and_ice_authority()
     {
         const long systemA = 30000142;
@@ -150,7 +171,7 @@ public sealed class DungeonRpcServiceTests
             },
             new Dictionary<long, int> { [systemB] = 2 });
         var service = new DungeonInstanceCacheMgrService(
-            _ => ValueTask.FromResult(snapshot), () => 1000);
+            _ => ValueTask.FromResult(snapshot), () => 1000, stargateGraph: new Eve.Universe.StargateGraph([(30000147, 30000148)]));
 
         var combat = Assert.IsType<PyDict>(await service.CallAsync(Request("GetCombatAnomalyInstances")));
         var combatRows = Assert.IsType<PyList>(ByKey(combat, systemA));
@@ -174,7 +195,9 @@ public sealed class DungeonRpcServiceTests
 
         var oreCounts = Assert.IsType<PyDict>(await service.CallAsync(Request("GetOreAnomaliesCount")));
         Assert.Equal(2L, Count(oreCounts, 30000147));
-        Assert.Equal(2L, Count(await service.CallAsync(Request("GetOreAnomaliesCountInRange")), 30000147));
+        var oreInRange = Request("GetOreAnomaliesCountInRange");
+        oreInRange.Session.Set("solarsystemid2", new PyInt(30000147));
+        Assert.Equal(2L, Count(await service.CallAsync(oreInRange), 30000147));
         Assert.Equal(2, RowCount(await service.CallAsync(Request("GetOreAnomalyInstances")), 30000147));
         Assert.Equal(1L, Count(await service.CallAsync(Request("GetBulwarkMiningSiteCounts")), 30000147));
 

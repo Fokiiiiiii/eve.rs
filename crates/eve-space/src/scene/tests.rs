@@ -4893,6 +4893,7 @@ fn a_structure_placed_while_a_pilot_is_in_the_system_is_added_to_its_view_and_it
 
     // a state the host already has is not told again
     assert!(scene.set_structure_state(STRUCTURE, placement.status.clone(), NOON + SECOND).is_empty());
+    let previous_system = Arc::clone(&scene.system);
     let mut paused = placement.status.clone();
     paused.timer = Some((NOON, NOON + 3_600 * SECOND, Some(NOON + 60 * SECOND)));
     paused.repairing = Some(true);
@@ -4902,8 +4903,13 @@ fn a_structure_placed_while_a_pilot_is_in_the_system_is_added_to_its_view_and_it
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
     let idx = scene.structure_index(STRUCTURE).unwrap();
     assert!(
-        matches!(&scene.system.bodies[idx].detail, Detail::Structure { status, .. } if *status == paused),
+        matches!(&scene.system.bodies[idx].detail, Detail::Structure { status, .. } if **status == paused),
         "the scene now has the state the host gave"
+    );
+    assert!(
+        matches!(&previous_system.body(STRUCTURE).unwrap().detail, Detail::Structure { status, .. }
+            if **status == placement.status),
+        "copy-on-write preserves the previous snapshot's independent boxed status"
     );
     assert!(
         scene.set_structure_state(STRUCTURE + 1, paused.clone(), NOON).is_empty(),

@@ -290,7 +290,7 @@ impl Scene {
             detail: Detail::Structure {
                 corporation_id: i64::from(placement.corporation_id),
                 alliance_id: i64::from(placement.alliance_id),
-                status: placement.status,
+                status: Box::new(placement.status),
                 planet_id: placement.planet_id,
                 modules: placement.modules,
                 closest_moon_id: placement.closest_moon_id,
@@ -347,7 +347,7 @@ impl Scene {
         at: i64,
     ) -> Vec<Out> {
         let Some(index) = self.structure_index(structure_id) else { return Vec::new() };
-        if matches!(&self.system.bodies[index].detail, Detail::Structure { status: current, .. } if *current == status)
+        if matches!(&self.system.bodies[index].detail, Detail::Structure { status: current, .. } if **current == status)
         {
             return Vec::new();
         }
@@ -394,7 +394,7 @@ impl Scene {
         let stamp = self.next_stamp(at);
         let system = Arc::make_mut(&mut self.system);
         if let Detail::Structure { status: current, .. } = &mut system.bodies[index].detail {
-            *current = status;
+            **current = status;
         }
         let change = payload::structure_slim_change(stamp, system, index);
         let mut out: Vec<_> = self

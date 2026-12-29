@@ -78,7 +78,8 @@ pub enum Detail {
     Structure {
         corporation_id: i64,
         alliance_id: i64,
-        status: StructureStatus,
+        // Dynamic structures are rare; keep their larger state out of every static body's inline layout.
+        status: Box<StructureStatus>,
         /// The planet of a customs office (0 for an Upwell structure): see `StructurePlacement::planet_id`.
         planet_id: i64,
         /// Fitted hardpoint/service modules on the slim structure ball.
@@ -600,6 +601,13 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
 
         (world.unwrap(), sde)
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn static_body_layout_does_not_retain_inline_structure_status() {
+        // A static body previously occupied 264 bytes even when it had no structure state.
+        assert!(std::mem::size_of::<Body>() <= 232);
     }
 
     #[test]

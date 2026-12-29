@@ -267,7 +267,7 @@ pub struct Shared {
 }
 
 /// A call a task asked for at a later time.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct ScheduledCall {
     due: i64,
     seq: u64,
@@ -331,9 +331,8 @@ impl Shared {
     /// The calls that are due at `now`, in the order they were due (then the order they were asked for), are queued for delivery.
     pub fn fire_due_calls(&mut self) {
         let now = self.now;
-        let mut due: Vec<ScheduledCall> = self.calls.iter().filter(|c| c.due <= now).cloned().collect();
+        let mut due: Vec<ScheduledCall> = self.calls.extract_if(.., |c| c.due <= now).collect();
         due.sort_by_key(|c| (c.due, c.seq));
-        self.calls.retain(|c| c.due > now);
         for call in due {
             self.pending.push(Delivery::Call { observer: call.observer, args: call.args });
         }
@@ -1924,6 +1923,52 @@ pub(crate) mod tests {
         rig.tick().unwrap();
         assert!(rig.tree.has_reset_request(), "the request waits");
         assert_eq!(rig.tree.status_of(blocker), Status::Blocking, "and nothing was cleaned up");
+    }
+
+    #[test]
+    fn scheduled_calls_move_arguments_in_deadline_and_request_order() {
+        let mut shared = Shared::new(10);
+        let observer = Observer { tree: 1, task: 2, handler: 3 };
+        let cancelled = shared.new_tasklet();
+        let waiting = shared.new_tasklet();
+        let args = vec![Value::List(vec![Value::from("owned argument")])];
+        let args_ptr = args.as_ptr();
+        shared.schedule_call(4.0, observer, args);
+        shared.schedule_tasklet_call(waiting, 8.0, observer, vec![Value::Int(8)]);
+        shared.schedule_call(2.0, observer, vec![Value::Int(2)]);
+        shared.schedule_tasklet_call(cancelled, 1.0, observer, vec![Value::None]);
+        shared.schedule_call(4.0, observer, vec![Value::Int(4)]);
+        shared.kill_tasklet(cancelled);
+
+        let existing = Delivery::Event { observer, args: vec![Value::Int(0)] };
+        shared.pending.push(existing.clone());
+        shared.now = seconds_to_ticks(1.0);
+        shared.fire_due_calls();
+        assert_eq!(shared.pending, [existing.clone()]);
+        assert_eq!(shared.scheduled_call_count(), 4);
+
+        shared.now = seconds_to_ticks(4.0);
+        shared.fire_due_calls();
+        assert_eq!(
+            shared.pending,
+            [
+                existing,
+                Delivery::Call { observer, args: vec![Value::Int(2)] },
+                Delivery::Call { observer, args: vec![Value::List(vec![Value::from("owned argument")])] },
+                Delivery::Call { observer, args: vec![Value::Int(4)] },
+            ]
+        );
+        let Delivery::Call { args, .. } = &shared.pending[2] else { panic!("expected a call") };
+        assert_eq!(args.as_ptr(), args_ptr, "the original payload is moved, not cloned");
+        assert_eq!(shared.next_call_due(), Some(seconds_to_ticks(8.0)));
+        shared.pending.clear();
+        shared.fire_due_calls();
+        assert!(shared.pending.is_empty(), "no callback is repeated");
+        shared.kill_tasklet(waiting);
+        shared.now = seconds_to_ticks(8.0);
+        shared.fire_due_calls();
+        assert!(shared.pending.is_empty());
+        assert_eq!(shared.scheduled_call_count(), 0);
     }
 
     #[test]

@@ -206,20 +206,18 @@ impl<'a> SceneWorld<'a> {
     }
 
     fn tell_security_status_losses(&mut self, shared: &mut Shared) {
-        let pending = std::mem::take(&mut self.scene.pending_security_status_losses);
         let solar_system_id = i64::from(self.scene.solar_system_id());
-        let has_subscribers =
-            !shared.events.subscribers(solar_system_id, message::SEC_STATUS_LOST_EVENT).is_empty();
-        for (owner_id, ship_id) in pending {
-            if has_subscribers {
-                shared.tell_subscribers(
-                    Subject::Item(solar_system_id),
-                    message::SEC_STATUS_LOST_EVENT,
-                    &[Value::Int(owner_id), Value::Int(ship_id)],
-                );
-            } else {
-                self.scene.queue_security_status_loss(owner_id, ship_id);
-            }
+        if self.scene.pending_security_status_losses.is_empty()
+            || shared.events.subscribers(solar_system_id, message::SEC_STATUS_LOST_EVENT).is_empty()
+        {
+            return;
+        }
+        for (owner_id, ship_id) in std::mem::take(&mut self.scene.pending_security_status_losses) {
+            shared.tell_subscribers(
+                Subject::Item(solar_system_id),
+                message::SEC_STATUS_LOST_EVENT,
+                &[Value::Int(owner_id), Value::Int(ship_id)],
+            );
         }
     }
 
@@ -239,20 +237,18 @@ impl<'a> SceneWorld<'a> {
     }
 
     fn tell_criminal_flags(&mut self, shared: &mut Shared) {
-        let pending = std::mem::take(&mut self.scene.pending_criminal_flag_activations);
         let solar_system_id = i64::from(self.scene.solar_system_id());
-        let has_subscribers =
-            !shared.events.subscribers(solar_system_id, message::CRIMINAL_FLAG_ACTIVE).is_empty();
-        for (owner_id, ship_id) in pending {
-            if has_subscribers {
-                shared.tell_subscribers(
-                    Subject::Item(solar_system_id),
-                    message::CRIMINAL_FLAG_ACTIVE,
-                    &[Value::Int(owner_id), Value::Int(ship_id)],
-                );
-            } else {
-                self.scene.queue_criminal_flag_activation(owner_id, ship_id);
-            }
+        if self.scene.pending_criminal_flag_activations.is_empty()
+            || shared.events.subscribers(solar_system_id, message::CRIMINAL_FLAG_ACTIVE).is_empty()
+        {
+            return;
+        }
+        for (owner_id, ship_id) in std::mem::take(&mut self.scene.pending_criminal_flag_activations) {
+            shared.tell_subscribers(
+                Subject::Item(solar_system_id),
+                message::CRIMINAL_FLAG_ACTIVE,
+                &[Value::Int(owner_id), Value::Int(ship_id)],
+            );
         }
     }
 
@@ -262,10 +258,12 @@ impl<'a> SceneWorld<'a> {
 
     /// The ball callbacks whose range has been reached: taken off the list.
     pub(crate) fn take_due_notifications(&mut self) -> Vec<RangeNotification> {
-        let waiting = std::mem::take(&mut self.state.notifications);
-        let (due, waiting): (Vec<_>, Vec<_>) =
-            waiting.into_iter().partition(|notification| self.in_notification_range(notification));
-        self.state.notifications = waiting;
+        let mut waiting = std::mem::take(&mut self.state.notifications);
+        let due = waiting.extract_if(.., |notification| self.in_notification_range(notification)).collect();
+        // Keep the existing allocation while callbacks are waiting; release it when the queue drains.
+        if !waiting.is_empty() {
+            self.state.notifications = waiting;
+        }
         due
     }
 

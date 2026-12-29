@@ -283,6 +283,78 @@ fn pending_crime_events_wait_for_sentry_subscribers_across_multiple_ticks() {
 }
 
 #[test]
+fn waiting_range_callbacks_keep_order_and_storage_until_they_are_due() {
+    use super::{NotifyTarget, RangeNotification};
+    let (mut scene, _) = scene_with_a_rat();
+    with_world(&mut scene, LATER, |world, _| {
+        let position = world.ball_position(PLAYER_SHIP).unwrap();
+        let note = |ball, target, handler| RangeNotification {
+            ball, target, range: 0.0, observer: Observer { handler, ..WATCHER },
+        };
+        let far = [position[0] + 100_000.0, position[1], position[2]];
+        let waiting_first = note(PLAYER_SHIP, NotifyTarget::Place(far), 1);
+        let due_first = note(PLAYER_SHIP, NotifyTarget::Place(position), 2);
+        let waiting_second = note(PLAYER_SHIP, NotifyTarget::Place(far), 3);
+        let missing_ball = note(-1, NotifyTarget::Place(position), 4);
+        let missing_target = note(PLAYER_SHIP, NotifyTarget::Ball(-1), 5);
+        for notification in [waiting_first, due_first, waiting_second, missing_ball, missing_target] {
+            world.notify_when_in_range(notification);
+        }
+        let buffer = world.state.notifications.as_ptr();
+        assert_eq!(world.take_due_notifications(), [due_first, missing_ball, missing_target]);
+        assert_eq!(world.state.notifications, [waiting_first, waiting_second]);
+        assert_eq!(world.state.notifications.as_ptr(), buffer);
+        for _ in 0..8 {
+            assert!(world.take_due_notifications().is_empty());
+            assert_eq!(world.state.notifications, [waiting_first, waiting_second]);
+            assert_eq!(world.state.notifications.as_ptr(), buffer);
+        }
+        for notification in &mut world.state.notifications {
+            notification.range = f64::INFINITY;
+        }
+        let due = world.take_due_notifications();
+        assert_eq!(due.iter().map(|notification| notification.observer.handler).collect::<Vec<_>>(), [1, 3]);
+        assert!(world.state.notifications.is_empty());
+        assert_eq!(world.state.notifications.capacity(), 0);
+    });
+}
+
+#[test]
+fn retained_crime_queues_keep_fifo_order_and_storage_while_unsubscribed() {
+    let (mut scene, _) = scene_with_a_rat();
+    // Keep flags live so the ordinary expiry pruning leaves both queues intact.
+    scene.crimewatch_flag_active(PLAYER, true, i64::MAX, LATER);
+    for owner in 0..(MAX_PENDING_CRIME_EVENTS + 5) as i64 {
+        scene.queue_security_status_loss(owner, PLAYER_SHIP);
+        scene.queue_criminal_flag_activation(owner, PLAYER_SHIP);
+    }
+    let expected = scene.pending_security_status_losses.clone();
+    let security_buffer = scene.pending_security_status_losses.as_ptr();
+    let criminal_buffer = scene.pending_criminal_flag_activations.as_ptr();
+    with_world(&mut scene, LATER, |world, brains| {
+        for _ in 0..8 {
+            world.tell_what_happened(&mut brains.shared);
+            assert!(heard(brains).is_empty());
+            assert_eq!(world.scene.pending_security_status_losses, expected);
+            assert_eq!(world.scene.pending_criminal_flag_activations, expected);
+            assert_eq!(world.scene.pending_security_status_losses.as_ptr(), security_buffer);
+            assert_eq!(world.scene.pending_criminal_flag_activations.as_ptr(), criminal_buffer);
+        }
+        brains.shared.events.subscribe_item(30_000_001, message::SEC_STATUS_LOST_EVENT, WATCHER);
+        brains.shared.events.subscribe_item(30_000_001, message::CRIMINAL_FLAG_ACTIVE, WATCHER);
+        world.tell_what_happened(&mut brains.shared);
+        let expected_delivery: Vec<_> = expected
+            .iter()
+            .chain(&expected)
+            .map(|&(owner, ship)| vec![Value::Int(owner), Value::Int(ship)])
+            .collect();
+        assert_eq!(heard(brains), expected_delivery);
+        world.tell_what_happened(&mut brains.shared);
+        assert!(heard(brains).is_empty());
+    });
+}
+
+#[test]
 fn pending_crime_events_are_bounded() {
     let (mut scene, _) = scene_with_a_rat();
     let excess = 32;

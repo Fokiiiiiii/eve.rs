@@ -1404,8 +1404,8 @@ impl Scene {
         if pilot.crimewatch_flag_is_criminal
             && pilot.crimewatch_flag_expires_at.is_some_and(|expires_at| expires_at > now)
         {
-            let event = (pilot.ship.spec.owner_id, pilot.ship.spec.ship_id);
-            enqueue_crime_event(&mut self.pending_criminal_flag_activations, event);
+            let (owner_id, ship_id) = (pilot.ship.spec.owner_id, pilot.ship.spec.ship_id);
+            self.queue_criminal_flag_activation(owner_id, ship_id);
         }
     }
 

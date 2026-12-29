@@ -85,8 +85,8 @@ pub enum Detail {
         status: Box<StructureStatus>,
         /// The planet of a customs office (0 for an Upwell structure): see `StructurePlacement::planet_id`.
         planet_id: i64,
-        /// Fitted hardpoint/service modules on the slim structure ball.
-        modules: Vec<crate::link::StructureModule>,
+        /// Fitted hardpoint/service modules on the slim structure ball, outside the common body layout.
+        modules: Box<[crate::link::StructureModule]>,
         /// The moon the Standup Moon Drill aims at, zero when no refinery profile exists.
         closest_moon_id: i64,
         jump_bridge_destination: i32,
@@ -634,7 +634,7 @@ mod tests {
     #[test]
     fn static_body_layout_does_not_retain_large_inline_detail_payloads() {
         // A static body previously occupied 264 bytes even when it had no structure or gate metadata.
-        assert!(std::mem::size_of::<Body>() <= 192);
+        assert!(std::mem::size_of::<Body>() <= 184);
     }
 
     #[test]

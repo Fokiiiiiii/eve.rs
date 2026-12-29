@@ -4943,6 +4943,97 @@ fn a_structure_placed_while_a_pilot_is_in_the_system_is_added_to_its_view_and_it
 }
 
 #[test]
+fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
+    use crate::link::{StructureModule, StructurePlacement};
+    const FIRST: i64 = 1_040_000_000_010;
+    const SECOND_MODULE: i64 = 1_040_000_000_011;
+    const MOON: i64 = 40_000_004;
+    let first = StructureModule { item_id: FIRST, type_id: 45_009, flag_id: 164 };
+    let second = StructureModule { item_id: SECOND_MODULE, type_id: 45_010, flag_id: 165 };
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut fitted = Vec::with_capacity(1);
+    fitted.push(first.clone());
+    assert_eq!(fitted.capacity(), fitted.len());
+    let fitted_ptr = fitted.as_ptr();
+    scene.place_structure(StructurePlacement {
+        name: "Athanor".to_string(),
+        type_id: 35_835,
+        group_id: 1_406,
+        modules: fitted,
+        closest_moon_id: MOON,
+        ..structure_placement(&scene, NOON)
+    }, NOON);
+
+    let previous = Arc::clone(&scene.system);
+    let Detail::Structure { modules: previous_modules, closest_moon_id: previous_moon, .. } =
+        &previous.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    let previous_ptr = previous_modules.as_ptr();
+    assert_eq!(previous_ptr, fitted_ptr, "placement retains the decoder allocation");
+    assert_eq!(format!("{previous_modules:?}"), format!("{:?}", vec![first.clone()]));
+    let mut incoming = Vec::with_capacity(2);
+    incoming.extend([second.clone(), first.clone()]);
+    assert_eq!(incoming.capacity(), incoming.len());
+    let incoming_ptr = incoming.as_ptr();
+    let changed = scene.set_structure_moon_mining_state(
+        STRUCTURE, MOON + 1, incoming, NOON + SECOND,
+    );
+    assert_eq!(changed.len(), 1);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    assert_eq!(previous_modules.as_ref(), [first.clone()]);
+    assert_eq!(*previous_moon, MOON);
+    assert_eq!(structure_field(&scene, "closestMoonID"), Some(crate::wire::id(MOON + 1)));
+    let expected_modules = crate::wire::list([
+        crate::wire::tuple([crate::wire::id(SECOND_MODULE), crate::wire::int(45_010), crate::wire::int(165)]),
+        crate::wire::tuple([crate::wire::id(FIRST), crate::wire::int(45_009), crate::wire::int(164)]),
+    ]);
+    assert_eq!(structure_field(&scene, "modules"), Some(expected_modules.clone()));
+    let actions = full_actions_of(&changed[0]);
+    let [(name, args)] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!(name, "OnSlimItemChange");
+    let [structure, Value::Object { args, .. }] = args.as_slice() else { panic!("{args:?}") };
+    assert_eq!(*structure, crate::wire::id(STRUCTURE));
+    let Value::Dict(fields) = &**args else { panic!("{args:?}") };
+    assert!(fields.contains(&(crate::wire::word("modules"), expected_modules)));
+    assert!(fields.contains(&(crate::wire::word("closestMoonID"), crate::wire::id(MOON + 1))));
+
+    let Detail::Structure { modules: current_modules, .. } =
+        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    let current_ptr = current_modules.as_ptr();
+    assert_ne!(current_ptr, previous_ptr, "COW must own independent module storage");
+    assert_eq!(current_ptr, incoming_ptr, "an exact-capacity Vec must retain its buffer");
+    drop(previous);
+    assert_eq!(Arc::strong_count(&scene.system), 1);
+    assert!(scene.set_structure_moon_mining_state(
+        STRUCTURE, MOON + 1, vec![second, first.clone()], NOON + 2 * SECOND,
+    ).is_empty());
+    let Detail::Structure { modules: current_modules, .. } =
+        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    assert_eq!(current_modules.as_ptr(), current_ptr, "no-op must not replace the module buffer");
+
+    let mut incoming = Vec::with_capacity(1);
+    incoming.push(first);
+    assert_eq!(incoming.capacity(), incoming.len());
+    let incoming_ptr = incoming.as_ptr();
+    let changed = scene.set_structure_moon_mining_state(STRUCTURE, MOON, incoming, NOON + 3 * SECOND);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    let Detail::Structure { modules: current_modules, .. } =
+        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    assert_eq!(current_modules.as_ptr(), incoming_ptr, "a unique update retains the incoming buffer");
+
+    let changed = scene.set_structure_moon_mining_state(STRUCTURE, 0, Vec::new(), NOON + 4 * SECOND);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
+    let Detail::Structure { modules: current_modules, closest_moon_id, .. } =
+        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    assert!(current_modules.is_empty());
+    assert_eq!(std::mem::size_of_val(current_modules.as_ref()), 0);
+    assert_eq!(*closest_moon_id, 0);
+    assert_eq!(structure_field(&scene, "modules"), Some(crate::wire::list([])));
+}
+
+#[test]
 fn moon_chunk_ball_targets_the_refinery_module_and_replays_each_drill_phase() {
     use crate::link::{MoonChunkPlacement, StructureModule};
 

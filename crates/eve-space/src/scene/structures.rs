@@ -292,7 +292,7 @@ impl Scene {
                 alliance_id: i64::from(placement.alliance_id),
                 status: Box::new(placement.status),
                 planet_id: placement.planet_id,
-                modules: placement.modules,
+                modules: placement.modules.into_boxed_slice(),
                 closest_moon_id: placement.closest_moon_id,
                 jump_bridge_destination: placement.jump_bridge_destination,
                 yaw: placement.yaw,
@@ -496,7 +496,7 @@ impl Scene {
         else {
             return Vec::new();
         };
-        if *current_moon == closest_moon_id && *current_modules == modules {
+        if *current_moon == closest_moon_id && current_modules.as_ref() == modules.as_slice() {
             return Vec::new();
         }
         let stamp = self.next_stamp(at);
@@ -504,7 +504,7 @@ impl Scene {
         if let Detail::Structure { modules: current_modules, closest_moon_id: current_moon, .. } =
             &mut system.bodies[index].detail
         {
-            *current_modules = modules;
+            *current_modules = modules.into_boxed_slice();
             *current_moon = closest_moon_id;
         }
         let changed = payload::structure_slim_change(stamp, system, index);

@@ -366,6 +366,111 @@ fn tick_perf_visibility_matches_full_reconciliation_through_warp() {
     assert!(partial_checks < full_checks, "{partial_checks} vs {full_checks}");
 }
 
+#[test]
+fn tick_perf_grid_crossing_only_checks_existing_and_potentially_visible_ships() {
+    use super::view_changes::SHIP_CHECKS;
+    let at = NOON + 2 * SECOND;
+    let start = Vec3::new(10_000.0, 0.0, 0.0);
+    let destination = Vec3::new(100_010_000.0, 0.0, 0.0);
+    let setup = |dense: bool, warp: bool| {
+        let mut scene = scene_with_a_planet();
+        for (session, offset, position) in [(A, 0, start), (B, 1, start), (C, 2, destination)]
+            .into_iter()
+            .chain((0..if dense { 60 } else { 160 }).map(|i| {
+                let position = if dense { start } else { Vec3::new(1e9 + i as f64 * 1e8, 0.0, 0.0) };
+                (100 + i, i as i64 + 10, position)
+            }))
+        {
+            let mut ship = spec();
+            ship.ship_id += offset;
+            ship.character_id += offset;
+            scene.enter_in_space(
+                session,
+                ship,
+                [position.x + offset as f64 * 1000.0, position.y, position.z],
+                [1.0, 0.0, 0.0],
+                at,
+            ).unwrap();
+            scene.bind(session, at);
+        }
+        // An otherwise nearby subject must not be introduced when cloaked.
+        let mut hidden = spec();
+        hidden.ship_id += 3;
+        hidden.character_id += 3;
+        scene.enter_in_space(C + 1, hidden, [destination.x + 3000.0, 0.0, 0.0], [1.0, 0.0, 0.0], at).unwrap();
+        scene.bind(C + 1, at);
+        scene.pilots.get_mut(&(C + 1)).unwrap().cloak = CloakState::Cloaked;
+        if warp {
+            let mut traveler = spec();
+            traveler.ship_id += 4;
+            traveler.character_id += 4;
+            let position = Vec3::new(destination.x + 20_000_000.0, 0.0, 0.0);
+            // The subject is outside the destination grid but inside its warp envelope.
+            scene.enter_in_space(B + 1, traveler, [position.x, 0.0, 0.0], [1.0, 0.0, 0.0], at).unwrap();
+            scene.bind(B + 1, at);
+            let pilot = scene.pilots.get_mut(&(B + 1)).unwrap();
+            pilot.flight = Some(crate::flight::Flight::begin_gate(at, Vec3::new(4e9, 0.0, 0.0), &mut pilot.ship));
+        }
+        scene.reconcile(at);
+        scene
+    };
+    for (dense, warp) in [(false, false), (true, false), (false, true)] {
+        let (mut candidate, mut baseline) = (setup(dense, warp), setup(dense, warp));
+        assert!(candidate.pilots[&A].sees.contains(&B));
+        let (mut candidate_checks, mut baseline_checks) = (0, 0);
+        let (mut candidate_time, mut baseline_time) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        for tick in 0..9 {
+            let position = if tick % 2 == 0 { destination } else { start };
+            let now = at + (tick as i64 + 1) * SECOND;
+            for scene in [&mut candidate, &mut baseline] {
+                scene.pilots.get_mut(&A).unwrap().ship.position = position;
+                // Also move sixteen isolated pilots across their respective grid boundaries.
+                for i in 0..if dense { 0 } else { 16 } {
+                    let x = 1e9 + i as f64 * 1e8 + if tick % 2 == 0 { 40e6 } else { 0.0 };
+                    scene.pilots.get_mut(&(100 + i)).unwrap().ship.position = Vec3::new(x, 0.0, 0.0);
+                }
+            }
+            let mut measure = |scene: &mut Scene, incremental: bool| {
+                SHIP_CHECKS.set(0);
+                let begin = std::time::Instant::now();
+                let out = scene.reconcile_with_moving_filter(now, incremental);
+                if incremental {
+                    candidate_time += begin.elapsed();
+                    candidate_checks += SHIP_CHECKS.get();
+                } else {
+                    baseline_time += begin.elapsed();
+                    baseline_checks += SHIP_CHECKS.get();
+                }
+                out
+            };
+            let (actual, expected) = if tick % 2 == 0 {
+                let expected = measure(&mut baseline, false);
+                (measure(&mut candidate, true), expected)
+            } else {
+                let actual = measure(&mut candidate, true);
+                (actual, measure(&mut baseline, false))
+            };
+            assert!(!expected.is_empty());
+            assert_eq!(actual, expected, "notifications at crossing {tick}");
+            for session in candidate.in_entry_order() {
+                assert_eq!(candidate.pilots[&session].sees, baseline.pilots[&session].sees);
+            }
+            assert!(!candidate.pilots[&A].sees.contains(&(C + 1)));
+            if warp {
+                assert_eq!(candidate.pilots[&A].sees.contains(&(B + 1)), tick % 2 == 0);
+            }
+        }
+        assert!(!candidate.pilots[&A].sees.contains(&B));
+        assert!(candidate.pilots[&A].sees.contains(&C));
+        eprintln!("Grid crossings (dense={dense}, warp={warp}): {candidate_checks} incremental vs {baseline_checks} baseline; {candidate_time:?} vs {baseline_time:?}");
+        if dense {
+            assert!(candidate_checks <= baseline_checks);
+        } else {
+            assert!(candidate_checks < baseline_checks / 2, "{candidate_checks} vs {baseline_checks}");
+        }
+    }
+}
+
 fn names(out: &Out) -> Vec<String> {
     let Out::Notify { args, .. } = out else { return Vec::new() };
     let Some(Value::List(actions)) = args.first() else { return Vec::new() };

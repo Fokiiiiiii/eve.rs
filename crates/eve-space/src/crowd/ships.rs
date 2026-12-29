@@ -371,6 +371,42 @@ impl Scene {
 
     /// Brings each bound pilot and structure view into line with the ships it can see.
     pub(crate) fn reconcile(&mut self, now: i64) -> Vec<Out> {
+        self.reconcile_with_moving_filter(now, true)
+    }
+
+    fn moving_subjects(
+        &self,
+        observer: SessionId,
+        point: super::view_changes::ViewPoint,
+        warping: &[SessionId],
+        total: usize,
+    ) -> Option<Vec<SessionId>> {
+        let seen = if let Some(pilot) = self.pilots.get(&observer) {
+            &pilot.sees
+        } else {
+            &self.controlled_structures.get(&observer)?.sees
+        };
+        let local = point.grid().and_then(|grid| self.boxes.get(&grid)).map_or(&[][..], Vec::as_slice);
+        // Limit the extra collection and sort to genuinely sparse views. Dense
+        // views keep the allocation-free entry-order scan.
+        if (local.len() + seen.len() + warping.len()) >= total / 4 {
+            return None;
+        }
+        // Retain all previously visible ships for departure events, even deferred ones.
+        // New visibility is possible only in this grid or from a ship in warp.
+        let mut candidates: Vec<_> = local
+            .iter()
+            .chain(seen)
+            .chain(warping)
+            .copied()
+            .filter(|session| self.pilots.contains_key(session))
+            .collect();
+        candidates.sort_unstable_by_key(|session| (self.pilots[session].entered, *session));
+        candidates.dedup();
+        Some(candidates)
+    }
+
+    pub(super) fn reconcile_with_moving_filter(&mut self, now: i64, filter_moving: bool) -> Vec<Out> {
         let order = self.pilots.in_entry_order();
         if order.is_empty() {
             self.boxes.clear();
@@ -455,11 +491,26 @@ impl Scene {
         let mut out = Vec::new();
         let mut entering: Vec<(SessionId, SessionId)> = Vec::new();
         let mut leaving: Vec<(SessionId, Vec<SessionId>)> = Vec::new();
+        let mut warping_subjects = None;
         for observer in viewers {
             let mut gone = Vec::new();
             let moved = look_at_all
                 || previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
-            for subject in if moved { order } else { &changes[&points[&observer].grid()] } {
+            let point = points[&observer];
+            let candidates =
+                if filter_moving && moved && !point.warping() && previous.contains_key(&observer) && !look_at_all {
+                    let warping_subjects = warping_subjects.get_or_insert_with(|| {
+                        if warping {
+                            order.iter().copied().filter(|subject| points[subject].warping()).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    });
+                    self.moving_subjects(observer, point, warping_subjects, order.len())
+                } else {
+                    None
+                };
+            for subject in if moved { candidates.as_deref().unwrap_or(order) } else { &changes[&point.grid()] } {
                 if *subject == observer {
                     continue;
                 }

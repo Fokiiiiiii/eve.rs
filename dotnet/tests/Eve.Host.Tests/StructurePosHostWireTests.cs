@@ -62,6 +62,20 @@ public partial class HostServerTests
             await deployed.SaveAsync(new DeployedRecord(
                 9_871_005_103, "control_tower", solarSystemId, "Other corporation", 16_215, towerGroupId,
                 [7, 8, 9], 1_000, otherCorporationId, otherCorporationId, 0, 20_000_003, long.MaxValue, 1));
+            await deployed.SaveAsync(new DeployedRecord(
+                9_871_005_105, "starbase_module", solarSystemId, "Other kind", 16_217, towerGroupId,
+                [1, 2, 3], 1_000, ownerCorporationId, ownerCorporationId, 0, 20_000_005, long.MaxValue, 1));
+            await deployed.SaveAsync(new DeployedRecord(
+                9_871_005_106, "control_tower", solarSystemId, "Other group", 16_218, towerGroupId + 1,
+                [1, 2, 3], 1_000, ownerCorporationId, ownerCorporationId, 0, 20_000_006, long.MaxValue, 1));
+
+            Assert.Equal(
+                new[] { (16_213, 9_871_005_101L, solarSystemId), (16_214, 9_871_005_102L, solarSystemId + 1) },
+                await deployed.CorporationControlTowersAsync(ownerCorporationId));
+            Assert.Equal(
+                new[] { (16_215, 9_871_005_103L, solarSystemId) },
+                await deployed.CorporationControlTowersAsync(otherCorporationId));
+            Assert.Empty(await deployed.CorporationControlTowersAsync(0));
 
             var readModel = new ControlTowerReadModel(deployed);
             Start(

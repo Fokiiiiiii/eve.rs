@@ -310,6 +310,26 @@ public sealed class PgDeployedStore
         return await ReadAllAsync(command, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<(int TypeId, long DeployableId, int SolarSystemId)>> CorporationControlTowersAsync(
+        int corporationId, CancellationToken cancellationToken = default)
+    {
+        if (corporationId <= 0) return [];
+        var result = new List<(int, long, int)>();
+        await using var command = _source.CreateCommand($"""
+            SELECT type_id, deployable_id, solar_system_id
+            FROM {_schema}.deployed
+            WHERE corporation_id = $1 AND kind = 'control_tower' AND group_id = 365
+                AND type_id > 0 AND deployable_id > 0 AND solar_system_id > 0 AND activate_at_ms <> $2
+            ORDER BY deployable_id
+            """);
+        command.Parameters.AddWithValue(corporationId);
+        command.Parameters.AddWithValue(long.MaxValue);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add((reader.GetInt32(0), reader.GetInt64(1), reader.GetInt32(2)));
+        return result;
+    }
+
     public async Task<IReadOnlyList<DeployedRecord>> ActiveFleetCynosAsync(
         long[] owners, long nowUnixMs, CancellationToken cancellationToken = default)
     {

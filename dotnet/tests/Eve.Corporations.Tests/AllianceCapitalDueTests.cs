@@ -144,6 +144,15 @@ public sealed class AllianceCapitalDueTests
             Assert.Equal(new CorporationStore.AllianceCapitalChanged(allianceId, systemA, systemC), changes[1]);
             Assert.Equal(2, changes.Count);
 
+            // Choosing the current capital while another transition is pending can create a no-change reservation.
+            _ = await Reserve(systemB);
+            var unchanged = await Reserve(systemC);
+            rig.Now += delay;
+            Assert.True(await Run(unchanged));
+            Assert.Equal(((long?)systemC, null, 0L), await ReadPersistedAsync());
+            await bus.PumpAsync();
+            Assert.Equal(2, changes.Count);
+
             // If only one sovereignty system remains by the deadline, preserve the existing single-system exception.
             var sameCurrent = await Reserve(systemB);
             sov = Snapshot(allianceId, systemC);

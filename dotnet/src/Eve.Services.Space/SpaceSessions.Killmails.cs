@@ -3,6 +3,7 @@ using Eve.Marshal;
 using Eve.Macho;
 using Eve.Npc;
 using Eve.Space;
+using Npgsql;
 
 namespace Eve.Services.Space;
 
@@ -227,6 +228,18 @@ public sealed partial class SpaceSessions
         session.GetInt("warfactionid") ?? session.GetInt("warFactionID") ?? 0;
 
     public Func<long, CancellationToken, Task<IReadOnlyList<long>>>? ReadBountySharersAsync { get; set; }
+    public Func<NpgsqlConnection, NpgsqlTransaction, ShipKillmailEvent, CancellationToken, Task<ShipKillmailEvent>>? ReservePlayerBountyAsync { get; set; }
+
+    private async Task PublishShipKillmailAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ShipKillmailEvent loss,
+        CancellationToken cancellationToken)
+    {
+        if (Events is not { } events)
+            return;
+        if (ReservePlayerBountyAsync is { } reserve)
+            loss = await reserve(connection, transaction, loss, cancellationToken);
+        await events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic, loss,
+            $"ship:{loss.ShipId}", cancellationToken);
+    }
 
     private async Task<IReadOnlyList<long>> CaptureBountySharersAsync(long killerShipId, IReadOnlyList<ShipKillmailAttacker> attackers)
     {

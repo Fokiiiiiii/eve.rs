@@ -248,7 +248,7 @@ public const byte UpdateEffect = 61;
         position.Count == 3 && position.All(double.IsFinite) && double.IsFinite(radius);
 
     private static bool ValidDeploymentBalls(IReadOnlyList<SimDeploymentBall> balls) =>
-        balls is not null && balls.Count <= 8192 && balls.All(ball => ball.ItemId > 0 && ball.TypeId > 0 && IsVector(ball.Position) &&
+        balls is not null && balls.All(ball => ball.ItemId > 0 && ball.TypeId > 0 && IsVector(ball.Position) &&
             double.IsFinite(ball.Radius) && ball.Radius >= 0 && (!ball.IsWarpInPoint || ball.Radius == 0));
 
     private static bool IsSceneKey(SimSceneKey scene) => scene.IsValid;

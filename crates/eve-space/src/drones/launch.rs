@@ -1,6 +1,8 @@
 use super::*;
 use eve_destiny::math::finite_or;
 
+use crate::ship::Ship;
+
 impl Scene {
     /// A drone comes into space beside the ship of `controller`: it is told as the reference tells it (the controller's update adds the ball and says the drone is
     /// idle, then sets it circling; others who see it are sent the ship as they would any other), and it circles its controller until it is given an order.
@@ -135,7 +137,6 @@ impl Scene {
                 work_control_range: CONTROL_RANGE,
                 work_ready_at: 0,
                 work_cycle_id: 0,
-                awaiting_work: false,
                 auto_salvage: false,
                 work_phase: DroneWorkPhase::ToTarget,
             },
@@ -201,6 +202,20 @@ impl Scene {
     /// The session of the pilot whose drone this ship is, when it is a drone.
     pub(crate) fn controller_of_drone(&self, session: SessionId) -> Option<SessionId> {
         self.pilots.get(&session)?.ship.npc.as_ref()?.drone.as_ref().map(|link| link.controller)
+    }
+
+    pub(crate) fn drone_rows_in_view(&self, ships: &[&Ship]) -> Vec<Vec<Value>> {
+        ships
+            .iter()
+            .filter_map(|ship| {
+                let link = ship.npc.as_ref()?.drone.as_ref()?;
+                if link.kind != CompanionKind::Drone || link.controller_ship_id <= 0 {
+                    return None;
+                }
+                let session = self.session_of(ship.spec.ship_id)?;
+                Some(self.drone_state_args(session))
+            })
+            .collect()
     }
 
     pub(super) fn drone_state_action(&self, stamp: u32, session: SessionId) -> Value {
@@ -605,7 +620,6 @@ impl Scene {
                         ai.work_control_range = control_range;
                         ai.work_ready_at = 0;
                         ai.work_cycle_id = 0;
-                        ai.awaiting_work = false;
                         ai.auto_salvage = false;
                         ai.work_phase = DroneWorkPhase::ToTarget;
                     }
@@ -659,7 +673,6 @@ impl Scene {
                         ai.work_control_range = control_range;
                         ai.work_ready_at = 0;
                         ai.work_cycle_id = 0;
-                        ai.awaiting_work = false;
                         ai.auto_salvage = auto_salvage;
                         ai.work_phase = DroneWorkPhase::ToTarget;
                     }

@@ -2,6 +2,23 @@ namespace Eve.Space.Tests;
 
 public sealed class DeploymentBallsCodecTests
 {
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(8193)]
+    public void Deployment_roundtrip_keeps_every_collision_candidate(int count)
+    {
+        var scene = SimSceneKey.SolarSystem(30_000_142);
+        var balls = Enumerable.Range(1, count).Select(id =>
+            new SimDeploymentBall(id, 1562, [id, 200, 300], 10, false)).ToArray();
+        var reply = new SimGetDeploymentBallsReply(101, scene, balls, null);
+
+        var decoded = Assert.IsType<SimGetDeploymentBallsReply>(SimCodec.Decode(SimCodec.Encode(reply).AsMemory(4)));
+
+        Assert.Equal(count, decoded.Balls.Count);
+        Assert.Equal(Enumerable.Range(1, count).Select(id => (long)id), decoded.Balls.Select(ball => ball.ItemId));
+        Assert.Equal(new double[] { count, 200, 300 }, decoded.Balls[^1].Position);
+    }
+
     [Fact]
     public void Deployment_ball_query_and_warp_in_points_roundtrip_over_the_sim_link()
     {

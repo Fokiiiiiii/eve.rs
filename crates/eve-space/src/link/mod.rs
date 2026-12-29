@@ -55,7 +55,7 @@ use crate::world::StructureStatus;
 pub use crate::wreck::ContainerAnchor;
 use crate::wreck::WreckKind;
 
-pub const PROTOCOL_VERSION: u16 = 131;
+pub const PROTOCOL_VERSION: u16 = 132;
 
 /// Simulation state needed by the client for specific activation errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

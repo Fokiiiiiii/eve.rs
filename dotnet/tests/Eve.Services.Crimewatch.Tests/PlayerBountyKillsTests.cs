@@ -146,6 +146,63 @@ public sealed class PlayerBountyKillsTests
         }
     }
 
+    [PgFact]
+    public async Task A_delayed_loss_uses_only_the_original_affiliation_and_placements()
+    {
+        const long newCorporation = 98_000_003;
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var crimewatch = "pbk_l_" + suffix;
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        try
+        {
+            await PgCrimewatchStore.MigrateAsync(source, crimewatch);
+            var poolStore = new PlayerBountyStore(source, crimewatch);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await poolStore.RecordPlacementAsync(connection, transaction,
+                    new BountyPool(VictimCorporation, BountyOwnerKind.Corporation, VictimCorporation, 0, 0),
+                    Placer, 5_000m, "before-loss", 10);
+                await poolStore.RecordPlacementAsync(connection, transaction,
+                    new BountyPool(newCorporation, BountyOwnerKind.Corporation, newCorporation, 0, 0),
+                    Placer, 20_000m, "new-corporation", 10);
+                await poolStore.RecordPlacementAsync(connection, transaction,
+                    new BountyPool(Victim, BountyOwnerKind.Character, newCorporation, 0, 0),
+                    Placer, 20_000m, "later-personal", 30);
+                await poolStore.RecordPlacementAsync(connection, transaction,
+                    new BountyPool(VictimCorporation, BountyOwnerKind.Corporation, VictimCorporation, 0, 0),
+                    Placer, 10_000m, "later-corporate", 30);
+                await transaction.CommitAsync();
+            }
+
+            var bounties = new PlayerBountyKills(poolStore, crimewatch, new WalletTransactions(source),
+                (_, _) => throw new InvalidOperationException("The pinned price is supplied with the loss."),
+                (_, _) => Task.FromResult<(long, long)?>((newCorporation, 0)));
+            var scheduled = new List<string>();
+            Task Schedule(NpgsqlConnection _, NpgsqlTransaction __, string id) { scheduled.Add(id); return Task.CompletedTask; }
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                await using var connection = await source.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                var amount = await bounties.ClaimShipLossInTransactionAsync(connection, transaction, (Victim, VictimCorporation, 0),
+                    ShipId, ShipType, [(ImplantType, 1)], (Hunter, HunterCorporation, 0), 20,
+                    new Dictionary<long, decimal> { [ImplantType] = ImplantBasePrice }, Schedule);
+                Assert.Equal(5_000m, amount);
+                await transaction.CommitAsync();
+            }
+
+            Assert.Equal("kill:" + ShipId, Assert.Single(scheduled));
+            Assert.Equal(20_000m, await PoolAsync(source, crimewatch, Victim));
+            Assert.Equal(10_000m, await PoolAsync(source, crimewatch, VictimCorporation));
+            Assert.Equal(20_000m, await PoolAsync(source, crimewatch, newCorporation));
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand($"DROP SCHEMA IF EXISTS {crimewatch} CASCADE");
+            await cleanup.ExecuteNonQueryAsync();
+        }
+    }
+
     private static PlayerBountyKills Kills(NpgsqlDataSource source, string crimewatch, string walletSchema) => new(
         new PlayerBountyStore(source, crimewatch), crimewatch, new WalletTransactions(source, walletSchema),
         (typeIds, _) => Task.FromResult<IReadOnlyDictionary<long, decimal>>(typeIds.ToDictionary(id => id,

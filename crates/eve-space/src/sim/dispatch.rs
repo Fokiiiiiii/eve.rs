@@ -2017,7 +2017,7 @@ impl Sim {
             } => self
                 .scenes
                 .values_mut()
-                .find(|scene| scene.session_of(drone_id).is_some())
+                .find(|scene| scene.awaits_drone_work(session_id, drone_id, target_id, cycle_id))
                 .map(|scene| {
                     scene.drone_work_result(
                         session_id,

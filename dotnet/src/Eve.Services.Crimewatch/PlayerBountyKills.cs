@@ -59,37 +59,32 @@ public sealed class PlayerBountyKills(
             schedule, cancellationToken);
     }
 
-    /// <summary>Claims a ship-loss bounty in the killmail event's transaction and returns the total amount claimed, when any.</summary>
+    /// <summary>Claims a bounty using the affiliations captured with the loss.</summary>
     public async Task<decimal?> ClaimShipLossInTransactionAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
-        long victimCharacterId,
+        (long CharacterId, long CorporationId, long AllianceId) victim,
         long shipId,
         int shipTypeId,
         IReadOnlyList<(int TypeId, long Quantity)> contents,
-        long hunterCharacterId,
+        (long CharacterId, long CorporationId, long AllianceId) hunter,
         long nowMs,
         IReadOnlyDictionary<long, decimal> prices,
         Func<NpgsqlConnection, NpgsqlTransaction, string, Task> schedule,
         IReadOnlyList<long>? sharers = null,
         CancellationToken cancellationToken = default)
     {
-        if (hunterCharacterId <= 0 || hunterCharacterId == victimCharacterId ||
-            await characterAffiliation(hunterCharacterId, cancellationToken) is not { } hunter)
+        if (victim.CharacterId <= 0 || hunter.CharacterId <= 0 || hunter.CharacterId == victim.CharacterId)
             return null;
 
-        var victim = await characterAffiliation(victimCharacterId, cancellationToken);
-        var targets = new List<long> { victimCharacterId };
-        if (victim is { } affiliation)
-        {
-            if (affiliation.CorporationId > 0) targets.Add(affiliation.CorporationId);
-            if (affiliation.AllianceId > 0) targets.Add(affiliation.AllianceId);
-        }
+        var targets = new List<long> { victim.CharacterId };
+        if (victim.CorporationId > 0) targets.Add(victim.CorporationId);
+        if (victim.AllianceId > 0) targets.Add(victim.AllianceId);
         var loss = LossValueOf(shipTypeId, contents, prices);
         var payoutId = PayoutIdOf(shipId);
         var result = await store.ClaimKillInTransactionAsync(connection, transaction, new PlayerBountyClaim(
-                payoutId, $"player-bounty:{payoutId}:credit", hunterCharacterId, hunter.CorporationId, hunter.AllianceId,
-                targets, loss, nowMs, sharers),
+                payoutId, $"player-bounty:{payoutId}:credit", hunter.CharacterId, hunter.CorporationId, hunter.AllianceId,
+                targets, loss, nowMs, sharers, ExcludeLaterPlacements: true),
             schedule, cancellationToken);
         return result?.Amount;
     }

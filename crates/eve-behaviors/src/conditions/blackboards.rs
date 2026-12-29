@@ -6,29 +6,28 @@ use crate::tree::{BehaviorError, TaskCtx};
 use crate::value::Value;
 
 enter_task!(IsBlackboardValueNone, |t| {
-    let Some(value) = t.value_at("valueAddress") else { return };
-    t.set_status_to_success_if_true_else_to_failed(value.is_none());
+    let Some(result) = t.inspect_value_at("valueAddress", Value::is_none) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueNotNone, |t| {
-    let Some(value) = t.value_at("valueAddress") else { return };
-    t.set_status_to_success_if_true_else_to_failed(!value.is_none());
+    let Some(result) = t.inspect_value_at("valueAddress", |value| !value.is_none()) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValue3dVector, |t| {
-    let Some(value) = t.value_at("valueAddress") else { return };
-    let is_vector = matches!(&value, Value::List(v) | Value::Tuple(v) if v.len() == 3);
-    t.set_status_to_success_if_true_else_to_failed(is_vector);
+    let Some(result) = t.inspect_value_at("valueAddress", |value| matches!(value, Value::List(v) | Value::Tuple(v) if v.len() == 3)) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueTrue, |t| {
-    let Some(value) = t.value_at("valueAddress") else { return };
-    t.set_status_to_success_if_true_else_to_failed(value == Value::Bool(true));
+    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(true)) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueFalse, |t| {
-    let Some(value) = t.value_at("valueAddress") else { return };
-    t.set_status_to_success_if_true_else_to_failed(value == Value::Bool(false));
+    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(false)) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardStringEqualToValue, |t| {
@@ -53,11 +52,12 @@ enter_task!(BlackboardValueUpdatedRecentlyCondition, |t| {
 });
 
 enter_task!(IsBlackboardValueInCollectionCondition, |t| {
-    let (Some(value), Some(collection)) = (t.value_at("valueAddress"), t.value_at("collectionAddress"))
-    else {
-        return;
-    };
-    t.set_status_to_success_if_true_else_to_failed(collection.truthy() && collection.contains(&value));
+    let value = t.value_at("valueAddress");
+    let result = t.inspect_value_at("collectionAddress", |collection| {
+        value.as_ref().map(|value| collection.truthy() && collection.contains(value))
+    });
+    let Some(result) = result.flatten() else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 /// `BlackboardMessageAndMyItemIdEqualCondition` and its subclass: whether a value on a channel is my item's id (or my group's).
@@ -113,20 +113,17 @@ enter_task!(BlackboardValueEqualsBlackboardValueInDictionaryCondition, |t| {
     if expected.is_none() || key.is_none() {
         return;
     }
-    let Some(dictionary) = t.value_at("dictionaryAddress") else { return };
-    if dictionary.is_none() {
-        return;
+    let found = t.inspect_value_at("dictionaryAddress", |dictionary| {
+        dictionary.dict_get(&key).is_some_and(|found| found.py_eq(&expected))
+    });
+    if found == Some(true) {
+        t.set_status_to_success();
     }
-    let Some(found) = dictionary.dict_get(&key) else { return };
-    if !found.py_eq(&expected) {
-        return;
-    }
-    t.set_status_to_success();
 });
 
 enter_task!(IsBlackboardCollectionEmpty, |t| {
-    let Some(collection) = t.value_at("collectionAddress") else { return };
-    t.set_status_to_success_if_true_else_to_failed(collection.is_none() || collection.is_empty());
+    let Some(result) = t.inspect_value_at("collectionAddress", |value| value.is_none() || value.is_empty()) else { return };
+    t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueLessThenBlackboardValue, |t| {
@@ -175,6 +172,64 @@ mod tests {
         let status = rig.run(node, attributes);
         assert_eq!(rig.last_error, None);
         status
+    }
+
+    #[test]
+    fn borrowed_predicates_preserve_python_membership_identity_and_error_order() {
+        use crate::blackboards::item_scope;
+        let attrs = Attrs::new().with("valueAddress", addr("V")).with("collectionAddress", addr("V"));
+        let cases = [
+            Value::None,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int(1),
+            Value::Float(0.0),
+            Value::from("text"),
+            Value::List(Vec::new()),
+            Value::List(vec![Value::Int(1); 3]),
+            Value::Tuple(vec![Value::None; 3]),
+            Value::Set((0..512).map(Value::Int).collect()),
+            Value::Dict(vec![(Value::Bool(true), Value::from("text"))]),
+        ];
+        let status = |ok| if ok { Status::Success } else { Status::Failure };
+        for value in cases {
+            for (condition, expected) in [
+                (Box::new(IsBlackboardValueNone) as Box<dyn Task>, value.is_none()),
+                (Box::new(IsBlackboardValueNotNone), !value.is_none()),
+                (Box::new(IsBlackboardValueTrue), value == Value::Bool(true)),
+                (Box::new(IsBlackboardValueFalse), value == Value::Bool(false)),
+                (Box::new(IsBlackboardValue3dVector), matches!(&value, Value::List(v) | Value::Tuple(v) if v.len() == 3)),
+                (Box::new(IsBlackboardCollectionEmpty), value.is_none() || value.is_empty()),
+                (Box::new(IsBlackboardValueInCollectionCondition), value.truthy() && value.contains(&value)),
+            ] {
+                assert_eq!(run(condition, attrs.clone(), &[("V", value.clone())]), status(expected));
+            }
+            let membership = Attrs::new().with("valueAddress", addr("K")).with("collectionAddress", addr("V"));
+            assert_eq!(
+                run(Box::new(IsBlackboardValueInCollectionCondition), membership, &[("K", Value::Float(1.0)), ("V", value.clone())]),
+                status(value.truthy() && value.contains(&Value::Float(1.0))),
+            );
+            let lookup = Attrs::new().with("valueAddress", addr("W")).with("keyAddress", addr("K")).with("dictionaryAddress", addr("V"));
+            let expected = Value::from("text");
+            assert_eq!(
+                run(Box::new(BlackboardValueEqualsBlackboardValueInDictionaryCondition), lookup, &[("W", expected.clone()), ("K", Value::Int(1)), ("V", value.clone())]),
+                status(value.dict_get(&Value::Int(1)).is_some_and(|found| found.py_eq(&expected))),
+            );
+        }
+
+        let mut rig = Rig::new();
+        rig.run(
+            Box::new(IsBlackboardValueInCollectionCondition),
+            Attrs::new().with("collectionAddress", addr("fresh")),
+        );
+        assert_eq!(rig.last_error, Some(BehaviorError::TaskAttributeMissing("valueAddress".into())));
+        assert!(rig.shared.blackboards.blackboard(&item_scope(1)).unwrap().has_channel("fresh"));
+
+        let mut rig = Rig::new();
+        rig.shared.blackboards.get_blackboard(item_scope(1)).unwrap();
+        rig.shared.blackboards.remove_blackboard(item_scope(1));
+        rig.run(Box::new(IsBlackboardCollectionEmpty), Attrs::new().with("collectionAddress", addr("deleted")));
+        assert_eq!(rig.last_error, Some(BehaviorError::BlackboardDeleted));
     }
 
     #[test]

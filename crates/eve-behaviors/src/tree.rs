@@ -1135,7 +1135,18 @@ impl TaskCtx<'_, '_> {
     /// `self.GetLastBlackboardValue(self.attributes.<attribute>)`: the last value on the channel the attribute addresses (raises when the attribute is
     /// missing or is no address).
     pub fn value_at(&mut self, attribute: &str) -> Option<Value> {
-        let value = match self.read_addressed_value(attribute) {
+        self.inspect_value_at(attribute, Value::clone)
+    }
+
+    /// Inspect an addressed blackboard value without cloning the stored payload.
+    /// The callback must only read the value; channel creation and fault handling
+    /// are the same as for an owned value read.
+    pub(crate) fn inspect_value_at<R>(
+        &mut self,
+        attribute: &str,
+        inspect: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        let value = match self.read_addressed_value(attribute, inspect) {
             Ok(value) => value,
             Err(error) => {
                 self.raise(error);
@@ -1145,7 +1156,11 @@ impl TaskCtx<'_, '_> {
         if self.faulted() { None } else { Some(value) }
     }
 
-    fn read_addressed_value(&mut self, attribute: &str) -> Result<Value, BehaviorError> {
+    fn read_addressed_value<R>(
+        &mut self,
+        attribute: &str,
+        inspect: impl FnOnce(&Value) -> R,
+    ) -> Result<R, BehaviorError> {
         let slot = &self.cx.core.slots[self.id];
         let value = slot
             .attributes
@@ -1162,7 +1177,8 @@ impl TaskCtx<'_, '_> {
             .ctx
             .id_for_scope(scope_type)
             .ok_or(BehaviorError::BlackboardContextIdNotInBehaviorContext(scope_type))?;
-        Ok(self.cx.shared.blackboards.message_channel(Scope { scope_type, id }, name)?.last_message_value())
+        let channel = self.cx.shared.blackboards.message_channel(Scope { scope_type, id }, name)?;
+        Ok(inspect(channel.last_message().map_or(&Value::None, |message| &message.value)))
     }
 
     /// A value the task uses as an id (an item, a ball, a group): what a blackboard holds where the client passes it on to the server. Anything that

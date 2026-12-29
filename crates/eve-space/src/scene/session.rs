@@ -885,11 +885,11 @@ impl Scene {
         let mut laps = PollLaps::start();
         self.settle_all(now);
         self.prune_pending_crime_events(now);
-        laps.mark("settle");
+        laps.mark(PollPhase::Settle);
         let entries = self.entries;
         let mut told = self.populate_empire_sentries(now);
         told.extend(self.populate_pochven(now));
-        laps.mark("populate");
+        laps.mark(PollPhase::Populate);
         let arrived: Vec<(SessionId, i64)> = self
             .pilots
             .iter()
@@ -936,17 +936,17 @@ impl Scene {
             pending.ready = true;
             told.push(Out::Accepted { session, command: DOCKING_READY_COMMAND, at: station_id });
         }
-        laps.mark("docking");
+        laps.mark(PollPhase::Docking);
         told.extend(self.note_drone_threats(now));
-        laps.mark("drone threats");
+        laps.mark(PollPhase::DroneThreats);
         if self.entries != entries && self.brains.as_ref().is_some_and(|brains| !brains.is_empty()) {
             // New NPCs were not part of the original collision pass.
             self.settle_all(now);
         }
         told.extend(self.tick_brains(now));
-        laps.mark("brains");
+        laps.mark(PollPhase::Brains);
         told.extend(self.settle_targets(now));
-        laps.mark("targets");
+        laps.mark(PollPhase::Targets);
         while let Some(at) = self.next_heat_cycle_boundary(now) {
             let heat = self.prepare_overheating(at);
             told.extend(self.settle_modules(at));
@@ -955,26 +955,26 @@ impl Scene {
         let heat = self.prepare_overheating(now);
         told.extend(self.settle_modules(now));
         told.extend(self.apply_overheating(heat, now));
-        laps.mark("modules");
+        laps.mark(PollPhase::Modules);
         told.extend(self.decloak_by_proximity(now));
         told.extend(self.advance_missiles(now));
         told.extend(self.finish_mobile_jumps(now));
         told.extend(self.advance_dots(now));
-        laps.mark("decloak, missiles and dots");
+        laps.mark(PollPhase::DecloakMissilesDots);
         told.extend(self.advance_deployables(now));
-        laps.mark("deployables");
+        laps.mark(PollPhase::Deployables);
         told.extend(self.advance_drones(now));
         told.extend(self.expire_stargate_jump_cloaks(now));
-        laps.mark("drones");
+        laps.mark(PollPhase::Drones);
         told.extend(self.reconcile(now));
         told.extend(self.reconcile_wrecks(now));
         told.extend(self.reconcile_abyssal_traces(now));
         told.extend(self.reconcile_asteroids(now));
         told.extend(self.reconcile_deployables(now));
-        laps.mark("reconcile");
+        laps.mark(PollPhase::Reconcile);
         told.extend(self.expire_wrecks(now));
         told.extend(self.tick_tethers(now));
-        laps.mark("wrecks and tethers");
+        laps.mark(PollPhase::WrecksTethers);
         laps.report(|| {
             format!(
                 "system {}, {} pilots, {} deployables",
@@ -987,11 +987,62 @@ impl Scene {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PollPhase {
+    Settle,
+    Populate,
+    Docking,
+    DroneThreats,
+    Brains,
+    Targets,
+    Modules,
+    DecloakMissilesDots,
+    Deployables,
+    Drones,
+    Reconcile,
+    WrecksTethers,
+}
+
+impl PollPhase {
+    const COUNT: usize = Self::WrecksTethers as usize + 1;
+    const ALL: [Self; Self::COUNT] = [
+        Self::Settle,
+        Self::Populate,
+        Self::Docking,
+        Self::DroneThreats,
+        Self::Brains,
+        Self::Targets,
+        Self::Modules,
+        Self::DecloakMissilesDots,
+        Self::Deployables,
+        Self::Drones,
+        Self::Reconcile,
+        Self::WrecksTethers,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Settle => "settle",
+            Self::Populate => "populate",
+            Self::Docking => "docking",
+            Self::DroneThreats => "drone threats",
+            Self::Brains => "brains",
+            Self::Targets => "targets",
+            Self::Modules => "modules",
+            Self::DecloakMissilesDots => "decloak, missiles and dots",
+            Self::Deployables => "deployables",
+            Self::Drones => "drones",
+            Self::Reconcile => "reconcile",
+            Self::WrecksTethers => "wrecks and tethers",
+        }
+    }
+}
+
 /// Where the time of a poll went, written to the log only for a poll slow enough to hold up the commands waiting behind it.
 struct PollLaps {
     started: std::time::Instant,
     last: std::time::Instant,
-    laps: Vec<(&'static str, std::time::Duration)>,
+    laps: [std::time::Duration; PollPhase::COUNT],
 }
 
 impl PollLaps {
@@ -999,13 +1050,24 @@ impl PollLaps {
 
     fn start() -> Self {
         let now = std::time::Instant::now();
-        Self { started: now, last: now, laps: Vec::new() }
+        Self { started: now, last: now, laps: [std::time::Duration::ZERO; PollPhase::COUNT] }
     }
 
-    fn mark(&mut self, phase: &'static str) {
+    fn mark(&mut self, phase: PollPhase) {
         let now = std::time::Instant::now();
-        self.laps.push((phase, now - self.last));
+        self.record(phase, now);
+    }
+
+    fn record(&mut self, phase: PollPhase, now: std::time::Instant) {
+        self.laps[phase as usize] = now - self.last;
         self.last = now;
+    }
+
+    fn slow_phases(&self) -> impl Iterator<Item = (&'static str, std::time::Duration)> + '_ {
+        PollPhase::ALL.into_iter().filter_map(|phase| {
+            let lap = self.laps[phase as usize];
+            (lap.as_millis() >= 50).then(|| (phase.name(), lap))
+        })
     }
 
     fn report(&self, scene: impl FnOnce() -> String) {
@@ -1014,11 +1076,37 @@ impl PollLaps {
             return;
         }
         let phases: Vec<String> = self
-            .laps
-            .iter()
-            .filter(|(_, lap)| lap.as_millis() >= 50)
+            .slow_phases()
             .map(|(phase, lap)| format!("{phase} {:.2} s", lap.as_secs_f64()))
             .collect();
         eprintln!("eve-sim: a poll of {} took {:.1} s: {}", scene(), took.as_secs_f64(), phases.join(", "));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn tick_perf_poll_laps_preserve_slow_phase_order_and_threshold() {
+        let expected = [
+            ("settle", 49), ("populate", 50), ("docking", 51), ("drone threats", 10),
+            ("brains", 125), ("targets", 0), ("modules", 230),
+            ("decloak, missiles and dots", 75), ("deployables", 49), ("drones", 51),
+            ("reconcile", 90), ("wrecks and tethers", 900),
+        ];
+        let mut laps = PollLaps::start();
+        let mut at = laps.started;
+        for (phase, (label, milliseconds)) in PollPhase::ALL.into_iter().zip(expected) {
+            assert_eq!(phase.name(), label);
+            at += Duration::from_millis(milliseconds);
+            laps.record(phase, at);
+        }
+        assert_eq!(laps.last, at);
+        assert_eq!(laps.slow_phases().collect::<Vec<_>>(), expected.into_iter()
+            .filter(|(_, milliseconds)| *milliseconds >= 50)
+            .map(|(label, milliseconds)| (label, Duration::from_millis(milliseconds)))
+            .collect::<Vec<_>>());
     }
 }

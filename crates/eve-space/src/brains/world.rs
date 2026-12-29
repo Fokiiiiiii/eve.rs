@@ -259,9 +259,13 @@ impl<'a> SceneWorld<'a> {
     /// The ball callbacks whose range has been reached: taken off the list.
     pub(crate) fn take_due_notifications(&mut self) -> Vec<RangeNotification> {
         let mut waiting = std::mem::take(&mut self.state.notifications);
-        let due = waiting.extract_if(.., |notification| self.in_notification_range(notification)).collect();
-        // Keep the existing allocation while callbacks are waiting; release it when the queue drains.
+        let due: Vec<_> =
+            waiting.extract_if(.., |notification| self.in_notification_range(notification)).collect();
+        // Keep the existing allocation while callbacks wait; release large excess capacity after a drain.
         if !waiting.is_empty() {
+            if !due.is_empty() && waiting.capacity() > waiting.len().saturating_mul(4) {
+                waiting.shrink_to(waiting.len().saturating_mul(2));
+            }
             self.state.notifications = waiting;
         }
         due

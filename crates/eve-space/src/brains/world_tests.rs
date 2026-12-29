@@ -320,6 +320,48 @@ fn waiting_range_callbacks_keep_order_and_storage_until_they_are_due() {
 }
 
 #[test]
+fn range_callbacks_release_large_excess_capacity_after_most_become_due() {
+    use super::{NotifyTarget, RangeNotification};
+    let (mut scene, _) = scene_with_a_rat();
+    with_world(&mut scene, LATER, |world, _| {
+        let position = world.ball_position(PLAYER_SHIP).unwrap();
+        let far = [position[0] + 100_000.0, position[1], position[2]];
+        let waiters = [7_u16, 2039_u16];
+        for handler in 0..2048_u16 {
+            let target = if waiters.contains(&handler) { far } else { position };
+            world.notify_when_in_range(RangeNotification {
+                ball: PLAYER_SHIP,
+                target: NotifyTarget::Place(target),
+                range: 0.0,
+                observer: Observer { handler, ..WATCHER },
+            });
+        }
+        let before = world.state.notifications.capacity();
+        assert!(before >= 2048);
+        let due = world.take_due_notifications();
+        let expected: Vec<_> = (0..2048_u16).filter(|handler| !waiters.contains(handler)).collect();
+        assert_eq!(
+            due.iter().map(|notification| notification.observer.handler).collect::<Vec<_>>(),
+            expected
+        );
+        let still_waiting = world.state.notifications.clone();
+        assert_eq!(
+            still_waiting.iter().map(|notification| notification.observer.handler).collect::<Vec<_>>(),
+            waiters
+        );
+        let after = world.state.notifications.capacity();
+        assert!(after <= waiters.len() * 4, "small remaining queue retained {after} of {before} slots");
+        let buffer = world.state.notifications.as_ptr();
+        for _ in 0..8 {
+            assert!(world.take_due_notifications().is_empty());
+            assert_eq!(world.state.notifications, still_waiting);
+            assert_eq!(world.state.notifications.capacity(), after);
+            assert_eq!(world.state.notifications.as_ptr(), buffer);
+        }
+    });
+}
+
+#[test]
 fn retained_crime_queues_keep_fifo_order_and_storage_while_unsubscribed() {
     let (mut scene, _) = scene_with_a_rat();
     // Keep flags live so the ordinary expiry pruning leaves both queues intact.

@@ -825,23 +825,27 @@ internal sealed partial class CharacterServicesComposition
         await ReserveAbyssalRoomAsync(transition.InstanceId, transition.ContentId, transition.ToLocationId, cancellationToken).ConfigureAwait(false);
         var space = spaceSessions
             ?? throw new InvalidOperationException("Abyssal room transitions require initialized SpaceSessions.");
-        var leader = transition.Recipients.FirstOrDefault(recipient =>
-            recipient.Status is AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected)
-            ?? throw new InvalidDataException($"Abyssal transition {transition.GateMarkerId} has no living participant.");
-        var runBinding = await abyssalRuntime.FindActiveForParticipantAsync(
-            context.Connection, context.Transaction, leader.CharacterId, leader.ShipId, cancellationToken).ConfigureAwait(false);
-        if (runBinding is null) return;
-        if (runBinding.Run.Data.ExitMode != AbyssalExitMode.None ||
-            runBinding.Participant.Status is not (AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected) ||
-            runBinding.Participant.CurrentRoomIndex > transition.ToLocationId) return;
-        if (runBinding.Run.InstanceId != transition.InstanceId ||
-            runBinding.Run.Data.ContentId != transition.ContentId ||
-            runBinding.Participant.CurrentRoomIndex != transition.ToLocationId)
-        {
+        var instance = await foundations.Content.GetForUpdateAsync(context.Connection, context.Transaction,
+            transition.InstanceId, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidDataException("The Abyssal transition run is missing.");
+        var data = instance.Data<AbyssalRunData>() ?? throw new InvalidDataException("The Abyssal transition data is missing.");
+        if (instance.Kind != AbyssalContentRuntime.Kind || data.ContentId != transition.ContentId ||
+            data.SpaceLocationId != transition.SpaceLocationId)
             throw new InvalidDataException($"Abyssal transition {transition.GateMarkerId} disagrees with its persisted run.");
-        }
+        if (instance.State != "active" || data.ExitMode != AbyssalExitMode.None ||
+            data.RunExpiresAtMs is { } deadline && deadline <= foundations.Scheduler.Now ||
+            data.CurrentRoomIndex > transition.ToLocationId) return;
+        if (data.CurrentRoomIndex != transition.ToLocationId)
+            throw new InvalidDataException($"Abyssal transition {transition.GateMarkerId} disagrees with its persisted room.");
+        var recipients = transition.Recipients.Where(recipient =>
+            recipient.Status is AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected &&
+            data.Participants.Any(participant => participant.CharacterId == recipient.CharacterId && participant.ShipId == recipient.ShipId &&
+                participant.Status is AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected &&
+                participant.CurrentRoomIndex == transition.ToLocationId)).ToArray();
+        if (recipients.Length == 0) return;
+        var run = new AbyssalRunState(instance.Id, instance.State, instance.ExpiresMs, data);
         await PrepareAndMaterializeAbyssalRoomAsync(
-            context.Connection, context.Transaction, runBinding.Run, transition.ToLocationId, cancellationToken).ConfigureAwait(false);
+            context.Connection, context.Transaction, run, transition.ToLocationId, cancellationToken).ConfigureAwait(false);
 
         var source = new SimSceneKey(transition.SpaceLocationId, transition.InstanceId, transition.FromLocationId);
         var destination = new SimSceneKey(transition.SpaceLocationId, transition.InstanceId, transition.ToLocationId);
@@ -850,10 +854,10 @@ internal sealed partial class CharacterServicesComposition
         var sourceDungeon = AbyssalDungeonProjection.RoomIds(transition.FromLocationId, sourceRoom);
         var destinationDungeon = AbyssalDungeonProjection.RoomIds(transition.ToLocationId, destinationRoom);
         var entryPosition = await abyssalRoomSpawnReservation.ResolvePrivateSceneOriginAsync(
-            runBinding.Run.Data, cancellationToken).ConfigureAwait(false);
+            data, cancellationToken).ConfigureAwait(false);
         double[] position = [entryPosition.X, entryPosition.Y, entryPosition.Z];
 
-        foreach (var recipient in transition.Recipients)
+        foreach (var recipient in recipients)
         {
             if (recipient.Status is not (AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected))
                 continue;
@@ -876,7 +880,7 @@ internal sealed partial class CharacterServicesComposition
             }
         }
 
-        foreach (var recipient in transition.Recipients)
+        foreach (var recipient in recipients)
         {
             if (recipient.Status is not (AbyssalParticipantStatus.Active or AbyssalParticipantStatus.Disconnected))
                 continue;
@@ -886,7 +890,7 @@ internal sealed partial class CharacterServicesComposition
             if (destinationPose.Found)
                 continue;
 
-            var direction = runBinding.Run.Data.Participants.Single(p => p.CharacterId == recipient.CharacterId).Origin.ShipDirection;
+            var direction = data.Participants.Single(p => p.CharacterId == recipient.CharacterId).Origin.ShipDirection;
             var error = await space.MoveAbyssalParticipantAsync(
                 transition.ContentId, recipient.ShipId, source, destination, position,
                 [direction.X, direction.Y, direction.Z], cancellationToken).ConfigureAwait(false);

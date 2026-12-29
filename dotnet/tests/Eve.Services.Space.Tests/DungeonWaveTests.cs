@@ -1,3 +1,6 @@
+using Eve.Agents;
+using Eve.Host;
+using Eve.Services.Core;
 using Eve.Universe;
 using Eve.Services.Space.Sites;
 using Eve.Content;
@@ -606,6 +609,39 @@ public sealed class DungeonWaveTests
         var second = await rig.Director.StartAsync(Pilot, SystemId, Origin, 2173, missionKey: "9101:77:2");
         Assert.True(second.Started, second.Refusal);
         Assert.NotEqual(first.InstanceId, second.InstanceId);
+    }
+
+    [PgFact]
+    public async Task Fetch_mission_pocket_binding_and_journal_location_survive_restart()
+    {
+        await using var rig = await WaveRig.CreateAsync();
+        var schema = "fetch_mission_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await AgentMissionStore.MigrateAsync(rig.Source, schema);
+            var store = new AgentMissionStore(rig.Source, schema);
+            var start = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+            await store.OfferAsync(Pilot, 77, new AgentMissionContent(9511, 1246, "Mining Step", "mining", false), start, "offer:fetch");
+            await store.AcceptAsync(Pilot, 77, start, "accept:fetch");
+            var mission = (await store.ReadAsync(Pilot, 77))!;
+            var started = await CharacterServicesComposition.StartBoundMissionDungeonAsync(rig.Director, store, mission,
+                SystemId, Origin, 2173, TimeSpan.FromDays(7), CancellationToken.None);
+            Assert.True(started.Started, started.Refusal);
+            await rig.RestartAsync();
+            var restored = (await new AgentMissionStore(rig.Source, schema).ReadAsync(Pilot, 77))!;
+            Assert.Equal(started.InstanceId, restored.DungeonInstanceId);
+            var instance = (await rig.Content.GetAsync(restored.DungeonInstanceId!.Value))!;
+            var data = instance.Data<DungeonInstanceData>()!;
+            Assert.Equal((SystemId, 0d, 0d, 0d), (data.SolarSystemId, data.Origin[0], data.Origin[1], data.Origin[2]));
+            var bookmarks = MissionViews.Bookmarks(Pilot, 77, start.ToFileTime(),
+                new MissionDungeonLocation(data.SolarSystemId, data.Origin[0], data.Origin[1], data.Origin[2]));
+            Assert.Single(bookmarks.Items);
+        }
+        finally
+        {
+            await using var drop = rig.Source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [PgFact]

@@ -209,6 +209,45 @@ public sealed class SiteNpcTests
         Assert.Equal("wormhole drifter", Assert.Single(Of(drifter)).Behavior);
     }
 
+    [PgFact]
+    public async Task Capital_response_restores_only_surviving_ship_ids_after_scene_loss()
+    {
+        var (rig, character, session) = await InSpaceAsync();
+        await using var _ = rig;
+        var host = await SiteHost.CreateAsync(rig);
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        var site = await host.StartCoreCitadelAsync(system);
+        var rules = SiteEscalationRules.Load() with
+        {
+            ShipGroups = [rig.Statics.Type(rig.Space.ShipTypeIdOf(session)!.Value)!.GroupId],
+        };
+        var escalations = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space, rules);
+        escalations.Register(rig.Bus!);
+        await rig.Bus!.PumpAsync();
+        rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 50_000, site.Position[1], site.Position[2]];
+        await escalations.WatchCapitalsAsync();
+        var initial = rig.Sim.Heard.OfType<SimSpawn>().Where(spawn => spawn.Ship.TypeId == 37472).ToArray();
+        Assert.Equal(4, initial.Length);
+        rig.Sim.Say(Destroyed(initial[0], character.ShipId));
+        await WaitForAsync(rig, async () =>
+        {
+            var instance = await host.Content.GetAsync(site.InstanceId);
+            using var data = System.Text.Json.JsonDocument.Parse(instance!.DataJson);
+            return data.RootElement.GetProperty("capitalGuestIds").GetArrayLength() == 3;
+        });
+        var survivors = initial.Skip(1).Select(spawn => spawn.Ship.ShipId).Order().ToArray();
+        Assert.Equal(3, await rig.Space.RemoveAsync(survivors, default));
+        rig.Sim.PositionAnswers[character.ShipId] = [site.Position[0] + 150_000, site.Position[1], site.Position[2]];
+        var reopened = new SiteEscalations(rig.Source, host.Director, host.Content, rig.Space, rules);
+        var before = rig.Sim.Heard.Count;
+        await reopened.WatchCapitalsAsync();
+        await reopened.WatchCapitalsAsync();
+        var restored = rig.Sim.Heard.Skip(before).OfType<SimSpawn>().Where(spawn => spawn.Ship.TypeId == 37472)
+            .Select(spawn => spawn.Ship.ShipId).Order().ToArray();
+        Assert.Equal(survivors, restored);
+        Assert.DoesNotContain(initial[0].Ship.ShipId, restored);
+    }
+
     [Fact]
     public void Every_site_that_escalates_is_known_and_its_ships_leave_their_loot()
     {

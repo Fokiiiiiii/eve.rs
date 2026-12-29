@@ -307,9 +307,15 @@ public sealed class MissionDungeonRuntime(
     public async Task OnQuitAsync(long owner, long agentId, CancellationToken cancellationToken = default)
     {
         var record = await store.ReadAsync(owner, agentId, cancellationToken);
-        if (record is null || record.State != AgentMissionState.Quit) return;
+        if (record is null) return;
+        await OnQuitAsync(record, cancellationToken);
+    }
+
+    public async Task OnQuitAsync(AgentMissionRecord record, CancellationToken cancellationToken = default)
+    {
+        if (record.State != AgentMissionState.Quit) return;
         if (CourierOf(record.Content.MissionId)?.ObjectiveTypeId is not { } cargoType) return;
-        await host.TakeCargoAsync(owner, MissionCourierRules.CargoTag(record), (int)cargoType, cancellationToken);
+        await host.TakeCargoAsync(record.CharacterId, MissionCourierRules.CargoTag(record), (int)cargoType, cancellationToken);
     }
 
     /// <summary>
@@ -364,6 +370,7 @@ public sealed class MissionDungeonRuntime(
                 {
                     await host.GrantObjectiveItemAsync(owner, (int)fetch.TypeId, fetch.Quantity, station, cancellationToken);
                 }
+                await store.ReleaseDungeonAsync(record, instanceId, cancellationToken);
                 return;
             }
             await store.MarkObjectiveCompletedAsync(owner, record.AgentId, now(), $"objective:{instanceId}", cancellationToken, record.AcceptedAt);

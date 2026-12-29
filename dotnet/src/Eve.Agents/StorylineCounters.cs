@@ -105,6 +105,26 @@ public sealed class StorylineCounters(NpgsqlDataSource source, string schema = A
         return false;
     }
 
+    /// <summary>Consumes the due offer for the mission's level once.</summary>
+    public async Task<bool> MarkOneDueOfferAsync(long characterId, long factionId, long level, string acceptanceReference,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var applied = await MarkOneDueOfferAsync(connection, transaction, characterId, factionId, level, acceptanceReference, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return applied;
+    }
+
+    public async Task<bool> MarkOneDueOfferAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long characterId, long factionId, long level, string acceptanceReference, CancellationToken cancellationToken = default)
+    {
+        if (await HasAcceptanceReceiptAsync(connection, transaction, characterId, acceptanceReference, cancellationToken)) return false;
+        var (completed, offered) = await ReadAsync(connection, transaction, characterId, factionId, level, cancellationToken);
+        return PendingOffers(completed, offered) > 0 &&
+            await MarkOfferedOnceAsync(connection, transaction, characterId, factionId, level, acceptanceReference, cancellationToken);
+    }
+
     /// <summary>Whether an acceptance reference has already consumed a storyline offer.</summary>
     public async Task<bool> HasAcceptanceReceiptAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction,

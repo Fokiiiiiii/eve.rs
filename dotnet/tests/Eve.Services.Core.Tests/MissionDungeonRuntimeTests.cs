@@ -127,6 +127,32 @@ public class MissionDungeonRuntimeTests
         []);
 
     [AgentsPgFact]
+    public async Task Clearing_an_epic_delivery_dungeon_without_delivery_does_not_complete_the_objective()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "mdr_" + Guid.NewGuid().ToString("N")[..12];
+        await using var cleanup = new Cleanup(source, schema);
+        await AgentMissionStore.MigrateAsync(source, schema);
+        var store = new AgentMissionStore(source, schema);
+        var mission = JsonDocument.Parse("""
+            {"_key":14128,"name":{"en":"Delivery"},"nameID":1234,"hasStandingRewards":false,
+             "killMission":{"dungeonID":3651,"objectiveQuantity":0,"dropItemInMissionContainer":30783}}
+            """);
+        var catalog = MissionStaticCatalog.FromRows(3405148, [new SdeRow(14128, mission.RootElement.Clone())], []);
+        var host = new FakeHost { Store = store };
+        var runtime = new MissionDungeonRuntime(store, catalog, host,
+            agent => agent == Agent ? new MissionAgentPlace(System, Corporation) : null, () => Start);
+        await store.OfferAsync(Pilot, Agent, new AgentMissionContent(14128, 1234, "Delivery", "", false), Start, "offer:delivery");
+        await store.AcceptAsync(Pilot, Agent, Start, "accept:delivery");
+
+        var accepted = (await store.ReadAsync(Pilot, Agent))!;
+        await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.3651", 77, missionKey: accepted.MissionKey);
+
+        var afterClear = (await store.ReadAsync(Pilot, Agent))!;
+        Assert.False(afterClear.ObjectiveCompleted);
+    }
+
+    [AgentsPgFact]
     public async Task An_accepted_kill_mission_marks_its_objective_at_the_dungeon_and_pays_once_at_agent_turn_in()
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
@@ -860,10 +886,22 @@ public class MissionDungeonRuntimeTests
         await store.OfferAsync(Pilot, Agent, new AgentMissionContent(9511, 1246, "Mining Step", "", false), Start, "offer:m1");
         await store.AcceptAsync(Pilot, Agent, Start, "accept:m1");
 
-        // the site grants no ore: the dungeon's completion changes nothing
+        await using (var connection = await source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            Assert.True(await store.BindDungeonAsync(connection, transaction, (await store.ReadAsync(Pilot, Agent))!, 91, default));
+            await transaction.CommitAsync();
+        }
+        var changes = new List<AgentMissionChange>();
+        store.Committed += changes.Add;
+        // The site grants no ore and releases its completed pocket.
         await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.2457", 91, default);
+        await runtime.OnDungeonOutcomeAsync("completed", Pilot, "dungeon.2457", 91, default);
+        Assert.Single(changes, change => change.Action == "dungeon_moved");
         Assert.Empty(host.Grants);
-        Assert.Equal(AgentMissionState.Accepted, (await store.ReadAsync(Pilot, Agent))!.State);
+        var held = (await store.ReadAsync(Pilot, Agent))!;
+        Assert.Equal(AgentMissionState.Accepted, held.State);
+        Assert.Null(held.DungeonInstanceId);
 
         host.Held[Datacore] = 17999;
         Assert.Null(await runtime.OnMissionTurnInAsync(Pilot, Agent));
@@ -876,7 +914,7 @@ public class MissionDungeonRuntimeTests
     }
 
     [Fact]
-    public void A_basic_mining_agent_offers_the_lowest_mining_mission_of_its_level_that_the_dungeon_can_start()
+    public void A_basic_mining_agent_offers_an_eligible_mining_mission_of_its_level()
     {
         var catalog = MissionStaticCatalog.FromRows(3405148, [new SdeRow(9511, JsonDocument.Parse(BasicMining).RootElement.Clone())], [],
             levels: MissionLevelTags.FromJson(MiningLevel4, "test"));

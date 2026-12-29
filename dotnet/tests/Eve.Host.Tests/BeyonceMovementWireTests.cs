@@ -54,6 +54,33 @@ public partial class HostServerTests
     }
 
     [Fact]
+    public async Task Missing_guard_blocks_capture_until_its_death_is_resolved()
+    {
+        Task<WarpCoordinates?> Outside(long _, CancellationToken token) =>
+            Task.FromResult<WarpCoordinates?>(new WarpCoordinates(7, 40_000, 0, 0));
+        Assert.True(await FwComplexSites.GuardAtPointAsync([10], [0, 0, 0], _ => false, Outside, CancellationToken.None));
+        Assert.True(await FwComplexSites.GuardAtPointAsync([10], [0, 0, 0], _ => true,
+            (_, _) => Task.FromResult<WarpCoordinates?>(null), CancellationToken.None));
+        Assert.False(await FwComplexSites.GuardAtPointAsync([10], [0, 0, 0], _ => true, Outside, CancellationToken.None));
+        Assert.False(await FwComplexSites.GuardAtPointAsync([], [0, 0, 0], _ => false, Outside, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Battlefield_presence_excludes_ineligible_pilots_at_the_capture_point()
+    {
+        var sessions = new[] { new ClientSession { CharacterId = 1 }, new ClientSession { CharacterId = 2 },
+            new ClientSession { CharacterId = 3 } };
+        var sampled = new List<long>();
+        var pilots = await FwComplexSites.BattlefieldPresenceAsync(7, [0, 0, 0], 30_000, sessions,
+            session => session.CharacterId == 1,
+            (session, _) => { sampled.Add(session.CharacterId!.Value); return Task.FromResult<WarpCoordinates?>(new WarpCoordinates(7, 0, 0, 0)); },
+            (id, _) => Task.FromResult(new FwComplexPilot(id, 4)), CancellationToken.None);
+
+        Assert.Equal(1, Assert.Single(pilots).CharacterId);
+        Assert.Equal(new long[] { 1 }, sampled);
+    }
+
+    [Fact]
     public async Task Beyonce_unresolved_warp_subjects_are_refused_through_the_registered_host_wire()
     {
         const long characterId = 90_000_010;

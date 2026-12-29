@@ -777,6 +777,44 @@ public sealed partial class AbyssalHostFlowTests
     }
 
     [PgFact]
+    public async Task Room_transition_moves_survivor_when_first_recipient_dies_before_delivery()
+    {
+        await using var rig = await Rig.Create();
+        const long fleetId = 8201;
+        var run = await rig.CreateRun(mode: AbyssalGameMode.ThreeFrigates, fleetId: fleetId);
+        var leader = Assert.Single(run.Data.Participants);
+        var ally = (await rig.CreateRun(enter: false, shipTypeId: leader.ShipTypeId)).Data;
+        await rig.Transaction(async (c, tx) =>
+        {
+            run = (await rig.Runtime.EnterAsync(c, tx, new AbyssalEnterRequest(run.InstanceId,
+                new AbyssalParticipantAdmission(ally.CreatorCharacterId, ally.CreatorShipId, leader.ShipTypeId, "frigate",
+                    fleetId, leader.Origin)))).State;
+            var hidden = (await rig.Sde.ReadAsync("mapSolarSystems", [run.Data.SpaceLocationId])).Single().Doc;
+            await rig.Characters.SetLocationAsync(c, tx, ally.CreatorCharacterId, run.Data.SpaceLocationId,
+                hidden.GetProperty("constellationID").GetInt32(), hidden.GetProperty("regionID").GetInt32());
+            await rig.Items.MoveAsync(c, tx, ally.CreatorShipId, run.Data.SpaceLocationId, CharacterShips.InSpaceFlag);
+        });
+        await rig.Drain();
+        await rig.Connect(run, characterId: ally.CreatorCharacterId);
+        await rig.Transaction(async (c, tx) =>
+        {
+            foreach (var npc in run.Data.Rooms[0].Entities.Where(entity => entity.Role == AbyssalEntityRole.Npc))
+                run = (await rig.Runtime.NpcDestroyedAsync(c, tx, new AbyssalNpcDestroyedRequest(run.InstanceId, 1, npc.EntityId))).State;
+            var gate = run.Data.Rooms[0].Entities.Single(entity => entity.Role == AbyssalEntityRole.Gate);
+            run = (await rig.Runtime.ActivateRoomGateAsync(c, tx,
+                new AbyssalRoomGateActivationRequest(run.InstanceId, 1, gate.EntityId, ally.CreatorCharacterId))).State;
+            await rig.Runtime.ParticipantDestroyedAsync(c, tx,
+                new AbyssalParticipantDestroyedRequest(run.InstanceId, leader.CharacterId, leader.ShipId, "ship-destroyed"));
+        });
+        await rig.Drain();
+        var transfer = Assert.Single(rig.Simulator.ParticipantMoves, move => move.ShipId == ally.CreatorShipId);
+        Assert.Equal((1, 2), (transfer.Source.RoomIndex, transfer.Destination.RoomIndex));
+        Assert.DoesNotContain(rig.Simulator.ParticipantMoves, move => move.ShipId == leader.ShipId);
+        await rig.Drain();
+        Assert.Single(rig.Simulator.ParticipantMoves, move => move.ShipId == ally.CreatorShipId);
+    }
+
+    [PgFact]
     public async Task Committed_consumption_precedes_trace_publication_when_rpc_and_outbox_race()
     {
         await using var rig = await Rig.Create();
@@ -799,6 +837,33 @@ public sealed partial class AbyssalHostFlowTests
         Assert.Equal(1, rig.Order.Count(value => value == "OnItemChange"));
         Assert.Equal(2, rig.Order.Count(value => value == "TracePublish"));
         Assert.Empty(rig.Problems);
+    }
+
+    [PgFact]
+    public async Task Expired_unentered_participant_is_settled_after_recovery_without_losing_the_origin_ship()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun(persistEntry: false);
+        var participant = Assert.Single(run.Data.Participants);
+        await rig.Drain();
+        Assert.Empty(rig.Simulator.ParticipantMoves);
+
+        rig.Now = run.Data.RunExpiresAtMs!.Value + 1;
+        await rig.Transaction(async (connection, transaction) =>
+            await rig.Runtime.ExpireIfDueAsync(connection, transaction, run.InstanceId));
+        await rig.Recover(run.InstanceId);
+        await rig.Drain();
+
+        var settled = Assert.Single((await rig.State(run.InstanceId)).Participants);
+        Assert.True(settled.ReturnedAtMs is not null || settled.DeathSettlementReceiptAtMs is not null,
+            string.Join(Environment.NewLine, rig.Problems));
+        var character = (await rig.Characters.GetAsync(participant.CharacterId))!;
+        var ship = await rig.Items.GetAsync(participant.ShipId);
+        Assert.Equal(participant.ShipId, character.ShipId);
+        Assert.Equal(participant.Origin.SolarSystemId, character.SolarSystemId);
+        Assert.NotNull(ship);
+        Assert.Equal(participant.CharacterId, ship.OwnerId);
+        Assert.Equal(participant.Origin.SolarSystemId, ship.LocationId);
     }
 
     [PgFact]
@@ -1354,6 +1419,58 @@ public sealed partial class AbyssalHostFlowTests
         Assert.True(openedGate.Object.IsOpen);
         Assert.Equal(closedGate.Object.Direction, openedGate.Object.Direction);
         Assert.Empty(rig.Problems);
+    }
+
+    [PgFact]
+    public async Task Transient_npc_death_write_is_retried_and_opens_the_gate_without_reconnect()
+    {
+        await using var rig = await Rig.Create();
+        var run = await rig.CreateRun();
+        await rig.Materialize(run, 1);
+        var room = run.Data.Rooms.Single(value => value.LocationId == 1);
+        var npcs = room.Entities.Where(value => value.Role == AbyssalEntityRole.Npc).ToArray();
+        Assert.NotEmpty(npcs);
+        var gate = room.Entities.Single(value => value.Role == AbyssalEntityRole.Gate);
+        var persist = typeof(CharacterServicesComposition)
+            .GetMethod("PersistAbyssalNpcDestructionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<AbyssalNpcDestroyedNotice, CancellationToken, ValueTask>>(rig.Host);
+        var retrying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var written = 0;
+        rig.Space.AbyssalNpcDestroyedAsync = async (notice, token) =>
+        {
+            if (notice.EntityId == npcs[0].EntityId)
+            {
+                if (Interlocked.Increment(ref attempts) == 1) throw new TimeoutException("Transient write failure");
+                retrying.TrySetResult();
+                await resume.Task.WaitAsync(token);
+            }
+            await persist(notice, token);
+            if (notice.EntityId == npcs[0].EntityId) committed.TrySetResult();
+            if (Interlocked.Increment(ref written) == npcs.Length) allCommitted.TrySetResult();
+        };
+        for (var index = 0; index < npcs.Length; index++)
+        {
+            var npc = npcs[index];
+            rig.Simulator.Deliver(new SimDestroyed(SpaceSessions.SimNpcSessionBase + (ulong)(index + 1), npc.EntityId, 0,
+                [npc.Position.X, npc.Position.Y, npc.Position.Z], [0, 0, 1], 47.0, 0, null, npc.TypeId, 0));
+            if (index == 0)
+            {
+                await retrying.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(rig.Space.IsDungeonNpcTracked(run.Data.SpaceLocationId, npc.EntityId));
+                resume.TrySetResult();
+                await committed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        await allCommitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var saved = (await rig.State(run.InstanceId)).Rooms[0];
+        Assert.True(saved.Cleared);
+        Assert.Equal(npcs.Select(value => value.EntityId).Order(), saved.DestroyedNpcIds.Order());
+        Assert.Equal(2, attempts);
+        Assert.True(rig.Simulator.SceneObjects.Last(value => value.Object.ItemId == gate.EntityId).Object.IsOpen);
     }
 
     [PgFact]

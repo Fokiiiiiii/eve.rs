@@ -20,9 +20,6 @@ internal sealed class MissionAgentGifts(
     Func<long, long, long> shipInSystem,
     Action<ItemChanged> notify)
 {
-    private const long CareerAgentType = 12;
-    private const int BlueprintCategory = 9;
-
     // The supplies of the epic arc "Visions of Greatness" are crates: a packaged frigate and its loose modules, which the pilot opens as a crate. The client data
     // does not hold the contents; these are the ones recorded by the behaviour reference.
     private static readonly IReadOnlyDictionary<long, (int TypeId, int Quantity)[]> Crates = new Dictionary<long, (int, int)[]>
@@ -53,10 +50,10 @@ internal sealed class MissionAgentGifts(
             if (location <= 0) return null;
         }
 
-        var quantity = Math.Max(1, mission.InitialAgentGiftQuantity);
-        var copy = agent.AgentTypeId == CareerAgentType && type.CategoryId == BlueprintCategory;
-        var item = new NewItem(type.TypeId, change.CharacterId, location, flag, copy ? 1 : quantity, Singleton: copy, BlueprintCopy: copy,
-            BlueprintRuns: copy ? checked((int)quantity) : null,
+        if (MissionGiftRules.Resolve(mission, agent, type.CategoryId) is not { } gift) return null;
+        var copy = gift.BlueprintRuns.HasValue;
+        var item = new NewItem(gift.TypeId, change.CharacterId, location, flag, gift.Quantity, Singleton: copy, BlueprintCopy: copy,
+            BlueprintRuns: gift.BlueprintRuns,
             CustomInfo: Crates.TryGetValue(typeId, out var contents)
                 ? JsonSerializer.Serialize(new { crateLoot = contents.Select(entry => new { typeID = entry.TypeId, quantity = entry.Quantity }) })
                 : null);

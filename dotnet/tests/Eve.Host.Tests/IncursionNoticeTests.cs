@@ -50,6 +50,31 @@ public sealed class IncursionNoticeTests
         Assert.Equal(12, Assert.IsType<PyInt>(NotificationArguments(localPackets.Packets[^1])[0]).Value);
     }
 
+    [Fact]
+    public async Task Global_influence_notifications_only_include_affected_tales_and_not_beacon_changes()
+    {
+        IReadOnlyList<JsonObject> reports = [];
+        var sessions = new CharacterSessions();
+        var notices = new IncursionNotices(sessions, (_, _) => Task.FromResult(reports), _ => { });
+        var outsidePackets = new Sink();
+        var outside = CreateSession(sessions, outsidePackets, 101, 30000145);
+        await notices.OnCharacterEnteredAsync(outside, 101, CancellationToken.None);
+        reports = [
+            JsonNode.Parse("""
+                {"taleID":12,"templateClassID":2,"incursedSystems":[30000142,30000143],"influence":0.5,"lastUpdated":1000,"hasFinalEncounter":false}
+                """)!.AsObject(),
+            JsonNode.Parse("""
+                {"taleID":13,"templateClassID":2,"incursedSystems":[30000144],"influence":0.8,"lastUpdated":1000,"hasFinalEncounter":false}
+                """)!.AsObject(),
+        ];
+        await notices.OnChangedAsync([30000142, 30000143], null, CancellationToken.None);
+        var packet = Assert.Single(outsidePackets.Packets);
+        Assert.Equal("OnInfluenceUpdate", NotificationName(packet));
+        Assert.Equal(12, Assert.IsType<PyInt>(NotificationArguments(packet)[0]).Value);
+        await notices.OnChangedAsync([30000142], null, CancellationToken.None, influenceChanged: false);
+        Assert.Single(outsidePackets.Packets);
+    }
+
     private static ClientSession CreateSession(CharacterSessions sessions, Sink sink, int character, int system)
     {
         var session = new ClientSession(sink);

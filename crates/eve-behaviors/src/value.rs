@@ -86,7 +86,24 @@ impl Value {
     /// A set of these values (duplicates dropped).
     pub fn set(values: impl IntoIterator<Item = Value>) -> Value {
         let mut out: Vec<Value> = Vec::new();
+        let mut sorted_ints = true;
         for v in values {
+            if sorted_ints {
+                match (&v, out.last()) {
+                    (Value::Int(_), None) => {
+                        out.push(v);
+                        continue;
+                    }
+                    (Value::Int(next), Some(Value::Int(last))) if next >= last => {
+                        if next > last {
+                            out.push(v);
+                        }
+                        continue;
+                    }
+                    _ => sorted_ints = false,
+                }
+            }
+            // Mixed kinds or an out-of-order ID use the original Python equality scan.
             if !out.iter().any(|x| x.py_eq(&v)) {
                 out.push(v);
             }
@@ -409,6 +426,71 @@ mod tests {
                 && Value::Int(2).py_ge(&Value::Int(2))
         );
         assert!(Value::Int(5).py_gt(&Value::None));
+    }
+
+    #[test]
+    fn ordered_integer_set_fast_path_matches_python_equality_reference() {
+        fn reference(values: Vec<Value>) -> Value {
+            let mut out: Vec<Value> = Vec::new();
+            for value in values {
+                if !out.iter().any(|old| old.py_eq(&value)) {
+                    out.push(value);
+                }
+            }
+            Value::Set(out)
+        }
+        let mut cases = vec![
+            Vec::new(),
+            (0..512).map(Value::Int).collect(),
+            (0..512).rev().map(Value::Int).collect(),
+            (0..512).map(|id| Value::Int(id / 4)).collect(),
+            vec![Value::Int(2), Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(1)],
+            vec![Value::Int(i64::MIN), Value::Int(i64::MIN), Value::Int(i64::MAX)],
+            vec![
+                Value::Int(9_007_199_254_740_992),
+                Value::Int(9_007_199_254_740_993),
+                Value::Float(9_007_199_254_740_992.0),
+                Value::Bool(false),
+                Value::Int(0),
+            ],
+            vec![Value::Int(1), Value::Bool(true), Value::Int(2), Value::Float(2.0)],
+            vec![Value::Float(f64::NAN), Value::Int(1), Value::Int(2)],
+            vec![
+                Value::List(vec![Value::Int(1)]),
+                Value::List(vec![Value::Bool(true)]),
+                Value::Tuple(vec![Value::Int(1)]),
+                Value::from("text"),
+                Value::from("text"),
+            ],
+        ];
+        let pool = [
+            Value::Int(-1), Value::Int(0), Value::Int(1), Value::Int(2),
+            Value::Float(1.0), Value::Float(1.5), Value::Bool(true), Value::Bool(false),
+            Value::None, Value::from("x"), Value::List(vec![Value::Int(1)]),
+        ];
+        // Deterministic mixed sequences exercise the transition from the integer prefix.
+        for seed in 0..32 {
+            let mut state = seed as usize;
+            let mut values = Vec::new();
+            for _ in 0..64 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                values.push(pool[state % pool.len()].clone());
+            }
+            cases.push(values);
+        }
+        for values in cases {
+            let expected = reference(values.clone());
+            let actual = Value::set(values);
+            let expected = expected.items().unwrap();
+            let actual = actual.items().unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (actual, expected) in actual.iter().zip(expected) {
+                match (actual, expected) {
+                    (Value::Float(a), Value::Float(b)) => assert_eq!(a.to_bits(), b.to_bits()),
+                    _ => assert_eq!(actual, expected),
+                }
+            }
+        }
     }
 
     #[test]

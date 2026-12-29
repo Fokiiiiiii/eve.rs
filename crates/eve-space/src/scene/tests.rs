@@ -1497,6 +1497,22 @@ fn actions_of(out: &Out) -> Vec<(String, Vec<Value>)> {
         .collect()
 }
 
+/// The complete wire arguments of an action, including its first object ID.
+fn full_actions_of(out: &Out) -> Vec<(String, Vec<Value>)> {
+    let Out::Notify { args, .. } = out else { return Vec::new() };
+    let Some(Value::List(actions)) = args.first() else { return Vec::new() };
+    actions
+        .iter()
+        .map(|a| {
+            let Value::Tuple(pair) = a else { panic!("{a:?}") };
+            let Value::Tuple(inner) = &pair[1] else { panic!("{:?}", pair[1]) };
+            let Value::Str(name) = &inner[0] else { panic!("{:?}", inner[0]) };
+            let Value::Tuple(args) = &inner[1] else { panic!("{:?}", inner[1]) };
+            (name.to_string(), args.to_vec())
+        })
+        .collect()
+}
+
 fn set_state_buffer(out: &Out) -> Vec<u8> {
     let Out::Notify { args, .. } = out else { panic!("{out:?}") };
     let Some(Value::List(actions)) = args.first() else { panic!("{out:?}") };
@@ -3213,7 +3229,7 @@ fn a_gate_arrival_is_not_sent_to_destination_observers_until_the_jump_cloak_ends
 
     assert_eq!(arrival.len(), 1);
     assert!(matches!(&arrival[0], Out::Notify { session, .. } if *session == SESSION + 1));
-    assert_eq!(actions_of(&arrival[0]), [("OnClientControllerEvent".to_string(), vec![id(ARRIVAL_GATE), id(spec().ship_id), text("Arrival")])]);
+    assert_eq!(full_actions_of(&arrival[0]), [("OnClientControllerEvent".to_string(), vec![id(ARRIVAL_GATE), id(spec().ship_id), text("Arrival")])]);
     assert!(!destination.pilots[&(SESSION + 1)].sees.contains(&SESSION));
 }
 
@@ -3232,7 +3248,7 @@ fn gate_departure_controller_event_reaches_nearby_bound_observers() {
     let events: Vec<_> = out.iter().filter(|item| action_names(item).contains(&"OnClientControllerEvent".to_string())).collect();
     assert_eq!(events.len(), 1);
     assert!(matches!(events[0], Out::Notify { session, .. } if *session == SESSION + 1));
-    assert_eq!(actions_of(events[0]), [("OnClientControllerEvent".to_string(), vec![id(NEAR_GATE), id(spec().ship_id), text("Departure")])]);
+    assert_eq!(full_actions_of(events[0]), [("OnClientControllerEvent".to_string(), vec![id(NEAR_GATE), id(spec().ship_id), text("Departure")])]);
 }
 
 #[test]
@@ -6413,7 +6429,7 @@ fn wormhole_arrival_effect_reaches_nearby_observers_only_while_the_end_exists() 
     let out = destination.arrive(traveller(), NOON + seconds(6)).unwrap();
     assert_eq!(out.len(), 1);
     assert!(matches!(&out[0], Out::Notify { session, .. } if *session == SESSION + 1));
-    let actions = actions_of(&out[0]);
+    let actions = full_actions_of(&out[0]);
     assert_eq!(actions[0].0, "OnSpecialFX");
     assert_eq!(actions[0].1[0], id(FAR_END));
     assert_eq!(actions[0].1[5], text("effects.WormholeActivity"));

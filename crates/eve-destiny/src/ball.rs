@@ -695,11 +695,45 @@ pub fn encode_entity_ball(entity: &BallEntity) -> Result<Vec<u8>, BallError> {
     if entity.is_free_ball() { encode_free_ball(entity) } else { encode_rigid_ball(entity) }
 }
 
+/// Append one entity's wire bytes, leaving the existing prefix intact on error.
+pub fn encode_entity_ball_into(entity: &BallEntity, bytes: &mut Vec<u8>) -> Result<(), BallError> {
+    let start = bytes.len();
+    let mut out = Writer(std::mem::take(bytes));
+    let result = if entity.is_free_ball() {
+        let ball_mode = entity.free_ball_mode();
+        // Reserve the 100-byte common header plus the mode-specific fields,
+        // rather than growing for each primitive.
+        let extra = match ball_mode {
+            mode::GOTO => 24,
+            mode::FOLLOW | mode::ORBIT => 12,
+            mode::FORMATION => 16,
+            mode::MISSILE => 48,
+            mode::WARP => 52,
+            mode::MUSHROOM => 24,
+            mode::TROLL => 4,
+            _ => 0,
+        };
+        out.0.reserve(100 + extra);
+        encode_free_ball_into(entity, ball_mode, &mut out)
+    } else {
+        encode_rigid_ball_into(entity, &mut out)
+    };
+    if result.is_err() {
+        out.0.truncate(start);
+    }
+    *bytes = out.0;
+    result
+}
+
 /// `encodeFreeBall`.
 pub fn encode_free_ball(entity: &BallEntity) -> Result<Vec<u8>, BallError> {
     let mut out = Writer(Vec::with_capacity(160));
-    let ball_mode = entity.free_ball_mode();
+    encode_free_ball_into(entity, entity.free_ball_mode(), &mut out)?;
+    Ok(out.0)
+}
 
+#[inline]
+fn encode_free_ball_into(entity: &BallEntity, ball_mode: u8, out: &mut Writer) -> Result<(), BallError> {
     out.i64(entity.item_id.required("Destiny ball itemID")?);
     out.u8(f64::from(ball_mode));
     out.f32(entity.radius);
@@ -758,7 +792,7 @@ pub fn encode_free_ball(entity: &BallEntity) -> Result<Vec<u8>, BallError> {
         mode::TROLL => out.i32(entity.effect_stamp, "effect stamp")?,
         _ => {}
     }
-    Ok(out.0)
+    Ok(())
 }
 
 /// `resolveOptionalInt32`: -1 when absent, an int32 identity otherwise.
@@ -773,8 +807,16 @@ fn optional_int32(id: IdRef, what: &'static str) -> Result<f64, BallError> {
 /// `encodeRigidBall`.
 pub fn encode_rigid_ball(entity: &BallEntity) -> Result<Vec<u8>, BallError> {
     let mut out = Writer(Vec::with_capacity(64));
+    encode_rigid_ball_into(entity, &mut out)?;
+    Ok(out.0)
+}
+
+#[inline]
+fn encode_rigid_ball_into(entity: &BallEntity, out: &mut Writer) -> Result<(), BallError> {
     let ball_mode = entity.configured_mode(mode::RIGID);
     let tail = static_tail(entity, ball_mode)?;
+    // The rigid header is 38 bytes, followed by the already-resolved tail.
+    out.0.reserve(38 + tail.len());
 
     out.i64(entity.item_id.required("Destiny ball itemID")?);
     out.u8(f64::from(ball_mode));
@@ -782,7 +824,7 @@ pub fn encode_rigid_ball(entity: &BallEntity) -> Result<Vec<u8>, BallError> {
     out.vec3(entity.position);
     out.u8(f64::from(static_flags(entity)));
     out.0.extend_from_slice(&tail);
-    Ok(out.0)
+    Ok(())
 }
 
 // ─── Static (rigid) balls (staticBallTail.js) ───────────────────────────────

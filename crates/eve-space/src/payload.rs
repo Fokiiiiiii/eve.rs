@@ -1,5 +1,5 @@
 //! The destiny stream's payloads: the state buffer, `AddBalls2`, `SetState`, and the actions a command is answered with.
-use eve_destiny::{BallEntity, BallError, encode_entity_ball};
+use eve_destiny::{BallEntity, BallError, encode_entity_ball_into};
 use eve_marshal::Value;
 
 use crate::health::DamageState;
@@ -26,10 +26,11 @@ pub fn damage_state(state: &DamageState, now: i64) -> Value {
 pub(crate) const STATION_SHIELD_TAU_MS: f64 = 110_000.0;
 
 fn state_buffer(kind: u8, stamp: u32, balls: &[BallEntity]) -> Result<Value, BallError> {
-    let mut bytes = vec![kind];
+    let mut bytes = Vec::with_capacity(5);
+    bytes.push(kind);
     bytes.extend_from_slice(&stamp.to_le_bytes());
     for ball in balls {
-        bytes.extend_from_slice(&encode_entity_ball(ball)?);
+        encode_entity_ball_into(ball, &mut bytes)?;
     }
     Ok(Value::Buffer(bytes.into()))
 }

@@ -1224,7 +1224,7 @@ pub struct Scene {
     /// Which wreck a ship of some type leaves (`crate::wreck_types`), when the static data is there to say.
     pub(crate) wreck_catalog: Option<Arc<crate::wreck_types::WreckCatalog>>,
     /// SDE capital-size by type ID for live transport-field participants.
-    pub(crate) field_capital_size_by_type: Option<Arc<HashMap<i32, bool>>>,
+    pub(crate) field_capital_size_by_type: Option<Arc<crate::world::CapitalSizes>>,
     pub(crate) incursion_penalty: f64,
     pub(crate) profiles: Arc<crate::world::SimulationProfiles>,
     /// The sessions whose ship was destroyed and have no other yet (the host gives them a capsule with `respawn`): what they had bound and seen.
@@ -1500,7 +1500,7 @@ impl Scene {
         self.wreck_catalog = Some(catalog);
     }
 
-    pub(crate) fn set_field_capital_size_by_type(&mut self, types: Arc<HashMap<i32, bool>>) {
+    pub(crate) fn set_field_capital_size_by_type(&mut self, types: Arc<crate::world::CapitalSizes>) {
         self.field_capital_size_by_type = Some(types);
     }
 

@@ -3008,9 +3008,9 @@ fn jump_field_selects_at_spool_end_and_accounts_for_capitals_separately() {
     for (capital, capitals, carried) in [(false, 0, true), (true, 0, false), (true, 1, true)] {
         let (mut scene, t) = reaching(2_000.0);
         let ship_type = scene.pilots[&B].ship.spec.type_id;
-        scene.set_field_capital_size_by_type(Arc::new(std::collections::HashMap::from([(
-            ship_type, capital,
-        )])));
+        scene.set_field_capital_size_by_type(Arc::new(crate::world::CapitalSizes::from_flags(
+            std::collections::HashMap::from([(ship_type, capital)]),
+        )));
         let mut drive = micro_jump_drive();
         let Some(Action::MicroJumpDrive { field, .. }) = &mut drive.action else { unreachable!() };
         *field = Some(JumpField { radius: 6000.0, ships: 1, capitals, scram_ms: 5000 });

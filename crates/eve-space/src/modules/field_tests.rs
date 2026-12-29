@@ -152,8 +152,9 @@ fn structure_candidate_request(out: &[Out]) -> (u64, i64, u64, u32, Vec<i64>) {
 #[test]
 fn published_ship_hog_recomputes_moved_and_held_ships_each_pulse() {
     let (mut scene, now, origin, b_id, c_id) = scene_with_three_ships();
-    scene
-        .set_field_capital_size_by_type(Arc::new(HashMap::from([(RIFTER_TYPE, false), (AVATAR_TYPE, true)])));
+    scene.set_field_capital_size_by_type(Arc::new(crate::world::CapitalSizes::from_flags(
+        HashMap::from([(RIFTER_TYPE, false), (AVATAR_TYPE, true)]),
+    )));
     let effect = field_effect(PUBLIC_HOG_TYPE, 2, Vec::new(), Vec::new());
 
     let activation = scene.activate(A, effect, now);

@@ -9,6 +9,9 @@ use crate::names;
 use crate::sde::{Sde, SdeError, english, f, i};
 use crate::security;
 
+mod capital_sizes;
+pub(crate) use capital_sizes::CapitalSizes;
+
 /// What kind of body a ball stands for. The kind decides its flags and how it is named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyKind {
@@ -207,7 +210,7 @@ struct SystemInfo {
 /// The tables every system is built from, read once.
 pub struct World {
     systems: HashMap<i64, Arc<SolarSystem>>,
-    field_capital_size_by_type: Arc<HashMap<i32, bool>>,
+    field_capital_size_by_type: Arc<CapitalSizes>,
     pub(crate) profiles: Arc<SimulationProfiles>,
     wrecks: Arc<crate::wreck_types::WreckCatalog>,
 }
@@ -257,10 +260,9 @@ impl World {
             }
         })?;
         drop(group_names);
-        let mut field_capital_size_by_type: HashMap<i32, bool> = types
-            .keys()
-            .filter_map(|type_id| i32::try_from(*type_id).ok().map(|type_id| (type_id, false)))
-            .collect();
+        let mut field_capital_size_by_type = CapitalSizes::from_type_ids(
+            types.keys().filter_map(|type_id| i32::try_from(*type_id).ok()),
+        );
         // Filter on the integer token's digits only; the JSON check below verifies the field and value.
         let mut profiles = SimulationProfiles::default();
         let effects = crate::npc::electronic::bindings(&sde)?;
@@ -322,9 +324,8 @@ impl World {
                     });
                 if is_capital_size
                     && let Ok(type_id) = i32::try_from(key)
-                    && let Some(is_capital_size) = field_capital_size_by_type.get_mut(&type_id)
                 {
-                    *is_capital_size = true;
+                    field_capital_size_by_type.mark_capital(type_id);
                 }
             },
         )?;
@@ -386,7 +387,7 @@ impl World {
         Arc::clone(&self.wrecks)
     }
 
-    pub(crate) fn field_capital_size_by_type(&self) -> Arc<HashMap<i32, bool>> {
+    pub(crate) fn field_capital_size_by_type(&self) -> Arc<CapitalSizes> {
         Arc::clone(&self.field_capital_size_by_type)
     }
 
@@ -759,12 +760,15 @@ mod tests {
 {"_key":12,"dogmaAttributes":[{"attributeID":17850,"value":1},{"attributeID":1785,"value":0}]}"#,
         );
         let sizes = world.field_capital_size_by_type();
-        assert_eq!((sizes[&10], sizes[&11], sizes[&12]), (true, true, false));
+        assert_eq!(
+            (sizes.get(&10), sizes.get(&11), sizes.get(&12)),
+            (Some(&true), Some(&true), Some(&false))
+        );
     }
 
     fn world_with(systems: &[(i64, &str)]) -> World {
         World {
-            field_capital_size_by_type: Arc::new(HashMap::new()),
+            field_capital_size_by_type: Arc::new(CapitalSizes::default()),
             profiles: Default::default(),
             systems: systems
                 .iter()

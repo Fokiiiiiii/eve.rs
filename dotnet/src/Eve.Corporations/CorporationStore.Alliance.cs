@@ -786,7 +786,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
     {
         if (_events is not null && previous != current)
             await _events.PublishAsync(connection, transaction, AllianceCapitalChangedTopic,
-                new AllianceCapitalChanged(alliance, previous, current), token);
+                new AllianceCapitalChanged(alliance, previous, current), cancellationToken: token);
     }
 
     private static async Task<bool> SolarSystemExistsAsync(

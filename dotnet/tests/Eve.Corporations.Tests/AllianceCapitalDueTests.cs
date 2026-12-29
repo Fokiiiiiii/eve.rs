@@ -207,8 +207,13 @@ public sealed class AllianceCapitalDueTests
             await bus.PumpAsync();
             Assert.Equal(5, changes.Count);
             _ = await Reserve(systemB);
-            var ownershipAfterLoss = new CorporationStore.AllianceCapitalOwnership(new HashSet<long> { systemA, systemC }, new HashSet<long> { systemA, systemC });
-            Assert.Equal(((long?)systemC, null, 0L), await store.AllianceCapitalSystemAsync(allianceId, ownership: ownershipAfterLoss));
+            sov = Snapshot(allianceId, systemA, systemC);
+            var registry = (Eve.Services.IService)new AllianceRegistryService(store, rig.Characters, () => rig.Now,
+                readSovSnapshot: (_, _) => Task.FromResult<AllianceSovSnapshot?>(sov));
+            var session = new Eve.Services.ClientSession { SessionId = actor };
+            session.Set("charid", new Eve.Marshal.PyInt(actor));
+            await registry.CallAsync(new Eve.Services.ServiceCall { Session = session, Method = "GetCapitalSystemInfo", Args = [] });
+            Assert.Equal(((long?)systemC, null, 0L), await ReadPersistedAsync());
             Assert.Empty(await scheduler.ListAsync(AllianceCapitalDueWorker.JobKind, "pending"));
             await bus.PumpAsync();
             Assert.Equal(5, changes.Count);

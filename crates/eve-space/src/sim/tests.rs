@@ -3383,6 +3383,58 @@ fn a_session_that_lost_its_ship_keeps_its_ballpark_and_is_given_a_capsule_by_the
 }
 
 #[test]
+fn stored_departure_and_boarding_a_launched_hull_leave_one_live_ball() {
+    for bound in [false, true] {
+        let mut sim = undocked();
+        if bound {
+            sim.handle(Message::Bind { session_id: SESSION }, NOON).unwrap();
+        }
+        let key = SceneKey::solar_system(SYSTEM);
+        let launched_id = crate::brains::rat_tests::RAT_SHIP;
+        let live_position = [23_100.0, 700.0, 300.0];
+        let mut request = spawn(90, SYSTEM, launched_id, live_position);
+        let Message::Spawn(launch) = &mut request else { unreachable!() };
+        launch.identity.hull = true;
+        launch.ship.category_id = spec().category_id;
+        launch.ship.owner_id = spec().owner_id;
+        let spawned = sim.handle(request.clone(), NOON + SECOND).unwrap();
+        assert!(matches!(spawned.last(), Some(Message::SpawnReply { outcome: Ok(_), .. })));
+        let restored = sim.handle(request, NOON + SECOND).unwrap();
+        assert_eq!(spawned.last(), restored.last());
+        assert_eq!(sim.scenes[&key].pilots.len(), 2);
+        let before = sim.scenes[&key].session_of(launched_id).unwrap();
+
+        let departures =
+            sim.handle(Message::Leave { session_id: SESSION, why: 6 }, NOON + 2 * SECOND).unwrap();
+        assert_eq!(sim.scenes[&key].pilots.len(), 1);
+        assert!(sim.scenes[&key].session_of(spec().ship_id).is_none());
+        assert_eq!(names(&departures).iter().any(|name| name == "DoDestinyUpdate"), bound);
+
+        let mut next = spec();
+        next.ship_id = launched_id;
+        let boarded = sim
+            .handle(
+                Message::Respawn {
+                    session_id: SESSION,
+                    ship: Box::new(next),
+                    position: [0.0; 3],
+                    direction: [1.0, 0.0, 0.0],
+                },
+                NOON + 3 * SECOND,
+            )
+            .unwrap();
+        assert_eq!(boarded.last(), Some(&Message::EnterReply { session_id: SESSION, outcome: Ok(()) }));
+        let scene = &sim.scenes[&key];
+        assert_eq!(scene.pilots.len(), 1);
+        assert!(!scene.contains(before));
+        assert_eq!(scene.session_of(launched_id), Some(SESSION));
+        assert_eq!(scene.pilots[&SESSION].ship.position, Vec3::new(23_100.0, 700.0, 300.0));
+        assert!(scene.pilots[&SESSION].ship.npc.is_none());
+        assert_eq!(scene.is_bound(SESSION), bound);
+    }
+}
+
+#[test]
 fn a_capsule_is_refused_to_a_session_that_did_not_lose_its_ship_and_one_that_left_loses_the_scene() {
     let mut sim = undocked();
     let refused = sim

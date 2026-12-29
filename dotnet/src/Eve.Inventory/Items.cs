@@ -23,6 +23,10 @@ public static class ItemFlags
     public const int AssetSafety = 36;
     public const int CorpDeliveries = 62;
     public const int Locked = 63;
+    /// <summary>Personal deliveries at a structure (the client's flagDeliveries).</summary>
+    public const int StructureDeliveries = 173;
+
+    /// <summary>Corporation project deliveries (the client's flagCorpGoalDeliveries).</summary>
     public const int Deliveries = 184;
     public const int CapsuleerDeliveries = 187;
 
@@ -64,6 +68,10 @@ public sealed record Item(long Id, int TypeId, long OwnerId, long LocationId, in
 
     public RunSpaceItemProvenance? RunSpaceProvenance { get; init; }
 }
+
+/// <summary>Authorizes a locked division item at its current office and returns the office ID shown by the client.</summary>
+public delegate Task<long?> CorporationOfficeTake(NpgsqlConnection connection, NpgsqlTransaction transaction, long actorId,
+    long dockedLocation, long requestedLocation, Item item, CancellationToken token);
 
 public sealed record ItemMergeResult(Item SourceBefore, Item DestinationBefore, Item DestinationAfter, Item? SourceAfter);
 

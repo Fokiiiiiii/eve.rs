@@ -1273,10 +1273,14 @@ impl Sim {
                     3 => Departure::Ejected,
                     4 => Departure::Boarded,
                     5 => Departure::CombatLogoff,
+                    6 => Departure::Stored,
                     _ => Departure::Boarded,
                 };
-                let preserve_client_ballpark = matches!(why, Departure::Ejected | Departure::Boarded)
-                    && self.scene_of(session_id).is_some_and(|scene| scene.is_bound(session_id));
+                let preserve_client_ballpark = self.scene_of(session_id).is_some_and(|scene| {
+                    why == Departure::Stored
+                        || (matches!(why, Departure::Ejected | Departure::Boarded)
+                            && scene.is_bound(session_id))
+                });
                 let mut told = match self.scene_of(session_id) {
                     Some(scene) => scene.leave(session_id, why, now).unwrap_or_default(),
                     None => Vec::new(),

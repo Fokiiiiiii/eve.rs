@@ -1338,6 +1338,22 @@ impl Sim {
                 scene_key.location_id, scene_key.instance_id, scene_key.room_index
             )))];
         };
+        // Restoring a launched hull can repeat after a host restart while the simulation still has its ball.
+        if !abyssal_scene
+            && identity.hull
+            && behavior.is_empty()
+            && let Some(session) = scene.session_of(ship_id)
+        {
+            let existing = &scene.pilots[&session].ship;
+            let same_hull = existing.npc.as_ref().is_some_and(|npc| npc.hull)
+                && existing.spec.type_id == type_id
+                && existing.spec.owner_id == owner_id;
+            return vec![reply(if same_hull {
+                Ok(session)
+            } else {
+                Err("LAUNCHED_HULL_ID_IN_USE".to_string())
+            })];
+        }
         // A weather change must preserve the existing brain, damage, position and locks.
         if behavior == "homefront weather" && !abyssal_scene {
             let Some(session) = scene.session_of(ship_id).filter(|id| is_npc_session(*id)) else {

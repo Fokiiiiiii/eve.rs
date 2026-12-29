@@ -24,7 +24,6 @@ public sealed partial class PlanetMgrService
 
     public async ValueTask<bool> IsOfficeAsync(long officeId, CancellationToken cancellationToken)
     {
-        if (Customs.PlanetOf(officeId) is null) return false;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var command = new NpgsqlCommand($"SELECT count(*) FROM {inventorySchema}.items WHERE id = $1 AND type_id = $2", connection)
         {
@@ -45,14 +44,20 @@ public sealed partial class PlanetMgrService
     }
 
     /// <summary>The planet's customs office item, created on first use (its id is the planet's office id).</summary>
-    private async Task<long?> EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
+    private async Task<Item?> EnsureOfficeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long planetId, long solarSystemId, CancellationToken cancellationToken)
     {
         await LockOrbitalAssignmentAsync(connection, transaction, planetId, cancellationToken);
+        if (await ReadOrbitalSiteAsync(connection, transaction, planetId, byPlanet: true, cancellationToken) is { } site)
+        {
+            if (site.Destroyed) return null;
+            var orbital = await items.LockAndGetAsync(connection, transaction, site.ItemId, cancellationToken);
+            return orbital is { TypeId: Customs.OfficeTypeId } && orbital.LocationId == solarSystemId ? orbital : null;
+        }
         await using var command = new NpgsqlCommand($"""
             INSERT INTO {inventorySchema}.items (id, type_id, owner_id, location_id, flag, quantity, singleton, custom_name, blueprint_copy, blueprint_locked,
                 blueprint_runs, material_efficiency, time_efficiency, custom_info)
             OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, 0, 1, true, NULL, false, false, NULL, 0, 0, NULL)
-            ON CONFLICT (id) DO UPDATE SET type_id = EXCLUDED.type_id WHERE items.type_id <> EXCLUDED.type_id
+            ON CONFLICT (id) DO NOTHING
             """, connection, transaction)
         {
             Parameters =
@@ -76,25 +81,8 @@ public sealed partial class PlanetMgrService
         {
             Parameters = { new() { Value = Customs.OfficeId(planetId) }, new() { Value = Customs.OfficeTypeId } },
         };
-        return await state.ExecuteScalarAsync(cancellationToken) is long owner ? owner : null;
-    }
-
-    /// <summary>
-    /// Puts a planet's customs office in space: the simulation's ball of it, an orbital of the planet, at <see cref="Customs.OfficePosition"/>. The
-    /// simulation keeps a ball that is in space as it is, so this may be called again. Nothing is put without a simulation.
-    /// </summary>
-    private void PlaceOffice(long planetId, PlanetBody body, long ownerId)
-    {
-        if (simulation is null)
-        {
-            Console.Error.WriteLine($"eve-host: the customs office of planet {planetId} is not put in space: no simulation");
-            return;
-        }
-        simulation.PlaceStructure(new SimPlaceStructure(Customs.OfficeId(planetId), (int)body.SolarSystemId, "Customs Office", Customs.OfficeTypeId, Customs.OfficeGroupId,
-            Customs.OfficePosition(body), Customs.OfficeRadius, ownerId, 0, 0,
-            // no hit points and no resonances of its own (twelve values: four kinds in each of the three layers, all one)
-            new SimStructureHealth(0, 0, 0, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 0, [0, 0, 0], [0, 0, 0]),
-            new SimStructureStatus(StructureState.ShieldVulnerable, UpkeepState.FullPower, null, null, null), planetId));
+        return await state.ExecuteScalarAsync(cancellationToken) is long
+            ? await items.LockAndGetAsync(connection, transaction, Customs.OfficeId(planetId), cancellationToken) : null;
     }
 
     /// <summary>
@@ -106,30 +94,30 @@ public sealed partial class PlanetMgrService
     {
         try
         {
-            var offices = new List<(long PlanetId, long OwnerId)>();
+            var offices = new List<long>();
             await using (var connection = await source.OpenConnectionAsync(cancellationToken))
-            await using (var command = new NpgsqlCommand($"SELECT id, owner_id FROM {inventorySchema}.items WHERE type_id = $1 AND ($2::bigint IS NULL OR location_id = $2)", connection)
+            await using (var command = new NpgsqlCommand($"SELECT id FROM {inventorySchema}.items WHERE type_id = ANY($1) AND flag = 0 AND ($2::bigint IS NULL OR location_id = $2)", connection)
             {
                 Parameters =
                 {
-                    new() { Value = Customs.OfficeTypeId },
+                    new() { Value = new[] { Customs.OfficeTypeId, CustomsOfficeGantryTypeId } },
                     new() { Value = (object?)solarSystemId ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint },
                 },
             })
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 while (await reader.ReadAsync(cancellationToken))
-                    if (Customs.PlanetOf(reader.GetInt64(0)) is { } planetId) offices.Add((planetId, reader.GetInt64(1)));
+                    offices.Add(reader.GetInt64(0));
             }
-            foreach (var (planetId, ownerId) in offices)
+            foreach (var officeId in offices)
             {
                 try
                 {
-                    PlaceOffice(planetId, await BodyAsync(planetId, cancellationToken), ownerId);
+                    await RestoreCustomsOrbitalAsync(officeId, cancellationToken);
                 }
                 catch (Exception error)
                 {
-                    Console.Error.WriteLine($"eve-host: the customs office of planet {planetId} was not put in space: {error.Message}");
+                    Console.Error.WriteLine($"eve-host: the customs orbital {officeId} was not put in space: {error.Message}");
                 }
             }
         }
@@ -142,15 +130,16 @@ public sealed partial class PlanetMgrService
     /// <summary>The office rate the character gets at this planet (creating the office if it does not exist yet); null when the planet has none.</summary>
     public async Task<double?> TaxRateAsync(long officeId, long characterId, CancellationToken cancellationToken)
 {
-    if (Customs.PlanetOf(officeId) is not { } planetId) return null;
+    if (await OfficePlanetAsync(officeId, cancellationToken) is not { } planetId) return null;
     var body = await BodyAsync(planetId, cancellationToken);
     await using var connection = await source.OpenConnectionAsync(cancellationToken);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-    var ownerId = await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
-    if (ownerId is null) return null;
+    var office = await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken);
+    if (office is null || office.Id != officeId) return null;
+    var ownerId = office.OwnerId;
     var skill = await skills.LevelAsync(connection, transaction, characterId, Customs.CustomsCodeExpertise, cancellationToken);
     var security = await PlanetCatalogLoader.SecurityAsync(connection, transaction, body.SolarSystemId, cancellationToken);
-    var policy = await CustomsPolicyAsync(connection, transaction, officeId, ownerId.Value, cancellationToken);
+    var policy = await CustomsPolicyAsync(connection, transaction, officeId, ownerId, cancellationToken);
     var ownerRate = await OwnerTaxRateAsync(connection, transaction, policy, characterId, cancellationToken);
     await transaction.CommitAsync(cancellationToken);
     if (ownerRate is null) return null;
@@ -178,7 +167,7 @@ public sealed partial class PlanetMgrService
     IReadOnlyDictionary<int, long> exports, double taxRate, CancellationToken cancellationToken)
 {
     var owner = session.CharacterId ?? throw MachoErrors.ThrowUserError("CustomsOfficeAccessDenied");
-    var planetId = Customs.PlanetOf(officeId) ?? throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
+    var planetId = await OfficePlanetAsync(officeId, cancellationToken) ?? throw MachoErrors.ThrowUserError("CustomsOfficeNotFound");
     var nowUnixMs = nowMs();
     var now = Py.FileTimeFromUnixMs(nowUnixMs);
     var body = await BodyAsync(planetId, cancellationToken);
@@ -261,6 +250,8 @@ public sealed partial class PlanetMgrService
         if (session.CharacterId is not { } owner || session.GetInt("shipid") is not { } shipId) return 0;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (await items.LockAndGetAsync(connection, transaction, officeId, cancellationToken) is not { TypeId: Customs.OfficeTypeId })
+            return 0;
         var item = await items.LockAndGetAsync(connection, transaction, itemId, cancellationToken);
         // only out of a hold: a fitted module or a rig leaves the ship by being unfitted
         if (item is null || item.OwnerId != owner || item.LocationId != shipId || !CharacterShips.IsShipHoldFlag(item.Flag) || quantity <= 0 || quantity > item.Quantity)

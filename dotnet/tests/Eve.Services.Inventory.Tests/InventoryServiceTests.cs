@@ -55,7 +55,8 @@ internal sealed class Rig : IAsyncDisposable
         CorporationHangarAccess? corporationHangarAccess,
         Func<Eve.Services.ClientSession, long, CancellationToken, ValueTask<ControlledStructureInventory?>>? controlledStructureInventory,
         Func<long, CancellationToken, ValueTask<DockableAssetLocation?>>? dockableAssetLocation,
-        Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess)
+        Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess,
+        Func<long, long, CancellationToken, ValueTask<NpcCorporationOffice?>>? readOffice)
     {
         Source = source;
         Statics = statics;
@@ -69,6 +70,7 @@ internal sealed class Rig : IAsyncDisposable
             controlledStructureInventory: controlledStructureInventory,
             dockableAssetLocation: dockableAssetLocation,
             capsuleerDeliveriesAccess: capsuleerDeliveriesAccess,
+            readNpcCorporationOffice: readOffice,
             crystalDamage: async (itemIds, token) => (await Items.GetManyAsync(itemIds, token))
                 .ToDictionary(item => item.Id, Eve.Ships.CrystalDamageState.DamageOf))
         {
@@ -103,13 +105,14 @@ internal sealed class Rig : IAsyncDisposable
         int characterTypeId = 1,
         Func<Eve.Services.ClientSession, long, CancellationToken, ValueTask<ControlledStructureInventory?>>? controlledStructureInventory = null,
         Func<long, CancellationToken, ValueTask<DockableAssetLocation?>>? dockableAssetLocation = null,
-        Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess = null)
+        Func<long, long, CancellationToken, ValueTask<bool>>? capsuleerDeliveriesAccess = null,
+        Func<long, long, CancellationToken, ValueTask<NpcCorporationOffice?>>? readOffice = null)
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Url!));
         var sde = new SdeReader(source);
         Assert.True(await sde.BuildAsync() is not null, "no SDE is loaded: run `cargo run -p eve-sde -- ensure --pg $EVE_PG_URL`");
         var rig = new Rig(source, await DogmaStatic.LoadAsync(sde), corporationHangarAccess,
-            controlledStructureInventory, dockableAssetLocation, capsuleerDeliveriesAccess);
+            controlledStructureInventory, dockableAssetLocation, capsuleerDeliveriesAccess, readOffice);
         await PgItemStore.MigrateAsync(source, rig._schema);
         await PgCharacterStore.MigrateAsync(source, rig._schema + "c");
         await PgSkillStore.MigrateAsync(source, rig._schema + "s");

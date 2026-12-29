@@ -270,6 +270,88 @@ public class InventoryRpcFixTests
     }
 
     [PgFact]
+    public async Task MultiMerge_rejects_a_full_hold_and_a_batch_that_exceeds_its_remaining_room()
+    {
+        await using var rig = await Rig.CreateAsync();
+        // SDE type 588 holds 120 m3 and Tritanium takes 0.01 m3 per unit.
+        const long capacityUnits = 12_000;
+        var ship = await rig.AddAsync(588, Rig.Character, Rig.Station, singleton: true);
+        var destination = await rig.AddAsync(Rig.Tritanium, Rig.Character, ship,
+            flag: CharacterShips.CargoFlag, quantity: capacityUnits - 3);
+        var first = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 5);
+        var second = await rig.AddAsync(Rig.Tritanium, Rig.Character, Rig.Station, quantity: 5);
+        var sink = new Sink();
+        var session = Session(sink);
+        var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(ship)));
+        Task<PyValue> Merge(params (long Id, long Quantity)[] moves) => Call(rig, session, "MultiMerge", bound,
+            [new PyList(moves.Select(move => (PyValue)Py.Tuple(InventoryWire.Id(move.Id),
+                InventoryWire.Id(destination), new PyLong(move.Quantity))).ToArray()), InventoryWire.Id(Rig.Station)]);
+
+        var crowded = await Assert.ThrowsAsync<MachoWrappedException>(() => Merge((first, 2), (second, 2)));
+        Assert.Equal("NotEnoughCargoSpace", crowded.Error.UserErrorMessage);
+        Assert.Equal(capacityUnits - 3, (await rig.Items.GetAsync(destination))!.Quantity);
+        Assert.Equal(5, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Equal(5, (await rig.Items.GetAsync(second))!.Quantity);
+        Assert.DoesNotContain(sink.Packets, packet => Named(packet, "OnItemChange"));
+
+        Assert.Equal(PyBool.True, await Merge((first, 2), (second, 1)));
+        Assert.Equal(capacityUnits, (await rig.Items.GetAsync(destination))!.Quantity);
+        Assert.Equal(3, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Equal(4, (await rig.Items.GetAsync(second))!.Quantity);
+        Assert.Equal("NotEnoughCargoSpace", (await Assert.ThrowsAsync<MachoWrappedException>(
+            () => Merge((first, 1)))).Error.UserErrorMessage);
+        Assert.Equal(capacityUnits, (await rig.Items.GetAsync(destination))!.Quantity);
+    }
+
+    [PgFact]
+    public async Task Corporation_office_stack_calls_cover_legacy_roots_and_project_the_displayed_location()
+    {
+        const long officeId = 61_000_041, folderId = 62_000_041;
+        const int division = ItemFlags.CorpSAG1;
+        var office = new NpcCorporationOffice(officeId, folderId, Rig.Corporation, Rig.Station);
+        var allowTake = false;
+        await using var rig = await Rig.CreateAsync(
+            corporationHangarAccess: (_, corporation, station, flag, operation, _) =>
+                ValueTask.FromResult(corporation == office.CorporationId && station == office.StationId && flag == division &&
+                    (operation != CorporationHangarOperation.Take || allowTake)),
+            readOffice: (corporation, station, _) => ValueTask.FromResult<NpcCorporationOffice?>(
+                corporation == office.CorporationId && station == office.StationId ? office : null));
+        var stationStack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, Rig.Station, division, 5);
+        var officeStack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, officeId, division, 7);
+        var folderStack = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, folderId, division, 11);
+        var otherDivision = await rig.AddAsync(Rig.Tritanium, Rig.Corporation, folderId, ItemFlags.CorpSAG2, 13);
+        var sink = new Sink();
+        var session = Session(sink, Rig.Corporation);
+        var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(officeId)));
+        var operation = Py.Tuple(InventoryWire.Id(stationStack), InventoryWire.Id(officeStack), new PyInt(2));
+        Task<PyValue> Merge() => Call(rig, session, "MultiMerge", bound, [new PyList([operation]), InventoryWire.Id(officeId)]);
+        Task<PyValue> Stack() => Call(rig, session, "StackAll", bound, [new PyInt(division)]);
+
+        Assert.IsType<PyNone>(await Merge());
+        Assert.Equal("CrpAccessDenied", (await Assert.ThrowsAsync<MachoWrappedException>(Stack)).Error.UserErrorMessage);
+        Assert.Equal(5, (await rig.Items.GetAsync(stationStack))!.Quantity);
+        Assert.DoesNotContain(sink.Packets, packet => Named(packet, "OnItemChange"));
+
+        allowTake = true;
+        Assert.Equal(PyBool.True, await Merge());
+        Assert.Equal(9, (await rig.Items.GetAsync(officeStack))!.Quantity);
+        Assert.Equal(3, (await rig.Items.GetAsync(stationStack))!.Quantity);
+        Assert.Equal(PyBool.True, await Stack());
+        Assert.Equal(23, (await rig.Items.GetAsync(stationStack))!.Quantity);
+        Assert.Null(await rig.Items.GetAsync(officeStack));
+        Assert.Null(await rig.Items.GetAsync(folderStack));
+        Assert.Equal(13, (await rig.Items.GetAsync(otherDivision))!.Quantity);
+
+        var displayed = Fields(Assert.Single(Rows(await rig.CallAsync(session, "List", bound, new PyInt(division)))));
+        Assert.Equal(officeId, Number(displayed["locationID"]));
+        Assert.Equal(23, Number(displayed["stacksize"]));
+        var notices = sink.Packets.Where(packet => Named(packet, "OnItemChange")).ToArray();
+        Assert.Equal(6, notices.Length);
+        Assert.All(notices.SelectMany(Descendants).OfType<PyPackedRow>(), row =>
+            Assert.Contains(Number(Fields(row)["locationID"]), new[] { officeId, CharacterShips.JunkLocation }));
+    }
+
+    [PgFact]
     public async Task Inventory_bulk_rpcs_refuse_more_than_500_ids_before_work()
     {
         await using var rig = await Rig.CreateAsync(activeShip: true);
@@ -448,6 +530,35 @@ public class InventoryRpcFixTests
         Assert.NotEqual(id, moved.Id);
         Assert.Equal((Rig.Character, 3L, 0), (moved.OwnerId, moved.Quantity, moved.Flag));
         Assert.Equal(moved.Id, Number(Fields(Assert.Single(Rows(await rig.CallAsync(session, "List", bound))))["itemID"]));
+    }
+
+    [PgFact]
+    public async Task Shift_drag_splits_a_stack_inside_the_same_full_docked_container()
+    {
+        await using var rig = await Rig.CreateAsync();
+        // SDE type 3293 holds 390 m3 and Tritanium takes 0.01 m3 per unit.
+        const long capacityUnits = 39_000;
+        var container = await rig.AddAsync(3293, Rig.Character, Rig.Station, singleton: true);
+        var original = await rig.AddAsync(Rig.Tritanium, Rig.Character, container, CharacterShips.ContainerFlag, 10);
+        await rig.AddAsync(Rig.Tritanium, Rig.Character, container, CharacterShips.ContainerFlag, capacityUnits - 10);
+        var sink = new Sink();
+        var session = Session(sink);
+        var bound = Rig.OidOf(await rig.CallAsync(session, "GetInventoryFromId", null, InventoryWire.Id(container)));
+
+        var moved = Number(await Call(rig, session, "Add", bound,
+            [InventoryWire.Id(original), InventoryWire.Id(container)], ("qty", new PyInt(3))));
+        Assert.NotEqual(original, moved);
+        var remainder = (await rig.Items.GetAsync(original))!;
+        var split = (await rig.Items.GetAsync(moved))!;
+        Assert.Equal((container, Rig.Character, CharacterShips.ContainerFlag, 7L),
+            (remainder.LocationId, remainder.OwnerId, remainder.Flag, remainder.Quantity));
+        Assert.Equal((container, Rig.Character, CharacterShips.ContainerFlag, 3L),
+            (split.LocationId, split.OwnerId, split.Flag, split.Quantity));
+        Assert.Equal(capacityUnits, (await rig.Items.InContainerAsync(container)).Sum(item => item.Quantity));
+        Assert.Equal(2, sink.Packets.Count(packet => Named(packet, "OnItemChange")));
+        Assert.IsType<PyNone>(await Call(rig, session, "Add", bound,
+            [InventoryWire.Id(original), InventoryWire.Id(container)], ("qty", new PyInt(7))));
+        Assert.Equal(3, (await rig.Items.InContainerAsync(container)).Count);
     }
 
     [PgFact]
@@ -695,10 +806,13 @@ public class InventoryRpcFixTests
         public long? Quantity { get; private set; }
         public int? DestinationFlag { get; private set; }
         public bool BatchAccepted { get; init; }
+        public Item? Container { get; init; }
+        public (long Source, long Destination, IReadOnlyList<long> Items)? LastMove { get; private set; }
         public Func<ClientSession, long, Task>? Renamed { get; set; }
         public bool IsInSpace(ClientSession session) => true;
         public int? SolarSystemOf(ClientSession session) => Rig.Stations.Get(Rig.Station)!.SolarSystemId;
-        public Task<Item?> OpenAsync(ClientSession session, long id, CancellationToken cancellationToken) => Task.FromResult<Item?>(null);
+        public Task<Item?> OpenAsync(ClientSession session, long id, CancellationToken cancellationToken) =>
+            Task.FromResult(Container?.Id == id ? Container : null);
         public Task<long?> MoveAsync(ClientSession session, long itemId, long sourceId, long destinationId, long? quantity, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("MultiAdd must keep the batch path.");
         public Task<bool?> MoveAllAsync(ClientSession session, IReadOnlyList<long> ids, long sourceId, long destinationId, CancellationToken cancellationToken) =>
@@ -708,6 +822,7 @@ public class InventoryRpcFixTests
         {
             Quantity = quantity;
             DestinationFlag = flag;
+            LastMove = (sourceId, destinationId, ids);
             return Task.FromResult<bool?>(BatchAccepted);
         }
         public Task RefreshShipNameAsync(ClientSession session, long id, CancellationToken cancellationToken) =>
@@ -744,6 +859,38 @@ public class InventoryRpcFixTests
         Assert.Null(space.DestinationFlag);
         Assert.Equal(PyBool.True, await Move(ship));
         Assert.Equal(CharacterShips.DroneBayFlag, space.DestinationFlag);
+    }
+
+    [Fact]
+    public async Task MultiAdd_routes_ordinary_container_deposits_as_one_batch()
+    {
+        const long ship = 70_000_001, can = 70_000_002;
+        var session = Rig.Session(station: null);
+        session.Set("shipid", InventoryWire.Id(ship));
+        var space = new RouteSpace
+        {
+            BatchAccepted = true,
+            Container = new Item(can, 23, Rig.Character, Rig.Stations.Get(Rig.Station)!.SolarSystemId,
+                ItemFlags.InSpace, 1, true, null),
+        };
+        IService service = new InvBrokerService(null!, null!, Rig.Stations, null!, new Eve.Dogma.DogmaStatic([], [], []),
+            () => Rig.ClockMs, space);
+        var bound = Rig.OidOf(await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "GetInventoryFromId", Args = [InventoryWire.Id(can)],
+        }));
+        long[] ids = [70_000_003, 70_000_004];
+        var answer = await service.CallAsync(new ServiceCall
+        {
+            Session = session, Method = "MultiAdd", BoundObjectId = bound,
+            Args = [new PyList(ids.Select(InventoryWire.Id).ToArray()), InventoryWire.Id(ship)],
+            Kwargs = Py.Dict(("flag", new PyInt(CharacterShips.ContainerFlag)), ("qty", new PyInt(2))),
+        });
+
+        Assert.Equal(PyBool.True, answer);
+        var moved = Assert.IsType<(long Source, long Destination, IReadOnlyList<long> Items)>(space.LastMove);
+        Assert.Equal((ship, can, 2L), (moved.Source, moved.Destination, space.Quantity!.Value));
+        Assert.Equal(ids, moved.Items);
     }
 
     [PgFact]

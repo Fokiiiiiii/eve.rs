@@ -1,8 +1,17 @@
+using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
 
 namespace Eve.Services.Inventory;
+
+public interface IOrbitalConstruction
+{
+    Task<Item?> OpenMaterialBayAsync(ClientSession session, long gantryId, CancellationToken token);
+
+    Task<IReadOnlyList<long>> LoadMaterialsAsync(ClientSession session, long gantryId, long ship,
+        IReadOnlyList<long> materialIds, long? quantity, CancellationToken token);
+}
 
 /// <summary>
 /// The planetary customs offices: the inventory broker opens an office as an inventory (the client's <c>invCache</c> binds it) and hands

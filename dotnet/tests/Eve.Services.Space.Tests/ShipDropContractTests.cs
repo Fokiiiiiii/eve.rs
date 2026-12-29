@@ -52,6 +52,19 @@ public sealed class ShipDropContractTests
     }
 
     [Fact]
+    public async Task Drop_passes_the_launch_for_corporation_argument_to_the_deployment_authority()
+    {
+        const long corporation = 98_000_031;
+        var containers = new LaunchRecorder((_, _) => 7201);
+        var service = new ShipService(null!, () => 0, containers);
+
+        var reply = await DropAsync(service, [Py.Tuple(new PyLong(72), new PyInt(1))], corporation);
+
+        Assert.Equal(corporation, containers.OnBehalfOf);
+        Assert.Equal(new long[] { 7201 }, Ids(Value(reply, 72)));
+    }
+
+    [Fact]
     public async Task Jettison_keeps_jetcan_and_direct_launch_ids_in_separate_reply_slots()
     {
         var containers = new LaunchRecorder((_, _) => null) { JettisonReply = ([71], [72]) };
@@ -73,14 +86,14 @@ public sealed class ShipDropContractTests
         Assert.Equal(Py.Tuple(Py.Tuple(new PyInt(71)), Py.Tuple(new PyInt(72))), result);
     }
 
-    private static async Task<PyDict> DropAsync(ShipService service, IReadOnlyList<PyValue> requests)
+    private static async Task<PyDict> DropAsync(ShipService service, IReadOnlyList<PyValue> requests, long corporation = 0)
     {
         const long stationId = 60_000_001;
         var session = new ClientSession();
         session.Set("stationid", new PyLong(stationId));
         var nestedCall = new PyTuple([
             new PyStr("Drop"),
-            new PyTuple([new PyList(requests), new PyLong(0), PyBool.False]),
+            new PyTuple([new PyList(requests), new PyLong(corporation), PyBool.False]),
             PyNone.Instance,
         ]);
         var reply = Assert.IsType<PyTuple>(await ((IService)service).CallAsync(new ServiceCall
@@ -102,6 +115,7 @@ public sealed class ShipDropContractTests
     private sealed class LaunchRecorder(Func<long, int, long?> launch) : ISpaceContainers
     {
         public List<long> Calls { get; } = [];
+        public long? OnBehalfOf { get; private set; }
         public (IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched) JettisonReply { get; init; } = ([], []);
 
         public Task<(IReadOnlyList<long> ToCan, IReadOnlyList<long> Launched)> JettisonItemsAsync(
@@ -130,8 +144,9 @@ public sealed class ShipDropContractTests
             ClientSession session, IReadOnlyList<long> itemIds, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<long>>([]);
 
-        public Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken)
+        public Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken, long? onBehalfOf)
         {
+            OnBehalfOf = onBehalfOf;
             Calls.Add(itemId);
             var attempt = Calls.Count(id => id == itemId);
             return Task.FromResult(launch(itemId, attempt));

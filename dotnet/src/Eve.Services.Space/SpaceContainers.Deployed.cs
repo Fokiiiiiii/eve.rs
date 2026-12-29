@@ -26,6 +26,8 @@ public sealed partial class SpaceContainers
     /// <summary>Deploys an Orbital Skyhook or a Mercenary Den, which have services of their own: the session, the item, its type and its group. Set by the composition.</summary>
     public Func<ClientSession, long, int, int, CancellationToken, Task<long?>>? LaunchOrbital { get; set; }
 
+    public Func<ClientSession, long, long, CancellationToken, Task<long?>>? LaunchCustomsGantry { get; set; }
+
     /// <summary>
     /// Gives a record kind that has its own runtime its expiry (run by the sweep, before the record is forgotten) and its restore (run when a ship comes into the system).
     /// </summary>

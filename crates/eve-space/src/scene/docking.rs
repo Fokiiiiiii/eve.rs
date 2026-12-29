@@ -228,9 +228,25 @@ impl Scene {
             return Some(out);
         }
 
+        if why == Departure::Stored {
+            self.widowed.insert(
+                session,
+                Widow {
+                    bound: pilot.bound,
+                    sees: pilot.sees,
+                    sees_wrecks: pilot.sees_wrecks,
+                    sees_abyssal_traces: pilot.sees_abyssal_traces,
+                    sees_asteroids: pilot.sees_asteroids,
+                },
+            );
+            if pilot.bound {
+                let stamp = self.next_stamp(now);
+                out.push(Self::update(session, vec![payload::remove_ships(stamp, [ship_id])]));
+            }
+        }
         self.remove_pending_crime_events(ship_id);
         out.extend(self.announce_departure(session, ship_id, now));
-        if clean_kept_scene && self.kept_only_for_drones() {
+        if clean_kept_scene && why != Departure::Stored && self.kept_only_for_drones() {
             self.dormant_since = Some(now);
             self.freeze_abandoned_drones(now);
             out.extend(self.remove_non_drone_npcs(now));

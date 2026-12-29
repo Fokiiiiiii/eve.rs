@@ -17,6 +17,7 @@ use crate::world::{
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
 const FW_CONTROL_BUNKER_VULNERABLE_STATE: i32 = 110;
 const CUSTOMS_OFFICE_GROUP: i32 = 1_025;
+const ORBITAL_CONSTRUCTION_PLATFORM_GROUP: i32 = 1_106;
 const INTERBUS_CORPORATION_ID: i64 = 1_000_125;
 const CUSTOMS_SHIELD_REINFORCE: i32 = 12;
 const CUSTOMS_VULNERABLE: i32 = 11;
@@ -613,6 +614,14 @@ impl Scene {
         if depot_state == Some(ARMOR_REINFORCE) {
             return (Vec::new(), None);
         }
+        let orbital_damage_state = match &body.detail {
+            Detail::Structure { status, .. }
+                if matches!(body.group_id, CUSTOMS_OFFICE_GROUP | ORBITAL_CONSTRUCTION_PLATFORM_GROUP) =>
+            {
+                Some(status.state)
+            }
+            _ => None,
+        };
         let customs_state = match &body.detail {
             Detail::Structure { status, .. }
                 if body.group_id == CUSTOMS_OFFICE_GROUP && body.owner_id != INTERBUS_CORPORATION_ID =>
@@ -704,7 +713,7 @@ impl Scene {
             }
         }
         let applied = Some(hit.taken.shield + hit.taken.armor + hit.taken.structure);
-        if let Some(state) = depot_state.or(customs_state) {
+        if let Some(state) = depot_state.or(customs_state).or(orbital_damage_state) {
             let after = health.state_at(now);
             let attack = StructureAttack {
                 aggressor_id,

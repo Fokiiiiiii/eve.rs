@@ -4364,8 +4364,7 @@ fn player_customs_office_stops_overkill_until_reinforcement_ends() {
     let hits = scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
     assert!(matches!(hits[..], [Out::StructureDamaged { depleted: Some(Layer::Shield), .. }]));
     let health = scene.structure_health[&STRUCTURE].state_at(NOON);
-    assert!(health.shield > 0.0 && health.shield < 1.0);
-    assert_eq!((health.armor, health.structure), (1.0, 1.0));
+    assert_eq!((health.shield, health.armor, health.structure), (0.25, 1.0, 1.0));
     let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
     assert!(matches!(&body.detail, Detail::Structure { status, .. } if status.state == 12));
     assert!(scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
@@ -4393,10 +4392,17 @@ fn npc_customs_office_does_not_enter_reinforcement() {
     placement.planet_id = 40_486_618;
     placement.owner_id = 1_000_125;
     scene.place_structure(placement, NOON);
-    let hits = scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON);
-    assert!(
-        hits.iter().any(|hit| matches!(hit, Out::StructureDamaged { depleted: Some(Layer::Structure), .. }))
-    );
+    let hits = scene.damage_structure(STRUCTURE, [10.0, 0.0, 0.0, 0.0], NOON);
+    assert!(matches!(
+        hits[..],
+        [Out::StructureDamaged { depleted: None, attack: Some(ref attack), .. }]
+            if attack.shield < 1.0 && attack.armor == 1.0 && attack.hull == 1.0
+    ));
+    let hits = scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND);
+    assert!(matches!(
+        hits[..],
+        [Out::StructureDamaged { depleted: Some(Layer::Structure), attack: Some(_), .. }]
+    ));
 }
 
 fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crate::link::StructurePlacement {

@@ -18,6 +18,7 @@ public class SpaceContainerTests
     public async Task Restoring_customs_offices_places_each_with_its_inventory_owner()
     {
         await using var rig = await Rig.CreateAsync();
+        await PlanetStore.MigrateAsync(rig.Source, rig.InventorySchema);
         const int system = 30000001;
         var owners = new Dictionary<long, long>
         {
@@ -57,6 +58,187 @@ public class SpaceContainerTests
             Assert.Equal((shield, armor, hull),
                 (placed[office].Health.ShieldCapacity, placed[office].Health.ArmorHp, placed[office].Health.StructureHp));
         }
+    }
+
+    [PgFact]
+    public async Task Ship_drop_deploys_a_corporate_gantry_and_the_material_inventory_upgrades_it_after_restart()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig);
+        var session = flying.Session;
+        var character = flying.Character.CharacterId;
+        var ship = flying.Character.ShipId;
+        var system = (int)session.GetInt("solarsystemid")!.Value;
+        const long corporation = 98_000_010;
+        session.Set("corpid", new PyLong(corporation));
+        await PlanetStore.MigrateAsync(rig.Source, rig.InventorySchema);
+        var store = new PlanetStore(rig.Source, rig.InventorySchema);
+        var catalog = await PlanetCatalogLoader.LoadAsync(rig.Source);
+        using var planetQuery = rig.Source.CreateCommand("""
+            SELECT p.key::bigint FROM sde."mapPlanets" p
+            JOIN sde."mapStars" s ON s.key = p.doc->>'orbitID'
+            WHERE (s.doc->>'solarSystemID')::integer = $1 ORDER BY p.key LIMIT 1
+            """);
+        planetQuery.Parameters.AddWithValue(system);
+        var planetId = Assert.IsType<long>(await planetQuery.ExecuteScalarAsync());
+        var planet = Assert.Single(await PlanetCatalogLoader.PlanetsAsync(rig.Source, [planetId], CancellationToken.None));
+        var position = Customs.OfficePosition(planet);
+        await TrainBoardingSkillsAsync(rig, character, 3962);
+
+        var gantryCargo = await PutInCargoAsync(3962, 2);
+        var requirements = new[] { 2867, 2871, 2872, 2876 };
+        var materialCargo = new List<long>();
+        foreach (var type in requirements)
+            materialCargo.Add(await PutInCargoAsync(type, 8));
+
+        Eve.Services.Planets.PlanetMgrService CreateService(Eve.Scheduler.DurableScheduler scheduler)
+        {
+            var service = new Eve.Services.Planets.PlanetMgrService(rig.Source, store, catalog, new DeterministicResourceField(),
+                rig.Items, rig.WalletTransactions, rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask,
+                _ => Task.CompletedTask, rig.InventorySchema, rig.Sim, dogma: rig.Statics,
+                canManageCustomsOffice: (pilot, owner, _) => Task.FromResult(pilot == character && owner == corporation));
+            service.RegisterJobs(scheduler);
+            return service;
+        }
+
+        var current = CreateService(rig.Scheduler);
+        rig.Inventory.Customs = current;
+        rig.Containers.LaunchCustomsGantry = (pilot, item, owner, ct) =>
+            current.DeployGantryAsync(pilot, rig.Ships, item, owner, planet, position, ct);
+        var bound = await rig.BindShipInSpaceAsync(session);
+        async Task<PyList> DropAsync(long owner)
+        {
+            var reply = Assert.IsType<PyDict>(await rig.ShipCallAsync(session, "Drop", bound,
+                Py.List(Py.Tuple(InventoryWire.Id(gantryCargo), new PyInt(1))), new PyLong(owner), PyBool.False));
+            return Assert.IsType<PyList>(Assert.Single(reply.Entries).Value);
+        }
+        Assert.Empty((await DropAsync(corporation + 1)).Items);
+        var gantry = Events.Number(Assert.Single((await DropAsync(corporation)).Items));
+        Assert.NotEqual(gantryCargo, gantry);
+        Assert.Equal(1, (await rig.Items.GetAsync(gantryCargo))!.Quantity);
+        Assert.Empty((await DropAsync(corporation)).Items);
+        Assert.Equal(1, (await rig.Items.GetAsync(gantryCargo))!.Quantity);
+        Assert.Equal((corporation, (long)system, 3962), ((await rig.Items.GetAsync(gantry))!.OwnerId,
+            (await rig.Items.GetAsync(gantry))!.LocationId, (await rig.Items.GetAsync(gantry))!.TypeId));
+        Assert.Contains(rig.Sim.Heard.OfType<SimPlaceStructure>(), placement =>
+            placement.StructureId == gantry && placement.PlanetId == planetId && placement.Position.SequenceEqual(position));
+
+        var materialBay = Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(gantry)]));
+        Assert.IsType<PyBool>(await rig.InventoryCallAsync(session, "MultiAdd", materialBay,
+            [new PyList(materialCargo.Select(InventoryWire.Id).ToArray()), InventoryWire.Id(ship)],
+            new PyDict([new(new PyStr("flag"), new PyInt(ItemFlags.SpecializedMaterialBay))])));
+        var contents = Assert.IsType<PyList>(await rig.InventoryCallAsync(session, "List", materialBay,
+            [new PyInt(ItemFlags.SpecializedMaterialBay)]));
+        Assert.Equal(4, contents.Items.Count);
+
+        Task<PyValue> OrbitalCallAsync(string method) => current.PosMgrOrbitalOperationAsync(new ServiceCall
+        {
+            Method = method, Args = [InventoryWire.Id(gantry)], Session = session, CallId = new PyInt(1),
+        }).AsTask();
+
+        await OrbitalCallAsync("AnchorOrbital");
+        Assert.Equal(-6, (await store.OrbitalStateAsync(gantry))!.State);
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema);
+        current = CreateService(restarted);
+        rig.Inventory.Customs = current;
+        await current.PlaceOfficesAsync(system);
+        Assert.Contains(rig.Sim.Heard.OfType<SimSetSlimField>(), slim =>
+            slim.ItemId == gantry && slim.FieldName == "orbitalState" && slim.Value == new SimSlimInt(-6));
+
+        rig.Now += 5_000;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.Equal(-4, (await store.OrbitalStateAsync(gantry))!.State);
+        await OrbitalCallAsync("OnlineOrbital");
+        Assert.Equal(-5, (await store.OrbitalStateAsync(gantry))!.State);
+        foreach (var material in materialCargo)
+            Assert.Null(await rig.Items.GetAsync(material));
+        rig.Now += 900_000;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.True(await current.IsOfficeAsync(gantry, CancellationToken.None));
+        Assert.NotNull(await current.OfficeSettingsAsync(gantry, CancellationToken.None));
+        Assert.Contains(rig.Sim.Heard.OfType<SimPlaceStructure>(), placement =>
+            placement.StructureId == gantry && placement.TypeId == 2233 && placement.PlanetId == planetId);
+        await current.PlaceOfficesAsync(system);
+        Assert.Equal(2233, rig.Sim.Heard.OfType<SimPlaceStructure>().Last(placement => placement.StructureId == gantry).TypeId);
+        Assert.NotEmpty(Rig.OidOf(await rig.InventoryCallAsync(session, "GetInventoryFromId", null, [InventoryWire.Id(gantry)])));
+
+        async Task<long> PutInCargoAsync(int type, long quantity)
+        {
+            await using var connection = await rig.Source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var id = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(type, character, ship, ItemFlags.Cargo, quantity));
+            await transaction.CommitAsync();
+            return id;
+        }
+    }
+
+    [PgFact]
+    public async Task Customs_damage_survives_restart_and_destroyed_offices_stay_gone()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await PlanetStore.MigrateAsync(rig.Source, rig.InventorySchema);
+        var store = new PlanetStore(rig.Source, rig.InventorySchema);
+        var catalog = await PlanetCatalogLoader.LoadAsync(rig.Source);
+        const int system = 30_000_001;
+        var playerOffice = Customs.OfficeId(40_000_002);
+        var npcOffice = Customs.OfficeId(40_000_005);
+        await using (var insert = rig.Source.CreateCommand($"""
+            INSERT INTO {rig.InventorySchema}.items (id, type_id, owner_id, location_id, flag, singleton)
+            OVERRIDING SYSTEM VALUE VALUES ($1, 2233, 98000010, $3, 0, true), ($2, 2233, 1000125, $3, 0, true)
+            """))
+        {
+            insert.Parameters.AddWithValue(playerOffice);
+            insert.Parameters.AddWithValue(npcOffice);
+            insert.Parameters.AddWithValue(system);
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        Eve.Services.Planets.PlanetMgrService CreateService(Eve.Scheduler.DurableScheduler scheduler)
+        {
+            var service = new Eve.Services.Planets.PlanetMgrService(rig.Source, store, catalog, new DeterministicResourceField(),
+                rig.Items, rig.WalletTransactions, rig.Skills, () => rig.Now, (_, _) => Task.CompletedTask,
+                _ => Task.CompletedTask, rig.InventorySchema, rig.Sim, dogma: rig.Statics);
+            service.RegisterJobs(scheduler);
+            return service;
+        }
+
+        var service = CreateService(rig.Scheduler);
+        await service.PlaceOfficesAsync(system);
+        await service.ApplyCustomsDamageAsync(new SimStructureDamaged(npcOffice, 0, false, new SimStructureAttack(0, 110, .7, 1, 1)));
+        await service.ApplyCustomsDamageAsync(new SimStructureDamaged(playerOffice, 1, false, new SimStructureAttack(0, 110, .25, 1, 1)));
+        var reinforced = Assert.IsType<OrbitalStateRecord>(await store.OrbitalStateAsync(playerOffice));
+        Assert.Equal(12, reinforced.State);
+        var ends = Assert.IsType<long>(reinforced.EndsAtMs);
+        Assert.InRange(ends - rig.Now, 86_400_000, 172_800_000);
+
+        await using var restarted = new Eve.Scheduler.DurableScheduler(rig.Source, () => rig.Now, schema: rig.SchedulerSchema);
+        service = CreateService(restarted);
+        rig.Sim.Heard.Clear();
+        await service.PlaceOfficesAsync(system);
+        var rested = rig.Sim.Heard.OfType<SimPlaceStructure>().ToDictionary(ball => ball.StructureId);
+        Assert.Equal(.7, rested[npcOffice].Condition!.ShieldCharge);
+        Assert.Equal(.25, rested[playerOffice].Condition!.ShieldCharge);
+        Assert.Equal(12, rested[playerOffice].Status.State);
+        Assert.Contains(rig.Sim.Heard.OfType<SimSetSlimField>(), field =>
+            field.ItemId == playerOffice && field.FieldName == "orbitalTimestamp" &&
+            field.Value == new SimSlimInt(Py.FileTimeFromUnixMs(ends)));
+
+        rig.Now = ends;
+        Assert.Equal(1, await restarted.RunDueAsync());
+        Assert.Contains(rig.Sim.Heard.OfType<SimSetStructureState>(), status =>
+            status.StructureId == playerOffice && status.Status.State == 11);
+        await service.ApplyCustomsDamageAsync(new SimStructureDamaged(playerOffice, 3, false, new SimStructureAttack(0, 11, 0, 0, 0)));
+        await service.ApplyCustomsDamageAsync(new SimStructureDamaged(npcOffice, 3, false, new SimStructureAttack(0, 110, 0, 0, 0)));
+        foreach (var office in new[] { playerOffice, npcOffice })
+        {
+            Assert.Null(await rig.Items.GetAsync(office));
+            Assert.Contains(rig.Sim.Heard.OfType<SimRemoveStructure>(), removal => removal.StructureId == office);
+            Assert.Null(await service.TaxRateAsync(office, 90_000_001, CancellationToken.None));
+        }
+        rig.Sim.Heard.Clear();
+        await service.PlaceOfficesAsync(system);
+        Assert.Empty(rig.Sim.Heard.OfType<SimPlaceStructure>());
     }
 
     [PgFact]
@@ -547,6 +729,65 @@ public class SpaceContainerTests
         Assert.Equal(["OnItemChange", "OnItemChange"], Events.Of(flying.Session).Select(e => e.Name));
         // the can was not empty: the scene needs no word
         Assert.DoesNotContain(rig.Sim.Heard.Skip(heard), m => m is SimChangeWreck);
+    }
+
+    [PgFact]
+    public async Task MultiMerge_combines_matching_stacks_in_the_active_ship_after_undock()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var flying = await FlyingWithCargoAsync(rig, 20);
+        var target = await CreateTritaniumStackAsync(flying, flying.Character.ShipId, CharacterShips.CargoFlag, 6);
+        var ship = await rig.BindInventoryShipInSpaceAsync(flying.Session);
+        Events.Of(flying.Session);
+        var merge = Py.Tuple(InventoryWire.Id(flying.Stack), InventoryWire.Id(target), new PyInt(4));
+
+        Assert.Equal(PyBool.True, await rig.InventoryCallAsync(flying.Session, "MultiMerge", ship,
+            [new PyList([merge]), InventoryWire.Id(flying.Character.ShipId)]));
+        Assert.Equal(16, (await rig.Items.GetAsync(flying.Stack))!.Quantity);
+        Assert.Equal(10, (await rig.Items.GetAsync(target))!.Quantity);
+        Assert.Equal(2, Events.Of(flying.Session).Count(change => change.Name == "OnItemChange"));
+    }
+
+    [PgFact]
+    public async Task MultiAdd_deposits_an_entire_batch_into_an_ordinary_space_container_only_when_it_fits()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var (flying, can) = await WithACanAsync(rig, 10);
+        var hull = flying.Character.ShipId;
+        // SDE type 23 has 55,000 m3 capacity and Tritanium takes 0.01 m3 per unit.
+        const long unitsInCan = 5_500_000;
+        await CreateTritaniumStackAsync(flying, can, CharacterShips.ContainerFlag, unitsInCan - 22);
+        var first = await CreateTritaniumStackAsync(flying, hull, CharacterShips.CargoFlag, 7);
+        var second = await CreateTritaniumStackAsync(flying, hull, CharacterShips.CargoFlag, 7);
+        var bound = Rig.OidOf(await rig.InventoryCallAsync(flying.Session, "GetInventoryFromId", null, [InventoryWire.Id(can)]));
+        Events.Of(flying.Session);
+        Task<PyValue> Deposit(PyValue kwargs) => rig.InventoryCallAsync(flying.Session, "MultiAdd", bound,
+            [new PyList([InventoryWire.Id(first), InventoryWire.Id(second)]), InventoryWire.Id(hull)], kwargs).AsTask();
+
+        var full = await Assert.ThrowsAsync<MachoWrappedException>(() => Deposit(PyNone.Instance));
+        Assert.Equal("NoSpaceForThat", UserError(full).Name);
+        Assert.Equal(7, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Equal(7, (await rig.Items.GetAsync(second))!.Quantity);
+        Assert.Equal(unitsInCan - 12, (await rig.Items.InContainerAsync(can)).Sum(item => item.Quantity));
+        Assert.Empty(Events.Of(flying.Session));
+
+        Assert.Equal(PyBool.True, await Deposit(new PyDict([new(new PyStr("qty"), new PyInt(6))])));
+        Assert.Equal(1, (await rig.Items.GetAsync(first))!.Quantity);
+        Assert.Equal(1, (await rig.Items.GetAsync(second))!.Quantity);
+        var contents = await rig.Items.InContainerAsync(can);
+        Assert.Equal(unitsInCan, contents.Sum(item => item.Quantity));
+        Assert.All(contents, item => Assert.Equal(flying.Character.CharacterId, item.OwnerId));
+        Assert.Equal(4, Events.Of(flying.Session).Count(change => change.Name == "OnItemChange"));
+    }
+
+    private static async Task<long> CreateTritaniumStackAsync(Flying flying, long location, int flag, long quantity)
+    {
+        await using var connection = await flying.Rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        var id = await flying.Rig.Items.CreateAsync(connection, transaction,
+            new NewItem(Tritanium, flying.Character.CharacterId, location, flag, quantity));
+        await transaction.CommitAsync();
+        return id;
     }
 
     [PgFact]
@@ -1538,6 +1779,10 @@ public class SpaceContainerTests
             new PyLong(launched.Id), new PyLong(character.ShipId)));
         Assert.Equal(launched.Id, session.GetInt("shipid"));
         Assert.Equal(systemId, (await rig.Items.GetAsync(launched.Id))!.LocationId);
+        Assert.Null(await rig.SpaceItems.GetAsync(launched.Id));
+        var placementRequests = rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == launched.Id);
+        await restarted.RestoreAsync(systemId);
+        Assert.Equal(placementRequests, rig.Sim.Heard.OfType<SimSpawn>().Count(spawn => spawn.Ship.ShipId == launched.Id));
     }
 
     [PgTheory]

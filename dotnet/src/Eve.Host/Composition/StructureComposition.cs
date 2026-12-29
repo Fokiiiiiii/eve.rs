@@ -537,7 +537,7 @@ internal sealed partial class CharacterServicesComposition
         }
         structureDelivery = new StructureDeliveryBackend(source, items, structureStore, rules, dogma, characters,
             characterSessions, foundations.Events, structureDirectoryReadModel.GetStructureInfoAsync,
-            CargoDepositSurfaceDistanceAsync, PersistStructureDeliveryInboxAsync, now);
+            CargoDepositSurfaceDistanceAsync, PersistStructureDeliveryInboxAsync, now, TakeFromCorporationOfficeAsync);
         structureRpcCallbacks = new Eve.Services.Core.StructureRpcCallbacks
         {
             GetStructurePilotAsync = (call, structureId) => structureControl is not null

@@ -70,11 +70,13 @@ public sealed class TradeAuthority
     private readonly ItemTypeCatalog _itemTypes;
     private readonly Func<long> _nowMs;
     private readonly string _schema;
-    private readonly Func<long, long, long, int, long, CancellationToken, Task<bool>>? _canTradeCorporationOfficeItem;
+    private readonly CorporationOfficeTake? _takeFromCorporationOffice;
+    private readonly Func<NpgsqlConnection, NpgsqlTransaction, long, long, long, CancellationToken, Task<long?>>? _displayCorporationOffice;
 
     public TradeAuthority(NpgsqlDataSource source, PgItemStore items, WalletTransactions wallets, PgWalletStore balances, Func<long> nowMs,
         string schema = DefaultSchema, ItemTypeCatalog? itemTypes = null,
-        Func<long, long, long, int, long, CancellationToken, Task<bool>>? canTradeCorporationOfficeItem = null)
+        CorporationOfficeTake? takeFromCorporationOffice = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, long, long, long, CancellationToken, Task<long?>>? displayCorporationOffice = null)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z_][a-z0-9_]{0,62}$"))
             throw new ArgumentException($"not a usable schema name: {schema}", nameof(schema));
@@ -85,7 +87,8 @@ public sealed class TradeAuthority
         _itemTypes = itemTypes ?? throw new ArgumentNullException(nameof(itemTypes));
         _nowMs = nowMs;
         _schema = schema;
-        _canTradeCorporationOfficeItem = canTradeCorporationOfficeItem;
+        _takeFromCorporationOffice = takeFromCorporationOffice;
+        _displayCorporationOffice = displayCorporationOffice;
     }
 
     public static IReadOnlyList<Migration> MigrationSet() => [.. Migrations.Embedded(typeof(TradeAuthority).Assembly, "Migrations")];
@@ -243,20 +246,19 @@ public sealed class TradeAuthority
             || (view.InitiatorId == characterId ? view.TargetId : view.InitiatorId) != expected.OtherPartyId))
             throw new TradeRefusedException("The trade destination changed.");
 
-        var selected = new List<(Item Item, long Quantity, HashSet<long> SourceChain, long OriginLocationId)>(requested.Count);
+        var locked = (await _items.GetManyAsync(connection, transaction, requested.Select(pair => pair.ItemId).ToArray(),
+            forUpdate: true, cancellationToken)).ToDictionary(item => item.Id);
+        var selected = new List<(Item Item, long Quantity, HashSet<long> SourceChain, long? OfficeId)>(requested.Count);
         foreach (var (itemId, quantity) in requested)
         {
-            var item = await _items.LockAndGetAsync(connection, transaction, itemId, cancellationToken)
-                ?? throw new TradeRefusedException("That item is no longer there.");
-            var chain = fittedSourceModules is not null && fittedSourceModules.TryGetValue(itemId, out var moduleId)
+            if (!locked.TryGetValue(itemId, out var item))
+                throw new TradeRefusedException("That item is no longer there.");
+            var (chain, officeId) = fittedSourceModules is not null && fittedSourceModules.TryGetValue(itemId, out var moduleId)
                 ? await ValidateFittedChargeAsync(connection, transaction, view, characterId, item, moduleId, sourceLocationId, activeShipId, cancellationToken)
                 : await ValidateOfferedItemAsync(connection, transaction, view, characterId, item, sourceLocationId, activeShipId, cancellationToken);
             if (item.Singleton && !await _items.CanOfferSecureItemTreeAsync(connection, transaction, item.Id, cancellationToken))
                 throw new TradeRefusedException("Secure container password required.", "SCGeneralPasswordRequired");
-            var originLocationId = item.OwnerId != characterId && ItemFlags.IsCorporationHangar(item.Flag)
-                ? view.LocationId
-                : item.LocationId;
-            selected.Add((item, quantity, chain, originLocationId));
+            selected.Add((item, quantity, chain, officeId));
         }
         await _itemTypes.GetAsync(selected.Select(value => value.Item.TypeId).Distinct(), cancellationToken).ConfigureAwait(false);
         var nonTradableTypes = new HashSet<int>();
@@ -273,8 +275,9 @@ public sealed class TradeAuthority
         }
 
         var moves = new List<TradeItemMove>();
-        foreach (var (item, quantity, _, originLocationId) in selected)
+        foreach (var (item, quantity, _, officeId) in selected)
         {
+            var displayedOrigin = officeId ?? item.LocationId;
             Item staged;
             long? sourceId = null;
             if (item.Singleton || quantity <= 0 || quantity >= item.Quantity)
@@ -282,7 +285,7 @@ public sealed class TradeAuthority
                 await _items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, tradeId, ItemFlags.Hangar, cancellationToken);
                 staged = await _items.LockAndGetAsync(connection, transaction, item.Id, cancellationToken)
                     ?? throw new InvalidOperationException("the staged item vanished");
-                moves.Add(new TradeItemMove(staged, item.OwnerId, item.LocationId, item.Flag, item.Quantity));
+                moves.Add(new TradeItemMove(staged, item.OwnerId, displayedOrigin, item.Flag, item.Quantity));
             }
             else
             {
@@ -290,8 +293,8 @@ public sealed class TradeAuthority
                 sourceId = item.Id;
                 var source = await _items.LockAndGetAsync(connection, transaction, item.Id, cancellationToken)
                     ?? throw new InvalidOperationException("the split stack vanished");
-                moves.Add(new TradeItemMove(source, source.OwnerId, source.LocationId, source.Flag, item.Quantity));
-                moves.Add(new TradeItemMove(staged, item.OwnerId, item.LocationId, item.Flag, 0));
+                moves.Add(new TradeItemMove(source with { LocationId = displayedOrigin }, source.OwnerId, displayedOrigin, source.Flag, item.Quantity));
+                moves.Add(new TradeItemMove(staged, item.OwnerId, displayedOrigin, item.Flag, 0));
             }
 
             await using var stage = new NpgsqlCommand(
@@ -302,7 +305,7 @@ public sealed class TradeAuthority
                 {
                     new() { Value = staged.Id }, new() { Value = tradeId }, new() { Value = characterId },
                     new() { Value = (object?)sourceId ?? DBNull.Value }, new() { Value = item.OwnerId },
-                    new() { Value = originLocationId }, new() { Value = item.Flag },
+                    new() { Value = item.LocationId }, new() { Value = item.Flag },
                 },
             };
             await stage.ExecuteNonQueryAsync(cancellationToken);
@@ -314,7 +317,7 @@ public sealed class TradeAuthority
         return new TradeChange(after, moves);
     }
 
-    private async Task<HashSet<long>> ValidateFittedChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private async Task<(HashSet<long> Chain, long? OfficeId)> ValidateFittedChargeAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         TradeView view, long characterId, Item charge, long moduleId, long shipId, long activeShipId, CancellationToken cancellationToken)
     {
         var chargeType = await _itemTypes.GetAsync(charge.TypeId, cancellationToken).ConfigureAwait(false);
@@ -329,29 +332,28 @@ public sealed class TradeAuthority
         return await ValidateOfferedItemAsync(connection, transaction, view, characterId, charge, shipId, activeShipId, cancellationToken);
     }
 
-    private async Task<HashSet<long>> ValidateOfferedItemAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, TradeView view,
+    private async Task<(HashSet<long> Chain, long? OfficeId)> ValidateOfferedItemAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, TradeView view,
         long characterId, Item item, long sourceLocationId, long activeShipId, CancellationToken cancellationToken)
     {
-        var corporationOfficeItem = item.OwnerId != characterId
-            && sourceLocationId == view.LocationId
-            && ItemFlags.IsCorporationHangar(item.Flag) && !item.BlueprintLocked
-            && _canTradeCorporationOfficeItem is { } canTrade
-            && await canTrade(characterId, item.OwnerId, view.LocationId, item.Flag, item.Id, cancellationToken).ConfigureAwait(false);
-        if (item.OwnerId != characterId && !corporationOfficeItem)
+        var officeId = item.OwnerId != characterId && ItemFlags.IsCorporationHangar(item.Flag) && !item.BlueprintLocked
+            && _takeFromCorporationOffice is { } take
+            ? await take(connection, transaction, characterId, view.LocationId, sourceLocationId, item, cancellationToken).ConfigureAwait(false)
+            : null;
+        if (item.OwnerId != characterId && officeId is null)
             throw new TradeRefusedException("That item is not available to trade.");
         if (item.Id == activeShipId && activeShipId > 0)
             throw new TradeRefusedException("People aboard the active ship cannot trade it.", "PeopleAboardShip");
         if (item.TypeId == 60)
             throw new TradeRefusedException("Asset Safety wraps cannot be traded.", "CannotTradeAssetSafety");
-        if (sourceLocationId > 0 && item.LocationId != sourceLocationId && !corporationOfficeItem)
+        if (sourceLocationId > 0 && item.LocationId != sourceLocationId && officeId is null)
             throw new TradeRefusedException("That item is no longer in the source inventory.");
 
-        if (corporationOfficeItem)
+        if (officeId.HasValue)
         {
             var tree = await _items.TreeAsync(connection, transaction, item.Id, cancellationToken).ConfigureAwait(false);
             if (tree.Any(child => child.OwnerId != item.OwnerId && child.OwnerId != characterId))
                 throw new TradeRefusedException("That item contains inventory unavailable to trade.");
-            return [item.Id];
+            return ([item.Id], officeId);
         }
 
         var chain = new HashSet<long> { item.Id };
@@ -367,7 +369,7 @@ public sealed class TradeAuthority
                 throw new TradeRefusedException("Asset Safety contents cannot be traded.", "CannotTradeAssetSafety");
             root = parent;
         }
-        return chain;
+        return (chain, null);
     }
 
     /// <summary>Sets what a pilot offers in ISK and clears both acceptances. The result describes the session without loading its items.</summary>
@@ -546,7 +548,15 @@ public sealed class TradeAuthority
                 ?? throw new InvalidOperationException("a staged item vanished");
             var location = staged.OriginLocationId;
             var flag = staged.OriginFlag;
-            if (location != view.LocationId)
+            long? officeId = null;
+            if (staged.OriginOwnerId != staged.OwnerId && ItemFlags.IsCorporationHangar(flag) &&
+                _displayCorporationOffice is { } displayOffice)
+            {
+                officeId = await displayOffice(connection, transaction, staged.OriginOwnerId, view.LocationId, location, cancellationToken);
+                if (officeId is null)
+                    location = view.LocationId;
+            }
+            else if (location != view.LocationId)
             {
                 // Trash and inventory moves hold the same row lock while changing the original container.
                 var origin = await _items.LockAndGetAsync(connection, transaction, location, cancellationToken);
@@ -560,18 +570,22 @@ public sealed class TradeAuthority
 
             await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
             await _items.MoveToOwnerAsync(connection, transaction, item.Id, staged.OriginOwnerId, location, flag, cancellationToken);
-            var merged = location == staged.OriginLocationId && staged.SourceItemId is { } source
+            var merged = location == staged.OriginLocationId && staged.SourceItemId is { } source &&
+                await _items.LockAndGetAsync(connection, transaction, source, cancellationToken) is { Flag: var sourceFlag } && sourceFlag == flag
                 ? await _items.MergeAsync(connection, transaction, item.Id, source, item.Quantity, staged.OriginOwnerId,
                     location, location, cancellationToken)
                 : null;
             if (merged is not null)
             {
-                moves.Add(new TradeItemMove(merged.DestinationAfter, merged.DestinationBefore.OwnerId, merged.DestinationBefore.LocationId, merged.DestinationBefore.Flag, merged.DestinationBefore.Quantity));
+                var displayedLocation = officeId ?? location;
+                moves.Add(new TradeItemMove(merged.DestinationAfter with { LocationId = displayedLocation },
+                    merged.DestinationBefore.OwnerId, displayedLocation, merged.DestinationBefore.Flag, merged.DestinationBefore.Quantity));
                 moves.Add(new TradeItemMove(item with { Quantity = 0 }, staged.OwnerId, tradeId, ItemFlags.Hangar, item.Quantity, Removed: true));
                 continue;
             }
             var returned = await _items.LockAndGetAsync(connection, transaction, item.Id, cancellationToken) ?? throw new InvalidOperationException("a returned item vanished");
-            moves.Add(new TradeItemMove(returned, staged.OwnerId, tradeId, ItemFlags.Hangar, item.Quantity));
+            moves.Add(new TradeItemMove(returned with { LocationId = officeId ?? location },
+                staged.OwnerId, tradeId, ItemFlags.Hangar, item.Quantity));
         }
 
         await DeleteStagingAsync(connection, transaction, tradeId, cancellationToken);

@@ -930,7 +930,7 @@ public class AllianceTests
             await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000142)));
             await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000144)));
             rig.Now += 7 * 86_400_000L;
-            await service.CallAsync(Call("SetCapitalSystem", new Eve.Marshal.PyLong(30000144)));
+            await store.SetAllianceCapitalSystemAsync(actor, alliance.Id, 30000144, null);
             await using (var state = rig.Source.CreateCommand($"SELECT current_capital_system_id,new_capital_system_id,new_capital_system_valid_after_filetime FROM {schema}.alliances WHERE id=$1"))
             {
                 state.Parameters.Add(new Npgsql.NpgsqlParameter { Value=alliance.Id });

@@ -86,26 +86,50 @@ impl Value {
     /// A set of these values (duplicates dropped).
     pub fn set(values: impl IntoIterator<Item = Value>) -> Value {
         let mut out: Vec<Value> = Vec::new();
-        let mut sorted_ints = true;
-        for v in values {
-            if sorted_ints {
-                match (&v, out.last()) {
-                    (Value::Int(_), None) => {
+        let mut values = values.into_iter();
+        while let Some(v) = values.next() {
+            match (&v, out.last()) {
+                (Value::Int(_), None) => {
+                    out.push(v);
+                }
+                (Value::Int(next), Some(Value::Int(last))) if next >= last => {
+                    if next > last {
                         out.push(v);
-                        continue;
                     }
-                    (Value::Int(next), Some(Value::Int(last))) if next >= last => {
-                        if next > last {
-                            out.push(v);
-                        }
-                        continue;
-                    }
-                    _ => sorted_ints = false,
+                }
+                (Value::Int(_), Some(Value::Int(_))) => {
+                    return Self::unordered_int_set(out, std::iter::once(v).chain(values));
+                }
+                _ => {
+                    return Self::mixed_set(out, std::iter::once(v).chain(values));
                 }
             }
-            // Mixed kinds or an out-of-order ID use the original Python equality scan.
-            if !out.iter().any(|x| x.py_eq(&v)) {
-                out.push(v);
+        }
+        Value::Set(out)
+    }
+
+    /// After the first inversion, scan integer entries without dynamic comparison.
+    #[inline(never)]
+    fn unordered_int_set(mut out: Vec<Value>, mut values: impl Iterator<Item = Value>) -> Value {
+        while let Some(value) = values.next() {
+            match value {
+                Value::Int(next) => {
+                    if !out.iter().any(|item| matches!(item, Value::Int(id) if *id == next)) {
+                        out.push(Value::Int(next));
+                    }
+                }
+                other => return Self::mixed_set(out, std::iter::once(other).chain(values)),
+            }
+        }
+        Value::Set(out)
+    }
+
+    /// A mixed list requires the original Python equality scan.
+    #[inline(never)]
+    fn mixed_set(mut out: Vec<Value>, values: impl Iterator<Item = Value>) -> Value {
+        for value in values {
+            if !out.iter().any(|item| item.py_eq(&value)) {
+                out.push(value);
             }
         }
         Value::Set(out)
@@ -388,6 +412,46 @@ fn write_seq(f: &mut fmt::Formatter<'_>, open: &str, close: &str, v: &[Value]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unordered_integer_set_scan_keeps_first_order_and_mixed_comparison() {
+        let reference = |values: &[Value]| {
+            let mut out: Vec<Value> = Vec::new();
+            for value in values {
+                if !out.iter().any(|item| item.py_eq(value)) {
+                    out.push(value.clone());
+                }
+            }
+            Value::Set(out)
+        };
+        for n in [0, 1, 127, 128, 129, 512, 1024] {
+            let ordered: Vec<_> = (0..n).map(Value::Int).collect();
+            let reversed: Vec<_> = ordered.iter().rev().cloned().collect();
+            let permuted: Vec<_> = (0..n).map(|id| Value::Int(id * 701 % n.max(1))).collect();
+            let mut duplicate = permuted.clone();
+            duplicate.extend(ordered.clone());
+            for values in [ordered, reversed, permuted, duplicate] {
+                {
+                    let mut mixed = values.clone();
+                    assert_eq!(Value::set(mixed.iter().cloned()), reference(&mixed));
+                    // Insert mixed values after the unordered integer path has been used.
+                    mixed.insert(mixed.len() / 2, Value::Bool(true));
+                    mixed.push(Value::Float(f64::NAN));
+                    mixed.push(Value::Int(42));
+                    mixed.push(Value::from("text"));
+                    assert_eq!(Value::set(mixed.iter().cloned()), reference(&mixed));
+                    // Iterators without a useful lower size hint also retain original behavior.
+                    assert_eq!(
+                        Value::set(mixed.iter().filter(|_| true).cloned()),
+                        reference(&mixed)
+                    );
+                }
+            }
+        }
+        let mut boundary: Vec<_> = (0..512).rev().map(Value::Int).collect();
+        boundary.extend([Value::Int(i64::MAX), Value::Int(i64::MAX-1), Value::Int(i64::MIN), Value::Float(i64::MAX as f64)]);
+        assert_eq!(Value::set(boundary.iter().cloned()), reference(&boundary));
+    }
 
     #[test]
     fn integer_equality_fast_path_matches_original_recursive_comparison() {

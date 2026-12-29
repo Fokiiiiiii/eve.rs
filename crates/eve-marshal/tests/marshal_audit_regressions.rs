@@ -87,3 +87,45 @@ fn saved_reference_targets_are_released_with_the_decoded_graph() {
 
     assert!(reference.value().is_none());
 }
+
+#[test]
+fn late_saved_scalars_publish_their_value_and_preserve_reference_order() {
+    use eve_marshal::op;
+    let cases = [
+        (vec![op::TOKEN | 0x40, 4, b'n', b'o', b'd', b'e'], Value::Token("node".into())),
+        (vec![op::BUFFER | 0x40, 2, 1, 2], Value::Buffer(Bytes::from_static(&[1, 2]))),
+        (vec![op::LONG_STRING | 0x40, 3, b'r', b'o', b'w'], Value::Bytes(Bytes::from_static(b"row"))),
+        (vec![op::CPICKLED | 0x40, b'N', b'.'], Value::CPickled(Bytes::from_static(b"N."))),
+        (
+            vec![op::VAR_INTEGER | 0x40, 8, 0, 0, 0, 0, 0, 0, 0, 0x80],
+            Value::BigSigned(vec![0, 0, 0, 0, 0, 0, 0, 0x80]),
+        ),
+        (
+            vec![op::VAR_INTEGER | 0x40, 9, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0],
+            Value::BigUnsigned(vec![0xff; 8]),
+        ),
+    ];
+    let mut input = vec![0x7e, cases.len() as u8, 0, 0, 0, op::LIST, (cases.len() * 2) as u8];
+    let mut expanded = Vec::new();
+    for (i, (wire, value)) in cases.iter().enumerate() {
+        // The late-saved scalar's reference index is assigned by the table,
+        // not the order in which the scalar appears.
+        input.extend_from_slice(wire);
+        input.extend_from_slice(&[op::SAVED_STREAM_ELEMENT, (cases.len() - i) as u8]);
+        expanded.extend([value.clone(), value.clone()]);
+    }
+    for index in (1..=cases.len() as u32).rev() {
+        input.extend_from_slice(&index.to_le_bytes());
+    }
+    let decoded = decode_exact(&input).unwrap();
+    let Value::SavedGraph(graph) = &decoded else { panic!("expected saved graph") };
+    assert_eq!(graph.saved_slot_count(), cases.len());
+    let Value::List(items) = graph.root() else { panic!("expected list") };
+    for (i, (item, (_, expected))) in items.chunks_exact(2).zip(cases.iter()).enumerate() {
+        assert_eq!(&item[0], expected);
+        let Value::SavedReference(reference) = &item[1] else { panic!("expected reference") };
+        assert_eq!(reference.index(), cases.len() - i);
+        assert_eq!(reference.value().as_ref(), Some(expected));
+    }
+    assert_eq!(encode(&decoded).unwrap(), encode(&Value::List(expanded)).unwrap());
+}

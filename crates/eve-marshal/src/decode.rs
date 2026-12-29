@@ -350,10 +350,10 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    fn save_after_value(&mut self, value: Value) -> Result<()> {
+    fn save_after_value(&mut self, value: &Value) -> Result<()> {
         let index = self.save_index()?;
         let reference = self.reserve_saved(index)?;
-        self.finish_saved(&reference, &value)
+        self.finish_saved(&reference, value)
     }
 
     /// A count read from the wire, bounded before it is used to size an
@@ -410,7 +410,7 @@ impl<'a> Decoder<'a> {
             _ => {
                 let value = self.scalar(opcode, raw)?;
                 if save && is_late_saved_opcode(opcode) {
-                    self.save_after_value(value.clone())?;
+                    self.save_after_value(&value)?;
                 }
                 value
             }

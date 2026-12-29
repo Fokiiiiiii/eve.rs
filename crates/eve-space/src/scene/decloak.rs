@@ -1,5 +1,6 @@
 //! A cloak that ends on the simulation's account: a ship or a body close by breaks it, and the pilot is told why (`OnCloakModuleForceDeactivated`, client
 //! `cloakingSvc.py`; EVE.js `scene/cloaking.js` `notifyCloakModuleForceDeactivated` and `findCloakProximityTrigger`).
+use super::collision_index::{Bounds, CollisionIndex};
 use super::*;
 use crate::deployable::{Deployable, Role};
 use crate::modules::Action;
@@ -37,16 +38,74 @@ pub enum DecloakCause {
     Custom { reason: String, notice: String, trigger: CloakTrigger },
 }
 
+struct ProximityIndex {
+    ships: Vec<SessionId>,
+    ship_index: CollisionIndex,
+    wrecks: Vec<i64>,
+    wreck_index: CollisionIndex,
+}
+
+impl ProximityIndex {
+    fn new(scene: &Scene) -> Self {
+        let ships: Vec<_> = scene.pilots.keys().copied().collect();
+        let ship_index = CollisionIndex::new(scene.pilots.values().map(|pilot| {
+            let ship = &pilot.ship;
+            Bounds::sphere(ship.position, ship.spec.radius.max(0.0).next_up())
+        }));
+        let wrecks: Vec<_> = scene.wrecks.keys().copied().collect();
+        let wreck_index = CollisionIndex::new(
+            scene
+                .wrecks
+                .values()
+                .map(|wreck| Bounds::sphere(wreck.position, wreck.radius.max(0.0).next_up())),
+        );
+        Self { ships, ship_index, wrecks, wreck_index }
+    }
+
+    fn trigger(&self, scene: &Scene, session: SessionId, metres: f64) -> Option<CloakTrigger> {
+        let ship = &scene.pilots.get(&session)?.ship;
+        if !ship.spec.radius.is_finite() || !metres.is_finite() || metres < 0.0 {
+            return scene.cloak_trigger(session, metres);
+        }
+        let bounds = Bounds::sphere(ship.position, (ship.spec.radius.max(0.0) + metres).next_up());
+        let mut ship_hits = Vec::new();
+        let mut wreck_hits = Vec::new();
+        self.ship_index.candidates(bounds, 0, &mut ship_hits);
+        self.wreck_index.candidates(bounds, 0, &mut wreck_hits);
+        scene.cloak_trigger_from(
+            session,
+            metres,
+            ship_hits
+                .into_iter()
+                .filter_map(|i| scene.pilots.get(&self.ships[i]).map(|pilot| (self.ships[i], pilot))),
+            wreck_hits.into_iter().filter_map(|i| scene.wrecks.get(&self.wrecks[i])),
+        )
+    }
+}
+
 impl Scene {
     /// The nearest ship out of warp, body other than a belt, or wreck on this grid within `metres` of the ship's surface.
     pub(crate) fn cloak_trigger(&self, session: SessionId, metres: f64) -> Option<CloakTrigger> {
+        self.cloak_trigger_from(
+            session,
+            metres,
+            self.pilots.iter().map(|(&id, pilot)| (id, pilot)),
+            self.wrecks.values(),
+        )
+    }
+
+    fn cloak_trigger_from<'a>(
+        &'a self,
+        session: SessionId,
+        metres: f64,
+        ship_ids: impl Iterator<Item = (SessionId, &'a Pilot)>,
+        wreck_ids: impl Iterator<Item = &'a Wreck>,
+    ) -> Option<CloakTrigger> {
         let ship = &self.pilots.get(&session)?.ship;
         let (at, radius) = ([ship.position.x, ship.position.y, ship.position.z], ship.spec.radius);
-        let ships = self
-            .pilots
-            .iter()
+        let ships = ship_ids
             .filter(|(other, pilot)| {
-                **other != session && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
+                *other != session && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
             })
             .filter_map(|(_, pilot)| {
                 let other = &pilot.ship;
@@ -69,7 +128,7 @@ impl Scene {
                 Some(CloakTrigger { item_id: body.id, type_id: body.type_id, distance: gap })
             });
         let grid = crate::visibility::grid_of(ship.position);
-        let wrecks = self.wrecks.values().filter_map(|wreck| {
+        let wrecks = wreck_ids.filter_map(|wreck| {
             if wreck.group_id != crate::wreck::WRECK_GROUP {
                 return None;
             }
@@ -119,7 +178,7 @@ impl Scene {
 
     /// The cloaked ships that have an object within [`CLOAK_PROXIMITY_METERS`] lose their cloak (a ship in warp keeps a covert one).
     pub(crate) fn decloak_by_proximity(&mut self, now: i64) -> Vec<Out> {
-        let hit: Vec<(SessionId, CloakTrigger)> = self
+        let cloaked: Vec<_> = self
             .in_entry_order()
             .into_iter()
             .filter(|session| {
@@ -127,7 +186,21 @@ impl Scene {
                 pilot.cloak == crate::visibility::CloakState::Cloaked
                     && !pilot.flight.as_ref().is_some_and(|flight| flight.is_in_warp_mode())
             })
-            .filter_map(|session| Some((session, self.cloak_trigger(session, CLOAK_PROXIMITY_METERS)?)))
+            .collect();
+        if cloaked.is_empty() {
+            return Vec::new();
+        }
+        let index = (cloaked.len() >= 16).then(|| ProximityIndex::new(self));
+        let hit: Vec<(SessionId, CloakTrigger)> = cloaked
+            .into_iter()
+            .filter_map(|session| {
+                let trigger = if let Some(index) = &index {
+                    index.trigger(self, session, CLOAK_PROXIMITY_METERS)
+                } else {
+                    self.cloak_trigger(session, CLOAK_PROXIMITY_METERS)
+                }?;
+                Some((session, trigger))
+            })
             .collect();
         let mut out = Vec::new();
         for (session, trigger) in hit {
@@ -190,5 +263,96 @@ impl Scene {
             id_type: "shipid",
             args: vec![text(message), dict(args)].into(),
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_proximity_matches_exhaustive_search_at_boundaries() {
+    use crate::scene::tests::{NOON, spec, system};
+    use crate::wreck::{ContainerAnchor, LootRights, WRECK_GROUP, Wreck, WreckKind};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut scene = Scene::new(system());
+    let edge = crate::visibility::GRID_BOX;
+    for i in 0..128 {
+        let mut ship = spec();
+        ship.ship_id += i;
+        ship.character_id += i;
+        ship.owner_id = ship.character_id;
+        scene
+            .enter_in_space(i as u64 + 1, ship, [edge + i as f64 * 30_000.0, 0.0, 0.0], [1.0, 0.0, 0.0], NOON)
+            .unwrap();
+    }
+    scene.pilots.get_mut(&1).unwrap().ship.position.x = edge - 10.0;
+    scene.pilots.get_mut(&2).unwrap().ship.position.x = edge + 10.0;
+    scene.pilots.get_mut(&2).unwrap().ship.spec.radius = 0.0;
+    scene.wrecks.insert(
+        42,
+        Wreck {
+            id: 42,
+            group_id: WRECK_GROUP,
+            kind: WreckKind { type_id: 1, name: String::new(), graphic_id: None },
+            position: Vec3::new(edge - 20.0, 0.0, 0.0),
+            direction: Vec3::ZERO,
+            radius: 0.0,
+            owner_id: 0,
+            corporation_id: 0,
+            alliance_id: 0,
+            war_faction_id: 0,
+            rights: LootRights::default(),
+            abandoned: false,
+            launcher_id: 0,
+            is_empty: false,
+            rights_known: false,
+            expires_at: NOON + TICKS_PER_SECOND,
+            pull: None,
+            velocity: Vec3::ZERO,
+            anchor: ContainerAnchor::Free,
+        },
+    );
+    let index = ProximityIndex::new(&scene);
+    for session in 1..=128 {
+        assert_eq!(
+            index.trigger(&scene, session, CLOAK_PROXIMITY_METERS),
+            scene.cloak_trigger(session, CLOAK_PROXIMITY_METERS)
+        );
+    }
+    assert_eq!(index.trigger(&scene, 1, CLOAK_PROXIMITY_METERS).unwrap().item_id, spec().ship_id + 1);
+    for radius in [0.0, -10.0, f64::INFINITY, f64::NAN] {
+        scene.pilots.get_mut(&2).unwrap().ship.spec.radius = radius;
+        let current = ProximityIndex::new(&scene);
+        assert_eq!(
+            current.trigger(&scene, 1, CLOAK_PROXIMITY_METERS),
+            scene.cloak_trigger(1, CLOAK_PROXIMITY_METERS)
+        );
+    }
+    scene.pilots.get_mut(&2).unwrap().ship.spec.radius = 0.0;
+    scene.wrecks.get_mut(&42).unwrap().position.x = edge + 1.0;
+    let current = ProximityIndex::new(&scene);
+    assert_eq!(
+        current.trigger(&scene, 1, CLOAK_PROXIMITY_METERS),
+        scene.cloak_trigger(1, CLOAK_PROXIMITY_METERS)
+    );
+    for count in [1, 8, 16, 128] {
+        let start = Instant::now();
+        for _ in 0..20 {
+            for session in 1..=count {
+                black_box(scene.cloak_trigger(session, CLOAK_PROXIMITY_METERS));
+            }
+        }
+        let original = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..20 {
+            let index = ProximityIndex::new(&scene);
+            for session in 1..=count {
+                black_box(index.trigger(&scene, session, CLOAK_PROXIMITY_METERS));
+            }
+        }
+        eprintln!(
+            "decloak selection: original {original:?}, indexed {:?} ({count} searches, 128 ships, 20 runs)",
+            start.elapsed()
+        );
     }
 }

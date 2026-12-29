@@ -160,6 +160,31 @@ internal sealed partial class CharacterServicesComposition
             && Eve.Services.Core.StructureDirectoryService.CanDock(access, structureId, characterId, corporationId, allianceId);
     }
 
+    private async Task<(IReadOnlySet<long> Allowed, bool Stale)> StructureDockingAllowedManyAsync(long characterId, IReadOnlyDictionary<long, long> expectedVersions, CancellationToken token)
+    {
+        if (expectedVersions.Count == 0) return (new HashSet<long>(), false);
+        var affiliation = await AffiliationOfAsync(characterId, token);
+        var corporationId = affiliation.Corporation ?? 0;
+        var allianceId = affiliation.Alliance ?? 0;
+        var (rows, versions) = await structureStore.ReadLegacyByIdsWithVersionsAsync(expectedVersions.Keys.ToArray(), token);
+        if (expectedVersions.Any(pair => !versions.TryGetValue(pair.Key, out var version) || version != pair.Value))
+            return (new HashSet<long>(), true);
+        var online = new HashSet<long>();
+        foreach (var id in expectedVersions.Keys)
+        {
+            if (rows[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not System.Text.Json.Nodes.JsonObject row)
+                continue;
+            if (TetherAuthority.DockingServiceOnline(row, structureDirectoryReadModel.HasBuiltInDocking))
+                online.Add(id);
+        }
+        if (online.Count == 0) return (online, false);
+        var snapshots = await structureDirectoryReadModel.GetDockingAccessSnapshotsForRowsAsync(
+            characterId, corporationId, allianceId, online.ToArray(), rows, token);
+        return (snapshots.Where(snapshot => online.Contains(snapshot.StructureId)
+                && Eve.Services.Core.StructureDirectoryService.CanDock(snapshot, snapshot.StructureId, characterId, corporationId, allianceId))
+            .Select(snapshot => snapshot.StructureId).ToHashSet(), false);
+    }
+
     private StructureControlBackend RequireStructureControl() => structureControl
         ?? throw new InvalidOperationException("The structure control provider is missing.");
 
@@ -431,7 +456,9 @@ internal sealed partial class CharacterServicesComposition
                     return (headquarters, finish, war);
                 }).Where(entry => entry.headquarters.HasValue && !(entry.finish <= currentTime || entry.war.UntilMs <= currentTime))
                     .ToLookup(entry => entry.headquarters!.Value, entry => entry.war.Id);
-            });
+            },
+            readStructuresInSystem: structureStore.ReadLegacyInSystemAsync,
+            readStructuresByIds: structureStore.ReadLegacyByIdsAsync);
         marketTrading.StructureDirectory = new PersistenceMarketStructureDirectory(
             structureStore,structureDirectoryReadModel,marketTopology,rules,refineryTypeIds);
         if (spaceSessions is not null)
@@ -444,7 +471,8 @@ internal sealed partial class CharacterServicesComposition
             var tether = new TetherAuthority(source, structureStore, dogma, structureDirectoryReadModel,
                 StructureDockingAllowedAsync, spaceSessions.ShipTypeIdOf, ReadGameStoreTableAsync,
                 async (corporationId, token) => Eve.Services.Corporations.CorporationWire.FactionId(await corporations.GetAsync(corporationId, token)),
-                ships, items, modules, mailCache, spaceSessions.CanRepairTetheredShip);
+                ships, items, modules, mailCache, spaceSessions.CanRepairTetheredShip,
+                dockingAllowedMany: StructureDockingAllowedManyAsync);
             spaceSessions.ReadTetherCandidatesAsync = tether.ReadTetherCandidatesAsync;
             spaceSessions.ReadTetherGeometryAsync = tether.ReadTetherGeometryAsync;
             spaceSessions.RepairTetheredItemsAsync = tether.RepairTetheredItemsAsync;

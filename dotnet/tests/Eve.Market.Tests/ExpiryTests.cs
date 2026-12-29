@@ -123,6 +123,29 @@ public class ExpiryTests
     }
 
     [PgFact]
+    public async Task Restart_restores_multiple_missing_expiry_jobs_without_duplicating_the_existing_one()
+    {
+        await using var r = await TradeRig.Create();
+        var actor = await r.Actor();
+        for (var i = 0; i < 3; i++)
+            await r.Trading.PlaceAsync(r.Buy(actor, 10 + i, 1, days: 1), $"batch-expiry-{i}");
+        var orders = await r.Trading.OpenRestingExpiriesAsync();
+        Assert.Equal(3, orders.Count);
+        foreach (var order in orders.Take(2))
+            Assert.True(await r.Scheduler.CancelAsync(MarketExpiryWorker.OrderKind, MarketExpiryWorker.OrderKey(order.OrderId)));
+
+        await r.Restart();
+        var jobs = await r.Scheduler.ListAsync(MarketExpiryWorker.OrderKind);
+        Assert.Equal(3, jobs.Count);
+        foreach (var order in orders)
+            Assert.Single(jobs, job => job.Key == MarketExpiryWorker.OrderKey(order.OrderId));
+        r.Now += Day + Grace;
+        await r.Scheduler.RunDueAsync();
+        Assert.Equal(3, r.Announcements.Count);
+        Assert.Empty(await r.Trading.OpenRestingExpiriesAsync());
+    }
+
+    [PgFact]
     public async Task A_restart_gives_the_open_order_its_job_back_and_the_expiry_resumes()
     {
         await using var r = await TradeRig.Create();

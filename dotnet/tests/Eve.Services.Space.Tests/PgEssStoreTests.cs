@@ -21,6 +21,7 @@ internal sealed class EssRig : IAsyncDisposable
 
     /// <summary>Overrides <see cref="Holder"/> by solar system, pilot and ESS.</summary>
     public Func<int, long, EssHolder?>? HolderOf { get; set; }
+    public Func<int, long, CancellationToken, ValueTask<EssHolder?>>? AsyncHolderOf { get; set; }
 
     /// <summary>Whether the character holds a key (the key is taken when a bank is opened).</summary>
     public bool KeyHeld { get; set; } = true;
@@ -35,6 +36,8 @@ internal sealed class EssRig : IAsyncDisposable
 
     /// <summary>The alliance that holds the sovereignty of the systems (null: none does).</summary>
     public long? SovereigntyOwner { get; set; }
+    public Func<int, CancellationToken, ValueTask<long?>>? AsyncSovereigntyOwnerOf { get; set; }
+    public int SovereigntyReads { get; private set; }
 
     public List<string> Log { get; } = [];
 
@@ -62,7 +65,8 @@ internal sealed class EssRig : IAsyncDisposable
     /// <summary>A store of its own with another reserve payout (the default one is the reference's).</summary>
     public PgEssStore Store(double reserveMaxPayout = EssRules.ReserveBankMaxPayout) => new(
         Source, Transactions, _essSchema, Log.Add,
-        holderOf: (system, pilot, _, _) => ValueTask.FromResult(HolderOf is { } of ? of(system, pilot) : Holder),
+        holderOf: (system, pilot, _, token) => AsyncHolderOf is { } asyncOf
+            ? asyncOf(system, pilot, token) : ValueTask.FromResult(HolderOf is { } of ? of(system, pilot) : Holder),
         consumeKey: async (connection, transaction, _, _, _, _) =>
         {
             if (!KeyHeld)
@@ -76,7 +80,11 @@ internal sealed class EssRig : IAsyncDisposable
             return true;
         },
         quadrantOf: _ => SystemQuadrant,
-        sovereigntyOwnerOf: (_, _) => ValueTask.FromResult(SovereigntyOwner),
+        sovereigntyOwnerOf: (system, token) =>
+        {
+            SovereigntyReads++;
+            return AsyncSovereigntyOwnerOf is { } asyncOf ? asyncOf(system, token) : ValueTask.FromResult(SovereigntyOwner);
+        },
         reserveMaxPayout: reserveMaxPayout,
         corporationOf: (_, _) => ValueTask.FromResult<long?>(LinkedCorporation));
 
@@ -338,6 +346,32 @@ public sealed class PgEssStoreTests
     }
 
     [PgFact]
+    public async Task Slow_main_link_observation_does_not_lock_the_bank_or_apply_to_an_unlinked_pilot()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToMainBank, Jita, Thief), Now)).Succeeded);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.AsyncHolderOf = async (_, _, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return null;
+        };
+        var tick = rig.Ess.TickAsync(Now + 1);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var unlink = rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestMainBankUnlink, Jita, Thief), Now + 1);
+            Assert.True((await unlink.WaitAsync(TimeSpan.FromSeconds(2))).Succeeded);
+        }
+        finally { release.TrySetResult(); }
+        Assert.Empty(await tick.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null((await rig.Ess.ReadAsync(Jita))!.MainLink);
+    }
+
+    [PgFact]
     public async Task A_link_breaks_when_the_thief_leaves_the_system_changes_ship_or_goes_out_of_range()
     {
         await using var rig = await EssRig.CreateAsync();
@@ -363,6 +397,62 @@ public sealed class PgEssStoreTests
         Assert.Equal((EssEventKind.LinkEnded, EssRules.UnlinkedProximity), (far.Kind, far.Reason));
 
         Assert.Equal((400.40m, 0m), ((await rig.Ess.ReadAsync(Jita))!.MainValue, await rig.BalanceAsync(Thief)));
+    }
+
+    [PgFact]
+    public async Task Empty_banks_advance_together_without_sovereignty_lookups()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        await rig.Ess.RegisterAsync(Elsewhere, EssId + 1, Owner, Now);
+        var due = Now + 3 * EssRules.AutoPayIntervalMs;
+
+        Assert.Empty(await rig.Ess.TickAsync(due));
+        Assert.Equal(0, rig.SovereigntyReads);
+        Assert.Equal(due + EssRules.AutoPayIntervalMs, (await rig.Ess.ReadAsync(Jita))!.NextPayoutMs);
+        Assert.Equal(due + EssRules.AutoPayIntervalMs, (await rig.Ess.ReadAsync(Elsewhere))!.NextPayoutMs);
+    }
+
+    [PgFact]
+    public async Task Empty_main_bank_with_an_active_link_advances_without_a_sovereignty_lookup()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        var due = Now + EssRules.AutoPayIntervalMs;
+        var link = await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToMainBank, Jita, Thief), due - 1);
+        Assert.True(link.Succeeded);
+
+        Assert.Empty(await rig.Ess.TickAsync(due));
+        var state = (await rig.Ess.ReadAsync(Jita))!;
+        Assert.NotNull(state.MainLink);
+        Assert.Equal(due + EssRules.AutoPayIntervalMs, state.NextPayoutMs);
+        Assert.Equal(0, rig.SovereigntyReads);
+    }
+
+    [PgFact]
+    public async Task Slow_sovereignty_lookup_does_not_block_a_bounty_credit()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, Owner, Now);
+        await rig.OpenWalletAsync(Owner, 0);
+        await rig.Ess.CreditAsync(Jita, 10m, 0m);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.AsyncSovereigntyOwnerOf = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return Owner;
+        };
+        var tick = rig.Ess.TickAsync(Now + EssRules.AutoPayIntervalMs);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await rig.Ess.CreditAsync(Jita, 5m, 0m).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { release.TrySetResult(); }
+        await tick.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(15m, await rig.BalanceAsync(Owner));
     }
 
     [PgFact]
@@ -420,6 +510,63 @@ public sealed class PgEssStoreTests
 
         Assert.Equal(EssEventKind.LinkEnded, ended.Kind);
         Assert.Null((await rig.Ess.ReadAsync(Jita))!.MainLink);
+    }
+
+    [PgFact]
+    public async Task Reserve_pilot_observations_can_progress_together()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, null, Now);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now)).Succeeded);
+        foreach (var pilot in new[] { Thief, Other })
+            Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, pilot), Now)).Succeeded);
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        rig.AsyncHolderOf = async (_, _, token) =>
+        {
+            if (Interlocked.Increment(ref started) == 2) bothStarted.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return rig.Holder;
+        };
+        var tick = rig.Ess.TickAsync(Now + EssRules.PulseIntervalMs);
+        try { await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(2)); }
+        finally { release.TrySetResult(); }
+        await tick.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, (await rig.Ess.ReadAsync(Jita))!.ReserveLinked.Count);
+    }
+
+    [PgFact]
+    public async Task Reserve_observation_does_not_lock_the_bank_and_rechecks_a_replaced_link()
+    {
+        await using var rig = await EssRig.CreateAsync();
+        await rig.Ess.RegisterAsync(Jita, EssId, null, Now);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now)).Succeeded);
+        Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now)).Succeeded);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.AsyncHolderOf = async (_, _, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return null;
+        };
+        var due = Now + EssRules.PulseIntervalMs;
+        var tick = rig.Ess.TickAsync(due);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var unlink = rig.Ess.ExecuteAsync(Request(EssMgrOperation.RequestReserveBankUnlink, Jita, Thief), due);
+            Assert.True((await unlink.WaitAsync(TimeSpan.FromSeconds(2))).Succeeded);
+            rig.AsyncHolderOf = null;
+            Assert.True((await rig.Ess.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief), Now)).Succeeded);
+        }
+        finally { release.TrySetResult(); }
+        var events = await tick.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.DoesNotContain(events, item => item.Kind == EssEventKind.ReserveLinkEnded);
+        var state = (await rig.Ess.ReadAsync(Jita))!;
+        Assert.Contains(Thief, state.ReserveLinked);
+        Assert.Equal(14, state.PulsesRemaining);
     }
 
     [PgFact]

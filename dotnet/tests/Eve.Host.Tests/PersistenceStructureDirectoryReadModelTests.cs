@@ -182,6 +182,59 @@ public sealed class PersistenceStructureDirectoryReadModelTests
     }
 
     [Fact]
+    public async Task System_listing_and_docking_access_read_only_the_requested_structures()
+    {
+        const long structureId = 1_000_000_000_001;
+        const long corporation = 98000001;
+        const int system = 30000142;
+        var row = new JsonObject
+        {
+            ["typeID"] = 35832, ["solarSystemID"] = system, ["ownerCorpID"] = corporation,
+            ["state"] = StructureState.ShieldVulnerable,
+            ["serviceStates"] = new JsonObject { ["1"] = ServiceState.Online },
+        };
+        var legacyReads = 0;
+        var legacy = new PersistenceStructureDirectoryReadModel(
+            (table, _) =>
+            {
+                if (table != "structures") return Task.FromResult(new JsonObject());
+                legacyReads++;
+                return Task.FromResult(new JsonObject { [$"{structureId}"] = row.DeepClone() });
+            },
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)), null!, null);
+        var expectedIds = await legacy.GetStructureIdsInSolarSystemAsync(system, CancellationToken.None);
+        var expectedAccess = await legacy.GetDockingAccessSnapshotsAsync(1, corporation, 0, [structureId], CancellationToken.None);
+        var globalReads = 0;
+        var systemReads = 0;
+        var idReads = 0;
+        var directory = new PersistenceStructureDirectoryReadModel(
+            (table, _) => { if (table == "structures") globalReads++; return Task.FromResult(new JsonObject()); },
+            (_, _) => Task.FromResult(new Eve.Relations.Affiliation(corporation, null, null)), null!, null,
+            readStructuresInSystem: (id, _) =>
+            {
+                Assert.Equal(system, id);
+                systemReads++;
+                return Task.FromResult(new JsonObject { [$"{structureId}"] = row.DeepClone() });
+            },
+            readStructuresByIds: (ids, _) =>
+            {
+                Assert.Equal(new[] { structureId }, ids);
+                idReads++;
+                return Task.FromResult(new JsonObject { [$"{structureId}"] = row.DeepClone() });
+            });
+
+        var actualIds = await directory.GetStructureIdsInSolarSystemAsync(system, CancellationToken.None);
+        var actualAccess = await directory.GetDockingAccessSnapshotsAsync(1, corporation, 0, [structureId], CancellationToken.None);
+        Assert.Equal(new[] { structureId }, actualIds);
+        Assert.Equal(expectedIds, actualIds);
+        Assert.Equal(Assert.Single(expectedAccess).StructureId, Assert.Single(actualAccess).StructureId);
+        var reusedAccess = await directory.GetDockingAccessSnapshotsForRowsAsync(1, corporation, 0, [structureId],
+            new JsonObject { [$"{structureId}"] = row.DeepClone() }, CancellationToken.None);
+        Assert.Equal(Assert.Single(expectedAccess).StructureId, Assert.Single(reusedAccess).StructureId);
+        Assert.Equal((2, 0, 1, 1), (legacyReads, globalReads, systemReads, idReads));
+    }
+
+    [Fact]
     public async Task Normal_upwell_hulls_supply_docking_and_standard_services_without_module_rows()
     {
         const long structureId = 1_000_000_000_001;

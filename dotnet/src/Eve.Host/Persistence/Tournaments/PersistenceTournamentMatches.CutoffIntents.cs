@@ -10,6 +10,7 @@ public sealed partial class PersistenceTournamentMatches
     private const string CutoffSweepJob = "tournament.cutoff.sweep";
     internal sealed record CutoffIntent(long MatchId, long Generation, int SystemId, long StartMs, long DeadlineMs, long[] Characters, long[] Ships);
     private sealed record CutoffRelease(long Generation);
+    internal Func<SimReleaseTournamentCutoff, CancellationToken, Task<SimReleaseTournamentCutoffReply>>? CutoffReleaser { get; set; }
 
     public static Task MigrateCutoffIntentAsync(NpgsqlDataSource source, string schema = PersistenceTournamentStore.DefaultSchema, CancellationToken ct = default) =>
         Eve.Data.Migrations.ApplyAsync(source, Eve.Data.Sql.CheckSchema(schema), [new Eve.Data.Migration("0025_tournament_cutoff_intents", """
@@ -115,7 +116,8 @@ public sealed partial class PersistenceTournamentMatches
 
     private async Task ReleaseCutoffDueAsync(JobContext job, CancellationToken ct)
     {
-        if (scheduler is null || simulation is null) throw new InvalidOperationException("Tournament cutoff release is unavailable.");
+        var releaseCutoff = CutoffReleaser ?? (simulation is null ? null : simulation.ReleaseTournamentCutoffAsync);
+        if (scheduler is null || releaseCutoff is null) throw new InvalidOperationException("Tournament cutoff release is unavailable.");
         var release = job.Payload<CutoffRelease>() ?? throw new InvalidOperationException("Missing cutoff release.");
         var lease = Guid.NewGuid(); CutoffIntent? intent = null;
         await using (var c = await source.OpenConnectionAsync(ct))
@@ -140,7 +142,7 @@ public sealed partial class PersistenceTournamentMatches
             if ((bool)(await check.ExecuteScalarAsync(ct))!) job.RunAgainAt(scheduler.Now + 5000,release);
             return;
         }
-        var response = await simulation.ReleaseTournamentCutoffAsync(new SimReleaseTournamentCutoff(SimClient.NextRequestId(),
+        var response = await releaseCutoff(new SimReleaseTournamentCutoff(SimClient.NextRequestId(),
             SimSceneKey.SolarSystem(intent.SystemId),intent.MatchId,intent.Generation,
             Eve.Services.Py.FileTimeFromUnixMs(intent.StartMs),Eve.Services.Py.FileTimeFromUnixMs(intent.DeadlineMs)),ct);
         if (response.Status != SimTournamentCutoffStatus.Pending) throw new InvalidOperationException($"Tournament cutoff release failed: {response.Error}");

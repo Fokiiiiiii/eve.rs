@@ -24,15 +24,61 @@ public sealed class TetherAuthority(
     Func<string, CancellationToken, Task<JsonObject>> readTable,
     Func<long, CancellationToken, Task<long?>> corporationFaction,
     CharacterShips ships, PgItemStore items, PgModuleStateStore conditions, GameStoreCache cache,
-    Func<ClientSession, long, bool> canRepairTetheredShip)
+    Func<ClientSession, long, bool> canRepairTetheredShip,
+    Func<long, IReadOnlyDictionary<long, long>, CancellationToken, Task<(IReadOnlySet<long> Allowed, bool Stale)>>? dockingAllowedMany = null)
 {
     private const int RadiusAttribute = 162;
     private const int TetherRangeAttribute = 2268;
     private const string RestrictionsTable = "structureTetherRestrictions";
     private readonly ConcurrentDictionary<int, TetherGeometry> _geometry = new();
+    private readonly object _systemReadsGate = new();
+    private readonly Dictionary<long, Task<IReadOnlyList<long>>> _systemReads = new();
+    private readonly Dictionary<long, Task<IReadOnlyList<StructureRecord>>> _recordReads = new();
     internal int GeometryTypeCount => _geometry.Count;
 
+    private Task<T> ShareSystemRead<T>(Dictionary<long, Task<T>> pending, long system, Func<Task<T>> start, CancellationToken token)
+    {
+        Task<T> read;
+        lock (_systemReadsGate)
+        {
+            if (!pending.TryGetValue(system, out read!) || read.IsCompleted)
+            {
+                read = start();
+                pending[system] = read;
+                _ = read.ContinueWith(completed =>
+                {
+                    _ = completed.Exception;
+                    lock (_systemReadsGate)
+                        if (pending.TryGetValue(system, out var current) && ReferenceEquals(current, completed))
+                            pending.Remove(system);
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+        return read.WaitAsync(token);
+    }
+
+    internal Task<IReadOnlyList<long>> ReadTetherSystemIdsAsync(long system, CancellationToken token) =>
+        ShareSystemRead(_systemReads, system,
+            () => directory.GetStructureIdsInSolarSystemAsync(system, CancellationToken.None).AsTask(), token);
+
+    internal Task<IReadOnlyList<StructureRecord>> ReadTetherSystemRecordsAsync(long system, CancellationToken token) =>
+        ShareSystemRead(_recordReads, system, async () =>
+        {
+            await using var connection = await source.OpenConnectionAsync(CancellationToken.None);
+            return await structures.ListInSystemAsync(connection, null, checked((int)system), CancellationToken.None);
+        }, token);
+
     public async Task<IReadOnlyList<SimTetherCandidate>> ReadTetherCandidatesAsync(ClientSession session, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var candidates = await ReadTetherCandidatesOnceAsync(session, token);
+            if (candidates is not null) return candidates;
+        }
+    }
+
+    private async Task<IReadOnlyList<SimTetherCandidate>?> ReadTetherCandidatesOnceAsync(ClientSession session, CancellationToken token)
     {
         if (session.CharacterId is not { } characterId || session.GetInt("solarsystemid2") is not { } system
             || shipTypeOf(session) is not { } shipTypeId)
@@ -40,7 +86,7 @@ public sealed class TetherAuthority(
         await statics.EnsureTypesAsync([shipTypeId], token);
         var shipType = statics.Type(shipTypeId);
         if (shipType is null || shipType.CategoryId != statics.CategoryId("Ship")) return [];
-        var ids = await directory.GetStructureIdsInSolarSystemAsync(system, token);
+        var ids = await ReadTetherSystemIdsAsync(system, token);
         if (ids.Count == 0) return [];
         var sovereignty = await readTable("sovereignty", token);
         var systemRow = (sovereignty["systems"] as JsonObject)?[system.ToString(CultureInfo.InvariantCulture)] as JsonObject;
@@ -48,11 +94,10 @@ public sealed class TetherAuthority(
         if (occupier < 0) return [];
         var pilotFaction = session.GetInt("warfactionid") ?? 0;
         if (FwEnemy(pilotFaction, occupier)) return [];
-        await using var connection = await source.OpenConnectionAsync(token);
-        var records = (await structures.ListInSystemAsync(connection, null, checked((int)system), token))
+        var records = (await ReadTetherSystemRecordsAsync(system, token))
             .Where(r => ids.Contains(r.Snapshot.StructureId)).ToArray();
         await statics.EnsureTypesAsync(records.Select(r => r.TypeId), token);
-        var candidates = new List<SimTetherCandidate>();
+        var eligible = new List<(StructureRecord Record, double Radius, double Range)>();
         foreach (var record in records)
         {
             if (!Eligible(record.Snapshot) || statics.Type(record.TypeId) is not { } type
@@ -60,11 +105,37 @@ public sealed class TetherAuthority(
                 || !type.Attributes.TryGetValue(TetherRangeAttribute, out var range) || !double.IsFinite(range) || range <= 0
                 || !type.Attributes.TryGetValue(RadiusAttribute, out var radius) || !double.IsFinite(radius) || radius <= 0)
                 continue;
-            if (FwEnemy(await corporationFaction(record.OwnerCorporationId, token) ?? 0, occupier)
-                || !await dockingAllowed(characterId, record.Snapshot.StructureId, token))
-                continue;
+            if (!FwEnemy(await corporationFaction(record.OwnerCorporationId, token) ?? 0, occupier))
+                eligible.Add((record, radius, range));
+        }
+        if (eligible.Count == 0) return [];
+        IReadOnlySet<long>? allowed = null;
+        if (dockingAllowedMany is not null)
+        {
+            var result = await dockingAllowedMany(characterId,
+                eligible.ToDictionary(item => item.Record.Snapshot.StructureId, item => item.Record.Version), token);
+            if (result.Stale) return null;
+            allowed = result.Allowed;
+        }
+        var authorized = new List<(StructureRecord Record, double Radius, double Range)>();
+        foreach (var entry in eligible)
+        {
+            var id = entry.Record.Snapshot.StructureId;
+            if (allowed is null ? !await dockingAllowed(characterId, id, token) : !allowed.Contains(id)) continue;
+            authorized.Add(entry);
+        }
+        if (authorized.Count == 0) return [];
+        var versions = allowed is null
+            ? await structures.ReadVersionsAsync(authorized.Select(item => item.Record.Snapshot.StructureId).ToArray(), token)
+            : null;
+        if (versions is not null && authorized.Any(item =>
+            !versions.TryGetValue(item.Record.Snapshot.StructureId, out var version) || version != item.Record.Version)) return null;
+        var candidates = new List<SimTetherCandidate>();
+        foreach (var (record, radius, range) in authorized)
+        {
+            var id = record.Snapshot.StructureId;
             _geometry[record.TypeId] = new TetherGeometry(radius, range);
-            candidates.Add(new SimTetherCandidate(record.Snapshot.StructureId, range));
+            candidates.Add(new SimTetherCandidate(id, range));
         }
         return candidates;
     }
@@ -136,6 +207,16 @@ public sealed class TetherAuthority(
         if (!canRepairTetheredShip(session, expectedShipId) || session.GetInt("shipid") != expectedShipId) return repaired;
         await conditions.SetModuleConditionsAsync(mended, token);
         return repaired;
+    }
+
+    internal static bool DockingServiceOnline(JsonObject row, Func<long, long, bool> hasBuiltInDocking)
+    {
+        var docking = (row["serviceStates"] as JsonObject)?["1"];
+        if (docking is not null)
+            return int.TryParse(docking.ToString(), out var state) && state == ServiceState.Online;
+        return long.TryParse(row["typeID"]?.ToString(), out var typeId)
+            && long.TryParse(row["unanchoring"]?.ToString() ?? "0", out var unanchoring)
+            && hasBuiltInDocking(typeId, unanchoring);
     }
 
     public static bool Eligible(StructureSnapshot snapshot) =>

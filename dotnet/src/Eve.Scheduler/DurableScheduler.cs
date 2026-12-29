@@ -95,6 +95,37 @@ public sealed class DurableScheduler : IAsyncDisposable
         }
     }
 
+    /// <summary>Schedules keyed jobs together, retaining any pending job with the same kind and key.</summary>
+    public async Task ScheduleKeepingAsync(IReadOnlyList<JobSpec> specs, CancellationToken cancellationToken = default)
+    {
+        if (specs.Count == 0) return;
+        foreach (var spec in specs)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(spec.Kind);
+            ArgumentException.ThrowIfNullOrWhiteSpace(spec.Key);
+            if (spec.OnDuplicate != OnDuplicate.Keep || spec.MaxAttempts < 1 || spec.EveryMs is <= 0)
+                throw new ArgumentException("Each job must have a valid retry limit, period and keep policy", nameof(specs));
+        }
+        var jobs = specs.DistinctBy(spec => (spec.Kind, spec.Key)).ToArray();
+        await using var command = _source.CreateCommand(Q("""
+            INSERT INTO {schema}.jobs (kind, key, payload, run_at_ms, max_attempts, every_ms, created_ms, updated_ms)
+            SELECT kind, key, payload::jsonb, run_at_ms, max_attempts, every_ms, now_ms, now_ms
+            FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::integer[], $6::bigint[], $7::bigint[])
+                AS batch(kind, key, payload, run_at_ms, max_attempts, every_ms, now_ms)
+            ON CONFLICT (kind, key) WHERE key IS NOT NULL AND state = 'pending'
+            DO UPDATE SET updated_ms = EXCLUDED.updated_ms
+            """));
+        command.Parameters.AddWithValue(jobs.Select(spec => spec.Kind).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(spec => spec.Key!).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(spec => JsonSerializer.Serialize(spec.Payload ?? new { }, Json)).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(spec => spec.RunAtMs).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(spec => spec.MaxAttempts).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(spec => spec.EveryMs).ToArray());
+        command.Parameters.AddWithValue(jobs.Select(_ => _now()).ToArray());
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        Wake();
+    }
+
     /// <summary>Schedules a job in its own transaction. Returns the id of the job (the existing one when the policy keeps it).</summary>
     public async Task<long> ScheduleAsync(JobSpec spec, CancellationToken cancellationToken = default)
     {

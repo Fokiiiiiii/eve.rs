@@ -98,6 +98,41 @@ public sealed class TetherPolicyTests
     }
 
     [PgFact]
+    public async Task A_slow_pilots_refresh_does_not_delay_another_pilots_lease()
+    {
+        var (rig, _, slow) = await EnterAsync();
+        await using var dispose = rig;
+        var other = await rig.NewCharacterAsync("Tether Test", 2);
+        var healthy = await rig.SessionAsync(other, 2);
+        var oid = await rig.BindShipAsync(healthy);
+        await rig.ShipCallAsync(healthy, "Undock", oid, new PyLong(other.ShipId), PyBool.False);
+        rig.Sim.Say(new SimAccepted((ulong)healthy.SessionId, SimCommands.Stop, 0));
+        await rig.Space.QuiesceAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Space.ReadTetherCandidatesAsync = async (session, _) =>
+        {
+            if (ReferenceEquals(session, slow))
+            {
+                started.TrySetResult();
+                await release.Task;
+            }
+            return [new SimTetherCandidate(Structure, 10_000)];
+        };
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var count = rig.Sim.Heard.OfType<SimTetherPolicy>().Count(p => p.SessionId == (ulong)healthy.SessionId);
+            await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimTetherPolicy>()
+                .Count(p => p.SessionId == (ulong)healthy.SessionId) >= count + 2);
+            Assert.False(release.Task.IsCompleted);
+            Assert.Single(LastPolicy(rig, healthy).Candidates);
+        }
+        finally { release.TrySetResult(); }
+        await rig.Space.QuiesceAsync();
+    }
+
+    [PgFact]
     public async Task Active_session_renews_the_lease_and_leaving_withdraws_the_entire_list()
     {
         var (rig, character, session) = await EnterAsync();

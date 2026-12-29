@@ -631,6 +631,8 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             }
 
             var original = current;
+            var originalPending = pending;
+            var originalValidAfter = validAfter;
             var now = VoteNowFiletime;
             if (soleSystemId is > 0)
             {
@@ -657,6 +659,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                     alliance, current);
                 await update.ExecuteNonQueryAsync(token);
             }
+            await SynchronizeCapitalReservationAsync(connection, tx, alliance, originalPending, originalValidAfter, pending, validAfter, token);
             await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return (current, pending, validAfter);
         }, token);
@@ -720,6 +723,7 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
                 alliance, current, pending, validAfter);
             await update.ExecuteNonQueryAsync(token);
+            await SynchronizeCapitalReservationAsync(connection, tx, alliance, originalPending, originalValidAfter, pending, validAfter, token);
             await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return true;
         }, token);
@@ -749,6 +753,8 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             }
 
             var original = current;
+            var originalPending = pending;
+            var originalValidAfter = validAfter;
             if (soleSystemId is > 0)
             {
                 current = soleSystemId;
@@ -775,9 +781,72 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
                 $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=$3,new_capital_system_valid_after_filetime=$4 WHERE id=$1",
                 alliance, current, pending, validAfter);
             await update.ExecuteNonQueryAsync(token);
+            await SynchronizeCapitalReservationAsync(connection, tx, alliance, originalPending, originalValidAfter, pending, validAfter, token);
             await PublishCapitalChangeAsync(connection, tx, alliance, original, current, token);
             return true;
         }, token);
+    }
+
+    public sealed record AllianceCapitalDueJob(long AllianceId, long SystemId, long ValidAfterFileTime);
+
+    public Func<NpgsqlConnection, NpgsqlTransaction, AllianceCapitalDueJob?, AllianceCapitalDueJob?, CancellationToken, Task>?
+        CapitalReservationWriter { get; set; }
+
+    private async Task SynchronizeCapitalReservationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long alliance, long? oldPending, long oldDue, long? pending, long due, CancellationToken token)
+    {
+        var previous = oldPending is > 0 && oldDue > 0 ? new AllianceCapitalDueJob(alliance, oldPending.Value, oldDue) : null;
+        var current = pending is > 0 && due > 0 ? new AllianceCapitalDueJob(alliance, pending.Value, due) : null;
+        if (previous != current && CapitalReservationWriter is { } writer)
+            await writer(connection, transaction, previous, current, token);
+    }
+
+    public async Task<IReadOnlyList<AllianceCapitalDueJob>> PendingAllianceCapitalJobsAsync(CancellationToken token = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT id,new_capital_system_id,new_capital_system_valid_after_filetime FROM {_schema}.alliances
+            WHERE NOT deleted AND new_capital_system_id IS NOT NULL AND new_capital_system_valid_after_filetime > 0
+            ORDER BY new_capital_system_valid_after_filetime,id
+            """);
+        var jobs = new List<AllianceCapitalDueJob>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            jobs.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)));
+        return jobs;
+    }
+
+    public async Task<long?> ProcessDueAllianceCapitalAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        AllianceCapitalDueJob job, Func<long, CancellationToken, Task<long?>> readSoleSystem, CancellationToken token = default)
+    {
+        long? current;
+        long? pending;
+        long validAfter;
+        await using (var state = Command(connection, transaction,
+            $"SELECT current_capital_system_id,new_capital_system_id,new_capital_system_valid_after_filetime FROM {_schema}.alliances WHERE id=$1 AND NOT deleted FOR UPDATE",
+            job.AllianceId))
+        await using (var reader = await state.ExecuteReaderAsync(token))
+        {
+            if (!await reader.ReadAsync(token)) return null;
+            current = reader.IsDBNull(0) ? null : reader.GetInt64(0);
+            pending = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+            validAfter = reader.GetInt64(2);
+        }
+        // A claimed job can outlive a cancellation, replacement or lazy settlement.
+        if (validAfter <= 0 || pending != job.SystemId || validAfter != job.ValidAfterFileTime)
+            return null;
+        if (validAfter > VoteNowFiletime)
+            return validAfter;
+
+        var soleSystemId = await readSoleSystem(job.AllianceId, token);
+        if (soleSystemId is > 0 && !await SolarSystemExistsAsync(connection, transaction, soleSystemId.Value, token))
+            throw new CorporationError("ALLIANCE_CAPITAL_SYSTEM_INVALID");
+        var next = soleSystemId is > 0 ? soleSystemId : pending;
+        await using (var update = Command(connection, transaction,
+            $"UPDATE {_schema}.alliances SET current_capital_system_id=$2,new_capital_system_id=NULL,new_capital_system_valid_after_filetime=0 WHERE id=$1",
+            job.AllianceId, next))
+            await update.ExecuteNonQueryAsync(token);
+        await PublishCapitalChangeAsync(connection, transaction, job.AllianceId, current, next, token);
+        return null;
     }
 
     public const string AllianceCapitalChangedTopic = "corporation.alliance.capital.changed";

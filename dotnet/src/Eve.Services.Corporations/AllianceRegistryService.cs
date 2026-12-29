@@ -499,7 +499,7 @@ private static double RelationshipValue(PyValue value)
             ? snapshot
             : throw new CorporationError("ALLIANCE_SOV_SNAPSHOT_UNAVAILABLE");
 
-    private static long? SoleSovereigntySystemId(AllianceSovSnapshot snapshot, long alliance)
+    internal static long? SoleSovereigntySystemId(AllianceSovSnapshot snapshot, long alliance)
     {
         var systems = snapshot.ClaimAllianceIdsBySolarSystemId
             .Where(system => system.Value == alliance)

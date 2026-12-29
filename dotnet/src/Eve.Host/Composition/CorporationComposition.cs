@@ -216,6 +216,9 @@ internal sealed partial class CharacterServicesComposition
                 });
                 return Task.CompletedTask;
             });
+        var capitalDue = new Eve.Services.Corporations.AllianceCapitalDueWorker(corporations,
+            foundations.Scheduler, foundations.Events, ReadAllianceSovSnapshotAsync);
+        await capitalDue.RegisterAsync();
         SubscribeWarEligibilityChanges(foundations.Events, structureStore, PrepareWarEligibilityNotificationAsync);
         var officeStore = new Eve.Corporations.CorporationOfficeStore(source, corporationSchema);
         var warInheritance = new Eve.Services.Corporations.AllianceWarInheritanceWorker(

@@ -105,27 +105,34 @@ impl Scene {
         (false, out)
     }
 
+    fn trace_changes(&self, observer: SessionId) -> (Vec<i64>, Vec<i64>) {
+        // The trace map is keyed by item ID. Its iteration order is the same
+        // as the two sorted sets the reconciliation would otherwise construct.
+        object_changes(
+            self.view_point(observer),
+            self.abyssal_traces.values().map(|trace| {
+                (trace.item_id, Vec3::new(trace.position[0], trace.position[1], trace.position[2]))
+            }),
+            |id| self.sees_abyssal_trace(observer, id),
+        )
+    }
+
     /// Reconciles traces with each bound ballpark as ships move into or out of their visible grid.
     pub(crate) fn reconcile_abyssal_traces(&mut self, now: i64) -> Vec<Out> {
+        self.reconcile_abyssal_traces_with(now, Self::trace_changes)
+    }
+
+    fn reconcile_abyssal_traces_with(
+        &mut self,
+        now: i64,
+        changes: impl Fn(&Self, SessionId) -> (Vec<i64>, Vec<i64>),
+    ) -> Vec<Out> {
         if self.abyssal_traces.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
         for observer in self.view_sessions() {
-            let seen: BTreeSet<i64> = self
-                .abyssal_traces
-                .keys()
-                .copied()
-                .filter(|id| self.sees_abyssal_trace(observer, *id))
-                .collect();
-            let should: BTreeSet<i64> = self
-                .abyssal_traces
-                .values()
-                .filter(|trace| self.sees_place_of_trace(observer, trace))
-                .map(|trace| trace.item_id)
-                .collect();
-            let gone: Vec<_> = seen.difference(&should).copied().collect();
-            let coming: Vec<_> = should.difference(&seen).copied().collect();
+            let (gone, coming) = changes(self, observer);
             if !gone.is_empty() {
                 let stamp = self.next_stamp(now);
                 out.push(Self::update(observer, vec![payload::remove_ships(stamp, gone.iter().copied())]));
@@ -143,5 +150,124 @@ impl Scene {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::tests::{NOON, spec, structure_placement, system};
+    use std::time::{Duration, Instant};
+
+    fn baseline_changes(scene: &Scene, observer: SessionId) -> (Vec<i64>, Vec<i64>) {
+        let seen: BTreeSet<i64> = scene.abyssal_traces.keys().copied()
+            .filter(|id| scene.sees_abyssal_trace(observer, *id)).collect();
+        let should: BTreeSet<i64> = scene.abyssal_traces.values()
+            .filter(|trace| scene.sees_place_of_trace(observer, trace)).map(|trace| trace.item_id).collect();
+        (seen.difference(&should).copied().collect(), should.difference(&seen).copied().collect())
+    }
+
+    fn make_scene(viewers: usize, traces: usize, dense: bool) -> Scene {
+        let mut scene = Scene::new(system());
+        for i in (0..viewers).rev() {
+            let mut hull = spec();
+            hull.ship_id += i as i64;
+            hull.character_id += i as i64;
+            let x = if dense { 10_000.0 * i as f64 } else { 100_000_000.0 * i as f64 };
+            let session = 100 + i as u64;
+            scene.enter_in_space(session, hull, [x, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
+            scene.bind(session, NOON);
+        }
+        for i in (0..traces).rev() {
+            let id = 98_901 + i as i64;
+            let x = if dense { 2000.0 * i as f64 } else { 100_000_000.0 * i as f64 + 2000.0 };
+            let trace = AbyssalTrace {
+                solar_system_id: scene.solar_system_id(), item_id: id, type_id: 48964, group_id: 1991,
+                category_id: 2, owner_id: spec().owner_id, radius: 50.0, position: [x, 0.0, 0.0],
+                velocity: [0.0; 3], direction: [1.0, 0.0, 0.0], target_point: None, speed_fraction: 0.0,
+                game_mode_id: 2, filament_type_id: 47761, difficulty_tier: 1, expires_at_ms: i64::MAX,
+            };
+            // Same storage invariant as ensure_abyssal_trace; bulk setup avoids
+            // reconciling each inserted trace separately in the benchmark fixture.
+            scene.abyssal_traces.insert(id, trace);
+        }
+        scene.reconcile_abyssal_traces(NOON);
+        scene
+    }
+
+    fn assert_seen(a: &Scene, b: &Scene) {
+        for (session, pilot) in &a.pilots {
+            assert_eq!(pilot.sees_abyssal_traces, b.pilots[session].sees_abyssal_traces);
+        }
+        for (session, observer) in &a.controlled_structures {
+            assert_eq!(observer.sees_abyssal_traces, b.controlled_structures[session].sees_abyssal_traces);
+        }
+    }
+
+    #[test]
+    fn tick_perf_trace_deltas_match_two_sorted_sets() {
+        let (mut candidate, mut baseline) = (make_scene(6, 9, false), make_scene(6, 9, false));
+        for scene in [&mut candidate, &mut baseline] {
+            let mut placement = structure_placement(scene, NOON);
+            placement.position = [0.0, 0.0, 0.0];
+            let structure_id = placement.structure_id;
+            scene.place_structure(placement, NOON);
+            scene.control_structure(200, scene.solar_system_id(), structure_id, spec().character_id + 100, true, 1, NOON);
+            scene.bind(200, NOON);
+        }
+        for tick in 0..10 {
+            let now = NOON + (tick + 1) * 10_000_000;
+            for scene in [&mut candidate, &mut baseline] {
+                match tick {
+                    1 | 7 => scene.pilots.get_mut(&100).unwrap().ship.position = Vec3::new(100_000_000.0, 0.0, 0.0),
+                    2 | 8 => scene.pilots.get_mut(&100).unwrap().ship.position = Vec3::ZERO,
+                    3 => {
+                        let pilot = scene.pilots.get_mut(&101).unwrap();
+                        pilot.ship.position = Vec3::new(155_000_000.0, 0.0, 0.0);
+                        pilot.flight = Some(crate::flight::Flight::begin_gate(now, Vec3::new(2e9, 0.0, 0.0), &mut pilot.ship));
+                    }
+                    5 => scene.pilots.get_mut(&101).unwrap().flight = None,
+                    _ => {}
+                }
+            }
+            let expected = baseline.reconcile_abyssal_traces_with(now, baseline_changes);
+            let actual = candidate.reconcile_abyssal_traces(now);
+            assert_eq!(actual, expected, "trace notifications at tick {tick}");
+            assert_seen(&candidate, &baseline);
+            if tick == 1 || tick == 3 { assert!(!actual.is_empty()); }
+        }
+        let now = NOON + 11 * 10_000_000;
+        assert_eq!(candidate.remove_abyssal_trace(98_901, now), baseline.remove_abyssal_trace(98_901, now));
+        assert_seen(&candidate, &baseline);
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run explicitly"]
+    fn tick_perf_trace_delta_benchmark() {
+        for (viewers, traces) in [(16, 16), (64, 128), (64, 512)] {
+            for (dense, moving) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (mut candidate, mut baseline) = (make_scene(viewers, traces, dense), make_scene(viewers, traces, dense));
+                let (mut candidate_time, mut baseline_time) = (Duration::ZERO, Duration::ZERO);
+                for round in 0..6 {
+                    let mut measure = |scene: &mut Scene, compact: bool| {
+                        let begin = Instant::now();
+                        for tick in 0..50 {
+                            let now = NOON + (round * 50 + tick + 1) * 10_000_000;
+                            if moving {
+                                scene.pilots.get_mut(&100).unwrap().ship.position.x = if tick % 2 == 0 { 100_000_000.0 } else { 0.0 };
+                            }
+                            let out = if compact { scene.reconcile_abyssal_traces(now) }
+                                else { scene.reconcile_abyssal_traces_with(now, baseline_changes) };
+                            std::hint::black_box(out);
+                        }
+                        if compact { candidate_time += begin.elapsed(); } else { baseline_time += begin.elapsed(); }
+                    };
+                    if round % 2 == 0 { measure(&mut baseline, false); measure(&mut candidate, true); }
+                    else { measure(&mut candidate, true); measure(&mut baseline, false); }
+                    assert_seen(&candidate, &baseline);
+                }
+                eprintln!("Trace deltas {viewers} viewers {traces} traces dense={dense} moving={moving}: direct {candidate_time:?}, sets {baseline_time:?}");
+            }
+        }
     }
 }

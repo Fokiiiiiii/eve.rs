@@ -300,7 +300,7 @@ public sealed class SignalTrackerRegistrationProviderTests
         Assert.Equal("OnSignalTrackerAnomalyUpdate", notification.Dest.BroadcastId);
         var discovery = Assert.IsType<PyObject>(Assert.Single(DeltaArguments(firstSink.Packets[2], "OnCosmicAnomalyAdded")));
         var fields = Assert.IsType<PyDict>(discovery.Args);
-        Assert.Equal("ABC-123", Str(Assert.Single(fields.Entries, field => Equals(field.Key, new PyStr("targetID"))).Value));
+        Assert.Equal("ABC-123", Str(Assert.Single(fields.Entries, field => (field.Key is PyStr or PyBytes) && Str(field.Key) == "targetID").Value));
         Assert.Single(secondSink.Packets);
     }
 

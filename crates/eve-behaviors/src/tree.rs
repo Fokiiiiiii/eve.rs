@@ -262,6 +262,8 @@ pub struct Shared {
     pub pending: Vec<Delivery>,
     /// Calls that tasks asked for at a later time.
     calls: Vec<ScheduledCall>,
+    /// Lower bound on the next call's deadline; a cancellation may leave it earlier.
+    earliest_possible_call_due: i64,
     next_call: u64,
     next_tasklet: i64,
 }
@@ -286,6 +288,7 @@ impl Shared {
             timers: TimerManager::new(),
             pending: Vec::new(),
             calls: Vec::new(),
+            earliest_possible_call_due: i64::MAX,
             next_call: 0,
             next_tasklet: 1,
         }
@@ -302,6 +305,7 @@ impl Shared {
     fn push_call(&mut self, tasklet: Option<i64>, seconds: f64, observer: Observer, args: Vec<Value>) {
         let due = self.now + seconds_to_ticks(seconds);
         self.calls.push(ScheduledCall { due, seq: self.next_call, observer, args, tasklet });
+        self.earliest_possible_call_due = self.earliest_possible_call_due.min(due);
         self.next_call += 1;
     }
 
@@ -326,12 +330,28 @@ impl Shared {
     /// `tasklet.kill()`: what it had still to do is not done.
     pub fn kill_tasklet(&mut self, tasklet: i64) {
         self.calls.retain(|call| call.tasklet != Some(tasklet));
+        if self.calls.is_empty() {
+            self.earliest_possible_call_due = i64::MAX;
+        }
     }
 
     /// The calls that are due at `now`, in the order they were due (then the order they were asked for), are queued for delivery.
     pub fn fire_due_calls(&mut self) {
         let now = self.now;
-        let mut due: Vec<ScheduledCall> = self.calls.extract_if(.., |c| c.due <= now).collect();
+        if self.calls.is_empty() || self.earliest_possible_call_due > now {
+            return;
+        }
+        let mut due: Vec<ScheduledCall> = self.calls.extract_if(.., |call| call.due <= now).collect();
+        // A nonempty due batch proves all remaining deadlines are later than
+        // now. Refresh the exact bound only when a subsequent scan finds no
+        // due calls; avoid a second traversal during a busy due poll.
+        self.earliest_possible_call_due = if self.calls.is_empty() {
+            i64::MAX
+        } else if due.is_empty() {
+            self.calls.iter().map(|call| call.due).min().unwrap_or(i64::MAX)
+        } else {
+            now.saturating_add(1)
+        };
         due.sort_by_key(|c| (c.due, c.seq));
         for call in due {
             self.pending.push(Delivery::Call { observer: call.observer, args: call.args });
@@ -1879,6 +1899,55 @@ pub(crate) mod tests {
         rig.last_error = rig.tick().err();
         let answer = out.lock().unwrap().take();
         (rig, answer)
+    }
+
+    #[test]
+    fn scheduled_calls_skip_future_deadlines_without_changing_due_or_cancel_order() {
+        let mut shared = Shared::new(10);
+        let observer = Observer { tree: 1, task: 2, handler: 3 };
+        let cancel = shared.new_tasklet();
+        shared.schedule_tasklet_call(cancel, 1.0, observer, vec![Value::Int(8)]);
+        shared.schedule_call(5.0, observer, vec![Value::Int(1)]);
+        shared.schedule_call(2.0, observer, vec![Value::Int(2)]);
+        shared.schedule_call(5.0, observer, vec![Value::Int(3)]);
+        shared.kill_tasklet(cancel);
+        assert_eq!(shared.next_call_due(), Some(seconds_to_ticks(2.0)));
+        shared.now = seconds_to_ticks(1.0);
+        shared.fire_due_calls();
+        assert!(shared.pending.is_empty());
+        assert_eq!(shared.earliest_possible_call_due, seconds_to_ticks(2.0));
+        shared.now = seconds_to_ticks(5.0) - 1;
+        shared.fire_due_calls();
+        assert_eq!(shared.pending, [Delivery::Call { observer, args: vec![Value::Int(2)] }]);
+        shared.now += 1;
+        shared.fire_due_calls();
+        assert_eq!(shared.pending, [
+            Delivery::Call { observer, args: vec![Value::Int(2)] },
+            Delivery::Call { observer, args: vec![Value::Int(1)] },
+            Delivery::Call { observer, args: vec![Value::Int(3)] },
+        ]);
+        assert_eq!(shared.scheduled_call_count(), 0);
+        assert_eq!(shared.earliest_possible_call_due, i64::MAX);
+        shared.pending.clear();
+        shared.now = i64::MAX;
+        shared.schedule_call(0.0, observer, vec![Value::Int(4)]);
+        assert_eq!(shared.next_call_due(), Some(i64::MAX));
+        shared.fire_due_calls();
+        assert_eq!(shared.pending, [Delivery::Call { observer, args: vec![Value::Int(4)] }]);
+        shared.now = 0;
+        shared.schedule_tasklet_call(cancel, 10.0, observer, Vec::new());
+        shared.kill_tasklet(cancel);
+        assert_eq!(shared.earliest_possible_call_due, i64::MAX);
+        assert_eq!(shared.next_call_due(), None);
+        shared.schedule_call(-1.0, observer, Vec::new());
+        shared.schedule_call(100.0, observer, Vec::new());
+        shared.fire_due_calls();
+        assert_eq!(shared.pending.len(), 2);
+        assert_eq!(shared.earliest_possible_call_due, 1);
+        shared.now = 1;
+        shared.fire_due_calls();
+        assert_eq!(shared.pending.len(), 2);
+        assert_eq!(shared.earliest_possible_call_due, seconds_to_ticks(100.0));
     }
 
     #[test]

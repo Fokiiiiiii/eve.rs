@@ -85,6 +85,39 @@ pub fn copy_escape(text: &str, out: &mut String) {
     out.push_str(&text[start..]);
 }
 
+fn copy_json_record(record: &Value, scratch: &mut Vec<u8>, out: &mut String) {
+    if scratch.capacity() > 64 * 1024 {
+        *scratch = Vec::new();
+    } else {
+        scratch.clear();
+    }
+    serde_json::to_writer(&mut *scratch, record).expect("serializing a JSON value into a Vec cannot fail");
+    let text = std::str::from_utf8(scratch).expect("serialized JSON is UTF-8");
+    copy_escape(text, out);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reusable_json_record_preserves_copy_text_and_releases_large_scratch() {
+        let mut scratch = Vec::new();
+        let large = Value::String("界\\\n".repeat(20_000));
+        let small: Value = serde_json::from_str(
+            r#"{"_key":"日", "numbers":[-9223372036854775808,18446744073709551615,1.23456789123e-20],"nested":{"record":"\\\t\n\r🚀"}}"#,
+        ).unwrap();
+        for record in [&large, &small, &small] {
+            let mut expected = String::from("prefix\t");
+            let mut actual = expected.clone();
+            copy_escape(&record.to_string(), &mut expected);
+            copy_json_record(record, &mut scratch, &mut actual);
+            assert_eq!(actual, expected);
+        }
+        assert!(scratch.capacity() <= 64 * 1024);
+    }
+}
+
 fn quote_ident(name: &str) -> String {
     // Table names were validated as [A-Za-z0-9_]+, so quoting cannot be escaped.
     format!("\"{name}\"")
@@ -172,6 +205,7 @@ fn load_selected(
         let mut writer = tx.copy_in(&format!("COPY {schema}.{table} (ord, key, doc) FROM STDIN"))?;
         let mut seen = std::collections::HashSet::new();
         let mut line = String::new();
+        let mut json = Vec::new();
         let count = jsonl::for_each_record::<LoadError>(&file.path, |ordinal, record: Value| {
             let key = jsonl::key_of(&record).ok_or(JsonlError::MissingKey { line: ordinal })?;
             line.clear();
@@ -182,7 +216,7 @@ fn load_selected(
                 return Err(LoadError::DuplicateKey { table: file.table.clone(), key });
             }
             line.push('\t');
-            copy_escape(&record.to_string(), &mut line);
+            copy_json_record(&record, &mut json, &mut line);
             line.push('\n');
             writer.write_all(line.as_bytes())?;
             Ok(())

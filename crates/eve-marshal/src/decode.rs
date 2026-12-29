@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::mem::size_of;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -33,7 +32,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
 /// [`decode`] without copying: strings and buffers in the result are
 /// reference-counted slices of `input`.
 pub fn decode_bytes(input: &Bytes) -> Result<Value> {
-    decode_stream(input, false, 0, Rc::new(RefCell::new(DecodeBudget::default())))
+    decode_stream(input, false, 0, &RefCell::new(DecodeBudget::default()))
 }
 
 /// Decode a marshal stream and require that it is consumed exactly.
@@ -46,7 +45,7 @@ pub fn decode_exact(bytes: &[u8]) -> Result<Value> {
 
 /// [`decode_exact`] without copying.
 pub fn decode_exact_bytes(input: &Bytes) -> Result<Value> {
-    decode_stream(input, true, 0, Rc::new(RefCell::new(DecodeBudget::default())))
+    decode_stream(input, true, 0, &RefCell::new(DecodeBudget::default()))
 }
 
 /// Split a `[u32 length][payload]` frame off the front of `input`.
@@ -158,7 +157,7 @@ fn decode_stream(
     input: &Bytes,
     require_exact_end: bool,
     depth: usize,
-    budget: Rc<RefCell<DecodeBudget>>,
+    budget: &RefCell<DecodeBudget>,
 ) -> Result<Value> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(MarshalError::ResourceLimit("input byte"));
@@ -176,7 +175,7 @@ fn decode_stream(
         saved_refs: 0,
         descriptor: None,
         scratch: Vec::new(),
-        budget: Rc::clone(&budget),
+        budget,
     };
 
     let header = decoder.u8()?;
@@ -245,7 +244,8 @@ pub(crate) struct Decoder<'a> {
     descriptor: Option<CachedDescriptor>,
     /// Working space for a packed row's fixed-width block, reused across rows.
     pub(crate) scratch: Vec<u8>,
-    budget: Rc<RefCell<DecodeBudget>>,
+    // Every substream borrows the same budget owned by its outer decode.
+    budget: &'a RefCell<DecodeBudget>,
 }
 
 impl<'a> Decoder<'a> {
@@ -521,7 +521,7 @@ impl<'a> Decoder<'a> {
         let length = self.size()?;
         let data = self.chunk(length)?;
         // A nested stream that does not decode is kept as raw bytes.
-        Ok(match decode_stream(&data, false, self.depth, Rc::clone(&self.budget)) {
+        Ok(match decode_stream(&data, false, self.depth, self.budget) {
             Ok(inner) => Value::SubStream(SubStream::Decoded(Box::new(inner))),
             Err(error @ MarshalError::ResourceLimit(_)) => return Err(error),
             Err(_) => Value::SubStream(SubStream::Raw(data)),
@@ -775,4 +775,38 @@ fn utf16_lossy(bytes: &[u8]) -> String {
     std::char::decode_utf16(bytes.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)))
         .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substreams_share_one_element_and_allocation_budget() {
+        let input = Bytes::from_static(&[
+            MARSHAL_HEADER, 0, 0, 0, 0, op::TWO_TUPLE,
+            op::SUB_STREAM, 6, MARSHAL_HEADER, 0, 0, 0, 0, op::NONE,
+            op::SUB_STREAM, 6, MARSHAL_HEADER, 0, 0, 0, 0, op::NONE,
+        ]);
+        assert!(decode_exact_bytes(&input).is_ok());
+
+        let elements = RefCell::new(DecodeBudget { elements: MAX_ELEMENTS - 4, allocation: 0 });
+        assert_eq!(
+            decode_stream(&input, true, 0, &elements),
+            Err(MarshalError::ResourceLimit("element count"))
+        );
+        assert_eq!(elements.borrow().elements, MAX_ELEMENTS + 1);
+
+        // The enclosing tuple also charges its two slots. Both substreams
+        // must use that same budget, even though they have separate headers.
+        let allocation = RefCell::new(DecodeBudget {
+            elements: 0,
+            allocation: MAX_DECODE_ALLOCATION - 6 * size_of::<Value>(),
+        });
+        assert_eq!(
+            decode_stream(&input, true, 0, &allocation),
+            Err(MarshalError::ResourceLimit("allocation"))
+        );
+        assert_eq!(allocation.borrow().allocation, MAX_DECODE_ALLOCATION + size_of::<Value>());
+    }
 }

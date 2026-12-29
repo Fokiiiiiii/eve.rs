@@ -1486,6 +1486,55 @@ fn returning_to_orbit_becomes_idle_once_without_scooping() {
 }
 
 #[test]
+fn assisting_drones_are_grouped_by_the_followed_ship() {
+    let (mut scene, drone, _) = launched();
+    let character = scene.pilots[&PLAYER].ship.spec.character_id;
+    let ship = scene.pilots[&PLAYER].ship.spec.ship_id;
+    scene.drones.get_mut(&drone).unwrap().follow =
+        Some(DroneFollow::Assist { character_id: character, control_range: CONTROL_RANGE });
+    let mut guard = scene.drones[&drone].clone();
+    guard.follow = Some(DroneFollow::Guard { character_id: character, control_range: CONTROL_RANGE });
+    scene.drones.insert(drone + 1, guard);
+    let mut missing = scene.drones[&drone].clone();
+    missing.follow =
+        Some(DroneFollow::Assist { character_id: character + 999, control_range: CONTROL_RANGE });
+    scene.drones.insert(drone + 2, missing.clone());
+    for offset in 3..64 {
+        scene.drones.insert(drone + offset, missing.clone());
+    }
+    let grouped = scene.following_drones_by_ship();
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[&ship], [drone, drone + 1]);
+    let started = std::time::Instant::now();
+    let mut original_matches = 0;
+    for _ in 0..200 {
+        for _ in 0..64 {
+            original_matches += scene
+                .drones
+                .values()
+                .filter(|ai| {
+                    ai.follow.and_then(|follow| scene.ship_of_character(follow.character_id())) == Some(ship)
+                })
+                .count();
+        }
+    }
+    let original_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let mut grouped_matches = 0;
+    for _ in 0..200 {
+        let groups = scene.following_drones_by_ship();
+        for _ in 0..64 {
+            grouped_matches += groups.get(&ship).map_or(0, Vec::len);
+        }
+    }
+    let grouped_time = started.elapsed();
+    assert_eq!(original_matches, grouped_matches);
+    eprintln!(
+        "drone scans: original {original_time:?}, grouped {grouped_time:?} (64 events, 64 drones, 200 runs)"
+    );
+}
+
+#[test]
 fn assist_and_guard_follow_the_designated_pilots_combat_target() {
     let (mut scene, drone, _) = launched();
     let character_id = scene.pilots[&PLAYER].ship.spec.character_id;

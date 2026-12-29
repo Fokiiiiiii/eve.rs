@@ -53,14 +53,14 @@ public sealed class MarketExpiryWorker
             await _trading.PurgeExpiryReceiptsAsync(job.Connection, job.Transaction, _now() - 30L * 86_400_000, cancellation));
         await _scheduler.EnsureRecurringAsync(CleanupKind, "cleanup", TimeSpan.FromDays(1), null, token);
         await _scheduler.EnsureRecurringAsync(SweepKind, "sweep", TimeSpan.FromMilliseconds(SweepEveryMs), null, token);
-        foreach (var (orderId, expiresMs) in await _trading.OpenRestingExpiriesAsync(token))
-            await _scheduler.ScheduleAsync(new JobSpec(OrderKind, expiresMs + MarketExpiry.GraceMs)
-            {
-                Key = OrderKey(orderId),
-                Payload = new OrderJob(orderId),
-                OnDuplicate = OnDuplicate.Keep,
-                MaxAttempts = MarketExpiry.MaxAttempts,
-            }, token);
+        var expiries = await _trading.OpenRestingExpiriesAsync(token);
+        await _scheduler.ScheduleKeepingAsync(expiries.Select(expiry => new JobSpec(OrderKind, expiry.ExpiresMs + MarketExpiry.GraceMs)
+        {
+            Key = OrderKey(expiry.OrderId),
+            Payload = new OrderJob(expiry.OrderId),
+            OnDuplicate = OnDuplicate.Keep,
+            MaxAttempts = MarketExpiry.MaxAttempts,
+        }).ToArray(), token);
     }
 
     /// <summary>

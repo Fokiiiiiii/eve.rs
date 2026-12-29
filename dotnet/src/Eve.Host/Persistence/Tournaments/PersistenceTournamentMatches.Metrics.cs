@@ -11,6 +11,7 @@ public sealed partial class PersistenceTournamentMatches
     private const string MetricsSweepJob = "tournament.metrics.sweep";
     private const string MetricsReleaseJob = "tournament.metrics.release";
     private sealed record MetricsRelease(long Generation);
+    internal Func<SimReleaseTournamentMetrics, CancellationToken, Task<SimReleaseTournamentMetricsReply>>? MetricsReleaser { get; set; }
     internal sealed record MetricsIntent(long Generation, long MatchId, int SystemId, long StartMs, SimTournamentMetricsPilot[] Roster);
 
     public static Task MigrateMetricsIntentAsync(NpgsqlDataSource source, string schema = PersistenceTournamentStore.DefaultSchema, CancellationToken ct = default) =>
@@ -135,7 +136,8 @@ public sealed partial class PersistenceTournamentMatches
 
     private async Task ReleaseMetricsAsync(JobContext job, CancellationToken ct)
     {
-        if(simulation is null) { job.RunAgainAt(job.NowMs+5000,job.Payload<MetricsRelease>()!); return; }
+        var releaseMetrics = MetricsReleaser ?? (simulation is null ? null : simulation.ReleaseTournamentMetricsAsync);
+        if(releaseMetrics is null) { job.RunAgainAt(job.NowMs+5000,job.Payload<MetricsRelease>()!); return; }
         var payload=job.Payload<MetricsRelease>() ?? throw new InvalidOperationException("Missing metrics release.");
         MetricsIntent? intent=null;
         await using(var c=await source.OpenConnectionAsync(ct))
@@ -145,7 +147,7 @@ public sealed partial class PersistenceTournamentMatches
             if(await row.ReadAsync(ct)) { var chars=row.GetFieldValue<long[]>(3); var ships=row.GetFieldValue<long[]>(4); var teams=row.GetFieldValue<int[]>(5); intent=new(payload.Generation,row.GetInt64(0),checked((int)row.GetInt64(1)),row.GetInt64(2),chars.Select((x,i)=>new SimTournamentMetricsPilot(x,ships[i],checked((byte)teams[i]))).ToArray()); }
         }
         if(intent is null) return;
-        var reply=await simulation.ReleaseTournamentMetricsAsync(new(SimClient.NextRequestId(),SimSceneKey.SolarSystem(intent.SystemId),intent.MatchId,intent.Generation,Py.FileTimeFromUnixMs(intent.StartMs),intent.Roster),ct);
+        var reply=await releaseMetrics(new(SimClient.NextRequestId(),SimSceneKey.SolarSystem(intent.SystemId),intent.MatchId,intent.Generation,Py.FileTimeFromUnixMs(intent.StartMs),intent.Roster),ct);
         if(reply.Status!=SimTournamentMetricsStatus.Success) { job.RunAgainAt(job.NowMs+5000,payload); return; }
         await using var done=new NpgsqlCommand(Q("UPDATE {schema}.tournament_metrics_intents SET state='released' WHERE generation=$1 AND state='release_pending'"),job.Connection,job.Transaction);
         done.Parameters.AddWithValue(payload.Generation); await done.ExecuteNonQueryAsync(ct);

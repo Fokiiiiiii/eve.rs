@@ -108,6 +108,7 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
         public PendingStationTransfer? StationAfterUndock;
         public TetherGeometry? TetherGeometry;
         public SemaphoreSlim TetherPolicyGate { get; } = new(1, 1);
+        public int TetherPeriodicRefresh;
         public SemaphoreSlim LogoGate { get; } = new(1, 1);
         public object TetherSync { get; } = new();
         public Task TetherWork { get; set; } = Task.CompletedTask;

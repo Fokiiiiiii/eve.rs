@@ -5,6 +5,8 @@
 //! action. The actions are EVE.js's presentation of the same change (`applyTractorActivationCommand` and `applyTractorStopCommand` in
 //! `destiny/commands/tractorBeam.js`), and the client follows a ball by its follow id whatever kind it is (`ActionDisplay._GetMode` reads `followId` of
 //! any ball). Loot rights are not checked here: the host refuses a pull on a wreck the pilot may not take from, before the activation is sent.
+use std::collections::BTreeMap;
+
 use eve_marshal::Value;
 
 use crate::motion::{self, Kinematics, Target};
@@ -102,29 +104,39 @@ impl Scene {
         self.tell_wreck(wreck_id, actions)
     }
 
-    /// of a ship, `motion::pull`). Called when the puller settles, so both move over the same time.
-    pub(crate) fn advance_pulled_by(&mut self, session: SessionId, from: i64, now: i64) {
+    /// Collects current pulls once for a motion settlement.
+    pub(crate) fn pulls_by_source(&self) -> BTreeMap<i64, Vec<i64>> {
+        let mut pulls = BTreeMap::<i64, Vec<i64>>::new();
+        for wreck in self.wrecks.values() {
+            if let Some(pull) = wreck.pull {
+                pulls.entry(pull.source_ship).or_default().push(wreck.id);
+            }
+        }
+        pulls
+    }
+
+    pub(crate) fn advance_pulled_by(
+        &mut self,
+        session: SessionId,
+        from: i64,
+        now: i64,
+        pulls: &BTreeMap<i64, Vec<i64>>,
+    ) {
         if now <= from {
             return;
         }
         let Some(source_ship) = self.pilots.get(&session).map(|pilot| pilot.ship.spec.ship_id) else {
             return;
         };
-        let pulled: Vec<i64> = self
-            .wrecks
-            .values()
-            .filter(|wreck| wreck.pull.is_some_and(|pull| pull.source_ship == source_ship))
-            .map(|wreck| wreck.id)
-            .collect();
-        if pulled.is_empty() {
+        let Some(pulled) = pulls.get(&source_ship) else {
             return;
-        }
+        };
         let seconds = (now - from) as f64 / TICKS_PER_SECOND as f64;
         let ship = &self.pilots[&session].ship;
         let target = Target { position: ship.position, radius: ship.spec.radius, velocity: ship.velocity };
-        for wreck_id in pulled {
+        for &wreck_id in pulled {
             let Some(wreck) = self.wrecks.get_mut(&wreck_id) else { continue };
-            let Some(pull) = wreck.pull else { continue };
+            let Some(pull) = wreck.pull.filter(|pull| pull.source_ship == source_ship) else { continue };
             let mut body = Kinematics {
                 position: wreck.position,
                 velocity: wreck.velocity,

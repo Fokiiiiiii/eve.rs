@@ -488,6 +488,109 @@ fn cutoff_fence_release_does_not_wait_for_pending_host_ack() {
 }
 
 #[test]
+fn tournament_release_after_restart_blocks_late_registration_without_a_loaded_scene() {
+    let mut sim = sim();
+    let key = SceneKey::solar_system(SYSTEM);
+    let cutoff = crate::link::CutoffIdentity {
+        request_id: 31,
+        scene: key,
+        match_id: 41,
+        generation: 1,
+        start: NOON + 10 * SECOND,
+        deadline: NOON + 20 * SECOND,
+    };
+    let metrics = crate::link::MetricsIdentity {
+        request_id: 32,
+        scene: key,
+        match_id: 41,
+        generation: 1,
+        start: cutoff.start,
+        roster: vec![(spec().character_id, spec().ship_id, 0)],
+    };
+    assert!(matches!(
+        &sim.handle(Message::ReleaseTournamentCutoff { identity: cutoff.clone() }, NOON).unwrap()[..],
+        [Message::ReleaseTournamentCutoffReply { status: 0, .. }]
+    ));
+    assert!(matches!(
+        &sim.handle(Message::ReleaseTournamentMetrics { identity: metrics.clone() }, NOON).unwrap()[..],
+        [Message::ReleaseTournamentMetricsReply { status: 0, .. }]
+    ));
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let cutoff_retry = Message::RegisterTournamentCutoff {
+        identity: cutoff,
+        roster: vec![(spec().character_id, spec().ship_id)],
+    };
+    assert!(matches!(
+        &sim.handle(cutoff_retry, NOON).unwrap()[..],
+        [Message::RegisterTournamentCutoffReply { status: 2, .. }]
+    ));
+    assert!(matches!(
+        &sim.handle(Message::RegisterTournamentMetrics { identity: metrics }, NOON).unwrap()[..],
+        [Message::RegisterTournamentMetricsReply { status: 2, .. }]
+    ));
+}
+
+#[test]
+fn tournament_restart_release_retries_keep_identity_and_allow_a_new_generation() {
+    let mut sim = sim();
+    let scene = SceneKey::solar_system(SYSTEM);
+    let cutoff = crate::link::CutoffIdentity {
+        request_id: 31,
+        scene,
+        match_id: 41,
+        generation: 1,
+        start: NOON + 10 * SECOND,
+        deadline: NOON + 20 * SECOND,
+    };
+    let metrics = crate::link::MetricsIdentity {
+        request_id: 32,
+        scene,
+        match_id: 41,
+        generation: 1,
+        start: cutoff.start,
+        roster: vec![(spec().character_id, spec().ship_id, 0)],
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            &sim.handle(Message::ReleaseTournamentCutoff { identity: cutoff.clone() }, NOON).unwrap()[..],
+            [Message::ReleaseTournamentCutoffReply { status: 0, .. }]
+        ));
+        assert!(matches!(
+            &sim.handle(Message::ReleaseTournamentMetrics { identity: metrics.clone() }, NOON).unwrap()[..],
+            [Message::ReleaseTournamentMetricsReply { status: 0, .. }]
+        ));
+    }
+    let conflicting = crate::link::CutoffIdentity { start: cutoff.start + SECOND, ..cutoff.clone() };
+    assert!(matches!(
+        &sim.handle(Message::ReleaseTournamentCutoff { identity: conflicting }, NOON).unwrap()[..],
+        [Message::ReleaseTournamentCutoffReply { status: 3, .. }]
+    ));
+    let conflicting = crate::link::MetricsIdentity { start: metrics.start + SECOND, ..metrics.clone() };
+    assert!(matches!(
+        &sim.handle(Message::ReleaseTournamentMetrics { identity: conflicting }, NOON).unwrap()[..],
+        [Message::ReleaseTournamentMetricsReply { status: 2, .. }]
+    ));
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let next = crate::link::CutoffIdentity { generation: 2, ..cutoff };
+    assert!(matches!(
+        &sim.handle(
+            Message::RegisterTournamentCutoff {
+                identity: next,
+                roster: vec![(spec().character_id, spec().ship_id)]
+            },
+            NOON
+        )
+        .unwrap()[..],
+        [Message::RegisterTournamentCutoffReply { status: 0, .. }]
+    ));
+    let next = crate::link::MetricsIdentity { generation: 2, ..metrics };
+    assert!(matches!(
+        &sim.handle(Message::RegisterTournamentMetrics { identity: next }, NOON).unwrap()[..],
+        [Message::RegisterTournamentMetricsReply { status: 0, .. }]
+    ));
+}
+
+#[test]
 fn tournament_cutoff_is_frozen_before_a_later_command_and_release_is_final() {
     let mut sim = undocked();
     let identity = crate::link::CutoffIdentity {
@@ -4057,6 +4160,58 @@ fn maintenance_distance_measures_own_and_unpiloted_hulls() {
     assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
     scene.leave(SESSION + 1, crate::scene::Departure::Ejected, NOON).unwrap();
     assert_eq!(scene.measure_ship(SESSION, target, NOON), Some(gap));
+}
+
+#[test]
+fn tractor_settlement_groups_only_live_pulls_by_source() {
+    let mut sim = undocked();
+    let key = SceneKey::solar_system(SYSTEM);
+    let position = sim.scenes[&key].pilots[&SESSION].ship.position;
+    let first = 1_990_001_000;
+    for offset in 0..64 {
+        sim.handle(
+            wreck_placement(SYSTEM, first + offset, [position.x + 1_000.0, position.y, position.z]),
+            NOON,
+        )
+        .unwrap();
+    }
+    let scene = sim.scenes.get_mut(&key).unwrap();
+    let ship = scene.pilots[&SESSION].ship.spec.ship_id;
+    assert!(scene.pulls_by_source().is_empty());
+    scene.tractor_pull(SESSION, first + 1, 500.0, 100.0, NOON);
+    scene.tractor_pull(SESSION, first + 3, 500.0, 100.0, NOON);
+    let groups = scene.pulls_by_source();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[&ship], [first + 1, first + 3]);
+    let started = std::time::Instant::now();
+    let mut original_matches = 0;
+    for _ in 0..200 {
+        for _ in 0..64 {
+            original_matches += scene
+                .wrecks
+                .values()
+                .filter(|wreck| wreck.pull.is_some_and(|pull| pull.source_ship == ship))
+                .count();
+        }
+    }
+    let original_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let mut grouped_matches = 0;
+    for _ in 0..200 {
+        let pulls = scene.pulls_by_source();
+        for _ in 0..64 {
+            grouped_matches += pulls.get(&ship).map_or(0, Vec::len);
+        }
+    }
+    let grouped_time = started.elapsed();
+    assert_eq!(original_matches, grouped_matches);
+    eprintln!(
+        "tractor scans: original {original_time:?}, grouped {grouped_time:?} (64 ships, 64 wrecks, 200 runs)"
+    );
+    scene.tractor_release(first + 1, ship, NOON);
+    assert_eq!(scene.pulls_by_source()[&ship], [first + 3]);
+    scene.remove_wreck(first + 3, 0, NOON);
+    assert!(scene.pulls_by_source().is_empty());
 }
 
 #[test]

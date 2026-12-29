@@ -55,10 +55,19 @@ public sealed partial class SpaceSessions
     private void ArmTetherRefresh()
     {
         if (Volatile.Read(ref _tetherStopped) != 0) return;
-        _timers.Set(_tetherTimerKey, TimeSpan.FromMilliseconds(TetherPolicyRefreshMs), async () =>
+        _timers.Set(_tetherTimerKey, TimeSpan.FromMilliseconds(TetherPolicyRefreshMs), () =>
         {
-            try { await RefreshTetherPoliciesAsync(CancellationToken.None); }
-            finally { ArmTetherRefresh(); }
+            ArmTetherRefresh();
+            foreach (var pilot in _pilots.Values)
+            {
+                if (Interlocked.CompareExchange(ref pilot.TetherPeriodicRefresh, 1, 0) != 0) continue;
+                Background(async () =>
+                {
+                    try { await RefreshTetherPolicyAsync(pilot.Session, CancellationToken.None); }
+                    finally { Volatile.Write(ref pilot.TetherPeriodicRefresh, 0); }
+                });
+            }
+            return Task.CompletedTask;
         });
     }
 

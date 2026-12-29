@@ -152,6 +152,7 @@ public sealed class HomeStationHostTests
             structureShipId = await items.CreateAsync(connection, transaction,
                 new NewItem(11019, projectManager.Id, structureId, ItemFlags.Hangar, 1, true));
             await rig.Characters.SetShipAsync(connection, transaction, projectManager.Id, structureShipId);
+            await rig.Characters.SetStructureAsync(connection, transaction, projectManager.Id, structureId);
             await transaction.CommitAsync();
         }
 

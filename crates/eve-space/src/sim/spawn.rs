@@ -1075,7 +1075,7 @@ impl Sim {
         &mut self,
         request_id: u64,
         operation_id: String,
-        enter: Enter,
+        enter: Box<Enter>,
         now: i64,
     ) -> Vec<Message> {
         let reply = |outcome| Message::EnterPublicParticipantReply { request_id, outcome };
@@ -1090,7 +1090,7 @@ impl Sim {
             return vec![reply(Err("BAD_PUBLIC_ENTRY".to_string()))];
         }
         if let Some(previous) = self.public_enters.get(&operation_id) {
-            if previous != &enter {
+            if previous.as_ref() != enter.as_ref() {
                 return vec![reply(Err("PUBLIC_ENTRY_OPERATION_CONFLICT".to_string()))];
             }
             if self.sessions.get(&enter.session_id) == Some(&enter.scene)
@@ -1104,7 +1104,7 @@ impl Sim {
         if self.public_moves.contains_key(&operation_id) {
             return vec![reply(Err("PUBLIC_ENTRY_OPERATION_CONFLICT".to_string()))];
         }
-        let mut result = self.enter(enter.clone(), now);
+        let mut result = self.enter(enter.as_ref().clone(), now);
         let outcome = match result.remove(0) {
             Message::EnterReply { outcome, .. } => outcome,
             _ => unreachable!(),

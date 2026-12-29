@@ -129,7 +129,8 @@ pub struct Sim {
     /// The sessions whose ship was destroyed and have none yet: the system whose scene keeps their ballpark until the host gives them a capsule.
     widowed: HashMap<SessionId, SceneKey>,
     public_moves: HashMap<String, PublicMoveFingerprint>,
-    public_enters: HashMap<String, Enter>,
+    // Retain the incoming allocation so unused hash buckets do not reserve an entire Enter.
+    public_enters: HashMap<String, Box<Enter>>,
     ghost_detonations: HashMap<u64, Vec<(i64, crate::health::Condition)>>,
     scene_clocks: clock::SceneClocks,
     cutoff_fence: Option<CutoffFence>,

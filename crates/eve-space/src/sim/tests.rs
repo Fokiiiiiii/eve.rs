@@ -994,6 +994,95 @@ fn public_moves_keep_live_condition_and_replay_only_matching_operation() {
     assert_eq!(sim.scenes[&destination].session_of(ship_id), Some(SESSION));
 }
 
+#[test]
+fn public_entry_receipt_retains_original_box_and_exact_replay_semantics() {
+    let mut sim = sim();
+    let scene = SceneKey::solar_system(SYSTEM);
+    let original = Enter {
+        session_id: SESSION,
+        scene,
+        how: How::InSpace,
+        station_id: 0,
+        ship: spec(),
+        position: Some([10_000_000.0, 0.0, 0.0]),
+        direction: Some([1.0, 0.0, 0.0]),
+    };
+    let operation_id = "00000000-0000-0000-0000-000000000003".to_string();
+    let request = |request_id, enter| Message::EnterPublicParticipant {
+        request_id,
+        operation_id: operation_id.clone(),
+        enter: Box::new(enter),
+    };
+    assert_eq!(
+        sim.handle(request(0, original.clone()), NOON).unwrap(),
+        [Message::EnterPublicParticipantReply { request_id: 0, outcome: Err("BAD_PUBLIC_ENTRY".to_string()) }]
+    );
+    assert!(sim.public_enters.is_empty());
+
+    let wire = request(100, original.clone());
+    let decoded = Message::decode(&wire.payload()).unwrap();
+    assert_eq!(decoded, wire);
+    let Message::EnterPublicParticipant { enter, .. } = &decoded else { panic!("entry fixture") };
+    let received = enter.as_ref() as *const Enter;
+    let first = sim.handle(decoded, NOON).unwrap();
+    assert!(matches!(
+        first.first(),
+        Some(Message::EnterPublicParticipantReply { request_id: 100, outcome: Ok(()) })
+    ));
+    assert_eq!(sim.ships(), 1);
+    let receipt = sim.public_enters.get(&operation_id).unwrap();
+    assert!(std::ptr::eq(receipt.as_ref(), received));
+    assert_eq!(receipt.as_ref(), &original);
+
+    assert_eq!(
+        sim.handle(request(101, original.clone()), NOON + SECOND).unwrap(),
+        [Message::EnterPublicParticipantReply { request_id: 101, outcome: Ok(()) }]
+    );
+    let mut different = original.clone();
+    different.ship.modules[0].type_id += 1;
+    assert_eq!(
+        sim.handle(request(102, different), NOON + SECOND).unwrap(),
+        [Message::EnterPublicParticipantReply {
+            request_id: 102,
+            outcome: Err("PUBLIC_ENTRY_OPERATION_CONFLICT".to_string()),
+        }]
+    );
+    assert_eq!(sim.public_enters.len(), 1);
+
+    let move_request = Message::MovePublicParticipant {
+        request_id: 103,
+        operation_id: operation_id.clone(),
+        session_id: SESSION,
+        ship_id: original.ship.ship_id,
+        source: scene,
+        destination: scene,
+        use_anchor: false,
+        position: [100.0, 200.0, 300.0],
+        direction: [1.0, 0.0, 0.0],
+    };
+    assert_eq!(
+        sim.handle(move_request, NOON + SECOND).unwrap(),
+        [Message::MovePublicParticipantReply {
+            request_id: 103,
+            outcome: Err("PUBLIC_MOVE_OPERATION_CONFLICT".to_string()),
+        }]
+    );
+
+    sim.handle(Message::Leave { session_id: SESSION, why: 1 }, NOON + 2 * SECOND).unwrap();
+    assert_eq!(sim.ships(), 0);
+    assert_eq!(
+        sim.handle(request(104, original.clone()), NOON + 3 * SECOND).unwrap(),
+        [Message::EnterPublicParticipantReply {
+            request_id: 104,
+            outcome: Err("PUBLIC_ENTRY_REPLAY_RESIDENT_MISMATCH".to_string()),
+        }]
+    );
+    assert_eq!(sim.ships(), 0);
+    let receipt = sim.public_enters.get(&operation_id).unwrap();
+    assert!(std::ptr::eq(receipt.as_ref(), received));
+    assert_eq!(receipt.as_ref(), &original);
+}
+
 fn sim() -> Sim {
     Sim::new(Arc::new(Universe::with_systems([big_station()])))
 }

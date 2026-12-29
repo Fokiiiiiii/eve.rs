@@ -1277,7 +1277,7 @@ impl Sim {
                 return Ok(self.get_abyssal_participant_pose(request_id, scene, ship_id, now));
             }
             Message::EnterPublicParticipant { request_id, operation_id, enter } => {
-                return Ok(self.enter_public_participant(request_id, operation_id, *enter, now));
+                return Ok(self.enter_public_participant(request_id, operation_id, enter, now));
             }
             Message::Enter(enter) => return Ok(self.enter(*enter, now)),
             Message::Leave { session_id, why } => {

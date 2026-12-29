@@ -373,10 +373,11 @@ impl Shared {
                 break;
             }
             std::mem::swap(&mut batch, &mut self.pending);
-            for delivery in &batch {
-                deliver(self, delivery);
+            for delivery in batch.drain(..) {
+                // Drop each payload after its callback, rather than retaining
+                // all already-delivered payloads until this round ends.
+                deliver(self, &delivery);
             }
-            batch.clear();
         }
         if self.pending.is_empty() {
             if self.pending.capacity() > MAX_IDLE_CAPACITY {
@@ -1994,6 +1995,21 @@ pub(crate) mod tests {
         shared.pending.push(call(1));
         shared.deliver_pending_rounds(16, |shared, delivery| shared.pending.push(delivery.clone()));
         assert_eq!(shared.pending, [call(1)], "a self-sustaining cycle stops at the round limit");
+
+        shared.pending.clear();
+        let payload = Value::List((0..512).map(|i| Value::from(format!("nested value {i}").as_str())).collect());
+        let message = Delivery::Call { observer: Observer { tree: 1, task: 1, handler: 2 }, args: vec![payload] };
+        shared.pending.extend([message.clone(), call(2)]);
+        let mut seen = Vec::new();
+        shared.deliver_pending_rounds(1, |shared, delivery| {
+            seen.push(delivery.clone());
+            shared.pending.push(delivery.clone());
+        });
+        assert_eq!(seen, [message.clone(), call(2)]);
+        assert_eq!(shared.pending, seen);
+        shared.deliver_pending_rounds(1, |_, delivery| seen.push(delivery.clone()));
+        assert_eq!(seen, [message.clone(), call(2), message, call(2)]);
+        assert!(shared.pending.is_empty());
     }
 
     #[test]

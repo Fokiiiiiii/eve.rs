@@ -642,6 +642,12 @@ def test_v24_skinr_design_sequences_and_applies_a_persisted_license():
             }
             assert len(job_ids) == 1
             job_id = next(iter(job_ids))
+            invoice = dbseed.sql(
+                f"select invoice_category, invoice_summary, invoice_character, invoice_quantity, invoice_name "
+                f"from {wallet}.plex_vault_log where invoice_character = {character} "
+                f"and invoice_summary = 1021297"
+            ).split("|")
+            assert invoice == ["1021276", "1021297", str(character), "1", name]
             for _, _, payload in starts:
                 assert read_fields(read_fields(payload)[2][0])[4] == [1]
             status, response_type, _, message = _send_detail(channel, JOB + "InitiateRequest", character, valid_sequence_payload)

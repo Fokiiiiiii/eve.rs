@@ -5,6 +5,33 @@ pub use crate::env::ResponseThresholds;
 use crate::tree::TaskCtx;
 use crate::value::Value;
 
+/// Dense, sorted integer ID sets can be checked by a linear merge without allocating a second set.
+fn all_detected_ids_present(existing: &[Value], detected: &[Value]) -> bool {
+    if existing.len() >= 128
+        && detected.len() >= existing.len() / 4
+        && detected
+            .windows(2)
+            .all(|pair| matches!((&pair[0], &pair[1]), (Value::Int(a), Value::Int(b)) if a < b))
+        && existing
+            .windows(2)
+            .all(|pair| matches!((&pair[0], &pair[1]), (Value::Int(a), Value::Int(b)) if a <= b))
+    {
+        let mut at = 0;
+        for value in detected {
+            let Value::Int(wanted) = value else { unreachable!("validated integer list") };
+            while matches!(existing.get(at), Some(Value::Int(id)) if id < wanted) {
+                at += 1;
+            }
+            if existing.get(at) != Some(value) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Keep the original Rust equality (not Python numeric coercion) for arbitrary values.
+    detected.iter().all(|id| existing.contains(id))
+}
+
 /// `update_blackboard_set_if_changed`: adds ids to the set on a channel and tells the channel, unless they were all in it already. The set on the
 /// channel is one object that every reader shares, so it is changed in place before it is sent again.
 pub fn update_blackboard_set_if_changed(
@@ -17,7 +44,7 @@ pub fn update_blackboard_set_if_changed(
         None | Some(Value::None) => initial_set(),
         Some(current @ Value::Set(_)) => {
             let Value::Set(existing) = current else { unreachable!() };
-            if detected_ids.iter().all(|id| existing.contains(id)) {
+            if all_detected_ids_present(existing, detected_ids) {
                 return None;
             }
             // The last stored set grows before the new message is sent, just as it did before.
@@ -104,6 +131,57 @@ mod tests {
 
     fn addr() -> Address {
         Address::new(ScopeType::Item, "SEEN")
+    }
+
+    #[test]
+    fn sorted_id_membership_matches_strict_linear_checks_for_dense_and_fallback_inputs() {
+        let sorted: Vec<_> = (0..512).map(Value::Int).collect();
+        let mut unsorted = sorted.clone();
+        unsorted.swap(0, 511);
+        let mut mixed = sorted.clone();
+        mixed[1] = Value::Bool(true);
+        let mut duplicate = sorted.clone();
+        duplicate[1] = Value::Int(0);
+        let mut missing = sorted.clone();
+        missing[511] = Value::Int(512);
+        let mut reversed = sorted.clone();
+        reversed.reverse();
+        let mut typed = sorted.clone();
+        typed[1] = Value::Bool(true);
+
+        for existing in [&sorted, &unsorted, &mixed, &duplicate] {
+            for detected in [
+                &sorted[..],
+                &sorted[0..128],
+                &sorted[0..16],
+                &sorted[0..0],
+                &missing[..],
+                &reversed[..],
+                &typed[..],
+                &duplicate[..],
+            ] {
+                assert_eq!(
+                    all_detected_ids_present(existing, detected),
+                    detected.iter().all(|id| existing.contains(id))
+                );
+            }
+        }
+
+        let (_, answer) = with_task(
+            |_| {},
+            move |t| {
+                t.send_blackboard_value(&addr(), Value::Set(sorted.clone()));
+                assert!(!update_blackboard_set_if_changed(t, &sorted, &addr()));
+                assert_eq!(t.with_channel(&addr(), |channel| channel.messages().len()), Some(1));
+                assert!(update_blackboard_set_if_changed(t, &missing, &addr()));
+                let history = t.with_channel(&addr(), |channel| channel.messages()).unwrap();
+                (history[0].value.clone(), history[1].value.clone(), history.len())
+            },
+        );
+        let (latest, previous, len) = answer.unwrap();
+        assert_eq!(latest, previous);
+        assert_eq!(latest, Value::Set((0..=512).map(Value::Int).collect()));
+        assert_eq!(len, 2);
     }
 
     #[test]

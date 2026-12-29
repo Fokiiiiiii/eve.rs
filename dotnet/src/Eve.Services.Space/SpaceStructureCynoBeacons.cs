@@ -57,9 +57,10 @@ public sealed partial class SpaceStructureCynoBeacons(
                 var services = await store.ServicesAsync(connection, null, record.Snapshot.StructureId, cancellationToken);
                 if (services.GetValueOrDefault(StructureServiceIds.CynoBeacon) != (int)ServiceState.Online)
                     continue;
-                Place(record, type);
+                await PlaceAsync(record, type, cancellationToken);
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error)
         {
             log?.Invoke($"the cynosural beacons of system {solarSystemId} were not put back: {error.Message}");
@@ -97,10 +98,10 @@ public sealed partial class SpaceStructureCynoBeacons(
             Remove(record.SolarSystemId, structureId);
             return;
         }
-        Place(record, type);
+        await PlaceAsync(record, type, cancellationToken);
     }
 
-    private void Place(StructureRecord record, TypeDef type)
+    private async Task PlaceAsync(StructureRecord record, TypeDef type, CancellationToken cancellationToken)
     {
         var radius = type.Attributes.GetValueOrDefault(RadiusAttribute, 0d);
         if (record.OwnerCorporationId <= 0 ||
@@ -112,7 +113,7 @@ public sealed partial class SpaceStructureCynoBeacons(
             return;
         }
 
-        sessions.PlaceCynoBeacon(new SimPlaceCynoBeacon(
+        await sessions.PlaceCynoBeaconAsync(new SimPlaceCynoBeacon(
             record.Snapshot.StructureId,
             record.SolarSystemId,
             record.Name,
@@ -124,7 +125,7 @@ public sealed partial class SpaceStructureCynoBeacons(
             record.OwnerCorporationId,
             (int)record.OwnerCorporationId,
             (int)record.AllianceId,
-            0));
+            0), cancellationToken);
     }
 
     private void Remove(int solarSystemId, long structureId)

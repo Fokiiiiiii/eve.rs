@@ -489,7 +489,9 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         return true;
     }
 
-    public async Task<SpaceTransition> RelocateAsync(long characterId, int solarSystemId, int constellationId, int regionId, CancellationToken cancellationToken = default)
+    public async Task<SpaceTransition> RelocateAsync(long characterId, int solarSystemId, int constellationId, int regionId,
+        CancellationToken cancellationToken = default, Character? offlineCharacter = null,
+        (double X, double Y, double Z, double Radius)? gate = null)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -505,6 +507,29 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         {
             return SpaceTransition.Refused("NOT_DOCKED_OR_IN_SPACE");
         }
+
+        if (offlineCharacter is { } expected)
+        {
+            if (character.AccountId != expected.AccountId || ship.Id != expected.ShipId ||
+                ship.Flag != InSpaceFlag || ship.LocationId != character.SolarSystemId ||
+                character.SolarSystemId != expected.SolarSystemId ||
+                await _wreckSpaceItems.GetAsync(connection, transaction, ship.Id, cancellationToken, forUpdate: true)
+                    is not { Kind: SpaceItemKind.ActiveShip } pose ||
+                pose.CharacterId != characterId || pose.SolarSystemId != character.SolarSystemId)
+                return SpaceTransition.Refused("NOT_IN_SPACE");
+
+            // Use the public relocation anchor and facing for the next space login.
+            var position = gate is { } anchor
+                ? new[] { anchor.X + anchor.Radius + pose.Radius + 5_000, anchor.Y, anchor.Z }
+                : [1_000_000d, 0d, 0d];
+            await _wreckSpaceItems.SaveAsync(connection, transaction, pose with
+            {
+                SolarSystemId = solarSystemId,
+                Position = position,
+                Direction = gate is null ? [1d, 0d, 0d] : [-1d, 0d, 0d],
+            }, cancellationToken);
+        }
+
         await items.MoveAsync(connection, transaction, ship.Id, solarSystemId, InSpaceFlag, cancellationToken);
         await characters.SetLocationAsync(connection, transaction, characterId, solarSystemId, constellationId, regionId, cancellationToken);
         await WriteTransitionAsync(connection, transaction,

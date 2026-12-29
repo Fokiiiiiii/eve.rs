@@ -231,19 +231,27 @@ public sealed class TrainingAnnouncer(CharacterTraining training, SkillCatalog c
     }
 
     /// <summary>Training was stopped: the skill keeps the points it gained, and the client hears that the queue is paused.</summary>
-    public async Task AnnounceStoppedAsync(ClientSession session, TrainingUpdate update)
+    public async Task AnnounceStoppedAsync(ClientSession session, TrainingUpdate update, bool refreshAccount = true)
     {
         Reschedule(update.CharacterId, update.AccountId, update.View);
+        if (update.Finished.Count > 0)
+        {
+            var finished = await SkillEntriesAsync(update.CharacterId, update.Finished);
+            SkillNotifications.ServerSkillsChanged(session, finished, null, NowFileTime);
+            SkillNotifications.QueueSaved(session, update.View.Queue);
+        }
         if (update.Rebased is { } rebased)
         {
             SkillNotifications.ServerSkillsChanged(session, await SkillEntriesAsync(update.CharacterId, [rebased], metadata: false), "OnSkillQueuePausedServer", NowFileTime);
-            await SyncDogmaAsync(session, update, trainingAlreadySettled: true);
         }
         else
         {
             SkillNotifications.QueuePaused(session);
         }
-        TellTheAccount(session, update.AccountId);
+        if (update.Rebased is not null || update.Finished.Count > 0)
+            await SyncDogmaAsync(session, update, trainingAlreadySettled: true);
+        if (refreshAccount)
+            TellTheAccount(session, update.AccountId);
     }
 
     private async Task SyncDogmaAsync(ClientSession session, TrainingUpdate update, bool trainingAlreadySettled = false)

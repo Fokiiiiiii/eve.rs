@@ -131,7 +131,8 @@ public partial class HostServerTests
         const int homeSystemId = 30_000_142;
         const int firstAlternativeId = 30_000_143;
         const int secondAlternativeId = 30_000_144;
-        var character = WireCharacter(characterId, 1, "Moving Pilot", 1, 1, homeSystemId);
+        const long shipId = 90_000_213;
+        var character = WireCharacter(characterId, 1, "Moving Pilot", 1, 1, homeSystemId) with { ShipId = shipId, StationId = 60_000_610 };
         var populationSessions = new CharacterSessions();
         // This RPC runs in character selection before the selected character enters; the resident pilot is another live session.
         var occupyingSession = new ClientSession { SessionId = occupyingCharacterId };
@@ -150,15 +151,17 @@ public partial class HostServerTests
             characters: null!,
             population: population,
             readCharacterById: (id, _) => Task.FromResult<Character?>(id == characterId ? character : null),
-            writeCharacterSolarSystem: (id, systemId, constellationId, regionId, _) =>
+            readShipById: (_, _) => Task.FromResult<Eve.Inventory.Item?>(
+                new(shipId, 601, characterId, character.SolarSystemId, Eve.Inventory.ItemFlags.InSpace, 1, true, null)),
+            relocate: (_, system, _) =>
             {
                 character = character with
                 {
-                    SolarSystemId = systemId,
-                    ConstellationId = constellationId,
-                    RegionId = regionId,
+                    SolarSystemId = system.Id,
+                    ConstellationId = system.ConstellationId,
+                    RegionId = system.RegionId,
                 };
-                return Task.CompletedTask;
+                return Task.FromResult(true);
             });
 
         Start(

@@ -400,8 +400,8 @@ public class TrainingServiceTests
         await rig.GrantAsync(other, (3301, 1, 250));
         var (otherSession, otherSink) = Rig.Session(other);
         rig.Sessions.Enter(other, otherSession);
-        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
-        await Call(rig, otherSession, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]);
+        Assert.Same(PyNone.Instance, await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]));
+        Assert.Same(PyNone.Instance, await Call(rig, otherSession, "SaveNewQueue", [Queue((0, 3301, 2), (1, 3301, 3))]));
         Notes.Of(sink);
         Notes.Of(otherSink);
         var boundary = DateTimeOffset.FromUnixTimeMilliseconds(Rig.ClockMs).AddMinutes(1);
@@ -416,7 +416,10 @@ public class TrainingServiceTests
         var paused = await rig.Training.ViewAsync(other, 34);
         Assert.False(paused.State.Running);
         Assert.Equal(280, Assert.Single(paused.Skills, skill => skill.TypeId == 3301).SkillPoints);
-        Assert.True((await rig.Training.ViewAsync(Character, 34)).State.Running);
+        var continuing = await rig.Training.ViewAsync(Character, 34);
+        Assert.True(continuing.State.Running);
+        Assert.Equal(new QueueEntry(3301, 3), Assert.Single(continuing.State.Entries));
+        Assert.Equal(1415, Assert.Single(await rig.Store.ForCharacterAsync(Character), skill => skill.TypeId == 3301).SkillPoints);
         Notes.Of(sink);
         Notes.Of(otherSink);
         await rig.Training.ViewAsync(other, 34);
@@ -426,7 +429,7 @@ public class TrainingServiceTests
     }
 
     [PgFact]
-    public async Task Queue_save_reconciles_expired_slots_before_settling_other_characters()
+    public async Task Queue_save_settles_a_slot_that_expires_while_waiting_for_the_skill_lock()
     {
         var (rig, session, _) = await ReadyAsync(new TrainingSettings { AdditionalTrainingSlots = _ => 1 });
         await using var owned = rig;
@@ -442,12 +445,27 @@ public class TrainingServiceTests
             (_, _) => Task.FromResult<IReadOnlyList<long>>([Character, other]),
             (_, _) => Task.FromResult<IReadOnlyList<(long AccountId, DateTimeOffset EndsAt)>>([(34, boundary)]));
         expiry.Register();
-        rig.Wait(TimeSpan.FromHours(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var blocker = await rig.Source.OpenConnectionAsync(timeout.Token);
+        await using var transaction = await blocker.BeginTransactionAsync(timeout.Token);
+        await CharacterTraining.LockAsync(blocker, transaction, Character, timeout.Token);
+        var save = rig.Training.SaveQueueAsync(Character, 34, [new(3301, 2)], true, [Character, other], timeout.Token);
+        await using var query = rig.Source.CreateCommand("""
+            SELECT EXISTS (
+                SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))
+            )
+            """);
+        query.Parameters.AddWithValue(blocker.ProcessID);
+        while (await query.ExecuteScalarAsync(timeout.Token) is false)
+            await Task.Delay(10, timeout.Token);
 
-        await Call(rig, session, "SaveNewQueue", [Queue((0, 3301, 2))]);
-        var paused = await rig.Training.ViewAsync(other, 34);
-        Assert.False(paused.State.Running);
-        Assert.Equal(280, Assert.Single(paused.Skills, skill => skill.TypeId == 3301).SkillPoints);
+        rig.Wait(TimeSpan.FromHours(2));
+        await transaction.CommitAsync(timeout.Token);
+        await save;
+
+        var paused = await new PgTrainingStore(rig.Source, rig.SchemaForTest).LoadAsync(other);
+        Assert.False(paused.Running);
+        Assert.Equal(280, Assert.Single(await rig.Store.ForCharacterAsync(other), skill => skill.TypeId == 3301).SkillPoints);
     }
 
     [PgFact]

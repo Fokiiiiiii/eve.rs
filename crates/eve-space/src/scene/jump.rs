@@ -529,6 +529,18 @@ impl Scene {
         (travellers, told)
     }
 
+    pub(crate) fn jump_field_position(&self, field_id: i64, now: i64) -> Option<Vec3> {
+        self.deployables
+            .get(&field_id)
+            .filter(|field| {
+                matches!(
+                    field.role,
+                    crate::deployable::Role::CynoField | crate::deployable::Role::CynoBeacon { active: true }
+                ) && field.ends_at > now
+            })
+            .map(|field| field.position)
+    }
+
     /// A ship that has jumped appears in front of the gate it came out of, at rest, and is bound like any ship that arrives (the client binds
     /// the ballpark of the new system when its session has changed). Gives the ship back when this system has no such gate.
     pub fn arrive(&mut self, traveller: Traveller, now: i64) -> Result<Vec<Out>, Box<Traveller>> {
@@ -536,16 +548,11 @@ impl Scene {
         let jump_cloaked_arrival = traveller.to_field.is_none();
         // a ship that jumped to a field appears by the field while it is lit here; one that came through a gate, by that gate
         let (position, direction) = if let Some(field_id) = traveller.to_field {
-            let Some(field) = self.deployables.get(&field_id).filter(|field| {
-                matches!(
-                    field.role,
-                    crate::deployable::Role::CynoField | crate::deployable::Role::CynoBeacon { active: true }
-                ) && field.ends_at > now
-            }) else {
+            let Some(position) = self.jump_field_position(field_id, now) else {
                 return Err(Box::new(traveller));
             };
             let mut random = PythonRandom::new(seed_of(traveller.pilot.ship.spec.ship_id, field_id, now));
-            cyno_arrival(field.position, &mut random)
+            cyno_arrival(position, &mut random)
         } else if let Some((far_position, far_radius)) = traveller.to_far_end {
             let mut random =
                 PythonRandom::new(seed_of(traveller.pilot.ship.spec.ship_id, traveller.to_gate, now));

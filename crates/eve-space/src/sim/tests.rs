@@ -2015,6 +2015,40 @@ fn tournament_beacon_placement_is_idempotent_rejects_conflicts_and_removes_only_
 }
 
 #[test]
+fn structure_jump_leaves_only_after_the_cold_destination_structure_is_restored() {
+    const FAR: i32 = SYSTEM + 1;
+    let origin = big_station();
+    let mut destination = origin.clone();
+    destination.id = FAR;
+    destination.bodies.clear();
+    let mut sim = Sim::new(Arc::new(Universe::with_systems([origin, destination])));
+    let origin_key = SceneKey::solar_system(SYSTEM);
+    sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let mut source = crate::scene::tests::structure_placement(&sim.scenes[&origin_key], NOON);
+    let position = sim.scenes.get_mut(&origin_key).unwrap().ship(SESSION, NOON).unwrap().position;
+    source.position = [position.x, position.y, position.z];
+    let mut target = source.clone();
+    target.structure_id += 1;
+    target.solar_system_id = FAR;
+    let jump = Message::Command {
+        session_id: SESSION,
+        command: 35,
+        args: vec![source.structure_id as f64, f64::from(FAR), target.structure_id as f64],
+    };
+    sim.handle(Message::PlaceStructure(Box::new(source)), NOON).unwrap();
+    let failed = sim.handle(jump.clone(), NOON).unwrap();
+    assert!(matches!(&failed[..], [Message::Refused { reason, .. }] if reason == "DESTINATION_UNAVAILABLE"));
+    assert_eq!(sim.sessions[&SESSION], origin_key);
+
+    sim.handle(Message::PlaceStructure(Box::new(target)), NOON).unwrap();
+    let accepted = sim.handle(jump, NOON).unwrap();
+    assert!(matches!(accepted.last(), Some(Message::Jumping { destination_system: FAR, .. })));
+    let arrived = sim.poll(NOON + 5 * SECOND);
+    assert!(arrived.iter().any(|msg| matches!(msg, Message::Jumped { to_system: FAR, .. })));
+    assert_eq!(sim.sessions[&SESSION], SceneKey::solar_system(FAR));
+}
+
+#[test]
 fn public_scene_body_query_uses_loaded_scene_and_reports_absence() {
     let mut sim = sim();
     let scene = SceneKey::solar_system(SYSTEM);

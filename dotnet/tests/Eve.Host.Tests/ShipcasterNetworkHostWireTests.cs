@@ -93,24 +93,20 @@ public partial class HostServerTests
         Assert.Equal(result, replay);
         Assert.Single(fixture.Simulation.Commands, command => command.Command == SimCommands.StructureJump);
 
-        fixture.Simulation.Deliver(new SimJumped((ulong)fixture.Session(0).SessionId, fixture.OriginSystemId,
+        var session = fixture.Session(0);
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.OriginSystemId,
             TestShipcasterLauncherId, fixture.DestinationSystemId, TestShipcasterLandingPadId));
-        await WaitUntilAsync(async () =>
-        {
-            var persistedCharacter = await fixture.Rig.Characters.GetAsync(fixture.CharacterId);
-            var persistedShip = await fixture.Rig.Items.GetAsync(fixture.ShipId);
-            return fixture.Rig.Space.SolarSystemOf(fixture.Session(0)) == fixture.DestinationSystemId &&
-                persistedCharacter?.SolarSystemId == fixture.DestinationSystemId &&
-                persistedShip?.LocationId == fixture.DestinationSystemId;
-        });
+        await AssertShipcasterArrivalAsync(front, fixture, fixture.OriginSystemId, fixture.DestinationSystemId);
 
-        fixture.Simulation.Deliver(new SimJumped((ulong)fixture.Session(0).SessionId, fixture.DestinationSystemId,
+        fixture.Simulation.Deliver(new SimJumped((ulong)session.SessionId, fixture.DestinationSystemId,
             0, fixture.OriginSystemId, 0));
-        await WaitUntilAsync(async () =>
-            fixture.Rig.Space.SolarSystemOf(fixture.Session(0)) == fixture.OriginSystemId &&
-            (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))?.SolarSystemId == fixture.OriginSystemId);
-        await CallTravelAsync(front, open, 3, "shipcasterTravelMgr", "CmdJumpThroughShipcaster",
+        await AssertShipcasterArrivalAsync(front, fixture, fixture.DestinationSystemId, fixture.OriginSystemId);
+        fixture.Rig.Space.Transitions.EndSessionChange((ulong)session.SessionId);
+
+        var (retried, retryNotifications) = await CallTravelAsync(front, open, 3, "shipcasterTravelMgr", "CmdJumpThroughShipcaster",
             new PyLong(TestShipcasterLauncherId), new PyInt(fixture.DestinationSystemId), new PyLong(TestShipcasterLandingPadId));
+        AssertSessionChange(retried);
+        Assert.Contains("OnJumpQueueUpdate", retryNotifications);
         Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
     }
 
@@ -304,14 +300,22 @@ public partial class HostServerTests
             foreach (var service in fixture.Services()) registry.Register(service);
         }, sessionOpened: fixture.OpenSession);
         var (front, open) = await OpenFrontAsync();
-        await CallTravelAsync(front, open, 1, "starterShipcasterTravelMgr",
+        var (first, _) = await CallTravelAsync(front, open, 1, "starterShipcasterTravelMgr",
             "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId));
+        AssertSessionChange(first);
+        Assert.False(await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
+
         fixture.Simulation.Deliver(new SimRefused((ulong)fixture.Session(0).SessionId,
             SimCommands.StructureJump, "DESTINATION_UNAVAILABLE"));
-        await WaitUntilAsync(async () => await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
+        await fixture.Rig.Space.QuiesceAsync();
+        Assert.True(await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
         Assert.False(await fixture.Store.StarterUsedAsync(fixture.CharacterId));
-        await CallTravelAsync(front, open, 2, "starterShipcasterTravelMgr",
+        Assert.Equal(fixture.OriginSystemId, fixture.Rig.Space.SolarSystemOf(fixture.Session(0)));
+        var (retry, notifications) = await CallTravelAsync(front, open, 2, "starterShipcasterTravelMgr",
             "CmdJumpThroughStarterShipcaster", new PyLong(TestStarterShipcasterId));
+        AssertSessionChange(retry);
+        Assert.Equal(["OnJumpQueueUpdate"], notifications);
+        Assert.False(await fixture.Store.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
         Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
     }
 
@@ -383,6 +387,28 @@ public partial class HostServerTests
         Assert.True(await restartedStore.StarterUsedAsync(fixture.CharacterId));
         Assert.False(await restartedStore.HasUnusedStarterAtAsync(fixture.CharacterId, fixture.OriginSystemId));
         Assert.Equal(2, fixture.Simulation.Commands.Count(command => command.Command == SimCommands.StructureJump));
+    }
+
+    private static async Task AssertShipcasterArrivalAsync(TestFront front, ShipcasterFixture fixture, int origin, int destination)
+    {
+        await fixture.Rig.Space.QuiesceAsync();
+        Assert.Equal(destination, fixture.Rig.Space.SolarSystemOf(fixture.Session(0)));
+        Assert.Equal(destination, (await fixture.Rig.Characters.GetAsync(fixture.CharacterId))!.SolarSystemId);
+        Assert.Equal(destination, (await fixture.Rig.Items.GetAsync(fixture.ShipId))!.LocationId);
+
+        MachoPacket packet;
+        do
+        {
+            var received = Assert.IsType<Send>(await front.ReceiveAsync());
+            packet = Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(received.Payload)));
+        }
+        while (packet.Type == MachoMessage.Notification);
+        Assert.Equal(MachoMessage.SessionChangeNotification, packet.Type);
+        var payload = Assert.IsType<PyTuple>(packet.Payload);
+        var fields = Assert.IsType<PyTuple>(payload.Items[1]);
+        var changes = Assert.IsType<PyDict>(fields.Items[1]);
+        var system = Assert.Single(changes.Entries, entry => JsSemantics.StringValue(entry.Key) == "solarsystemid2");
+        Assert.Equal(new PyValue[] { new PyInt(origin), new PyInt(destination) }, Assert.IsType<PyTuple>(system.Value).Items);
     }
 
     private async Task<(PyValue Result, IReadOnlyList<string> Notifications)> CallTravelAsync(

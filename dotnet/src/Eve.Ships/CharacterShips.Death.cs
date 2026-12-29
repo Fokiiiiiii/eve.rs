@@ -398,16 +398,19 @@ public sealed partial class CharacterShips
         RunSpaceItemScope? runSpaceScope = null,
         Func<NpgsqlConnection, NpgsqlTransaction, PodDeath, CancellationToken, Task>? inTransaction = null)
     {
-        if (training?.ReconcileTrainingSlotsAsync is { } reconcile &&
-            await characters.GetAsync(characterId, cancellationToken) is { AccountId: > 0 } owner)
-            await reconcile(owner.AccountId, training.Now, cancellationToken);
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var secureWrite = PgItemStore.AuthorizeServerSecureContainerItems(connection, transaction);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
+        long? trainingAt = null;
+        Func<Task>? afterCommit = null;
         if (training is not null)
-            await CharacterTraining.LockAsync(connection, transaction, characterId, cancellationToken);
+        {
+            var owner = await characters.GetAsync(characterId, cancellationToken);
+            (trainingAt, afterCommit) = await training.LockForTrainingAsync(connection, transaction, characterId,
+                owner?.AccountId ?? 0, cancellationToken);
+        }
         var character = dockedLocationId is null
             ? await characters.GetAsync(characterId, cancellationToken)
             : await characters.LockAndGetAsync(connection, transaction, characterId, cancellationToken);
@@ -480,7 +483,7 @@ public sealed partial class CharacterShips
                 if (!PilotAugmentations.IsImplantType(implantType) || implantType.Attributes.GetValueOrDefault(nonDestructibleAttribute) > 0)
                     continue;
                 if (destroyedImplants.Count == 0 && training is not null)
-                    trainingUpdate = await training.RebaseBeforeLearningChangeAsync(connection, transaction, characterId, character.AccountId, cancellationToken);
+                    trainingUpdate = await training.RebaseBeforeLearningChangeAsync(connection, transaction, characterId, character.AccountId, cancellationToken, trainingAt);
                 await items.DeleteAsync(connection, transaction, implant.Id, cancellationToken);
                 await modules.SetAsync(connection, transaction, implant.Id, ItemState.Offline, cancellationToken);
                 destroyedImplants.Add(implant);
@@ -529,6 +532,7 @@ public sealed partial class CharacterShips
         if (inTransaction is not null)
             await inTransaction(connection, transaction, death, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        if (afterCommit is not null) await afterCommit();
         return death;
     }
 }

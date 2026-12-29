@@ -176,6 +176,11 @@ fn loads_into_postgres_and_round_trips_awkward_content() {
     assert_eq!(build, 3396210);
     assert!(load::verify_in(&mut client, &manifest, &schema).unwrap().is_empty());
 
+    client.execute(&format!("DELETE FROM {schema}.types WHERE key = '587'"), &[]).unwrap();
+    assert_eq!(
+        load::verify_in(&mut client, &manifest, &schema).unwrap(),
+        [("types".to_owned(), 3, 2)]
+    );
     load::load_into(&mut client, &manifest, &schema).unwrap();
     let count: i64 = client.query_one(&format!("SELECT count(*) FROM {schema}.types"), &[]).unwrap().get(0);
     assert_eq!(count, 3);

@@ -315,7 +315,7 @@ pub fn verify_in(
     assert!(crate::manifest::is_valid_table_name(schema), "invalid schema name {schema:?}");
     let mut mismatches = Vec::new();
     for file in &manifest.files {
-        let in_file = jsonl::for_each_record::<LoadError>(&file.path, |_, _| Ok(()))?;
+        let in_file = jsonl::count_valid_records(&file.path)?;
         let row =
             client.query_one(&format!("SELECT count(*) FROM {schema}.{}", quote_ident(&file.table)), &[])?;
         let in_database: i64 = row.get(0);

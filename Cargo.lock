@@ -221,6 +221,7 @@ name = "eve-sde"
 version = "0.1.0"
 dependencies = [
  "postgres",
+ "serde",
  "serde_json",
  "sha2",
  "zip",

@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 /// A failure reading a JSONL file, with the 1-based line it happened on.
@@ -47,6 +48,20 @@ pub fn for_each_record<E>(
 where
     E: From<JsonlError>,
 {
+    for_each_line(path, |line_number, text| {
+        let value = serde_json::from_str(text)
+            .map_err(|source| E::from(JsonlError::Json { line: line_number, source }))?;
+        on_record(line_number, value)
+    })
+}
+
+fn for_each_line<E>(
+    path: &Path,
+    mut on_line: impl FnMut(u64, &str) -> Result<(), E>,
+) -> Result<u64, E>
+where
+    E: From<JsonlError>,
+{
     let file = File::open(path).map_err(|error| E::from(JsonlError::Io(error)))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = String::new();
@@ -67,12 +82,126 @@ where
         if text.is_empty() {
             continue;
         }
-        let value = serde_json::from_str(text)
-            .map_err(|source| E::from(JsonlError::Json { line: line_number, source }))?;
-        on_record(line_number, value)?;
+        on_line(line_number, text)?;
         count += 1;
     }
     Ok(count)
+}
+
+struct DiscardValue;
+
+impl<'de> Deserialize<'de> for DiscardValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(DiscardValue)
+    }
+}
+
+impl<'de> Visitor<'de> for DiscardValue {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<DiscardValue>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        while map.next_entry::<DiscardValue, DiscardValue>()?.is_some() {}
+        Ok(self)
+    }
+}
+
+/// Validate and count the records without constructing a JSON tree for each.
+/// Deserialize every value (including numbers, strings and map keys) rather
+/// than skipping input, so the same syntax and range checks still run.
+pub(crate) fn count_valid_records(path: &Path) -> Result<u64, JsonlError> {
+    for_each_line(path, |line, text| {
+        if serde_json::from_str::<DiscardValue>(text).is_err() {
+            // Keep the Value parser's exact error reporting for invalid input.
+            serde_json::from_str::<Value>(text)
+                .map_err(|source| JsonlError::Json { line, source })?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[test]
+    fn count_only_parser_preserves_value_validation_and_line_errors() {
+        let fixed = [
+            "null", "false", "true", "0", "-0", "1e+2", "1e309", "-1e309", "1e-500",
+            "18446744073709551615", "18446744073709551616", "-9223372036854775809",
+            "01", "1.", "1e", "NaN", "1 2", "[]", "{}", "[-1, 2.5, null]",
+            r#"{ "界": "🚀", "x": 1, "x": ["\uD83D\uDE80", "\t\n\r"] }"#,
+            r#"{"\u0061":"\uD800"}"#, r#"{"x": "\uDC00"}"#, r#"{"\uZZZZ":1}"#,
+            r#"{1:"x"}"#, r#"{"x":1,}"#, r#"[1,]"#, r#"{"x": 1e999}"#,
+            r#"{"x": "bad\q"}"#, r#"[{"x":1},{"x":2}"#, "truefalse",
+        ];
+        for text in fixed {
+            assert_eq!(
+                serde_json::from_str::<DiscardValue>(text).is_ok(),
+                serde_json::from_str::<Value>(text).is_ok(),
+                "{text:?}"
+            );
+        }
+        for depth in 120..135 {
+            let text = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+            assert_eq!(serde_json::from_str::<DiscardValue>(&text).is_ok(),
+                serde_json::from_str::<Value>(&text).is_ok(), "depth {depth}");
+        }
+        let alphabet = b"{}[]0129-+e,.:\"ntfru\\";
+        let mut state = 123456789u64;
+        for n in 0..10_000 {
+            let mut text = String::new();
+            for _ in 0..n % 24 {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                text.push(alphabet[(state >> 32) as usize % alphabet.len()] as char);
+            }
+            assert_eq!(serde_json::from_str::<DiscardValue>(&text).is_ok(),
+                serde_json::from_str::<Value>(&text).is_ok(), "{text:?}");
+        }
+        let path = std::env::temp_dir().join(format!("eve-sde-count-{}.jsonl", std::process::id()));
+        std::fs::write(&path, "null\r\n\n{\"x\":1}\n[]").unwrap();
+        assert_eq!(count_valid_records(&path).unwrap(), 3);
+        std::fs::write(&path, "null\r\n\n{\"x\":1e999}\n").unwrap();
+        let reference = for_each_record::<JsonlError>(&path, |_, _| Ok(())).unwrap_err();
+        let actual = count_valid_records(&path).unwrap_err();
+        assert_eq!(actual.to_string(), reference.to_string());
+        std::fs::write(&path, b"null\n\xff").unwrap();
+        assert!(matches!(count_valid_records(&path),
+            Err(JsonlError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData));
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[cfg(test)]

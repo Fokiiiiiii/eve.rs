@@ -1071,6 +1071,11 @@ impl TaskCtx<'_, '_> {
         self.cx.core.slots[self.id].attributes.value(name)
     }
 
+    /// A borrowed attribute for read-only conversion before calling into the world or another task.
+    pub(crate) fn attribute_ref(&self, name: &str) -> Option<&Value> {
+        self.cx.core.slots[self.id].attributes.get(name)
+    }
+
     pub fn has_attribute(&self, name: &str) -> bool {
         self.cx.core.slots[self.id].attributes.has(name)
     }

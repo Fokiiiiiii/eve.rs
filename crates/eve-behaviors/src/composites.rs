@@ -127,8 +127,11 @@ impl Task for WeightedSelector {
 
     fn on_enter(&mut self, t: &mut TaskCtx<'_, '_>) {
         composite::on_enter_with(t, |t| {
-            let weights: Vec<f64> =
-                t.required("subTaskWeights")?.items()?.iter().map(|w| w.as_float().unwrap_or(0.0)).collect();
+            let Some(weights) = t.attribute_ref("subTaskWeights") else {
+                t.raise(BehaviorError::TaskAttributeMissing("subTaskWeights".to_string()));
+                return None;
+            };
+            let weights = weights.items()?;
             let subs = t.sub_tasks_slice();
             if weights.len() < subs.len() {
                 t.raise(BehaviorError::WeightsMissing);
@@ -138,7 +141,8 @@ impl Task for WeightedSelector {
                 t.raise(BehaviorError::TooManyWeights);
                 return None;
             }
-            let choices: Vec<(TaskId, f64)> = subs.iter().copied().zip(weights).collect();
+            let choices: Vec<(TaskId, f64)> =
+                subs.iter().copied().zip(weights.iter().map(|w| w.as_float().unwrap_or(0.0))).collect();
             weighted_choice(&choices, t.world())
         });
     }
@@ -160,6 +164,50 @@ mod tests {
     use crate::tree::tests::Rig;
     use crate::tree::{Attrs, TaskCtx};
     use crate::value::Value;
+
+    #[test]
+    fn weighted_selector_keeps_weight_coercion_error_and_random_draw_contracts() {
+        let cases = [
+            (Some(Value::List(vec![Value::Int(0), Value::Int(0)])), 2, true, None),
+            (Some(Value::Tuple(vec![Value::from("not a number"), Value::Bool(true)])), 1, true, None),
+            (Some(Value::List(vec![Value::Int(1), Value::Int(0)])), 1, false, None),
+            (Some(Value::Int(7)), 0, false, None),
+            (None, 0, false, Some(BehaviorError::TaskAttributeMissing("subTaskWeights".to_string()))),
+            (Some(Value::List(vec![Value::Int(1)])), 0, false, Some(BehaviorError::WeightsMissing)),
+            (Some(Value::List(vec![Value::Int(1); 3])), 0, false, Some(BehaviorError::TooManyWeights)),
+        ];
+        for (weights, draws, choose_second, error) in cases {
+            let mut rig = Rig::new();
+            rig.world = TestWorld::with_numbers(&[0.6, 0.8]);
+            let a = rig.leaf("a", Status::Success, 0);
+            let b = rig.leaf("b", Status::Success, 0);
+            let attrs = if let Some(ref weights) = weights {
+                Attrs::new().with("subTaskWeights", weights.clone())
+            } else {
+                Attrs::new()
+            };
+            let root = rig.tree.add_task(Box::new(WeightedSelector), attrs);
+            rig.tree.add_sub_task(root, a);
+            rig.tree.add_sub_task(root, b);
+            rig.tree.start_root_task(root);
+            assert_eq!(rig.tick().err(), error);
+            assert_eq!(rig.world.next, draws);
+            if draws == 0 {
+                assert!(rig.take_log().is_empty());
+                assert_eq!(rig.tree.status_of(root), Status::Suspended);
+            } else {
+                assert_eq!(rig.tree.status_of(root), Status::Success);
+                assert_eq!(
+                    rig.take_log(),
+                    if choose_second {
+                        ["b:enter", "b:update", "b:exit"]
+                    } else {
+                        ["a:enter", "a:update", "a:exit"]
+                    }
+                );
+            }
+        }
+    }
 
     #[test]
     fn nested_composites_and_decorators_keep_child_selection_and_reset_order() {

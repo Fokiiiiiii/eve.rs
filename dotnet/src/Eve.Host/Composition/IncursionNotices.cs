@@ -83,19 +83,15 @@ internal sealed class IncursionNotices(
                 // Outside the affected systems, notify only sessions with no other active tale.
                 foreach (var (session, character, system) in recipients.Where(r => !affected.Contains(r.System) && !bySystem[r.System].Any()))
                 {
-                    if (session.IsClosed || session.CharacterId != character || system != SystemOf(session))
+                    if (!_projections.TryGetValue(session, out var projection))
                         continue;
-                    if (_projections.TryGetValue(session, out var projection))
+                    lock (projection)
                     {
-                        lock (projection)
-                        {
-                            if (projection.Tale is not null && projection.Tale.Id != ended)
-                                continue;
-                            session.SendNotification("OnTaleRemove", "solarsystemid2", Py.Number(ended), Py.Number(IncursionRules.TemplateClassId), new PyInt(0));
-                        }
-                    }
-                    else
+                        if (session.IsClosed || projection.CharacterId != character || session.CharacterId != character || system != SystemOf(session) ||
+                            (projection.Tale is not null && projection.Tale.Id != ended))
+                            continue;
                         session.SendNotification("OnTaleRemove", "solarsystemid2", Py.Number(ended), Py.Number(IncursionRules.TemplateClassId), new PyInt(0));
+                    }
                 }
             }
             foreach (var report in changedReports)

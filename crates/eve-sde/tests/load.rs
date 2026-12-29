@@ -110,6 +110,15 @@ fn copy_escaping_covers_the_text_format_specials() {
     let mut out = String::new();
     copy_escape("a\\b\tc\nd\re", &mut out);
     assert_eq!(out, "a\\\\b\\tc\\nd\\re");
+    out.clear();
+    out.push_str("prefix:");
+    copy_escape("", &mut out);
+    copy_escape("日本語🚀𐍈", &mut out);
+    copy_escape("\\\t\r\n界\\", &mut out);
+    assert_eq!(out, "prefix:日本語🚀𐍈\\\\\\t\\r\\n界\\\\");
+    out.clear();
+    copy_escape("\0\u{000b}\u{000c}\u{0085}\u{2028}", &mut out);
+    assert_eq!(out, "\0\u{000b}\u{000c}\u{0085}\u{2028}");
 }
 
 fn scratch_schema(name: &str) -> String {

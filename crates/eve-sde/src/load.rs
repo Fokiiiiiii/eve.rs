@@ -69,15 +69,20 @@ pub struct LoadReport {
 
 /// Escape `text` for a field of PostgreSQL's COPY text format.
 pub fn copy_escape(text: &str, out: &mut String) {
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            _ => out.push(c),
-        }
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let escaped = match byte {
+            b'\\' => "\\\\",
+            b'\t' => "\\t",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            _ => continue,
+        };
+        out.push_str(&text[start..index]);
+        out.push_str(escaped);
+        start = index + 1;
     }
+    out.push_str(&text[start..]);
 }
 
 fn quote_ident(name: &str) -> String {

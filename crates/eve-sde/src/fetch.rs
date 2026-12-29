@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -309,7 +309,8 @@ fn extract_selected(archive: &Path, dir: &Path, only: Option<&[String]>) -> Resu
 }
 
 fn extract_into(archive: &Path, partial: &Path, only: Option<&[String]>) -> Result<(), FetchError> {
-    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    const BUFFER_BYTES: usize = 128 * 1024;
+    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(BUFFER_BYTES, File::open(archive)?))?;
     let mut found = Vec::new();
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index)?;
@@ -321,7 +322,9 @@ fn extract_into(archive: &Path, partial: &Path, only: Option<&[String]>) -> Resu
         if only.is_some_and(|wanted| name != "_sde.jsonl" && !wanted.contains(&name)) {
             continue;
         }
-        io::copy(&mut entry, &mut File::create(partial.join(&name))?)?;
+        let mut output = BufWriter::with_capacity(BUFFER_BYTES, File::create(partial.join(&name))?);
+        io::copy(&mut entry, &mut output)?;
+        output.flush()?;
         found.push(name);
     }
     if !partial.join("_sde.jsonl").is_file() {

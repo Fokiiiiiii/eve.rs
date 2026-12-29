@@ -32,6 +32,31 @@ fn extract_flattens_marks_complete_and_keeps_every_file_inside_the_directory() {
 }
 
 #[test]
+fn extract_preserves_deflated_and_stored_members_with_partial_buffer_tails() {
+    let scratch = Scratch::new("buffer-tails");
+    let archive = scratch.path("archive.zip");
+    let deflated = format!("{}final", "0123456789".repeat(40_000));
+    let stored = format!("{}last", "abcdef".repeat(50_000));
+    let meta = sde_meta(1);
+    make_zip(
+        &archive,
+        &[
+            ("types.jsonl", &deflated),
+            ("_sde.jsonl", &meta),
+            ("groups.jsonl", &stored),
+        ],
+    );
+    let full = scratch.path("full");
+    fetch::extract(&archive, &full).unwrap();
+    assert_eq!(fs::read(full.join("types.jsonl")).unwrap(), deflated.as_bytes());
+    assert_eq!(fs::read(full.join("groups.jsonl")).unwrap(), stored.as_bytes());
+    let subset = scratch.path("subset");
+    fetch::extract_tables(&archive, &subset, &["groups"]).unwrap();
+    assert_eq!(fs::read(subset.join("groups.jsonl")).unwrap(), stored.as_bytes());
+    assert!(!subset.join("types.jsonl").exists());
+}
+
+#[test]
 fn extract_rejects_an_archive_that_is_not_an_sde_and_leaves_nothing_behind() {
     let scratch = Scratch::new("notsde");
     let archive = scratch.path("a.zip");

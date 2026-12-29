@@ -11,6 +11,7 @@ using Eve.Identity;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Characters;
+using Eve.Corporations;
 using Eve.Inventory;
 using Eve.Services;
 using Eve.Sde;
@@ -920,6 +921,119 @@ public sealed class StructureCompositionTests : IAsyncLifetime
             Assert.Single(table["boxes"]![recipient.ToString()]!["byID"]!.AsObject());
         }
         finally { await restarted.ShutdownAsync(); }
+    }
+
+    [PgFact]
+    public async Task Registered_corporation_office_delivery_checks_division_take_and_persists_the_recipient_inbox()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await SeedGameStoreAsync(source, SeededRow(StructureId, StructureState.ShieldVulnerable, 0, 0, UpkeepState.FullPower));
+        var sender = await SeedManagerAsync("Corporation Delivery Sender");
+        var recipient = await SeedManagerAsync("Corporation Delivery Recipient");
+        var session = ManagerSession(sender);
+        session.Set("structureid", new PyLong(StructureId));
+        session.Set("locationid", new PyLong(StructureId));
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+            long folderId, itemId, elsewhere, mixedContainer, privateContents;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+                await characters.SetStructureAsync(connection, transaction, sender, StructureId);
+                folderId = await items.CreateAsync(connection, transaction,
+                    new NewItem(CorporationOfficeStore.OfficeFolderTypeId, Corporation, StructureId, ItemFlags.Hangar, Singleton: true));
+                await using var office = new NpgsqlCommand($"""
+                    INSERT INTO {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rentals
+                        (office_folder_id,corporation_id,station_id,solar_system_id,rent_isk,rented_at_ms,expires_at_ms)
+                    VALUES ($1,$2,$3,30000142,10000,1,9999999999999)
+                    """, connection, transaction);
+                office.Parameters.AddWithValue(folderId);
+                office.Parameters.AddWithValue(Corporation);
+                office.Parameters.AddWithValue(StructureId);
+                await office.ExecuteNonQueryAsync();
+                itemId = await items.CreateAsync(connection, transaction, new NewItem(34, Corporation, folderId, ItemFlags.CorpSAG1, 25));
+                elsewhere = await items.CreateAsync(connection, transaction, new NewItem(34, Corporation, StructureId + 1, ItemFlags.CorpSAG1, 11));
+                mixedContainer = await items.CreateAsync(connection, transaction,
+                    new NewItem(3293, Corporation, folderId, ItemFlags.CorpSAG1, Singleton: true));
+                privateContents = await items.CreateAsync(connection, transaction, new NewItem(34, sender, mixedContainer, 0, 12));
+                await transaction.CommitAsync();
+            }
+            var service = host.Registry.Lookup("structureDeliveries") ?? throw new InvalidOperationException("structureDeliveries is not registered");
+            var args = new PyValue[] { new PyLong(StructureId), new PyLong(recipient),
+                new PyList([new PyLong(itemId), new PyLong(elsewhere), new PyLong(mixedContainer)]) };
+            Assert.IsType<PyNone>(await service.CallAsync(Call(session, "Deliver", 1, args)));
+            Assert.Equal(folderId, (await items.GetAsync(itemId))!.LocationId);
+
+            await using (var roles = source.CreateCommand($"UPDATE {Schema("EVE_CORPORATIONS_SCHEMA")}.members SET roles=$2 WHERE character_id=$1"))
+            {
+                roles.Parameters.AddWithValue(sender);
+                roles.Parameters.AddWithValue(CorporationRoles.Director);
+                Assert.Equal(1, await roles.ExecuteNonQueryAsync());
+            }
+
+            Assert.IsType<PyNone>(await service.CallAsync(Call(session, "Deliver", 2, args)));
+            Assert.IsType<PyNone>(await service.CallAsync(Call(session, "Deliver", 3, args)));
+            var delivered = (await items.GetAsync(itemId))!;
+            Assert.Equal((recipient, (long)StructureId, 173, 25L), (delivered.OwnerId, delivered.LocationId, delivered.Flag, delivered.Quantity));
+            Assert.Equal(StructureId + 1, (await items.GetAsync(elsewhere))!.LocationId);
+            Assert.Equal(folderId, (await items.GetAsync(mixedContainer))!.LocationId);
+            Assert.Equal(mixedContainer, (await items.GetAsync(privateContents))!.LocationId);
+            await using var persisted = new PersistenceStore(source, Schema("EVE_GAMESTORE_SCHEMA"));
+            var table = await persisted.LoadTableAsync("notifications");
+            var notice = Assert.Single(table["boxes"]![recipient.ToString()]!["byID"]!.AsObject()).Value!.AsObject();
+            Assert.Equal(199, notice["typeID"]!.GetValue<int>());
+            Assert.Equal(25, notice["data"]!["listOfTypesAndQty"]![0]![0]!.GetValue<long>());
+        }
+        finally { await host.ShutdownAsync(); }
+    }
+
+    [PgFact]
+    public async Task Registered_personal_delivery_can_be_trashed_from_its_structure()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ToConnectionString(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        await SeedGameStoreAsync(source, SeededRow(StructureId, StructureState.ShieldVulnerable, 0, 0, UpkeepState.FullPower));
+        var sender = await SeedManagerAsync("Personal Delivery Sender");
+        var recipient = await SeedManagerAsync("Personal Delivery Recipient");
+        var senderSession = ManagerSession(sender);
+        var recipientSession = ManagerSession(recipient);
+        foreach (var session in new[] { senderSession, recipientSession })
+        {
+            session.Set("structureid", new PyLong(StructureId));
+            session.Set("locationid", new PyLong(StructureId));
+        }
+
+        var host = await HostComposition.BuildAsync(Settings());
+        try
+        {
+            var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
+            long delivery, projectGoods;
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var characters = new PgCharacterStore(source, Schema("EVE_CHARACTERS_SCHEMA"));
+                await characters.SetStructureAsync(connection, transaction, recipient, StructureId);
+                delivery = await items.CreateAsync(connection, transaction, new NewItem(34, sender, StructureId, ItemFlags.Hangar, 25));
+                projectGoods = await items.CreateAsync(connection, transaction, new NewItem(34, recipient, StructureId, 184, 11));
+                await transaction.CommitAsync();
+            }
+            var service = host.Registry.Lookup("structureDeliveries") ?? throw new InvalidOperationException("structureDeliveries is not registered");
+            var broker = host.Registry.Lookup("invbroker") ?? throw new InvalidOperationException("invbroker is not registered");
+            Assert.IsType<PyNone>(await service.CallAsync(Call(senderSession, "Deliver", 1,
+                new PyLong(StructureId), new PyLong(recipient), new PyList([new PyLong(delivery)]))));
+            Assert.Equal(173, (await items.GetAsync(delivery))!.Flag);
+
+            Assert.IsType<PyNone>(await broker.CallAsync(Call(recipientSession, "TrashItems", 2,
+                new PyList([new PyLong(delivery)]), new PyLong(StructureId))));
+            Assert.Null(await items.GetAsync(delivery));
+            var refusal = Assert.IsType<PyList>(await broker.CallAsync(Call(recipientSession, "TrashItems", 3,
+                new PyList([new PyLong(projectGoods)]), new PyLong(StructureId))));
+            Assert.Equal(new PyStr("CannotTrashItem"), Assert.Single(refusal.Items));
+            Assert.Equal(184, (await items.GetAsync(projectGoods))!.Flag);
+        }
+        finally { await host.ShutdownAsync(); }
     }
 
     [PgFact]

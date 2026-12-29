@@ -10,7 +10,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "..", "oracle", "fixtures", "simlink", "messages.json")
-PROTOCOL_VERSION = 132
+PROTOCOL_VERSION = 133
 
 KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateState": 6, "CrimewatchFlagActive": 140, "EmpireSentryOffense": 161, "Command": 7,
          "ShipSpec": 8, "Notify": 9, "HeatProfile": 41, "Docked": 10, "Refused": 11, "Accepted": 12, "EnterReply": 13, "Approaching": 14,
@@ -38,6 +38,7 @@ KINDS = {"Hello": 1, "HelloAck": 2, "Enter": 3, "Leave": 4, "Bind": 5, "UpdateSt
          "PlaceForceField": 180, "ForceFieldPlaced": 181, "RemoveForceField": 182, "ForceFieldRemoved": 183,
          "SetForceFieldAccess": 184, "ShipForceFieldPassword": 185, "ShipForceFieldHarmonic": 186,
          "BatteryFire": 190, "BatteryFired": 191,
+         "SentryShotRequest": 172, "SentryShotAuthorization": 173,
           "SentryPolicy": 192, "SentryBattery": 193, "SentryPilot": 194,
          "RemoveSpawnedShip": 195, "RemoveSpawnedShipReply": 196, "GetVisibleShips": 197, "GetVisibleShipsReply": 198, "IncursionPenalty": 199, "GhostExplosion": 200, "TractorWreck": 201, "DetonateGhostSite": 202, "DetonateGhostSiteReply": 203}
 
@@ -586,6 +587,11 @@ def build(m):
                      + i64(m["ownerCorporationId"]) + i64(m["ownerAllianceId"]))
     if k == "SentryBattery":  # protocol 106: a battery bound to a tower's policy (tower 0 unbinds it)
         return frame(k, i64(m["batteryId"]) + struct.pack("<i", m["solarSystemId"]) + i64(m["towerId"]))
+    if k == "SentryShotRequest":
+        return frame(k, u64(m["requestId"]) + i64(m["batteryId"]) + struct.pack("<i", m["solarSystemId"]) + i64(m["towerId"]))
+    if k == "SentryShotAuthorization":
+        return frame(k, u64(m["requestId"]) + i64(m["batteryId"])
+                     + struct.pack("<ii4d", m["solarSystemId"], m["chargeTypeId"], *m["damageComponents"]))
     if k == "SentryPilot":  # protocol 106: what the host knows of a pilot's ship toward a tower (ship 0 forgets the tower's pilots)
         return frame(k, i64(m["towerId"]) + struct.pack("<i", m["solarSystemId"]) + i64(m["shipId"])
                      + i64(m["corporationId"]) + i64(m["allianceId"])
@@ -1179,6 +1185,8 @@ valid = [
      "ownerCorporationId": 98000001, "ownerAllianceId": 97000001},
     {"name": "a battery bound to its tower's sentry policy (protocol 106)", "kind": "SentryBattery", "batteryId": "1050000001", "solarSystemId": 30000142, "towerId": "1050000099"},
     {"name": "a battery unbound from its sentry policy (protocol 106)", "kind": "SentryBattery", "batteryId": "1050000001", "solarSystemId": 30000142, "towerId": "0"},
+    {"name": "sentry shot requests a persisted round", "kind": "SentryShotRequest", "requestId": "16", "batteryId": "21", "solarSystemId": 30000001, "towerId": "45"},
+    {"name": "sentry shot carries the authorised damage components", "kind": "SentryShotAuthorization", "requestId": "16", "batteryId": "21", "solarSystemId": 30000001, "chargeTypeId": 230, "damageComponents": [10.0, 20.0, 30.0, 40.0]},
     {"name": "a pilot's facts toward a tower's sentry policy (protocol 106)", "kind": "SentryPilot", "towerId": "1050000099", "solarSystemId": 30000142,
      "shipId": "9988400001940", "corporationId": 98000002, "allianceId": 0, "securityStatus": -4.9, "standing": 0.0, "atWar": False},
     {"name": "forget every pilot a tower's sentry policy knows (protocol 106)", "kind": "SentryPilot", "towerId": "1050000099", "solarSystemId": 30000142,
@@ -1218,6 +1226,7 @@ valid = [
     {"name": "leave docked", "kind": "Leave", "sessionId": "1790646377000015", "why": 0},
     {"name": "leave logged off", "kind": "Leave", "sessionId": "1790646377000015", "why": 1},
     {"name": "leave combat logged off", "kind": "Leave", "sessionId": "7", "why": 5},
+    {"name": "leave stored in a maintenance bay", "kind": "Leave", "sessionId": "7", "why": 6},
     {"name": "bind", "kind": "Bind", "sessionId": "1790646377000015"},
     {"name": "update state", "kind": "UpdateState", "sessionId": "1790646377000015"},
     {"name": "command with one argument", "kind": "Command", "sessionId": "1790646377000015", "command": 1,

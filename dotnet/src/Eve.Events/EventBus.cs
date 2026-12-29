@@ -269,14 +269,28 @@ public sealed class EventBus
         IReadOnlyList<(string Subscriber, string Topic, string Field)> inputs, long[] ids, CancellationToken token)
     {
         await using var connection = await _source.OpenConnectionAsync(token);
-        await using var command = Sql.Command(connection, null, Q("""
-            SELECT DISTINCT events.payload ->> input.field
-            FROM unnest($1::text[], $2::text[], $3::text[]) AS input(subscriber, topic, field)
-            JOIN {schema}.subscribers subscribers ON subscribers.name = input.subscriber
-            JOIN {schema}.outbox events ON events.topic = input.topic AND events.id > subscribers.cursor_id
-            WHERE (events.payload ->> input.field) = ANY($4::text[])
+        return await PendingEntityIdsAsync(connection, null, inputs, ids, token);
+    }
+
+    public async Task<HashSet<long>> PendingEntityIdsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        IReadOnlyList<(string Subscriber, string Topic, string Field)> inputs, long[] ids, CancellationToken token,
+        bool includeDeadLetters = false)
+    {
+        await using var command = Sql.Command(connection, transaction, Q("""
+            SELECT DISTINCT value FROM (
+                SELECT events.payload #>> string_to_array(input.field, '.') AS value
+                FROM unnest($1::text[], $2::text[], $3::text[]) AS input(subscriber, topic, field)
+                JOIN {schema}.subscribers subscribers ON subscribers.name = input.subscriber
+                JOIN {schema}.outbox events ON events.topic = input.topic AND events.id > subscribers.cursor_id
+                WHERE (events.payload #>> string_to_array(input.field, '.')) = ANY($4::text[])
+                UNION ALL
+                SELECT dead.payload #>> string_to_array(input.field, '.') AS value
+                FROM unnest($1::text[], $2::text[], $3::text[]) AS input(subscriber, topic, field)
+                JOIN {schema}.dead_letters dead ON dead.subscriber = input.subscriber AND dead.topic = input.topic
+                WHERE $5 AND (dead.payload #>> string_to_array(input.field, '.')) = ANY($4::text[])
+            ) pending
             """), inputs.Select(i => i.Subscriber).ToArray(), inputs.Select(i => i.Topic).ToArray(),
-            inputs.Select(i => i.Field).ToArray(), ids.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+            inputs.Select(i => i.Field).ToArray(), ids.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray(), includeDeadLetters);
         await using var reader = await command.ExecuteReaderAsync(token);
         var pending = new HashSet<long>();
         while (await reader.ReadAsync(token))

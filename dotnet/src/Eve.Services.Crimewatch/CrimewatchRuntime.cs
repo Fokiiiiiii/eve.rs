@@ -1000,23 +1000,23 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
     public async Task<CombatTimers> ClientTimersOfAsync(long characterId, CancellationToken cancellationToken = default)
     {
         var now = nowUnixMs();
+        var activities = SnapshotModuleCombatActivities(characterId);
         var state = characterId > 0
             ? await store.StateOfAsync(characterId, cancellationToken)
             : CombatState.Idle;
-        return TimersFor(characterId, state, now);
+        return TimersFor(characterId, state, now, activities);
     }
 
-    private CombatTimers TimersFor(long characterId, CombatState state, long now)
-    {
-        var timers = state.TimersAt(now);
-        if (characterId <= 0)
-        {
-            return timers;
-        }
-
-        var activities = _moduleCombatActivities.Values
+    // Ending an activity saves the finite timers before removing it. Capture activity before reading the store
+    // so a concurrent end cannot pair an inactive activity with the previous persisted deadlines.
+    private ModuleCombatActivity[] SnapshotModuleCombatActivities(long characterId) =>
+        _moduleCombatActivities.Values
             .Where(activity => activity.AttackerCharacterId == characterId || activity.TargetCharacterId == characterId)
             .ToArray();
+
+    private static CombatTimers TimersFor(long characterId, CombatState state, long now, ModuleCombatActivity[] activities)
+    {
+        var timers = state.TimersAt(now);
         if (activities.Length == 0)
         {
             return timers;
@@ -1042,13 +1042,14 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
 
       internal Task<bool> TryRememberSecurityStatusPenaltyAsync(
           long attackerCharacterId,
+          long targetCharacterId,
           long targetItemId,
           bool targetIsCapsule,
           long expiresAtUnixMs,
           long nowUnixMs,
             Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> applyPenalty,
           CancellationToken cancellationToken = default) =>
-            store.TryRememberSecurityStatusPenaltyAsync(attackerCharacterId, targetItemId, targetIsCapsule, expiresAtUnixMs, nowUnixMs, applyPenalty, cancellationToken);
+            store.TryRememberSecurityStatusPenaltyAsync(attackerCharacterId, targetCharacterId, targetItemId, targetIsCapsule, expiresAtUnixMs, nowUnixMs, applyPenalty, cancellationToken);
 
     /// <summary>Tells the pilot's client the timers that are not what it was told, tells the system the flags that changed, and waits for the next end.</summary>
     public async Task SyncAsync(long characterId, CancellationToken cancellationToken = default)
@@ -1057,8 +1058,9 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
         try
         {
             var now = nowUnixMs();
+            var activities = SnapshotModuleCombatActivities(characterId);
             var state = await store.StateOfAsync(characterId, cancellationToken);
-            var timers = TimersFor(characterId, state, now);
+            var timers = TimersFor(characterId, state, now, activities);
             var told = _told.GetValueOrDefault(characterId, CombatTimers.Idle);
             if (sessions.Of(characterId) is { } session)
             {

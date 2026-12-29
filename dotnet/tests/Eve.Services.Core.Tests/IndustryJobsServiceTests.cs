@@ -480,7 +480,7 @@ public sealed class IndustryJobsServiceTests
     }
 
     [Fact]
-    public async Task Complete_many_refuses_more_than_500_rows_before_domain_dispatch()
+    public async Task Complete_many_dispatches_more_than_500_rows()
     {
         var operations = new RecordingIndustryJobOperations();
         var service = Service(null, operations: operations);
@@ -488,11 +488,13 @@ public sealed class IndustryJobsServiceTests
         for (var index = 0; index < 501; index++)
             rows.Add(PyTuple.Of(new PyInt(52_001 + index), new PyInt(30_000_142)));
 
-        var refusal = await Assert.ThrowsAsync<MachoWrappedException>(() =>
-            service.CallAsync(Call("CompleteManyJobs", [new PyList(rows)], callId: 46)).AsTask());
+        var result = await service.CallAsync(Call("CompleteManyJobs", [new PyList(rows)], callId: 46));
 
-        Assert.Equal("INDUSTRY_JOB_BULK_LIMIT_EXCEEDED", refusal.Error.UserErrorMessage);
-        Assert.Equal(0, operations.CompleteManyCalls);
+        Assert.Same(PyNone.Instance, result);
+        Assert.Equal(1, operations.CompleteManyCalls);
+        var batch = Assert.IsType<IndustryJobBatch>(operations.CompletedBatch);
+        Assert.Equal(501, batch.Jobs.Count);
+        Assert.Equal(52_501, batch.Jobs[^1].JobId);
     }
 
     [Fact]

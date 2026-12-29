@@ -47,6 +47,43 @@ public sealed class TetherAuthorityTests
         Assert.Equal(blocked, TetherAuthority.FwEnemy(faction, occupier));
 
     [PgFact]
+    public async Task Geometry_cache_is_bounded_by_structure_types()
+    {
+        await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = $"tether_g_{Guid.NewGuid():N}";
+        await StructureStore.MigrateAsync(source, schema);
+        try
+        {
+            var store = new StructureStore(source, schema);
+            var dogma = await DogmaStatic.LoadAsync(new SdeReader(source));
+            var authority = new TetherAuthority(source, store, dogma, null!, null!, null!, null!, null!,
+                null!, null!, null!, null!, null!);
+            await using (var connection = await source.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                for (var i = 0; i < 100; i++)
+                    await store.CreateAsync(connection, transaction,
+                        new NewStructure(Structure + i, 35832, SystemId, 0, 0, 0, 0, Owner, 0, "Tether", ""));
+                await transaction.CommitAsync();
+            }
+
+            for (var i = 0; i < 100; i++)
+            {
+                var geometry = await authority.ReadTetherGeometryAsync(Structure + i, CancellationToken.None);
+                Assert.NotNull(geometry);
+                Assert.Equal((45_000d, 10_000d), (geometry.Radius, geometry.Range));
+            }
+            Assert.Equal(1, authority.GeometryTypeCount);
+            Assert.Null(await authority.ReadTetherGeometryAsync(Structure + 100, CancellationToken.None));
+        }
+        finally
+        {
+            await using var command = source.CreateCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE");
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Candidates_use_persisted_state_sde_geometry_actual_docking_acl_and_fw_occupation()
     {
         await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

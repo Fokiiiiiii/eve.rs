@@ -159,14 +159,21 @@ public sealed partial class SkyhookService
         }
     }
 
-    public async Task RestoreAsync(int solarSystemId)
+    public async Task RestoreAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
+        Exception? failure = null;
         foreach (var hook in In(solarSystemId))
         {
-            await _hits.DrainAsync(hook.ItemId);
-            if (_store.Get(hook.ItemId) is { } current && current.SolarSystemId == solarSystemId)
-                await PlaceAsync(current);
+            try
+            {
+                await _hits.DrainAsync(hook.ItemId);
+                if (_store.Get(hook.ItemId) is { } current && current.SolarSystemId == solarSystemId)
+                    await PlaceAsync(current, cancellationToken, requirePlacement: true);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error) { failure ??= error; }
         }
+        if (failure is not null) throw failure;
     }
 
     /// <summary>Puts online, takes out of the reinforcement and repairs what is due.</summary>
@@ -366,13 +373,13 @@ public sealed partial class SkyhookService
             await destroyed(hook, aggressorId);
     }
 
-    private async Task PlaceAsync(Skyhook hook, CancellationToken cancellationToken = default)
+    private async Task PlaceAsync(Skyhook hook, CancellationToken cancellationToken = default, bool requirePlacement = false)
     {
         await _world.PlaceAsync(hook.ItemId, hook.SolarSystemId, SkyhookRules.TypeId, hook.Position, hook.CorporationId, hook.CorporationId, hook.AllianceId, hook.PlanetId, StatusOf(hook),
-            cancellationToken, hook.DamageCheckpoint);
+            cancellationToken, requirePlacement, hook.DamageCheckpoint);
         _world.Sim.SetSlimField(hook.ItemId, "component_activate", Activation(hook));
         if (hook.Silo is not null)
-            await PlaceSiloAsync(hook, cancellationToken);
+            await PlaceSiloAsync(hook, cancellationToken, requirePlacement);
     }
 
     private async Task TellStateAsync(Skyhook before, Skyhook hook, CancellationToken cancellationToken = default)

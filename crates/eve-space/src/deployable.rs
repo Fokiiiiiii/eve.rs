@@ -533,7 +533,10 @@ impl Scene {
                 deployable
                     .watchers
                     .iter()
-                    .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
+                    .filter(|watcher| {
+                        self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
+                            || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
+                    })
                     .map(|watcher| Self::update(*watcher, actions.clone())),
             );
         }
@@ -798,7 +801,10 @@ impl Scene {
         deployable
             .watchers
             .iter()
-            .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
+            .filter(|watcher| {
+                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
+                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
+            })
             .map(|watcher| Self::update(*watcher, actions.clone()))
             .collect()
     }
@@ -1406,7 +1412,10 @@ impl Scene {
         deployable
             .watchers
             .iter()
-            .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
+            .filter(|watcher| {
+                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
+                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
+            })
             .map(|watcher| Self::update(*watcher, actions.clone()))
             .collect()
     }
@@ -1477,7 +1486,10 @@ impl Scene {
         deployable
             .watchers
             .iter()
-            .filter(|watcher| self.pilots.get(watcher).is_some_and(|pilot| pilot.bound))
+            .filter(|watcher| {
+                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
+                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
+            })
             .map(|watcher| Self::update(*watcher, actions.clone()))
             .collect()
     }

@@ -15,8 +15,13 @@ use crate::world::{
 };
 
 const FW_INFRASTRUCTURE_HUB_GROUP_ID: i32 = 925;
-const CUSTOMS_OFFICE_GROUP_ID: i32 = 1_025;
 const FW_CONTROL_BUNKER_VULNERABLE_STATE: i32 = 110;
+const CUSTOMS_OFFICE_GROUP: i32 = 1_025;
+const ORBITAL_CONSTRUCTION_PLATFORM_GROUP: i32 = 1_106;
+const INTERBUS_CORPORATION_ID: i64 = 1_000_125;
+const CUSTOMS_SHIELD_VULNERABLE: i32 = 110;
+const CUSTOMS_SHIELD_REINFORCE: i32 = 12;
+const CUSTOMS_VULNERABLE: i32 = 11;
 
 impl Scene {
     /// The index of a structure body of this system, if it is in space.
@@ -254,10 +259,11 @@ impl Scene {
         if let Some(saved) = placement.checkpoint.filter(|s| s.state == placement.status.state) {
             health.restore_checkpoint(saved, now);
         }
-        if placement.group_id == CUSTOMS_OFFICE_GROUP_ID && placement.status.state == ARMOR_REINFORCE {
-            health.reinforce_at_quarter_shield(now);
-        }
-        if placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE {
+        if (placement.group_id == MOBILE_DEPOT_GROUP && placement.status.state == ARMOR_REINFORCE)
+            || (placement.group_id == CUSTOMS_OFFICE_GROUP
+                && placement.owner_id != INTERBUS_CORPORATION_ID
+                && placement.status.state == CUSTOMS_SHIELD_REINFORCE)
+        {
             health.reinforce_at_quarter_shield(now);
         }
         if placement.type_id == SKYHOOK_SILO_TYPE {
@@ -351,9 +357,13 @@ impl Scene {
                 && status.upkeep_state != crate::fighters::STRUCTURE_FULL_POWER);
         let mut restored = false;
         if let Detail::Structure { status: previous, .. } = &body.detail
-            && matches!(body.group_id, MOBILE_DEPOT_GROUP | CUSTOMS_OFFICE_GROUP_ID)
-            && previous.state == ARMOR_REINFORCE
-            && status.state == ARMOR_VULNERABLE
+            && ((body.group_id == MOBILE_DEPOT_GROUP
+                && previous.state == ARMOR_REINFORCE
+                && status.state == ARMOR_VULNERABLE)
+                || (body.group_id == CUSTOMS_OFFICE_GROUP
+                    && body.owner_id != INTERBUS_CORPORATION_ID
+                    && previous.state == CUSTOMS_SHIELD_REINFORCE
+                    && status.state == CUSTOMS_VULNERABLE))
             && let Some(health) = self.structure_health.get_mut(&structure_id)
         {
             health.resume_recharge(at);
@@ -362,8 +372,6 @@ impl Scene {
             && body.group_id != MOBILE_DEPOT_GROUP
             && (if body.type_id == SKYHOOK_SILO_TYPE {
                 status.state == SHIELD_VULNERABLE
-            } else if body.group_id == CUSTOMS_OFFICE_GROUP_ID {
-                status.state == SHIELD_VULNERABLE && previous.state != status.state
             } else if reinforced_once(body.group_id) {
                 previous.state != status.state
                     && matches!(status.state, SHIELD_VULNERABLE | ARMOR_REINFORCE | ARMOR_VULNERABLE)
@@ -587,13 +595,23 @@ impl Scene {
         if depot_state == Some(ARMOR_REINFORCE) {
             return (Vec::new(), None);
         }
-        let customs_state = match &body.detail {
-            Detail::Structure { status, .. } if body.group_id == CUSTOMS_OFFICE_GROUP_ID => {
+        let orbital_damage_state = match &body.detail {
+            Detail::Structure { status, .. }
+                if matches!(body.group_id, CUSTOMS_OFFICE_GROUP | ORBITAL_CONSTRUCTION_PLATFORM_GROUP) =>
+            {
                 Some(status.state)
             }
             _ => None,
         };
-        if customs_state == Some(ARMOR_REINFORCE) {
+        let customs_state = match &body.detail {
+            Detail::Structure { status, .. }
+                if body.group_id == CUSTOMS_OFFICE_GROUP && body.owner_id != INTERBUS_CORPORATION_ID =>
+            {
+                Some(status.state)
+            }
+            _ => None,
+        };
+        if customs_state == Some(CUSTOMS_SHIELD_REINFORCE) {
             return (Vec::new(), None);
         }
         let silo = body.type_id == SKYHOOK_SILO_TYPE;
@@ -625,10 +643,7 @@ impl Scene {
         }
         let attack_state = match &body.detail {
             Detail::Structure { status, .. }
-                if (silo
-                    || body.category_id == STRUCTURE_CATEGORY
-                    || reinforced_state.is_some()
-                    || customs_state.is_some())
+                if (silo || body.category_id == STRUCTURE_CATEGORY || reinforced_state.is_some())
                     && aggressor_id > 0 =>
             {
                 Some(status.state)
@@ -638,7 +653,6 @@ impl Scene {
         let durable_state = match &body.detail {
             Detail::Structure { status, .. }
                 if (body.group_id == SKYHOOK_GROUP && !silo)
-                    || customs_state.is_some()
                     || (body.category_id == STRUCTURE_CATEGORY
                         && body.group_id != FW_INFRASTRUCTURE_HUB_GROUP_ID
                         && reinforced_state.is_none()
@@ -653,14 +667,14 @@ impl Scene {
         // the host limits the notices itself, and has to know that it is shot and what is left: one report a second
         let first_of_second = !health.hit_this_second(now);
         let shield_before = (depot_state == Some(SHIELD_VULNERABLE)
-            || customs_state == Some(SHIELD_VULNERABLE))
+            || customs_state == Some(CUSTOMS_SHIELD_VULNERABLE))
         .then(|| health.state_at(now).shield);
         let Some(mut hit) = health.apply(now, raw) else { return (Vec::new(), None) };
         if let Some(before) = shield_before
             && before >= 0.25
             && health.state_at(now).shield <= 0.25
         {
-            // Depots and player customs offices enter reinforcement at a quarter shield.
+            // The vulnerable shield layer ends at 25%. Discard overkill before a second hit can land.
             health.reinforce_at_quarter_shield(now);
             hit.taken.shield = (before - 0.25) * health.health_snapshot().vitals().shield_capacity;
             hit.taken.armor = 0.0;
@@ -668,7 +682,8 @@ impl Scene {
             hit.emptied = vec![Layer::Shield];
             let system = Arc::make_mut(&mut self.system);
             if let Detail::Structure { status, .. } = &mut system.bodies[index].detail {
-                status.state = ARMOR_REINFORCE;
+                status.state =
+                    if customs_state.is_some() { CUSTOMS_SHIELD_REINFORCE } else { ARMOR_REINFORCE };
             }
         }
         if silo && hit.emptied.contains(&Layer::Shield) {
@@ -689,7 +704,7 @@ impl Scene {
             }
         }
         let applied = Some(hit.taken.shield + hit.taken.armor + hit.taken.structure);
-        if let Some(state) = depot_state {
+        if let Some(state) = depot_state.or(customs_state).or(orbital_damage_state) {
             let after = health.state_at(now);
             let attack = StructureAttack {
                 aggressor_id,
@@ -716,7 +731,7 @@ impl Scene {
                 // Only the active layer counts. The shield starts a repair window below 95%.
                 let starts_attack = match state {
                     _ if silo => after.shield < before.shield,
-                    _ if reinforced_state.is_some() || customs_state.is_some() => first_of_second,
+                    _ if reinforced_state.is_some() => first_of_second,
                     110 => before.shield >= 0.95 && after.shield < 0.95 && hit.taken.shield > 0.0,
                     112 => before.armor >= 1.0 && hit.taken.armor > 0.0,
                     102 | 114..=116 => before.structure >= 1.0 && hit.taken.structure > 0.0,

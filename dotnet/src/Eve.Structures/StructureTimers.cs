@@ -327,8 +327,6 @@ public sealed class StructureTimers
     {
         if (!await _store.CreateAsync(connection, transaction, structure, cancellationToken))
             return null;
-        if (structure.TypeId == StructureStore.AnsiblexJumpBridgeTypeId)
-            await _store.SaveAnsiblexCapacitorAsync(connection, transaction, structure.StructureId, 0, _scheduler.Now, 0, cancellationToken);
         return await ApplyAsync(connection, transaction, structure.StructureId, new AnchorPlaced(), cancellationToken);
     }
 

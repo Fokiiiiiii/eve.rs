@@ -7,6 +7,7 @@ using Eve.FactionWarfare;
 using Eve.Host.Persistence.FactionWarfare;
 using Eve.Scheduler;
 using Eve.Sde;
+using Eve.Services;
 using Eve.Services.Space;
 using Eve.Space;
 using Eve.Structures;
@@ -102,6 +103,7 @@ public sealed class FactionWarfareProducerHostTests
             using var space = new SpaceSessions(simContract, null!, statics, null!, null!, () => now);
             var log = new List<string>();
             var bunkers = new FactionWarfareControlBunkers(source, store, scheduler, events, simContract, space, statics, sde, log.Add);
+            await events.PumpAsync();
 
             var star = Assert.Single(await sde.ReadByFieldAsync("mapStars", "solarSystemID", [systemId]));
             var starRadius = star.Doc.GetProperty("radius").GetDouble();
@@ -113,6 +115,9 @@ public sealed class FactionWarfareProducerHostTests
                 -sunWarpDistance * Math.Sin(starRadius),
             };
 
+            sim.FailPlacement = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bunkers.RestoreAsync(systemId));
+            Assert.Empty(sim.Placed);
             await bunkers.RestoreAsync(systemId);
             var first = Assert.Single(sim.Placed);
             Assert.Equal(80_000_000, first.StructureId);
@@ -147,16 +152,30 @@ public sealed class FactionWarfareProducerHostTests
             Assert.Equal(due, (await scheduler.FindAsync(FactionWarfareControlBunkers.CaptureJobKind, $"system:{systemId}"))!.RunAtMs);
             Assert.Contains(first.StructureId, sim.Removed);
 
+            var session = new ClientSession { SessionId = 1, CharacterId = 1 };
+            var pilotType = typeof(SpaceSessions).GetNestedType("Pilot", BindingFlags.NonPublic)!;
+            var pilot = Activator.CreateInstance(pilotType, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                null, [session, 1L, 1L, 587, systemId, 0L, 0L, false], null)!;
+            var pilots = typeof(SpaceSessions).GetField("_pilots", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(space)!;
+            Assert.True((bool)pilots.GetType().GetMethod("TryAdd")!.Invoke(pilots, [1UL, pilot])!);
+
             now = due;
             Assert.True(await scheduler.RunNowAsync(FactionWarfareControlBunkers.CaptureJobKind, $"system:{systemId}"));
             await events.PumpAsync();
+            for (var attempt = 0; attempt < 12; attempt++)
+            {
+                sim.FailPlacement = true;
+                Assert.True(await scheduler.RunNowAsync(FactionWarfareControlBunkers.RestoreJobKind, $"system:{systemId}"));
+                Assert.Single(sim.Placed);
+                now += 5_000;
+            }
+            Assert.True(await scheduler.RunNowAsync(FactionWarfareControlBunkers.RestoreJobKind, $"system:{systemId}"));
             var captured = await ReadSystemAsync(source, store, systemId);
             Assert.Equal(newOccupier, captured.OccupierId);
             Assert.Equal(0, captured.AttackerPoints);
             Assert.Equal(0, captured.LpPool);
             Assert.Equal(0, captured.PendingCaptureMs);
 
-            await bunkers.RestoreAsync(systemId); // the next pilot scene-entry publishes the captured occupier's bunker
             Assert.Equal(2, sim.Placed.Count);
             var replacement = sim.Placed[^1];
             Assert.Equal(newOccupier, (long)statics.Type(replacement.TypeId)!.Attributes[FactionDogmaAttribute]);
@@ -290,6 +309,7 @@ public sealed class FactionWarfareProducerHostTests
     public class RecordingSimulation : DispatchProxy
     {
         private Action<SimMessage>? _received;
+        public bool FailPlacement { get; set; }
         public List<SimPlaceStructure> Placed { get; } = [];
         public List<SimGetSceneBody> SceneBodyRequests { get; } = [];
         public List<long> Removed { get; } = [];
@@ -303,12 +323,17 @@ public sealed class FactionWarfareProducerHostTests
             if (method.Name == "get_IsConnected") return true;
             if (method.Name == "add_Received") { _received += (Action<SimMessage>)args![0]!; return null; }
             if (method.Name == "remove_Received") { _received -= (Action<SimMessage>)args![0]!; return null; }
-            if (method.Name == nameof(ISimulation.PlaceStructure))
+            if (method.Name == nameof(ISimulation.PlaceStructure) || method.Name == nameof(ISimulation.PlaceStructureAsync))
             {
+                if (FailPlacement)
+                {
+                    FailPlacement = false;
+                    return Task.FromResult(false);
+                }
                 var structure = (SimPlaceStructure)args![0]!;
                 Placed.Add(structure);
                 _liveStructures[structure.StructureId] = structure;
-                return null;
+                return method.Name == nameof(ISimulation.PlaceStructureAsync) ? Task.FromResult(true) : null;
             }
             if (method.Name == nameof(ISimulation.GetSceneBodyAsync))
             {

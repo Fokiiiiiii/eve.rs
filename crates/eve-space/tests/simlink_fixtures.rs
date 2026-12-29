@@ -2580,6 +2580,19 @@ fn message_of(case: &Value) -> Message {
             solar_system_id: number("solarSystemId") as i32,
             tower_id: wide(case, "towerId"),
         },
+        "SentryShotRequest" => Message::SentryShotRequest {
+            request_id: text(case, "requestId").parse().unwrap(),
+            battery_id: wide(case, "batteryId"),
+            solar_system_id: number("solarSystemId") as i32,
+            tower_id: wide(case, "towerId"),
+        },
+        "SentryShotAuthorization" => Message::SentryShotAuthorization {
+            request_id: text(case, "requestId").parse().unwrap(),
+            battery_id: wide(case, "batteryId"),
+            solar_system_id: number("solarSystemId") as i32,
+            charge_type_id: number("chargeTypeId") as i32,
+            damage: serde_json::from_value(case["damageComponents"].clone()).unwrap(),
+        },
         "SentryPilot" => Message::SentryPilot {
             tower_id: wide(case, "towerId"),
             solar_system_id: number("solarSystemId") as i32,

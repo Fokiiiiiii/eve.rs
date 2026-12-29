@@ -818,42 +818,101 @@ private sealed record ShipHoldRule(
     /// <c>StackAll</c>: the stacks of one type in a place (a hangar, a ship's hold) become one, the oldest, and the others are gone. What is not stackable (an assembled
     /// item) and what sits in a slot is left alone. Answers what changed, in the order the client is told: the stack that grew, then the stack that went.
     /// </summary>
-    public async Task<IReadOnlyList<ItemChanged>> StackAllAsync(long characterId, long containerId, int? flag, CancellationToken cancellationToken = default, long? ownerId = null)
+    public async Task<IReadOnlyList<ItemChanged>> StackAllAsync(long characterId, long containerId, int? flag,
+        CancellationToken cancellationToken = default, long? ownerId = null, IReadOnlyList<long>? officeRoots = null,
+        Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>>? authorize = null)
     {
         var stackOwnerId = ownerId ?? characterId;
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await LockAsync(connection, transaction, characterId, cancellationToken);
 
-        var stacks = (await items.InContainerAsync(containerId, cancellationToken))
-            .Where(i => i.OwnerId == stackOwnerId && !i.Singleton && i.Flag != ItemFlags.Locked
-                && !Slots.IsSlotFlag(i.Flag) && (flag is null || i.Flag == flag))
-            .GroupBy(i => (i.TypeId, i.Flag));
+        var roots = officeRoots ?? [containerId];
+        var contents = await items.InLocationsAsync(roots, stackOwnerId, cancellationToken);
+        var stacks = new List<Item>();
+        foreach (var row in contents.OrderBy(item => item.Id))
+        {
+            if (!Eligible(row))
+                continue;
+            if (await items.LockAndGetAsync(connection, transaction, row.Id, cancellationToken) is { } locked && Eligible(locked))
+                stacks.Add(locked);
+        }
+
+        if (authorize is not null && !await authorize(connection, transaction, cancellationToken))
+            return [];
+
         var changes = new List<ItemChanged>();
-        foreach (var group in stacks)
+        foreach (var group in stacks.GroupBy(item => (item.TypeId, item.Flag)))
         {
             var survivor = group.First();
             foreach (var other in group.Skip(1))
             {
-                // read again under the row locks: a stack that moved or went since the list was read is left as it is
-                if (await items.LockAndGetAsync(connection, transaction, survivor.Id, cancellationToken) is not { } kept
-                    || await items.LockAndGetAsync(connection, transaction, other.Id, cancellationToken) is not { } gone
-                    || !Stackable(kept, containerId, group.Key.Flag, stackOwnerId) || !Stackable(gone, containerId, group.Key.Flag, stackOwnerId) || kept.TypeId != gone.TypeId)
-                {
-                    continue;
-                }
-                var merged = kept with { Quantity = kept.Quantity + gone.Quantity };
-                await items.SetQuantityAsync(connection, transaction, kept.Id, merged.Quantity, cancellationToken);
-                await items.DeleteAsync(connection, transaction, gone.Id, cancellationToken);
-                changes.Add(new ItemChanged(merged, kept.LocationId, kept.Flag, kept.Quantity));
-                changes.Add(new ItemChanged(gone with { LocationId = JunkLocation }, gone.LocationId, gone.Flag, gone.Quantity));
-                survivor = merged;
+                if (await items.MergeAsync(connection, transaction, other.Id, survivor.Id, 0, stackOwnerId,
+                    other.LocationId, survivor.LocationId, cancellationToken) is { } merged)
+                    AddMergeChanges(changes, merged);
             }
         }
+
+        bool Eligible(Item item) => item.OwnerId == stackOwnerId && roots.Contains(item.LocationId) &&
+            !item.Singleton && item.Flag != ItemFlags.Locked && !Slots.IsSlotFlag(item.Flag) &&
+            item.Quantity > 0 && (flag is null || item.Flag == flag);
         await transaction.CommitAsync(cancellationToken);
         return changes;
     }
 
-    private static bool Stackable(Item item, long containerId, int flag, long ownerId) =>
-        !item.Singleton && item.LocationId == containerId && item.Flag == flag && item.OwnerId == ownerId;
+    public async Task<(IReadOnlyList<ItemChanged> Changes, ShipRefused? Refusal)> MergeInventoryStacksAsync(
+        long characterId, Item? storage, int? activeSystem, IReadOnlyList<(long SourceId, long DestinationId, long Quantity)> operations,
+        Func<Item, Item, NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task<bool>> mayMerge, CancellationToken token)
+    {
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await LockAsync(connection, transaction, characterId, token);
+        if (storage is not null && await items.LockAndGetAsync(connection, transaction, storage.Id, token) != storage)
+            return ([], null);
+        if (activeSystem is { } system && (storage is not { Flag: InSpaceFlag } || storage.OwnerId != characterId ||
+            storage.LocationId != system || (await characters.GetAsync(characterId, token))?.ShipId != storage.Id))
+            return ([], null);
+
+        // Hold the complete set in inventory ID order, including stacks that a later operation may reuse.
+        foreach (var id in operations.SelectMany(operation => new[] { operation.SourceId, operation.DestinationId }).Distinct().Order())
+            await items.LockAndGetAsync(connection, transaction, id, token);
+
+        var changes = new List<ItemChanged>();
+        foreach (var (sourceId, destinationId, quantity) in operations)
+        {
+            if (sourceId == destinationId ||
+                await items.LockAndGetAsync(connection, transaction, sourceId, token) is not { Singleton: false } from ||
+                await items.LockAndGetAsync(connection, transaction, destinationId, token) is not { Singleton: false } to ||
+                from.TypeId != to.TypeId || from.OwnerId != to.OwnerId ||
+                from.Quantity <= 0 || to.Quantity <= 0 ||
+                !await mayMerge(from, to, connection, transaction, token))
+                continue;
+
+            var moved = quantity == 0 ? from.Quantity : quantity;
+            if (moved <= 0 || moved > from.Quantity || to.Quantity > long.MaxValue - moved)
+                continue;
+
+            // See earlier operations in the same transaction. Any overflow rolls back the whole batch.
+            if (storage is not null && (from.LocationId != to.LocationId || from.Flag != to.Flag) &&
+                await CheckIncomingStacksAsync(connection, transaction, storage, to.Flag,
+                    new Dictionary<int, long> { [from.TypeId] = moved }, token) is { } refusal)
+                return ([], refusal);
+
+            if (await items.MergeAsync(connection, transaction, sourceId, destinationId, quantity, from.OwnerId,
+                from.LocationId, to.LocationId, token) is { } merged)
+                AddMergeChanges(changes, merged);
+        }
+        if (changes.Count > 0)
+            await transaction.CommitAsync(token);
+        return (changes, null);
+    }
+
+    internal static void AddMergeChanges(List<ItemChanged> changes, ItemMergeResult merged)
+    {
+        var destination = merged.DestinationBefore;
+        var source = merged.SourceBefore;
+        changes.Add(new ItemChanged(merged.DestinationAfter, destination.LocationId, destination.Flag, destination.Quantity));
+        changes.Add(new ItemChanged(merged.SourceAfter ?? source with { LocationId = JunkLocation },
+            source.LocationId, source.Flag, source.Quantity));
+    }
 }

@@ -103,12 +103,12 @@ public sealed partial class SkyhookService
         return [hook.Position[0] + hook.Radius + radius, hook.Position[1], hook.Position[2]];
     }
 
-    private async Task PlaceSiloAsync(Skyhook hook, CancellationToken token)
+    private async Task PlaceSiloAsync(Skyhook hook, CancellationToken token, bool requirePlacement = false)
     {
         if (!_world.Space.HasPilotsIn(hook.SolarSystemId) || hook.Silo is not { } silo)
             return;
         await _world.PlaceAsync(silo.ItemId, hook.SolarSystemId, SkyhookSilo.TypeId, await SiloPositionAsync(hook),
-            hook.CorporationId, hook.CorporationId, hook.AllianceId, hook.ItemId, SiloStatus(hook), token);
+            hook.CorporationId, hook.CorporationId, hook.AllianceId, hook.ItemId, SiloStatus(hook), token, requirePlacement);
         if (Get(hook.ItemId)?.Silo is not { } current)
         {
             _world.Sim.RemoveStructure(silo.ItemId);

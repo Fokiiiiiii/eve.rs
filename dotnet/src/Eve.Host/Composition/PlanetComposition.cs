@@ -1,4 +1,7 @@
 using Eve.Inventory;
+using Eve.Host.MercenaryDens;
+using Eve.Services;
+using Eve.Services.Space;
 using Eve.Planets;
 using Eve.Services.Planets;
 using Eve.Marshal;
@@ -12,8 +15,7 @@ internal sealed partial class CharacterServicesComposition
     private PlanetOrbitalRegistryService planetRegistry = default!;
 
     /// <summary>
-    /// The planetary interaction (planetMgr): the colony store (schema <c>planets</c>, or <c>EVE_PLANETS_SCHEMA</c>) and the static data
-
+    /// The planetary interaction (planetMgr): the colony store (schema <c>planets</c>, or <c>EVE_PLANETS_SCHEMA</c>) and the static data.
     /// </summary>
     private async Task Planets()
     {
@@ -24,10 +26,15 @@ internal sealed partial class CharacterServicesComposition
             skills, now, NotifyPlanetChanged, NotifyLaunchesChanged, Env("EVE_INVENTORY_SCHEMA", PgItemStore.DefaultSchema), sim, spaceItemStore, dogma,
             (characterId, corporationId, token) => corporations.HasRoleAsync(characterId, corporationId,
                 Eve.Corporations.CorporationRoles.Director, token),
-            notifyColonyPresence: (owner, planet) => NotifyPlanetChanged(owner, planet, presenceChanged: true));
+            notifyColonyPresence: (owner, planet) => NotifyPlanetChanged(owner, planet, presenceChanged: true), orbitalShips: ships);
         planetMgr.RegisterJobs(foundations.Scheduler);
-        planetMgr.EnableCustomsCombat((connection, transaction, office, token) =>
-            ships.RemoveContainerAsync(connection, transaction, office, withContents: true, token));
+        if (sim is not null)
+        {
+            var log = (string message) => Console.Error.WriteLine($"eve-host: customs orbitals: {message}");
+            var hits = new OrbitalHits(sim, planetMgr.IsCustomsOrbitalInSpace, hit =>
+                StructureDamagePersistence.RetryBoundaryAsync(hit.StructureId, () => planetMgr.ApplyCustomsDamageAsync(hit), log), log);
+            planetMgr.HasPendingCustomsDamage = itemId => !hits.DrainAsync(itemId).IsCompleted;
+        }
         await planetMgr.PlaceOfficesAsync();
         // a pilot that enters a system brings its offices back into the simulation's scene (as the cans and the structures are)
         if (spaceSessions is not null)
@@ -44,6 +51,32 @@ internal sealed partial class CharacterServicesComposition
                 return await accessGroups.VisibleGroupAsync(
                     new Eve.AccessGroups.Affiliation(characterId, corporationId, session.GetInt("allianceid") ?? 0), groupId, token) is not null;
             });
+    }
+
+    private async Task<long?> LaunchCustomsGantryAsync(ClientSession session, long itemId, long corporation,
+        SpaceSessions space, OrbitalStore<Skyhook> skyhookStore, CancellationToken token)
+    {
+        if (space.SolarSystemOf(session) is not { } system || !space.IsInPublicSystem(session, system) || space.IsWarping(session) ||
+            await space.DropPointAsync(session, 2500, token) is not { } at || at.SolarSystemId != system)
+            return null;
+        var position = new[] { at.X, at.Y, at.Z };
+        var planets = await PlanetCatalogLoader.PlanetsAsync(source, await PlanetIdsAsync(system, token), token);
+        var planet = planets.MinBy(body => OrbitalWorld.Distance(position, [body.X, body.Y, body.Z]));
+        if (planet is null) return null;
+
+        await orbitalDeploymentGate.WaitAsync(token);
+        try
+        {
+            if (skyhookStore.All.Any(hook => hook.PlanetId == planet.PlanetId) ||
+                (await ReadPersistedSkyhooksAsync(token)).Any(hook => hook.PlanetId == planet.PlanetId) ||
+                !space.IsInPublicSystem(session, system) || space.IsWarping(session))
+                return null;
+            return await planetMgr.DeployGantryAsync(session, ships, itemId, corporation, planet, position, token);
+        }
+        finally
+        {
+            orbitalDeploymentGate.Release();
+        }
     }
 
     /// <summary>The inventory broker, opened with the planetary customs offices (their import and export runs in the planets' transaction).</summary>

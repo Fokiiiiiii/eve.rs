@@ -174,10 +174,16 @@ public sealed class MercenaryDenService
 
     // ── time ───────────────────────────────────────────────────────────────
 
-    public async Task RestoreAsync(int solarSystemId)
+    public async Task RestoreAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
+        Exception? failure = null;
         foreach (var den in _store.All.Where(den => den.SolarSystemId == solarSystemId))
-            await PlaceAsync(den);
+        {
+            try { await PlaceAsync(den, cancellationToken, requirePlacement: true); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error) { failure ??= error; }
+        }
+        if (failure is not null) throw failure;
     }
 
     /// <summary>Brings every den to the present and tells its owner what changed.</summary>
@@ -432,9 +438,9 @@ public sealed class MercenaryDenService
 
     // ── the body in space ──────────────────────────────────────────────────
 
-    private async Task PlaceAsync(MercenaryDen den, CancellationToken cancellationToken = default)
+    private async Task PlaceAsync(MercenaryDen den, CancellationToken cancellationToken = default, bool requirePlacement = false)
     {
-        await _world.PlaceAsync(den.ItemId, den.SolarSystemId, den.TypeId, den.Position, den.CharacterId, den.CorporationId, den.AllianceId, den.PlanetId, StatusOf(den), cancellationToken);
+        await _world.PlaceAsync(den.ItemId, den.SolarSystemId, den.TypeId, den.Position, den.CharacterId, den.CorporationId, den.AllianceId, den.PlanetId, StatusOf(den), cancellationToken, requirePlacement);
         TellComponents(den);
     }
 

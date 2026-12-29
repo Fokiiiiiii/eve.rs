@@ -169,6 +169,9 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             return successes;
         var outputLocation = await ResolveDeliveryLocationAsync(
             connection, transaction, job, snapshot, characterId, cancellationToken);
+        if (outputLocation.FlagId != outputLocation.EffectiveInventoryFlagId)
+            await CheckOutputContainerCapacityAsync(connection, transaction, outputLocation, selectedProducts,
+                activityId, runs, successes, cancellationToken);
         foreach (var product in selectedProducts)
         {
             var typeId = Int(product["typeID"]);
@@ -216,6 +219,44 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             }
         }
         return successes;
+    }
+
+    private async Task CheckOutputContainerCapacityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        IndustryJobLocation location, JsonObject[] products, int activityId, int runs, long successes, CancellationToken cancellationToken)
+    {
+        var container = await _items.LockAndGetAsync(connection, transaction, location.EffectiveInventoryLocationId, cancellationToken)
+            ?? throw new IndustryJobUserErrorException(Validation.InvalidOutputLocation);
+        var contents = await _items.InContainerAsync(connection, transaction, container.Id, cancellationToken);
+        var dogma = _dogma ?? await DogmaStatic.LoadAsync(_sde);
+        await dogma.EnsureTypesAsync(contents.Select(item => item.TypeId)
+            .Concat(products.Select(product => Int(product["typeID"]))).Append(container.TypeId), cancellationToken);
+        var capacityId = dogma.AttributeId("capacity") ?? throw new InvalidOperationException("Container capacity attribute is missing.");
+        var volumeId = dogma.AttributeId("volume") ?? throw new InvalidOperationException("Item volume attribute is missing.");
+        var containerType = dogma.Type(container.TypeId) ?? throw new InvalidOperationException("Container type is missing.");
+        var capacity = containerType.Attributes.GetValueOrDefault(capacityId, 0);
+        double Volume(Item item)
+        {
+            var type = dogma.Type(item.TypeId) ?? throw new InvalidOperationException("Inventory item type is missing.");
+            return ItemVolumes.Of(item, type.GroupId, type.Attributes.GetValueOrDefault(volumeId, 0), type.PackagedVolume);
+        }
+        var used = contents.Sum(Volume);
+        foreach (var product in products)
+        {
+            var typeId = Int(product["typeID"]);
+            var perRun = Long(product["quantity"], 1);
+            if (typeId <= 0 || perRun <= 0)
+                throw new IndustryJobUserErrorException(Validation.InvalidProduct);
+            var singleton = activityId is CopyingActivity or InventionActivity;
+            var count = singleton ? (activityId == CopyingActivity ? runs : successes) : checked(perRun * runs);
+            var sample = new Item(0, typeId, location.OwnerId, container.Id, location.EffectiveInventoryFlagId,
+                singleton ? 1 : count, singleton, null);
+            var required = Volume(sample) * (singleton ? count : 1);
+            var free = Math.Max(0, capacity - used);
+            if (required > free + 0.000001)
+                throw MachoErrors.ThrowUserError("NoSpaceForThat", ("type", new PyInt(typeId)),
+                    ("free", new PyReal(Math.Round(free, 6))), ("required", new PyReal(Math.Round(required, 6))));
+            used += required;
+        }
     }
 
     private static int RollSeed(System.Text.Json.Nodes.JsonObject? snapshot)

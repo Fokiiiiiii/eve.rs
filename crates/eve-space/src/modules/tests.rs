@@ -4086,6 +4086,32 @@ fn a_wreck_pulled_by_a_ship_that_leaves_the_scene_is_let_go() {
     let _ = scene.leave(A, crate::scene::Departure::LoggedOff, later);
     scene.settle_all(later + TICKS_PER_SECOND / 4);
     assert!(scene.wrecks[&WRECK].pull.is_none(), "a wreck whose puller left is let go");
+    let output = scene.poll(later + TICKS_PER_SECOND / 4);
+    let actions: Vec<_> = output
+        .iter()
+        .filter_map(|out| match out {
+            Out::Notify { session: B, args, .. } => args.first(),
+            _ => None,
+        })
+        .filter_map(|value| match value {
+            Value::List(actions) => Some(actions),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|action| match action {
+            Value::Tuple(pair) => match &pair[1] {
+                Value::Tuple(inner) if matches!(&inner[1], Value::Tuple(args) if args.first() == Some(&crate::wire::id(WRECK))) => match &inner[0] {
+                    Value::Str(name) => Some(name.as_ref()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for expected in ["SetMaxSpeed", "SetSpeedFraction", "SetBallVelocity", "Stop"] {
+        assert!(actions.contains(&expected), "missing {expected}: {output:?}");
+    }
 }
 
 #[test]

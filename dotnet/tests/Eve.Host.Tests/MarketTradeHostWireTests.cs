@@ -1169,26 +1169,28 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         var (actor, corporationId) = await CreateCorporationBuyerAsync(source, station, "Trade office item CEO");
         var target = await CreateTraderAsync(source, station, "Trade office item peer");
         var items = new PgItemStore(source, Schema("EVE_INVENTORY_SCHEMA"));
-        long officeItemId;
+        long officeItemId, folderId, officeId, stationStack;
         await using (var connection = await source.OpenConnectionAsync())
         await using (var transaction = await connection.BeginTransactionAsync())
         {
-            var officeFolderId = await items.CreateAsync(connection, transaction,
+            var officeFolderId = folderId = await items.CreateAsync(connection, transaction,
                 new NewItem(CorporationOfficeStore.OfficeFolderTypeId, corporationId, station.Id, ItemFlags.Hangar, 1, true));
             await using (var office = new NpgsqlCommand($"""
                 INSERT INTO {Schema("EVE_CORPORATIONS_SCHEMA")}.office_rentals
                     (office_folder_id,corporation_id,station_id,solar_system_id,rent_isk,rented_at_ms,expires_at_ms)
-                VALUES ($1,$2,$3,$4,10000,1,9999999999999)
+                VALUES ($1,$2,$3,$4,10000,1,9999999999999) RETURNING office_id
                 """, connection, transaction))
             {
                 office.Parameters.AddWithValue(officeFolderId);
                 office.Parameters.AddWithValue(corporationId);
                 office.Parameters.AddWithValue(station.Id);
                 office.Parameters.AddWithValue(station.SolarSystemId);
-                await office.ExecuteNonQueryAsync();
+                officeId = Convert.ToInt64(await office.ExecuteScalarAsync());
             }
             officeItemId = await items.CreateAsync(connection, transaction,
-                new NewItem(34, corporationId, station.Id, ItemFlags.CorpSAG1, 5));
+                new NewItem(34, corporationId, officeFolderId, ItemFlags.CorpSAG1, 5));
+            stationStack = await items.CreateAsync(connection, transaction,
+                new NewItem(34, corporationId, station.Id, ItemFlags.CorpSAG1, 7));
             await using (var locked = new NpgsqlCommand($"""
                 INSERT INTO {Schema("EVE_CORPORATIONS_SCHEMA")}.item_locks
                     (item_id,corporation_id,type_id,location_id,locked_filetime)
@@ -1213,17 +1215,27 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         sessions.Enter(target, targetSession);
         var trade = host.Registry.Lookup("trademgr") ?? throw new InvalidOperationException("trademgr is not registered");
 
+        var broker = host.Registry.Lookup("invbroker") ?? throw new InvalidOperationException("invbroker is not registered");
+        var boundOffice = Assert.IsType<PySubStruct>(await broker.CallAsync(Call(actorSession, "GetInventoryFromId", 20, new PyLong(officeId))));
+        var officeData = Assert.IsType<PyTuple>(Assert.IsType<PySubStream>(boundOffice.Value).Decoded);
+        var officeObject = JsSemantics.StringValue(officeData.Items[0])!;
+        var officeRows = Assert.IsType<PyList>(await broker.CallAsync(BoundCall(actorSession, "List", 21, officeObject,
+            new PyInt(ItemFlags.CorpSAG1))));
+        var sourceLocation = IntegerValue(Assert.Single(officeRows.Items.OfType<PyPackedRow>(),
+            row => IntegerValue(row.Values[0]) == officeItemId).Values[3]);
+        Assert.Equal(officeId, sourceLocation);
+
         var (_, unauthorizedTradeObject) = await BindTradeAsync(trade, targetSession, actor, 1);
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await trade.CallAsync(BoundCall(targetSession, "Add", 2, unauthorizedTradeObject,
-                new PyLong(officeItemId), new PyLong(station.Id))));
+                new PyLong(officeItemId), new PyLong(sourceLocation))));
         Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(targetSession, "Abort", 3, unauthorizedTradeObject)));
 
         var (_, lockedTradeObject) = await BindTradeAsync(trade, actorSession, target, 4);
         await Assert.ThrowsAsync<MachoWrappedException>(async () =>
             await trade.CallAsync(BoundCall(actorSession, "Add", 5, lockedTradeObject,
-                new PyLong(officeItemId), new PyLong(station.Id))));
-        Assert.Equal((corporationId, station.Id, ItemFlags.CorpSAG1),
+                new PyLong(officeItemId), new PyLong(sourceLocation))));
+        Assert.Equal((corporationId, folderId, ItemFlags.CorpSAG1),
             ((await items.GetAsync(officeItemId))!.OwnerId, (await items.GetAsync(officeItemId))!.LocationId,
                 (await items.GetAsync(officeItemId))!.Flag));
         Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 6, lockedTradeObject)));
@@ -1234,19 +1246,38 @@ public sealed class MarketTradeHostWireTests : IAsyncLifetime
         }
 
         var (abortTradeId, abortTradeObject) = await BindTradeAsync(trade, actorSession, target, 7);
-        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Add", 8, abortTradeObject,
-            new PyLong(officeItemId), new PyLong(station.Id))));
-        Assert.Equal((actor, abortTradeId), ((await items.GetAsync(officeItemId))!.OwnerId,
-            (await items.GetAsync(officeItemId))!.LocationId));
+        actorSink.Packets.Clear();
+        Assert.Equal(PyBool.True, await trade.CallAsync(new ServiceCall
+        {
+            Method = "Add", Session = actorSession, CallId = new PyInt(8), BoundObjectId = abortTradeObject,
+            Args = [new PyLong(officeItemId), new PyLong(sourceLocation)], Kwargs = Py.Dict(("qty", new PyInt(2))),
+        }));
+        var split = Assert.Single(await items.InContainerAsync(abortTradeId));
+        Assert.Equal((actor, 2L), (split.OwnerId, split.Quantity));
+        Assert.Equal(3, (await items.GetAsync(officeItemId))!.Quantity);
+        var fromOffice = Assert.Single(NamedNotifications(actorSink, "OnItemChange").Select(NotificationArguments)
+            .Select(args => Assert.IsType<PyPackedRow>(args.Items[0])), row => IntegerValue(row.Values[0]) == officeItemId);
+        Assert.Equal(sourceLocation, IntegerValue(fromOffice.Values[3]));
         Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 9, abortTradeObject)));
-        Assert.Equal((corporationId, station.Id, ItemFlags.CorpSAG1),
-            ((await items.GetAsync(officeItemId))!.OwnerId, (await items.GetAsync(officeItemId))!.LocationId,
-                (await items.GetAsync(officeItemId))!.Flag));
+        var returned = (await items.GetAsync(officeItemId))!;
+        Assert.Equal((corporationId, folderId, ItemFlags.CorpSAG1, 5L), (returned.OwnerId, returned.LocationId, returned.Flag, returned.Quantity));
+        Assert.Null(await items.GetAsync(split.Id));
+
+        var (batchTradeId, batchTradeObject) = await BindTradeAsync(trade, actorSession, target, 22);
+        await Assert.ThrowsAsync<MachoWrappedException>(async () => await trade.CallAsync(BoundCall(actorSession, "MultiAdd", 23,
+            batchTradeObject, new PyList([new PyLong(officeItemId), new PyLong(stationStack)]), new PyLong(sourceLocation + 42))));
+        Assert.Empty(await items.InContainerAsync(batchTradeId));
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "MultiAdd", 24, batchTradeObject,
+            new PyList([new PyLong(officeItemId), new PyLong(stationStack)]), new PyLong(sourceLocation))));
+        Assert.Equal(2, (await items.InContainerAsync(batchTradeId)).Count);
+        Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Abort", 25, batchTradeObject)));
+        Assert.Equal(folderId, (await items.GetAsync(officeItemId))!.LocationId);
+        Assert.Equal(station.Id, (await items.GetAsync(stationStack))!.LocationId);
 
         var (completeTradeId, completeActorObject) = await BindTradeAsync(trade, actorSession, target, 10);
         var (_, completeTargetObject) = await BindTradeAsync(trade, targetSession, actor, 11, completeTradeId);
         Assert.Equal(PyBool.True, await trade.CallAsync(BoundCall(actorSession, "Add", 12, completeActorObject,
-            new PyLong(officeItemId), new PyLong(station.Id))));
+            new PyLong(officeItemId), new PyLong(sourceLocation))));
         await AcceptTradeAsync(trade, actorSession, completeActorObject, 13);
         await AcceptTradeAsync(trade, targetSession, completeTargetObject, 14);
         Assert.Equal((target, station.Id, ItemFlags.Hangar),

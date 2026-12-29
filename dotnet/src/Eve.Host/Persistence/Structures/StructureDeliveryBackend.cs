@@ -26,11 +26,11 @@ public sealed class StructureDeliveryBackend(
     Func<long, CancellationToken, ValueTask<PersistedStructureInfo?>> structureInfoAsync,
     Func<ServiceCall, long, long, CancellationToken, ValueTask<double?>> cargoDepositSurfaceDistanceAsync,
     StructureDeliveryBackend.PersistDeliveryInboxAsync? persistDeliveryInboxAsync = null,
-    Func<long>? nowUnixMs = null)
+    Func<long>? nowUnixMs = null,
+    CorporationOfficeTake? takeFromCorporationOffice = null)
 {
     public const double CargoDepositRangeMeters = 10_000;
     public const string ItemMovedTopic = "inventory.item_moved";
-    private const int DeliveriesFlag = 173;
     private const int StructureFuelBayFlag = 172;
     // The V24.01 delivery set excludes these five bays from the shared ship-hold set.
     private static readonly HashSet<int> ExcludedHolds = [87, 151, 158, 179, 186];
@@ -38,7 +38,7 @@ public sealed class StructureDeliveryBackend(
     public sealed record ItemMoved(
         long CharacterId, long ItemId, long PreviousOwnerId, long OwnerId,
         long PreviousLocationId, long LocationId, int PreviousFlag, int Flag);
-    private sealed record Move(Item Before, Item After);
+    private sealed record Move(Item Before, Item After, long? OfficeId = null);
 
     /// <summary>
     /// Persists into the existing notifications mailbox using this connection/transaction and
@@ -119,20 +119,31 @@ public sealed class StructureDeliveryBackend(
             if (structure is not null) await dogma.EnsureTypesAsync([structure.TypeId], call.Cancellation);
             if (SizeOf(structure) is not { } size || size == StructureSize.Flex)
                 throw Notify("That structure cannot accept personal deliveries.");
-            // Only hangar roots may participate in the batch. Lock their descendants through each root.
+            // Personal and corporation hangars contribute roots only. Recheck eligibility on the locked item.
             var candidates = await items.GetManyAsync(connection, transaction, ids, forUpdate: false, call.Cancellation);
-            var rootIds = candidates.Where(item => item.OwnerId == characterID && item.LocationId == structureID &&
-                item.Flag == ItemFlags.Hangar).Select(item => item.Id).ToArray();
+            var rootIds = candidates.Where(item => PersonalRoot(item) || OfficeCandidate(item)).Select(item => item.Id).ToArray();
             var locked = await LockItemsAsync(connection, transaction, rootIds, call.Cancellation);
             RequireDocked(call, characterID, structureID);
             foreach (var id in ids)
             {
-                if (!locked.TryGetValue(id, out var item) || !ValidItem(item) ||
-                    item.OwnerId != characterID || item.LocationId != structureID || item.Flag != ItemFlags.Hangar)
+                if (!locked.TryGetValue(id, out var item) || !ValidItem(item))
                     continue;
+                long? officeId = null;
+                if (!PersonalRoot(item))
+                {
+                    if (!OfficeCandidate(item) || takeFromCorporationOffice is not { } take ||
+                        await take(connection, transaction, characterID, structureID, structureID, item, call.Cancellation) is not { } office)
+                        continue;
+                    if (item.Singleton && (await items.TreeAsync(connection, transaction, item.Id, call.Cancellation))
+                        .Any(child => child.OwnerId != item.OwnerId))
+                        continue;
+                    officeId = office;
+                }
+
                 await items.TransferOwnedContentsAsync(connection, transaction, item, recipientCharacterID, call.Cancellation);
-                changes.Add(await MoveAsync(connection, transaction, item, characterID,
-                    recipientCharacterID, structureID, DeliveriesFlag, call.Cancellation));
+                var moved = await MoveAsync(connection, transaction, item, characterID,
+                    recipientCharacterID, structureID, ItemFlags.StructureDeliveries, call.Cancellation);
+                changes.Add(moved with { OfficeId = officeId });
             }
             if (changes.Count > 0)
             {
@@ -168,6 +179,11 @@ public sealed class StructureDeliveryBackend(
             }
             finally { events.Wake(); }
         }
+
+        bool PersonalRoot(Item item) =>
+            item.OwnerId == characterID && item.LocationId == structureID && item.Flag == ItemFlags.Hangar;
+        bool OfficeCandidate(Item item) => takeFromCorporationOffice is not null &&
+            item.OwnerId != characterID && item.Flag is >= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7;
     }
 
     /// <summary>
@@ -297,8 +313,9 @@ public sealed class StructureDeliveryBackend(
             var differences = new List<KeyValuePair<PyValue, PyValue>>();
             if (change.Before.OwnerId != change.After.OwnerId)
                 differences.Add(new(new PyInt(2), InventoryWire.Id(change.Before.OwnerId)));
-            if (change.Before.LocationId != change.After.LocationId)
-                differences.Add(new(new PyInt(3), InventoryWire.Id(change.Before.LocationId)));
+            var previousLocation = change.OfficeId ?? change.Before.LocationId;
+            if (previousLocation != change.After.LocationId)
+                differences.Add(new(new PyInt(3), InventoryWire.Id(previousLocation)));
             if (change.Before.Flag != change.After.Flag)
                 differences.Add(new(new PyInt(4), new PyInt(change.Before.Flag)));
             var row = InventoryWire.PackedRow(DogmaInfo.RowOf(change.After, dogma.Type(change.After.TypeId)));

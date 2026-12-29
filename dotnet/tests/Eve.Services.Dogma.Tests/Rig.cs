@@ -74,6 +74,7 @@ internal sealed class Rig : IAsyncDisposable
     public const long Station = 60015249;
 
     private readonly string[] _schemas;
+    public string InventorySchema => _schemas[1];
     private readonly Dictionary<long, ClientSession> _sessions = [];
 
     private Rig(NpgsqlDataSource source, string suffix, SdeReader sde, DogmaStatic statics, CharacterCreation creation, PgModuleStateStore modules, SkillBoosterActivationHandler? activateBooster, SkillCatalog catalog, Random? skillRandom, double trainingSpeed)

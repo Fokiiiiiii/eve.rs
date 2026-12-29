@@ -817,6 +817,24 @@ public sealed partial class CorporationStore
         return new WalletAccount(corp.Id,accountKey);
     }
 
+    public Task<WalletSettlement> TransferWalletAsync(long characterId, WalletAccount expectedSource, WalletAccount destination,
+        decimal amount, int refTypeId, string reason, long timeMs, string operationKey, string reference, CancellationToken token = default) =>
+        WriteAsync(async (connection, transaction) =>
+        {
+            var character = await _characters.LockAndGetAsync(connection, transaction, characterId, token)
+                ?? throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var corp = await GetAsync(connection, transaction, character.CorporationId, locked: true, token)
+                ?? throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var member = await MemberAsync(connection, transaction, characterId, token, locked: true);
+            if (corp.IsNpc || corp.Deleted || member?.CorporationId != corp.Id || corp.Id != expectedSource.OwnerId)
+                throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            var roles = CorporationRoles.Session(corp, member, character.StationId, await TitlesAsync(connection, transaction, corp.Id, token));
+            if (!CorporationRoles.CanTakeWalletDivision(roles, expectedSource.AccountKey))
+                throw new CorporationError("CORPORATION_ACCESS_DENIED");
+            return await _wallets.TransferAsync(connection, transaction, expectedSource, destination, amount, refTypeId,
+                reason, timeMs, operationKey, reference, token);
+        }, token);
+
     /// <summary>
     /// Directors, accountants, and junior accountants can read every wallet division; other members need the selected division's Account Take role.
     /// An omitted division therefore requires one of the accountant roles. This check is read-only.
@@ -843,19 +861,20 @@ public sealed partial class CorporationStore
 
     /// <summary>The market's Trader authority, read under the same transaction as custody and wallet settlement.</summary>
     public async Task<(WalletAccount Wallet,SessionRoles Roles)> MarketAuthorityAsync(NpgsqlConnection connection,NpgsqlTransaction tx,
-        long actor,int? accountKey,long stationId,CancellationToken token = default)
+        long actor,int? accountKey,long stationId,CancellationToken token = default,bool requireWalletTake = false)
     {
         var character = await _characters.LockAndGetAsync(connection,tx,actor,token) ?? throw new CorporationError("CHARACTER_NOT_FOUND");
         Corporation? corp;
         await using (var command = Command(connection,tx,$"SELECT {CorpColumns} FROM {_schema}.corporations WHERE id=$1 FOR SHARE",character.CorporationId))
         await using (var r = await command.ExecuteReaderAsync(token))
             corp = await r.ReadAsync(token) ? ReadCorporation(r) : null;
-        var member = await MemberAsync(connection,tx,actor,token);
+        var member = await MemberAsync(connection,tx,actor,token,locked:true);
         if (corp is null || corp.IsNpc || corp.Deleted || member?.CorporationId != corp.Id) throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var roles = CorporationRoles.Session(corp,member,stationId,await TitlesAsync(connection,tx,corp.Id,token));
         if ((roles.AtAll & CorporationRoles.Trader) == 0) throw new CorporationError("CORPORATION_ACCESS_DENIED");
         var key = accountKey ?? member.AccountKey;
-        if (key is < 1000 or > 1006) throw new CorporationError("CORPORATION_ACCESS_DENIED");
+        if (key is < 1000 or > 1006 || requireWalletTake && !CorporationRoles.CanTakeWalletDivision(roles,key))
+            throw new CorporationError("CORPORATION_ACCESS_DENIED");
         return (new WalletAccount(corp.Id,key),roles);
     }
 

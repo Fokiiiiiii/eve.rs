@@ -60,7 +60,7 @@ public sealed partial class CorporationStore
     {
         var character = await _characters.LockAndGetAsync(connection, transaction, characterId, token);
         var corporation = await GetAsync(connection, transaction, corporationId, true, token);
-        var member = await MemberAsync(connection, transaction, characterId, token);
+        var member = await MemberAsync(connection, transaction, characterId, token, locked: true);
         if (corporation is null || corporation.IsNpc || corporation.Deleted || character?.CorporationId != corporationId
             || member?.CorporationId != corporationId)
             return false;

@@ -71,28 +71,29 @@ public sealed partial class SpaceSessions
         using (await _combatLogoffGates.AcquireAsync(due.ItemId, CancellationToken.None).ConfigureAwait(false))
         {
             var current = await _spaceItems.GetAsync(due.ItemId).ConfigureAwait(false);
-            if (current is not { Kind: SpaceItemKind.CombatLogoffShip } || current.ExpiresAtMs > _nowUnixMs())
-                return;
-
-            if (await CombatLogoffUntilAsync(current.CharacterId).ConfigureAwait(false) is { } extendedUntil)
-            {
-                await _spaceItems.SaveAsync(current with { ExpiresAtMs = extendedUntil }).ConfigureAwait(false);
-                return;
-            }
-
-            var removed = await _sim.RemoveUnpilotedShipAsync(
-                new SimRemoveUnpilotedShip(NextSpawnRequest(), SimSceneKey.SolarSystem(current.SolarSystemId), current.ItemId),
-                CancellationToken.None).ConfigureAwait(false);
-            if (removed.Error is not null && !removed.Error.Equals("SCENE_NOT_LOADED", StringComparison.Ordinal))
-                throw new InvalidOperationException($"combat-logoff ship {current.ItemId} could not be removed: {removed.Error}");
-
-            await _spaceItems.SaveAsync(current with
-            {
-                Kind = SpaceItemKind.ActiveShip,
-                ExpiresAtMs = long.MaxValue,
-            }).ConfigureAwait(false);
-            _ejectedShips.TryRemove(current.ItemId, out _);
+            if (current is not null)
+                await ResolveCombatLogoffExpiryAsync(current).ConfigureAwait(false);
         }
+    }
+
+    // Entry and the sweep hold the same hull gate and both settle the plan before using the saved pose.
+    private async Task<SpaceItem> ResolveCombatLogoffExpiryAsync(SpaceItem current)
+    {
+        if (_spaceItems is null || current.Kind != SpaceItemKind.CombatLogoffShip || current.ExpiresAtMs > _nowUnixMs())
+            return current;
+
+        if (await CombatLogoffUntilAsync(current.CharacterId).ConfigureAwait(false) is { } extendedUntil)
+        {
+            var extended = current with { ExpiresAtMs = extendedUntil };
+            await _spaceItems.SaveAsync(extended).ConfigureAwait(false);
+            return extended;
+        }
+
+        await DetachCombatLogoffShipForEntryAsync(current, CancellationToken.None).ConfigureAwait(false);
+        var parked = current with { Kind = SpaceItemKind.ActiveShip, ExpiresAtMs = long.MaxValue };
+        await _spaceItems.SaveAsync(parked).ConfigureAwait(false);
+        _ejectedShips.TryRemove(current.ItemId, out _);
+        return parked;
     }
 
     internal async Task<bool> RestoreCombatLogoffShipAsync(SpaceItem state, CancellationToken cancellationToken)

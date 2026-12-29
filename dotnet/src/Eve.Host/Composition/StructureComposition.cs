@@ -313,6 +313,8 @@ internal sealed partial class CharacterServicesComposition
         structureTimers.RemoveDependentsAsync = async (connection, transaction, record, token) =>
         {
             var structureId = record.Snapshot.StructureId;
+            if (moonExtractions is not null)
+                await moonExtractions.EndForRemovedStructureAsync(connection, transaction, structureId, token);
             var removed = await installedClones.DestroyAtStructureAsync(connection, transaction, structureId, token);
             var destroyerId = record.OwnerCorporationId > 0 ? record.OwnerCorporationId : structureId;
             foreach (var clone in removed)
@@ -581,7 +583,7 @@ internal sealed partial class CharacterServicesComposition
         }
         structureDelivery = new StructureDeliveryBackend(source, items, structureStore, rules, dogma, characters,
             characterSessions, foundations.Events, structureDirectoryReadModel.GetStructureInfoAsync,
-            CargoDepositSurfaceDistanceAsync, PersistStructureDeliveryInboxAsync, now);
+            CargoDepositSurfaceDistanceAsync, PersistStructureDeliveryInboxAsync, now, TakeFromCorporationOfficeAsync);
         structureRpcCallbacks = new Eve.Services.Core.StructureRpcCallbacks
         {
             GetStructurePilotAsync = (call, structureId) => structureControl is not null

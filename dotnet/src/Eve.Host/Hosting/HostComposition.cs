@@ -206,6 +206,7 @@ internal static class HostComposition
             var contractExpiryJobs = new Eve.Host.Persistence.ContractExpiryJobs(source, contractCustodyItems, contractWallets,
                 foundations.Scheduler, contractSchema, foundations.Events);
             contractExpiryJobs.Register();
+            await contractExpiryJobs.RecoverCompletedAuctionRewardsAsync(clock());
             var contractWriter = new Eve.Host.Persistence.PersistenceContractWriteModel(source, contractCustodyItems, contractWallets,
                 clock, contractSchema, contractExpiryJobs, foundations.Events,
                 new Eve.Corporations.CorporationOfficeStore(source, Env("EVE_CORPORATIONS_SCHEMA", Eve.Corporations.CorporationStore.DefaultSchema)),
@@ -246,8 +247,14 @@ internal static class HostComposition
                     raffleWalletAnnouncer = new WalletAnnouncer(raffleWallets, characterSessions);
             }
             if (characterSessions is not null)
-                new Eve.Host.Persistence.ContractNotifications(characterSessions,
-                    new ItemTypeCatalog(new Eve.Sde.SdeReader(source))).Subscribe(foundations.Events);
+            {
+                var contractNotifications = new Eve.Host.Persistence.ContractNotifications(characterSessions,
+                    new ItemTypeCatalog(new Eve.Sde.SdeReader(source)));
+                contractNotifications.Subscribe(foundations.Events);
+                if (characterServices.Count > 0)
+                    contractNotifications.SubscribeSplit(foundations.Events,
+                        CharacterServicesComposition.SingleRegisteredService<InvBrokerService>(characterServices));
+            }
             // the public gateway's skill plans: the tables are the skills module's (migration 0009, applied with its store)
             var gateway = new Dictionary<string, PublicGateway.GatewayHandler>(StringComparer.Ordinal);
             var skinrStore = new Eve.Host.Persistence.PgShipSkinrStore(source, skinrSchema);

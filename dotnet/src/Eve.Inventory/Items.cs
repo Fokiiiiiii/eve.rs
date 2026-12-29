@@ -23,6 +23,10 @@ public static class ItemFlags
     public const int AssetSafety = 36;
     public const int CorpDeliveries = 62;
     public const int Locked = 63;
+    /// <summary>Personal deliveries at a structure (the client's flagDeliveries).</summary>
+    public const int StructureDeliveries = 173;
+
+    /// <summary>Corporation project deliveries (the client's flagCorpGoalDeliveries).</summary>
     public const int Deliveries = 184;
     public const int CapsuleerDeliveries = 187;
 
@@ -64,6 +68,10 @@ public sealed record Item(long Id, int TypeId, long OwnerId, long LocationId, in
 
     public RunSpaceItemProvenance? RunSpaceProvenance { get; init; }
 }
+
+/// <summary>Authorizes a locked division item at its current office and returns the office ID shown by the client.</summary>
+public delegate Task<long?> CorporationOfficeTake(NpgsqlConnection connection, NpgsqlTransaction transaction, long actorId,
+    long dockedLocation, long requestedLocation, Item item, CancellationToken token);
 
 public sealed record ItemMergeResult(Item SourceBefore, Item DestinationBefore, Item DestinationAfter, Item? SourceAfter);
 
@@ -288,6 +296,36 @@ public sealed partial class PgItemStore
             },
         };
         return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>Creates identical non-run-space items in the caller's transaction and returns their IDs.</summary>
+    public async Task<IReadOnlyList<long>> CreateCopiesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        NewItem item, int count, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (count <= 0) throw new ArgumentOutOfRangeException(nameof(count));
+        if (item.RunSpaceProvenance is not null) throw new ArgumentException("Run-space items cannot be created as copies.", nameof(item));
+        await EnsureRaffleDestinationUnlockedAsync(connection, transaction, item.LocationId, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            $"INSERT INTO {_schema}.items (type_id, owner_id, location_id, flag, quantity, singleton, custom_name, blueprint_copy, blueprint_locked, blueprint_runs, material_efficiency, time_efficiency, custom_info) " +
+            "SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 FROM generate_series(1, $14) RETURNING id", connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = item.TypeId }, new() { Value = item.OwnerId }, new() { Value = item.LocationId },
+                new() { Value = item.Flag }, new() { Value = item.Quantity }, new() { Value = item.Singleton },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)item.CustomName ?? DBNull.Value },
+                new() { Value = item.BlueprintCopy }, new() { Value = item.BlueprintLocked },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer, Value = (object?)item.BlueprintRuns ?? DBNull.Value },
+                new() { Value = item.MaterialEfficiency }, new() { Value = item.TimeEfficiency },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)item.CustomInfo ?? DBNull.Value },
+                new() { Value = count },
+            },
+        };
+        var ids = new List<long>(count);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) ids.Add(reader.GetInt64(0));
+        return ids;
     }
 
     /// <summary>Puts an item somewhere else (another location, another flag), inside the caller's transaction.</summary>

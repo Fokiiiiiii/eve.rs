@@ -175,6 +175,39 @@ public sealed class FwBattlefieldTickerTests
     }
 
     [PgFact]
+    public async Task Expired_battlefield_closes_without_rewards_and_can_be_replaced()
+    {
+        await using var rig = await FwRig.CreateAsync();
+        await rig.OccupyWarzoneAsync(FwWarzones.AmarrMinmatar, Amarr);
+        var sites = new BattleSites();
+        var rewards = new RecordingRewards();
+        await TickAsync(rig, sites, rewards);
+        var battlefield = Assert.Single(await OpenAsync(rig));
+        sites.ActiveSystem = battlefield.SolarSystemId;
+        sites.Pilots = [new FwComplexPilot(4001, Amarr)];
+        await TickAsync(rig, sites, rewards);
+        battlefield = (await OpenAsync(rig)).Single(row => row.BattlefieldId == battlefield.BattlefieldId);
+        Assert.True(battlefield.InstanceId > 0);
+        sites.Expired.Add(battlefield.InstanceId);
+        var oldIds = (await OpenAsync(rig)).Select(row => row.BattlefieldId).ToHashSet();
+        rig.Now += (long)FwBattlefields.SiteLifetime.TotalMilliseconds;
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var (states, wins, _) = await FwBattlefieldTicker.TickAsync(rig.Store, sites, rewards, connection, transaction, rig.Now, CancellationToken.None);
+            Assert.Empty(wins);
+            Assert.Contains(states, state => state.BattlefieldId == battlefield.BattlefieldId && state.Closed);
+            await transaction.CommitAsync();
+        }
+        Assert.DoesNotContain(await OpenAsync(rig), row => row.BattlefieldId == battlefield.BattlefieldId);
+        Assert.Empty(rewards.Credits);
+        rig.Now += (long)FwBattlefields.Cooldown.TotalMilliseconds;
+        await TickAsync(rig, sites, rewards);
+        Assert.Contains(await OpenAsync(rig), row => !oldIds.Contains(row.BattlefieldId));
+    }
+
+    [PgFact]
     public async Task Both_sides_present_pause_every_point_and_no_score_moves()
     {
         await using var rig = await FwRig.CreateAsync();
@@ -215,8 +248,9 @@ public sealed class FwBattlefieldTickerTests
     {
         public Task<IReadOnlySet<long>> EndedSitesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
             IReadOnlyList<long> instanceIds, long nowMs, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlySet<long>>(new HashSet<long>());
+            Task.FromResult<IReadOnlySet<long>>(Expired.Where(instanceIds.Contains).ToHashSet());
 
+        public HashSet<long> Expired { get; } = [];
         public long ActiveSystem { get; set; }
         public IReadOnlyList<FwComplexPilot> Pilots { get; set; } = [];
 

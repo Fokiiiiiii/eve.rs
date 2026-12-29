@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using Eve.Content;
 using Eve.Corporations;
@@ -408,6 +409,18 @@ public sealed class MercenaryDenTests
         var den = Assert.Single(dens.OwnedBy(character));
         Assert.Equal((denId, hookId, 8_860L, false), (den.ItemId, den.SkyhookId, den.PlanetWorkforce, den.Active));
         Assert.True(den.Position[2] < rig.Sim.PositionAnswers[ship][2]);
+
+        var hookPlacements = rig.Sim.Heard.OfType<SimPlaceStructure>().Count(body => body.StructureId == hookId);
+        var denPlacements = rig.Sim.Heard.OfType<SimPlaceStructure>().Count(body => body.StructureId == denId);
+        var failedPlacement = 0;
+        rig.Sim.StructurePlacementAnswer = body =>
+            body.StructureId != hookId || Interlocked.Increment(ref failedPlacement) > 1;
+        var entered = (Action<int>)typeof(SpaceSessions).GetField("SystemEntered", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rig.Space)!;
+        entered(system);
+        await Rig.UntilAsync(() => failedPlacement >= 2
+            && rig.Sim.Heard.OfType<SimPlaceStructure>().Count(body => body.StructureId == hookId) > hookPlacements
+            && rig.Sim.Heard.OfType<SimPlaceStructure>().Count(body => body.StructureId == denId) > denPlacements);
+        rig.Sim.StructurePlacementAnswer = null;
 
         // it works after ten minutes; a restart finds it again
         rig.Now += 600_000 + 3 * Hour;

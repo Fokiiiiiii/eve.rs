@@ -77,32 +77,6 @@ public sealed class SpaceStructuresTests
     }
 
     [PgFact]
-    public async Task A_restarted_scene_restores_the_Ansiblex_charge_revision_after_placement()
-    {
-        await using var rig = await Rig.CreateAsync();
-        var (store, timers) = await RecordsAsync(rig);
-        await SaveAsync(rig, store, StructureId, System,
-            new StructureSnapshot { State = StructureState.ShieldVulnerable, Upkeep = UpkeepState.FullPower },
-            StructureStore.AnsiblexJumpBridgeTypeId);
-        await using (var connection = await rig.Source.OpenConnectionAsync())
-        await using (var transaction = await connection.BeginTransactionAsync())
-        {
-            await store.SaveAnsiblexCapacitorAsync(connection, transaction, StructureId, 4_000, rig.Now, 7,
-                CancellationToken.None);
-            await transaction.CommitAsync();
-        }
-
-        var restarted = new SpaceStructures(rig.Sim, rig.Space, rig.Source,
-            new StructureStore(rig.Source, rig.StructureSchema), timers, rig.Statics);
-        await restarted.RestoreAsync(System);
-
-        var messages = rig.Sim.Heard.Where(message => message is SimPlaceStructure or SimSetSlimField);
-        Assert.Collection(messages,
-            message => Assert.Equal(StructureId, Assert.IsType<SimPlaceStructure>(message).StructureId),
-            message => Assert.Equal(new SimSetSlimField(StructureId, "component_jumpBridge", new SimSlimInt(7)), message));
-    }
-
-    [PgFact]
     public async Task A_state_change_of_the_record_reaches_the_simulation_through_the_bus()
     {
         await using var rig = await Rig.CreateAsync();

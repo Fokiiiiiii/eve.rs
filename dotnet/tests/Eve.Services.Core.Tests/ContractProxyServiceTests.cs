@@ -8,6 +8,72 @@ namespace Eve.Services.Core.Tests;
 public sealed class ContractProxyServiceTests
 {
     [Fact]
+    public async Task Corporate_bid_and_accept_require_take_on_the_selected_division()
+    {
+        var writer = new RecordingWriteModel();
+        var allowed = false;
+        var service = new ContractProxyService(writeModel: writer,
+            hasContractManagerRole: (_, _, _) => ValueTask.FromResult(true),
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((84L, 0L)),
+            canTakeCorporateWalletDivision: (character, corporation, key, _) =>
+                ValueTask.FromResult(allowed && character == 42 && corporation == 84 && key == 1002));
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("corpAccountKey", new PyInt(1002));
+        session.Set("corprole", new PyLong(1L << 56));
+        session.Set("stationid", new PyInt(3001));
+        var bid = new ServiceCall { Method = "PlaceBid", Args = [new PyInt(900), new PyInt(2500), PyBool.True], Session = session };
+        var accept = new ServiceCall { Method = "AcceptContract", Args = [new PyInt(999), PyBool.True], Session = session };
+
+        var bidError = await Assert.ThrowsAsync<MachoWrappedException>(() => service.PlaceBid(bid));
+        var acceptError = await Assert.ThrowsAsync<MachoWrappedException>(() => service.AcceptContract(accept));
+        Assert.Equal("ConNotContractManager", bidError.Error.UserErrorMessage);
+        Assert.Equal("ConNotContractManager", acceptError.Error.UserErrorMessage);
+        Assert.Equal(default, writer.LastBid);
+        Assert.Equal(default, writer.LastAccept);
+
+        allowed = true;
+        Assert.Same(PyBool.True, await service.PlaceBid(bid));
+        await service.AcceptContract(accept);
+        Assert.Equal((900L, 42L, 84L, true, 1002, 2500m), writer.LastBid);
+        Assert.Equal((999L, 42L, 84L, 0L, true, 1002, 3001L), writer.LastAccept);
+
+        var readModel = new RecordingReadModel();
+        var original = (await readModel.GetContractAsync(999, default))!.Contract;
+        readModel.DetailOverride = original with { ContractId = 999, Type = 1, Price = 0 };
+        allowed = false;
+        var freeService = new ContractProxyService(readModel, writer,
+            hasContractManagerRole: (_, _, _) => ValueTask.FromResult(true),
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((84L, 0L)),
+            canTakeCorporateWalletDivision: (_, _, _, _) => ValueTask.FromResult(false));
+        await freeService.AcceptContract(accept);
+        Assert.Equal(999L, writer.LastAccept.ContractId);
+        readModel.DetailOverride = original with { ContractId = 999, Type = 1, Price = 100m };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => freeService.AcceptContract(accept));
+        readModel.DetailOverride = original with { ContractId = 999, Type = 3, Collateral = 100m };
+        await Assert.ThrowsAsync<MachoWrappedException>(() => freeService.AcceptContract(accept));
+    }
+
+    [Fact]
+    public async Task Split_stack_uses_the_docked_structure_and_rejects_other_locations()
+    {
+        var writer = new RecordingWriteModel();
+        var service = new ContractProxyService(writeModel: writer,
+            readCurrentOrganizationIds: (_, _) => ValueTask.FromResult((84L, 0L)));
+        var session = new ClientSession { CharacterId = 42 };
+        session.Set("structureid", new PyLong(1_000_000_000_001));
+        ServiceCall Request(long location) => new()
+        {
+            Method = "SplitStack", Session = session,
+            Args = [new PyLong(location), new PyLong(200), new PyInt(3), PyBool.False, new PyInt(4)],
+        };
+
+        Assert.Same(PyBool.True, await service.SplitStack(Request(1_000_000_000_001)));
+        Assert.Equal(1_000_000_000_001L, writer.LastSplitLocation);
+        var error = await Assert.ThrowsAsync<MachoWrappedException>(() => service.SplitStack(Request(3001)));
+        Assert.Equal("ConNotInStation", error.Error.UserErrorMessage);
+    }
+
+    [Fact]
     public async Task Login_info_uses_the_three_client_rowsets_and_session_scope()
     {
         var model = new RecordingReadModel();
@@ -698,9 +764,14 @@ public sealed class ContractProxyServiceTests
             return ValueTask.FromResult(true);
         }
 
+        public long LastSplitLocation { get; private set; }
+
         public ValueTask<bool> SplitStackAsync(long itemId, long quantity, long characterId, long corporationId,
-            long stationId, bool forCorporation, int flag, CancellationToken cancellationToken) =>
-            ValueTask.FromException<bool>(new NotSupportedException());
+            long stationId, bool forCorporation, int flag, CancellationToken cancellationToken)
+        {
+            LastSplitLocation = stationId;
+            return ValueTask.FromResult(true);
+        }
 
         public ValueTask<bool> DismissNotificationAsync(long contractId, long characterId, long corporationId,
             bool forCorporation, bool hasCorpContractManager, CancellationToken cancellationToken) =>
@@ -742,11 +813,12 @@ public sealed class ContractProxyServiceTests
         public long? OwnerStartContractId { get; private set; }
         public long[]? OwnerContracts { get; init; }
         public IReadOnlyList<ContractReadItemSnapshot>? DetailItems { get; init; }
+        public ContractReadSnapshot? DetailOverride { get; set; }
         public ContractSearchQuery? SearchQuery { get; private set; }
 
         public ValueTask<ContractDetailRead?> GetContractAsync(long contractId, CancellationToken cancellationToken)
         {
-            var contract = Contract();
+            var contract = DetailOverride ?? Contract();
             if (DetailItems is not null)
                 contract = contract with { Items = DetailItems };
             return ValueTask.FromResult<ContractDetailRead?>(new ContractDetailRead(contract, 30_000_001, 10_000_001,

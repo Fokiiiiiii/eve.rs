@@ -70,12 +70,13 @@ public sealed partial class SpaceContainers
             var type = _statics.Type(item.TypeId)
                 ?? throw new InvalidOperationException($"SDE type {item.TypeId} for unanchor drop {itemId} is missing.");
             var empty = (await _items.InContainerAsync(itemId, cancellationToken)).Count == 0;
-            _sim.PlaceWreck(new SimPlaceWreck(
+            if (!await _sim.QueueOneWayAsync(new SimPlaceWreck(
                 SimSceneKey.SolarSystem(spaceItem.SolarSystemId), itemId, spaceItem.GroupId,
                 new SimWreckKind(item.TypeId, item.CustomName ?? type.Name, type.GraphicId),
                 spaceItem.Position, spaceItem.Direction, spaceItem.Radius, spaceItem.LauncherId,
                 new SimCredit(spaceItem.CharacterId, spaceItem.CorporationId, spaceItem.AllianceId, spaceItem.WarFactionId), empty,
-                Persistent: spaceItem.ExpiresAtMs == long.MaxValue));
+                Persistent: spaceItem.ExpiresAtMs == long.MaxValue), cancellationToken))
+                throw new SimUnavailableException($"Unanchor drop {itemId} could not be sent to the simulation.");
             _placed.TryUpdate(itemId, PlacedStarbaseWreck, 0);
         }
         catch

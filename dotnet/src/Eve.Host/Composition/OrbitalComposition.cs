@@ -43,6 +43,28 @@ internal sealed partial class CharacterServicesComposition
         await denStore.LoadAsync();
         var log = (string message) => Console.Error.WriteLine($"eve-host: orbitals: {message}");
         var world = new OrbitalWorld(sim, spaceSessions, dogma, ships, characters, corporations, now, log);
+        planetMgr.NotifyCustomsAttackAsync = async (office, planet, hit, reinforceEnd) =>
+        {
+            var aggressor = await world.AggressorAsync(hit.AggressorId);
+            var fields = new JsonObject
+            {
+                ["typeID"] = office.TypeId,
+                ["planetID"] = planet.PlanetId,
+                ["planetTypeID"] = planet.TypeId,
+                ["solarSystemID"] = planet.SolarSystemId,
+                ["aggressorID"] = aggressor?.CharacterId,
+                ["aggressorCorpID"] = aggressor?.CorporationId,
+                ["aggressorAllianceID"] = aggressor?.AllianceId,
+            };
+            // notificationUtil.FormatOrbitalAttackedNotification and FormatOrbitalReinforcedNotification.
+            if (reinforceEnd is { } end)
+                fields["reinforceExitTime"] = OrbitalWorld.FileTime(end);
+            else
+                fields["shieldLevel"] = hit.Shield;
+            var recipients = (await characters.ForCorporationAsync(office.OwnerId)).Select(member => member.Id);
+            await NotifyOrbitalAsync(office.OwnerId, reinforceEnd.HasValue ? 94 : 93, recipients,
+                $"customs-damage:{office.Id}:{reinforceEnd ?? now()}", fields, CancellationToken.None);
+        };
 
         var reagentDefinitions = new Dictionary<long, SkyhookReagentDefinition>();
         if (await sde.HasTableAsync("planetResources"))
@@ -54,7 +76,7 @@ internal sealed partial class CharacterServicesComposition
         var skyhookService = new SkyhookService(skyhookStore, world, new SkyhookSources(
             async (system, token) => await PlanetCatalogLoader.PlanetsAsync(source, await PlanetIdsAsync(system, token), token),
             async (planet, token) => (await ReadPersistedSkyhooksAsync(token)).Any(hook => hook.PlanetId == planet),
-            async (planet, token) => (await items.GetAsync(Customs.OfficeId(planet), token))?.OwnerId,
+            async (planet, token) => (await planetMgr.OrbitalAtPlanetAsync(planet, token))?.OwnerId,
             async (planet, token) => (await PlanetResourcesAsync(planet, token)) is { } resources && resources.TryGetProperty("workforce", out var workforce) ? workforce.GetInt64() : 0,
             SaveSkyhookRecordAsync, NotifyOrbitalAsync)
         {
@@ -183,6 +205,8 @@ internal sealed partial class CharacterServicesComposition
         spaceContainers.LaunchOrbital = (session, itemId, typeId, groupId, token) => groupId == SkyhookRules.GroupId
             ? skyhooks.DeployAsync(session, itemId, token)
             : dens.DeployAsync(session, itemId, typeId, token);
+        spaceContainers.LaunchCustomsGantry = (session, itemId, corporation, token) =>
+            LaunchCustomsGantryAsync(session, itemId, corporation, spaceSessions, skyhookStore, token);
         if (dungeonWavesDirector is { } dungeons)
         {
             mercenaryOperations = new MercenaryOperations(source, foundations.Content, dungeons, dens, spaceSessions, now, log);

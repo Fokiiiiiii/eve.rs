@@ -356,14 +356,6 @@ public sealed partial class StructureStore
             """), cancellationToken, n.StructureId, n.TypeId, n.SolarSystemId, n.X, n.Y, n.Z, n.Yaw, n.OwnerCorporationId, n.AllianceId, n.Name, n.Bio, n.ProfileId,
             (short)n.ReinforceWeekday, (short)n.ReinforceHour, n.AnchoringMs, n.JumpBridgeDestinationId ?? 0) > 0;
 
-    public Task SaveAnsiblexCapacitorAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
-        double charge, long atMs, long revision, CancellationToken token) =>
-        Sql.ExecuteAsync(connection, transaction, Q("""
-            UPDATE {schema}.structures
-            SET doc = jsonb_set(doc, '{ansiblexCapacitor}', jsonb_build_object('charge', $2::float8, 'at', $3::bigint, 'revision', $4::bigint))
-            WHERE structure_id = $1
-            """), token, structureId, charge, atMs, revision);
-
     public Task SaveDamageAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId,
         string checkpoint, CancellationToken token) =>
         Sql.ExecuteAsync(connection, transaction, Q("""

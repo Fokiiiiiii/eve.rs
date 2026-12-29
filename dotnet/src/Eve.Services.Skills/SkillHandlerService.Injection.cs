@@ -485,7 +485,7 @@ public sealed partial class SkillHandlerService
 
     private async ValueTask<PyValue> TransformSkillInjectorsAsync(ServiceCall call, bool splitting)
     {
-        if (CharacterOf(call) is not { } character || call.Session.DockedLocationId is not { } station
+        if (CharacterOf(call) is not { } character
             || IdOf(call.Arg(0)) is not { } itemId || IdOf(call.Arg(1)) is not { } quantity || quantity <= 0)
             return None;
         var smallType = catalog.ItemTypeId("Small Skill Injector");
@@ -509,8 +509,8 @@ public sealed partial class SkillHandlerService
         var transformed = await store.InTransactionAsync(async (connection, transaction, token) =>
         {
             if (await items.LockAndGetAsync(connection, transaction, itemId, token) is not { } item
-                || call.Session.DockedLocationId != station || item.OwnerId != character
-                || item.LocationId != station || item.TypeId != fromType
+                || !IsSkillInjectorInUsableLocation(item, call.Session, character)
+                || item.TypeId != fromType
                 || item.Singleton && quantity != 1 || !item.Singleton && quantity > item.Quantity)
                 throw MachoErrors.ThrowUserError("CustomNotify", ("notify", new PyStr("That skill injector stack cannot be transformed.")));
             var outputQuantity = splitting ? quantity * SmallInjectorDivisor : quantity / SmallInjectorDivisor;
@@ -524,7 +524,7 @@ public sealed partial class SkillHandlerService
             else
                 await items.SetQuantityAsync(connection, transaction, itemId, remainingQuantity, token);
             var outputItemId = await items.CreateAsync(connection, transaction,
-                new Eve.Inventory.NewItem(toType, character, station, HangarFlag, outputQuantity, Singleton: false), token);
+                new Eve.Inventory.NewItem(toType, character, item.LocationId, item.Flag, outputQuantity, Singleton: false), token);
             return (Before: item, After: after, OutputItemId: outputItemId, OutputQuantity: outputQuantity);
         }, call.Cancellation);
 
@@ -536,7 +536,7 @@ public sealed partial class SkillHandlerService
             : new PyDict([new(new PyInt(9), InventoryWire.Id(transformed.Before.Quantity))]);
         call.Session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(beforeRow), differences, PyNone.Instance);
 
-        var outputRow = new ItemRow(transformed.OutputItemId, toType, character, station, HangarFlag,
+        var outputRow = new ItemRow(transformed.OutputItemId, toType, character, transformed.Before.LocationId, transformed.Before.Flag,
             transformed.OutputQuantity, toTypeData.GroupId, toTypeData.CategoryId);
         call.Session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(outputRow), new PyDict([]), PyNone.Instance);
         return None;

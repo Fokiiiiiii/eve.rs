@@ -40,6 +40,7 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
 
     private readonly HashSet<int> _capitals = [.. rules.ShipGroups];
     private const string RelayField = "wormholeRelay";
+    private const string CapitalShipsField = "capitalGuestIds";
     private const string AwaitingAttack = "awaitingAttack";
     private const string Drifter = "drifter";
     private const string Response = "response";
@@ -47,23 +48,28 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
     private readonly Dictionary<long, long> _relays = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public void Register(EventBus events) => events.Subscribe(SubscriberName, ["content.anomaly.objective_completed", "content.signature.objective_completed"],
-        (context, token) => OnObjectiveCompletedAsync(context.Event.Json(), token));
+    public void Register(EventBus events) => events.Subscribe(SubscriberName,
+        ["content.anomaly.objective_completed", "content.signature.objective_completed", "npc.killed"],
+        async (context, token) =>
+        {
+            if (context.Event.Topic == "npc.killed") await RecordCapitalGuestDeathAsync(context, token);
+            else await OnObjectiveCompletedAsync(context.Event.Json(), token);
+        });
 
     /// <summary>Restores pending relays and brings the escalation of every site that a capital ship is near.</summary>
     public async Task WatchCapitalsAsync(CancellationToken cancellationToken = default)
     {
         await RestoreRelaysAsync(cancellationToken);
-        foreach (var system in space.SystemsWithShipsOf(_capitals))
+        foreach (var system in space.SystemsWithSitePilots())
         {
-            foreach (var site in await director.ActiveAsync(system, cancellationToken))
+            foreach (var site in await director.ActiveAsync((int)system, cancellationToken))
             {
-                if (rules.CapitalNpcs.TryGetValue(site.TemplateId, out var count)
-                    && await content.GetAsync(site.InstanceId, cancellationToken) is { } instance && EscalatedEarly(instance) is null
-                    && await space.IsShipOfNearAsync(system, _capitals, site.Position, rules.RangeMeters, cancellationToken))
-                {
+                if (!rules.CapitalNpcs.TryGetValue(site.TemplateId, out var count) ||
+                    await content.GetAsync(site.InstanceId, cancellationToken) is not { } instance) continue;
+                if (EscalatedEarly(instance) is null &&
+                    await space.IsShipOfNearAsync((int)system, _capitals, site.Position, rules.RangeMeters, cancellationToken))
                     await EscalateAsync(site, count, cancellationToken);
-                }
+                await ReconcileCapitalGuestsAsync(site, cancellationToken);
             }
         }
     }
@@ -78,16 +84,49 @@ public sealed class SiteEscalations(NpgsqlDataSource source, CosmicSiteDirector 
             return;
         }
         var data = JsonNode.Parse(instance.DataJson) as JsonObject ?? [];
+        var ids = await space.ReserveSiteGuestIdsAsync(count, cancellationToken);
         data[EscalatedField] = active is { Index: 0 };
+        data[CapitalShipsField] = new JsonArray(ids.Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
         await content.UpdateDataAsync(connection, transaction, site.InstanceId, data, cancellationToken);
-        var spawned = await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.CapitalProfile, count, false, cancellationToken);
-        if (spawned.Count != count)
-        {
-            if (spawned.Count > 0)
-                await space.RemoveAsync(spawned, CancellationToken.None);
-            return;
-        }
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task ReconcileCapitalGuestsAsync(SiteRecord site, CancellationToken token)
+    {
+        if (space.Events is not { } events) throw new InvalidOperationException("Persistent site guests require the event bus.");
+        await using var connection = await source.OpenConnectionAsync(token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        if (await content.GetForUpdateAsync(connection, transaction, site.InstanceId, token) is not { State: "active" } instance)
+            return;
+        var data = JsonNode.Parse(instance.DataJson)!.AsObject();
+        if (data[CapitalShipsField] is not JsonArray stored) return;
+        var ids = stored.Select(node => node!.GetValue<long>()).ToArray();
+        var missing = ids.Where(id => !space.TracksSiteRelay(id)).ToArray();
+        if (missing.Length == 0) return;
+        var pending = await events.PendingEntityIdsAsync(connection, transaction,
+            [(SpaceSessions.NpcDeathSubscriber, SpaceSessions.NpcDeathTopic, "kill.shipId"),
+             (SubscriberName, "npc.killed", "shipId")], missing, token, includeDeadLetters: true);
+        var restore = missing.Where(id => !pending.Contains(id)).ToArray();
+        if (restore.Length > 0)
+            await space.SpawnSiteGuestsAsync(site.SolarSystemId, site.Position, rules.CapitalProfile, restore.Length, false, token,
+                reservedShipIds: restore, guestSiteId: site.InstanceId);
+        await transaction.CommitAsync(token);
+    }
+
+    private async Task RecordCapitalGuestDeathAsync(EventContext context, CancellationToken token)
+    {
+        var payload = context.Event.Json();
+        if (!payload.TryGetProperty("guestSite", out var site) || site.ValueKind != JsonValueKind.Number || !site.TryGetInt64(out var siteId) || siteId <= 0 ||
+            !payload.TryGetProperty("shipId", out var ship) || ship.ValueKind != JsonValueKind.Number || !ship.TryGetInt64(out var shipId) || shipId <= 0)
+            return;
+        if (await content.GetForUpdateAsync(context.Connection, context.Transaction, siteId, token) is not { } instance)
+            return;
+        var data = JsonNode.Parse(instance.DataJson)!.AsObject();
+        if (data[CapitalShipsField] is not JsonArray ships) return;
+        var found = ships.FirstOrDefault(node => node?.GetValue<long>() == shipId);
+        if (found is null) return;
+        ships.Remove(found);
+        await content.UpdateDataAsync(context.Connection, context.Transaction, siteId, data, token);
     }
 
     /// <summary>The last wave of a site is done: its relay appears, when a pilot is there to see it.</summary>

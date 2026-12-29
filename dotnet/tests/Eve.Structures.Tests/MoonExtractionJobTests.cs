@@ -183,6 +183,36 @@ public class MoonExtractionJobTests
     }
 
     [PgFact]
+    public async Task Unanchoring_ends_extraction_in_the_removal_transaction_and_cancels_deadlines()
+    {
+        await using var rig = await Rig.Create();
+        await WithDrillAndMoon(rig);
+        var moon = await Wire(rig, "unanchor");
+        rig.Timers.RemoveDependentsAsync = (connection, transaction, record, token) =>
+            moon.Moons.EndForRemovedStructureAsync(connection, transaction, record.Snapshot.StructureId, token);
+        var started = await rig.Commit((connection, transaction) =>
+            moon.Moons.StartAsync(connection, transaction, Refinery, 56L * 86_400, false));
+        Assert.Equal(MoonExtractions.StartOutcome.Started, started.Outcome);
+        var extraction = started.Extraction!;
+        Assert.Null((await rig.Apply(Refinery, new UnanchorStarted()))!.Refusal);
+        rig.Now = (await rig.Snapshot(Refinery)).UnanchorEndsMs;
+        var removed = await rig.Apply(Refinery, new TimerDue());
+        Assert.Equal(StructureRemoval.Unanchored, removed!.Removal);
+        Assert.Null(await Open(rig, moon));
+        var ended = await rig.Commit((connection, transaction) => moon.Store.GetAsync(connection, transaction, extraction.ExtractionId, false));
+        Assert.Equal(MoonExtractions.Offlined, ended!.CompletedReason);
+        Assert.Null(await rig.Scheduler.FindAsync(MoonExtractions.ArrivalJobKind, $"extraction:{extraction.ExtractionId}"));
+        Assert.Null(await rig.Scheduler.FindAsync(MoonExtractions.FractureJobKind, $"extraction:{extraction.ExtractionId}"));
+        await rig.Restart();
+        moon = await Wire(rig, "unanchor-restart");
+        rig.Now = extraction.NaturalDecayMs + FieldLifetimeMs;
+        await rig.Tick();
+        Assert.Null(await Open(rig, moon));
+        Assert.Empty(moon.Arrived);
+        Assert.Empty(moon.Decayed);
+    }
+
+    [PgFact]
     public async Task A_destroyed_structure_ends_its_open_extraction_as_offlined()
     {
         await using var rig = await Rig.Create();

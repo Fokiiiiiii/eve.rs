@@ -71,6 +71,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private readonly Action<string>? _log;
     private const byte PlacedStarbaseWreck = 1, CheckingStarbaseWreck = 2;
     private readonly ConcurrentDictionary<long, byte> _placed = new();
+    private readonly EntityGates _restoreGates = new();
     /// <summary>The belts whose rocks are being seeded now (a second arrival does not seed the same belt twice). Whether a belt has rocks is read from the store.</summary>
     private readonly ConcurrentDictionary<(int SystemId, long BeltId), byte> _seedingBelts = new();
     /// <summary>The belts whose gas cloud is being seeded now (a second arrival does not make a second cloud).</summary>
@@ -176,6 +177,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
         await _statics.EnsureTypesAsync([item.TypeId], cancellationToken);
         var type = _statics.Type(item.TypeId);
         if (type is null) return null;
+        if (item.CustomInfo == ISpaceContainers.EpicDeliveryMarker &&
+            (item.OwnerId != session.CharacterId || !_space.IsInPublicSystem(session, solarSystem)))
+            return null;
         if (type.GroupId is MobileDepotGroup or TractorGroup)
         {
             if (item.OwnerId != session.CharacterId || _deployed is null ||
@@ -293,7 +297,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
         if (_statics.Type(container.TypeId)?.GroupId is MobileDepotGroup or TractorGroup)
             return await OpenAsync(session, container.Id, cancellationToken) is not null;
-        if (!IsStructureDropContainer(container) && _statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
+        if (IsStructureDropContainer(container))
+            return await OpenAsync(session, container.Id, cancellationToken) is not null
+                && (IsFreeSpaceLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken));
+        if (_statics.Type(container.TypeId) is { } type && IsSiteContainerGroup(type.GroupId))
             return await OpenContainerAsync(session, container.Id, "NotCloseEnoughToOpen", cancellationToken) is { IsSite: true };
         return IsFreeSpaceLoot(session, container) || await MayTakeFromAsync(characterId, container, cancellationToken);
     }
@@ -486,6 +493,10 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, containerId, !toShip,
                 [itemId], quantity, destinationFlag ?? CargoFlag, cancellationToken);
         var (container, site) = opened;
+        if (container.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+            return !toShip && destinationFlag is (null or CargoFlag or ContainerFlag) && DeliverEpicCargoAsync is { } deliver
+                ? await deliver(session, container, shipId, [itemId], quantity, cancellationToken)
+                : null;
         if (!toShip)
         {
             switch (_statics.Type(container.TypeId)?.GroupId)
@@ -597,13 +608,19 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             if (flag is CargoFlag or ContainerFlag &&
                 await _items.GetAsync(destinationId, cancellationToken) is { } candidate)
             {
+                if (candidate.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+                    return await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } delivery &&
+                        DeliverEpicCargoAsync is { } deliver &&
+                        await deliver(session, delivery.Item, shipId, itemIds, quantity, cancellationToken) is not null
+                        ? true : null;
+
                 await _statics.EnsureTypesAsync([candidate.TypeId], cancellationToken);
                 if (_statics.Type(candidate.TypeId)?.GroupId == MobileDepotGroup &&
                     await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } depot)
                     return await DepositIntoDepotAsync(session, characterId, depot.Item, itemIds, quantity, cancellationToken) is not null
                         ? true : null;
             }
-            if ((flag is ContainerFlag or 122 or ItemFlags.Hangar or ItemFlags.HiSlot0 or (>= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7))
+            if ((flag is 0 or CargoFlag or ContainerFlag or 122 or ItemFlags.Hangar or ItemFlags.HiSlot0 or (>= ItemFlags.CorpSAG1 and <= ItemFlags.CorpSAG7))
                 && await OpenContainerAsync(session, destinationId, "NotCloseEnoughToAdd", cancellationToken) is { } target)
             {
                 if (IsPosStorage(target.Item))
@@ -611,6 +628,9 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                         itemIds, destinationFlag, quantity, cancellationToken) > 0;
                 if (flag is ContainerFlag or 122 && _statics.Type(target.Item.TypeId)?.GroupId == ControlTowerGroup)
                     return (await MoveControlTowerBayAsync(session, target.Item, itemIds, shipId, false, flag, quantity, cancellationToken)).Count > 0;
+                if (!target.IsSite && flag is 0 or CargoFlag or ContainerFlag &&
+                    _statics.Type(target.Item.TypeId) is { } type && _ships.IsCargoContainerType(type))
+                    return await DepositIntoCargoContainerAsync(session, target.Item, characterId, shipId, itemIds, quantity, cancellationToken);
             }
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, destinationId, true,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
@@ -633,6 +653,8 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
             return await MoveSharedFleetHangarAsync(session, characterId, shipId, sourceId, false,
                 itemIds, quantity, flag, cancellationToken) is not null ? true : null;
         var (container, site) = opened;
+        if (container.CustomInfo == ISpaceContainers.EpicDeliveryMarker)
+            return null;
         if (IsPosStorage(container))
             return await MoveCorporateHangarAsync(session, container, characterId, shipId, true,
                 itemIds, flag, quantity, cancellationToken) > 0;
@@ -671,6 +693,23 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
                 return true;
             default:
                 return false;
+        }
+    }
+
+    private async Task<bool?> DepositIntoCargoContainerAsync(ClientSession session, Item container, long characterId, long shipId,
+        IReadOnlyList<long> ids, long? quantity, CancellationToken token)
+    {
+        var wasEmpty = (await _items.InContainerAsync(container.Id, token)).Count == 0;
+        switch (await _ships.MoveAllInSpaceAsync(characterId, ids, container.Id, cancellationToken: token,
+            quantity: quantity, beforeCommit: ExtendAnchoredContainerLife(container, null), cargoContainerDeposit: container))
+        {
+            case ShipRefused refused:
+                throw ShipErrors.Of(refused, _statics);
+            case ShipChanged { Stacks: { } stacks }:
+                await TellMoveAsync(session, shipId, container, toShip: false, site: false, wasEmpty, stacks, ContainerFlag, token);
+                return true;
+            default:
+                return null;
         }
     }
 
@@ -1253,6 +1292,7 @@ private void OnReceived(SimMessage message)
     /// </summary>
     internal async Task RestoreAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
     {
+        using var gate = await _restoreGates.EnterAsync(system, CancellationToken.None);
         const int mutaniteGroup = 4568;
         if (resourceIds is not null && resourceIds.All(_placed.ContainsKey))
             return;
@@ -1281,17 +1321,18 @@ private void OnReceived(SimMessage message)
                     await PublishContainerAnchorAsync(item.ItemId, system, CancellationToken.None);
                     continue;
                 }
-                // The placement cache survives scene eviction. Re-entry replays durable Homefront resources.
-                var replay = resourceIds is null && (item.GroupId == mutaniteGroup
-                    || item.GroupId == WreckGroup && item.ExpiresAtMs == long.MaxValue);
+                // The placement cache survives scene eviction; check live wrecks before replaying them.
+                var replay = resourceIds is null && item.GroupId == mutaniteGroup;
                 var alreadyPlaced = !_placed.TryAdd(item.ItemId, 0);
-                var checkStarbaseWreck = alreadyPlaced && resourceIds is null && item.ExpiresAtMs > now
-                    && _placed.TryUpdate(item.ItemId, CheckingStarbaseWreck, PlacedStarbaseWreck);
-                if (alreadyPlaced && !replay && !checkStarbaseWreck)
+                var priorPlacement = _placed.GetValueOrDefault(item.ItemId);
+                var checkWreck = alreadyPlaced && resourceIds is null && item.ExpiresAtMs > now
+                    && (priorPlacement == PlacedStarbaseWreck || (priorPlacement == 0 && item.GroupId == WreckGroup))
+                    && _placed.TryUpdate(item.ItemId, CheckingStarbaseWreck, priorPlacement);
+                if (alreadyPlaced && !replay && !checkWreck)
                     continue;
                 try
                 {
-                    if (checkStarbaseWreck)
+                    if (checkWreck)
                     {
                         // Query by scene and item before replaying so a live wreck keeps its movement and lifetime.
                         var query = await _sim.QueryTournamentWreckAsync(new SimQueryTournamentWreck(
@@ -1381,14 +1422,14 @@ private void OnReceived(SimMessage message)
                 }
                 catch
                 {
-                    if (!checkStarbaseWreck)
+                    if (!checkWreck)
                         _placed.TryRemove(item.ItemId, out _);
                     throw;
                 }
                 finally
                 {
-                    if (checkStarbaseWreck)
-                        _placed.TryUpdate(item.ItemId, PlacedStarbaseWreck, CheckingStarbaseWreck);
+                    if (checkWreck)
+                        _placed.TryUpdate(item.ItemId, priorPlacement, CheckingStarbaseWreck);
                 }
             }
         }

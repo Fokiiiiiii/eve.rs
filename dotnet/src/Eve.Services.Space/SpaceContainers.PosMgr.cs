@@ -384,8 +384,7 @@ public sealed partial class SpaceContainers
             requireConfigurationRole: false).ConfigureAwait(false);
         long towerId;
         // the battery gate is the one a sentry pass and the battery's own orders take, so a grant cannot land between a sentry's read and its placement
-        var batteryGate = _batteryGates.GetOrAdd(moduleId, _ => new SemaphoreSlim(1, 1));
-        await batteryGate.WaitAsync(call.Cancellation).ConfigureAwait(false);
+        var batteryGate = await _batteryGates.EnterAsync(moduleId, call.Cancellation).ConfigureAwait(false);
         try
         {
             await using var connection = await _source.OpenConnectionAsync(call.Cancellation).ConfigureAwait(false);
@@ -409,7 +408,7 @@ public sealed partial class SpaceContainers
         }
         finally
         {
-            batteryGate.Release();
+            batteryGate.Dispose();
         }
         // the sentry is reconciled once the gate is released: a reconcile takes the same gate, so it cannot be called while the gate is held here
         if (towerId > 0)

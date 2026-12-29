@@ -39,7 +39,7 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
         const string group = "skyhooks";
         var key = itemId.ToString(CultureInfo.InvariantCulture);
         var rowKey = $"{group}{GameStoreTables.RowKeySeparator}{key}";
-        var officePlanet = Customs.PlanetOf(itemId);
+        var officePlanet = await planetMgr.OfficePlanetAsync(itemId, cancellationToken);
         JsonObject? projection = null;
         long allianceId = 0;
         long? siloId = null;
@@ -176,8 +176,8 @@ internal sealed class OrbitalOwnership(NpgsqlDataSource source, CorporationStore
                 return false;
 
             await planetMgr.LockOrbitalAssignmentAsync(connection, transaction, planet, token);
-            var officeItem = await items.LockAndGetAsync(connection, transaction, Customs.OfficeId(planet), token);
-            if (officeItem is { TypeId: Customs.OfficeTypeId, LocationId: var location } && location == systemId)
+            var officeItem = await planetMgr.OrbitalAtPlanetAsync(connection, transaction, planet, token);
+            if (officeItem?.LocationId == systemId)
                 return false;
 
             var item = await items.LockAndGetAsync(connection, transaction, itemId, token);

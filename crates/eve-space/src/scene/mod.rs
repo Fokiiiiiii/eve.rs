@@ -296,6 +296,7 @@ pub enum Departure {
     Ejected,
     Boarded,
     CombatLogoff,
+    Stored,
 }
 
 /// The marshal tuple of a notification. A broadcast retains one action tree and one wire encoding.
@@ -1527,7 +1528,6 @@ impl Scene {
             && self.sentry_pilots.is_empty()
             && self.force_field_access.is_empty()
             && self.structure_modules.is_empty()
-            && self.control_lease_generations.is_empty()
             && !self.deployables.values().any(|deployable| {
                 matches!(deployable.role, crate::deployable::Role::CynoBeacon { .. } | crate::deployable::Role::CynoField | crate::deployable::Role::ForceField { .. } | crate::deployable::Role::ControlTower { .. })
             })

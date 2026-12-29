@@ -56,7 +56,7 @@ public sealed partial class PlanetOrbitalRegistryService(
         if (call.Args.Count != 1)
             throw InvalidSettings();
         var orbitalId = PositiveInteger(call.Arg(0));
-        var settings = Customs.PlanetOf(orbitalId) is not null
+        var settings = await planets.OfficePlanetAsync(orbitalId, call.Cancellation) is not null
             ? await planets.OfficeSettingsAsync(orbitalId, call.Cancellation)
             : await skyhookSettings(orbitalId, call.Cancellation);
         if (settings is null)
@@ -79,7 +79,7 @@ public sealed partial class PlanetOrbitalRegistryService(
             Boolean(call.Arg(5)),
             AccessGroupId(call.Arg(6)));
 
-        if (Customs.PlanetOf(orbitalId) is not null)
+        if (await planets.OfficePlanetAsync(orbitalId, call.Cancellation) is not null)
         {
             await planets.UpdateOfficeSettingsAsync(call.Session, orbitalId, settings, call.Cancellation);
         }

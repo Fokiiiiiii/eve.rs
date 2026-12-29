@@ -489,6 +489,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
         var jobId = (long)(await insert.ExecuteScalarAsync(cancellationToken))!;
 
         Eve.Wallet.WalletSettlement? settlement = null;
+        Eve.Wallet.WalletSettlement? facilityTaxSettlement = null;
+        if (structureServiceId is not null && facility.OwnerId > 0 && parts.Tax > 0)
+        {
+            await _wallets.EnsureAsync(connection, transaction, facility.OwnerId, cancellationToken);
+            await _wallets.LockBalancesAsync(connection, transaction,
+                new[] { new Eve.Wallet.WalletAccount(job.Wallet.OwnerId, job.Wallet.AccountKey), new Eve.Wallet.WalletAccount(facility.OwnerId) }
+                    .Distinct().OrderBy(account => account.OwnerId).ThenBy(account => account.AccountKey), cancellationToken);
+        }
         if (cost > 0)
         {
             try
@@ -508,6 +516,14 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             }
         }
 
+        if (structureServiceId is not null && facility.OwnerId > 0 && parts.Tax > 0)
+        {
+            facilityTaxSettlement = await _wallets.AdjustAsync(connection, transaction,
+                new Eve.Wallet.WalletAccount(facility.OwnerId), parts.Tax, job.Wallet.OwnerId,
+                WalletReferenceTypeForActivity(job.ActivityId), "Industry facility tax", now,
+                request.Context.OperationId + ":facility-tax", "industry-facility-tax", cancellationToken, jobId);
+        }
+
         await _readyJobs.ScheduleAsync(connection, transaction, jobId, endFileTime, cancellationToken);
         await PublishChangedAsync(connection, transaction, jobId, job.OwnerId, blueprint.Id,
             actor.CharacterId, 1, 0, request.Context.OperationId, cancellationToken,
@@ -515,7 +531,7 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             manufacturedTypeId: job.ActivityId == ManufacturingActivity ? products.FirstOrDefault()?.TypeId : null,
             manufacturedQuantity: job.ActivityId == ManufacturingActivity && products.Count > 0 ? checked(products[0].Quantity * job.Runs) : 0);
         await transaction.CommitAsync(cancellationToken);
-        Announce(settlement);
+        _wallets.AnnounceSettlements(settlement, facilityTaxSettlement);
         return jobId;
     }
 
@@ -883,11 +899,8 @@ public sealed partial class PersistenceIndustryJobOperations : Eve.Services.Core
             return;
         if (request.Jobs.Select(job => job.JobId).Distinct().Count() != request.Jobs.Count)
             throw InvalidJob();
-        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         foreach (var job in request.Jobs)
-            await CompleteInTransactionAsync(connection, transaction, job, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+            await CompleteJobAsync(job, cancellationToken);
     }
 
     public async ValueTask CancelJobAsync(

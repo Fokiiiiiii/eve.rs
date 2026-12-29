@@ -493,6 +493,34 @@ public sealed class PgEssStoreTests
     }
 
     [PgFact]
+    public async Task Reserve_pulse_distributes_every_cent_without_overdrawing()
+    {
+        foreach (var pilots in new[] { 2, 3 })
+        {
+            await using var rig = await EssRig.CreateAsync();
+            var store = rig.Store(reserveMaxPayout: 200);
+            await store.RegisterAsync(Jita, EssId, null, Now);
+            await rig.FundReserveAsync(Jita, 1.01m);
+            await rig.OpenCorporationAsync(EssRig.LinkedCorporation);
+            await store.ExecuteAsync(Request(EssMgrOperation.RequestUnlockReserveBank, Jita, Thief, keyTypeId: 57714), Now);
+            for (var index = 0; index < pilots; index++)
+                await store.ExecuteAsync(Request(EssMgrOperation.AttemptLinkToReserveBank, Jita, Thief + index), Now);
+            await store.TickAsync(Now + EssRules.PulseIntervalMs);
+            var state = (await store.ReadAsync(Jita))!;
+            Assert.Equal(0m, state.ReserveValue);
+            Assert.Equal(14, state.PulsesRemaining);
+            Assert.Equal(1.01m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
+            await using var read = rig.Source.CreateCommand($"SELECT amount FROM {rig.EssSchema}.thefts WHERE bank='reserve' ORDER BY character_id");
+            await using var reader = await read.ExecuteReaderAsync();
+            var shares = new List<decimal>();
+            while (await reader.ReadAsync()) shares.Add(reader.GetDecimal(0));
+            Assert.Equal(pilots == 2 ? [0.51m, 0.50m] : new[] { 0.34m, 0.34m, 0.33m }, shares);
+            await store.TickAsync(Now + 2 * EssRules.PulseIntervalMs);
+            Assert.Equal(13, (await store.ReadAsync(Jita))!.PulsesRemaining);
+        }
+    }
+
+    [PgFact]
 public async Task Each_reserve_pulse_credits_the_linked_pilots_corporation_and_expires_after_its_key_duration()
 {
     await using var rig = await EssRig.CreateAsync();
@@ -520,13 +548,7 @@ public async Task Each_reserve_pulse_credits_the_linked_pilots_corporation_and_e
     Assert.Equal(1.00m, await rig.CorporationBalanceAsync(EssRig.LinkedCorporation));
     Assert.Single(await rig.Transactions.JournalForAccountAsync(EssRig.LinkedCorporation, 1001));
 
-    var expectedPayout = Enumerable.Range(1, 15)
-        .Sum(pulse =>
-        {
-            var pulsePayout = EssRules.Money((decimal)EssRules.ReservePulsePayout(pulse, 15, 100));
-            var pilotShare = EssRules.Money(pulsePayout / 2);
-            return pilotShare * 2;
-        });
+    const decimal expectedPayout = 691.71m;
     await store.TickAsync(Now + 15 * EssRules.PulseIntervalMs);
 
     var expired = (await store.ReadAsync(Jita))!;

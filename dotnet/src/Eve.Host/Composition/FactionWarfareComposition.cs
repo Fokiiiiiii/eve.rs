@@ -345,6 +345,13 @@ internal sealed partial class CharacterServicesComposition
             FwPilotOfCharacterAsync,
             session => spaceSessions is { } space && !space.IsWarping(session) && !space.IsCloaked(session)
                 && space.ShipTypeIdOf(session) is { } hull && dogma.Type(hull)?.GroupId is not (29 or 328));
+        await using (var reconcileConnection = await source.OpenConnectionAsync())
+        await using (var reconcileTransaction = await reconcileConnection.BeginTransactionAsync())
+        {
+            await FwComplexSites.ReconcileOrphanedComplexesAsync(reconcileConnection, reconcileTransaction, factionWarfareStore, foundations.Content, CancellationToken.None);
+            await reconcileTransaction.CommitAsync();
+        }
+        foundations.Events.Wake();
         var captureTypes = (await sde.ReadAsync("types", new long[] { 500001, 500002, 500003, 500004 }.Select(ComplexCaptureTypeOf)))
             .ToDictionary(type => type.Key);
         foundations.Events.Subscribe("factionwarfare.complex-capture", [FwComplexDirector.CaptureStateTopic],

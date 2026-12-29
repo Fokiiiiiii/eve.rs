@@ -6,7 +6,21 @@ namespace Eve.Services.Core;
 
 public sealed record HeldMissionView(MissionStatic Mission, AgentMissionRecord Record, long? BriefingMessageId, FetchObjectiveView? Fetch = null,
     CourierObjectiveView? Courier = null, long LoyaltyPoints = 0, MissionDungeonLocation? DungeonLocation = null,
-    int NegotiationLevel = 0, DateTimeOffset? RewardAsOf = null, MissionRewardQuote? RewardQuote = null);
+    int NegotiationLevel = 0, DateTimeOffset? RewardAsOf = null, MissionRewardQuote? RewardQuote = null,
+    MissionGiftView? Gift = null);
+
+public sealed record MissionGiftView(int TypeId, long Quantity, int? BlueprintRuns);
+
+public static class MissionGiftRules
+{
+    public static MissionGiftView? Resolve(MissionStatic mission, AgentMissionAgentData agent, int categoryId)
+    {
+        if (mission.InitialAgentGiftTypeId is not { } typeId || typeId <= 0 || typeId > int.MaxValue) return null;
+        var amount = Math.Max(1, mission.InitialAgentGiftQuantity);
+        var blueprintCopy = agent.AgentTypeId == 12 && categoryId == 9;
+        return new MissionGiftView((int)typeId, blueprintCopy ? 1 : amount, blueprintCopy ? checked((int)amount) : null);
+    }
+}
 
 public sealed record MissionDungeonLocation(long SolarSystemId, double? X = null, double? Y = null, double? Z = null);
 
@@ -195,7 +209,11 @@ public static class MissionViews
 
             Field("importantStandings", new PyInt(view.Record.Content.Important ? 1 : 0)),
             Field("contentID", IdOrNone(view.Record.Content.MissionId)),
-            Field("agentGift", new PyList([])),
+            Field("agentGift", new PyList(view.Gift is { } gift
+                ? [new PyTuple([new PyInt(gift.TypeId), new PyInt(gift.Quantity), gift.BlueprintRuns is { } runs
+                    ? new PyDict([Field("blueprintInfo", new PyDict([Field("licensedProductionRunsRemaining", new PyInt(runs)),
+                        Field("copy", new PyInt(1))]))]) : PyNone.Instance])]
+                : [])),
             Field("normalRewards", new PyList(rewards)),
             Field("bonusRewards", new PyList(bonuses)),
             Field("researchPoints", new PyInt(0)),

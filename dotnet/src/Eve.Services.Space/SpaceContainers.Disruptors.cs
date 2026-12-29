@@ -143,7 +143,10 @@ public sealed partial class SpaceContainers
     /// type needs, when a disruptor is in empire space or has no range, when an inhibitor is too close to another; otherwise it goes out of the hold 2,500 m ahead of the
     /// ship on its heading and is anchored when its anchoring time is over. Answers the id of the item, or null when the item is neither (nothing is done).
     /// </summary>
-    public async Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken)
+    public Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken) =>
+        LaunchFromShipAsync(session, itemId, cancellationToken, null);
+
+    public async Task<long?> LaunchFromShipAsync(ClientSession session, long itemId, CancellationToken cancellationToken, long? onBehalfOf)
     {
         if (await _items.GetAsync(itemId, cancellationToken) is not { } item)
             throw MachoErrors.ThrowUserError("FakeItemNotFound");
@@ -156,6 +159,9 @@ public sealed partial class SpaceContainers
             throw Refuse("Sovereignty Hubs cannot be launched from ship cargo on this server.");
         if (type.EffectIds.Contains(649) && type.EffectIds.Contains(650) && _ships.IsCargoContainerType(type))
             return await LaunchCargoContainerAsync(session, item, type, cancellationToken);
+        if (type is { TypeId: 3962, GroupId: 1106 })
+            return onBehalfOf is > 0 && onBehalfOf == session.GetInt("corpid") && LaunchCustomsGantry is { } launchGantry
+                ? await launchGantry(session, itemId, onBehalfOf.Value, cancellationToken) : null;
         if (type.GroupId is OrbitalSkyhookGroup or MercenaryDenGroup)
             return LaunchOrbital is { } launchOrbital ? await launchOrbital(session, itemId, item.TypeId, type.GroupId, cancellationToken) : throw Unavailable();
         var starbaseModule = type.CategoryId == StarbaseCategoryId && type.GroupId != ControlTowerGroup && type.EffectIds.Contains(AnchorDropForStructuresEffectId);

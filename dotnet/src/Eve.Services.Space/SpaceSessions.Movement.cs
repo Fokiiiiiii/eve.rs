@@ -668,6 +668,8 @@ public sealed partial class SpaceSessions
                 async (result, _) =>
                 {
                     var moved = result.Moved!;
+                    if (structureJump?.SourceId == jumped.FromGate)
+                        structureJump.AfterCommit?.Invoke();
                     if (passage is { RefundKey: null } && world is not null)
                     {
                         if (collapse is not null)

@@ -459,10 +459,12 @@ internal sealed class FakeSim : ISimulation
 
     public void PlaceStructure(SimPlaceStructure structure) => Heard.Enqueue(structure);
 
+    public Func<SimPlaceStructure, bool>? StructurePlacementAnswer { get; set; }
+
     public Task<bool> PlaceStructureAsync(SimPlaceStructure structure, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsConnected)
+        if (!IsConnected || StructurePlacementAnswer?.Invoke(structure) == false)
             return Task.FromResult(false);
         PlaceStructure(structure);
         return Task.FromResult(true);
@@ -523,9 +525,10 @@ internal sealed class FakeSim : ISimulation
         cancellationToken.ThrowIfCancellationRequested();
         Heard.Enqueue(request);
         SceneBodyRequested?.Invoke(request);
-        var body = Heard.OfType<SimPlaceStructure>().LastOrDefault(placement => placement.StructureId == request.ItemId);
+        var body = Heard.LastOrDefault(message => message is SimPlaceStructure placement && placement.StructureId == request.ItemId
+            || message is SimRemoveStructure removal && removal.StructureId == request.ItemId) as SimPlaceStructure;
         return Task.FromResult(body is null
-            ? new SimGetSceneBodyReply(request.RequestId, request.Scene, request.ItemId, 0, 0, 0, [], "not found")
+            ? new SimGetSceneBodyReply(request.RequestId, request.Scene, request.ItemId, 0, 0, 0, [], "SCENE_BODY_NOT_FOUND")
             : new SimGetSceneBodyReply(request.RequestId, request.Scene, request.ItemId, body.TypeId, body.GroupId, 65, body.Position, null));
     }
 

@@ -205,9 +205,9 @@ public sealed class EpicArcGiftTests
                     return start.Started ? null : start.Refusal;
                 },
                 (_, _, _, _, _, _, _) => throw new InvalidOperationException("the arc pays no ISK"),
-                (characterId, agentId, now, reference, standings, consume, _, _, token, _, _, _, _) =>
+                (characterId, agentId, now, reference, standings, consume, _, _, token, _, _, _, _, deliveredMission) =>
                     CharacterServicesComposition.CompleteInTransactionAsync(Rig.Source, Missions, Relations, Rig.Items, characterId, agentId, now, reference,
-                        standings, consume, token),
+                        standings, consume, token, deliveredMission: deliveredMission),
                 (_, _, _, _, _) => throw new InvalidOperationException("the arc has no objective item"),
                 (_, _, _) => Task.FromResult(0L),
                 (_, _, _, _, _) => Task.FromResult(0L),

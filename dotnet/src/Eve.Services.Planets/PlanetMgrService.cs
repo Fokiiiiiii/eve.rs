@@ -28,7 +28,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
     PgItemStore items, WalletTransactions wallets, PgSkillStore skills, Func<long> nowMs, Func<long, PyValue?, Task> notify, Func<long, Task> notifyLaunches, string inventorySchema,
     ISimulation? simulation = null, PgSpaceItemStore? spaceItems = null, DogmaStatic? dogma = null,
     Func<long, long, CancellationToken, Task<bool>>? canManageCustomsOffice = null,
-    Func<long, PyValue?, Task>? notifyColonyPresence = null)
+    Func<long, PyValue?, Task>? notifyColonyPresence = null, CharacterShips? orbitalShips = null)
     : Eve.Services.Inventory.ICustomsOffices
 {
     private const long UnboundPlanetKey = -1;
@@ -48,8 +48,8 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
             throw new InvalidOperationException("The planet launch placement handler is already registered.");
         scheduler.Register(LaunchPlacementJobKind, PlaceLaunchCanJobAsync);
         RegisterOrbitalJobs(scheduler);
-        scheduler.Register(OfficeCombatDeadlineJob, CompleteOfficeCombatDeadlineAsync);
-        scheduler.Register(OfficeCombatProjectionJob, PresentOfficeCombatAsync);
+        scheduler.Register(CustomsReinforcementJob, CompleteCustomsReinforcementAsync);
+        scheduler.Register(CustomsRemovalJob, RemoveCustomsBallAsync);
     }
 
     /// <summary><c>MachoBindObject(planetID, (method, args, kwargs))</c>: binds the planet, then makes the nested call.</summary>
@@ -530,7 +530,7 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
         await store.SaveAsync(connection, transaction, owner, planetId, outcome.Abandoned ? null : ColonyDocument.From(colony), now, cancellationToken);
         // a planet with pins has its customs office (the client's launchpad reaches it through the office's ball in space)
         var hasPins = !outcome.Abandoned && colony.Pins.Count > 0;
-        var officeOwner = hasPins ? await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken) : null;
+        var office = hasPins ? await EnsureOfficeAsync(connection, transaction, planetId, body.SolarSystemId, cancellationToken) : null;
         var inventoryTypes = new Dictionary<int, TypeDef>();
         if (context.Session is not null && context.InventoryChanges.Count > 0)
         {
@@ -560,9 +560,9 @@ public sealed partial class PlanetMgrService(NpgsqlDataSource source, PlanetStor
                 }
             }
         }
-        if (officeOwner is { } officeOwnerId)
+        if (office is not null)
         {
-            try { await PlaceOfficeAsync(planetId, body, officeOwnerId, cancellationToken); }
+            try { await RestoreCustomsOrbitalAsync(office.Id, cancellationToken); }
             catch (Exception error) { Console.Error.WriteLine($"eve-host: customs office placement failed after planet {planetId} committed: {error.Message}"); }
         }
         if (hadPins || hasPins)

@@ -467,6 +467,7 @@ impl Sim {
         let recipient_count = i32::try_from(outs.len()).unwrap_or(i32::MAX);
         let mut messages = Self::messages(outs);
         if should_remove_scene && let Some(mut empty) = self.scenes.remove(&scene_key) {
+            self.retain_control_leases(scene_key, &mut empty);
             messages.extend(Self::messages(empty.take_sim_damageable_entity_removals()));
         }
         messages.push(Message::RemoveAbyssalTraceReply {
@@ -1184,6 +1185,7 @@ impl Sim {
                     && !scene.tournament_has_metrics()
                     && let Some(mut scene) = self.scenes.remove(&scene_key)
                 {
+                    self.retain_control_leases(scene_key, &mut scene);
                     messages.extend(Self::messages(scene.take_sim_damageable_entity_removals()));
                 }
                 messages
@@ -1208,6 +1210,7 @@ impl Sim {
             })
             && let Some(mut scene) = self.scenes.remove(&scene_key)
         {
+            self.retain_control_leases(scene_key, &mut scene);
             return scene.take_sim_damageable_entity_removals();
         }
         Vec::new()
@@ -1335,6 +1338,22 @@ impl Sim {
                 scene_key.location_id, scene_key.instance_id, scene_key.room_index
             )))];
         };
+        // Restoring a launched hull can repeat after a host restart while the simulation still has its ball.
+        if !abyssal_scene
+            && identity.hull
+            && behavior.is_empty()
+            && let Some(session) = scene.session_of(ship_id)
+        {
+            let existing = &scene.pilots[&session].ship;
+            let same_hull = existing.npc.as_ref().is_some_and(|npc| npc.hull)
+                && existing.spec.type_id == type_id
+                && existing.spec.owner_id == owner_id;
+            return vec![reply(if same_hull {
+                Ok(session)
+            } else {
+                Err("LAUNCHED_HULL_ID_IN_USE".to_string())
+            })];
+        }
         // A weather change must preserve the existing brain, damage, position and locks.
         if behavior == "homefront weather" && !abyssal_scene {
             let Some(session) = scene.session_of(ship_id).filter(|id| is_npc_session(*id)) else {
@@ -1733,6 +1752,7 @@ impl Sim {
             .collect();
         for scene_key in empty_systems {
             if let Some(mut scene) = self.scenes.remove(&scene_key) {
+                self.retain_control_leases(scene_key, &mut scene);
                 messages.extend(Self::messages(scene.take_sim_damageable_entity_removals()));
             }
         }

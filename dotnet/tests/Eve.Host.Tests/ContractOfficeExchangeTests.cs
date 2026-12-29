@@ -54,6 +54,15 @@ public sealed class ContractOfficeExchangeTests
                     operation == Eve.Services.Inventory.CorporationHangarOperation.Take));
             var request = new CreateItemExchangeRequest(100, 200, true, 600, division, 2, 200,
                 1440, 0, 0, 0, 0, 0, 1000, "", "", [new ContractOfferedItem(outer, 1)], 1);
+            var deniedWriter = new PersistenceContractWriteModel(source, items, new WalletTransactions(source, schema),
+                () => 1_800_000_000_000, schema, offices: new CorporationOfficeStore(source, schema),
+                sdeSchema: schema, hangarAccess: (_, _, _, _, _, _) => ValueTask.FromResult(false));
+            var deniedCreation = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
+                deniedWriter.CreateContractAsync(request, default).AsTask());
+            Assert.Equal("ConNotInStation", deniedCreation.Message);
+            Assert.Equal((200L, officeRoot, division),
+                ((await items.GetAsync(outer))!.OwnerId, (await items.GetAsync(outer))!.LocationId, (await items.GetAsync(outer))!.Flag));
+            Assert.Equal(200L, (await items.GetAsync(cargo))!.OwnerId);
             var created = await writer.CreateContractAsync(request, default);
             var denied = await Assert.ThrowsAsync<ContractUserErrorException>(() =>
                 writer.AcceptItemExchangeAsync(created.ContractId, 300, 200, 0, true, 1000, default).AsTask());

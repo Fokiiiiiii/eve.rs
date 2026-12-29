@@ -73,6 +73,41 @@ public class MissionViewsTests
             PyNone.Instance, new PyInt(30)]), Assert.Single(Assert.IsType<PyList>(fields["bonusRewards"]).Items));
     }
 
+    [Theory]
+    [InlineData(AgentMissionState.Offered)]
+    [InlineData(AgentMissionState.Accepted)]
+    public void Mission_gift_is_in_the_client_objective_for_offers_and_acceptances(AgentMissionState state)
+    {
+        var mission = Kill() with { InitialAgentGiftTypeId = 34, InitialAgentGiftQuantity = 5 };
+        var agent = new AgentMissionAgentData(2, 2, 22, 1, null, 2, false, false, null, false, "courier", "",
+            null, null, null, null, null, null, null);
+        var record = new AgentMissionRecord(1, 2, state, new AgentMissionContent(9301, 0, "", "", false),
+            null, null, null, null, null, null);
+        var fields = MissionViews.Objective(new HeldMissionView(mission, record, null,
+            Gift: MissionGiftRules.Resolve(mission, agent, 4))).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        Assert.Equal(new PyTuple([new PyInt(34), new PyInt(5), PyNone.Instance]),
+            Assert.Single(Assert.IsType<PyList>(fields["agentGift"]).Items));
+    }
+
+    [Fact]
+    public void Career_blueprint_gift_shows_one_copy_with_the_authored_number_of_runs()
+    {
+        var mission = Kill() with { InitialAgentGiftTypeId = 100, InitialAgentGiftQuantity = 5 };
+        var agent = new AgentMissionAgentData(2, 12, 22, 1, null, 2, false, false, null, false, "courier", "",
+            null, null, null, null, null, null, null);
+        var record = new AgentMissionRecord(1, 2, AgentMissionState.Offered, new AgentMissionContent(9301, 0, "", "", false),
+            null, null, null, null, null, null);
+        var fields = MissionViews.Objective(new HeldMissionView(mission, record, null,
+            Gift: MissionGiftRules.Resolve(mission, agent, 9))).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        var gift = Assert.IsType<PyTuple>(Assert.Single(Assert.IsType<PyList>(fields["agentGift"]).Items));
+        Assert.Equal(new PyInt(100), gift.Items[0]);
+        Assert.Equal(new PyInt(1), gift.Items[1]);
+        var extra = Assert.IsType<PyDict>(gift.Items[2]).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        var blueprint = Assert.IsType<PyDict>(extra["blueprintInfo"]).Entries.ToDictionary(entry => ((PyStr)entry.Key).Value, entry => entry.Value);
+        Assert.Equal(new PyInt(5), blueprint["licensedProductionRunsRemaining"]);
+        Assert.Equal(new PyInt(1), blueprint["copy"]);
+    }
+
     [Fact]
     public void A_level_one_standing_reward_matches_the_preview_without_a_wallet_fallback()
     {

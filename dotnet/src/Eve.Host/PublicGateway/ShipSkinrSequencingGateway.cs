@@ -488,6 +488,9 @@ internal sealed class ShipSkinrSequencingGateway(
                     cost, now, cancellationToken);
                 // A balance that cannot be sent to the client must not commit.
                 _ = checked(payment.ResultingBalance * 100);
+                var invoice = new PlexInvoice(Guid.NewGuid(), 1021276, 1021297, character,
+                    Quantity: checked((long)quantity), Name: design.Name);
+                await wallets.RecordPlexInvoiceAsync(connection, transaction, account, payment.Id, invoice, cancellationToken);
             }
             catch (InsufficientFundsException)
             {

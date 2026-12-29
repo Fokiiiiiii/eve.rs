@@ -23,6 +23,7 @@ public sealed partial class ShipService
             PyList list => list.Items,
             _ => [],
         };
+        var onBehalfOf = IdOf(call.Arg(1));
         var response = new List<KeyValuePair<PyValue, PyValue>>();
         foreach (var request in requests)
         {
@@ -45,7 +46,7 @@ public sealed partial class ShipService
             {
                 try
                 {
-                    if (await containers.LaunchFromShipAsync(call.Session, itemId, call.Cancellation) is not { } launchedId)
+                    if (await containers.LaunchFromShipAsync(call.Session, itemId, call.Cancellation, onBehalfOf) is not { } launchedId)
                     {
                         break;
                     }

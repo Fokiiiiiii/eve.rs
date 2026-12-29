@@ -212,6 +212,41 @@ public sealed class StructureCompressionTests
     }
 
     [PgFact]
+    public async Task Compression_does_not_join_a_stack_moved_while_waiting_for_its_lock()
+    {
+        await using var route = await Route.CreateAsync(PgUrl());
+        await route.AnchorAsync();
+        var stack = await route.GiveAsync(CompressedVeldspar, Structure, CorporationDivisionOne, 500, owner: Corporation);
+        var ore = await route.GiveAsync(Veldspar, Structure, CorporationDivisionOne, 1000, owner: Corporation);
+        route.Session.Set("structureid", new PyLong(Structure));
+        route.Session.Set("corpid", new PyLong(Corporation));
+        await using var connection = await route.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await route.Items.MoveToOwnerAsync(connection, transaction, stack, Corporation, Station, CorporationDivisionOne);
+        await using var pidCommand = new NpgsqlCommand("SELECT pg_backend_pid()", connection, transaction);
+        var pid = (int)(await pidCommand.ExecuteScalarAsync())!;
+        var pending = route.Authority.CompressAsync(route.Call(), ore);
+        var blocked = false;
+        for (var attempt = 0; attempt < 500 && !blocked; attempt++)
+        {
+            await using var query = route.Source.CreateCommand(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+            query.Parameters.AddWithValue(pid);
+            blocked = (bool)(await query.ExecuteScalarAsync())!;
+            if (!blocked) await Task.Delay(10);
+        }
+        Assert.True(blocked, "Compression did not wait for the destination stack.");
+        await transaction.CommitAsync();
+        var outcome = await pending;
+        Assert.NotEqual(stack, outcome.OutputItemId);
+        var moved = (await route.Items.GetAsync(stack))!;
+        Assert.Equal((Corporation, Station, CorporationDivisionOne, 500L), (moved.OwnerId, moved.LocationId, moved.Flag, moved.Quantity));
+        var output = (await route.Items.GetAsync(outcome.OutputItemId))!;
+        Assert.Equal((Corporation, Structure, CorporationDivisionOne, CompressedVeldspar, 1000L),
+            (output.OwnerId, output.LocationId, output.Flag, output.TypeId, output.Quantity));
+    }
+
+    [PgFact]
     public async Task Each_refusal_is_a_named_notice_and_changes_nothing()
     {
         await using var route = await Route.CreateAsync(PgUrl());

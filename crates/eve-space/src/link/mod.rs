@@ -1355,7 +1355,7 @@ pub enum Message {
         session_id: u64,
         outcome: Result<(), String>,
     },
-    /// `why`: 0 docked, 1 logged off, 2 jumped.
+    /// `why`: 0 docked, 1 logged off, 2 jumped, 3 ejected, 4 boarded, 5 combat logoff, 6 stored in a maintenance bay.
     Leave {
         session_id: u64,
         why: u8,

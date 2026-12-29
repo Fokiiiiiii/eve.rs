@@ -124,7 +124,7 @@ public sealed class MoonExtractions
         _events.Subscribe("moon.structure_destroyed", [StructureTimers.StateChangedTopic], async (context, cancellation) =>
         {
             var change = context.Event.Payload<StructureStateChanged>()!;
-            if (change.Removal == "destroyed")
+            if (change.Removal is "destroyed" or "unanchored")
                 await OfflineAsync(context.Connection, context.Transaction, change.StructureId, true, cancellation);
         });
     }
@@ -401,6 +401,9 @@ public sealed class MoonExtractions
     /// The drill went offline or the structure was destroyed: the open extractions end as offlined. A drill that goes offline stops only a chunk that has not arrived
     /// (EVE.js); a destroyed structure stops any open extraction.
     /// </summary>
+    public Task EndForRemovedStructureAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, CancellationToken cancellationToken = default) =>
+        OfflineAsync(connection, transaction, structureId, true, cancellationToken);
+
     private async Task OfflineAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long structureId, bool destroyed, CancellationToken cancellationToken)
     {
         var now = _scheduler.Now;

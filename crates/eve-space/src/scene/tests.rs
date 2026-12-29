@@ -4351,6 +4351,61 @@ fn a_customs_office_is_an_orbital_of_its_planet_with_the_planet_and_level_in_its
     assert_eq!(field("groupID"), Some(crate::wire::int(1_025)));
 }
 
+#[test]
+fn player_customs_office_stops_overkill_until_reinforcement_ends() {
+    use crate::health::Layer;
+    let mut scene = scene();
+    let mut placement = structure_placement(&scene, NOON);
+    placement.group_id = 1_025;
+    placement.type_id = 2_233;
+    placement.planet_id = 40_486_618;
+    scene.place_structure(placement.clone(), NOON);
+
+    let hits = scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
+    assert!(matches!(hits[..], [Out::StructureDamaged { depleted: Some(Layer::Shield), .. }]));
+    let health = scene.structure_health[&STRUCTURE].state_at(NOON);
+    assert_eq!((health.shield, health.armor, health.structure), (0.25, 1.0, 1.0));
+    let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
+    assert!(matches!(&body.detail, Detail::Structure { status, .. } if status.state == 12));
+    assert!(scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
+
+    let mut restored = self::scene();
+    placement.status.state = 12;
+    restored.place_structure(placement, NOON);
+    assert_eq!(restored.structure_health[&STRUCTURE].state_at(NOON).shield, 0.25);
+    assert!(restored.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND).is_empty());
+    restored.set_structure_state(
+        STRUCTURE,
+        crate::world::StructureStatus { state: 11, ..Default::default() },
+        NOON + 2 * SECOND,
+    );
+    let hits = restored.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + 3 * SECOND, 7).0;
+    assert!(matches!(hits[..], [Out::StructureDamaged { depleted: Some(Layer::Structure), .. }]));
+}
+
+#[test]
+fn npc_customs_office_does_not_enter_reinforcement() {
+    use crate::health::Layer;
+    let mut scene = scene();
+    let mut placement = structure_placement(&scene, NOON);
+    placement.group_id = 1_025;
+    placement.type_id = 2_233;
+    placement.planet_id = 40_486_618;
+    placement.owner_id = 1_000_125;
+    scene.place_structure(placement, NOON);
+    let hits = scene.damage_structure(STRUCTURE, [10.0, 0.0, 0.0, 0.0], NOON);
+    assert!(matches!(
+        hits[..],
+        [Out::StructureDamaged { depleted: None, attack: Some(ref attack), .. }]
+            if attack.shield < 1.0 && attack.armor == 1.0 && attack.hull == 1.0
+    ));
+    let hits = scene.damage_structure(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON + SECOND);
+    assert!(matches!(
+        hits[..],
+        [Out::StructureDamaged { depleted: Some(Layer::Structure), attack: Some(_), .. }]
+    ));
+}
+
 fn reinforced_once_placement(scene: &Scene, group_id: i32, type_id: i32) -> crate::link::StructurePlacement {
     let mut placement = structure_placement(scene, NOON);
     placement.group_id = group_id;
@@ -4419,66 +4474,6 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
     let left = scene.structure_health[&STRUCTURE].state_at(NOON);
     assert_eq!((left.shield, left.armor, left.structure), (0.0, 1.0, 1.0));
     assert!(hit(&mut scene).is_empty());
-}
-
-#[test]
-fn customs_office_combat_holds_a_players_quarter_shield_and_destroys_the_npc_office() {
-    use crate::health::Layer;
-    for (owner, state, expected) in [(98_000_001, 210, Layer::Shield), (1_000_148, 110, Layer::Structure)] {
-        let mut original = scene();
-        let mut placement = structure_placement(&original, NOON);
-        placement.type_id = 2233;
-        placement.group_id = 1025;
-        placement.planet_id = 40_000_001;
-        placement.owner_id = owner;
-        placement.status.state = state;
-        placement.limits.per_second = [10_000.0; 3];
-        original.place_structure(placement.clone(), NOON);
-        let events = original.damage_structure(STRUCTURE, [10_000.0, 0.0, 0.0, 0.0], NOON);
-        let checkpoint = events
-            .iter()
-            .filter_map(|out| match out {
-                Out::StructureDamaged { depleted: Some(layer), checkpoint: Some(saved), .. }
-                    if *layer == expected =>
-                {
-                    Some(*saved)
-                }
-                _ => None,
-            })
-            .next()
-            .expect("the first reinforcement or hull loss must reach the host");
-        if state == 110 {
-            assert_eq!(checkpoint.condition.damage, 1.0);
-            continue;
-        }
-        assert_eq!(checkpoint.condition.shield_charge, 0.25);
-        assert_eq!(checkpoint.condition.armor_damage, 0.0);
-        assert_eq!(checkpoint.condition.damage, 0.0);
-        assert!(original.damage_structure(STRUCTURE, [1_000.0; 4], NOON + SECOND).is_empty());
-
-        let mut restored = scene();
-        placement.status = crate::world::StructureStatus {
-            state: 211,
-            timer: Some((NOON, NOON + 10 * SECOND, None)),
-            ..Default::default()
-        };
-        placement.checkpoint = Some(crate::link::StructureCheckpoint { state: 211, ..checkpoint });
-        restored.place_structure(placement, NOON + SECOND);
-        assert_eq!(structure_field(&restored, "orbitalState"), Some(crate::wire::int(12)));
-        assert_eq!(restored.structure_health[&STRUCTURE].state_at(NOON + SECOND).shield, 0.25);
-        assert!(restored.damage_structure(STRUCTURE, [1_000.0; 4], NOON + SECOND).is_empty());
-        restored.set_structure_state(
-            STRUCTURE,
-            crate::world::StructureStatus { state: 212, ..Default::default() },
-            NOON + 10 * SECOND,
-        );
-        assert!(restored.damage_structure(STRUCTURE, [10_000.0; 4], NOON + 10 * SECOND).iter().any(
-            |event| matches!(
-                event,
-                Out::StructureDamaged { depleted: Some(crate::health::Layer::Structure), .. }
-            ),
-        ));
-    }
 }
 
 #[test]
@@ -5124,6 +5119,118 @@ fn a_ship_undocks_from_a_structure_as_it_does_from_a_station() {
     scene.place_structure(placement, NOON);
     scene.undock(SESSION, spec(), STRUCTURE, NOON).expect("a structure is a dock, whatever its state");
     assert!(scene.contains(SESSION));
+}
+
+#[test]
+fn abyssal_rebind_keeps_observers_tracking_the_ship_until_departure() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut other = spec();
+    other.ship_id += 1;
+    other.character_id += 1;
+    other.owner_id += 1;
+    scene.undock(8, other, STATION, NOON).unwrap();
+    scene.bind(8, NOON);
+    scene.poll(NOON + SECOND);
+    assert!(scene.pilots[&8].sees.contains(&SESSION));
+
+    scene.rebind_abyssal_session(SESSION, 9, spec().ship_id, NOON + SECOND).unwrap();
+    assert!(!scene.pilots[&8].sees.contains(&SESSION));
+    assert!(scene.pilots[&8].sees.contains(&9));
+    let out = scene.leave(9, Departure::LoggedOff, NOON + SECOND).unwrap();
+    let removals = out
+        .iter()
+        .filter(|out| {
+            matches!(out, Out::Notify { session: 8, .. })
+                && action_names(out).iter().any(|name| name == "RemoveBalls")
+        })
+        .count();
+    assert_eq!(removals, 1);
+}
+
+#[test]
+fn probe_removal_reaches_pilot_and_structure_observer() {
+    let mut scene = scene();
+    scene.bind(SESSION, NOON);
+    let mut placement = structure_placement(&scene, NOON);
+    let ship_position = scene.pilots[&SESSION].ship.position;
+    placement.position = [ship_position.x, ship_position.y, ship_position.z];
+    let position = placement.position;
+    let structure_id = placement.structure_id;
+    scene.place_structure(placement, NOON);
+    scene.control_structure(8, scene.solar_system_id(), structure_id, spec().character_id + 1, true, 1, NOON);
+    scene.bind(8, NOON);
+    let probe_id = 990_000_000_001;
+    scene.place_probe(
+        crate::link::ProbePlacement {
+            probe_id,
+            solar_system_id: scene.solar_system_id(),
+            name: "Core Scanner Probe I".into(),
+            type_id: 30_013,
+            group_id: 479,
+            position,
+            radius: 40.0,
+            owner_id: spec().owner_id,
+            corporation_id: 0,
+            alliance_id: 0,
+            ship_id: spec().ship_id,
+        },
+        NOON,
+    );
+    scene.reconcile_deployables(NOON);
+    let out = scene.remove_probe(probe_id, NOON + SECOND);
+    for session in [SESSION, 8] {
+        assert_eq!(
+            out.iter()
+                .filter(|out| {
+                    matches!(out, Out::Notify { session: recipient, .. } if *recipient == session)
+                        && action_names(out).iter().any(|name| name == "RemoveBalls")
+                })
+                .count(),
+            1
+        );
+    }
+    assert!(scene.remove_probe(probe_id, NOON + SECOND).is_empty());
+}
+
+#[test]
+fn removed_structure_does_not_keep_an_empty_scene_alive() {
+    let mut scene = Scene::new(system());
+    let placement = structure_placement(&scene, NOON);
+    scene.place_structure(placement, NOON);
+    scene.control_structure(SESSION, scene.solar_system_id(), STRUCTURE, spec().character_id, true, 1, NOON);
+    assert!(scene.control_lease_generations.contains_key(&STRUCTURE));
+    scene.remove_structure(STRUCTURE, NOON + SECOND);
+    assert_eq!(scene.control_lease_generations.get(&STRUCTURE), Some(&1));
+    assert!(scene.is_empty());
+    let placement = structure_placement(&scene, NOON);
+    scene.place_structure(placement, NOON + SECOND);
+    assert_eq!(
+        refused_by(&scene.control_structure(
+            8,
+            scene.solar_system_id(),
+            STRUCTURE,
+            spec().character_id,
+            true,
+            1,
+            NOON + SECOND
+        )),
+        "CONTROL_STRUCTURE_GENERATION_STALE"
+    );
+    assert!(
+        scene
+            .control_structure(
+                8,
+                scene.solar_system_id(),
+                STRUCTURE,
+                spec().character_id,
+                true,
+                2,
+                NOON + SECOND
+            )
+            .iter()
+            .any(|out| matches!(out, Out::Accepted { session: 8, .. }))
+    );
 }
 
 #[test]

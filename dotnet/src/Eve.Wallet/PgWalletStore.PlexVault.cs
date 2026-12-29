@@ -2,7 +2,10 @@ using Npgsql;
 
 namespace Eve.Wallet;
 
-public sealed record PlexVaultEntry(long Id, long TimestampMs, long Amount, long ResultingBalance);
+public sealed record PlexInvoice(Guid Id, int CategoryMessageId, int SummaryMessageId, long CharacterId,
+    long? Quantity = null, string? Name = null, long? DurationSeconds = null, long? OtherCharacterId = null);
+public sealed record PlexVaultEntry(long Id, long TimestampMs, long Amount, long ResultingBalance, PlexInvoice? Invoice = null);
+public sealed record PlexVaultCategoryStatistics(int? CategoryMessageId, long Income, long Expenses, long Count, long EarliestMs);
 public sealed record PlexVaultStatistics(long? EarliestMs, long Income, long Expenses, long Count);
 
 public sealed partial class PgWalletStore
@@ -123,6 +126,32 @@ public sealed partial class PgWalletStore
         return new PlexVaultEntry(id, timestampMs, amount, balance);
     }
 
+    public async Task RecordPlexInvoiceAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, long entryId,
+        PlexInvoice invoice, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand($"""
+            UPDATE {_schema}.plex_vault_log
+            SET invoice_id = $3, invoice_category = $4, invoice_summary = $5, invoice_character = $6,
+                invoice_quantity = $7, invoice_name = $8, invoice_duration_seconds = $9, invoice_other_character = $10
+            WHERE account_id = $1 AND id = $2 AND invoice_id IS NULL
+            """, connection, transaction)
+        {
+            Parameters =
+            {
+                new() { Value = accountId }, new() { Value = entryId }, new() { Value = invoice.Id },
+                new() { Value = invoice.CategoryMessageId }, new() { Value = invoice.SummaryMessageId },
+                new() { Value = invoice.CharacterId },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)invoice.Quantity ?? DBNull.Value },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)invoice.Name ?? DBNull.Value },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)invoice.DurationSeconds ?? DBNull.Value },
+                new() { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)invoice.OtherCharacterId ?? DBNull.Value },
+            },
+        };
+        if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
+            throw new InvalidOperationException("The PLEX invoice ledger entry is missing or already classified.");
+    }
+
     public async Task<(string Arguments, long EntryId, long ItemId)?> ReadPlexInventoryTransferAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long accountId, long sessionId, long callId,
         CancellationToken cancellationToken)
@@ -203,12 +232,16 @@ public sealed partial class PgWalletStore
     public async Task<PlexVaultEntry?> ReadPlexLogAsync(long accountId, long id, CancellationToken cancellationToken = default)
     {
         await using var command = _source.CreateCommand(
-            $"SELECT timestamp_ms, amount, resulting_balance FROM {_schema}.plex_vault_log WHERE account_id = $1 AND id = $2");
+            $"SELECT timestamp_ms, amount, resulting_balance, invoice_id, invoice_category, invoice_summary, invoice_character, invoice_quantity, invoice_name, invoice_duration_seconds, invoice_other_character FROM {_schema}.plex_vault_log WHERE account_id = $1 AND id = $2");
         command.Parameters.Add(new NpgsqlParameter { Value = accountId });
         command.Parameters.Add(new NpgsqlParameter { Value = id });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new PlexVaultEntry(id, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2)) : null;
+            ? new PlexVaultEntry(id, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
+                reader.IsDBNull(3) ? null : new PlexInvoice(reader.GetGuid(3), reader.GetInt32(4), reader.GetInt32(5), reader.GetInt64(6),
+                    reader.IsDBNull(7) ? null : reader.GetInt64(7), reader.IsDBNull(8) ? null : reader.GetString(8),
+                    reader.IsDBNull(9) ? null : reader.GetInt64(9), reader.IsDBNull(10) ? null : reader.GetInt64(10)))
+            : null;
     }
 
     public async Task<PlexVaultStatistics> ReadPlexStatisticsAsync(long accountId, CancellationToken cancellationToken = default)
@@ -223,6 +256,24 @@ public sealed partial class PgWalletStore
         await reader.ReadAsync(cancellationToken);
         return new PlexVaultStatistics(reader.IsDBNull(0) ? null : reader.GetInt64(0),
             reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3));
+    }
+
+    public async Task<IReadOnlyList<PlexVaultCategoryStatistics>> ReadPlexCategoryStatisticsAsync(
+        long accountId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand($"""
+            SELECT invoice_category, COALESCE(sum(amount) FILTER (WHERE amount > 0), 0)::bigint,
+                   COALESCE(-(sum(amount) FILTER (WHERE amount < 0)), 0)::bigint, count(*), min(timestamp_ms)
+            FROM {_schema}.plex_vault_log WHERE account_id = $1
+            GROUP BY invoice_category ORDER BY invoice_category NULLS FIRST
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = accountId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var result = new List<PlexVaultCategoryStatistics>();
+        while (await reader.ReadAsync(cancellationToken))
+            result.Add(new PlexVaultCategoryStatistics(reader.IsDBNull(0) ? null : reader.GetInt32(0),
+                reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)));
+        return result;
     }
 
     private static long SumPlex(IReadOnlyDictionary<long, long> balances) =>

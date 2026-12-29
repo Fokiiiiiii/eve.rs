@@ -28,32 +28,24 @@ public sealed partial class SpaceContainers
     {
         if (shot.RequestId == 0 || shot.BatteryId <= 0 || shot.TowerId <= 0 || shot.TowerId == shot.BatteryId)
             return;
-        var gate = _batteryGates.GetOrAdd(shot.BatteryId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync().ConfigureAwait(false);
+        using var gate = await _batteryGates.EnterAsync(shot.BatteryId, CancellationToken.None).ConfigureAwait(false);
+        if (epoch != Volatile.Read(ref _sentryEpoch) ||
+            _sentryRounds.TryGetValue(shot.BatteryId, out var previous) && previous.Epoch == epoch && previous.RequestId >= shot.RequestId)
+            return;
+        _sentryRounds[shot.BatteryId] = (epoch, shot.RequestId);
+        var response = new SimSentryShotAuthorization(shot.RequestId, shot.BatteryId, shot.SolarSystemId, 0, [0, 0, 0, 0]);
         try
         {
-            if (epoch != Volatile.Read(ref _sentryEpoch) ||
-                _sentryRounds.TryGetValue(shot.BatteryId, out var previous) && previous.Epoch == epoch && previous.RequestId >= shot.RequestId)
-                return;
-            _sentryRounds[shot.BatteryId] = (epoch, shot.RequestId);
-            var response = new SimSentryShotAuthorization(shot.RequestId, shot.BatteryId, shot.SolarSystemId, 0, [0, 0, 0, 0]);
-            try
-            {
-                response = await SettleSentryRoundAsync(shot, response).ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                _log?.Invoke($"sentry round for battery {shot.BatteryId} could not settle: {error.Message}");
-                response = response with { ChargeTypeId = -1 };
-            }
-            while (epoch == Volatile.Read(ref _sentryEpoch) && _sim.IsConnected &&
-                !await _sim.QueueOneWayAsync(response).ConfigureAwait(false))
-                await Task.Delay(25).ConfigureAwait(false);
+            response = await SettleSentryRoundAsync(shot, response).ConfigureAwait(false);
         }
-        finally
+        catch (Exception error)
         {
-            gate.Release();
+            _log?.Invoke($"sentry round for battery {shot.BatteryId} could not settle: {error.Message}");
+            response = response with { ChargeTypeId = -1 };
         }
+        while (epoch == Volatile.Read(ref _sentryEpoch) && _sim.IsConnected &&
+            !await _sim.QueueOneWayAsync(response).ConfigureAwait(false))
+            await Task.Delay(25).ConfigureAwait(false);
     }
 
     private async Task<SimSentryShotAuthorization> SettleSentryRoundAsync(
@@ -142,8 +134,7 @@ public sealed partial class SpaceContainers
                     continue;
                 // A pilot who holds the battery places it through its own orders, with its holder; this pass must not take the holder away. A battery whose grant
                 // stands is no sentry's even when the tower put it offline (which clears its holder in the simulation), so it is unbound here.
-                var batteryGate = _batteryGates.GetOrAdd(module.DeployableId, _ => new SemaphoreSlim(1, 1));
-                await batteryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                var batteryGate = await _batteryGates.EnterAsync(module.DeployableId, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     // the grant and the online state are read inside the battery gate, which a pilot's grant takes too, so a grant cannot land between this read and the placement
@@ -187,7 +178,7 @@ public sealed partial class SpaceContainers
                 }
                 finally
                 {
-                    batteryGate.Release();
+                    batteryGate.Dispose();
                 }
             }
 

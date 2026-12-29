@@ -354,11 +354,16 @@ public sealed partial class AccountService(PgWalletStore wallets, Eve.Corporatio
         var reason = Reason(call, 3, $"Corporation wallet transfer to {recipientId}");
         try
         {
-            var settlement = await walletTransactions.TransferAndCommitAsync(
-                from, to, amount, 10, reason, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            var settlement = await corporationStore.TransferWalletAsync(
+                actorId, from, to, amount, 10, reason, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 OperationKey(call, "GiveCashFromCorpAccount"), "player_donation", call.Cancellation);
             Announce(walletTransactions, settlement);
             return PyNone.Instance;
+        }
+        catch (Eve.Corporations.CorporationError)
+        {
+            throw MachoErrors.ThrowUserError("CrpAccessDenied",
+                ("reason", Py.Tuple(new PyInt(101), new PyStr("UI/Corporations/AccessRestrictions/NoAccessToWalletDivision"))));
         }
         catch (InsufficientFundsException error)
         {

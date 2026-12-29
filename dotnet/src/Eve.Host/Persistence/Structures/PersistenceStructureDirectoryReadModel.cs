@@ -66,8 +66,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         bool SourceServiceOnline,
         bool DestinationServiceOnline,
         bool CharacterHasAccess,
-        decimal IskPerLiquidOzone,
-        int? AllianceCapital = null);
+        decimal IskPerLiquidOzone);
 
     public PersistenceStructureDirectoryReadModel(
         Func<string, CancellationToken, Task<JsonObject>> readTable,
@@ -140,13 +139,6 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
         var systemKey = source.SolarSystemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var sovereignAlliance = Integer(((sovereignty["systems"] as JsonObject)?[systemKey] as JsonObject)?["allianceID"]);
 
-        var capital = (sovereignty["alliances"] as JsonObject)?[sovereignAlliance.ToString(System.Globalization.CultureInfo.InvariantCulture)]?["capitalInfo"];
-        var currentCapital = Integer(capital?["currentCapitalSystem"]);
-        var nextCapital = Integer(capital?["newCapitalSystem"]);
-        var nextCapitalAt = Integer(capital?["newCapitalSystemValidAfter"]);
-        if (nextCapital > 0 && nextCapitalAt > 0 && nextCapitalAt <= DateTime.UtcNow.ToFileTimeUtc())
-            currentCapital = nextCapital;
-
         return new JumpBridgeTravelState(
             source.Id,
             checked((int)source.SolarSystemId),
@@ -157,8 +149,7 @@ public sealed partial class PersistenceStructureDirectoryReadModel(
             destination is not null && IsJumpBridgeServiceOnline(destination),
             sovereignAlliance > 0 && access.Affiliation.Alliance == sovereignAlliance &&
                 CanUseJumpBridge(source, access, profiles, groups),
-            JumpBridgeActivationRate(source, access, profiles, groups),
-            currentCapital is > 0 and <= int.MaxValue ? (int)currentCapital : null);
+            JumpBridgeActivationRate(source, access, profiles, groups));
     }
 
     public async ValueTask<PyValue> GetJumpBridgesWithMyAccessAsync(ServiceCall call)

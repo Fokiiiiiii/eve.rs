@@ -384,7 +384,16 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     public Task<long> ShipConditionRevisionAsync(long shipId, CancellationToken cancellationToken = default) =>
         modules.ShipConditionRevisionAsync(shipId, cancellationToken);
 
-    public async Task<bool> TrySaveSpaceConditionAsync(long characterId, long shipId, int solarSystemId, long expectedRevision, ShipCondition condition, CancellationToken cancellationToken = default)
+    public Task<bool> TrySaveSpaceConditionAsync(long characterId, long shipId, int solarSystemId, long expectedRevision,
+        ShipCondition condition, CancellationToken cancellationToken = default) =>
+        SaveSpaceConditionAsync(characterId, shipId, solarSystemId, expectedRevision, condition, null, cancellationToken);
+
+    public Task<bool> SaveDepartureAsync(long expectedRevision, ShipCondition? condition,
+        PgSpaceItemStore poses, SpaceItem pose, CancellationToken cancellationToken = default) =>
+        SaveSpaceConditionAsync(pose.CharacterId, pose.ItemId, pose.SolarSystemId, expectedRevision, condition, (poses, pose), cancellationToken);
+
+    private async Task<bool> SaveSpaceConditionAsync(long characterId, long shipId, int solarSystemId, long expectedRevision,
+        ShipCondition? condition, (PgSpaceItemStore Store, SpaceItem Pose)? departure, CancellationToken cancellationToken)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -394,10 +403,16 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } ship ||
             ship.OwnerId != characterId || ship.LocationId != solarSystemId || ship.Flag != InSpaceFlag)
             return false;
-        var existing = await modules.ShipConditionAsync(connection, transaction, shipId, cancellationToken);
-        if (!await modules.TrySetShipConditionAsync(connection, transaction, shipId, expectedRevision,
-            condition with { Incapacitated = existing.Incapacitated }, cancellationToken))
-            return false;
+        if (condition is not null)
+        {
+            var existing = await modules.ShipConditionAsync(connection, transaction, shipId, cancellationToken);
+            if (!await modules.TrySetShipConditionAsync(connection, transaction, shipId, expectedRevision,
+                condition with { Incapacitated = existing.Incapacitated }, cancellationToken) && departure is null)
+                return false;
+        }
+        // A competing condition writer already kept a newer revision. Preserve it and still record the departure pose.
+        if (departure is { } saved)
+            await saved.Store.SaveAsync(connection, transaction, saved.Pose, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return true;
     }
@@ -650,7 +665,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         bool sourceIsShipBay,
         bool mayTakeForeignShip,
         CancellationToken cancellationToken = default,
-        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeSource = null)
+        Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, CancellationToken, Task<bool>>? authorizeSource = null,
+        PgSpaceItemStore? spaceItems = null)
     {
         if (characterId <= 0 || solarSystemId <= 0 || currentShipId <= 0 || sourceId <= 0 || shipId <= 0 ||
             currentShipId == sourceId || shipId == sourceId || shipId == currentShipId)
@@ -746,7 +762,11 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             var storedFlag = sourceIsShipBay ? ShipMaintenanceBayFlag : ContainerFlag;
             await items.MoveToOwnerAsync(connection, transaction, current.Id, characterId, sourceId, storedFlag, cancellationToken);
             storedChanges.Add(new(current with { LocationId = sourceId, Flag = storedFlag }, current.LocationId, current.Flag, current.Quantity));
+            if (spaceItems is not null)
+                await spaceItems.RemoveAsync(connection, transaction, current.Id, cancellationToken);
         }
+        if (spaceItems is not null)
+            await spaceItems.RemoveAsync(connection, transaction, target.Id, cancellationToken);
         await characters.SetShipAsync(connection, transaction, characterId, target.Id, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("board-stored", characterId, target.Id, currentShipId,

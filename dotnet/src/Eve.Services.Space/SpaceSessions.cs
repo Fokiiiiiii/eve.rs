@@ -35,6 +35,8 @@ public sealed partial class SpaceSessions : IDisposable, ISpaceTargeting, ISpace
     private const int JumpQueueSpace = 1000;
     private const int JumpQueueTimeoutSeconds = 180;
     private const ulong SimUnpilotedSessionBase = 1UL << 61;
+    private readonly CancellationTokenSource _restorationStop = new();
+    public CancellationToken RestorationStopping => _restorationStop.Token;
 
     private sealed class Pilot(ClientSession session, long characterId, long shipId, int typeId, int solarSystemId, long invulnerableUntil, long undockedFrom = 0, bool jumpCloak = false)
     {
@@ -324,6 +326,15 @@ private readonly TransitionRuntime _transitions;
 
     private long _adjustRequests;
 
+    public bool IsCurrent(SpentGun gun) =>
+        !gun.Session.IsClosed
+        && _pilots.TryGetValue((ulong)gun.Session.SessionId, out var pilot)
+        && ReferenceEquals(pilot.Session, gun.Session)
+        && pilot.CharacterId == gun.CharacterId && pilot.ShipId == gun.ShipId
+        && pilot.RunningModules.TryGetValue(gun.ModuleId, out var running)
+        && running.Generation == gun.Generation && !running.Stopping && running.Reloads
+        && running.ChargeTypeId == gun.ChargeTypeId;
+
     /// <summary>
     /// Changes the rounds of a gun of the pilot's ship (a load that ended, an unload) in the simulation and runs what follows on the pilot's lane of counts, where the answer came in:
     /// every count of rounds the simulation told before it is written first. A pilot who is not in space has no gun that runs.
@@ -559,6 +570,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
 
     public void Dispose()
 {
+    _restorationStop.Cancel();
     StopTetherRefresh();
     if (_ownsTimers) _timers.Dispose();
     _sim.Received -= OnReceived;
@@ -880,7 +892,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 return attributes;
             }
 
-            var restore = await ReadPublicSpaceRestoreAsync(session, character, ship, cancellationToken);
+            var restore = await ReadPublicSpaceRestoreAsync(session, character, ship, cancellationToken, settleCombatLogoff: true);
             if (restore.CanRestore)
             {
                 if (!_sim.IsConnected)
@@ -1008,6 +1020,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             throw new InvalidOperationException("Space login has no persisted ship restore state.");
         }
         var state = await spaceItems.GetAsync(snapshot.Ship.Id, cancellationToken);
+        if (state is not null && HasValidSpacePose(snapshot.Character, snapshot.Ship, state))
+            state = await ResolveCombatLogoffExpiryAsync(state).ConfigureAwait(false);
         if (state is null || !HasValidSpaceRestore(snapshot, state))
         {
             _log?.Invoke($"space login for character {characterId} has no valid persisted pose");
@@ -1093,27 +1107,30 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             ? find(session, characterId, ship.Id, cancellationToken) : Task.FromResult<AbyssalReconnectBinding?>(null);
 
     private async ValueTask<(bool CanRestore, bool HasSavedRow)> ReadPublicSpaceRestoreAsync(
-        ClientSession session, Character character, Item ship, CancellationToken cancellationToken)
+        ClientSession session, Character character, Item ship, CancellationToken cancellationToken, bool settleCombatLogoff = false)
     {
         if (_pilots.TryGetValue((ulong)session.SessionId, out var pilot) &&
             pilot.CharacterId == character.Id && pilot.ShipId == ship.Id && pilot.SolarSystemId == character.SolarSystemId)
             return (true, false);
         if (_spaceItems is not null && await _spaceItems.GetAsync(ship.Id, cancellationToken) is { } saved)
-            return (HasValidSpaceRestore(character, ship, saved), true);
+        {
+            if (!HasValidSpacePose(character, ship, saved))
+                return (false, true);
+            if (settleCombatLogoff)
+                saved = await ResolveCombatLogoffExpiryAsync(saved).ConfigureAwait(false);
+            // Character selection only previews the location. Entry settles any due hull under its gate.
+            return (saved.Kind == SpaceItemKind.CombatLogoffShip || saved.ExpiresAtMs > _nowUnixMs(), true);
+        }
         return (false, false);
     }
 
     private bool HasValidSpaceRestore(ShipSnapshot snapshot, SpaceItem state) =>
-        HasValidSpaceRestore(snapshot.Character, snapshot.Ship, state);
+        HasValidSpacePose(snapshot.Character, snapshot.Ship, state) && state.ExpiresAtMs > _nowUnixMs();
 
-    private bool HasValidSpaceRestore(Character character, Item ship, SpaceItem state)
-    {
-        return IsStoredInPublicSpace(character, ship) &&
-               state.SolarSystemId == character.SolarSystemId &&
-               state.ExpiresAtMs > _nowUnixMs() &&
-               state.Position.Count >= 3 &&
-               state.Direction.Count >= 3;
-    }
+    private static bool HasValidSpacePose(Character character, Item ship, SpaceItem state) =>
+        IsStoredInPublicSpace(character, ship) && state.SolarSystemId == character.SolarSystemId &&
+        (state.Kind != SpaceItemKind.CombatLogoffShip || state.CharacterId == character.Id) &&
+        state.Position.Count >= 3 && state.Direction.Count >= 3;
 
     private static bool IsSpaceSession(ClientSession session) =>
         session.GetInt("stationid") is null &&
@@ -1628,7 +1645,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     if (!IsStructureObserver(shooter.Session)
                         && shooter.RunningModules.TryGetValue(spent.ModuleId, out var gun) && gun.Reloads && spent.RoundsLeft < gun.PerCycle)
                     {
-                        GunRanDry?.Invoke(new SpentGun(shooter.Session, shooter.CharacterId, shooter.ShipId, spent.ModuleId, gun.ChargeTypeId));
+                        GunRanDry?.Invoke(new SpentGun(shooter.Session, shooter.CharacterId, shooter.ShipId, spent.ModuleId, gun.ChargeTypeId, gun.Generation));
                     }
                     break;
                 // an ECM burst reached ships: the attack is recorded on each pilot it reached, as for a module started at their ship (FP-C7)
@@ -1942,6 +1959,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             }
             Background(async () =>
             {
+                var recovered = false;
                 try
                 {
                     var home = _stations.Get(pilot.Session.GetInt("stationid2") ?? pilot.UndockedFrom);
@@ -1950,7 +1968,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     if (home is null && await _ships.LoadAsync(pilot.CharacterId, CancellationToken.None) is { } snapshot)
                         home = _stations.Get(snapshot.Character.StationId) ?? _stations.Get(snapshot.Character.HomeStationId);
                     if (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var current) || !ReferenceEquals(current, pilot))
+                    {
+                        recovered = true;
                         return;
+                    }
                     if (home is null)
                     {
                         pilot.Session.Close();
@@ -1958,12 +1979,16 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     }
                     _log?.Invoke($"the simulation was lost: docking character {pilot.CharacterId} at station {home.Id}");
                     await FinishDockingAsync(pilot, home.Id, null, (home.SolarSystemId, home.ConstellationId, home.RegionId));
+                    recovered = pilot.Session.GetInt("stationid") == home.Id
+                        && (!_pilots.TryGetValue((ulong)pilot.Session.SessionId, out var remaining) || !ReferenceEquals(remaining, pilot));
                 }
                 finally
                 {
-                    if (Volatile.Read(ref pilot.PendingGateJump) is not null &&
-                        _pilots.TryGetValue((ulong)pilot.Session.SessionId, out var remaining) && ReferenceEquals(remaining, pilot))
-                        pilot.Session.Close();
+                    if (!recovered)
+                    {
+                        try { pilot.Session.RequestDisconnect("NODEDEATH"); }
+                        catch (InvalidOperationException) { pilot.Session.Close(); }
+                    }
                 }
             });
         }
@@ -2058,8 +2083,22 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             Kind: kind);
         try
         {
-            await _spaceItems.SaveAsync(state, CancellationToken.None);
-            return true;
+            var revision = await _ships.ShipConditionRevisionAsync(pilot.ShipId, CancellationToken.None).ConfigureAwait(false);
+            ShipCondition? condition = null;
+            try
+            {
+                var health = await _sim.CommandAsync((ulong)pilot.Session.SessionId, SimCommands.GetCondition,
+                    [], CancellationToken.None).ConfigureAwait(false);
+                if (health.Accepted && health.Condition is { } seen)
+                    condition = new ShipCondition(seen.Damage, seen.Charge, seen.ShieldCharge, seen.ArmorDamage, false);
+            }
+            catch (SimUnavailableException error)
+            {
+                _log?.Invoke($"condition of ship {pilot.ShipId} could not be sampled on disconnect: {error.Message}");
+            }
+
+            return await _ships.SaveDepartureAsync(revision, condition, _spaceItems, state, CancellationToken.None)
+                .ConfigureAwait(false);
         }
         catch (Exception error)
         {

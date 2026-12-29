@@ -186,13 +186,13 @@ public sealed class HostServer(
 
     internal async Task ServeAsync(Func<CancellationToken, ValueTask<Socket>> accept, CancellationToken cancellationToken)
     {
-        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var stopping = new CancellationTokenSource();
         var active = new HashSet<Task>();
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var socket = await ListenerAccept.WithRetryAsync(accept, stopping.Token, options.Log);
+                var socket = await ListenerAccept.WithRetryAsync(accept, cancellationToken, options.Log);
                 if (!TryReserveConnection())
                 {
                     socket.Dispose();
@@ -202,7 +202,11 @@ public sealed class HostServer(
                 {
                     socket.NoDelay = true;
                 }
-                var serving = Task.Run(() => RunReservedAsync(new NetworkStream(socket, ownsSocket: true), stopping.Token), CancellationToken.None);
+                NetworkStream stream;
+                try { stream = new NetworkStream(socket, ownsSocket: true); }
+                catch { socket.Dispose(); throw; }
+                var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var serving = Task.Run(() => RunReservedAsync(stream, stopping.Token, registered), CancellationToken.None);
                 lock (active) active.Add(serving);
                 _ = serving.ContinueWith(task =>
                 {
@@ -210,6 +214,7 @@ public sealed class HostServer(
                         options.Log?.Invoke($"front link failed: {error.GetBaseException().Message}");
                     lock (active) active.Remove(task);
                 }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                await registered.Task;
             }
         }
         catch (Exception error) when (cancellationToken.IsCancellationRequested &&
@@ -218,12 +223,27 @@ public sealed class HostServer(
         }
         finally
         {
-            await stopping.CancelAsync();
-            Task drained;
-            lock (active) drained = Task.WhenAll(active);
-            // Each failed front is logged independently of the listener's shutdown.
-            await drained.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try { await PrepareShutdownAsync(); }
+            finally
+            {
+                await stopping.CancelAsync();
+                Task drained;
+                lock (active) drained = Task.WhenAll(active);
+                // Each failed front is logged independently of the listener's shutdown.
+                await drained.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
         }
+    }
+
+    internal async Task PrepareShutdownAsync()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        async Task PrepareFrontAsync(FrontConnection front)
+        {
+            try { await front.PrepareShutdownAsync(timeout.Token); }
+            catch (Exception error) when (error is OperationCanceledException or ChannelClosedException or IOException or ObjectDisposedException) { }
+        }
+        await Task.WhenAll(_fronts.Keys.Select(PrepareFrontAsync));
     }
 
     /// <summary>Serves one front over <paramref name="stream"/> until it disconnects or the link breaks.</summary>
@@ -249,7 +269,7 @@ public sealed class HostServer(
         }
     }
 
-    private async Task RunReservedAsync(Stream stream, CancellationToken cancellationToken)
+    private async Task RunReservedAsync(Stream stream, CancellationToken cancellationToken, TaskCompletionSource? registered = null)
     {
         FrontConnection? activeConnection = null;
         try
@@ -257,6 +277,7 @@ public sealed class HostServer(
             var connection = new FrontConnection(stream, options, dispatcher, accounts, clusterConfig, _loginAttemptLimiter);
             activeConnection = connection;
             _fronts[connection] = 0;
+            registered?.TrySetResult();
             await using (connection)
             {
                 try
@@ -274,6 +295,7 @@ public sealed class HostServer(
         }
         finally
         {
+            registered?.TrySetResult();
             if (activeConnection is not null)
             {
                 _fronts.TryRemove(activeConnection, out _);
@@ -296,12 +318,12 @@ internal sealed class FrontConnection : IAsyncDisposable
     private readonly IAccountDirectory _accounts;
     private readonly Func<ReadOnlyMemory<byte>> _clusterConfig;
     private readonly Channel<QueuedFrame> _outgoing;
-    private readonly ConcurrentDictionary<ulong, QueueBudget> _sessionQueueBudgets = new();
     private readonly QueueBudget _connectionQueueBudget = new();
     private readonly ConcurrentDictionary<ulong, FrontSession> _sessions = new();
     private readonly FrontLifecycle _lifecycle;
     private readonly object _handshakeGate = new();
     private bool _handshaken;
+    private bool _draining;
     private readonly CancellationTokenSource _stop = new();
     private Task _writer = Task.CompletedTask;
 
@@ -384,7 +406,13 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         switch (message)
         {
             case AuthRequest request:
-                _ = AuthenticateAsync(request, ct);
+                lock (_sessions)
+                {
+                    if (_draining)
+                        Post(new AuthReply(request.Corr, new Rejected("ACL_SHUTTINGDOWN")));
+                    else
+                        _ = AuthenticateAsync(request, ct);
+                }
                 break;
             case SessionOpen open:
                 OpenSession(open, ct);
@@ -503,6 +531,12 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         var route = new FrontSession(open.UserId, actor, sink);
         lock (_sessions)
         {
+            if (_draining)
+            {
+                sink.Stop();
+                Post(new Disconnect(open.SessionId, "ACL_SHUTTINGDOWN"));
+                return;
+            }
             if (!_sessions.TryAdd(open.SessionId, route))
                 throw new HostLinkException(HostLinkError.BadStatus, $"session {open.SessionId} is already open");
             _lifecycle.Enqueue(open.SessionId, open.UserId, () => Task.Run(InitializeAsync));
@@ -566,8 +600,34 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
                 QueueClose(id, route);
             }
         }
-        _sessionQueueBudgets.TryRemove(id, out _);
         Post(new Disconnect(id, reason));
+    }
+
+    internal async Task PrepareShutdownAsync(CancellationToken token)
+    {
+        var closing = new List<ulong>();
+        lock (_sessions)
+        {
+            _draining = true;
+            foreach (var (id, route) in _sessions.ToArray())
+            {
+                route.Sink.Stop();
+                if (_sessions.TryRemove(id, out _))
+                {
+                    route.Actor.Complete();
+                    QueueClose(id, route);
+                    closing.Add(id);
+                }
+            }
+        }
+        foreach (var id in closing)
+        {
+            var frame = HostCodec.Encode(new Disconnect(id, "ACL_SHUTTINGDOWN"));
+            await _outgoing.Writer.WriteAsync(new QueuedFrame(frame, null, null), token);
+        }
+        var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await _outgoing.Writer.WriteAsync(new QueuedFrame([], null, null, flushed), token);
+        await flushed.Task.WaitAsync(token);
     }
 
     /// <summary>Queues a frame for the front.</summary>
@@ -577,9 +637,9 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             return;
         var frame = HostCodec.Encode(message);
         QueueBudget? sessionBudget = null;
-        if (message is Send send && sink is not null)
+        if (message is Send && sink is not null)
         {
-            sessionBudget = _sessionQueueBudgets.GetOrAdd(send.SessionId, _ => new QueueBudget());
+            sessionBudget = sink.Budget;
             if (!sessionBudget.TryReserve(frame.Length, _options.MaxQueuedOutboundPacketsPerSession, _options.MaxQueuedOutboundBytesPerSession))
             {
                 sink.Disconnect("OutgoingOverloaded");
@@ -590,7 +650,10 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         if (!_connectionQueueBudget.TryReserve(frame.Length, _options.MaxQueuedOutboundPacketsPerConnection, _options.MaxQueuedOutboundBytesPerConnection))
         {
             sessionBudget?.Release(frame.Length);
-            sink?.Disconnect("OutgoingOverloaded");
+            if (sink is not null)
+                sink.Disconnect("OutgoingOverloaded");
+            else if (message is Disconnect)
+                _stop.Cancel();
             return;
         }
 
@@ -598,11 +661,14 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         {
             sessionBudget?.Release(frame.Length);
             _connectionQueueBudget.Release(frame.Length);
-            sink?.Disconnect("OutgoingOverloaded");
+            if (sink is not null)
+                sink.Disconnect("OutgoingOverloaded");
+            else if (message is Disconnect)
+                _stop.Cancel();
         }
     }
 
-    private sealed record QueuedFrame(byte[] Bytes, QueueBudget? SessionBudget, QueueBudget ConnectionBudget);
+    private sealed record QueuedFrame(byte[] Bytes, QueueBudget? SessionBudget, QueueBudget? ConnectionBudget, TaskCompletionSource? Flushed = null);
 
     private sealed class QueueBudget
     {
@@ -646,6 +712,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
     private sealed class LinkSink(FrontConnection connection, ulong sessionId) : IPacketSink
     {
         private volatile bool _stopped;
+        public QueueBudget Budget { get; } = new();
         public bool Stopped => _stopped;
 
         public void Stop() => _stopped = true;
@@ -718,8 +785,19 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             while (reader.TryRead(out var queued))
             {
                 var frame = queued.Bytes;
+                if (queued.Flushed is { } flushed)
+                {
+                    if (used > 0)
+                    {
+                        await _stream.WriteAsync(buffer.AsMemory(0, used), ct);
+                        used = 0;
+                    }
+                    await _stream.FlushAsync(ct);
+                    flushed.TrySetResult();
+                    continue;
+                }
                 queued.SessionBudget?.Release(frame.Length);
-                queued.ConnectionBudget.Release(frame.Length);
+                queued.ConnectionBudget?.Release(frame.Length);
                 if (used > 0 && used + frame.Length > buffer.Length)
                 {
                     await _stream.WriteAsync(buffer.AsMemory(0, used), ct);

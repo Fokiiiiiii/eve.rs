@@ -105,6 +105,48 @@ public class LoyaltyPointsServiceTests
             .Select(row => (((PyInt)row.Items[0]).Value, ((PyInt)row.Items[1]).Value)));
     }
 
+    [Fact]
+    public async Task Brand_manager_balance_read_is_scoped_to_evermarks_and_current_membership()
+    {
+        await using var source = NpgsqlDataSource.Create("Host=localhost;Database=unused");
+        var store = new LoyaltyPointStore(source);
+        const long evermarkIssuer = 1_000_419;
+        var member = true;
+        var service = new LoyaltyPointsService(store,
+            (_, _) => Task.FromResult<long?>(member ? CorporationId : null),
+            readBalances: (_, _) => Task.FromResult<IReadOnlyList<LoyaltyPointBalance>>(
+                [new(evermarkIssuer, 700), new(IssuerId, 880)]),
+            isDirector: (_, _, _) => ValueTask.FromResult(false),
+            isBrandManager: (character, corporation, _) => ValueTask.FromResult(character == PilotId && corporation == CorporationId));
+        var session = Pilot(new Sink(), corporation: CorporationId + 1);
+        var row = Assert.Single(Lines(await service.CallAsync(Call("GetAllMyCorporationWalletLPBalances", session))));
+        Assert.Equal((evermarkIssuer, 700L), (((PyInt)row.Items[0]).Value, ((PyInt)row.Items[1]).Value));
+        member = false;
+        Assert.Empty(Lines(await service.CallAsync(Call("GetAllMyCorporationWalletLPBalances", session))));
+    }
+
+    [LpPgFact]
+    public async Task Brand_manager_sees_only_the_current_corporations_evermarks()
+    {
+        await using var db = new Db();
+        var store = await db.StoreAsync();
+        const long evermarkIssuer = 1_000_419;
+        await store.ApplyAndCommitAsync(new LoyaltyHolder(LoyaltyHolderKind.Corporation, CorporationId), evermarkIssuer, 700, "grant", "brand-evermarks");
+        await store.ApplyAndCommitAsync(new LoyaltyHolder(LoyaltyHolderKind.Corporation, CorporationId), IssuerId, 880, "grant", "brand-other-lp");
+        var permitted = true;
+        var service = new LoyaltyPointsService(store,
+            (_, _) => Task.FromResult<long?>(CorporationId),
+            isDirector: (_, _, _) => ValueTask.FromResult(false),
+            isBrandManager: (character, corporation, _) => ValueTask.FromResult(permitted && character == PilotId && corporation == CorporationId));
+        var session = Pilot(new Sink(), corporation: CorporationId + 1);
+
+        var rows = Lines(await service.CallAsync(Call("GetAllMyCorporationWalletLPBalances", session)));
+        var row = Assert.Single(rows);
+        Assert.Equal((evermarkIssuer, 700L), (((PyInt)row.Items[0]).Value, ((PyInt)row.Items[1]).Value));
+        permitted = false;
+        Assert.Empty(Lines(await service.CallAsync(Call("GetAllMyCorporationWalletLPBalances", session))));
+    }
+
     [LpPgFact]
     public async Task A_non_director_receives_no_corporation_loyalty_balance()
     {

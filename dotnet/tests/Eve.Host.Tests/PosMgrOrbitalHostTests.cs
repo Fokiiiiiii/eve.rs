@@ -174,15 +174,6 @@ public partial class HostServerTests
                 return Result(MarshalCodec.Decode(reply.Payload)) ?? PyNone.Instance;
             }
 
-            async Task AssertUpgradeMaterialsRefused(uint callId)
-            {
-                var reply = await OrbitalResponse(callId, "OnlineOrbital");
-                Assert.Equal(MachoMessage.ErrorResponse, Assert.IsType<MachoPacket>(MachoPacket.Decode(MarshalCodec.Decode(reply.Payload))).Type);
-                var wire = Encoding.UTF8.GetString(reply.Payload.Span);
-                Assert.Contains("CustomNotify", wire);
-                Assert.Contains("required construction materials", wire);
-            }
-
             var anchorResults = await Task.WhenAll(AnchorOn(front, open, 1), AnchorOn(concurrentFront, concurrentOpen, 1));
             Assert.All(anchorResults, result => Assert.IsType<PyNone>(result));
             Assert.Equal(-6, await OrbitalStateAsync(source, planetSchema, itemId));
@@ -196,7 +187,7 @@ public partial class HostServerTests
             Assert.Equal(1, await scheduler.RunDueAsync());
             Assert.Equal(-4, await OrbitalStateAsync(source, planetSchema, itemId));
 
-            await AssertUpgradeMaterialsRefused(2);
+            Assert.IsType<PyNone>(await OrbitalCall(2, "OnlineOrbital"));
             Assert.Equal(-4, await OrbitalStateAsync(source, planetSchema, itemId));
             foreach (var materialId in materialIds) Assert.NotNull(await items.GetAsync(materialId));
 

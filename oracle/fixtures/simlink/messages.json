@@ -4,15 +4,15 @@
   {
    "name": "hello",
    "kind": "Hello",
-   "version": 132,
-   "hex": "03000000018400"
+   "version": 133,
+   "hex": "03000000018500"
   },
   {
    "name": "hello ack",
    "kind": "HelloAck",
-   "version": 132,
+   "version": 133,
    "pollHz": 4,
-   "hex": "0700000002840004000000"
+   "hex": "0700000002850004000000"
   },
   {
    "name": "module reactivation refusal",
@@ -1158,6 +1158,30 @@
    "hex": "15000000c181ba953e000000000ec4c9010000000000000000"
   },
   {
+   "name": "sentry shot requests a persisted round",
+   "kind": "SentryShotRequest",
+   "requestId": "16",
+   "batteryId": "21",
+   "solarSystemId": 30000001,
+   "towerId": "45",
+   "hex": "1d000000ac1000000000000000150000000000000081c3c9012d00000000000000"
+  },
+  {
+   "name": "sentry shot carries the authorised damage components",
+   "kind": "SentryShotAuthorization",
+   "requestId": "16",
+   "batteryId": "21",
+   "solarSystemId": 30000001,
+   "chargeTypeId": 230,
+   "damageComponents": [
+    10.0,
+    20.0,
+    30.0,
+    40.0
+   ],
+   "hex": "39000000ad1000000000000000150000000000000081c3c901e6000000000000000000244000000000000034400000000000003e400000000000004440"
+  },
+  {
    "name": "a pilot's facts toward a tower's sentry policy (protocol 106)",
    "kind": "SentryPilot",
    "towerId": "1050000099",
@@ -1736,6 +1760,13 @@
    "sessionId": "7",
    "why": 5,
    "hex": "0a00000004070000000000000005"
+  },
+  {
+   "name": "leave stored in a maintenance bay",
+   "kind": "Leave",
+   "sessionId": "7",
+   "why": 6,
+   "hex": "0a00000004070000000000000006"
   },
   {
    "name": "bind",

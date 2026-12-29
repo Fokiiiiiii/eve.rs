@@ -29,7 +29,8 @@ public sealed class TetherAuthority(
     private const int RadiusAttribute = 162;
     private const int TetherRangeAttribute = 2268;
     private const string RestrictionsTable = "structureTetherRestrictions";
-    private readonly ConcurrentDictionary<long, TetherGeometry> _geometry = new();
+    private readonly ConcurrentDictionary<int, TetherGeometry> _geometry = new();
+    internal int GeometryTypeCount => _geometry.Count;
 
     public async Task<IReadOnlyList<SimTetherCandidate>> ReadTetherCandidatesAsync(ClientSession session, CancellationToken token)
     {
@@ -62,7 +63,7 @@ public sealed class TetherAuthority(
             if (FwEnemy(await corporationFaction(record.OwnerCorporationId, token) ?? 0, occupier)
                 || !await dockingAllowed(characterId, record.Snapshot.StructureId, token))
                 continue;
-            _geometry[record.Snapshot.StructureId] = new TetherGeometry(radius, range);
+            _geometry[record.TypeId] = new TetherGeometry(radius, range);
             candidates.Add(new SimTetherCandidate(record.Snapshot.StructureId, range));
         }
         return candidates;
@@ -70,14 +71,14 @@ public sealed class TetherAuthority(
 
     public async Task<TetherGeometry?> ReadTetherGeometryAsync(long structureId, CancellationToken token)
     {
-        if (_geometry.TryGetValue(structureId, out var geometry)) return geometry;
         if (await structures.GetAsync(structureId, token) is not { } record) return null;
+        if (_geometry.TryGetValue(record.TypeId, out var geometry)) return geometry;
         await statics.EnsureTypesAsync([record.TypeId], token);
         if (statics.Type(record.TypeId) is not { } type
             || !type.Attributes.TryGetValue(TetherRangeAttribute, out var range) || !double.IsFinite(range) || range <= 0
             || !type.Attributes.TryGetValue(RadiusAttribute, out var radius) || !double.IsFinite(radius) || radius <= 0)
             return null;
-        return _geometry[structureId] = new TetherGeometry(radius, range);
+        return _geometry[record.TypeId] = new TetherGeometry(radius, range);
     }
 
     public async Task<long> ReadTetherBlockUntilAsync(long characterId, CancellationToken token)

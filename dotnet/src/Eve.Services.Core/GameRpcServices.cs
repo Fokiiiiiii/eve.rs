@@ -396,7 +396,9 @@ public sealed partial class ContractProxyService(
             ?? call.Session.GetInt("corpaccountkey")
             ?? call.Session.GetInt("accountKey")
             ?? CorporationWalletBase;
-        if (walletKeyValue is < 1000 or > 1006)
+        if (walletKeyValue is < 1000 or > 1006 || bidForCorporation &&
+            (canTakeCorporateWalletDivision is null ||
+             !await canTakeCorporateWalletDivision(characterId, corporationId, (int)walletKeyValue, call.Cancellation)))
             throw MachoErrors.ThrowUserError("ConNotContractManager");
         try
         {
@@ -439,6 +441,18 @@ public sealed partial class ContractProxyService(
                 ?? call.Session.GetInt("accountKey")
                 ?? CorporationWalletBase;
             if (walletKeyValue is < 1000 or > 1006)
+                throw MachoErrors.ThrowUserError("ConNotContractManager");
+            var terms = acceptForCorporation && readModel is not null
+                ? await readModel.GetContractAsync(contractId, call.Cancellation)
+                : null;
+            var mayDebit = terms is null || (terms.Contract.Type switch
+            {
+                1 => terms.Contract.Price > 0,
+                3 => terms.Contract.Collateral > 0,
+                _ => true,
+            });
+            if (acceptForCorporation && mayDebit && (canTakeCorporateWalletDivision is null ||
+                !await canTakeCorporateWalletDivision(characterId, corporationId, (int)walletKeyValue, call.Cancellation)))
                 throw MachoErrors.ThrowUserError("ConNotContractManager");
             var acceptorWalletKey = (int)walletKeyValue;
             var currentStationId = call.Session.GetInt("stationid") ?? call.Session.GetInt("stationid2") ?? 0;

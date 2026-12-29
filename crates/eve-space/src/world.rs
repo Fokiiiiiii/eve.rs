@@ -102,7 +102,8 @@ pub enum Detail {
         /// The gate's rotation as the slim item carries it (yaw, pitch, roll).
         facing: Option<[f64; 3]>,
         /// The way the gate faces: the unit vector from its system to the one it leads to (what ships that jump appear in front of).
-        heading: Option<Vec3>,
+        /// Stored out of line so every body without a heading does not carry its full size.
+        heading: Option<Box<Vec3>>,
     },
     /// A wormhole end: its client-visible slim state and the far end it leads to (system, body ID, class, position and radius), plus its ship mass limit.
     Wormhole {
@@ -523,7 +524,7 @@ impl WorldIndex {
                         .is_some_and(|d| security::hazardous_transition(info.security, d.security)),
                     facing: destination_info
                         .and_then(|d| crate::geo::stargate_facing(info.position, d.position)),
-                    heading: destination_info.and_then(|d| heading(info.position, d.position)),
+                    heading: destination_info.and_then(|d| heading(info.position, d.position)).map(Box::new),
                 },
             });
         })?;
@@ -605,9 +606,9 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn static_body_layout_does_not_retain_inline_structure_status() {
-        // A static body previously occupied 264 bytes even when it had no structure state.
-        assert!(std::mem::size_of::<Body>() <= 232);
+    fn static_body_layout_does_not_retain_large_inline_detail_payloads() {
+        // A static body previously occupied 264 bytes even when it had no structure state or gate heading.
+        assert!(std::mem::size_of::<Body>() <= 208);
     }
 
     #[test]

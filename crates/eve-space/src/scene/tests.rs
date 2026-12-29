@@ -2725,7 +2725,7 @@ fn gate(id: i64, position: Vec3, radius: f64, to: (i32, i64), facing: Option<[f6
             destination_faction: None,
             hazardous: false,
             facing,
-            heading: facing.map(|_| Vec3::new(0.0, 0.0, -1.0)),
+            heading: facing.map(|_| Box::new(Vec3::new(0.0, 0.0, -1.0))),
         },
     }
 }

@@ -59,7 +59,7 @@ fn unit(v: Vec3, otherwise: Vec3) -> Vec3 {
 /// the star for a gate whose destination is not known.
 pub fn forward(gate: &Body) -> Vec3 {
     if let Detail::Stargate { heading: Some(heading), .. } = &gate.detail {
-        return unit(*heading, Vec3::new(1.0, 0.0, 0.0));
+        return unit(**heading, Vec3::new(1.0, 0.0, 0.0));
     }
     unit(gate.position, Vec3::new(1.0, 0.0, 0.0))
 }
@@ -162,7 +162,7 @@ mod tests {
                 destination_faction: None,
                 hazardous: false,
                 facing: Some([90.0, 0.0, 0.0]),
-                heading: Some(Vec3::new(0.6, 0.0, 0.8)),
+                heading: Some(Box::new(Vec3::new(0.6, 0.0, 0.8))),
             },
         }
     }
@@ -180,7 +180,7 @@ mod tests {
         let facing = |heading: Option<Vec3>| {
             let mut gate = gate();
             let Detail::Stargate { heading: slot, .. } = &mut gate.detail else { unreachable!() };
-            *slot = heading;
+            *slot = heading.map(Box::new);
             forward(&gate)
         };
         assert!(close(facing(Some(Vec3::new(0.0, 0.6, 0.8))), Vec3::new(0.0, 0.6, 0.8)));
@@ -190,6 +190,16 @@ mod tests {
         );
         let expected = unit(gate().position, Vec3::new(1.0, 0.0, 0.0));
         assert!(close(facing(None), expected), "no destination: the way out from the star");
+    }
+
+    #[test]
+    fn a_cloned_gate_retains_its_own_heading() {
+        let original = gate();
+        let mut changed = original.clone();
+        let Detail::Stargate { heading, .. } = &mut changed.detail else { unreachable!() };
+        **heading.as_mut().unwrap() = Vec3::new(0.0, 0.0, -1.0);
+        assert!(close(forward(&original), Vec3::new(0.6, 0.0, 0.8)));
+        assert!(close(forward(&changed), Vec3::new(0.0, 0.0, -1.0)));
     }
 
     #[test]

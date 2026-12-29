@@ -514,6 +514,50 @@ fn the_bubble_is_told_when_the_protection_of_a_ship_ends_by_time_or_by_the_pilot
 }
 
 #[test]
+fn protection_keeps_only_active_ids_and_preserves_end_order_and_completion() {
+    let (mut scene, rat) = scene_with_a_rat();
+    with_world(&mut scene, LATER, |world, brains| {
+        for session in [PLAYER, rat] {
+            let ship_id = world.scene.pilots[&session].ship.spec.ship_id;
+            world.scene.pilots.get_mut(&session).unwrap().protected_until = LATER + SECOND;
+            let subject = Subject::Bubble(world.ball(ship_id).unwrap().new_bubble_id);
+            if brains.shared.events.subscribers_of(subject, message::INVULNERABILITY_CANCELED).is_empty() {
+                brains.shared.events.subscribe(subject, message::INVULNERABILITY_CANCELED, WATCHER);
+            }
+        }
+        world.tell_what_happened(&mut brains.shared);
+        assert_eq!(
+            world.state.protected,
+            [PLAYER_SHIP, RAT_SHIP].into_iter().collect::<std::collections::BTreeSet<_>>()
+        );
+        assert!(heard(brains).is_empty());
+
+        world.scene.pilots.get_mut(&PLAYER).unwrap().protected_until = 0;
+        world.scene.pilots.get_mut(&rat).unwrap().protected_until = LATER;
+        let expected: Vec<_> = world
+            .scene
+            .pilots
+            .values()
+            .filter(|pilot| matches!(pilot.ship.spec.ship_id, PLAYER_SHIP | RAT_SHIP))
+            .map(|pilot| {
+                vec![Value::Int(pilot.ship.spec.ship_id), Value::Bool(pilot.protected_until != 0), Value::None]
+            })
+            .collect();
+        world.tell_what_happened(&mut brains.shared);
+        assert_eq!(heard(brains), expected);
+        assert!(world.state.protected.is_empty());
+        world.tell_what_happened(&mut brains.shared);
+        assert!(heard(brains).is_empty());
+
+        // An absent ship's previous protection is forgotten without ending it.
+        world.state.protected.insert(i64::MIN);
+        world.tell_what_happened(&mut brains.shared);
+        assert!(world.state.protected.is_empty());
+        assert!(heard(brains).is_empty());
+    });
+}
+
+#[test]
 fn an_npcs_weapon_is_a_module_that_is_its_ship_and_the_ships_type_has_the_effect() {
     let (mut scene, _) = scene_with_a_rat();
     with_world(&mut scene, LATER, |world, _| {

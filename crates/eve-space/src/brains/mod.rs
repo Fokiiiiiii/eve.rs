@@ -79,7 +79,7 @@ impl WorldState {
             groups: BTreeMap::new(),
             sensors: BTreeMap::new(),
             locks_seen: BTreeMap::new(),
-            protected: BTreeMap::new(),
+            protected: BTreeSet::new(),
         }
     }
 
@@ -110,8 +110,8 @@ pub(crate) struct WorldState {
     pub(crate) sensors: BTreeMap<i64, Sensor>,
     /// What each NPC had locked when the trees were last told (the locks that came or went since are told to them).
     pub(crate) locks_seen: BTreeMap<i64, Vec<i64>>,
-    /// Which ships were under their undock protection when the trees were last told (the end of it is told to the bubble).
-    pub(crate) protected: BTreeMap<i64, bool>,
+    /// Ships that were still under undock protection when the trees were last told.
+    pub(crate) protected: BTreeSet<i64>,
 }
 
 /// A proximity sensor component: an item that sees the ships within a range.

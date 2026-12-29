@@ -2,7 +2,7 @@
 //! the rest is answered from the scene, and what it orders is done to the scene's ships. Each trait is answered as far as the scene has the thing
 //! (`ballpark.rs`); what it has not is left at the trait's default, the answer of a world with nothing of the kind.
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use eve_behaviors::env::{Entities, Inventory, InventoryItem, Logging, Random, Spawning, Universe};
 use eve_behaviors::events::{Subject, message};
@@ -91,15 +91,19 @@ impl<'a> SceneWorld<'a> {
     /// `isCompleted` when it ran its course, not when the pilot gave it up by flying the ship.
     fn tell_protection(&mut self, shared: &mut Shared) {
         let mut ended = Vec::new();
-        let mut now_protected = BTreeMap::new();
+        let mut now_protected = BTreeSet::new();
         for pilot in self.scene.pilots.values() {
             let ship_id = pilot.ship.spec.ship_id;
-            let protected = pilot.protected_until > self.now;
-            if !protected && self.state.protected.get(&ship_id) == Some(&true) {
-                let position = pilot.ship.position;
-                ended.push((ship_id, [position.x, position.y, position.z], pilot.protected_until != 0));
+            if pilot.protected_until > self.now {
+                now_protected.insert(ship_id);
+            } else {
+                if self.state.protected.contains(&ship_id) {
+                    let position = pilot.ship.position;
+                    ended.push((ship_id, [position.x, position.y, position.z], pilot.protected_until != 0));
+                }
+                // Preserve the last occurrence if a repeated ship ID is encountered.
+                now_protected.remove(&ship_id);
             }
-            now_protected.insert(ship_id, protected);
         }
         self.state.protected = now_protected;
         for (ship_id, position, completed) in ended {

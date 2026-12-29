@@ -66,11 +66,6 @@ pub fn destiny_update(actions: impl IntoIterator<Item = Value>, wait: bool) -> V
     vec![list(actions), Value::Bool(wait)]
 }
 
-/// The ship's slim item as a plain dictionary (what `AddBalls2` carries).
-fn ship_dict(ship: &Ship) -> Value {
-    Value::Dict(slim::ship_entries(ship).into_iter().map(|(k, v)| (word(k), v)).collect())
-}
-
 /// `AddBalls2` for the ship alone: the buffer with its ball, and the slim item with the damage state.
 pub fn add_ship(stamp: u32, ship: &Ship, now: i64) -> Result<Value, BallError> {
     add_ships(stamp, &[ship], now)
@@ -80,7 +75,7 @@ pub fn add_ship(stamp: u32, ship: &Ship, now: i64) -> Result<Value, BallError> {
 pub fn add_ships(stamp: u32, ships: &[&Ship], now: i64) -> Result<Value, BallError> {
     let buffer = state_buffer(ADD_BALLS, stamp, ships.iter().map(|ship| ship.ball()))?;
     let extras =
-        ships.iter().map(|ship| tuple([ship_dict(ship), damage_state(&ship.health.state_at(now), now)]));
+        ships.iter().map(|ship| tuple([slim::ship_dict(ship), damage_state(&ship.health.state_at(now), now)]));
     Ok(action(stamp, "AddBalls2", [tuple([buffer, list(extras)])]))
 }
 
@@ -310,14 +305,12 @@ pub fn slim_asteroid_change(stamp: u32, asteroid: &crate::wreck::Asteroid) -> Va
 
 /// `OnSlimItemChange` for a ship: its slim item is told again, as an object, to whoever has the ship in view (a pilot whose security status changed, for one).
 pub fn ship_slim_item_change(stamp: u32, ship: &Ship) -> Value {
-    action(stamp, "OnSlimItemChange", [id(ship.spec.ship_id), slim_object(slim::ship_entries(ship))])
+    action(stamp, "OnSlimItemChange", [id(ship.spec.ship_id), slim::ship_object(ship)])
 }
 
 /// `OnSlimItemChange` for a ship with `extra` entries added to its slim item (the damage over time it takes, `dotHpPercentageApplied`).
 pub fn ship_slim_item_change_with(stamp: u32, ship: &Ship, extra: Vec<(&'static str, Value)>) -> Value {
-    let mut entries = slim::ship_entries(ship);
-    entries.extend(extra);
-    action(stamp, "OnSlimItemChange", [id(ship.spec.ship_id), slim_object(entries)])
+    action(stamp, "OnSlimItemChange", [id(ship.spec.ship_id), slim::ship_object_with(ship, extra)])
 }
 
 /// The effect the client plays where a pilot jettisons cargo (`effects.Jettison`, played on the can: it has no module, target or charge).
@@ -509,7 +502,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
 
     let mut slims: Vec<Value> =
         system.bodies.iter().map(|b| slim::body_object(system, b)).collect();
-    slims.extend(ships.iter().map(|ship| slim_object(slim::ship_entries(ship))));
+    slims.extend(ships.iter().map(|ship| slim::ship_object(ship)));
     slims.extend(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())));
     slims.extend(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())));
 

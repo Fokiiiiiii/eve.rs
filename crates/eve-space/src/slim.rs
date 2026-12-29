@@ -312,40 +312,65 @@ fn moon_chunk_fields(body: &Body, entries: &mut Entries) {
 }
 
 pub fn ship_entries(ship: &Ship) -> Entries {
+    ship_entries_keyed(ship, 0)
+}
+
+pub(crate) fn ship_dict(ship: &Ship) -> Value {
+    Value::Dict(ship_entries_keyed(ship, 0))
+}
+
+pub(crate) fn ship_object(ship: &Ship) -> Value {
+    Value::Object { name: Box::new(word("foo.SlimItem")), args: Box::new(ship_dict(ship)) }
+}
+
+pub(crate) fn ship_object_with(ship: &Ship, extra: Vec<(&'static str, Value)>) -> Value {
+    let mut entries = ship_entries_keyed(ship, extra.len());
+    entries.extend(extra.into_iter().map(|(key, value)| (word(key), value)));
+    Value::Object { name: Box::new(word("foo.SlimItem")), args: Box::new(Value::Dict(entries)) }
+}
+
+fn ship_entries_keyed<K: From<&'static str>>(ship: &Ship, trailing: usize) -> Vec<(K, Value)> {
+    let extra = usize::from(ship.turbo_shield.is_some()) + trailing;
     let mut entries = match &ship.npc {
-        Some(NpcIdentity { drone: Some(link), .. }) => drone_entries(&ship.spec, link),
-        Some(npc) if !npc.hull => npc_ship_entries(&ship.spec, npc, ship.direction),
-        _ => pilot_ship_entries(ship),
+        Some(NpcIdentity { drone: Some(link), .. }) => drone_entries(&ship.spec, link, extra),
+        Some(npc) if !npc.hull => npc_ship_entries(&ship.spec, npc, ship.direction, extra),
+        _ => pilot_ship_entries(ship, extra),
     };
     if let Some(shield) = ship.turbo_shield {
-        entries.push(("component_turboshield", int(shield.mode())));
+        entries.push(("component_turboshield".into(), int(shield.mode())));
     }
     entries
 }
 
 /// The entries of the slim item of a drone, in the order the reference gives them (`oracle/fixtures/scenarios/drone_flight.json`): its type's name, the graphic and what it is doing.
-fn drone_entries(spec: &ShipSpec, link: &DroneLink) -> Entries {
-    let mut entries = vec![
-        ("itemID", id(spec.ship_id)),
-        ("typeID", int(i64::from(spec.type_id))),
-        ("ownerID", int(spec.owner_id)),
-        ("name", crate::wire::slim_name(spec.name.clone())),
-        ("groupID", int(i64::from(spec.group_id))),
-        ("categoryID", int(i64::from(spec.category_id))),
-        ("graphicID", int(i64::from(link.graphic_id))),
-        ("corpID", int(i64::from(spec.corporation_id))),
-        ("allianceID", int(i64::from(spec.alliance_id))),
-        ("warFactionID", int(i64::from(spec.war_faction_id))),
-        ("activityState", int(i64::from(link.activity))),
-    ];
+fn drone_entries<K: From<&'static str>>(spec: &ShipSpec, link: &DroneLink, extra: usize) -> Vec<(K, Value)> {
+    let mut entries = Vec::with_capacity(11 + usize::from(link.squadron.is_some()) + extra);
+    entries.extend([
+        ("itemID".into(), id(spec.ship_id)),
+        ("typeID".into(), int(i64::from(spec.type_id))),
+        ("ownerID".into(), int(spec.owner_id)),
+        ("name".into(), crate::wire::slim_name(spec.name.clone())),
+        ("groupID".into(), int(i64::from(spec.group_id))),
+        ("categoryID".into(), int(i64::from(spec.category_id))),
+        ("graphicID".into(), int(i64::from(link.graphic_id))),
+        ("corpID".into(), int(i64::from(spec.corporation_id))),
+        ("allianceID".into(), int(i64::from(spec.alliance_id))),
+        ("warFactionID".into(), int(i64::from(spec.war_faction_id))),
+        ("activityState".into(), int(i64::from(link.activity))),
+    ]);
     if let Some(squadron) = &link.squadron {
-        entries.push(("fighter.squadronSize", int(i64::from(squadron.told_size))));
+        entries.push(("fighter.squadronSize".into(), int(i64::from(squadron.told_size))));
     }
     entries
 }
 
 /// The entries of the slim item of an NPC's ship, in the order the reference gives them (`oracle/fixtures/scenarios/jump.json`).
-fn npc_ship_entries(spec: &ShipSpec, npc: &NpcIdentity, direction: Vec3) -> Entries {
+fn npc_ship_entries<K: From<&'static str>>(
+    spec: &ShipSpec,
+    npc: &NpcIdentity,
+    direction: Vec3,
+    extra: usize,
+) -> Vec<(K, Value)> {
     if spec.group_id == crate::pochven_population::EMPIRE_SENTRY_GROUP_ID
         && npc.hostile_response_threshold == -11
         && npc.friendly_response_threshold == -11
@@ -353,44 +378,48 @@ fn npc_ship_entries(spec: &ShipSpec, npc: &NpcIdentity, direction: Vec3) -> Entr
         let forward = crate::motion::unit(direction).unwrap_or(Vec3::new(1.0, 0.0, 0.0));
         let yaw = forward.x.atan2(forward.z).to_degrees();
         let pitch = -forward.y.clamp(-1.0, 1.0).asin().to_degrees();
-        return vec![
-            ("itemID", id(spec.ship_id)),
-            ("typeID", int(i64::from(spec.type_id))),
-            ("ownerID", id(spec.owner_id)),
-            ("groupID", int(i64::from(spec.group_id))),
-            ("categoryID", int(i64::from(spec.category_id))),
-            ("dunRotation", rotation([yaw, pitch, 0.0])),
-            ("hostile_response_threshold", int(npc.hostile_response_threshold)),
-            ("friendly_response_threshold", int(npc.friendly_response_threshold)),
-        ];
+        let mut entries = Vec::with_capacity(8 + extra);
+        entries.extend([
+            ("itemID".into(), id(spec.ship_id)),
+            ("typeID".into(), int(i64::from(spec.type_id))),
+            ("ownerID".into(), id(spec.owner_id)),
+            ("groupID".into(), int(i64::from(spec.group_id))),
+            ("categoryID".into(), int(i64::from(spec.category_id))),
+            ("dunRotation".into(), rotation([yaw, pitch, 0.0])),
+            ("hostile_response_threshold".into(), int(npc.hostile_response_threshold)),
+            ("friendly_response_threshold".into(), int(npc.friendly_response_threshold)),
+        ]);
+        return entries;
     }
 
     let modules = spec
         .modules
         .iter()
         .map(|m| tuple([id(m.item_id), int(i64::from(m.type_id)), int(i64::from(m.flag))]));
-    vec![
-        ("itemID", id(spec.ship_id)),
-        ("typeID", int(i64::from(spec.type_id))),
-        ("ownerID", id(spec.owner_id)),
-        ("groupID", int(i64::from(spec.group_id))),
-        ("categoryID", int(i64::from(spec.category_id))),
-        ("corpID", id(i64::from(spec.corporation_id))),
-        ("allianceID", optional_id(i64::from(spec.alliance_id))),
-        ("warFactionID", optional_id(i64::from(spec.war_faction_id))),
-        ("charID", id(spec.character_id)),
-        ("kills", int(0)),
-        ("skinMaterialSetID", Value::None),
-        ("modules", list(modules)),
-        ("securityStatus", number(spec.security_status)),
-        ("bounty", int(0)),
-        ("hostile_response_threshold", int(npc.hostile_response_threshold)),
-        ("friendly_response_threshold", int(npc.friendly_response_threshold)),
-    ]
+    let mut entries = Vec::with_capacity(16 + extra);
+    entries.extend([
+        ("itemID".into(), id(spec.ship_id)),
+        ("typeID".into(), int(i64::from(spec.type_id))),
+        ("ownerID".into(), id(spec.owner_id)),
+        ("groupID".into(), int(i64::from(spec.group_id))),
+        ("categoryID".into(), int(i64::from(spec.category_id))),
+        ("corpID".into(), id(i64::from(spec.corporation_id))),
+        ("allianceID".into(), optional_id(i64::from(spec.alliance_id))),
+        ("warFactionID".into(), optional_id(i64::from(spec.war_faction_id))),
+        ("charID".into(), id(spec.character_id)),
+        ("kills".into(), int(0)),
+        ("skinMaterialSetID".into(), Value::None),
+        ("modules".into(), list(modules)),
+        ("securityStatus".into(), number(spec.security_status)),
+        ("bounty".into(), int(0)),
+        ("hostile_response_threshold".into(), int(npc.hostile_response_threshold)),
+        ("friendly_response_threshold".into(), int(npc.friendly_response_threshold)),
+    ]);
+    entries
 }
 
 /// The entries of the slim item of a player's ship.
-fn pilot_ship_entries(ship: &Ship) -> Entries {
+fn pilot_ship_entries<K: From<&'static str>>(ship: &Ship, extra: usize) -> Vec<(K, Value)> {
     let spec = &ship.spec;
     // Reference-spawned NPC hulls keep a numeric charID even when nobody flies them.
     let character_id =
@@ -399,44 +428,50 @@ fn pilot_ship_entries(ship: &Ship) -> Entries {
         .modules
         .iter()
         .map(|m| tuple([id(m.item_id), int(i64::from(m.type_id)), int(i64::from(m.flag))]));
-    vec![
-        ("itemID", id(spec.ship_id)),
-        ("typeID", int(i64::from(spec.type_id))),
-        ("ownerID", id(spec.owner_id)),
-        ("name", crate::wire::slim_name(spec.name.clone())),
-        ("groupID", int(i64::from(spec.group_id))),
-        ("categoryID", int(i64::from(spec.category_id))),
-        ("corpID", id(i64::from(spec.corporation_id))),
-        ("allianceID", optional_id(i64::from(spec.alliance_id))),
-        ("warFactionID", optional_id(i64::from(spec.war_faction_id))),
-        ("charID", character_id),
-        ("kills", int(ship.kills)),
-        ("skinMaterialSetID", Value::None),
-        ("modules", list(modules)),
-        ("securityStatus", number(spec.security_status)),
-        ("bounty", int(0)),
-    ]
-    .into_iter()
-    .chain((!spec.compression_facilities.is_empty()).then(|| {
+    let extra = extra
+        + usize::from(!spec.compression_facilities.is_empty())
+        + usize::from(ship.logos.is_some())
+        + usize::from(spec.stance.is_some());
+    let mut entries = Vec::with_capacity(15 + extra);
+    entries.extend([
+        ("itemID".into(), id(spec.ship_id)),
+        ("typeID".into(), int(i64::from(spec.type_id))),
+        ("ownerID".into(), id(spec.owner_id)),
+        ("name".into(), crate::wire::slim_name(spec.name.clone())),
+        ("groupID".into(), int(i64::from(spec.group_id))),
+        ("categoryID".into(), int(i64::from(spec.category_id))),
+        ("corpID".into(), id(i64::from(spec.corporation_id))),
+        ("allianceID".into(), optional_id(i64::from(spec.alliance_id))),
+        ("warFactionID".into(), optional_id(i64::from(spec.war_faction_id))),
+        ("charID".into(), character_id),
+        ("kills".into(), int(ship.kills)),
+        ("skinMaterialSetID".into(), Value::None),
+        ("modules".into(), list(modules)),
+        ("securityStatus".into(), number(spec.security_status)),
+        ("bounty".into(), int(0)),
+    ]);
+    if !spec.compression_facilities.is_empty() {
         let facilities = spec
             .compression_facilities
             .iter()
             .map(|&(type_list, range)| (int(i64::from(type_list)), int(i64::from(range))));
-        ("compression_facility_typelists", Value::Dict(facilities.collect()))
-    }))
-    .chain(ship.logos.as_ref().map(|logos| ("cosmeticsItems", list(logos.iter().copied().map(int)))))
-    .chain(spec.stance.map(|stance| {
+        entries.push(("compression_facility_typelists".into(), Value::Dict(facilities.collect())));
+    }
+    if let Some(logos) = &ship.logos {
+        entries.push(("cosmeticsItems".into(), list(logos.iter().copied().map(int))));
+    }
+    if let Some(stance) = spec.stance {
         // the stance a ship has, as the client reads it: (old stance, when it switched as a FILETIME, new stance); a ship with none has no field
-        (
-            "shipStance",
+        entries.push((
+            "shipStance".into(),
             tuple([
                 int(i64::from(stance.old_stance)),
                 filetime(stance.switched_at),
                 int(i64::from(stance.stance)),
             ]),
-        )
-    }))
-    .collect()
+        ));
+    }
+    entries
 }
 
 /// The system's own item, a row of the client's item table (`solItem` of a `SetState`).
@@ -584,6 +619,62 @@ mod tests {
         assert_eq!(rotation[0], int(-90));
         assert!(matches!(&rotation[1], Value::Real(pitch) if (*pitch + 45.0).abs() < 1e-8));
         assert_eq!(rotation[2], int(0));
+    }
+
+    #[test]
+    fn direct_ship_wire_entries_match_named_entries_for_each_ship_kind() {
+        use crate::ship::{CompanionKind, ShipStance, Squadron, TurboShield};
+
+        let hull = ship_of(NpcIdentity { hull: true, ..NpcIdentity::default() });
+        let mut player = hull.clone();
+        player.npc = None;
+        player.spec.compression_facilities = vec![(7, 10_000)];
+        player.logos = Some(vec![11, 13]);
+        player.spec.stance = Some(ShipStance { old_stance: 1, switched_at: 100_000, stance: 2 });
+        player.turbo_shield = Some(TurboShield::Resistive);
+
+        let npc = ship_of(NpcIdentity::default());
+        let mut sentry = ship_of(NpcIdentity {
+            hostile_response_threshold: -11,
+            friendly_response_threshold: -11,
+            ..NpcIdentity::default()
+        });
+        sentry.spec.group_id = crate::pochven_population::EMPIRE_SENTRY_GROUP_ID;
+
+        let mut companions = Vec::new();
+        for (kind, squadron) in [
+            (CompanionKind::Drone, None),
+            (CompanionKind::Fighter, Some(Squadron { members_max: 5, told_size: 4 })),
+        ] {
+            companions.push(ship_of(NpcIdentity {
+                drone: Some(DroneLink {
+                    controller: 1,
+                    owner_character_id: 2,
+                    launched_from_ship_id: 3,
+                    controller_ship_id: 3,
+                    graphic_id: 7,
+                    orbit_distance: 100.0,
+                    cruise_fraction: 0.5,
+                    activity: 1,
+                    kind,
+                    squadron,
+                }),
+                ..NpcIdentity::default()
+            }));
+        }
+        for ship in [hull, player, npc, sentry].into_iter().chain(companions) {
+            let expected = crate::wire::slim_object(ship_entries(&ship));
+            let actual = ship_object(&ship);
+            assert_eq!(actual, expected);
+            assert_eq!(eve_marshal::encode(&actual).unwrap(), eve_marshal::encode(&expected).unwrap());
+            assert_eq!(ship_dict(&ship), crate::wire::dict(ship_entries(&ship)));
+            let extra = vec![("dotHpPercentageApplied", real(0.25)), ("name", word("override"))];
+            let mut named = ship_entries(&ship);
+            named.extend(extra.clone());
+            let expected = crate::wire::slim_object(named);
+            let actual = ship_object_with(&ship, extra);
+            assert_eq!(eve_marshal::encode(&actual).unwrap(), eve_marshal::encode(&expected).unwrap());
+        }
     }
 
     #[test]

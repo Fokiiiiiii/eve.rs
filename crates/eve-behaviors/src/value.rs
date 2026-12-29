@@ -135,11 +135,38 @@ impl Value {
         Value::Set(out)
     }
 
+    /// Find the first entry Python-equal to an integer key, with the same
+    /// numeric coercions as py_cmp and no per-entry dynamic key dispatch.
+    fn int_key_position<'a>(mut entries: impl Iterator<Item = &'a Value>, id: i64) -> Option<usize> {
+        let float_id = id as f64;
+        entries.position(|entry| match entry {
+            Value::Int(other) => *other == id,
+            Value::Bool(other) => i64::from(*other) == id,
+            // py_cmp treats an unordered numeric comparison as Equal.
+            Value::Float(other) => *other == float_id || other.is_nan(),
+            _ => false,
+        })
+    }
+
+    fn key_contains<'a>(mut entries: impl Iterator<Item = &'a Value>, key: &Value) -> bool {
+        match key {
+            Value::Int(id) => Self::int_key_position(entries, *id).is_some(),
+            _ => entries.any(|entry| entry.py_eq(key)),
+        }
+    }
+
+    fn key_position<'a>(mut entries: impl Iterator<Item = &'a Value>, key: &Value) -> Option<usize> {
+        match key {
+            Value::Int(id) => Self::int_key_position(entries, *id),
+            _ => entries.position(|entry| entry.py_eq(key)),
+        }
+    }
+
     /// `entry in self` for a set, list, tuple or the keys of a dict.
     pub fn contains(&self, entry: &Value) -> bool {
         match self {
-            Value::Tuple(v) | Value::List(v) | Value::Set(v) => v.iter().any(|x| x.py_eq(entry)),
-            Value::Dict(d) => d.iter().any(|(k, _)| k.py_eq(entry)),
+            Value::Tuple(v) | Value::List(v) | Value::Set(v) => Self::key_contains(v.iter(), entry),
+            Value::Dict(d) => Self::key_contains(d.iter().map(|(key, _)| key), entry),
             _ => false,
         }
     }
@@ -147,7 +174,7 @@ impl Value {
     /// `set.add(entry)`; false when it was there.
     pub fn set_add(&mut self, entry: Value) -> bool {
         match self {
-            Value::Set(v) if !v.iter().any(|x| x.py_eq(&entry)) => {
+            Value::Set(v) if !Self::key_contains(v.iter(), &entry) => {
                 v.push(entry);
                 true
             }
@@ -158,7 +185,7 @@ impl Value {
     /// `set.discard(entry)`; whether it was there.
     pub fn set_discard(&mut self, entry: &Value) -> bool {
         match self {
-            Value::Set(v) => match v.iter().position(|x| x.py_eq(entry)) {
+            Value::Set(v) => match Self::key_position(v.iter(), entry) {
                 Some(at) => {
                     v.remove(at);
                     true
@@ -185,8 +212,13 @@ impl Value {
     /// `dict[key] = value`: the entry is replaced or added (the position of a replaced entry stays).
     pub fn dict_insert(&mut self, key: Value, value: Value) {
         if let Value::Dict(entries) = self {
-            match entries.iter_mut().find(|(k, _)| k.py_eq(&key)) {
-                Some((_, existing)) => *existing = value,
+            let existing = match &key {
+                Value::Int(id) => Self::int_key_position(entries.iter().map(|(key, _)| key), *id)
+                    .map(|at| &mut entries[at].1),
+                _ => entries.iter_mut().find(|(k, _)| k.py_eq(&key)).map(|(_, value)| value),
+            };
+            match existing {
+                Some(existing) => *existing = value,
                 None => entries.push((key, value)),
             }
         }
@@ -222,7 +254,11 @@ impl Value {
     /// `dict.get(key)` of a dict, by Python equality of the keys.
     pub fn dict_get(&self, key: &Value) -> Option<&Value> {
         match self {
-            Value::Dict(entries) => entries.iter().find(|(k, _)| k.py_eq(key)).map(|(_, v)| v),
+            Value::Dict(entries) => match key {
+                Value::Int(id) => Self::int_key_position(entries.iter().map(|(key, _)| key), *id)
+                    .map(|at| &entries[at].1),
+                _ => entries.iter().find(|(k, _)| k.py_eq(key)).map(|(_, v)| v),
+            },
             _ => None,
         }
     }
@@ -412,6 +448,63 @@ fn write_seq(f: &mut fmt::Formatter<'_>, open: &str, close: &str, v: &[Value]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_scan_matches_first_python_equal_entry_in_sets_and_dictionaries() {
+        let ints: Vec<_> = (0..512).map(Value::Int).collect();
+        let mut mixed = ints.clone();
+        mixed.insert(0, Value::Bool(true));
+        mixed.insert(3, Value::Float(80.0));
+        mixed.insert(120, Value::Float(f64::NAN));
+        mixed.extend([Value::from("a"), Value::Tuple(vec![Value::Bool(true)])]);
+        let mut boundary = ints.clone();
+        boundary.extend([Value::Int(i64::MAX), Value::Int(i64::MAX - 1), Value::Int(i64::MIN)]);
+        let coercions = vec![Value::Bool(false), Value::Bool(true), Value::Float(-0.0),
+            Value::Float(80.0), Value::Float((1_i64 << 53) as f64), Value::Float(i64::MAX as f64),
+            Value::Float(i64::MIN as f64), Value::Float(f64::INFINITY), Value::Float(f64::NEG_INFINITY)];
+        let keys = [
+            Value::Int(-1), Value::Int(0), Value::Int(1), Value::Int(80),
+            Value::Int(511), Value::Int(512), Value::Int(i64::MAX), Value::Int(i64::MAX - 1),
+            Value::Int(i64::MIN), Value::Int((1_i64 << 53) + 1), Value::Int(i64::MAX - 2),
+            Value::Float(1.0), Value::Bool(true), Value::Float(f64::NAN),
+            Value::from("a"), Value::Tuple(vec![Value::Int(1)]), Value::None,
+        ];
+        for values in [Vec::new(), ints, mixed, boundary, coercions] {
+            for key in &keys {
+                let expected = values.iter().position(|value| value.py_eq(key));
+                assert_eq!(Value::List(values.clone()).contains(key), expected.is_some());
+                assert_eq!(Value::Tuple(values.clone()).contains(key), expected.is_some());
+                let mut set = Value::Set(values.clone());
+                assert_eq!(set.contains(key), expected.is_some());
+                assert_eq!(set.set_add(key.clone()), expected.is_none());
+                let mut result = values.clone();
+                if expected.is_none() {
+                    result.push(key.clone());
+                }
+                // Compare debug representation because NaN is not Rust-reflexive.
+                assert_eq!(format!("{set:?}"), format!("{:?}", Value::Set(result)));
+                let mut set = Value::Set(values.clone());
+                assert_eq!(set.set_discard(key), expected.is_some());
+                let mut result = values.clone();
+                if let Some(at) = expected {
+                    result.remove(at);
+                }
+                assert_eq!(format!("{set:?}"), format!("{:?}", Value::Set(result)));
+                let entries: Vec<_> = values.iter().enumerate().map(|(at, value)| (value.clone(), Value::Int(at as i64))).collect();
+                let mut dict = Value::Dict(entries.clone());
+                assert_eq!(dict.contains(key), expected.is_some());
+                assert_eq!(dict.dict_get(key), expected.map(|at| &entries[at].1));
+                dict.dict_insert(key.clone(), Value::Int(-77));
+                let mut result = entries;
+                if let Some(at) = expected {
+                    result[at].1 = Value::Int(-77);
+                } else {
+                    result.push((key.clone(), Value::Int(-77)));
+                }
+                assert_eq!(format!("{dict:?}"), format!("{:?}", Value::Dict(result)));
+            }
+        }
+    }
 
     #[test]
     fn unordered_integer_set_scan_keeps_first_order_and_mixed_comparison() {

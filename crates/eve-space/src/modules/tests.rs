@@ -1872,6 +1872,78 @@ fn a_nosferatu_with_the_override_drains_a_lower_capacitor_but_only_into_free_cap
 }
 
 #[test]
+fn projected_capacitor_notices_report_the_applied_not_nominal_amount() {
+    let cases = [
+        (Remote::Neutralize { amount: 40.0, signature_resolution: 0.0 }, 10.0, 50.0, 0.5, -20.0, 0.0),
+        (Remote::Neutralize { amount: 40.0, signature_resolution: 0.0 }, 10.0, 7.0, 0.5, -7.0, 0.0),
+        (Remote::Neutralize { amount: 40.0, signature_resolution: 0.0 }, 10.0, 7.0, 0.0, 0.0, 0.0),
+        (Remote::Transfer { amount: 40.0 }, 10.0, 144.5, 1.0, 5.0, 0.0),
+        (Remote::Transfer { amount: 40.0 }, 10.0, 149.5, 1.0, 0.0, 0.0),
+        (
+            Remote::Drain { amount: 40.0, signature_resolution: 0.0, ignore_capacitor_comparison: true },
+            144.5,
+            7.0,
+            1.0,
+            -5.0,
+            5.0,
+        ),
+        (
+            Remote::Drain { amount: 40.0, signature_resolution: 0.0, ignore_capacitor_comparison: false },
+            144.5,
+            7.0,
+            1.0,
+            0.0,
+            0.0,
+        ),
+    ];
+    let wire_amount = |n: f64| if n.fract() == 0.0 { int(n as i64) } else { real(n) };
+    for (remote, source_before, target_before, resistance, target_delta, source_delta) in cases {
+        let (mut scene, t) = reaching(5_000.0);
+        for (pilot, before) in [(A, source_before), (B, target_before)] {
+            let cap = scene.pilots.get_mut(&pilot).unwrap().modules.capacitor.as_mut().unwrap();
+            cap.capacity = 149.5;
+            cap.recharge_s = 0.0;
+            cap.refill(t);
+            cap.draw(t, 149.5 - before);
+        }
+        scene.pilots.get_mut(&B).unwrap().ship.spec.energy_warfare_resistance = resistance;
+        let effect = projected(remote.clone(), Applies::CycleStart, partner());
+        let out = scene.project(A, &effect, &remote, &Reach { optimal: 10_000.0, falloff: 5_000.0 }, t);
+        for (pilot, before, delta) in [(A, source_before, source_delta), (B, target_before, target_delta)] {
+            let after = before + delta;
+            assert_eq!(charge(&scene, pilot, t), after);
+            let notices: Vec<_> = out
+                .iter()
+                .filter_map(|event| match event {
+                    Out::Notify { session, name: "OnModuleAttributeChanges", id_type: "clientID", args }
+                        if *session == pilot =>
+                    {
+                        Some(args.as_ref())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if delta == 0.0 {
+                assert!(notices.is_empty(), "{notices:?}");
+            } else {
+                let spec = &scene.pilots[&pilot].ship.spec;
+                let expected = [Value::List(vec![tuple([
+                    word("OnModuleAttributeChange"),
+                    id(spec.character_id),
+                    id(spec.ship_id),
+                    int(18),
+                    filetime(t),
+                    wire_amount(after),
+                    wire_amount(before),
+                    filetime(t),
+                ])])];
+                assert_eq!(notices, vec![expected.as_slice()]);
+            }
+        }
+    }
+}
+
+#[test]
 fn project_repairs_distinguish_the_restored_layer_on_ordinary_ships() {
     for (layer, name) in [(Layer::Armor, "RemoteArmorRepaired"), (Layer::Shield, "RemoteShieldBoosted")] {
         let (mut scene, t) = reaching(5_000.0);

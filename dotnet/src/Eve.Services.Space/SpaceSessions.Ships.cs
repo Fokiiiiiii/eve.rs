@@ -92,10 +92,11 @@ public sealed partial class SpaceSessions
         var sessionId = (ulong)session.SessionId;
         Pilot? pilot = null;
         var naturalBeltsPrepared = false;
+        var evacuatedInstead = false;
 
         using var locationChange = session.BeginLocationChange();
         var transition = await _transitions.ExecuteAsync(
-            token => _ships.UndockAsync(characterId, token, snapshot.Ship.Id),
+            token => _ships.UndockAsync(characterId, token, snapshot.Ship.Id, inStructure ? placeId : null),
             result => result.Moved is not null,
             async (result, token) =>
             {
@@ -122,6 +123,16 @@ public sealed partial class SpaceSessions
                     {
                         if (!await _ships.RollbackUndockAsync(moved, CancellationToken.None))
                             throw new InvalidOperationException("A refused structure undock could not be rolled back to its original location.");
+                        if (StructureExistsAsync is { } exists && !await exists(placeId, CancellationToken.None))
+                        {
+                            try { await RestoreEvacuatedPilotAsync(session, placeId, CancellationToken.None); }
+                            catch { session.Close(); throw; }
+                            if (IsInSpace(session))
+                            {
+                                evacuatedInstead = true;
+                                return;
+                            }
+                        }
                     }
                     else
                     {
@@ -145,6 +156,8 @@ public sealed partial class SpaceSessions
             },
             (result, _) =>
             {
+                if (evacuatedInstead)
+                    return Task.FromResult(true);
                 var moved = result.Moved!;
                 var now = FileTimeNow();
                 pilot = new Pilot(session, characterId, moved.Ship.Id, moved.Ship.TypeId,
@@ -161,6 +174,8 @@ public sealed partial class SpaceSessions
             },
             async (result, _) =>
             {
+                if (evacuatedInstead)
+                    return;
                 var moved = result.Moved!;
                 var type = _statics.Type(moved.Ship.TypeId);
                 session.SendNotification(
@@ -201,8 +216,11 @@ public sealed partial class SpaceSessions
             _log?.Invoke($"undock of character {characterId} refused: {transition.Refusal}");
             throw MachoErrors.ThrowUserError("ShipNotInHangar");
         }
-        await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
-        await RefreshTetherPolicyAsync(session, cancellationToken);
+        if (!evacuatedInstead)
+        {
+            await NotifyPilotEnteredSystemAsync(characterId, (ulong)session.SessionId, systemId);
+            await RefreshTetherPolicyAsync(session, cancellationToken);
+        }
         return None;
     }
 

@@ -15,6 +15,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior, timeout, timeout_at};
 
 /// The largest frame accepted (a ship's numbers are a few hundred bytes; this is generous).
 const MAX_FRAME: usize = 1 << 20;
+const MORE_FRAGMENTS: u32 = 1 << 31;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,15 +37,27 @@ async fn write_all<W: AsyncWrite + Unpin>(
     let mut header = Vec::new();
     let mut deadline = None;
     for message in messages {
-        if let Some(args) = message.encode_notification_header(&mut header, LARGE_NOTIFICATION_BYTES) {
+        let args = message.encode_notification_header(&mut header, LARGE_NOTIFICATION_BYTES);
+        if let Some(args) = args.filter(|args| header.len() - 4 + args.len() <= MAX_FRAME) {
             let mut slices = [IoSlice::new(bytes), IoSlice::new(&header), IoSlice::new(args)];
             let deadline = *deadline.get_or_insert_with(|| Instant::now() + WRITE_TIMEOUT);
             write_before(deadline, write_all_vectored(writer, &mut slices)).await?;
-            header.clear();
             bytes.clear();
         } else {
+            let start = bytes.len();
             message.encode_into(bytes);
+            if bytes.len() - start - 4 > MAX_FRAME {
+                let payload = bytes.split_off(start + 4);
+                bytes.truncate(start);
+                let mut fragments = payload.chunks(MAX_FRAME).peekable();
+                while let Some(fragment) = fragments.next() {
+                    let more = if fragments.peek().is_some() { MORE_FRAGMENTS } else { 0 };
+                    bytes.extend_from_slice(&((fragment.len() as u32) | more).to_le_bytes());
+                    bytes.extend_from_slice(fragment);
+                }
+            }
         }
+        header.clear();
     }
     if !bytes.is_empty() {
         let deadline = deadline.unwrap_or_else(|| Instant::now() + WRITE_TIMEOUT);
@@ -393,6 +406,39 @@ mod tests {
             measure(&mut materialized, old_encode),
             measure(&mut direct, Message::encode_into),
         );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_ballpark_snapshot_is_fragmented_before_the_following_message() {
+        const NAME: &str = "DoDestinyUpdate";
+        const ID_TYPE: &str = "clientID";
+        const OVERHEAD: usize = 1 + 8 + 2 + NAME.len() + 2 + ID_TYPE.len() + 4;
+        let next = Message::HelloAck { version: PROTOCOL_VERSION, poll_hz: 4 };
+        for size in [MAX_FRAME - 1, MAX_FRAME, MAX_FRAME + 1] {
+            let snapshot = Message::Notify {
+                session_id: 7,
+                name: NAME.into(),
+                id_type: ID_TYPE.into(),
+                args: vec![0x4d; size - OVERHEAD].into(),
+            };
+            let mut output = Vec::new();
+            write_all(&mut output, &[snapshot.clone(), next.clone()], &mut Vec::new()).await.unwrap();
+            let first = u32::from_le_bytes(output[..4].try_into().unwrap());
+            let cursor = if size > MAX_FRAME {
+                assert_eq!(first, MORE_FRAGMENTS | MAX_FRAME as u32);
+                let end = 4 + MAX_FRAME;
+                assert_eq!(u32::from_le_bytes(output[end..end + 4].try_into().unwrap()), 1);
+                let mut assembled = output[4..end].to_vec();
+                assembled.push(output[end + 4]);
+                assert_eq!(Message::decode(&assembled).unwrap(), snapshot);
+                end + 5
+            } else {
+                assert_eq!(first, size as u32);
+                assert_eq!(Message::decode(&output[4..4 + size]).unwrap(), snapshot);
+                4 + size
+            };
+            assert_eq!(&output[cursor..], next.encode());
+        }
     }
 
     #[tokio::test(start_paused = true)]

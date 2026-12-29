@@ -336,12 +336,7 @@ impl Scene {
         let add_stamp = state_stamp;
         let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
-        let traces = self.abyssal_traces_in_view(session);
-        let trace_adds: Vec<_> =
-            match traces.iter().map(|trace| payload::add_abyssal_trace(add_stamp, trace)).collect() {
-                Ok(adds) => adds,
-                Err(_) => return told,
-            };
+        let Ok(trace_adds) = self.trace_adds_for_view(session, add_stamp) else { return told };
         let Some(pilot) = self.pilots.get(&session) else { return told };
         let ship = &pilot.ship;
         let ego_cloak_mode = pilot.ego_cloak_mode();
@@ -362,6 +357,7 @@ impl Scene {
                 wrecks: &wrecks,
                 asteroids: &self.asteroids_in_view(session),
                 dbuffs: &pilot.dbuffs,
+                drones: self.drone_rows_in_view(&ships),
             },
             &self.structure_health,
             now,
@@ -404,12 +400,7 @@ impl Scene {
         let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
         let wrecks = self.wrecks_in_view(session);
-        let traces = self.abyssal_traces_in_view(session);
-        let trace_adds: Vec<_> =
-            match traces.iter().map(|trace| payload::add_abyssal_trace(stamp, trace)).collect() {
-                Ok(adds) => adds,
-                Err(_) => return Vec::new(),
-            };
+        let Ok(trace_adds) = self.trace_adds_for_view(session, stamp) else { return Vec::new() };
         // Michelle installs SetState only at the head of a tick. It already includes the ships.
         let Ok(state) = payload::set_state_for_ego(
             stamp,
@@ -420,6 +411,7 @@ impl Scene {
                 wrecks: &wrecks,
                 asteroids: &self.asteroids_in_view(session),
                 dbuffs: &[],
+                drones: self.drone_rows_in_view(&ships),
             },
             &self.structure_health,
             now,
@@ -450,34 +442,15 @@ impl Scene {
         self.with_backlog(told)
     }
 
-    fn update_controlled_structure_state(&mut self, session: SessionId, now: i64) -> Vec<Out> {
-        let Some(observer) = self.controlled_structures.get(&session) else { return Vec::new() };
-        let structure_id = observer.structure_id;
-        self.settle_all(now);
-        self.snapshot_asteroid_view(session);
-        let stamp = self.next_stamp(now);
-        let system = Arc::clone(&self.system);
-        let ships = self.ships_in_view(session);
-        let wrecks = self.wrecks_in_view(session);
-        let told = match payload::set_state_for_ego(
-            stamp,
-            &system,
-            structure_id,
-            &ships,
-            payload::StateObjects {
-                wrecks: &wrecks,
-                asteroids: &self.asteroids_in_view(session),
-                dbuffs: &[],
-            },
-            &self.structure_health,
-            now,
-        ) {
-            Ok(state) => {
-                vec![Self::notify(session, "DoDestinyUpdate", payload::destiny_update([state], false))]
-            }
-            Err(_) => Vec::new(),
-        };
-        self.with_backlog(told)
+    fn trace_adds_for_view(
+        &self,
+        session: SessionId,
+        stamp: u32,
+    ) -> Result<Vec<Value>, eve_destiny::BallError> {
+        self.abyssal_traces_in_view(session)
+            .into_iter()
+            .map(|trace| payload::add_abyssal_trace(stamp, trace))
+            .collect()
     }
 
     pub(crate) fn set_kill_marks(&mut self, session: SessionId, count: i64, now: i64) -> Vec<Out> {
@@ -497,34 +470,45 @@ impl Scene {
     /// The client asked for the state again (`UpdateStateRequest`): every ball as it is now.
     pub fn update_state(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         self.forget_deployables_of(session);
-        if !self.pilots.contains_key(&session) {
-            return self.update_controlled_structure_state(session, now);
+        if !self.pilots.contains_key(&session) && !self.controlled_structures.contains_key(&session) {
+            return Vec::new();
         }
         self.settle_all(now);
         self.snapshot_asteroid_view(session);
         let stamp = self.next_stamp(now);
-        let system = Arc::clone(&self.system);
         let ships = self.ships_in_view(session);
-        let Some(pilot) = self.pilots.get(&session) else { return Vec::new() };
-        let wrecks = self.wrecks_in_view(session);
-        let told = match payload::set_state_for_ego(
+        let (ego, dbuffs) = if let Some(pilot) = self.pilots.get(&session) {
+            (pilot.ship.spec.ship_id, pilot.dbuffs.as_slice())
+        } else if let Some(observer) = self.controlled_structures.get(&session) {
+            (observer.structure_id, &[][..])
+        } else {
+            return self.with_backlog(Vec::new());
+        };
+        let Ok(state) = payload::set_state_for_ego(
             stamp,
-            &system,
-            pilot.ship.spec.ship_id,
+            &self.system,
+            ego,
             &ships,
             payload::StateObjects {
-                wrecks: &wrecks,
+                wrecks: &self.wrecks_in_view(session),
                 asteroids: &self.asteroids_in_view(session),
-                dbuffs: &pilot.dbuffs,
+                dbuffs,
+                drones: self.drone_rows_in_view(&ships),
             },
             &self.structure_health,
             now,
-        ) {
-            Ok(state) => {
-                vec![Self::notify(session, "DoDestinyUpdate", payload::destiny_update([state], false))]
-            }
-            Err(_) => Vec::new(),
+        ) else {
+            return self.with_backlog(Vec::new());
         };
+
+        // SetState clears the trace balls; their existing visibility membership must be reflected in the new state.
+        let Ok(traces) = self.trace_adds_for_view(session, stamp) else {
+            return self.with_backlog(Vec::new());
+        };
+        let mut told = vec![Self::update(session, vec![state])];
+        if !traces.is_empty() {
+            told.push(Self::update(session, traces));
+        }
         self.with_backlog(told)
     }
 

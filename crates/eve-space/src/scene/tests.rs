@@ -939,8 +939,21 @@ fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
 
 #[test]
 fn ships_cannot_pass_through_each_other_in_one_settlement() {
+    check_crossing_ships(false);
+    check_crossing_ships(true);
+}
+
+fn check_crossing_ships(unrelated_command: bool) {
     let mut scene = scene();
     let other = add_other_ship(&mut scene);
+    let distant = other + 1;
+    let mut distant_spec = spec();
+    distant_spec.ship_id += 2;
+    distant_spec.character_id += 2;
+    distant_spec.owner_id += 2;
+    distant_spec.modules[0].item_id += 2;
+    scene.undock(distant, distant_spec, STATION, NOON).unwrap();
+    scene.pilots.get_mut(&distant).unwrap().ship.position = Vec3::new(0.0, 1.0e6, 0.0);
     {
         let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
         ship.position = Vec3::new(-100.0, 0.0, 0.0);
@@ -960,7 +973,11 @@ fn ships_cannot_pass_through_each_other_in_one_settlement() {
     motion::advance(&mut unchecked_a, 1.0, None);
     motion::advance(&mut unchecked_b, 1.0, None);
     assert!(unchecked_a.position.x > unchecked_b.position.x);
-    scene.settle_all(NOON + seconds(1));
+    let at = NOON + seconds(1);
+    if unrelated_command {
+        scene.command(distant, Command::SetSpeedFraction(0.5), at);
+    }
+    scene.settle_all(at);
 
     let a = &scene.pilots[&SESSION].ship;
     let b = &scene.pilots[&other].ship;

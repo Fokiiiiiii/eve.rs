@@ -1193,6 +1193,7 @@ pub struct Scene {
     pub(crate) bomb_impacts: BTreeMap<i64, crate::deployable::BombImpact>,
     /// The drones of the scene, by the session each is known by (they are NPC-session pilots tied to the ship that controls them, `crate::drones`).
     pub(crate) drones: BTreeMap<SessionId, crate::drones::DroneAi>,
+    pub(crate) pending_drone_work: BTreeMap<i64, crate::drones::PendingDroneWork>,
     /// Who attacked each controller lately (ship id and when), for the idle drones that take up a fight by themselves (`crate::drones`).
     pub(crate) drone_threats: BTreeMap<SessionId, Vec<(i64, i64)>>,
     /// Whether the static Empire sentries for this scene have been placed.
@@ -1314,6 +1315,7 @@ impl Scene {
             deployables: BTreeMap::new(),
             bomb_impacts: BTreeMap::new(),
             drones: BTreeMap::new(),
+            pending_drone_work: BTreeMap::new(),
             drone_threats: BTreeMap::new(),
             empire_sentries_populated: false,
             dormant_since: None,
@@ -1502,10 +1504,11 @@ impl Scene {
     }
 
     fn has_persistent_drone(&self) -> bool {
-        self.drones.iter().any(|(&session, drone)| {
-            matches!(drone.task, crate::drones::Task::AwaitingScoop { .. })
-                || self.controller_of_drone(session) == Some(0)
-        })
+        !self.pending_drone_work.is_empty()
+            || self.drones.iter().any(|(&session, drone)| {
+                matches!(drone.task, crate::drones::Task::AwaitingScoop { .. })
+                    || self.controller_of_drone(session) == Some(0)
+            })
     }
 
     /// Whether no player or persistent scene state keeps this scene; NPCs alone do not.

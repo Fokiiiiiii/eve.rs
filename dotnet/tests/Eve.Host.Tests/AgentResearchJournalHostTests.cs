@@ -15,6 +15,43 @@ public partial class HostServerTests
     private const long ResearchSkill = 11433;
 
     [PgFact]
+    public async Task Research_rate_changes_bank_prior_points_and_survive_restart()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "agent_research_rate_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await ResearchProjectStore.MigrateAsync(source, schema);
+            var projects = new ResearchProjectStore(source, schema);
+            var start = DateTimeOffset.FromUnixTimeMilliseconds(FixedNowMs);
+            await projects.StartAsync(new ResearchProject(ResearchPilot, ResearchAgent, ResearchSkill, start, 24, 3), 1);
+            var research = new PersistenceAgentResearch(source, projects, null!, null!, null!, null!,
+                new Dictionary<long, IReadOnlyList<AgentResearchField>>(), () => FixedNowMs,
+                (_, _) => ValueTask.FromResult(30d));
+
+            var concurrent = await Task.WhenAll(
+                research.RefreshAsync(ResearchPilot, ResearchAgent, start.AddDays(1), default).AsTask(),
+                research.RefreshAsync(ResearchPilot, ResearchAgent, start.AddDays(1), default).AsTask());
+            var first = Assert.IsType<ResearchProject>(concurrent[0]);
+            Assert.Equal(first, concurrent[1]);
+            Assert.Equal(27, first.RemainderPoints);
+            Assert.Equal(30, first.PointsPerDay);
+            var early = Assert.IsType<ResearchProject>(await research.RefreshAsync(ResearchPilot, ResearchAgent, start, default));
+            Assert.Equal(start.AddDays(1), early.StartedAt);
+            Assert.Equal(27, ResearchProjectStore.AccruedPoints(early, start));
+            var repeated = Assert.IsType<ResearchProject>(await research.RefreshAsync(ResearchPilot, ResearchAgent, start.AddDays(1), default));
+            Assert.Equal(first, repeated);
+            var restarted = Assert.IsType<ResearchProject>(await new ResearchProjectStore(source, schema).ReadAsync(ResearchPilot, ResearchAgent));
+            Assert.Equal(57, ResearchProjectStore.AccruedPoints(restarted, start.AddDays(2)));
+        }
+        finally
+        {
+            await using var drop = source.CreateCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE");
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [PgFact]
     public async Task Agent_mgr_journal_projects_the_persisted_research_project_through_host_registration()
     {
         var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));

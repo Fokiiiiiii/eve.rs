@@ -1014,6 +1014,10 @@ internal sealed partial class CharacterServicesComposition
 {
     await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
     await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+    var combat = notice.CombatLoss;
+    if (combat.KillerCharacterId > 0 && combat.KillerCharacterId != notice.CharacterId &&
+        await characters.GetAsync(notice.CharacterId, cancellationToken) is { } victim)
+        combat = combat with { VictimCorporationId = victim.CorporationId, VictimAllianceId = victim.AllianceId ?? 0 };
     await abyssalRuntime.ParticipantDestroyedAsync(
         connection,
         transaction,
@@ -1025,7 +1029,7 @@ internal sealed partial class CharacterServicesComposition
             notice.Destroyed.WreckKind?.TypeId,
             notice.Destroyed.OccurredAtFiletime)
         {
-            CombatLoss = JsonSerializer.SerializeToElement(notice.CombatLoss, TracePoseJson),
+            CombatLoss = JsonSerializer.SerializeToElement(combat, TracePoseJson),
         },
         cancellationToken).ConfigureAwait(false);
     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1160,11 +1164,13 @@ private async Task RecordAbyssalCombatLossAsync(
     };
     await InsuranceSettlementJob.ScheduleAsync(foundations.Scheduler, connection, transaction, loss, combat.OccurredAtMs, token)
         .ConfigureAwait(false);
-    await foundations.Events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic,
-        new ShipKillmailEvent(lost.Character.Id, lost.Character.CorporationId, lost.Character.AllianceId ?? 0,
-            lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId, death.SpaceLocationId, combat.OccurredAtMs,
-            combat.DamageTaken, combat.KillerShipId, combat.Attackers, lost.KillmailItems,
-            VictimWarFactionId: combat.VictimWarFactionId, BountySharers: combat.BountySharers),
+    var killmail = new ShipKillmailEvent(lost.Character.Id, combat.VictimCorporationId ?? lost.Character.CorporationId,
+        combat.VictimAllianceId ?? lost.Character.AllianceId ?? 0,
+        lost.Character.FactionId ?? 0, lost.Ship.Id, lost.Ship.TypeId, death.SpaceLocationId, combat.OccurredAtMs,
+        combat.DamageTaken, combat.KillerShipId, combat.Attackers, lost.KillmailItems,
+        VictimWarFactionId: combat.VictimWarFactionId, BountySharers: combat.BountySharers);
+    killmail = await ReservePlayerBountyAsync(connection, transaction, killmail, token).ConfigureAwait(false);
+    await foundations.Events.PublishOnceInTransactionAsync(connection, transaction, ShipKillmailEvent.Topic, killmail,
         $"ship:{lost.Ship.Id}", token).ConfigureAwait(false);
 }
 

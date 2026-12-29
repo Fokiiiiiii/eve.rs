@@ -574,9 +574,8 @@ impl Message {
                 put_scene_key(out, *scene);
                 match outcome {
                     Ok(balls) => {
-                        assert!(balls.len() <= 8192);
                         out.push(0);
-                        out.extend_from_slice(&(balls.len() as u16).to_le_bytes());
+                        out.extend_from_slice(&(balls.len() as u32).to_le_bytes());
                         for ball in balls {
                             assert!(
                                 ball.item_id > 0

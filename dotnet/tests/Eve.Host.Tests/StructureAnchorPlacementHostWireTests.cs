@@ -258,7 +258,14 @@ public partial class HostServerTests
             // The same registered RPC also checks a live simulation structure ball that is absent from the SDE and PostgreSQL structure rows.
             // At this distant point the SDE-only check succeeds; the authoritative scene ball must refuse it and preserve the cargo item.
             shipAt = new WarpCoordinates(solarSystemId, 1e16, 1e16, 1e16);
-            liveBalls = [new SimDeploymentBall(dynamicStructureId, astrahusTypeId, [shipAt.X, shipAt.Y, shipAt.Z], 0, false)];
+            var distantBalls = Enumerable.Range(1, 8192).Select(index =>
+                new SimDeploymentBall(dynamicStructureId + index, astrahusTypeId,
+                    [shipAt.X + 1e12 + index, shipAt.Y, shipAt.Z], 0, false));
+            var crowded = new SimGetDeploymentBallsReply(1, SimSceneKey.SolarSystem(solarSystemId),
+                [.. distantBalls, new SimDeploymentBall(dynamicStructureId, astrahusTypeId, [shipAt.X, shipAt.Y, shipAt.Z], 0, false)],
+                null);
+            liveBalls = Assert.IsType<SimGetDeploymentBallsReply>(
+                SimCodec.Decode(SimCodec.Encode(crowded).AsMemory(4))).Balls;
             var dynamicArgs = new PyTuple([
                 new PyLong(dynamicItemId), new PyReal(0), new PyReal(0), new PyReal(0), new PyLong(41),
                 new PyStr("Live Structure Clearance Regression"), new PyStr(""), new PyInt(2), new PyInt(10), new PyDict([]),

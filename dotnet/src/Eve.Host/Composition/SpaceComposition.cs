@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Eve.Characters;
 using Eve.Data;
 using Eve.Host;
+using Eve.Host.Persistence.Killmails;
 using Eve.Identity;
 using Eve.Dogma;
 using Eve.Fitting;
@@ -352,6 +353,7 @@ internal sealed partial class CharacterServicesComposition
             spaceSessions.UseBounties(bountyStore);
             await spaceSessions.RestorePlacementCleanupAsync(foundations.Scheduler);
             spaceSessions.ReadBountySharersAsync = FleetSharersAsync;
+            spaceSessions.ReservePlayerBountyAsync = ReservePlayerBountyAsync;
             spaceSessions.Ess = Ess;   // the Main Bank share of a bounty earned in an ESS system
             spaceSessions.PrepareSolarSystemForEntryAsync = (systemId, token) => PlaceEssBallAsync(sim, systemId, token);
             spaceSessions.DynamicBounties = _dynamicBounty;
@@ -874,6 +876,22 @@ internal sealed partial class CharacterServicesComposition
     private Task<IReadOnlyList<long>> FleetSharersAsync(long killerCharacterId, CancellationToken cancellationToken) =>
         fleetStore?.BountySharersAsync(killerCharacterId, cancellationToken)
             ?? Task.FromResult<IReadOnlyList<long>>([killerCharacterId]);
+
+    private async Task<ShipKillmailEvent> ReservePlayerBountyAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ShipKillmailEvent loss, CancellationToken token)
+    {
+        var (hunter, _) = PersistenceShipKillmailRecorder.SummarizeAttackers(loss);
+        if (loss.CharacterId is not > 0 || hunter?.CharacterId is not > 0 ||
+            hunter.CharacterId == loss.CharacterId || await characters.GetAsync(hunter.CharacterId.Value, token) is null)
+            return loss with { BountyClaimed = 0m };
+
+        var types = new HashSet<long> { loss.ShipTypeId };
+        PersistenceShipKillmailRecorder.AddItemTypes(loss.Items, types);
+        var prices = await ReadBasePricesAsync([.. types], token);
+        var claimed = await PersistenceShipKillmailRecorder.ClaimBountyAsync(playerBountyKills!, connection, transaction, loss,
+            hunter, prices, loss.BountySharers, SchedulePlayerBountyPayoutAsync, token);
+        return loss with { BountyClaimed = claimed ?? 0m };
+    }
 
     private Task SchedulePlayerBountyPayoutAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string payoutId, CancellationToken cancellationToken) =>

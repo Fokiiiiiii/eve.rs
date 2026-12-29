@@ -293,8 +293,42 @@ internal sealed partial class CharacterServicesComposition
         goneStructureGoods = new Eve.Host.Persistence.Structures.GoneStructureGoods(source, structureStore, items, characters, corporations,
             () => structureAssetSafetyReadModel, () => industryReady, raffles, () => foundations.Scheduler.Now,
             message => Console.Error.WriteLine($"eve-host: gone structures: {message}"));
-        structureTimers.ReleaseHeldItemsAsync = (connection, transaction, record, token) =>
-            goneStructureGoods.ReleaseHeldAsync(connection, transaction, record.Snapshot.StructureId, token);
+        async Task EvacuateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, Eve.Structures.StructureRecord record, CancellationToken token)
+        {
+            var system = solarSystems.Get(record.SolarSystemId)
+                ?? throw new InvalidOperationException($"Missing SDE system {record.SolarSystemId}.");
+            await dogma.EnsureTypesAsync([record.TypeId], token);
+            var type = dogma.Type(record.TypeId) ?? throw new InvalidOperationException($"Missing SDE type {record.TypeId}.");
+            await ships.EvacuateStructureAsync(connection, transaction, record.Snapshot.StructureId,
+                (system.Id, system.ConstellationId, system.RegionId), record.X, record.Y, record.Z, record.Yaw,
+                Math.Max(1d, type.Attributes.GetValueOrDefault(162)), spaceItemStore, token);
+        }
+
+        structureTimers.ReleaseHeldItemsAsync = async (connection, transaction, record, token) =>
+        {
+            await EvacuateAsync(connection, transaction, record, token);
+            await goneStructureGoods.ReleaseHeldAsync(connection, transaction, record.Snapshot.StructureId, token);
+        };
+        ships.LockDockingStructureAsync = async (connection, transaction, structureId, token) =>
+            await structureStore.GetAsync(connection, transaction, structureId, true, token) is not null;
+        ships.SettleRemovedDockAsync = async (connection, transaction, structureId, token) =>
+        {
+            if (await structureStore.GetAsync(connection, transaction, structureId, false, token)
+                is { Snapshot.DestroyedMs: > 0 } gone)
+                await EvacuateAsync(connection, transaction, gone, token);
+        };
+        await using (var connection = await source.OpenConnectionAsync())
+        {
+            var records = await structureStore.ListAsync(connection, null, includeGone: true);
+            foreach (var record in records.Where(record => record.Snapshot.DestroyedMs > 0))
+            {
+                await using var transaction = await connection.BeginTransactionAsync();
+                if (await structureStore.GetAsync(connection, transaction, record.Snapshot.StructureId, true)
+                    is { Snapshot.DestroyedMs: > 0 } gone)
+                    await EvacuateAsync(connection, transaction, gone, CancellationToken.None);
+                await transaction.CommitAsync();
+            }
+        }
         marketTrading.ReturnFromGoneStructure = (connection, transaction, location, ownerId, token) =>
             goneStructureGoods.ReturnAsync(connection, transaction, location.StationId, ownerId, token);
         foundations.Events.Subscribe("market.structure_gone", [Eve.Structures.StructureTimers.StateChangedTopic], async (context, token) =>
@@ -559,8 +593,16 @@ internal sealed partial class CharacterServicesComposition
             structureControl = new StructureControlBackend(source, structureStore, structurePilots, items, dogma, spaceSessions,
                 structureDirectoryReadModel.CharacterHasSettingAsync, connected,
                 message => Console.Error.WriteLine($"eve-host: structure control: {message}"), moonProfiles);
-            foundations.Events.Subscribe("structure.control_owner", [Eve.Structures.StructureTimers.StateChangedTopic],
-                (_, token) => structureControl.ReconcileAsync(token));
+            foundations.Events.Subscribe("structure.control_owner", [Eve.Structures.StructureTimers.StateChangedTopic], async (context, token) =>
+            {
+                await structureControl.ReconcileAsync(token);
+                var change = context.Event.Payload<Eve.Structures.StructureStateChanged>()!;
+                if (change.Removal is "destroyed" or "unanchored")
+                {
+                    foreach (var session in characterSessions.InStructure(change.StructureId))
+                        await spaceSessions.RestoreEvacuatedPilotAsync(session, change.StructureId, token);
+                }
+            });
         }
         structureDelivery = new StructureDeliveryBackend(source, items, structureStore, rules, dogma, characters,
             characterSessions, foundations.Events, structureDirectoryReadModel.GetStructureInfoAsync,

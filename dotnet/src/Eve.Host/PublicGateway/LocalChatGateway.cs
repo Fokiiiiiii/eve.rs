@@ -183,6 +183,8 @@ internal sealed class LocalChatGateway
 
     private void OnAttributesChanged(ClientSession session, IReadOnlyList<string> changed)
     {
+        if (session.DeferUntilNotificationCommit(() => OnAttributesChanged(session, changed)))
+            return;
         var characterChanged = changed.Contains("charid", StringComparer.Ordinal);
         var systemChanged = changed.Contains("solarsystemid2", StringComparer.Ordinal)
             || changed.Contains("solarsystemid", StringComparer.Ordinal);

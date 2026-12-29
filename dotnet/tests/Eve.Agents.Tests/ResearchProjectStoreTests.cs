@@ -11,6 +11,45 @@ public class ResearchProjectStoreTests
     private const long AgentB = 3009320;
     private const long Skill = 3380;
 
+    [Fact]
+    public void Accrual_does_not_subtract_points_before_the_saved_anchor()
+    {
+        var project = new ResearchProject(Character, AgentA, Skill, Start, 24, 6);
+        Assert.Equal(6, ResearchProjectStore.AccruedPoints(project, Start.AddDays(-1)));
+        Assert.Equal(6, ResearchProjectStore.AccruedPoints(project, Start));
+        Assert.Equal(30, ResearchProjectStore.AccruedPoints(project, Start.AddDays(1)));
+    }
+
+    [PgFact]
+    public async Task A_rebase_before_the_saved_anchor_does_not_accrue_the_same_time_twice()
+    {
+        await using var source = NpgsqlDataSource.Create(PgConnection.ForTest(Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+        var schema = "rsp_" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await ResearchProjectStore.MigrateAsync(source, schema);
+            var store = new ResearchProjectStore(source, schema);
+            var project = new ResearchProject(Character, AgentA, Skill, Start, 24, 100);
+            await store.StartAsync(project, maxConcurrent: 1);
+            await using var connection = await source.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await store.LockAsync(connection, transaction, Character);
+            await store.RebaseAsync(connection, transaction, project with { StartedAt = Start.AddDays(-1), RemainderPoints = 50 });
+            await transaction.CommitAsync();
+
+            var saved = Assert.IsType<ResearchProject>(await store.ReadAsync(Character, AgentA));
+            Assert.Equal(Start, saved.StartedAt);
+            Assert.Equal(50, ResearchProjectStore.AccruedPoints(saved, Start));
+            Assert.Equal(74, ResearchProjectStore.AccruedPoints(saved, Start.AddDays(1)));
+        }
+        finally
+        {
+            await using var connection = await source.OpenConnectionAsync();
+            await using var drop = new NpgsqlCommand($"DROP SCHEMA IF EXISTS {schema} CASCADE", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     [PgFact]
     public async Task A_project_accrues_its_remainder_and_the_rate_and_survives_a_restart()
     {

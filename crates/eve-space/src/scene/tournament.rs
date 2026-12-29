@@ -294,7 +294,7 @@ impl super::Scene {
                 .structure_modules
                 .values()
                 .any(|state| state.modules.tournament_has_pending_host_work(cutoff))
-            || self.drones.values().any(|drone| drone.awaiting_work)
+            || !self.pending_drone_work.is_empty()
             || self.bomb_impacts.iter().any(|(id, impact)| {
                 impact.pending.is_some() || self.deployables.get(id).is_none_or(|bomb| bomb.ends_at <= cutoff)
             })
@@ -309,7 +309,7 @@ impl super::Scene {
                     .structure_modules
                     .values()
                     .any(|state| state.modules.tournament_has_unsupported_host_work());
-        let unsupported_scene = self.drones.values().any(|drone| drone.awaiting_work)
+        let unsupported_scene = !self.pending_drone_work.is_empty()
             || self.bomb_impacts.iter().any(|(id, impact)| {
                 impact.pending.is_some() || self.deployables.get(id).is_none_or(|bomb| bomb.ends_at <= cutoff)
             });

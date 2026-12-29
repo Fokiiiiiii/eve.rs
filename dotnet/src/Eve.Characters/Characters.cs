@@ -545,6 +545,19 @@ public sealed partial class PgCharacterStore
         }
     }
 
+    public async Task<IReadOnlyList<long>> DockedCharacterIdsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        long structureId, CancellationToken cancellationToken)
+    {
+        await using var command = Sql.Command(connection, transaction,
+            $"SELECT id FROM {_schema}.characters WHERE deleted_at IS NULL AND COALESCE(structure_id, station_id) = $1 ORDER BY id",
+            structureId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new List<long>();
+        while (await reader.ReadAsync(cancellationToken))
+            ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     public async Task<bool> HasActiveShipAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
         CancellationToken cancellationToken)
     {

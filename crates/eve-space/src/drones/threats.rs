@@ -280,7 +280,7 @@ impl Scene {
         if let Some(ai) = self.drones.get_mut(&session) {
             ai.task = Task::Idle;
             ai.follow = None;
-            ai.awaiting_work = false;
+            ai.work_cycle_id = 0;
             ai.auto_salvage = false;
         }
         out.push(if fighter {

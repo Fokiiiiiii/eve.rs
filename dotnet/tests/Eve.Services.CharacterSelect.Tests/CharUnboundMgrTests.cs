@@ -340,6 +340,30 @@ public class CharUnboundMgrTests
     }
 
     [PgFact]
+    public async Task Failed_entry_after_skills_does_not_publish_presence()
+    {
+        var hook = new FailingEntryHook();
+        var presence = new List<(long CharacterId, bool Online)>();
+        await using var h = await Harness.CreateAsync(entryHooks: [hook], includeSkillsBeforeHooks: true,
+            presenceChanged: (id, online, _) => presence.Add((id, online)));
+        var (session, _) = await h.LoginAsync("entry-presence");
+        var character = await CreateAsync(h, session, "Entry Presence");
+        hook.FailureCharacterId = character;
+        hook.BeforeFailure = () => Assert.Null(h.Sessions.Of(character));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await h.CallAsync(session, "SelectCharacterID", new PyLong(character)));
+        Assert.Empty(presence);
+        Assert.Null(h.Sessions.Of(character));
+
+        hook.FailureCharacterId = 0;
+        hook.BeforeFailure = null;
+        await h.CallAsync(session, "SelectCharacterID", new PyLong(character));
+        Assert.Equal(new[] { (character, true) }, presence);
+        Assert.Same(session, h.Sessions.Of(character));
+    }
+
+    [PgFact]
     public async Task Failed_character_entry_releases_new_reservation_and_restores_previous_session()
     {
         var hook = new FailingEntryHook();

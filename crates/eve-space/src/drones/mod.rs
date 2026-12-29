@@ -13,6 +13,7 @@ mod launch;
 mod threats;
 mod work;
 pub use work::DroneWorkAnswer;
+pub(crate) use work::PendingDroneWork;
 
 use eve_destiny::Vec3;
 
@@ -215,7 +216,6 @@ pub(crate) struct DroneAi {
     work_control_range: f64,
     work_ready_at: i64,
     work_cycle_id: u64,
-    pub(crate) awaiting_work: bool,
     auto_salvage: bool,
     work_phase: DroneWorkPhase,
 }

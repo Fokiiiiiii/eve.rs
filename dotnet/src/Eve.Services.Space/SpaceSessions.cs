@@ -983,13 +983,29 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
     /// <summary>Completes stored drone-bay moves for a returning character before its ship is loaded.</summary>
     public Func<long, CancellationToken, Task>? WaitForDroneScoopsAsync { get; set; }
 
-    public async ValueTask OnCharacterEnteredAsync(
-        ClientSession session, long characterId, CancellationToken cancellationToken)
+    public ValueTask OnCharacterEnteredAsync(ClientSession session, long characterId, CancellationToken cancellationToken) =>
+        RestorePilotAsync(session, characterId, null, cancellationToken);
+
+    public async Task RestoreEvacuatedPilotAsync(ClientSession session, long structureId, CancellationToken cancellationToken)
+    {
+        var gate = _relocationGates.GetValue(session, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        using var locationChange = session.BeginLocationChange();
+        try
+        {
+            if (!session.IsClosed && session.CharacterId is { } characterId && session.GetInt("structureid") == structureId)
+                await RestorePilotAsync(session, characterId, structureId, cancellationToken);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async ValueTask RestorePilotAsync(ClientSession session, long characterId, long? evacuatedFrom,
+        CancellationToken cancellationToken)
     {
         var sessionId = (ulong)session.SessionId;
         if (_pilots.TryGetValue(sessionId, out var current) && current.CharacterId == characterId)
             return;
-        var isSpaceSession = IsSpaceSession(session);
+        var isSpaceSession = evacuatedFrom.HasValue || IsSpaceSession(session);
         // Character selection may carry only solarsystemid2 for a persisted private run.
         // Resolve its authoritative run binding before requiring the ordinary-space session shape.
         var canRestoreAbyssal = FindAbyssalReconnectAsync is not null &&
@@ -1008,7 +1024,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             _log?.Invoke($"space login for character {characterId} has no persisted ship restore state");
             throw new InvalidOperationException("Space login has no persisted ship restore state.");
         }
-        if (await ReconnectAbyssalBeforeNormalEntryAsync(session, characterId, snapshot, cancellationToken).ConfigureAwait(false))
+        if (evacuatedFrom is null && await ReconnectAbyssalBeforeNormalEntryAsync(session, characterId, snapshot, cancellationToken).ConfigureAwait(false))
             return;
         if (!isSpaceSession) return;
 
@@ -1020,6 +1036,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
             throw new InvalidOperationException("Space login has no persisted ship restore state.");
         }
         var state = await spaceItems.GetAsync(snapshot.Ship.Id, cancellationToken);
+        if (evacuatedFrom is { } structureId &&
+            (state is not { Kind: SpaceItemKind.ActiveShip } || state.SourceContainerId != structureId ||
+                state.CharacterId != characterId || snapshot.Character.StructureId is not null))
+            return;
         if (state is not null && HasValidSpacePose(snapshot.Character, snapshot.Ship, state))
             state = await ResolveCombatLogoffExpiryAsync(state).ConfigureAwait(false);
         if (state is null || !HasValidSpaceRestore(snapshot, state))
@@ -1073,9 +1093,19 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         _pilots[sessionId] = new Pilot(
             session, characterId, snapshot.Ship.Id, snapshot.Ship.TypeId,
             systemId, FileTimeNow(), snapshot.Character.StationId);
-        if (session.GetInt("shipid") != snapshot.Ship.Id)
+        if (evacuatedFrom is { } origin && _systems.Get(systemId) is { } system)
+        {
+            var moved = new SpaceMove(snapshot.Ship, origin, ItemFlags.Hangar, snapshot.Character);
+            var releases = AnnounceDockedRelocation(session, moved, system, 0, origin, keepStructureBallpark: true);
+            await CompleteBoundObjectReleasesAsync(releases, CancellationToken.None);
+            if (session.BoundOids.Any(oid => IsSolarSystemBallpark(session, oid, systemId)))
+                await BindAsync(session, cancellationToken);
+        }
+        else if (session.GetInt("shipid") != snapshot.Ship.Id)
+        {
             session.Change(("shipid", new PyLong(snapshot.Ship.Id)), ("shipTypeID", new PyInt(snapshot.Ship.TypeId)),
                 ("shipName", new PyStr(snapshot.Ship.CustomName ?? _statics.Type(snapshot.Ship.TypeId)?.Name ?? "Ship")));
+        }
         _log?.Invoke($"pilot {characterId} entered space in system {systemId} (session {sessionId})");
         await RefreshTetherPolicyAsync(session, cancellationToken);
         if (PilotEntered is { } entered)
@@ -1684,7 +1714,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     break;
                 case SimRefused { Command: SimCommands.StructureJump, Reason: "DESTINATION_UNAVAILABLE" } failedStructureJump
                     when _pilots.TryGetValue(failedStructureJump.SessionId, out var structurePilot):
-                    Interlocked.Exchange(ref structurePilot.PendingStructureJump, null);
+                    CancelStructureJump(Interlocked.Exchange(ref structurePilot.PendingStructureJump, null));
                     break;
                 case SimRefused { Command: SimCommands.Jump, Reason: "DESTINATION_UNAVAILABLE" } failedJump
                     when _pilots.TryGetValue(failedJump.SessionId, out var failedPilot):
@@ -2153,6 +2183,7 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                 _ejectedShips.TryRemove(new KeyValuePair<long, EjectedShip>(pilot.ShipId, retained));
             return;
         }
+        CancelStructureJump(Interlocked.Exchange(ref pilot.PendingStructureJump, null));
         _shipStarbaseCredentials.TryRemove(id, out _);
         conduitArrival?.Receipt.TrySetResult(null);
         FlushProjectHits(pilot.ShipId);

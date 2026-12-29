@@ -46,6 +46,27 @@ fn shared_handshake_frames_use_the_current_protocol_version() {
 }
 
 #[test]
+fn deployment_roundtrip_keeps_every_collision_candidate() {
+    for count in [8192, 8193] {
+        let balls: Vec<_> = (1..=count)
+            .map(|item_id| DeploymentBall {
+                item_id,
+                type_id: 1562,
+                position: [item_id as f64, 200.0, 300.0],
+                radius: 10.0,
+                warp_in_point: false,
+            })
+            .collect();
+        let message = Message::GetDeploymentBallsReply {
+            request_id: 101,
+            scene: SceneKey::solar_system(30_000_142),
+            outcome: Ok(balls),
+        };
+        assert_eq!(Message::decode(&message.payload()).unwrap(), message);
+    }
+}
+
+#[test]
 fn encode_into_appends_multiple_complete_frames() {
     let fixtures = fixtures();
     let cases = fixtures["valid"].as_array().unwrap();

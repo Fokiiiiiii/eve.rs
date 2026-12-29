@@ -40,6 +40,53 @@ public sealed class StructureUndockingTests
     }
 
     [PgFact]
+    public async Task Evacuation_enters_the_live_pilot_and_preserves_the_offline_hull_for_selection()
+    {
+        using var timers = CooldownElapsedTimers();
+        var (rig, live, session) = await DockedAtStructureAsync(timers);
+        await using var _ = rig;
+        var offline = await rig.NewCharacterAsync("Offline Occupant");
+        var character = (await rig.Characters.GetAsync(live.CharacterId))!;
+        var location = (character.SolarSystemId, character.ConstellationId, character.RegionId);
+
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStructureAsync(connection, transaction, offline.CharacterId, Structure);
+            await rig.Items.MoveAsync(connection, transaction, offline.ShipId, Structure, ItemFlags.Hangar);
+            await rig.Ships.EvacuateStructureAsync(connection, transaction, Structure, location,
+                100_000d, 0d, 100_000d, 0d, 8_000d, rig.SpaceItems, CancellationToken.None);
+            await transaction.CommitAsync();
+        }
+
+        var savedShip = Assert.IsType<SpaceItem>(await rig.SpaceItems.GetAsync(offline.ShipId));
+        Assert.Equal((offline.CharacterId, location.SolarSystemId, SpaceItemKind.ActiveShip),
+            (savedShip.CharacterId, savedShip.SolarSystemId, savedShip.Kind));
+        Assert.Equal(long.MaxValue, savedShip.ExpiresAtMs);
+        Assert.Null((await rig.Characters.GetAsync(offline.CharacterId))!.StructureId);
+        var offlineShip = (await rig.Items.GetAsync(offline.ShipId))!;
+        Assert.Equal(((long)location.SolarSystemId, ItemFlags.InSpace), (offlineShip.LocationId, offlineShip.Flag));
+
+        await rig.Space.RestoreEvacuatedPilotAsync(session, Structure, CancellationToken.None);
+        Assert.True(rig.Space.IsInSpace(session));
+        Assert.Null(session.GetInt("structureid"));
+        Assert.Equal(live.ShipId, session.GetInt("shipid"));
+        Assert.Equal(EnterHow.InSpace, rig.Sim.Heard.OfType<SimEnter>().Last().How);
+
+        var restartedSim = new FakeSim();
+        using var restarted = new SpaceSessions(restartedSim, rig.Ships, rig.Statics, rig.Stations, rig.Systems,
+            () => rig.Now, spaceItems: rig.SpaceItems);
+        var reenter = await rig.SessionAsync(offline, 2);
+        foreach (var (attribute, value) in await restarted.GetSessionAttributesAsync(reenter, offline.CharacterId, CancellationToken.None))
+            reenter.Set(attribute, value);
+        await restarted.OnCharacterEnteredAsync(reenter, offline.CharacterId, CancellationToken.None);
+        Assert.True(restarted.IsInSpace(reenter));
+        var enter = Assert.Single(restartedSim.Heard.OfType<SimEnter>());
+        Assert.Equal(savedShip.Position, enter.Position);
+        Assert.Equal(offline.ShipId, enter.Ship.ShipId);
+    }
+
+    [PgFact]
     public async Task An_undock_from_the_structure_puts_the_ship_in_space_in_its_system_and_the_session_out_of_the_structure()
     {
         using var timers = CooldownElapsedTimers();

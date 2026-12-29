@@ -12,13 +12,16 @@ internal static class AgentResearchJournalRows
         IReadOnlyDictionary<long, AgentMissionAgentData> agentsById,
         long characterId,
         DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<long, long, DateTimeOffset, CancellationToken, ValueTask<ResearchProject?>>? refresh = null)
     {
         var projectsForCharacter = await projects.ReadAllAsync(characterId, cancellationToken);
         var rows = new JsonArray();
-        foreach (var project in projectsForCharacter)
+        foreach (var saved in projectsForCharacter)
         {
-            if (!agentsById.TryGetValue(project.AgentId, out var agent)) continue;
+            if (!agentsById.TryGetValue(saved.AgentId, out var agent)) continue;
+            var project = refresh is null ? saved : await refresh(characterId, saved.AgentId, now, cancellationToken);
+            if (project is null) continue;
             rows.Add(new JsonArray(
                 JsonValue.Create(agent.AgentId),
                 JsonValue.Create(project.SkillTypeId),

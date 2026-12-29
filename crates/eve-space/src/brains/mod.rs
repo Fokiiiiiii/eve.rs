@@ -483,7 +483,7 @@ mod tests {
 
     fn npc_with_tree(scene: &mut Scene, place: NpcPlace, tree: BehaviorTree) -> SessionId {
         let (session, _) = scene.spawn_npc(npc_spec(), NpcIdentity::default(), place, NOON);
-        scene.brains.get_or_insert_with(Brains::default).insert(session, tree, context_of(NPC_SHIP));
+        scene.brains.get_or_insert_with(Box::default).insert(session, tree, context_of(NPC_SHIP));
         session
     }
 
@@ -609,7 +609,9 @@ mod tests {
         let place = place_near(&mut scene, 5_000.0);
         let count = Arc::new(AtomicU32::new(0));
         npc_with_tree(&mut scene, place, tree_of(Counter(Arc::clone(&count))));
+        let allocation = scene.brains().unwrap() as *const Brains;
         scene.poll(NOON);
+        assert!(std::ptr::eq(scene.brains().unwrap(), allocation));
         assert_eq!(count.load(Ordering::SeqCst), 1, "the first poll ticks");
         scene.poll(NOON + SECOND / 4);
         scene.poll(NOON + SECOND / 2);
@@ -619,6 +621,7 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 2);
         polls(&mut scene, NOON + SECOND + 1, 10, SECOND / 4);
         assert_eq!(count.load(Ordering::SeqCst), 12);
+        assert!(std::ptr::eq(scene.brains().unwrap(), allocation));
     }
 
     #[test]
@@ -704,7 +707,7 @@ mod tests {
             place,
             NOON,
         );
-        scene.brains.get_or_insert_with(Brains::default).insert(
+        scene.brains.get_or_insert_with(Box::default).insert(
             good,
             tree_of(Counter(Arc::clone(&count))),
             context_of(NPC_SHIP + 1),
@@ -788,13 +791,16 @@ mod tests {
         let count = Arc::new(AtomicU32::new(0));
         let npc = npc_with_tree(&mut scene, place, tree_of(Counter(Arc::clone(&count))));
         assert!(scene.brains().unwrap().has(npc));
+        let allocation = scene.brains().unwrap() as *const Brains;
         scene.poll(NOON);
         assert_eq!(count.load(Ordering::SeqCst), 1);
         scene.remove_npc(npc, NOON + SECOND).unwrap();
         assert!(!scene.brains().unwrap().has(npc));
         assert_eq!(scene.brains().unwrap().len(), 0);
+        assert!(std::ptr::eq(scene.brains().unwrap(), allocation));
         scene.poll(NOON + 2 * SECOND);
         assert_eq!(count.load(Ordering::SeqCst), 1, "nobody ticks a tree that is gone");
+        assert!(std::ptr::eq(scene.brains().unwrap(), allocation));
     }
 
     #[test]

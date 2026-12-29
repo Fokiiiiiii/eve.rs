@@ -1209,7 +1209,7 @@ pub struct Scene {
     /// The time at which a drone-only scene became dormant; older pilot movement is rebased on its next entry.
     pub(crate) dormant_since: Option<i64>,
     /// The trees of the NPCs (`crate::brains`).
-    pub(crate) brains: Option<crate::brains::Brains>,
+    pub(crate) brains: Option<Box<crate::brains::Brains>>,
     /// The wrecks in the scene, by item id (`crate::wreck`).
     pub(crate) wrecks: BTreeMap<i64, Wreck>,
     /// Public Abyssal trace items, separate from private-run entities and from wrecks.

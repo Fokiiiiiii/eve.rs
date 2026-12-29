@@ -635,7 +635,7 @@ fn an_npc_locks_and_lets_go_of_a_target_through_the_world_and_is_refused_what_th
 #[test]
 fn offensive_acts_that_no_tree_is_there_to_hear_are_not_kept() {
     let (mut scene, _) = scene_with_a_rat();
-    scene.brains.get_or_insert_with(Brains::default);
+    scene.brains.get_or_insert_with(Box::default);
     scene.aggressions.push(Aggression {
         attacker_ship: PLAYER_SHIP,
         target_ship: RAT_SHIP,

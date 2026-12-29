@@ -188,7 +188,7 @@ impl Scene {
         let owners =
             crate::pochven_population::owners_for(name, i64::from(ship.spec.corporation_id), in_zone);
         self.brains
-            .get_or_insert_with(Brains::default)
+            .get_or_insert_with(Box::default)
             .give(session, &ship, system_id, behavior, group, owners)
     }
 
@@ -290,7 +290,7 @@ impl Scene {
 
     /// The trees of the NPCs.
     pub fn brains(&self) -> Option<&Brains> {
-        self.brains.as_ref()
+        self.brains.as_deref()
     }
 
     /// Runs the brains (`Brains::run`): what they order is done to the ships, and what the host has to hear is given back.
@@ -322,7 +322,7 @@ impl Scene {
         if let Some(spawned) = self.brains.replace(brains).filter(|spawned| !spawned.is_empty())
             && let Some(mine) = self.brains.as_mut()
         {
-            mine.absorb(spawned);
+            mine.absorb(*spawned);
         }
         out
     }

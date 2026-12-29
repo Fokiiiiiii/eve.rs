@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Eve.Inventory;
 
 namespace Eve.Ships.Tests;
@@ -63,6 +65,63 @@ public class SpaceTests
     }
 
     [PgFact]
+    public async Task Docking_at_a_destination_station_updates_the_character_row_once()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        await rig.Ships.UndockAsync(c.CharacterId);
+        const long station = 60003760;
+        var destination = (SolarSystemId: 30000142, ConstellationId: 20000020, RegionId: 10000002);
+        var schema = rig.CharacterSchema;
+        await using (var track = rig.Source.CreateCommand($"""
+            CREATE TABLE {schema}.location_updates (character_id bigint);
+            CREATE FUNCTION {schema}.track_location_update() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO {schema}.location_updates VALUES (NEW.id);
+                RETURN NEW;
+            END;
+            $$;
+            CREATE TRIGGER track_location_update AFTER UPDATE ON {schema}.characters
+                FOR EACH ROW EXECUTE FUNCTION {schema}.track_location_update()
+            """))
+        {
+            await track.ExecuteNonQueryAsync();
+        }
+
+        var moved = Assert.IsType<SpaceMove>((await rig.Ships.DockAtStationAsync(c.CharacterId, station,
+            null, destination, CancellationToken.None)).Moved);
+        var stored = Assert.IsType<Eve.Characters.Character>(await rig.Characters.GetAsync(c.CharacterId));
+        Assert.Equal((station, destination.SolarSystemId, destination.ConstellationId, destination.RegionId),
+            (stored.StationId, stored.SolarSystemId, stored.ConstellationId, stored.RegionId));
+        Assert.Equal(station, moved.Ship.LocationId);
+        Assert.Equal(ItemFlags.Hangar, moved.Ship.Flag);
+        await using var count = rig.Source.CreateCommand($"SELECT count(*) FROM {schema}.location_updates");
+        Assert.Equal(1L, Assert.IsType<long>(await count.ExecuteScalarAsync()));
+    }
+
+    [PgFact]
+    public async Task Jump_spool_sweep_reads_only_rows_strictly_before_the_grace_cutoff()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var spools = new PgJumpSpoolStore(rig.Source, rig.SpaceSchema);
+        const long cutoff = 60_000;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            for (var index = 0; index < 100; index++)
+            {
+                await spools.InsertAsync(connection, transaction, new JumpSpool(
+                    index + 1, index + 1, 1, 30000142, cutoff - 1 + index, 16274, 1, JumpFatigueState.None));
+            }
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(1, Assert.Single(await spools.ListAsync(endsBeforeMs: cutoff)).CharacterId);
+        Assert.Empty(await spools.ListAsync(endsBeforeMs: cutoff - 1));
+        Assert.Equal(100, (await spools.ListAsync()).Count);
+    }
+
+    [PgFact]
     public async Task A_ship_that_is_docked_cannot_dock()
     {
         await using var rig = await Rig.CreateAsync();
@@ -121,6 +180,125 @@ public class SpaceTests
 
         var retried = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
         Assert.Equal(character.StationId, retried.PreviousLocationId);
+    }
+
+    [PgFact]
+    public async Task Fleet_relocation_reads_and_locks_in_batches_before_any_ship_moves()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var first = await rig.NewCharacterAsync("First Fleet Pilot");
+        var second = await rig.NewCharacterAsync("Second Fleet Pilot");
+        const int destination = 30000142, constellation = 20000020, region = 10000002;
+        var firstUndocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(first.CharacterId)).Moved);
+        var secondUndocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(second.CharacterId)).Moved);
+        var firstRequest = new SpaceRelocationRequest(first.CharacterId, first.ShipId,
+            firstUndocked.Character.SolarSystemId, destination, constellation, region);
+        var secondRequest = new SpaceRelocationRequest(second.CharacterId, second.ShipId,
+            secondUndocked.Character.SolarSystemId, destination, constellation, region);
+        var transitions = new List<ShipTransitionEvent>();
+        rig.Ships.TransitionEventWriter = (_, _, change, _) =>
+        {
+            transitions.Add(change);
+            return Task.CompletedTask;
+        };
+
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using (var rejection = await connection.BeginTransactionAsync())
+        {
+            var moved = await rig.Ships.RelocateFleetInTransactionAsync(connection, rejection,
+                [firstRequest, secondRequest with { ShipId = first.ShipId }]);
+            Assert.Null(moved);
+            await rejection.CommitAsync();
+        }
+        Assert.Empty(transitions);
+        Assert.Equal(firstRequest.FromSolarSystemId, (await rig.Items.GetAsync(first.ShipId))!.LocationId);
+        Assert.Equal(secondRequest.FromSolarSystemId, (await rig.Items.GetAsync(second.ShipId))!.LocationId);
+
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            var (moved, commands) = await ObserveTransitionCommandsAsync(() =>
+                rig.Ships.RelocateFleetInTransactionAsync(connection, transaction, [secondRequest, firstRequest]));
+            Assert.NotNull(moved);
+            Assert.Equal(new[] { first.CharacterId, second.CharacterId }, moved.Select(move => move.Character.Id));
+            Assert.Single(commands, query => query.Contains("pg_advisory_xact_lock(", StringComparison.Ordinal));
+            Assert.Single(commands, query => query.Contains(".characters WHERE id = ANY", StringComparison.Ordinal));
+            Assert.Single(commands, query => query.Contains(".items WHERE id = ANY", StringComparison.Ordinal) &&
+                query.Contains("FOR UPDATE", StringComparison.Ordinal));
+
+            await using (var competing = rig.Source.CreateCommand(
+                "SELECT pg_try_advisory_xact_lock($1), pg_try_advisory_xact_lock($2)"))
+            {
+                competing.Parameters.AddWithValue(first.CharacterId);
+                competing.Parameters.AddWithValue(second.CharacterId);
+                await using var held = await competing.ExecuteReaderAsync();
+                Assert.True(await held.ReadAsync());
+                Assert.False(held.GetBoolean(0));
+                Assert.False(held.GetBoolean(1));
+            }
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(new[] { first.CharacterId, second.CharacterId }, transitions.Select(change => change.CharacterId));
+        Assert.All(transitions, change => Assert.Equal("needlejack", change.Kind));
+        foreach (var request in new[] { firstRequest, secondRequest })
+        {
+            var item = (await rig.Items.GetAsync(request.ShipId))!;
+            var character = (await rig.Characters.GetAsync(request.CharacterId))!;
+            Assert.Equal((request.CharacterId, (long)destination, CharacterShips.InSpaceFlag),
+                (item.OwnerId, item.LocationId, item.Flag));
+            Assert.Equal((destination, constellation, region),
+                (character.SolarSystemId, character.ConstellationId, character.RegionId));
+        }
+    }
+
+    [PgFact]
+    public async Task Recovery_to_home_after_the_last_station_disappears_updates_station_and_system_together()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        var home = (await rig.Characters.GetAsync(c.CharacterId))!;
+        const long missingStation = 60003760;
+        var undocked = Assert.IsType<SpaceMove>((await rig.Ships.UndockAsync(c.CharacterId)).Moved);
+        Assert.Equal(home.HomeStationId, undocked.PreviousLocationId);
+        Assert.NotNull((await rig.Ships.JumpAsync(c.CharacterId, 30000142, 20000020, 10000002)).Moved);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Characters.SetStationAsync(connection, transaction, c.CharacterId, missingStation);
+            await transaction.CommitAsync();
+        }
+
+        var (recovered, commands) = await ObserveTransitionCommandsAsync(() =>
+            rig.Ships.RecoverFromSpaceAsync(c.CharacterId, station => station == home.HomeStationId
+                ? (home.SolarSystemId, home.ConstellationId, home.RegionId)
+                : null));
+        Assert.True(recovered);
+        Assert.Single(commands, sql => sql.StartsWith($"UPDATE {rig.CharacterSchema}.characters ", StringComparison.Ordinal));
+        var character = (await rig.Characters.GetAsync(c.CharacterId))!;
+        var ship = (await rig.Items.GetAsync(c.ShipId))!;
+        Assert.Equal((home.HomeStationId, home.SolarSystemId, home.ConstellationId, home.RegionId),
+            (character.StationId, character.SolarSystemId, character.ConstellationId, character.RegionId));
+        Assert.Null(character.StructureId);
+        Assert.Equal((home.HomeStationId, ItemFlags.Hangar), (ship.LocationId, ship.Flag));
+    }
+
+    private static async Task<(T Result, string[] Commands)> ObserveTransitionCommandsAsync<T>(Func<Task<T>> read)
+    {
+        using var scope = new Activity("ship transition").Start();
+        var commands = new ConcurrentQueue<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentId == scope.Id && activity.GetTagItem("db.query.text") is string command)
+                    commands.Enqueue(command);
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = await read();
+        return (result, commands.ToArray());
     }
 
     [PgFact]

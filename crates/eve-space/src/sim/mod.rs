@@ -190,11 +190,12 @@ impl Sim {
     /// registered, a wall-clock correction cannot replay inputs before it.
     fn observe_wall(&mut self, now: i64, registering: bool) -> i64 {
         self.last_wall = self.last_wall.max(now);
-        if registering
-            || self
-                .scenes
-                .values()
-                .any(|scene| scene.tournament_has_tracking() || scene.tournament_has_metrics())
+        if now < self.last_wall
+            && (registering
+                || self
+                    .scenes
+                    .values()
+                    .any(|scene| scene.tournament_has_tracking() || scene.tournament_has_metrics()))
         {
             self.last_wall
         } else {

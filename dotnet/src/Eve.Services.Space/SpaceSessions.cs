@@ -1287,10 +1287,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         Background(() => hacking.RecheckReachAsync(pilot.Session, pilot.CharacterId, CancellationToken.None).AsTask());
     }
 
-    private void TrackWarpArrival(SimNotify notify, Pilot pilot)
+    private void TrackWarpArrival(SimNotify notify, Pilot pilot, PyTuple? args)
     {
         if (notify.Name != "DoDestinyUpdate" || !_warping.ContainsKey(notify.SessionId)
-            || MarshalCodec.Decode(notify.Args.ToArray()) is not PyTuple { Items.Count: > 0 } args
+            || args is not { Items.Count: > 0 }
             || args.Items[0] is not PyList actions)
             return;
 
@@ -1319,14 +1319,10 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         return targetId > 0;
     }
 
-    private void RecordNpcCombatTimer(SimNotify notify, Pilot pilot)
+    private void RecordNpcCombatTimer(SimNotify notify, Pilot pilot, PyTuple? args)
     {
-        if (notify.Name != "OnDamageMessage" || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty))
-        {
-            return;
-        }
-        var decoded = MarshalCodec.Decode(notify.Args.ToArray());
-        if (decoded is not PyTuple { Items.Count: 1 } args
+        if (notify.Name != "OnDamageMessage" || (_npcShips.IsEmpty && _simDamageableEntities.IsEmpty)
+            || args is not { Items.Count: 1 }
             || args.Items[0] is not PyDict damage)
         {
             return;
@@ -1430,15 +1426,16 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
                     HandleMutadaptiveRepairCycle(cycle);
                     break;
                 case SimNotify notify when _structureObservers.TryGetValue(notify.SessionId, out var structureObserver):
-                    Forward(structureObserver, notify);
+                    Forward(structureObserver, notify, MarshalCodec.Decode(notify.Args) as PyTuple);
                     break;
                 case SimNotify notify when _pilots.TryGetValue(notify.SessionId, out var pilot):
-                    TrackWarpArrival(notify, pilot);
-                    RecordHeatDamage(notify, pilot);
-                    RecordKillmailDamage(notify, pilot);
-                    Forward(pilot.Session, notify, trackTarget: true);
+                    var args = MarshalCodec.Decode(notify.Args) as PyTuple;
+                    TrackWarpArrival(notify, pilot, args);
+                    RecordHeatDamage(notify, pilot, args);
+                    RecordKillmailDamage(notify, pilot, args);
+                    Forward(pilot.Session, notify, args, trackTarget: true);
                     TrackHackingReach(notify, pilot);
-                    RecordNpcCombatTimer(notify, pilot);
+                    RecordNpcCombatTimer(notify, pilot, args);
                     break;
                 case SimServiceNotify { Service: "homefront", Method: "TrafficCharge" } scan when scan.SessionId >= SimNpcSessionBase:
                     RecordTrafficCharge(scan);
@@ -1736,9 +1733,8 @@ internal void StartStructureDamageModuleForTest(ulong session, long moduleId, st
         }
     }
 
-    private void Forward(ClientSession session, SimNotify notify, bool trackTarget = false)
+    private void Forward(ClientSession session, SimNotify notify, PyTuple? tuple, bool trackTarget = false)
     {
-        var tuple = MarshalCodec.Decode(notify.Args) as PyTuple;
         var args = tuple?.Items ?? [];
         if (notify.Name == "OnDroneStateChange")
         {

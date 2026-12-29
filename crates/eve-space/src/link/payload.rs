@@ -254,10 +254,24 @@ fn put_abyssal_trace_result(
     }
 }
 
+fn put_notification_fields(out: &mut Vec<u8>, session_id: u64, name: &str, address: &str, args_len: usize) {
+    out.extend_from_slice(&session_id.to_le_bytes());
+    put_text(out, name);
+    put_text(out, address);
+    out.extend_from_slice(&(args_len as u32).to_le_bytes());
+}
+
 impl Message {
     /// The frame's payload: the kind and the body, without the length prefix.
     pub fn payload(&self) -> Vec<u8> {
-        let mut out = vec![self.kind()];
+        let mut out = Vec::new();
+        self.payload_into(&mut out);
+        out
+    }
+
+    fn payload_into(&self, out: &mut Vec<u8>) {
+        let payload_start = out.len();
+        out.push(self.kind());
         match self {
             Self::Hello { version } => out.extend_from_slice(&version.to_le_bytes()),
             Self::HelloAck { version, poll_hz } => {
@@ -267,12 +281,12 @@ impl Message {
             Self::EnsureAbyssalScene { request_id, spec } => {
                 assert!(*request_id > 0, "invalid Abyssal request id");
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_abyssal_scene_spec(&mut out, spec);
+                put_abyssal_scene_spec(out, spec);
             }
             Self::EnsureAirObject { request_id, object } => {
                 assert!(*request_id > 0 && object.valid(), "invalid AIR object");
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_abyssal_scene_object(&mut out, &object.body);
+                put_abyssal_scene_object(out, &object.body);
                 out.extend_from_slice(&object.object_id.to_le_bytes());
                 for angle in object.rotation {
                     out.extend_from_slice(&angle.to_le_bytes());
@@ -286,14 +300,14 @@ impl Message {
                     "invalid Abyssal scene object request id"
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_abyssal_scene_object(&mut out, object);
+                put_abyssal_scene_object(out, object);
             }
             Self::EnsureAbyssalSceneObjectReply { request_id, outcome }
             | Self::EnsureAbyssalSceneReply { request_id, outcome }
             | Self::MoveAbyssalParticipantReply { request_id, outcome }
             | Self::RebindAbyssalSessionReply { request_id, outcome }
             | Self::RemoveAbyssalSceneReply { request_id, outcome } => {
-                put_abyssal_result(&mut out, *request_id, outcome);
+                put_abyssal_result(out, *request_id, outcome);
             }
             Self::EnsureAbyssalTracePublished { request_id, actor_session_id, trace } => {
                 assert!(
@@ -308,7 +322,7 @@ impl Message {
                     }
                     None => out.push(0),
                 }
-                put_abyssal_trace(&mut out, trace);
+                put_abyssal_trace(out, trace);
             }
             Self::EnsureAbyssalTracePublishedReply {
                 request_id,
@@ -318,7 +332,7 @@ impl Message {
                 error,
             } => {
                 put_abyssal_trace_result(
-                    &mut out,
+                    out,
                     *request_id,
                     *status,
                     *recipient_count,
@@ -336,14 +350,7 @@ impl Message {
                 out.extend_from_slice(&item_id.to_le_bytes());
             }
             Self::RemoveAbyssalTraceReply { request_id, status, recipient_count, error } => {
-                put_abyssal_trace_result(
-                    &mut out,
-                    *request_id,
-                    *status,
-                    *recipient_count,
-                    None,
-                    error.as_deref(),
-                );
+                put_abyssal_trace_result(out, *request_id, *status, *recipient_count, None, error.as_deref());
             }
             Self::RemoveAbyssalParticipant { request_id, scene, ship_id } => {
                 assert!(
@@ -351,7 +358,7 @@ impl Message {
                     "invalid Abyssal participant removal"
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
             }
             Self::RemoveAbyssalParticipantReply { request_id, already_absent, error } => {
@@ -361,7 +368,7 @@ impl Message {
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.push(u8::from(*already_absent));
-                put_text(&mut out, error.as_deref().unwrap_or(""));
+                put_text(out, error.as_deref().unwrap_or(""));
             }
             Self::EnsureTournamentBeacon {
                 request_id,
@@ -395,14 +402,14 @@ impl Message {
                         && *radius as f32 != 0.0
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
                 out.extend_from_slice(&type_id.to_le_bytes());
                 out.extend_from_slice(&group_id.to_le_bytes());
                 out.extend_from_slice(&category_id.to_le_bytes());
                 out.extend_from_slice(&owner_id.to_le_bytes());
                 out.extend_from_slice(&graphic_id.to_le_bytes());
-                put_text(&mut out, name);
+                put_text(out, name);
                 for value in position {
                     out.extend_from_slice(&value.to_le_bytes());
                 }
@@ -411,18 +418,18 @@ impl Message {
             Self::RemoveTournamentBeacon { request_id, scene, item_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
             }
             Self::EnsureTournamentBeaconReply { request_id, outcome }
             | Self::RemoveTournamentBeaconReply { request_id, outcome } => {
                 assert!(outcome.as_ref().err().is_none_or(|error| !error.is_empty()));
-                put_abyssal_result(&mut out, *request_id, outcome);
+                put_abyssal_result(out, *request_id, outcome);
             }
             Self::QueryTournamentWreck { request_id, scene, item_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
             }
             Self::RemoveTournamentWreck {
@@ -448,7 +455,7 @@ impl Message {
                         && center.iter().all(|v| v.is_finite())
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
                 out.extend_from_slice(&owner_id.to_le_bytes());
                 out.extend_from_slice(&launcher_id.to_le_bytes());
@@ -462,40 +469,40 @@ impl Message {
             | Self::RemoveTournamentWreckReply { request_id, scene, item_id, outcome } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
                 match outcome {
                     Ok(present) => {
                         out.push(u8::from(*present));
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(error) => {
                         assert!(!error.is_empty());
                         out.push(2);
-                        put_text(&mut out, error);
+                        put_text(out, error);
                     }
                 }
             }
             Self::RemoveUnpilotedShip { request_id, scene, ship_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *ship_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
             }
             Self::RemoveUnpilotedShipReply { request_id, scene, ship_id, outcome } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *ship_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
                 match outcome {
                     Ok(removed) => {
                         out.push(u8::from(*removed));
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(error) => {
                         assert!(!error.is_empty());
                         out.push(2);
-                        put_text(&mut out, error);
+                        put_text(out, error);
                     }
                 }
             }
@@ -513,24 +520,24 @@ impl Message {
                 assert!(*request_id > 0 && *session_id > 0 && scene.is_valid() && *ship_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
                 out.push(u8::from(*same_grid));
             }
             Self::GetVisibleShipsReply { request_id, ship_ids } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
-                write_ids(&mut out, ship_ids);
+                write_ids(out, ship_ids);
             }
             Self::GetSceneBody { request_id, scene, item_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
             }
             Self::GetSceneBodyReply { request_id, scene, item_id, outcome } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0 && *item_id > 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&item_id.to_le_bytes());
                 match outcome {
                     Ok((type_id, group_id, category_id, position)) => {
@@ -547,24 +554,24 @@ impl Message {
                         for v in position {
                             out.extend_from_slice(&v.to_le_bytes());
                         }
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(error) => {
                         assert!(!error.is_empty());
                         out.push(1);
-                        put_text(&mut out, error);
+                        put_text(out, error);
                     }
                 }
             }
             Self::GetDeploymentBalls { request_id, scene } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
             }
             Self::GetDeploymentBallsReply { request_id, scene, outcome } => {
                 assert!(*request_id > 0 && scene.is_valid() && scene.instance_id == 0);
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 match outcome {
                     Ok(balls) => {
                         assert!(balls.len() <= 8192);
@@ -587,19 +594,19 @@ impl Message {
                             out.extend_from_slice(&ball.radius.to_le_bytes());
                             out.push(u8::from(ball.warp_in_point));
                         }
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(error) => {
                         assert!(!error.is_empty());
                         out.push(1);
-                        put_text(&mut out, error);
+                        put_text(out, error);
                     }
                 }
             }
             Self::GetAbyssalParticipantPose { request_id, scene, ship_id } => {
                 assert!(*request_id > 0 && scene.is_valid() && *ship_id > 0, "invalid resident pose request");
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
             }
             Self::GetAbyssalParticipantPoseReply {
@@ -615,7 +622,7 @@ impl Message {
                     "invalid resident pose reply identity"
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&ship_id.to_le_bytes());
                 match outcome {
                     Ok((position, direction)) => {
@@ -628,12 +635,12 @@ impl Message {
                         for value in position.iter().chain(direction) {
                             out.extend_from_slice(&value.to_le_bytes());
                         }
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(error) => {
                         assert!(!error.is_empty(), "empty Abyssal pose failure reason");
                         out.push(1);
-                        put_text(&mut out, error);
+                        put_text(out, error);
                     }
                 }
                 out.push(u8::from(deployment.is_some()));
@@ -708,63 +715,61 @@ impl Message {
                         && (*use_anchor || direction.iter().any(|v| *v != 0.0))
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_text(&mut out, operation_id);
+                put_text(out, operation_id);
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&ship_id.to_le_bytes());
-                put_scene_key(&mut out, *source);
-                put_scene_key(&mut out, *destination);
+                put_scene_key(out, *source);
+                put_scene_key(out, *destination);
                 out.push(u8::from(*use_anchor));
                 if !*use_anchor {
-                    put_vector(&mut out, position);
-                    put_vector(&mut out, direction);
+                    put_vector(out, position);
+                    put_vector(out, direction);
                 }
             }
             Self::MovePublicParticipantReply { request_id, outcome } => {
-                put_abyssal_result(&mut out, *request_id, outcome)
+                put_abyssal_result(out, *request_id, outcome)
             }
             Self::RegisterTournamentMetrics { identity }
             | Self::ReadTournamentMetrics { identity }
             | Self::ReadTournamentMetricsV2 { identity }
             | Self::ReleaseTournamentMetrics { identity } => {
-                tournament_metrics::write_identity(&mut out, identity)
+                tournament_metrics::write_identity(out, identity)
             }
             Self::RegisterTournamentMetricsReply { identity, status, error }
             | Self::ReleaseTournamentMetricsReply { identity, status, error } => {
                 assert!(tournament_metrics::valid_status(*status, error));
-                tournament_metrics::write_identity(&mut out, identity);
+                tournament_metrics::write_identity(out, identity);
                 out.push(*status);
-                put_text(&mut out, error);
+                put_text(out, error);
             }
             Self::ReadTournamentMetricsReply { identity, status, error, sample }
             | Self::ReadTournamentMetricsV2Reply { identity, status, error, sample } => {
                 assert!(
                     tournament_metrics::valid_status(*status, error) && (*status == 0) == sample.is_some()
                 );
-                tournament_metrics::write_identity(&mut out, identity);
+                tournament_metrics::write_identity(out, identity);
                 out.push(*status);
-                put_text(&mut out, error);
+                put_text(out, error);
                 if let Some(sample) = sample {
                     tournament_metrics::write_sample(
-                        &mut out,
+                        out,
                         sample,
                         identity,
                         matches!(self, Self::ReadTournamentMetricsV2Reply { .. }),
                     );
                 }
-                assert!(out.len() <= 1 << 20);
+                assert!(out.len() - payload_start <= 1 << 20);
             }
-            Self::ReleaseTournamentCutoff { identity } => {
-                tournament_cutoff::write_identity(&mut out, identity)
-            }
+            Self::ReleaseTournamentCutoff { identity } => tournament_cutoff::write_identity(out, identity),
             Self::ReleaseTournamentCutoffReply { identity, status, error } => {
                 assert!((*status == 0 || *status == 3) && tournament_cutoff::valid_status(*status, error));
-                tournament_cutoff::write_identity(&mut out, identity);
+                tournament_cutoff::write_identity(out, identity);
                 out.push(*status);
-                put_text(&mut out, error);
+                put_text(out, error);
             }
             Self::RegisterTournamentCutoff { identity, roster } => {
                 assert!(tournament_cutoff::valid_roster(roster));
-                tournament_cutoff::write_identity(&mut out, identity);
+                tournament_cutoff::write_identity(out, identity);
                 out.extend_from_slice(&(roster.len() as u16).to_le_bytes());
                 for (character, ship) in roster {
                     out.extend_from_slice(&character.to_le_bytes());
@@ -773,11 +778,11 @@ impl Message {
             }
             Self::RegisterTournamentCutoffReply { identity, status, error } => {
                 assert!(tournament_cutoff::valid_status(*status, error));
-                tournament_cutoff::write_identity(&mut out, identity);
+                tournament_cutoff::write_identity(out, identity);
                 out.push(*status);
-                put_text(&mut out, error);
+                put_text(out, error);
             }
-            Self::ReadTournamentCutoff { identity } => tournament_cutoff::write_identity(&mut out, identity),
+            Self::ReadTournamentCutoff { identity } => tournament_cutoff::write_identity(out, identity),
             Self::ReadTournamentCutoffReply { identity, status, evidence, error } => {
                 let roster: Vec<_> =
                     evidence.iter().map(|(character, ship, _)| (*character, *ship)).collect();
@@ -790,7 +795,7 @@ impl Message {
                             evidence.is_empty()
                         }
                 );
-                tournament_cutoff::write_identity(&mut out, identity);
+                tournament_cutoff::write_identity(out, identity);
                 out.push(*status);
                 out.extend_from_slice(&(evidence.len() as u16).to_le_bytes());
                 for (character, ship, value) in evidence {
@@ -798,7 +803,7 @@ impl Message {
                     out.extend_from_slice(&ship.to_le_bytes());
                     out.push(*value);
                 }
-                put_text(&mut out, error);
+                put_text(out, error);
             }
             Self::EnterPublicParticipant { request_id, operation_id, enter } => {
                 assert!(
@@ -811,11 +816,11 @@ impl Message {
                         && matches!(enter.how, How::Anchor | How::InSpace)
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_text(&mut out, operation_id);
-                put_bytes(&mut out, &Message::Enter(enter.clone()).encode());
+                put_text(out, operation_id);
+                put_bytes(out, &Message::Enter(enter.clone()).encode());
             }
             Self::EnterPublicParticipantReply { request_id, outcome } => {
-                put_abyssal_result(&mut out, *request_id, outcome)
+                put_abyssal_result(out, *request_id, outcome)
             }
             Self::MoveAbyssalParticipant {
                 request_id,
@@ -858,8 +863,8 @@ impl Message {
                 }
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&ship_id.to_le_bytes());
-                put_scene_key(&mut out, *source);
-                put_scene_key(&mut out, *destination);
+                put_scene_key(out, *source);
+                put_scene_key(out, *destination);
                 out.push((u8::from(*preserve_source_pose)) | (u8::from(*session_handoff) << 1));
                 if !preserve_source_pose {
                     for value in position.iter().chain(direction) {
@@ -875,7 +880,7 @@ impl Message {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&ship_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
             }
             Self::RemoveAbyssalScene { request_id, scene, settled_npc_ids, settled_loot_ids } => {
                 assert!(
@@ -887,23 +892,23 @@ impl Message {
                     "overlapping cleanup IDs"
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
-                write_structure_damage_ids(&mut out, settled_npc_ids);
-                write_structure_damage_ids(&mut out, settled_loot_ids);
+                put_scene_key(out, *scene);
+                write_structure_damage_ids(out, settled_npc_ids);
+                write_structure_damage_ids(out, settled_loot_ids);
             }
             Self::Enter(enter) => {
                 out.extend_from_slice(&enter.session_id.to_le_bytes());
-                put_scene_key(&mut out, enter.scene);
+                put_scene_key(out, enter.scene);
                 out.push(match enter.how {
                     How::Undock => 0,
                     How::InSpace => 1,
                     How::Anchor => 2,
                 });
                 out.extend_from_slice(&enter.station_id.to_le_bytes());
-                put_ship(&mut out, &enter.ship);
+                put_ship(out, &enter.ship);
                 if enter.how == How::InSpace {
-                    put_optional_vector(&mut out, enter.position);
-                    put_optional_vector(&mut out, enter.direction);
+                    put_optional_vector(out, enter.position);
+                    put_optional_vector(out, enter.direction);
                 }
             }
             Self::EnterReply { session_id, outcome } => {
@@ -911,11 +916,11 @@ impl Message {
                 match outcome {
                     Ok(()) => {
                         out.push(0);
-                        put_text(&mut out, "");
+                        put_text(out, "");
                     }
                     Err(reason) => {
                         out.push(1);
-                        put_text(&mut out, reason);
+                        put_text(out, reason);
                     }
                 }
             }
@@ -959,19 +964,19 @@ impl Message {
             }
             Self::ShipSpec { session_id, ship, charge_gj, drone_weapons } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_ship(&mut out, ship);
+                put_ship(out, ship);
                 out.push(u8::from(charge_gj.is_some()));
                 if let Some(charge) = charge_gj {
                     out.extend_from_slice(&charge.to_le_bytes());
                 }
                 out.extend_from_slice(&(drone_weapons.len() as u32).to_le_bytes());
                 for weapon in drone_weapons {
-                    put_weapon(&mut out, weapon);
+                    put_weapon(out, weapon);
                 }
             }
             Self::HeatProfile { session_id, profile } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_heat_profile(&mut out, profile);
+                put_heat_profile(out, profile);
             }
             Self::ModuleOverheat { session_id, module_id, active } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -988,37 +993,33 @@ impl Message {
                 out.push(u8::from(*active));
             }
             Self::Notify { session_id, name, id_type, args } => {
-                out.extend_from_slice(&session_id.to_le_bytes());
-                put_text(&mut out, name);
-                put_text(&mut out, id_type);
-                put_bytes(&mut out, args);
+                put_notification_fields(out, *session_id, name, id_type, args.len());
+                out.extend_from_slice(args);
             }
             Self::ServiceNotify { session_id, service, method, args } => {
-                out.extend_from_slice(&session_id.to_le_bytes());
-                put_text(&mut out, service);
-                put_text(&mut out, method);
-                put_bytes(&mut out, args);
+                put_notification_fields(out, *session_id, service, method, args.len());
+                out.extend_from_slice(args);
             }
             Self::Docked { session_id, station_id, condition } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&station_id.to_le_bytes());
-                put_condition(&mut out, condition);
+                put_condition(out, condition);
             }
             Self::Arrived { session_id, belt_id, position } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&belt_id.to_le_bytes());
-                put_vector(&mut out, position);
+                put_vector(out, position);
             }
             Self::WarpExited { session_id } => out.extend_from_slice(&session_id.to_le_bytes()),
             Self::Condition { session_id, command, condition } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);
-                put_condition(&mut out, condition);
+                put_condition(out, condition);
             }
             Self::ActivationRefused { session_id, detail } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(17);
-                put_text(&mut out, detail.reason());
+                put_text(out, detail.reason());
                 match detail {
                     super::ActivationRefusal::Reactivating { elapsed_ms, remaining_ms } => {
                         out.extend_from_slice(&elapsed_ms.to_le_bytes());
@@ -1032,7 +1033,7 @@ impl Message {
             Self::Refused { session_id, command, reason } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);
-                put_text(&mut out, reason);
+                put_text(out, reason);
             }
             Self::Accepted { session_id, command, at } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1042,10 +1043,10 @@ impl Message {
             Self::Position { session_id, command, position, direction, radius } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);
-                put_vector(&mut out, position);
+                put_vector(out, position);
                 out.push(u8::from(direction.is_some()));
                 if let Some(direction) = direction {
-                    put_vector(&mut out, direction);
+                    put_vector(out, direction);
                 }
                 out.push(u8::from(radius.is_some()));
                 if let Some(radius) = radius {
@@ -1060,7 +1061,7 @@ impl Message {
                     out.extend_from_slice(&target.id.to_le_bytes());
                     out.push(target.kind);
                     out.extend_from_slice(&target.type_id.to_le_bytes());
-                    put_vector(&mut out, &target.position);
+                    put_vector(out, &target.position);
                     out.extend_from_slice(&target.radius.to_le_bytes());
                     out.push(target.cloaked as u8);
                     out.push(target.warping as u8);
@@ -1074,7 +1075,7 @@ impl Message {
                     out.extend_from_slice(&target.id.to_le_bytes());
                     out.push(target.kind);
                     out.extend_from_slice(&target.type_id.to_le_bytes());
-                    put_vector(&mut out, &target.position);
+                    put_vector(out, &target.position);
                 }
             }
             Self::Approaching { session_id, command, distance } => {
@@ -1105,13 +1106,13 @@ impl Message {
                 out.extend_from_slice(&field.solar_system_id.to_le_bytes());
                 out.extend_from_slice(&field.type_id.to_le_bytes());
                 out.extend_from_slice(&field.group_id.to_le_bytes());
-                put_text(&mut out, &field.display_name);
-                put_vector(&mut out, &field.position);
+                put_text(out, &field.display_name);
+                put_vector(out, &field.position);
                 out.extend_from_slice(&field.radius.to_le_bytes());
             }
             Self::ForceFieldPlaced { field_id, reason } => {
                 out.extend_from_slice(&field_id.to_le_bytes());
-                put_text(&mut out, reason);
+                put_text(out, reason);
             }
             Self::SetForceFieldAccess {
                 tower_id,
@@ -1205,7 +1206,7 @@ impl Message {
             }
             Self::ForceFieldRemoved { tower_id, reason } => {
                 out.extend_from_slice(&tower_id.to_le_bytes());
-                put_text(&mut out, reason);
+                put_text(out, reason);
             }
             Self::PlaceBattery(battery) => {
                 assert!(
@@ -1219,9 +1220,9 @@ impl Message {
                 out.extend_from_slice(&battery.solar_system_id.to_le_bytes());
                 out.extend_from_slice(&battery.type_id.to_le_bytes());
                 out.extend_from_slice(&battery.group_id.to_le_bytes());
-                put_text(&mut out, &battery.display_name);
+                put_text(out, &battery.display_name);
                 out.extend_from_slice(&battery.holder_session.to_le_bytes());
-                put_vector(&mut out, &battery.position);
+                put_vector(out, &battery.position);
                 out.extend_from_slice(&battery.radius.to_le_bytes());
                 out.extend_from_slice(&battery.scan_resolution.to_le_bytes());
                 out.extend_from_slice(&battery.max_target_range.to_le_bytes());
@@ -1230,7 +1231,7 @@ impl Message {
             }
             Self::BatteryPlaced { battery_id, reason } => {
                 out.extend_from_slice(&battery_id.to_le_bytes());
-                put_text(&mut out, reason);
+                put_text(out, reason);
             }
             Self::BatteryTarget { request_id, battery_id, solar_system_id, order, target } => {
                 assert!((1..=4).contains(order), "a battery order must be one to four");
@@ -1250,14 +1251,14 @@ impl Message {
             Self::BatteryFired { request_id, battery_id, reason, active, target } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&battery_id.to_le_bytes());
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.push(u8::from(*active));
                 out.extend_from_slice(&target.to_le_bytes());
             }
             Self::BatteryTargets { request_id, battery_id, reason, pending, targets } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&battery_id.to_le_bytes());
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.push(u8::from(*pending));
                 out.extend_from_slice(&(targets.len() as u32).to_le_bytes());
                 for target in targets {
@@ -1275,7 +1276,7 @@ impl Message {
             }
             Self::Activate { session_id, effect } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_effect(&mut out, effect);
+                put_effect(out, effect);
             }
             Self::Destroyed {
                 session_id,
@@ -1300,7 +1301,7 @@ impl Message {
                     out.extend_from_slice(&number.to_le_bytes());
                 }
                 out.extend_from_slice(&killer_ship_id.to_le_bytes());
-                put_wreck_kind(&mut out, wreck_kind.as_ref());
+                put_wreck_kind(out, wreck_kind.as_ref());
                 out.extend_from_slice(&ship_type_id.to_le_bytes());
                 out.extend_from_slice(&corporation_id.to_le_bytes());
                 out.extend_from_slice(&(on_grid_character_ids.len() as u32).to_le_bytes());
@@ -1327,21 +1328,21 @@ impl Message {
             Self::PlaceContainer(can) => {
                 out.extend_from_slice(&can.session_id.to_le_bytes());
                 out.extend_from_slice(&can.container_id.to_le_bytes());
-                put_wreck_kind(&mut out, Some(&can.kind));
+                put_wreck_kind(out, Some(&can.kind));
                 out.extend_from_slice(&can.radius.to_le_bytes());
                 out.extend_from_slice(&can.launcher_id.to_le_bytes());
-                put_credit(&mut out, &can.credit);
+                put_credit(out, &can.credit);
                 out.extend_from_slice(&can.distance.to_le_bytes());
                 out.push(u8::from(can.expected_scene.is_some()));
                 if let Some(scene) = can.expected_scene {
-                    put_scene_key(&mut out, scene);
+                    put_scene_key(out, scene);
                 }
             }
             Self::ContainerPlaced { session_id, container_id, position, direction } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&container_id.to_le_bytes());
-                put_vector(&mut out, position);
-                put_vector(&mut out, direction);
+                put_vector(out, position);
+                put_vector(out, direction);
             }
             Self::ChangeWreck { session_id, wreck_id, is_empty, abandoned } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1370,7 +1371,7 @@ impl Message {
                 out.extend_from_slice(&target_id.to_le_bytes());
                 out.extend_from_slice(&cycle_id.to_le_bytes());
                 out.push(u8::from(*accepted));
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.extend_from_slice(&units_remaining.to_le_bytes());
                 out.extend_from_slice(&delivered_units.to_le_bytes());
                 out.push(u8::from(*complete));
@@ -1390,7 +1391,7 @@ impl Message {
                 out.extend_from_slice(&target_id.to_le_bytes());
                 out.extend_from_slice(&cycle_id.to_le_bytes());
                 out.push(u8::from(*accepted));
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.extend_from_slice(&amount.to_le_bytes());
             }
             Self::StructureDamageCandidatesRequest {
@@ -1415,7 +1416,7 @@ impl Message {
                     "invalid structure-damage correlation"
                 );
                 write_structure_damage_correlation(
-                    &mut out,
+                    out,
                     *session_id,
                     *structure_id,
                     *module_id,
@@ -1425,7 +1426,7 @@ impl Message {
                     *cycle_id,
                     *pulse_hop_ordinal,
                 );
-                write_structure_damage_ids(&mut out, candidate_ids);
+                write_structure_damage_ids(out, candidate_ids);
             }
             Self::StructureDamageCandidatesResult {
                 session_id,
@@ -1449,7 +1450,7 @@ impl Message {
                     "invalid structure-damage correlation"
                 );
                 write_structure_damage_correlation(
-                    &mut out,
+                    out,
                     *session_id,
                     *structure_id,
                     *module_id,
@@ -1459,7 +1460,7 @@ impl Message {
                     *cycle_id,
                     *pulse_hop_ordinal,
                 );
-                write_structure_damage_ids(&mut out, allowed_target_ids);
+                write_structure_damage_ids(out, allowed_target_ids);
             }
             Self::StructureDamageCandidatesFieldResult {
                 session_id,
@@ -1493,7 +1494,7 @@ impl Message {
                     "invalid structure-field target partition"
                 );
                 write_structure_damage_correlation(
-                    &mut out,
+                    out,
                     *session_id,
                     *structure_id,
                     *module_id,
@@ -1503,11 +1504,11 @@ impl Message {
                     *cycle_id,
                     *pulse_hop_ordinal,
                 );
-                write_structure_damage_ids(&mut out, allowed_target_ids);
+                write_structure_damage_ids(out, allowed_target_ids);
                 if !field_moved_target_ids.is_empty() || !field_held_target_ids.is_empty() {
                     out.push(STRUCTURE_FIELD_PARTITION_EXTENSION_VERSION);
-                    write_structure_damage_ids(&mut out, field_moved_target_ids);
-                    write_structure_damage_ids(&mut out, field_held_target_ids);
+                    write_structure_damage_ids(out, field_moved_target_ids);
+                    write_structure_damage_ids(out, field_held_target_ids);
                 }
             }
             Self::ModuleWorkCycle {
@@ -1575,7 +1576,7 @@ impl Message {
                 out.extend_from_slice(&target_id.to_le_bytes());
                 out.extend_from_slice(&cycle_id.to_le_bytes());
                 out.push(u8::from(*accepted));
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.extend_from_slice(&units_remaining.to_le_bytes());
                 out.extend_from_slice(&delivered_units.to_le_bytes());
                 out.push(u8::from(*complete));
@@ -1617,7 +1618,7 @@ impl Message {
                     ChargeOp::Add { crystal_wear, .. } => *crystal_wear,
                     ChargeOp::Remove { .. } => None,
                 };
-                put_crystal_wear(&mut out, wear);
+                put_crystal_wear(out, wear);
             }
             Self::BuffState { session_id, ship_id, entries } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1647,19 +1648,19 @@ impl Message {
                 match turret {
                     Some(turret) => {
                         out.push(1);
-                        put_turret(&mut out, turret);
+                        put_turret(out, turret);
                     }
                     None => out.push(0),
                 }
-                put_changes(&mut out, changes);
+                put_changes(out, changes);
                 out.push(u8::from(action.is_some()));
                 if let Some(action) = action {
-                    put_action(&mut out, action);
+                    put_action(out, action);
                 }
                 out.extend_from_slice(&fallback_capacitor_need.to_le_bytes());
                 out.push(u8::from(off.is_some()));
                 if let Some(off) = off {
-                    put_numbers(&mut out, off);
+                    put_numbers(out, off);
                 }
             }
             Self::ChargeAdjusted { request_id, running, before, after, charge_type, removed_wear } => {
@@ -1668,23 +1669,23 @@ impl Message {
                 out.extend_from_slice(&before.to_le_bytes());
                 out.extend_from_slice(&after.to_le_bytes());
                 out.extend_from_slice(&charge_type.to_le_bytes());
-                put_crystal_wear(&mut out, *removed_wear);
+                put_crystal_wear(out, *removed_wear);
             }
             Self::Respawn { session_id, ship, position, direction } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_ship(&mut out, ship);
-                put_vector(&mut out, position);
-                put_vector(&mut out, direction);
+                put_ship(out, ship);
+                put_vector(out, position);
+                put_vector(out, direction);
             }
-            Self::PlaceWreck(placement) => put_wreck_placement(&mut out, placement),
+            Self::PlaceWreck(placement) => put_wreck_placement(out, placement),
             Self::EnsureAbyssalEnvironmentObject { request_id, object } => {
                 assert!(
                     *request_id > 0 && valid_abyssal_environment_object(object),
                     "invalid Abyssal environment object"
                 );
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_text(&mut out, &object.content_id);
-                put_abyssal_scene_object(&mut out, &object.body);
+                put_text(out, &object.content_id);
+                put_abyssal_scene_object(out, &object.body);
                 out.extend_from_slice(&object.effect_radius_meters.to_le_bytes());
                 out.push(u8::from(object.point_defense.is_some()));
                 if let Some(pulse) = &object.point_defense {
@@ -1699,15 +1700,15 @@ impl Message {
                             out.extend_from_slice(&id.to_le_bytes());
                         }
                     }
-                    put_text(&mut out, &pulse.effect_name);
+                    put_text(out, &pulse.effect_name);
                 }
             }
             Self::EnsureAbyssalEnvironmentObjectReply { request_id, outcome }
             | Self::RefreshAbyssalNpcReply { request_id, outcome } => {
-                put_abyssal_result(&mut out, *request_id, outcome)
+                put_abyssal_result(out, *request_id, outcome)
             }
             Self::AbyssalFieldMembership { scene, source_item_id, ship_id, session_id, inside } => {
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&source_item_id.to_le_bytes());
                 out.extend_from_slice(&ship_id.to_le_bytes());
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -1715,37 +1716,37 @@ impl Message {
             }
             Self::RefreshAbyssalNpc { request_id, scene, session_id, ship, identity } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_scene_key(&mut out, *scene);
+                put_scene_key(out, *scene);
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_ship(&mut out, ship);
-                put_identity(&mut out, identity);
+                put_ship(out, ship);
+                put_identity(out, identity);
             }
             Self::EnsureAbyssalRewardCache { request_id, cache } => {
                 assert!(*request_id > 0 && valid_abyssal_reward_cache(cache), "invalid Abyssal cache");
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_text(&mut out, &cache.content_id);
-                put_scene_key(&mut out, cache.scene);
-                put_ship(&mut out, &cache.ship);
-                put_vector(&mut out, &cache.position);
-                put_vector(&mut out, &cache.direction);
+                put_text(out, &cache.content_id);
+                put_scene_key(out, cache.scene);
+                put_ship(out, &cache.ship);
+                put_vector(out, &cache.position);
+                put_vector(out, &cache.direction);
             }
             Self::EnsureAbyssalLootContainer { request_id, content_id, placement } => {
                 assert!(*request_id > 0 && valid_abyssal_loot(content_id, placement), "invalid Abyssal loot");
                 out.extend_from_slice(&request_id.to_le_bytes());
-                put_text(&mut out, content_id);
-                put_wreck_placement(&mut out, placement);
+                put_text(out, content_id);
+                put_wreck_placement(out, placement);
             }
             Self::EnsureAbyssalRewardCacheReply { request_id, outcome }
             | Self::EnsureAbyssalLootContainerReply { request_id, outcome } => {
-                put_abyssal_result(&mut out, *request_id, outcome)
+                put_abyssal_result(out, *request_id, outcome)
             }
             Self::Deployed(placement) => {
                 out.extend_from_slice(&placement.solar_system_id.to_le_bytes());
                 out.extend_from_slice(&placement.deployable_id.to_le_bytes());
-                put_text(&mut out, &placement.name);
+                put_text(out, &placement.name);
                 out.extend_from_slice(&placement.type_id.to_le_bytes());
                 out.extend_from_slice(&placement.group_id.to_le_bytes());
-                put_vector(&mut out, &placement.position);
+                put_vector(out, &placement.position);
                 out.extend_from_slice(&placement.radius.to_le_bytes());
                 out.extend_from_slice(&placement.owner_id.to_le_bytes());
                 out.extend_from_slice(&placement.corporation_id.to_le_bytes());
@@ -1805,10 +1806,10 @@ impl Message {
             Self::PlaceProbe(probe) => {
                 out.extend_from_slice(&probe.probe_id.to_le_bytes());
                 out.extend_from_slice(&probe.solar_system_id.to_le_bytes());
-                put_text(&mut out, &probe.name);
+                put_text(out, &probe.name);
                 out.extend_from_slice(&probe.type_id.to_le_bytes());
                 out.extend_from_slice(&probe.group_id.to_le_bytes());
-                put_vector(&mut out, &probe.position);
+                put_vector(out, &probe.position);
                 out.extend_from_slice(&probe.radius.to_le_bytes());
                 out.extend_from_slice(&probe.owner_id.to_le_bytes());
                 out.extend_from_slice(&probe.corporation_id.to_le_bytes());
@@ -1818,40 +1819,35 @@ impl Message {
             Self::PlaceStructure(structure) => {
                 out.extend_from_slice(&structure.structure_id.to_le_bytes());
                 out.extend_from_slice(&structure.solar_system_id.to_le_bytes());
-                put_text(&mut out, &structure.name);
+                put_text(out, &structure.name);
                 out.extend_from_slice(&structure.type_id.to_le_bytes());
                 out.extend_from_slice(&structure.group_id.to_le_bytes());
-                put_vector(&mut out, &structure.position);
+                put_vector(out, &structure.position);
                 out.extend_from_slice(&structure.radius.to_le_bytes());
                 out.extend_from_slice(&structure.owner_id.to_le_bytes());
                 out.extend_from_slice(&structure.corporation_id.to_le_bytes());
                 out.extend_from_slice(&structure.alliance_id.to_le_bytes());
-                put_structure_health(
-                    &mut out,
-                    &structure.vitals,
-                    structure.shield_recharge_ms,
-                    &structure.limits,
-                );
-                put_structure_status(&mut out, &structure.status);
+                put_structure_health(out, &structure.vitals, structure.shield_recharge_ms, &structure.limits);
+                put_structure_status(out, &structure.status);
                 out.extend_from_slice(&structure.planet_id.to_le_bytes());
-                put_structure_modules(&mut out, &structure.modules);
+                put_structure_modules(out, &structure.modules);
                 out.extend_from_slice(&structure.closest_moon_id.to_le_bytes());
                 out.extend_from_slice(&structure.jump_bridge_destination.to_le_bytes());
                 out.extend_from_slice(&structure.yaw.to_le_bytes());
                 if let Some(condition) = &structure.condition {
-                    put_condition(&mut out, condition);
+                    put_condition(out, condition);
                 }
                 if let Some(checkpoint) = &structure.checkpoint {
-                    put_checkpoint(&mut out, checkpoint);
+                    put_checkpoint(out, checkpoint);
                 }
             }
             Self::PlaceWormhole(wormhole) => {
                 out.extend_from_slice(&wormhole.wormhole_id.to_le_bytes());
                 out.extend_from_slice(&wormhole.solar_system_id.to_le_bytes());
-                put_text(&mut out, &wormhole.name);
+                put_text(out, &wormhole.name);
                 out.extend_from_slice(&wormhole.type_id.to_le_bytes());
                 out.extend_from_slice(&wormhole.group_id.to_le_bytes());
-                put_vector(&mut out, &wormhole.position);
+                put_vector(out, &wormhole.position);
                 out.extend_from_slice(&wormhole.radius.to_le_bytes());
                 out.extend_from_slice(&wormhole.destination_system_id.to_le_bytes());
                 out.extend_from_slice(&wormhole.destination_end.to_le_bytes());
@@ -1860,7 +1856,7 @@ impl Message {
                 out.extend_from_slice(&wormhole.wormhole_age.to_le_bytes());
                 out.extend_from_slice(&wormhole.wormhole_size.to_le_bytes());
                 out.extend_from_slice(&wormhole.max_ship_jump_mass_category.to_le_bytes());
-                put_vector(&mut out, &wormhole.destination_position);
+                put_vector(out, &wormhole.destination_position);
                 out.extend_from_slice(&wormhole.destination_radius.to_le_bytes());
                 out.extend_from_slice(&wormhole.max_jump_mass.to_le_bytes());
             }
@@ -1883,37 +1879,37 @@ impl Message {
                     }
                 }
                 if let Some(checkpoint) = checkpoint {
-                    put_checkpoint(&mut out, checkpoint);
+                    put_checkpoint(out, checkpoint);
                 }
             }
             Self::SetStructureState { solar_system_id, structure_id, status } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&structure_id.to_le_bytes());
-                put_structure_status(&mut out, status);
+                put_structure_status(out, status);
             }
             Self::SetStructureMoonMiningState { solar_system_id, structure_id, closest_moon_id, modules } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&structure_id.to_le_bytes());
                 out.extend_from_slice(&closest_moon_id.to_le_bytes());
-                put_structure_modules(&mut out, modules);
+                put_structure_modules(out, modules);
             }
             Self::UpsertMoonChunk(chunk) => {
                 out.extend_from_slice(&chunk.chunk_id.to_le_bytes());
                 out.extend_from_slice(&chunk.solar_system_id.to_le_bytes());
-                put_text(&mut out, &chunk.name);
+                put_text(out, &chunk.name);
                 out.extend_from_slice(&chunk.type_id.to_le_bytes());
                 out.extend_from_slice(&chunk.group_id.to_le_bytes());
                 out.extend_from_slice(&chunk.category_id.to_le_bytes());
                 out.extend_from_slice(&chunk.owner_id.to_le_bytes());
                 out.extend_from_slice(&chunk.graphic_id.to_le_bytes());
-                put_vector(&mut out, &chunk.position);
-                put_vector(&mut out, &chunk.direction);
+                put_vector(out, &chunk.position);
+                put_vector(out, &chunk.direction);
                 out.extend_from_slice(&chunk.radius.to_le_bytes());
                 out.extend_from_slice(&chunk.source_structure_id.to_le_bytes());
                 out.extend_from_slice(&chunk.module_id.to_le_bytes());
                 out.extend_from_slice(&chunk.module_type_id.to_le_bytes());
                 out.extend_from_slice(&chunk.moon_id.to_le_bytes());
-                put_text(&mut out, &chunk.phase);
+                put_text(out, &chunk.phase);
                 out.extend_from_slice(&chunk.phase_started_filetime.to_le_bytes());
             }
             Self::RemoveMoonChunk { solar_system_id, chunk_id, effect } => {
@@ -1931,10 +1927,10 @@ impl Message {
             | Self::PlaceAccelerationGate(disruptor) => {
                 out.extend_from_slice(&disruptor.deployable_id.to_le_bytes());
                 out.extend_from_slice(&disruptor.solar_system_id.to_le_bytes());
-                put_text(&mut out, &disruptor.name);
+                put_text(out, &disruptor.name);
                 out.extend_from_slice(&disruptor.type_id.to_le_bytes());
                 out.extend_from_slice(&disruptor.group_id.to_le_bytes());
-                put_vector(&mut out, &disruptor.position);
+                put_vector(out, &disruptor.position);
                 out.extend_from_slice(&disruptor.radius.to_le_bytes());
                 out.extend_from_slice(&disruptor.range.to_le_bytes());
                 out.push(u8::from(disruptor.active));
@@ -1950,25 +1946,25 @@ impl Message {
             Self::PlaceAnalysisBeacon(beacon) => {
                 out.extend_from_slice(&beacon.deployable_id.to_le_bytes());
                 out.extend_from_slice(&beacon.solar_system_id.to_le_bytes());
-                put_text(&mut out, &beacon.name);
+                put_text(out, &beacon.name);
                 out.extend_from_slice(&beacon.type_id.to_le_bytes());
                 out.extend_from_slice(&beacon.group_id.to_le_bytes());
-                put_vector(&mut out, &beacon.position);
+                put_vector(out, &beacon.position);
                 out.extend_from_slice(&beacon.radius.to_le_bytes());
                 out.extend_from_slice(&beacon.owner_id.to_le_bytes());
                 out.extend_from_slice(&beacon.corporation_id.to_le_bytes());
                 out.extend_from_slice(&beacon.alliance_id.to_le_bytes());
                 out.extend_from_slice(&beacon.ship_id.to_le_bytes());
-                put_analysis_beacon_state(&mut out, &beacon.state);
+                put_analysis_beacon_state(out, &beacon.state);
             }
             Self::SetAnalysisBeaconState { deployable_id, state } => {
                 out.extend_from_slice(&deployable_id.to_le_bytes());
-                put_analysis_beacon_state(&mut out, state);
+                put_analysis_beacon_state(out, state);
             }
             Self::SetSlimField { item_id, name, value, recipient } => {
                 out.extend_from_slice(&item_id.to_le_bytes());
-                put_text(&mut out, name);
-                put_slim_value(&mut out, value);
+                put_text(out, name);
+                put_slim_value(out, value);
                 if let Some(session) = recipient {
                     out.extend_from_slice(&session.to_le_bytes());
                 }
@@ -1976,10 +1972,10 @@ impl Message {
             Self::PlaceCapturePoint(point) => {
                 out.extend_from_slice(&point.deployable_id.to_le_bytes());
                 out.extend_from_slice(&point.solar_system_id.to_le_bytes());
-                put_text(&mut out, &point.name);
+                put_text(out, &point.name);
                 out.extend_from_slice(&point.type_id.to_le_bytes());
                 out.extend_from_slice(&point.group_id.to_le_bytes());
-                put_vector(&mut out, &point.position);
+                put_vector(out, &point.position);
                 out.extend_from_slice(&point.radius.to_le_bytes());
                 out.extend_from_slice(&point.attacker_faction.to_le_bytes());
                 out.extend_from_slice(&point.occupier_faction.to_le_bytes());
@@ -1988,10 +1984,10 @@ impl Message {
             Self::PlaceBattlefieldScoreboard(scoreboard) => {
                 out.extend_from_slice(&scoreboard.deployable_id.to_le_bytes());
                 out.extend_from_slice(&scoreboard.solar_system_id.to_le_bytes());
-                put_text(&mut out, &scoreboard.name);
+                put_text(out, &scoreboard.name);
                 out.extend_from_slice(&scoreboard.type_id.to_le_bytes());
                 out.extend_from_slice(&scoreboard.group_id.to_le_bytes());
-                put_vector(&mut out, &scoreboard.position);
+                put_vector(out, &scoreboard.position);
                 out.extend_from_slice(&scoreboard.radius.to_le_bytes());
             }
             Self::PlaceAsteroid(asteroid) => {
@@ -2000,7 +1996,7 @@ impl Message {
                 out.extend_from_slice(&asteroid.type_id.to_le_bytes());
                 out.extend_from_slice(&asteroid.group_id.to_le_bytes());
                 out.extend_from_slice(&asteroid.category_id.to_le_bytes());
-                put_text(&mut out, &asteroid.name);
+                put_text(out, &asteroid.name);
                 match asteroid.graphic_id {
                     Some(id) => {
                         out.push(1);
@@ -2008,8 +2004,8 @@ impl Message {
                     }
                     None => out.push(0),
                 }
-                put_vector(&mut out, &asteroid.position);
-                put_vector(&mut out, &asteroid.direction);
+                put_vector(out, &asteroid.position);
+                put_vector(out, &asteroid.direction);
                 out.extend_from_slice(&asteroid.radius.to_le_bytes());
                 out.extend_from_slice(&asteroid.units_remaining.to_le_bytes());
             }
@@ -2018,18 +2014,18 @@ impl Message {
                 match &spawn.abyssal_content_id {
                     Some(content_id) => {
                         out.push(1);
-                        put_text(&mut out, content_id);
+                        put_text(out, content_id);
                     }
                     None => out.push(0),
                 }
-                put_scene_key(&mut out, spawn.scene);
-                put_ship(&mut out, &spawn.ship);
+                put_scene_key(out, spawn.scene);
+                put_ship(out, &spawn.ship);
                 out.extend_from_slice(&spawn.anchor_ship_id.to_le_bytes());
                 for number in spawn.position.iter().chain(&spawn.velocity).chain(&spawn.direction) {
                     out.extend_from_slice(&number.to_le_bytes());
                 }
-                put_text(&mut out, &spawn.behavior);
-                put_identity(&mut out, &spawn.identity);
+                put_text(out, &spawn.behavior);
+                put_identity(out, &spawn.identity);
             }
             Self::SpawnReply { request_id, outcome } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
@@ -2040,18 +2036,18 @@ impl Message {
                     }
                     Err(reason) => {
                         out.push(1);
-                        put_text(&mut out, reason);
+                        put_text(out, reason);
                     }
                 }
             }
             Self::LaunchDrone(launch) => {
                 out.extend_from_slice(&launch.request_id.to_le_bytes());
                 out.extend_from_slice(&launch.session_id.to_le_bytes());
-                put_ship(&mut out, &launch.ship);
+                put_ship(out, &launch.ship);
                 match &launch.weapon {
-                    Some(weapon) => put_weapon(&mut out, weapon),
+                    Some(weapon) => put_weapon(out, weapon),
                     None => put_weapon(
-                        &mut out,
+                        out,
                         &NpcWeapon {
                             module_id: 0,
                             effect_id: 0,
@@ -2089,10 +2085,10 @@ impl Message {
                     Some(effect) => {
                         out.push(1);
                         out.extend_from_slice(&effect.effect_id.to_le_bytes());
-                        put_text(&mut out, &effect.fx);
+                        put_text(out, &effect.fx);
                         out.extend_from_slice(&effect.cycle_ms.to_le_bytes());
                         out.extend_from_slice(&effect.lasting_ms.to_le_bytes());
-                        put_action(&mut out, &effect.action);
+                        put_action(out, &effect.action);
                     }
                 }
             }
@@ -2112,18 +2108,18 @@ impl Message {
                 out.extend_from_slice(&(results.len() as u32).to_le_bytes());
                 for (drone, reason) in results {
                     out.extend_from_slice(&drone.to_le_bytes());
-                    put_text(&mut out, reason);
+                    put_text(out, reason);
                 }
             }
             Self::DroneScooped { session_id, drone_id, condition } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&drone_id.to_le_bytes());
-                put_condition(&mut out, condition);
+                put_condition(out, condition);
             }
             Self::DroneReleased { session_id, drone_id, position } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&drone_id.to_le_bytes());
-                put_vector(&mut out, position);
+                put_vector(out, position);
             }
             Self::LaunchFighter {
                 request_id,
@@ -2135,7 +2131,7 @@ impl Message {
             } => {
                 out.extend_from_slice(&request_id.to_le_bytes());
                 out.extend_from_slice(&session_id.to_le_bytes());
-                put_ship(&mut out, ship);
+                put_ship(out, ship);
                 out.extend_from_slice(&graphic_id.to_le_bytes());
                 out.extend_from_slice(&cruise_fraction.to_le_bytes());
                 out.extend_from_slice(&squadron_size.to_le_bytes());
@@ -2161,7 +2157,7 @@ impl Message {
                 for fighter in fighter_ids {
                     out.extend_from_slice(&fighter.to_le_bytes());
                 }
-                put_vector(&mut out, point);
+                put_vector(out, point);
             }
             Self::FighterResults { session_id, command, results } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
@@ -2169,7 +2165,7 @@ impl Message {
                 out.extend_from_slice(&(results.len() as u32).to_le_bytes());
                 for (fighter, reason) in results {
                     out.extend_from_slice(&fighter.to_le_bytes());
-                    put_text(&mut out, reason);
+                    put_text(out, reason);
                 }
             }
             Self::FighterLanded { session_id, fighter_id } => {
@@ -2199,7 +2195,7 @@ impl Message {
             Self::FighterReleased { session_id, fighter_id, position } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.extend_from_slice(&fighter_id.to_le_bytes());
-                put_vector(&mut out, position);
+                put_vector(out, position);
             }
             Self::DroneWorkCycle {
                 session_id,
@@ -2281,7 +2277,7 @@ impl Message {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
                 out.extend_from_slice(&(positions.len() as u16).to_le_bytes());
                 for position in positions {
-                    put_vector(&mut out, position);
+                    put_vector(out, position);
                 }
             }
             Self::DetonateGhostSiteReply { site_id, applied, survivors } => {
@@ -2290,12 +2286,12 @@ impl Message {
                 out.extend_from_slice(&(survivors.len() as u16).to_le_bytes());
                 for (ship, condition) in survivors {
                     out.extend_from_slice(&ship.to_le_bytes());
-                    put_condition(&mut out, condition);
+                    put_condition(out, condition);
                 }
             }
             Self::GhostExplosion { solar_system_id, position } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
-                put_vector(&mut out, position);
+                put_vector(out, position);
             }
             Self::IncursionPenalty { solar_system_id, penalty } => {
                 out.extend_from_slice(&solar_system_id.to_le_bytes());
@@ -2303,7 +2299,7 @@ impl Message {
             }
             Self::Destroy { ship_id, credit } => {
                 out.extend_from_slice(&ship_id.to_le_bytes());
-                put_credit(&mut out, credit);
+                put_credit(out, credit);
             }
             Self::TargetRefused {
                 session_id,
@@ -2315,20 +2311,43 @@ impl Message {
             } => {
                 out.extend_from_slice(&session_id.to_le_bytes());
                 out.push(*command);
-                put_text(&mut out, reason);
+                put_text(out, reason);
                 out.extend_from_slice(&target_type.to_le_bytes());
                 out.extend_from_slice(&desired_range.to_le_bytes());
                 out.extend_from_slice(&actual_distance.to_le_bytes());
             }
         }
-        out
+    }
+
+    /// Appends a notification's frame header and returns its borrowed argument bytes.
+    /// Smaller notifications and other messages leave `out` untouched.
+    pub fn encode_notification_header(&self, out: &mut Vec<u8>, minimum_args: usize) -> Option<&[u8]> {
+        let (session_id, name, address, args) = match self {
+            Self::Notify { session_id, name, id_type, args } => (*session_id, name, id_type, args.as_ref()),
+            Self::ServiceNotify { session_id, service, method, args } => {
+                (*session_id, service, method, args.as_slice())
+            }
+            _ => return None,
+        };
+        if args.len() < minimum_args {
+            return None;
+        }
+        let start = out.len();
+        out.extend_from_slice(&[0; 4]);
+        out.push(self.kind());
+        put_notification_fields(out, session_id, name, address, args.len());
+        let length = (out.len() - start - 4 + args.len()) as u32;
+        out[start..start + 4].copy_from_slice(&length.to_le_bytes());
+        Some(args)
     }
 
     /// Appends the whole frame, length prefix included, to `out`.
     pub fn encode_into(&self, out: &mut Vec<u8>) {
-        let payload = self.payload();
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&payload);
+        let start = out.len();
+        out.extend_from_slice(&[0; 4]);
+        self.payload_into(out);
+        let length = (out.len() - start - 4) as u32;
+        out[start..start + 4].copy_from_slice(&length.to_le_bytes());
     }
 
     /// The whole frame, length prefix included.

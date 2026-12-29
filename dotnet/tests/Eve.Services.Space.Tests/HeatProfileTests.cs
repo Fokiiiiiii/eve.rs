@@ -1,4 +1,6 @@
+using System.Buffers;
 using Eve.Dogma;
+using Eve.Services;
 using Eve.Fitting;
 using Eve.Macho;
 using Eve.Marshal;
@@ -10,6 +12,55 @@ namespace Eve.Services.Space.Tests;
 public sealed class HeatProfileTests
 {
     private const int Rifter = 587, RigA = 31378, RigB = 31372;
+
+    [Fact]
+    public async Task A_heat_notification_is_decoded_once_for_persistence_and_client_forwarding()
+    {
+        const long sessionId = 1, characterId = 2, ship = 3, module = 4;
+        var sim = new FakeSim();
+        using var space = new SpaceSessions(sim, null!, null!, null!, null!, () => 0);
+        var session = new ClientSession { SessionId = sessionId, CharacterId = characterId, Sink = new Sink() };
+        space.EnterPilotForTest(session, characterId, ship, Rifter, 30000142);
+        var written = new TaskCompletionSource<(long Character, long Ship, double Damage)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        space.HeatWriter = (owner, hull, damage) =>
+        {
+            written.SetResult((owner, hull, damage[module]));
+            return Task.CompletedTask;
+        };
+        const long when = 134_351_688_000_000_000;
+        var changes = new PyList([Py.Tuple(new PyStr("OnModuleAttributeChange"), new PyInt(characterId),
+            new PyLong(module), new PyInt(3), new PyLong(when), new PyReal(0.5), new PyReal(0.25), new PyLong(when))]);
+        using var payload = new ReadCountingPayload(MarshalCodec.Encode(Py.Tuple(changes)));
+        var memory = payload.Payload;
+        MarshalCodec.Decode(memory);
+        var oneDecode = payload.Reads;
+        Assert.True(oneDecode > 0);
+
+        sim.Say(new SimNotify(sessionId, "OnModuleAttributeChanges", "clientID", memory));
+
+        Assert.Equal(oneDecode, payload.Reads - oneDecode);
+        Assert.Equal((characterId, ship, 0.25), await written.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        var notice = Assert.Single(Events.Of(session));
+        Assert.Equal("OnModuleAttributeChanges", notice.Name);
+        Assert.Equal(changes, Assert.Single(notice.Args));
+    }
+
+    private sealed class ReadCountingPayload(byte[] bytes) : MemoryManager<byte>
+    {
+        public ReadOnlyMemory<byte> Payload => CreateMemory(bytes.Length);
+        public int Reads { get; private set; }
+
+        public override Span<byte> GetSpan()
+        {
+            Reads++;
+            return bytes;
+        }
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
+    }
 
     [PgFact]
     public async Task Overloading_sends_saved_module_damage_and_dogmas_thermodynamics_adjusted_heat_damage()

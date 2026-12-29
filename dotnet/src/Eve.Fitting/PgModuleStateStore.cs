@@ -61,12 +61,57 @@ public sealed class PgModuleStateStore
     public static Task<IReadOnlyList<string>> MigrateAsync(NpgsqlDataSource source, string schema = DefaultSchema, CancellationToken cancellationToken = default) =>
         Migrations.ApplyAsync(source, schema, MigrationSet(), cancellationToken);
 
-    /// <summary>Reads one ship's weapon groups in stable master and slave id order.</summary>
-    public async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> WeaponBanksAsync(long shipId, CancellationToken cancellationToken = default)
+    private string WeaponBanksSql => $"SELECT master_module_id, slave_module_id FROM {_schema}.weapon_bank WHERE ship_id = $1 ORDER BY master_module_id, slave_module_id";
+    private string ShipConditionSql => $"SELECT damage, charge, shield_charge, armor_damage, incapacitated FROM {_schema}.ship_condition WHERE item_id = $1";
+
+    /// <summary>Reads the fitted modules, stored weapon banks, and ship condition in one database execution.</summary>
+    public async Task<(
+        IReadOnlyDictionary<long, ItemState> States,
+        IReadOnlyDictionary<long, ModuleCondition> ModuleConditions,
+        IReadOnlyDictionary<long, IReadOnlyList<long>> WeaponBanks,
+        ShipCondition Condition)> ReadShipFittingAsync(long shipId, IEnumerable<long> fittedModuleIds, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"SELECT master_module_id, slave_module_id FROM {_schema}.weapon_bank WHERE ship_id = $1 ORDER BY master_module_id, slave_module_id");
-        command.Parameters.Add(new NpgsqlParameter { Value = shipId });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = fittedModuleIds.Distinct().ToArray();
+        var states = new Dictionary<long, ItemState>(ids.Length);
+        var conditions = new Dictionary<long, ModuleCondition>();
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var batch = new NpgsqlBatch(connection);
+        if (ids.Length != 0)
+        {
+            batch.BatchCommands.Add(new NpgsqlBatchCommand($"""
+                SELECT requested.item_id, ms.state, mc.damage, mc.armor_damage, mc.shield_charge, mc.incapacitated
+                FROM unnest($1::bigint[]) AS requested(item_id)
+                LEFT JOIN {_schema}.module_state AS ms ON ms.item_id = requested.item_id
+                LEFT JOIN {_schema}.module_condition AS mc ON mc.item_id = requested.item_id
+                """)
+            {
+                Parameters = { new() { Value = ids } },
+            });
+        }
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(WeaponBanksSql) { Parameters = { new() { Value = shipId } } });
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(ShipConditionSql) { Parameters = { new() { Value = shipId } } });
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        if (ids.Length != 0)
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var id = reader.GetInt64(0);
+                states.Add(id, reader.IsDBNull(1) ? ItemState.Offline : (ItemState)reader.GetInt16(1));
+                if (!reader.IsDBNull(2))
+                    conditions.Add(id, ReadModuleCondition(reader, 2));
+            }
+            await reader.NextResultAsync(cancellationToken);
+        }
+        var banks = await ReadWeaponBanksAsync(reader, cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
+        var condition = await ReadShipConditionAsync(reader, cancellationToken);
+        return (states, conditions, banks, condition);
+    }
+
+    private static async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> ReadWeaponBanksAsync(
+        NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
         var banks = new SortedDictionary<long, List<long>>();
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -76,6 +121,25 @@ public sealed class PgModuleStateStore
             slaves.Add(reader.GetInt64(1));
         }
         return banks.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<long>)pair.Value);
+    }
+
+    private static async Task<ShipCondition> ReadShipConditionAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        return await reader.ReadAsync(cancellationToken)
+            ? new ShipCondition(reader.GetDouble(0), reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetBoolean(4))
+            : ShipCondition.Full;
+    }
+
+    private static ModuleCondition ReadModuleCondition(NpgsqlDataReader reader, int offset) =>
+        new(reader.GetDouble(offset), reader.GetDouble(offset + 1), reader.GetDouble(offset + 2), reader.GetBoolean(offset + 3));
+
+    /// <summary>Reads one ship's weapon groups in stable master and slave id order.</summary>
+    public async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> WeaponBanksAsync(long shipId, CancellationToken cancellationToken = default)
+    {
+        await using var command = _source.CreateCommand(WeaponBanksSql);
+        command.Parameters.Add(new NpgsqlParameter { Value = shipId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await ReadWeaponBanksAsync(reader, cancellationToken);
     }
 
     public async Task CopyFittingAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId,
@@ -175,20 +239,12 @@ public sealed class PgModuleStateStore
     private async Task<IReadOnlyDictionary<long, IReadOnlyList<long>>> WeaponBanksAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand($"SELECT master_module_id, slave_module_id FROM {_schema}.weapon_bank WHERE ship_id = $1 ORDER BY master_module_id, slave_module_id", connection, transaction)
+        await using var command = new NpgsqlCommand(WeaponBanksSql, connection, transaction)
         {
             Parameters = { new() { Value = shipId } },
         };
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var banks = new SortedDictionary<long, List<long>>();
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var master = reader.GetInt64(0);
-            if (!banks.TryGetValue(master, out var slaves))
-                banks.Add(master, slaves = []);
-            slaves.Add(reader.GetInt64(1));
-        }
-        return banks.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<long>)pair.Value);
+        return await ReadWeaponBanksAsync(reader, cancellationToken);
     }
 
     /// <summary>Sets how far a module is switched on, inside the caller's transaction. Offline is the absence of a row.</summary>
@@ -235,12 +291,10 @@ public sealed class PgModuleStateStore
     /// <summary>What a ship has taken (a ship with no row has taken nothing).</summary>
     public async Task<ShipCondition> ShipConditionAsync(long shipId, CancellationToken cancellationToken = default)
     {
-        await using var command = _source.CreateCommand($"SELECT damage, charge, shield_charge, armor_damage, incapacitated FROM {_schema}.ship_condition WHERE item_id = $1");
+        await using var command = _source.CreateCommand(ShipConditionSql);
         command.Parameters.Add(new NpgsqlParameter { Value = shipId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new ShipCondition(reader.GetDouble(0), reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetBoolean(4))
-            : ShipCondition.Full;
+        return await ReadShipConditionAsync(reader, cancellationToken);
     }
 
     /// <summary>Keeps what a ship has taken. A ship that has taken nothing has no row.</summary>
@@ -322,14 +376,12 @@ public sealed class PgModuleStateStore
     /// <summary>What a ship has taken, read inside the caller's transaction (a repair reads and writes in one transaction).</summary>
     public async Task<ShipCondition> ShipConditionAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long shipId, CancellationToken cancellationToken = default)
     {
-        await using var command = new NpgsqlCommand($"SELECT damage, charge, shield_charge, armor_damage, incapacitated FROM {_schema}.ship_condition WHERE item_id = $1", connection, transaction)
+        await using var command = new NpgsqlCommand(ShipConditionSql, connection, transaction)
         {
             Parameters = { new() { Value = shipId } },
         };
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            ? new ShipCondition(reader.GetDouble(0), reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetBoolean(4))
-            : ShipCondition.Full;
+        return await ReadShipConditionAsync(reader, cancellationToken);
     }
 
     /// <summary>What each of these modules has taken, read inside the caller's transaction.</summary>
@@ -348,7 +400,7 @@ public sealed class PgModuleStateStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            conditions[reader.GetInt64(0)] = new ModuleCondition(reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetBoolean(4));
+            conditions[reader.GetInt64(0)] = ReadModuleCondition(reader, 1);
         }
         return conditions;
     }
@@ -389,7 +441,7 @@ public sealed class PgModuleStateStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            conditions[reader.GetInt64(0)] = new ModuleCondition(reader.GetDouble(1), reader.GetDouble(2), reader.GetDouble(3), reader.GetBoolean(4));
+            conditions[reader.GetInt64(0)] = ReadModuleCondition(reader, 1);
         }
         return conditions;
     }

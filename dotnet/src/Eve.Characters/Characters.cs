@@ -157,13 +157,23 @@ public sealed partial class PgCharacterStore
     public async Task<IReadOnlyList<Character>> GetManyAsync(IEnumerable<long> ids, CancellationToken cancellationToken = default)
     {
         var wanted = ids.ToArray();
-        var list = new List<Character>();
         if (wanted.Length == 0)
-        {
-            return list;
-        }
-        await using var command = _source.CreateCommand($"SELECT {Columns} FROM {_schema}.characters WHERE id = ANY($1) ORDER BY id");
-        command.Parameters.Add(new NpgsqlParameter { Value = wanted });
+            return [];
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        return await GetManyAsync(connection, null, wanted, cancellationToken);
+    }
+
+    /// <summary>Reads these character rows using the caller's connection and transaction.</summary>
+    public async Task<IReadOnlyList<Character>> GetManyAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, long[] ids,
+        CancellationToken cancellationToken = default)
+    {
+        if (ids.Length == 0)
+            return [];
+        await using var command = new NpgsqlCommand(
+            $"SELECT {Columns} FROM {_schema}.characters WHERE id = ANY($1) ORDER BY id", connection, transaction);
+        command.Parameters.Add(new NpgsqlParameter { Value = ids });
+        var list = new List<Character>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -553,12 +563,20 @@ public sealed partial class PgCharacterStore
     }
 
     /// <summary>Records the station a character is docked at (or last was), inside the caller's transaction.</summary>
-    public async Task SetStationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long stationId, CancellationToken cancellationToken = default)
+    public async Task SetStationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long characterId, long stationId,
+        CancellationToken cancellationToken = default, (int SolarSystemId, int ConstellationId, int RegionId)? destination = null)
     {
-        await using var command = new NpgsqlCommand($"UPDATE {_schema}.characters SET station_id = $1, structure_id = NULL WHERE id = $2", connection, transaction)
+        var location = destination is null ? "" : ", solar_system_id = $3, constellation_id = $4, region_id = $5";
+        await using var command = new NpgsqlCommand($"UPDATE {_schema}.characters SET station_id = $1, structure_id = NULL{location} WHERE id = $2", connection, transaction)
         {
             Parameters = { new() { Value = stationId }, new() { Value = characterId } },
         };
+        if (destination is { } place)
+        {
+            command.Parameters.Add(new NpgsqlParameter { Value = place.SolarSystemId });
+            command.Parameters.Add(new NpgsqlParameter { Value = place.ConstellationId });
+            command.Parameters.Add(new NpgsqlParameter { Value = place.RegionId });
+        }
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

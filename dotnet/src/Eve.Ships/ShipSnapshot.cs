@@ -157,20 +157,32 @@ public sealed class ShipSnapshot
         {
             return null;
         }
-        var contents = await items.InLocationAsync(shipId, ship.OwnerId, cancellationToken);
+        IReadOnlyList<Item> contents;
+        IReadOnlyList<Item>? pilotItems = null;
+        if (ship.OwnerId == characterId && shipId != characterId)
+        {
+            var rows = await items.InLocationsAsync([shipId, characterId], characterId, cancellationToken);
+            contents = rows.Where(item => item.LocationId == shipId).ToArray();
+            pilotItems = rows.Where(item => item.LocationId == characterId).ToArray();
+        }
+        else
+        {
+            contents = await items.InLocationAsync(shipId, ship.OwnerId, cancellationToken);
+        }
+
         var (fitted, charges) = await SlotsOfAsync(statics, contents, cancellationToken);
-        var states = await modules.StatesAsync(fitted.Select(i => i.Id), cancellationToken);
-        var moduleConditions = await modules.ModuleConditionsAsync(fitted.Select(i => i.Id), cancellationToken);
-        var weaponBanks = await modules.WeaponBanksAsync(shipId, cancellationToken);
-        var condition = await modules.ShipConditionAsync(shipId, cancellationToken);
+        var (states, moduleConditions, weaponBanks, condition) =
+            await modules.ReadShipFittingAsync(shipId, fitted.Select(module => module.Id), cancellationToken);
         var stored = await skills.ForCharacterAsync(characterId, cancellationToken);
         // the levels the character's expert systems grant show in its skills (the training itself runs from the trained levels)
         var trained = expertGrants is { Count: > 0 } ? ExpertSystemRules.Effective(stored, expertGrants) : stored;
         var provenance = await items.Mutations.GetManyAsync([ship.Id, .. contents.Select(i => i.Id)], cancellationToken);
         // what the pilot plugs in and what it has active: the implants and boosters act on the pilot whatever ship it flies
-        var augmentations = await items.InLocationAsync(characterId, characterId, cancellationToken);
-        var activeBoosters = (await skills.ActiveSkillBoostersAsync(characterId, DateTime.UtcNow.ToFileTimeUtc(), cancellationToken))
-            .ToDictionary(booster => booster.ItemId);
+        var augmentations = pilotItems ?? await items.InLocationAsync(characterId, characterId, cancellationToken);
+        Dictionary<long, StoredSkillBooster> activeBoosters = augmentations.Any(item => item.Flag == PilotAugmentations.BoosterFlag)
+            ? (await skills.ActiveSkillBoostersAsync(characterId, DateTime.UtcNow.ToFileTimeUtc(), cancellationToken))
+                .ToDictionary(booster => booster.ItemId)
+            : [];
 
         await statics.EnsureTypesAsync(
             [character.TypeId, ship.TypeId, .. contents.Select(i => i.TypeId), .. augmentations.Select(i => i.TypeId), .. provenance.Values.Select(m => m.SourceTypeId), .. trained.Select(s => s.TypeId)],

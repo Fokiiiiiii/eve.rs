@@ -30,10 +30,10 @@ impl Scene {
                 pilot.leaving_station = None;
             }
         }
-        let mut ships: Vec<(SessionId, Spare, Ship)> = self
+        let mut ships: Vec<(SessionId, Spare, &mut Ship)> = self
             .pilots
-            .iter()
-            .filter(|&(session, pilot)| {
+            .iter_mut()
+            .filter(|(session, pilot)| {
                 !self.controlled_structures.contains_key(session)
                     && pilot.settled_at == now
                     && !self.drones.contains_key(session)
@@ -43,7 +43,7 @@ impl Scene {
                     && !pilot.jump_cloaked
             })
             .map(|(session, pilot)| {
-                (*session, (pilot.protected_until, pilot.leaving_station), pilot.ship.clone())
+                (*session, (pilot.protected_until, pilot.leaving_station), &mut pilot.ship)
             })
             .collect();
         let mut active: BTreeSet<SessionId> = match only {
@@ -83,7 +83,7 @@ impl Scene {
         for _ in 0..4 {
             let mut collided = BTreeSet::new();
             for left_index in 0..ships.len() {
-                index.candidates(sphere(&ships[left_index].2), left_index + 1, &mut hits);
+                index.candidates(sphere(ships[left_index].2), left_index + 1, &mut hits);
                 let mut pairs = Candidates::new(&hits);
                 while let Some(right_index) = pairs.next() {
                     let left_session = ships[left_index].0;
@@ -92,10 +92,10 @@ impl Scene {
                         continue;
                     }
                     let (left, right) = ships.split_at_mut(right_index);
-                    if bump_ships(&mut left[left_index].2, &mut right[0].2) {
+                    if bump_ships(left[left_index].2, right[0].2) {
                         pairs.after_bump(right_index + 1, ship_count);
-                        index.update(left_index, sphere(&left[left_index].2));
-                        index.update(right_index, sphere(&right[0].2));
+                        index.update(left_index, sphere(left[left_index].2));
+                        index.update(right_index, sphere(right[0].2));
                         collided.insert(left_session);
                         collided.insert(right_session);
                     }
@@ -128,13 +128,9 @@ impl Scene {
             bumped.extend(collided);
         }
 
-        for (session, _, ship) in &mut ships {
-            if !bumped.contains(session) {
-                continue;
-            }
-            settle_bumped_ship(ship);
-            if let Some(pilot) = self.pilots.get_mut(session) {
-                pilot.ship = ship.clone();
+        for (session, _, ship) in ships {
+            if bumped.contains(&session) {
+                settle_bumped_ship(ship);
             }
         }
         for session in bumped {
@@ -496,7 +492,7 @@ pub(super) fn bump_ship_body_swept(
 
 // ponytail: one swept impact per ship per settlement; iterate events further if multi-contact ticks appear in play.
 pub(super) fn resolve_swept_collisions(
-    ships: &mut [(SessionId, Spare, Ship)],
+    ships: &mut [(SessionId, Spare, &mut Ship)],
     (bodies, body_index): (&[crate::world::Body], &CollisionIndex),
     starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     now: i64,
@@ -511,7 +507,7 @@ pub(super) fn resolve_swept_collisions(
     }) {
         return;
     }
-    let path = |(session, _, ship): &(SessionId, Spare, Ship)| {
+    let path = |(session, _, ship): &(SessionId, Spare, &mut Ship)| {
         let start = starts.get(session).map_or(ship.position, |entry| entry.1);
         Bounds::path(start, ship.position, ship.spec.radius)
     };
@@ -548,7 +544,7 @@ pub(super) fn resolve_swept_collisions(
             let right_from = collision_lerp(right_start, ships[right_index].2.position, right_fraction);
             let seconds = (now - common_at) as f64 / TICKS_PER_SECOND as f64;
             let (left, right) = ships.split_at_mut(right_index);
-            if bump_ships_swept(&mut left[left_index].2, &mut right[0].2, left_from, right_from, seconds) {
+            if bump_ships_swept(left[left_index].2, right[0].2, left_from, right_from, seconds) {
                 swept.insert(left_session);
                 swept.insert(right_session);
                 active.insert(left_session);

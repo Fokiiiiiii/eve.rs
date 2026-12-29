@@ -40,6 +40,13 @@ fn crowd() -> (Scene, i64) {
     (scene, t)
 }
 
+fn same_grid_crowd() -> (Scene, i64) {
+    let (mut scene, t) = crowd();
+    place(&mut scene, A, eve_destiny::Vec3::new(10_000.0, 10_000.0, 10_000.0));
+    place(&mut scene, B, eve_destiny::Vec3::new(15_000.0, 10_000.0, 10_000.0));
+    (scene, t)
+}
+
 fn place(scene: &mut Scene, session: SessionId, position: eve_destiny::Vec3) {
     let pilot = scene.pilots.get_mut(&session).unwrap();
     pilot.ship.position = position;
@@ -100,6 +107,36 @@ fn refused_with(out: &[Out], reason: &str) -> bool {
     out.iter().any(|o| {
         matches!(o, Out::Refused { reason: r, .. } | Out::TargetRefused { reason: r, .. } if *r == reason)
     })
+}
+
+fn assert_shared_destiny_update(out: Vec<Out>) {
+    assert_eq!(out.iter().map(Out::session).collect::<Vec<_>>(), [A, B]);
+    let messages = crate::sim::Sim::messages(out);
+    let [
+        crate::link::Message::Notify { session_id: A, name: first_name, args: first, .. },
+        crate::link::Message::Notify { session_id: B, name: second_name, args: second, .. },
+    ] = messages.as_slice()
+    else {
+        panic!("{messages:?}")
+    };
+    assert_eq!(first_name, "DoDestinyUpdate");
+    assert_eq!(second_name, "DoDestinyUpdate");
+    assert_eq!(first, second);
+    assert_eq!(first.as_ptr(), second.as_ptr(), "identical updates should be encoded once");
+}
+
+fn destiny_action_names(out: &Out) -> Vec<&str> {
+    let Out::Notify { name: "DoDestinyUpdate", args, .. } = out else { return Vec::new() };
+    let Some(Value::List(actions)) = args.first() else { return Vec::new() };
+    actions
+        .iter()
+        .filter_map(|action| {
+            let Value::Tuple(action) = action else { return None };
+            let [_, Value::Tuple(invocation)] = action.as_slice() else { return None };
+            let Some(Value::Str(name)) = invocation.first() else { return None };
+            Some(name.as_ref())
+        })
+        .collect()
 }
 
 #[test]
@@ -318,6 +355,22 @@ fn a_probe_holds_the_ships_in_its_range_until_its_lifetime_is_up_and_is_then_tak
     );
     let free = warp(&mut scene, B, t2);
     assert!(accepted(&free), "{free:?}");
+}
+
+#[test]
+fn expiring_a_warp_probe_encodes_one_removal_for_both_observers() {
+    let (mut scene, t) = same_grid_crowd();
+    let probe = module(
+        MODULE,
+        Action::WarpProbe { ball: PROBE_SPEC(), range: 20_000.0, lifetime_ms: 120_000.0 },
+        10_000.0,
+    );
+    assert!(accepted(&scene.activate(A, probe, t)));
+    assert!(scene.advance_deployables(t + 120 * SECOND - 1).is_empty());
+    let gone = scene.advance_deployables(t + 120 * SECOND);
+    assert!(scene.deployables.is_empty());
+    assert!(gone.iter().all(|message| destiny_action_names(message) == ["RemoveBalls"]));
+    assert_shared_destiny_update(gone);
 }
 
 #[test]
@@ -728,7 +781,7 @@ fn a_mobile_warp_disruptor_holds_warps_only_once_anchored_and_is_taken_out_on_re
 
 #[test]
 fn a_scanner_probe_is_in_space_until_the_host_takes_it_out_and_a_field_is_not_taken_that_way() {
-    let (mut scene, t) = crowd();
+    let (mut scene, t) = same_grid_crowd();
     let a = scene.pilots[&A].ship.position;
     let probe = crate::link::ProbePlacement {
         probe_id: 990_000_000_001,
@@ -748,6 +801,7 @@ fn a_scanner_probe_is_in_space_until_the_host_takes_it_out_and_a_field_is_not_ta
         placed.iter().any(|o| format!("{o:?}").contains("AddBalls2")),
         "the pilots are told of the probe"
     );
+    assert_shared_destiny_update(placed);
     assert!(scene.place_probe(probe.clone(), t).is_empty(), "a probe already in space is not put in twice");
 
     // two hours on, it is still there: its end is the host's
@@ -1109,7 +1163,7 @@ fn lance(offset: Option<[f64; 3]>) -> crate::strike::Strike {
 
 #[test]
 fn a_lances_beacon_is_put_in_space_at_its_offset_and_taken_out_when_its_effect_ends() {
-    let (mut scene, t) = crowd();
+    let (mut scene, t) = same_grid_crowd();
     let a = scene.pilots[&A].ship.position;
     place(&mut scene, A, a);
     let started = scene.activate(
@@ -1136,7 +1190,62 @@ fn a_lances_beacon_is_put_in_space_at_its_offset_and_taken_out_when_its_effect_e
     // the beacon goes when the effect ends, and the beam stops on it
     let (out, _) = poll_for(&mut scene, t, 22.0);
     assert_eq!(scene.beacon_of(MODULE), 0, "the beacon is gone with its effect");
-    assert!(format!("{out:?}").contains("RemoveBalls"), "the pilots who saw it are told it is gone");
+    let removals =
+        out.into_iter().filter(|message| destiny_action_names(message) == ["RemoveBalls"]).collect();
+    assert_shared_destiny_update(removals);
+}
+
+#[test]
+fn force_field_removal_shares_the_ball_removal_with_bound_watchers() {
+    let (mut scene, t) = same_grid_crowd();
+    let position = scene.pilots[&A].ship.position;
+    let tower_id = 1_050_000_099;
+    let field_id = 1_050_000_100;
+    scene
+        .place_force_field(
+            crate::link::ForceFieldPlacement {
+                field_id,
+                tower_id,
+                solar_system_id: scene.solar_system_id(),
+                type_id: 16_000,
+                group_id: 411,
+                display_name: "Force Field".into(),
+                position: [position.x + 1_000.0, position.y, position.z],
+                radius: 100.0,
+            },
+            t,
+        )
+        .unwrap();
+    scene.deployables.get_mut(&field_id).unwrap().watchers.insert(999);
+
+    let removed = scene.remove_force_field(tower_id, t + SECOND).unwrap();
+    assert!(removed.iter().all(|message| destiny_action_names(message) == ["RemoveBalls"]));
+    assert!(!scene.deployables.contains_key(&field_id));
+    assert_shared_destiny_update(removed);
+    assert!(matches!(scene.remove_force_field(tower_id, t + SECOND), Err("FORCE_FIELD_NOT_IN_SPACE")));
+}
+
+#[test]
+fn finishing_a_bomb_impact_uses_the_shared_departure_with_explosion_before_removal() {
+    let (mut scene, t) = same_grid_crowd();
+    let bomb = Action::Bomb {
+        ball: Spec { charge_type_id: 27_920, group_id: 90, name: "Electron Bomb".into(), radius: 40.0 },
+        kind: BombKind::Damage,
+        lifetime_ms: 12_000.0,
+        blast_radius: 400.0,
+        damage: [5_800.0, 0.0, 0.0, 0.0],
+        ecm: [0.0; 4],
+        neutralize: 0.0,
+    };
+    assert!(accepted(&scene.activate(A, module(MODULE, bomb, 10_000.0), t)));
+    let bomb_id = *scene.deployables.keys().next().unwrap();
+
+    let completed = scene.finish_bomb_impact(bomb_id, &BTreeSet::new(), t + 12 * SECOND);
+    assert!(!scene.deployables.contains_key(&bomb_id));
+    assert!(completed.iter().all(|message| {
+        destiny_action_names(message) == ["TerminalPlayDestructionEffect", "RemoveBalls"]
+    }));
+    assert_shared_destiny_update(completed);
 }
 
 #[test]
@@ -1269,7 +1378,7 @@ fn crab_placement(scene: &Scene, state: AnalysisBeaconState) -> crate::link::Ana
 
 #[test]
 fn a_dynamic_slim_field_the_host_sets_is_told_with_the_slim_item_only_when_it_changes() {
-    let (mut scene, t) = crowd();
+    let (mut scene, t) = same_grid_crowd();
     let idle = AnalysisBeaconState {
         active: false,
         activate_at: 133_900_000_000_000_000,
@@ -1294,6 +1403,7 @@ fn a_dynamic_slim_field_the_host_sets_is_told_with_the_slim_item_only_when_it_ch
         text.contains("Int(500003)") && text.contains("Int(500001)"),
         "the tuple is told as the host set it"
     );
+    assert_shared_destiny_update(told);
     assert!(
         scene.set_slim_field(CRAB, name.clone(), factions, t).is_empty(),
         "a value already set is not told again"
@@ -1419,7 +1529,7 @@ fn a_battlefield_scoreboard_is_put_in_space_once_with_no_score_until_the_host_se
 
 #[test]
 fn a_crab_is_put_in_space_once_and_the_state_the_host_sets_is_told_only_when_it_changes() {
-    let (mut scene, t) = crowd();
+    let (mut scene, t) = same_grid_crowd();
     let idle = AnalysisBeaconState {
         active: false,
         activate_at: 133_900_000_000_000_000,
@@ -1462,6 +1572,9 @@ fn a_crab_is_put_in_space_once_and_the_state_the_host_sets_is_told_only_when_it_
     assert!(text.contains("Long(133900240000000000)"), "linkWithShip keeps when the link completes");
     assert!(text.contains(&format!("Long({LINKED_SHIP})")), "linkWithShip keeps the linked ship");
     assert!(text.contains("Int(2)"), "the link is running (state 2)");
+    let slim_updates =
+        told.into_iter().filter(|message| destiny_action_names(message) == ["OnSlimItemChange"]).collect();
+    assert_shared_destiny_update(slim_updates);
     assert!(
         scene.set_analysis_beacon_state(CRAB, linked, t).is_empty(),
         "a state already set is not told again"

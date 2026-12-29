@@ -47,16 +47,15 @@ fn shared_handshake_frames_use_the_current_protocol_version() {
 
 #[test]
 fn encode_into_appends_multiple_complete_frames() {
-    let messages = [Message::Hello { version: 75 }, Message::HelloAck { version: 75, poll_hz: 10 }];
+    let fixtures = fixtures();
+    let cases = fixtures["valid"].as_array().unwrap();
     let mut output = vec![0xaa];
-    for message in &messages {
-        message.encode_into(&mut output);
+    for case in cases {
+        let offset = output.len();
+        message_of(case).encode_into(&mut output);
+        assert_eq!(&output[offset..], hex(&text(case, "hex")), "{}", text(case, "name"));
     }
-    let mut expected = vec![0xaa];
-    for message in &messages {
-        expected.extend_from_slice(&message.encode());
-    }
-    assert_eq!(output, expected);
+    assert_eq!(output[0], 0xaa);
 }
 
 fn text(case: &Value, field: &str) -> String {

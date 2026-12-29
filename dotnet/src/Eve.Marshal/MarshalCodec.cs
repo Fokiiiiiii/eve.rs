@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 
 namespace Eve.Marshal;
 
@@ -36,15 +38,18 @@ public static class MarshalCodec
             return DecodeClientValue(input, requireExactEnd: false);
         }
 
-        using var source = new MemoryStream(input.ToArray(), writable: false);
+        using var source = MemoryMarshal.TryGetArray(input, out var segment)
+            ? new MemoryStream(segment.Array!, segment.Offset, segment.Count, writable: false)
+            : new MemoryStream(input.ToArray(), writable: false);
         using var zlib = new ZLibStream(source, CompressionMode.Decompress);
         using var inflated = new MemoryStream();
-        var buffer = new byte[81920];
+        const int bufferSize = 81920;
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
             while (true)
             {
-                var read = zlib.Read(buffer, 0, buffer.Length);
+                var read = zlib.Read(buffer, 0, bufferSize);
                 if (read == 0)
                 {
                     break;
@@ -60,8 +65,12 @@ public static class MarshalCodec
         {
             throw new MarshalException(MarshalErrorKind.InvalidHeader, "invalid zlib-compressed inbound packet");
         }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
 
-        return DecodeClientValue(inflated.ToArray(), requireExactEnd: false);
+        return DecodeClientValue(inflated.GetBuffer().AsMemory(0, (int)inflated.Length), requireExactEnd: false);
     }
 
     /// <summary>Decodes an already inflated client stream and requires it to be consumed exactly.</summary>
@@ -101,15 +110,19 @@ public static class MarshalCodec
     }
 
     /// <summary>Encodes <paramref name="value"/> and prefixes the 4-byte little-endian payload length.</summary>
-    public static byte[] EncodePacket(PyValue value)
+    public static byte[] EncodePacket(PyValue value) => EncodePacket(value, ReadOnlySpan<byte>.Empty, int.MaxValue);
+
+    /// <summary>Encodes a length-prefixed frame with a prefix before the marshal stream. The byte limit applies to the marshal stream.</summary>
+    public static byte[] EncodePacket(PyValue value, ReadOnlySpan<byte> prefix, int maxBytes)
     {
-        using var buffer = new ByteBuffer();
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
+        var maxLength = (int)Math.Min(int.MaxValue, sizeof(uint) + (long)prefix.Length + maxBytes);
+        using var buffer = new ByteBuffer(maxLength: maxLength);
         buffer.WriteUInt32(0);
+        buffer.Write(prefix);
         EncodeInto(value, buffer);
-        var length = buffer.Length - 4;
-        var bytes = buffer.ToArray();
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)length);
-        return bytes;
+        buffer.SetUInt32(0, (uint)(buffer.Length - sizeof(uint)));
+        return buffer.ToArray();
     }
 
     private static void EncodeInto(PyValue value, ByteBuffer buffer)

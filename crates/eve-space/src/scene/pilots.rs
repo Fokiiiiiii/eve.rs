@@ -63,6 +63,10 @@ impl Pilots {
         self.sessions.get_mut(session)
     }
 
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&SessionId, &mut Pilot)> {
+        self.sessions.iter_mut()
+    }
+
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Pilot> {
         self.sessions.values_mut()
     }

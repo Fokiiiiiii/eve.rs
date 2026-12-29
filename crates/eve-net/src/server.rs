@@ -2,7 +2,7 @@
 //! the client and the host until either side goes away.
 
 use std::future::Future;
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
-use crate::frame::{FrameReader, MAX_FRAME, put_frame};
+use crate::frame::{FrameReader, MAX_FRAME, put_frame, write_all_vectored};
 use crate::handshake::{self, Environment, HandshakeError, SessionIds};
 use crate::host::{ClientOut, HostLink, client_queue};
 
@@ -210,26 +210,42 @@ pub(super) async fn client_writer<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut outgoing: tokio::sync::mpsc::Receiver<ClientOut>,
 ) {
+    const BATCH_BYTES: usize = 256 * 1024;
     let mut buffer = BytesMut::with_capacity(64 * 1024);
-    while let Some(next) = outgoing.recv().await {
+    while let Some(mut next) = outgoing.recv().await {
         let mut closing = None;
-        match next {
-            ClientOut::Packet(payload) => put_frame(&mut buffer, &payload),
-            ClientOut::Close(reason) => closing = Some(reason),
-        }
-        while closing.is_none() && buffer.len() < 256 * 1024 {
-            match outgoing.try_recv() {
-                Ok(ClientOut::Packet(payload)) => put_frame(&mut buffer, &payload),
-                Ok(ClientOut::Close(reason)) => closing = Some(reason),
-                Err(_) => break,
+        loop {
+            match next {
+                ClientOut::Packet(payload) if payload.len() >= BATCH_BYTES => {
+                    if !buffer.is_empty() && writer.write_all(&buffer).await.is_err() {
+                        return;
+                    }
+                    buffer.clear();
+                    let header = (payload.len() as u32).to_le_bytes();
+                    let mut slices = [IoSlice::new(&header), IoSlice::new(&payload)];
+                    if write_all_vectored(&mut writer, &mut slices).await.is_err() {
+                        return;
+                    }
+                    break;
+                }
+                ClientOut::Packet(payload) => put_frame(&mut buffer, &payload),
+                ClientOut::Close(reason) => {
+                    closing = Some(reason);
+                    break;
+                }
             }
+            if buffer.len() >= BATCH_BYTES {
+                break;
+            }
+            let Ok(ready) = outgoing.try_recv() else { break };
+            next = ready;
         }
         if let Some(reason) = &closing
             && let Ok(bytes) = eve_marshal::encode(&handshake::transport_closed(reason))
         {
             put_frame(&mut buffer, &bytes);
         }
-        if writer.write_all(&buffer).await.is_err() {
+        if !buffer.is_empty() && writer.write_all(&buffer).await.is_err() {
             return;
         }
         buffer.clear();
@@ -245,6 +261,92 @@ mod tests {
     use super::{MAX_PENDING_HANDSHAKES, drain_connections, reserve_pending_handshake};
     use std::sync::Arc;
     use tokio::sync::Semaphore;
+
+    #[tokio::test]
+    async fn large_client_frames_are_borrowed_without_reordering_packets_or_close() {
+        use std::io::{self, IoSlice};
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        use bytes::{Bytes, BytesMut};
+        use tokio::io::AsyncWrite;
+
+        use super::{ClientOut, client_queue, client_writer, handshake, put_frame};
+
+        struct ShortWriter<'a> {
+            large_packet: &'a [u8],
+            borrowed: bool,
+            bytes: Vec<u8>,
+            closed: bool,
+        }
+
+        impl AsyncWrite for ShortWriter<'_> {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                let count = bytes.len().min(32 * 1024);
+                self.bytes.extend_from_slice(&bytes[..count]);
+                Poll::Ready(Ok(count))
+            }
+
+            fn poll_write_vectored(
+                mut self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                buffers: &[IoSlice<'_>],
+            ) -> Poll<io::Result<usize>> {
+                self.borrowed |= buffers.iter().any(|bytes| {
+                    bytes.len() == self.large_packet.len()
+                        && std::ptr::eq(bytes.as_ptr(), self.large_packet.as_ptr())
+                });
+                let mut remaining = 32 * 1024;
+                for bytes in buffers {
+                    let count = bytes.len().min(remaining);
+                    self.bytes.extend_from_slice(&bytes[..count]);
+                    remaining -= count;
+                }
+                Poll::Ready(Ok(32 * 1024 - remaining))
+            }
+
+            fn is_write_vectored(&self) -> bool {
+                true
+            }
+
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                self.closed = true;
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let large = Bytes::from(vec![0x55; 384 * 1024]);
+        let (send, receive) = client_queue();
+        send.try_send(ClientOut::Packet(Bytes::from_static(b"before"))).unwrap();
+        send.try_send(ClientOut::Packet(large.clone())).unwrap();
+        send.try_send(ClientOut::Packet(Bytes::from_static(b"after"))).unwrap();
+        send.try_send(ClientOut::Close("ACL_SHUTTINGDOWN".into())).unwrap();
+
+        let mut expected = BytesMut::new();
+        put_frame(&mut expected, b"before");
+        put_frame(&mut expected, &large);
+        put_frame(&mut expected, b"after");
+        put_frame(
+            &mut expected,
+            &eve_marshal::encode(&handshake::transport_closed("ACL_SHUTTINGDOWN")).unwrap(),
+        );
+        let mut writer =
+            ShortWriter { large_packet: &large, borrowed: false, bytes: Vec::new(), closed: false };
+
+        client_writer(&mut writer, receive).await;
+
+        assert_eq!(writer.bytes.as_slice(), &expected[..]);
+        assert!(writer.closed);
+        assert!(writer.borrowed, "the packet was copied into the client's batching buffer");
+    }
 
     #[tokio::test]
     async fn shutdown_waits_for_existing_connections_to_finish() {

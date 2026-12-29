@@ -630,14 +630,15 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
         await flushed.Task.WaitAsync(token);
     }
 
-    /// <summary>Queues a frame for the front.</summary>
-    private void Post(HostMessage message, LinkSink? sink = null)
+    /// <summary>Queues a control frame for the front.</summary>
+    private void Post(HostMessage message) => PostFrame(HostCodec.Encode(message), disconnect: message is Disconnect);
+
+    private void PostFrame(byte[] frame, LinkSink? sink = null, bool disconnect = false)
     {
         if (sink?.Stopped == true)
             return;
-        var frame = HostCodec.Encode(message);
         QueueBudget? sessionBudget = null;
-        if (message is Send && sink is not null)
+        if (sink is not null)
         {
             sessionBudget = sink.Budget;
             if (!sessionBudget.TryReserve(frame.Length, _options.MaxQueuedOutboundPacketsPerSession, _options.MaxQueuedOutboundBytesPerSession))
@@ -652,7 +653,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             sessionBudget?.Release(frame.Length);
             if (sink is not null)
                 sink.Disconnect("OutgoingOverloaded");
-            else if (message is Disconnect)
+            else if (disconnect)
                 _stop.Cancel();
             return;
         }
@@ -663,7 +664,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             _connectionQueueBudget.Release(frame.Length);
             if (sink is not null)
                 sink.Disconnect("OutgoingOverloaded");
-            else if (message is Disconnect)
+            else if (disconnect)
                 _stop.Cancel();
         }
     }
@@ -732,7 +733,7 @@ private readonly LoginAttemptLimiter _loginAttemptLimiter;
             var maxPayload = (int)Math.Max(0, maxFrame - envelope);
             try
             {
-                connection.Post(new Send(sessionId, MarshalCodec.Encode(packet, maxPayload)), this);
+                connection.PostFrame(HostCodec.EncodeSendPacket(sessionId, packet, maxPayload), this);
             }
             catch (MarshalException error) when (error.Kind == MarshalErrorKind.EncodedSizeLimitExceeded)
             {

@@ -13,10 +13,10 @@ public sealed partial class SpaceSessions
 {
     internal Func<long, long, IReadOnlyDictionary<long, double>, Task>? HeatWriter { get; set; }
 
-    private void RecordHeatDamage(SimNotify notify, Pilot pilot)
+    private void RecordHeatDamage(SimNotify notify, Pilot pilot, PyTuple? args)
     {
         if (notify.Name != "OnModuleAttributeChanges"
-            || MarshalCodec.Decode(notify.Args) is not PyTuple { Items: [PyList changes] })
+            || args is not { Items: [PyList changes] })
             return;
 
         var damage = new Dictionary<long, double>();

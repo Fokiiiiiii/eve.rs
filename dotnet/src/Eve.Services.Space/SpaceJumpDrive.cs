@@ -298,12 +298,9 @@ public sealed class SpaceJumpDrive(
     public async Task SweepAsync(CancellationToken cancellationToken = default)
     {
         var cutoff = nowUnixMs() - SpoolGraceMs;
-        foreach (var spool in await spools.ListAsync(cancellationToken))
+        foreach (var spool in await spools.ListAsync(cancellationToken, endsBeforeMs: cutoff))
         {
-            if (spool.EndsAtMs < cutoff)
-            {
-                await CancelAsync(spool, "the simulation did not complete it", cancellationToken);
-            }
+            await CancelAsync(spool, "the simulation did not complete it", cancellationToken);
         }
     }
 

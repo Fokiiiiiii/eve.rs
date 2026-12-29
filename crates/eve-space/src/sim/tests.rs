@@ -4964,6 +4964,38 @@ fn tournament_cutoff_preserves_explicit_ship_destruction_as_ready_evidence() {
 }
 
 #[test]
+#[ignore = "timed wall-clock workload"]
+fn forward_wall_observations_profile() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut sim = sim();
+    let world = system();
+    for instance in 1..=1_000 {
+        let key = SceneKey { instance_id: instance, ..SceneKey::solar_system(SYSTEM) };
+        sim.scenes.insert(key, Scene::new(Arc::clone(&world)));
+    }
+    let start = Instant::now();
+    for now in NOON..NOON + 1_000 {
+        sim.last_wall = sim.last_wall.max(now);
+        let effective =
+            if sim.scenes.values().any(|s| s.tournament_has_tracking() || s.tournament_has_metrics()) {
+                sim.last_wall
+            } else {
+                now
+            };
+        assert_eq!(black_box(effective), now);
+    }
+    let old = start.elapsed();
+    sim.last_wall = i64::MIN;
+    let start = Instant::now();
+    for now in NOON..NOON + 1_000 {
+        assert_eq!(black_box(sim.observe_wall(black_box(now), false)), now);
+    }
+    eprintln!("1,000 wall observations across 1,000 untracked scenes: {old:?} -> {:?}", start.elapsed());
+}
+
+#[test]
 fn tournament_tracker_clamps_regressed_wall_input_without_changing_untracked_scenes() {
     use crate::scene::tournament::{TournamentCutoff, TournamentPilot};
     let mut sim = undocked();
@@ -5002,6 +5034,7 @@ fn tournament_tracker_clamps_regressed_wall_input_without_changing_untracked_sce
     );
     let mut ordinary = undocked();
     ordinary.handle(command(), NOON + 3 * SECOND).unwrap();
+    assert_eq!(ordinary.observe_wall(NOON + 2 * SECOND, true), NOON + 3 * SECOND);
     let old = ordinary.handle(command(), NOON + 2 * SECOND).unwrap();
     assert!(old.iter().any(
         |m| matches!(m, Message::Accepted { session_id: SESSION, command: 1, at } if *at == NOON + 2 * SECOND)

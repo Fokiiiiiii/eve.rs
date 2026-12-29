@@ -74,6 +74,8 @@ internal sealed class Rig : IAsyncDisposable
     /// <summary>The schema the skills (and the expert systems) are kept in.</summary>
     public string SkillsSchema => _schemas[2];
 
+    public string CharacterSchema => _schemas[0];
+
     public string SpaceSchema => _schemas[7];
 
     public PgCharacterStore Characters { get; }

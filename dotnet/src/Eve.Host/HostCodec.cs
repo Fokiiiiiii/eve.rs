@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Eve.Marshal;
 
 namespace Eve.Host;
 
@@ -305,6 +306,14 @@ public static class HostCodec
             bytes.CopyTo(_span[_at..]);
             _at += bytes.Length;
         }
+    }
+
+    internal static byte[] EncodeSendPacket(ulong sessionId, PyValue packet, int maxPayload)
+    {
+        Span<byte> prefix = stackalloc byte[sizeof(byte) + sizeof(ulong)];
+        prefix[0] = Kind.Send;
+        BinaryPrimitives.WriteUInt64LittleEndian(prefix[1..], sessionId);
+        return MarshalCodec.EncodePacket(packet, prefix, maxPayload);
     }
 
     /// <summary>The whole frame, length prefix included.</summary>

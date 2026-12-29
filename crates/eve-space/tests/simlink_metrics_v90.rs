@@ -15,6 +15,10 @@ fn metrics_v90_golden_members_roundtrip() {
         let frame = bytes(case["hex"].as_str().unwrap());
         let message = Message::decode(&frame[4..]).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
         assert_eq!(message.encode(), frame, "{}", case["name"]);
+        let offset = 1 << 20;
+        let mut batch = vec![0xcc; offset];
+        message.encode_into(&mut batch);
+        assert_eq!(&batch[offset..], frame, "appended {}", case["name"]);
     }
 }
 #[test]

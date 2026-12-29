@@ -529,16 +529,7 @@ impl Scene {
             let Some(deployable) = self.deployables.remove(&deployable_id) else { continue };
             let stamp = self.next_stamp(at);
             let actions = vec![payload::remove_ships(stamp, [deployable.id])];
-            out.extend(
-                deployable
-                    .watchers
-                    .iter()
-                    .filter(|watcher| {
-                        self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
-                            || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
-                    })
-                    .map(|watcher| Self::update(*watcher, actions.clone())),
-            );
+            out.extend(Self::broadcast_update(self.bound_deployable_watchers(&deployable), actions));
         }
         out
     }
@@ -666,11 +657,9 @@ impl Scene {
             self.missile_audience(deployable.position)
         };
         let stamp = self.next_stamp(at);
-        let mut out = Vec::new();
-        if let Ok(actions) = release_actions(stamp, &deployable) {
-            out.extend(watchers.iter().map(|watcher| Self::update(*watcher, actions.clone())));
-        }
-        deployable.watchers = watchers.into_iter().collect();
+        let actions = release_actions(stamp, &deployable);
+        deployable.watchers = watchers.iter().copied().collect();
+        let out = actions.map(|actions| Self::broadcast_update(watchers, actions)).unwrap_or_default();
         self.deployables.insert(deployable.id, deployable);
         out
     }
@@ -790,6 +779,18 @@ impl Scene {
         self.insert_deployable(deployable, now)
     }
 
+    fn bound_deployable_watchers(&self, deployable: &Deployable) -> Vec<SessionId> {
+        deployable
+            .watchers
+            .iter()
+            .copied()
+            .filter(|watcher| {
+                self.is_bound(*watcher)
+                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
+            })
+            .collect()
+    }
+
     /// The host takes a scanner probe out of space: it is removed and those who see it are told it is gone. Only a probe is taken this way.
     pub(crate) fn remove_probe(&mut self, probe_id: i64, at: i64) -> Vec<Out> {
         if !matches!(self.deployables.get(&probe_id), Some(d) if d.role == Role::ScanProbe) {
@@ -798,15 +799,7 @@ impl Scene {
         let Some(deployable) = self.deployables.remove(&probe_id) else { return Vec::new() };
         let stamp = self.next_stamp(at);
         let actions = vec![payload::remove_ships(stamp, [deployable.id])];
-        deployable
-            .watchers
-            .iter()
-            .filter(|watcher| {
-                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
-                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
-            })
-            .map(|watcher| Self::update(*watcher, actions.clone()))
-            .collect()
+        Self::broadcast_update(self.bound_deployable_watchers(&deployable), actions)
     }
 
     /// A mobile warp disruptor the host keeps a record of is put in space where it lies, anchored or not (protocol 48). Given once: one already in space is
@@ -1409,15 +1402,7 @@ impl Scene {
         let Some(deployable) = self.deployables.remove(&deployable_id) else { return Vec::new() };
         let stamp = self.next_stamp(at);
         let actions = vec![payload::remove_ships(stamp, [deployable.id])];
-        deployable
-            .watchers
-            .iter()
-            .filter(|watcher| {
-                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
-                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
-            })
-            .map(|watcher| Self::update(*watcher, actions.clone()))
-            .collect()
+        Self::broadcast_update(self.bound_deployable_watchers(&deployable), actions)
     }
 
     /// Remove the named cynosural beacon from this system. The dedicated message carries a beacon ID, so other deployables sharing a broad removal path are not touched.
@@ -1483,15 +1468,7 @@ impl Scene {
             ));
         }
         actions.push(payload::remove_ships(stamp, [deployable.id]));
-        deployable
-            .watchers
-            .iter()
-            .filter(|watcher| {
-                self.pilots.get(watcher).is_some_and(|pilot| pilot.bound)
-                    || self.controlled_structures.get(watcher).is_some_and(|observer| observer.bound)
-            })
-            .map(|watcher| Self::update(*watcher, actions.clone()))
-            .collect()
+        Self::broadcast_update(self.bound_deployable_watchers(deployable), actions)
     }
 
     /// A structure's bomb is due: the Host is asked which of the ships and structures in its blast it may affect (a pulse of the launcher's cycle). A
@@ -1971,10 +1948,11 @@ impl Scene {
         if let Some(session) = recipient {
             return vec![Self::update(session, vec![change])];
         }
-        self.missile_audience(changed.position)
-            .into_iter()
-            .map(|session| Self::update(session, vec![change.clone()]))
-            .collect()
+        let watchers = self.missile_audience(changed.position);
+        if watchers.is_empty() {
+            return Vec::new();
+        }
+        Self::broadcast_update(watchers, vec![change])
     }
 
     /// The host sets a CRAB's state: those who have it in view are told its slim item again (`OnSlimItemChange`, the whole slim item). A state already set is
@@ -1998,11 +1976,9 @@ impl Scene {
             "OnSlimItemChange",
             [id(changed.id), slim_item(&changed, category_of(&changed))],
         );
-        let mut out: Vec<_> = self
-            .missile_audience(changed.position)
-            .into_iter()
-            .map(|session| Self::update(session, vec![change.clone()]))
-            .collect();
+        let watchers = self.missile_audience(changed.position);
+        let mut out =
+            if watchers.is_empty() { Vec::new() } else { Self::broadcast_update(watchers, vec![change]) };
         out.extend(self.tick_tethers(at));
         out
     }

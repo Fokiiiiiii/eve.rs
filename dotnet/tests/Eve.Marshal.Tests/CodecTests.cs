@@ -1,11 +1,12 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
+using Xunit.Abstractions;
 
 namespace Eve.Marshal.Tests;
 
 /// <summary>Behaviour the golden fixtures do not reach: limits, boundaries and robustness against hostile input.</summary>
-public class CodecTests
+public class CodecTests(ITestOutputHelper output)
 {
     private static readonly byte[] Header = [0x7e, 0, 0, 0, 0];
 
@@ -47,6 +48,34 @@ public class CodecTests
         }
 
         Assert.Equal(expected, MarshalCodec.DecodeInbound(compressed.ToArray()));
+    }
+
+    [Fact]
+    public void Compressed_packets_avoid_copies_of_the_compressed_and_inflated_payloads()
+    {
+        var contents = new byte[128 * 1024];
+        new Random(6206).NextBytes(contents);
+        using var frame = new MemoryStream();
+        frame.Write(new byte[13]);
+        using (var zlib = new ZLibStream(frame, CompressionLevel.Fastest, leaveOpen: true))
+            zlib.Write(MarshalCodec.Encode(new PyBuffer(contents)));
+        var compressedLength = (int)frame.Length - 13;
+        frame.Write(new byte[17]);
+        var packet = frame.GetBuffer().AsMemory(13, compressedLength);
+
+        // Warm the inflater and marshal decoder before counting managed allocations.
+        MarshalCodec.DecodeInbound(packet);
+        var allocated = long.MaxValue;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var start = GC.GetAllocatedBytesForCurrentThread();
+            var decoded = MarshalCodec.DecodeInbound(packet);
+            allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - start);
+            Assert.True(contents.AsSpan().SequenceEqual(Assert.IsType<PyBuffer>(decoded).Value.Span));
+        }
+
+        output.WriteLine($"Allocated {allocated:N0} bytes for a {compressedLength:N0}-byte compressed packet.");
+        Assert.True(allocated < contents.Length * 4L, $"inbound decoder allocated {allocated} bytes");
     }
 
     [Fact]

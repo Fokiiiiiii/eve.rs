@@ -236,17 +236,31 @@ impl Scene {
     }
 
     pub(crate) fn broadcast_update(recipients: Vec<SessionId>, actions: Vec<Value>) -> Vec<Out> {
+        Self::broadcast_notification(recipients, "DoDestinyUpdate", "clientID", || {
+            payload::destiny_update(actions, false)
+        })
+    }
+
+    pub(super) fn broadcast_notification(
+        recipients: Vec<SessionId>,
+        name: &'static str,
+        id_type: &'static str,
+        arguments: impl FnOnce() -> Vec<Value>,
+    ) -> Vec<Out> {
         match recipients.as_slice() {
             [] => Vec::new(),
-            &[session] => vec![Self::update(session, actions)],
+            &[session] => vec![Out::Notify { session, name, id_type, args: arguments().into() }],
             _ => {
-                let args = crate::scene::NotifyArgs::shared(payload::destiny_update(actions, false));
-                recipients.into_iter().map(|session| Self::shared_update(session, &args)).collect()
+                let args = crate::scene::NotifyArgs::shared(arguments());
+                recipients
+                    .into_iter()
+                    .map(|session| Out::Notify { session, name, id_type, args: args.clone() })
+                    .collect()
             }
         }
     }
 
-    fn shared_update(session: SessionId, args: &crate::scene::NotifyArgs) -> Out {
+    pub(super) fn shared_update(session: SessionId, args: &crate::scene::NotifyArgs) -> Out {
         Out::Notify { session, name: "DoDestinyUpdate", id_type: "clientID", args: args.clone() }
     }
 

@@ -127,6 +127,7 @@ internal sealed class TradeRig : IAsyncDisposable
 internal sealed class TestStructureMarket(MarketLocation location, long owner, double brokerPercent) : IMarketStructureDirectory
 {
     public bool Allowed { get; set; } = true;
+    public int BrokerTaxReads { get; private set; }
 
     public ValueTask<MarketStructure?> GetAsync(long structureId, CancellationToken cancellationToken) =>
         ValueTask.FromResult<MarketStructure?>(structureId == location.StationId
@@ -138,6 +139,9 @@ internal sealed class TestStructureMarket(MarketLocation location, long owner, d
     public ValueTask<IReadOnlySet<long>> AccessibleMarketsAsync(long characterId, long[] structureIds, CancellationToken cancellationToken) =>
         ValueTask.FromResult<IReadOnlySet<long>>(structureIds.Where(id => Allowed && id == location.StationId).ToHashSet());
 
-    public ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken) =>
-        ValueTask.FromResult<double?>(brokerPercent);
+    public ValueTask<double?> BrokerTaxPercentAsync(long characterId, long structureId, CancellationToken cancellationToken)
+    {
+        BrokerTaxReads++;
+        return ValueTask.FromResult<double?>(brokerPercent);
+    }
 }

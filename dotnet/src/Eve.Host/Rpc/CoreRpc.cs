@@ -265,7 +265,8 @@ internal sealed partial class CharacterServicesComposition
             new Eve.Services.Core.FighterMgrService { Provider = FighterProvider() },
             EssMgr,
             new Eve.Services.Space.DynamicResourceCacheMgrService(readSystem: ReadEssSystemAsync, listSystems: ListEssSystemsAsync,
-                quadrantOf: EssQuadrantOf, listDbsSystems: ListDynamicBountyMapAsync),
+                quadrantOf: EssQuadrantOf, listDbsSystems: ListDynamicBountyMapAsync,
+                isEssOnline: (systemId, token) => Ess.IsOnlineAsync(systemId, token)),
             new Eve.Services.Core.ShipKillCounterService(ct => ReadGameStoreTableAsync("shipKillCounters", ct)),
     ];
 }

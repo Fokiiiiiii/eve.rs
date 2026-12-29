@@ -68,10 +68,15 @@ const LINK_QUEUE: usize = 4096;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+struct ClientRoute {
+    queue: mpsc::Sender<ClientOut>,
+    cancel: watch::Sender<bool>,
+}
+
 struct Shared {
     next_corr: AtomicU32,
     pending: Mutex<HashMap<u32, oneshot::Sender<AuthOutcome>>>,
-    sessions: Mutex<HashMap<u64, mpsc::Sender<ClientOut>>>,
+    sessions: Mutex<HashMap<u64, ClientRoute>>,
     config: Mutex<Arc<Value>>,
 }
 
@@ -156,8 +161,13 @@ impl HostLink {
     }
 
     /// Registers the client's outgoing queue and tells the host a session is open.
-    pub async fn open_session(&self, login: &Login, out: mpsc::Sender<ClientOut>) -> Result<(), LinkError> {
-        self.shared.sessions.lock().unwrap().insert(login.session_id, out);
+    pub async fn open_session(
+        &self,
+        login: &Login,
+        out: mpsc::Sender<ClientOut>,
+        cancel: watch::Sender<bool>,
+    ) -> Result<(), LinkError> {
+        self.shared.sessions.lock().unwrap().insert(login.session_id, ClientRoute { queue: out, cancel });
         let open = SessionOpen {
             session_id: login.session_id,
             client_id: login.client_id,
@@ -258,19 +268,23 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             Message::Send { session_id, payload } => {
                 let mut sessions = shared.sessions.lock().unwrap();
-                if let Some(queue) = sessions.get(&session_id) {
-                    match queue.try_send(ClientOut::Packet(payload)) {
+                if let Some(route) = sessions.get(&session_id) {
+                    match route.queue.try_send(ClientOut::Packet(payload)) {
                         Ok(()) => {}
                         // A client that cannot keep up is cut off rather than allowed to hold up the link.
                         Err(_) => {
-                            sessions.remove(&session_id);
+                            if let Some(route) = sessions.remove(&session_id) {
+                                route.cancel.send_replace(true);
+                            }
                         }
                     }
                 }
             }
             Message::Disconnect { session_id, reason } => {
-                if let Some(queue) = shared.sessions.lock().unwrap().remove(&session_id) {
-                    let _ = queue.try_send(ClientOut::Close(reason));
+                if let Some(route) = shared.sessions.lock().unwrap().remove(&session_id)
+                    && route.queue.try_send(ClientOut::Close(reason)).is_err()
+                {
+                    route.cancel.send_replace(true);
                 }
             }
             Message::ClusterConfig { payload } => match decode_bytes(&payload) {
@@ -284,7 +298,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
         }
     }
     shared.pending.lock().unwrap().clear();
-    shared.sessions.lock().unwrap().clear();
+    for (_, route) in shared.sessions.lock().unwrap().drain() {
+        route.cancel.send_replace(true);
+    }
     let _ = closed.send(true);
 }
 
@@ -316,6 +332,51 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_full_client_queue_cancels_a_blocked_writer_and_keeps_the_other_client() {
+        let (mut host_write, read) = tokio::io::duplex(4096);
+        let (outbound, mut host_messages) = mpsc::channel(4);
+        let (closed_tx, closed) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            next_corr: AtomicU32::new(1),
+            pending: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            config: Mutex::new(Arc::new(Value::None)),
+        });
+        let link = HostLink { outbound, shared: shared.clone(), closed };
+        let (slow_tx, slow_rx) = mpsc::channel(1);
+        let (slow_cancel, mut cancelled) = watch::channel(false);
+        let (healthy_tx, mut healthy_rx) = mpsc::channel(1);
+        let (healthy_cancel, _healthy_cancelled) = watch::channel(false);
+        shared
+            .sessions
+            .lock()
+            .unwrap()
+            .insert(1, ClientRoute { queue: slow_tx.clone(), cancel: slow_cancel.clone() });
+        shared.sessions.lock().unwrap().insert(2, ClientRoute { queue: healthy_tx, cancel: healthy_cancel });
+        let (client_write, _unread) = tokio::io::duplex(1);
+        let writer = tokio::spawn(crate::server::client_writer(client_write, slow_rx));
+        slow_tx.send(ClientOut::Packet(Bytes::from(vec![0; 8192]))).await.unwrap();
+        drop(slow_tx.reserve().await.unwrap());
+        slow_tx.send(ClientOut::Packet(Bytes::from_static(b"queued"))).await.unwrap();
+        let reader_task = tokio::spawn(read_loop(FrameReader::new(read, MAX_FRAME), shared, closed_tx));
+        for session_id in [1, 2] {
+            let mut frame = BytesMut::new();
+            Message::Send { session_id, payload: Bytes::from_static(b"next") }.encode(&mut frame);
+            host_write.write_all(&frame).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(2), cancelled.changed()).await.unwrap().unwrap();
+        assert!(*cancelled.borrow());
+        assert!(!writer.is_finished());
+        writer.abort();
+        link.close_session(1).await;
+        assert!(matches!(host_messages.recv().await, Some(Message::SessionClose { session_id: 1 })));
+        assert!(
+            matches!(healthy_rx.recv().await, Some(ClientOut::Packet(payload)) if payload == b"next"[..])
+        );
+        reader_task.abort();
+    }
 
     #[test]
     fn the_default_host_is_a_socket_path_on_unix_and_a_local_tcp_port_elsewhere() {

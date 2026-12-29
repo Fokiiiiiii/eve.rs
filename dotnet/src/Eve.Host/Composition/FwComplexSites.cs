@@ -1,5 +1,6 @@
 using Eve.Content;
 using Eve.Dungeons;
+using Eve.Data;
 using Eve.Events;
 using Eve.FactionWarfare;
 using Eve.Services.Space.Waves;
@@ -24,6 +25,31 @@ internal sealed class FwComplexSites(
     Func<long, CancellationToken, Task<FwComplexPilot>> pilotOfCharacter,
     Func<ClientSession, bool> canCapture) : IFwComplexSites
 {
+    internal static async Task ReconcileOrphanedComplexesAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, FwStore store, ContentRuntime content, CancellationToken cancellationToken)
+    {
+        var contentSchema = Sql.QuoteSchema(content.Schema);
+        var factionSchema = Sql.QuoteSchema(store.Schema);
+        var orphaned = new List<long>();
+        await using (var command = new NpgsqlCommand($"""
+            SELECT instance.id FROM {contentSchema}.instances AS instance
+            WHERE instance.kind = $1 AND instance.state = 'active'
+              AND instance.unique_key ~ '^factionwarfare:[0-9]+$'
+              AND NOT EXISTS (
+                  SELECT 1 FROM {factionSchema}.fw_complexes AS complex
+                  WHERE complex.instance_id = instance.id
+              )
+            ORDER BY instance.id FOR UPDATE
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue(DungeonWaveDirector.Kind);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) orphaned.Add(reader.GetInt64(0));
+        }
+        foreach (var instanceId in orphaned)
+            await content.AbandonAsync(connection, transaction, instanceId, "the complex was removed during upgrade", cancellationToken);
+    }
+
     public async Task<long> StartAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long solarSystemId, FwComplexVariant variant, long complexId,
         CancellationToken cancellationToken)
     {

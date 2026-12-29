@@ -420,6 +420,73 @@ public sealed class SpaceFightersRemainderTests
         }
     }
 
+    [PgFact]
+    public async Task Non_finite_fighter_points_are_ignored_without_movement_or_notification()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId));
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        Events.Of(session);
+        foreach (var value in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            for (var axis = 0; axis < 3; axis++)
+            {
+                var coordinates = new[] { 10.0, 20.0, 30.0 };
+                coordinates[axis] = value;
+                var call = Call("ExecuteMovementCommandOnFighters", session, new PyList([new PyLong(fighter)]),
+                    new PyStr("GOTO_POINT"), new PyTuple([.. coordinates.Select(coordinate => (PyValue)new PyReal(coordinate))]));
+                Assert.IsType<PyNone>(await fighters.ExecuteMovementCommandOnFightersAsync(call));
+            }
+        }
+        Assert.Empty(sim.Heard.OfType<SimFighterGotoPoint>());
+        Assert.Empty(Events.Of(session));
+        var valid = Call("ExecuteMovementCommandOnFighters", session, new PyList([new PyLong(fighter)]),
+            new PyStr("GOTO_POINT"), new PyTuple([new PyReal(10), new PyReal(20), new PyReal(30)]));
+        Assert.IsType<PyNone>(await fighters.ExecuteMovementCommandOnFightersAsync(valid));
+        Assert.Single(sim.Heard.OfType<SimFighterGotoPoint>());
+    }
+
+    [PgTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scoop_commits_the_survivors_reported_during_confirmation(bool foreign)
+    {
+        const int orca = 28_606;
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync(shipTypeId: orca);
+        var session = await rig.SessionAsync(pilot);
+        var owner = foreign ? await rig.NewCharacterAsync(Guid.NewGuid().ToString("N")[..12], account: 2, shipTypeId: orca) : pilot;
+        var ownerSession = foreign ? await rig.SessionAsync(owner, id: 2) : session;
+        var fighterId = await SquadronInSpaceAsync(rig, owner.CharacterId, Templar, 4);
+        await rig.Ships.SetSquadronStateAsync(owner.CharacterId, fighterId, StateOf(owner.ShipId + 1));
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(ownerSession, owner.CharacterId);
+        sim.FighterAnswer = (_, command, _, ids) =>
+        {
+            Assert.Equal(SimFighterOrders.Scoop, command);
+            sim.Say(new SimFighterSize(0, fighterId, 2));
+            sim.LoseLink();
+            return new CommandReply(true, 0, null)
+            {
+                Fighters = [.. ids.Select(id => new SimFighterResult(id, ""))],
+            };
+        };
+        var call = Call("CmdScoopAbandonedFighterFromSpace", session, new PyLong(fighterId), new PyInt(CharacterShips.CargoFlag));
+        Assert.Equal(PyBool.True, await fighters.CmdScoopAbandonedFighterFromSpaceAsync(call));
+        var recovered = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
+        Assert.Equal((pilot.CharacterId, pilot.ShipId, CharacterShips.CargoFlag, 2L),
+            (recovered.OwnerId, recovered.LocationId, recovered.Flag, recovered.Quantity));
+        using var restarted = Host(new FakeSim(), rig);
+        await restarted.RebuildAsync(session, pilot.CharacterId);
+        Assert.Equal(2, (await rig.Items.GetAsync(fighterId))!.Quantity);
+    }
+
     /// <summary>The state a squadron keeps on its item: the ship it came from, and its ability slots (charges and cooldown end in Unix milliseconds).</summary>
     private static string StateOf(long ship, params (int Slot, int? Charges, long CooldownUntilMs)[] slots) => JsonSerializer.Serialize(new
     {
@@ -643,6 +710,47 @@ public sealed class SpaceFightersRemainderTests
             Assert.Equal(4, missile.Damage.Count);
             Assert.True(missile.ReachMeters > 0 && missile.ExplosionRadius > 0, "a missile has a reach and an explosion");
         }
+    }
+
+    [PgFact]
+    public async Task Rebuild_waits_for_accepted_ability_state_after_simulation_loss()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(pilot);
+        var fighter = await SquadronInSpaceAsync(rig, pilot.CharacterId, Templar, 3);
+        var cooldown = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 3_600_000;
+        await rig.Ships.SetSquadronStateAsync(pilot.CharacterId, fighter, StateOf(pilot.ShipId, (1, null, cooldown), (2, 1, 0)));
+        var sim = new FakeSim();
+        using var fighters = Host(sim, rig);
+        await fighters.RebuildAsync(session, pilot.CharacterId);
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var rowLock = new Npgsql.NpgsqlCommand($"SELECT id FROM \"{rig.InventorySchema}\".items WHERE id = $1 FOR UPDATE", connection, transaction);
+        rowLock.Parameters.AddWithValue(fighter);
+        Assert.NotNull(await rowLock.ExecuteScalarAsync());
+        sim.ActivateGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var activation = fighters.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session,
+            new PyList([new PyLong(fighter)]), new PyInt(2), new PyInt(Target))).AsTask();
+        await Rig.UntilAsync(() => sim.Heard.OfType<SimActivate>().Any());
+        sim.LoseLink();
+        sim.IsConnected = true;
+        var rebuilding = fighters.RebuildAsync(session, pilot.CharacterId);
+        sim.ActivateGate.SetResult();
+        await Task.Delay(100);
+        Assert.False(activation.IsCompleted);
+        await transaction.CommitAsync();
+        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(await activation).Entries).Value);
+        await rebuilding;
+        var persisted = FighterFlightState.Read((await rig.Items.GetAsync(fighter))!.CustomInfo)!;
+        Assert.Equal(0, persisted.Slots["2"].Charges);
+        Assert.Equal(cooldown, persisted.Slots["1"].CooldownUntilMs);
+        Assert.False(await rig.Ships.SetSquadronSlotAsync(pilot.CharacterId + 1, fighter, 2, new FighterSlotState(1, 0)));
+        using var restarted = Host(new FakeSim(), rig);
+        await restarted.RebuildAsync(session, pilot.CharacterId);
+        var refused = await restarted.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session,
+            new PyList([new PyLong(fighter)]), new PyInt(2), new PyInt(Target)));
+        Assert.Equal("That ability has no charges left.", UserMessage(Assert.Single(Assert.IsType<PyDict>(refused).Entries).Value));
     }
 
     [PgFact]

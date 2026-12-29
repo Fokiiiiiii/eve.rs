@@ -36,8 +36,8 @@ try
     Console.Error.WriteLine($"eve-host: listening on {settings.Endpoint}; {runtime.Registry.Count} services");
     if (runtime.Operators is not { } operators)
     {
-        await runtime.Server.ServeAsync(listener, cancel.Token);
-        return 0;
+        var servingWithoutOperators = runtime.Server.ServeAsync(listener, cancel.Token);
+        return await HostRuntime.WaitForStopAsync(servingWithoutOperators, null, null, runtime.OwnerLoss, cancel);
     }
     var webEndpoint = HostConfiguration.OperatorListen(HostConfiguration.Env("EVE_OPS_WEB_PORT", ""),
         HostConfiguration.Env("EVE_OPS_WEB_ADDRESS", ""));
@@ -46,14 +46,8 @@ try
     var console = pipeName.Length == 0 ? Task.Delay(Timeout.Infinite, cancel.Token)
         : OperatorConsole.ListenAsync(pipeName, operators, cancel.Token);
     var exit = operators.Lifecycle.Exit;
-    var finished = await Task.WhenAny(serving, console, exit);
-    if (finished == exit) await operators.Lifecycle.DrainAsync();
-    await cancel.CancelAsync();
-    if (web is not null) await web.StopAsync();
-    await serving;
-    try { await console; }
-    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-    return finished == exit ? await exit : 0;
+    return await HostRuntime.WaitForStopAsync(serving, console, exit, runtime.OwnerLoss, cancel,
+        operators.Lifecycle.DrainAsync, web is null ? null : () => web.StopAsync());
 }
 finally
 {

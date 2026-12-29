@@ -143,7 +143,8 @@ impl Scene {
         self.prune_force_field_sessions();
         let starts = self.settle_all_motion(now);
         self.resolve_collisions(now, None, Some(&starts));
-        self.release_orphaned_pulls(now);
+        let released = self.release_orphaned_pulls(now);
+        self.backlog.extend(released);
     }
 
     pub(crate) fn rebase_coast_for_mass_change(&mut self, session: SessionId, mass: f64, at: i64) {

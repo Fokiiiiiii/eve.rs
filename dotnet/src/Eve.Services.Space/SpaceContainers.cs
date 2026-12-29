@@ -70,6 +70,7 @@ public sealed partial class SpaceContainers : ISpaceContainers, IDisposable
     private readonly Action<string>? _log;
     private const byte PlacedStarbaseWreck = 1, CheckingStarbaseWreck = 2;
     private readonly ConcurrentDictionary<long, byte> _placed = new();
+    private readonly EntityGates _restoreGates = new();
     /// <summary>The belts whose rocks are being seeded now (a second arrival does not seed the same belt twice). Whether a belt has rocks is read from the store.</summary>
     private readonly ConcurrentDictionary<(int SystemId, long BeltId), byte> _seedingBelts = new();
     /// <summary>The belts whose gas cloud is being seeded now (a second arrival does not make a second cloud).</summary>
@@ -1239,6 +1240,7 @@ private void OnReceived(SimMessage message)
     /// </summary>
     internal async Task RestoreAsync(int system, IReadOnlyCollection<long>? resourceIds = null)
     {
+        using var gate = await _restoreGates.EnterAsync(system, CancellationToken.None);
         const int mutaniteGroup = 4568;
         if (resourceIds is not null && resourceIds.All(_placed.ContainsKey))
             return;
@@ -1267,17 +1269,18 @@ private void OnReceived(SimMessage message)
                     await PublishContainerAnchorAsync(item.ItemId, system, CancellationToken.None);
                     continue;
                 }
-                // The placement cache survives scene eviction. Re-entry replays durable Homefront resources.
-                var replay = resourceIds is null && (item.GroupId == mutaniteGroup
-                    || item.GroupId == WreckGroup && item.ExpiresAtMs == long.MaxValue);
+                // The placement cache survives scene eviction; check live wrecks before replaying them.
+                var replay = resourceIds is null && item.GroupId == mutaniteGroup;
                 var alreadyPlaced = !_placed.TryAdd(item.ItemId, 0);
-                var checkStarbaseWreck = alreadyPlaced && resourceIds is null && item.ExpiresAtMs > now
-                    && _placed.TryUpdate(item.ItemId, CheckingStarbaseWreck, PlacedStarbaseWreck);
-                if (alreadyPlaced && !replay && !checkStarbaseWreck)
+                var priorPlacement = _placed.GetValueOrDefault(item.ItemId);
+                var checkWreck = alreadyPlaced && resourceIds is null && item.GroupId == WreckGroup && item.ExpiresAtMs > now
+                    && priorPlacement is 0 or PlacedStarbaseWreck
+                    && _placed.TryUpdate(item.ItemId, CheckingStarbaseWreck, priorPlacement);
+                if (alreadyPlaced && !replay && !checkWreck)
                     continue;
                 try
                 {
-                    if (checkStarbaseWreck)
+                    if (checkWreck)
                     {
                         // Query by scene and item before replaying so a live wreck keeps its movement and lifetime.
                         var query = await _sim.QueryTournamentWreckAsync(new SimQueryTournamentWreck(
@@ -1364,14 +1367,14 @@ private void OnReceived(SimMessage message)
                 }
                 catch
                 {
-                    if (!checkStarbaseWreck)
+                    if (!checkWreck)
                         _placed.TryRemove(item.ItemId, out _);
                     throw;
                 }
                 finally
                 {
-                    if (checkStarbaseWreck)
-                        _placed.TryUpdate(item.ItemId, PlacedStarbaseWreck, CheckingStarbaseWreck);
+                    if (checkWreck)
+                        _placed.TryUpdate(item.ItemId, priorPlacement, CheckingStarbaseWreck);
                 }
             }
         }

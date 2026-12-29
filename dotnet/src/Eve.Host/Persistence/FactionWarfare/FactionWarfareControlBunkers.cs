@@ -16,6 +16,7 @@ namespace Eve.Host.Persistence.FactionWarfare;
 internal sealed class FactionWarfareControlBunkers
 {
     public const string CaptureJobKind = "factionwarfare.control-bunker-capture";
+    internal const string RestoreJobKind = "factionwarfare.control-bunker-restore";
     public const string CaptureCompletedTopic = "factionwarfare.control-bunker-capture-completed";
     private const int InfrastructureHubGroupId = 925;
     private const int FactionDogmaAttributeId = 1341;
@@ -48,12 +49,17 @@ internal sealed class FactionWarfareControlBunkers
         (_source, _store, _scheduler, _events, _sim, _space, _statics, _sde, _log) =
             (source, store, scheduler, events, sim, space, statics, sde, log);
         _scheduler.Register(CaptureJobKind, CaptureDueAsync);
+        _scheduler.Register(RestoreJobKind, RestoreDueAsync);
         _events.Subscribe("factionwarfare.control-bunker-captures", [CaptureCompletedTopic], CaptureCompletedAsync);
         _sim.Received += OnReceived;
         _space.SystemEntered += SystemEntered;
     }
 
-    private void SystemEntered(int solarSystemId) => _ = Task.Run(() => RestoreAsync(solarSystemId));
+    private void SystemEntered(int solarSystemId) => _ = Task.Run(async () =>
+    {
+        try { await RestoreAsync(solarSystemId); }
+        catch (Exception error) { _log?.Invoke($"FW Control Bunker of system {solarSystemId} was not put in space: {error}"); }
+    });
 
     private void OnReceived(SimMessage message)
     {
@@ -120,10 +126,31 @@ internal sealed class FactionWarfareControlBunkers
     {
         var transition = context.Event.Payload<FwControlBunkerTransition>()
             ?? throw new InvalidOperationException("FW Control Bunker capture event has no payload.");
-        if (_space.HasPilotsIn((int)transition.Current.SolarSystemId))
+        var system = checked((int)transition.Current.SolarSystemId);
+        if (!_space.HasPilotsIn(system)) return;
+        await _scheduler.ScheduleAsync(context.Connection, context.Transaction, new JobSpec(RestoreJobKind, _scheduler.Now)
         {
-            _sim.RemoveStructure(transition.Current.ControlBunkerId);
-            await RestoreAsync((int)transition.Current.SolarSystemId, cancellationToken);
+            Key = $"system:{system}",
+            Payload = new RestoreDue(system, transition.Current.ControlBunkerId),
+            OnDuplicate = OnDuplicate.Replace,
+        }, cancellationToken);
+        context.AfterCommit(_ => { _scheduler.Wake(); return Task.CompletedTask; });
+    }
+
+    private async Task RestoreDueAsync(JobContext job, CancellationToken cancellationToken)
+    {
+        var due = job.Payload<RestoreDue>() ?? throw new InvalidOperationException("FW Control Bunker restore job has no payload.");
+        if (!_space.HasPilotsIn(due.SolarSystemId)) return;
+        try
+        {
+            _sim.RemoveStructure(due.BunkerId);
+            await RestoreAsync(due.SolarSystemId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            _log?.Invoke($"FW Control Bunker of system {due.SolarSystemId} restoration failed: {error.Message}");
+            job.RunAgainAt(job.NowMs + 5_000);
         }
     }
 
@@ -147,49 +174,40 @@ internal sealed class FactionWarfareControlBunkers
     /// <summary>Publishes the persisted bunker when an authoritative scene ball or verified anchor is available.</summary>
     public async Task RestoreAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-            var bunkerId = await _store.ControlBunkerIdAsync(connection, transaction, solarSystemId, cancellationToken);
-            var system = bunkerId is > 0
-                ? await _store.SystemAsync(connection, transaction, solarSystemId, forUpdate: false, cancellationToken)
-                : null;
-            await transaction.CommitAsync(cancellationToken);
-            if (system is null || system.PendingCaptureMs > 0 || bunkerId is not > 0)
-                return;
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var bunkerId = await _store.ControlBunkerIdAsync(connection, transaction, solarSystemId, cancellationToken);
+        var system = bunkerId is > 0
+            ? await _store.SystemAsync(connection, transaction, solarSystemId, forUpdate: false, cancellationToken)
+            : null;
+        await transaction.CommitAsync(cancellationToken);
+        if (system is null || system.PendingCaptureMs > 0 || bunkerId is not > 0)
+            return;
 
-            var type = await BunkerTypeAsync(system.OccupierId, cancellationToken);
-            var liveBody = await _sim.GetSceneBodyAsync(
-                new SimGetSceneBody(SimClient.NextRequestId(), SimSceneKey.SolarSystem(solarSystemId), bunkerId.Value), cancellationToken);
-            var bodyIsLive = liveBody.Error is null && liveBody.ItemId == bunkerId && liveBody.GroupId == InfrastructureHubGroupId &&
-                liveBody.Position.Count == 3 && liveBody.Position.All(double.IsFinite);
-            IReadOnlyList<double>? point = bodyIsLive
-                ? liveBody.Position
-                : await SunWarpInPositionAsync(solarSystemId, cancellationToken);
-            if (point is not { Count: 3 } || point.Any(position => !double.IsFinite(position)))
-            {
-                _log?.Invoke($"FW Control Bunker of system {solarSystemId} has no live group-925 ball or SDE sun position; placement was skipped.");
-                return;
-            }
-            var corporationId = FwFactions.MilitiaCorporationOf(system.OccupierId);
-            var health = Health(type);
-            if (bodyIsLive && liveBody.TypeId == type.TypeId)
-            {
-                _sim.SetStructureState(new SimSetStructureState(solarSystemId, bunkerId.Value,
-                    new SimStructureStatus(StatusOf(system), UpkeepState.FullPower, null, null, null)));
-                return;
-            }
-            if (bodyIsLive)
-                _sim.RemoveStructure(bunkerId.Value);
-            _sim.PlaceStructure(new SimPlaceStructure(bunkerId.Value, solarSystemId, type.Name, type.TypeId, type.GroupId, point,
-                Attribute(type, RadiusAttributeId), corporationId, (int)corporationId, 0, health,
-                new SimStructureStatus(StatusOf(system), UpkeepState.FullPower, null, null, null)));
-        }
-        catch (Exception error)
+        var type = await BunkerTypeAsync(system.OccupierId, cancellationToken);
+        var liveBody = await _sim.GetSceneBodyAsync(
+            new SimGetSceneBody(SimClient.NextRequestId(), SimSceneKey.SolarSystem(solarSystemId), bunkerId.Value), cancellationToken);
+        var bodyIsLive = liveBody.Error is null && liveBody.ItemId == bunkerId && liveBody.GroupId == InfrastructureHubGroupId &&
+            liveBody.Position.Count == 3 && liveBody.Position.All(double.IsFinite);
+        IReadOnlyList<double>? point = bodyIsLive
+            ? liveBody.Position
+            : await SunWarpInPositionAsync(solarSystemId, cancellationToken);
+        if (point is not { Count: 3 } || point.Any(position => !double.IsFinite(position)))
+            throw new InvalidOperationException($"FW Control Bunker of system {solarSystemId} has no live group-925 ball or SDE sun position.");
+        var corporationId = FwFactions.MilitiaCorporationOf(system.OccupierId);
+        var health = Health(type);
+        if (bodyIsLive && liveBody.TypeId == type.TypeId)
         {
-            _log?.Invoke($"FW Control Bunker of system {solarSystemId} was not put in space: {error}");
+            _sim.SetStructureState(new SimSetStructureState(solarSystemId, bunkerId.Value,
+                new SimStructureStatus(StatusOf(system), UpkeepState.FullPower, null, null, null)));
+            return;
         }
+        if (bodyIsLive)
+            _sim.RemoveStructure(bunkerId.Value);
+        if (!await _sim.PlaceStructureAsync(new SimPlaceStructure(bunkerId.Value, solarSystemId, type.Name, type.TypeId, type.GroupId, point,
+            Attribute(type, RadiusAttributeId), corporationId, (int)corporationId, 0, health,
+            new SimStructureStatus(StatusOf(system), UpkeepState.FullPower, null, null, null)), cancellationToken))
+            throw new InvalidOperationException($"FW Control Bunker of system {solarSystemId} placement failed.");
     }
 
     /// <summary>
@@ -258,4 +276,5 @@ internal sealed class FactionWarfareControlBunkers
         FwRules.Contest(system.AttackerPoints) == ContestState.Vulnerable ? StructureState.ShieldVulnerable : StructureState.FobInvulnerable;
 
     private sealed record CaptureDue(long SolarSystemId);
+    private sealed record RestoreDue(int SolarSystemId, long BunkerId);
 }

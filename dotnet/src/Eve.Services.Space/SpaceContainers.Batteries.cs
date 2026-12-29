@@ -24,7 +24,7 @@ public sealed partial class SpaceContainers
     private const int BatteryScanResolutionAttribute = 564;
 
     /// <summary>One order or placement of a battery at a time, so an answer is matched to what asked for it.</summary>
-    private readonly ConcurrentDictionary<long, SemaphoreSlim> _batteryGates = new();
+    private readonly EntityGates _batteryGates = new();
 
     /// <summary>The order codes the simulation reads for a battery (protocol 102): lock, remove, clear, cancel.</summary>
     private static int BatteryOrderCode(TargetingOrder order) => order switch
@@ -78,8 +78,7 @@ public sealed partial class SpaceContainers
             return TargetingResult.Refusal("BATTERY_NUMBERS_MISSING");
         }
 
-        var gate = _batteryGates.GetOrAdd(batteryId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await _batteryGates.EnterAsync(batteryId, cancellationToken).ConfigureAwait(false);
         try
         {
             // the holder and the online state are read inside the battery gate: a relinquish or an assume that ran while this order waited for the gate
@@ -140,7 +139,7 @@ public sealed partial class SpaceContainers
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 
@@ -215,8 +214,7 @@ public sealed partial class SpaceContainers
             return TargetingResult.Refusal("BATTERY_NUMBERS_MISSING");
         }
 
-        var gate = _batteryGates.GetOrAdd(batteryId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await _batteryGates.EnterAsync(batteryId, cancellationToken).ConfigureAwait(false);
         try
         {
             // the holder and the online state are read inside the battery gate, as the targeting order reads them, so a grant that changed while this
@@ -276,7 +274,7 @@ public sealed partial class SpaceContainers
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 
@@ -300,8 +298,7 @@ public sealed partial class SpaceContainers
             if (state is TowerOnline or TowerOnlining || BatteryNumbersOf(module.TypeId) is not { } numbers)
                 continue;
 
-            var gate = _batteryGates.GetOrAdd(module.DeployableId, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            var gate = await _batteryGates.EnterAsync(module.DeployableId, cancellationToken).ConfigureAwait(false);
             try
             {
                 await _sim.PlaceBatteryAsync(
@@ -315,7 +312,7 @@ public sealed partial class SpaceContainers
             }
             finally
             {
-                gate.Release();
+                gate.Dispose();
             }
         }
     }
@@ -336,8 +333,7 @@ public sealed partial class SpaceContainers
         if (!IsPlayerControlledBattery(battery.TypeId) || BatteryNumbersOf(battery.TypeId) is not { } numbers)
             return;
 
-        var gate = _batteryGates.GetOrAdd(batteryId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var gate = await _batteryGates.EnterAsync(batteryId, cancellationToken).ConfigureAwait(false);
         try
         {
             await using var connection = await _source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -356,7 +352,7 @@ public sealed partial class SpaceContainers
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 }

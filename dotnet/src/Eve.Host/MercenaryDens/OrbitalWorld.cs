@@ -35,17 +35,13 @@ public sealed class OrbitalWorld(
     public void Log(string text) => log(text);
 
     /// <summary>Brings what a service has in a system back into space when a pilot comes there.</summary>
-    public void OnSystemEntered(Func<int, Task> restore) => space.SystemEntered += system => Task.Run(async () =>
+    public void OnSystemEntered(Func<int, CancellationToken, Task> restore)
     {
-        try
-        {
-            await restore(system);
-        }
-        catch (Exception error)
-        {
-            log($"the orbitals of system {system} were not put in space: {error.Message}");
-        }
-    });
+        var retry = new SystemRestoreRetry(space.HasPilotsIn, restore,
+            (system, error) => log($"the orbitals of system {system} were not put in space: {error.Message}"),
+            space.RestorationStopping);
+        space.SystemEntered += retry.Request;
+    }
 
     public static long FileTime(long unixMs) => unixMs * 10_000 + FileTimeEpoch;
 
@@ -95,18 +91,20 @@ public sealed class OrbitalWorld(
     /// <summary>Puts a body in space when a pilot is there to see it; whoever comes later brings it with the system.</summary>
     public async Task PlaceAsync(
         long itemId, int solarSystemId, int typeId, double[] position, long ownerId, long corporationId, long allianceId, long planetId, SimStructureStatus status,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool requirePlacement = false)
     {
         if (!space.HasPilotsIn(solarSystemId))
             return;
         var type = await TypeAsync(typeId, cancellationToken);
         double Attribute(int id, double otherwise = 0) => type.Attributes.GetValueOrDefault(id, otherwise);
         var silo = typeId == SkyhookSilo.TypeId;
-        await sim.PlaceStructureAsync(new SimPlaceStructure(
+        var placed = await sim.PlaceStructureAsync(new SimPlaceStructure(
             itemId, solarSystemId, type.Name, typeId, type.GroupId, position, Attribute(RadiusAttribute), ownerId, (int)corporationId, (int)allianceId,
             new SimStructureHealth(Attribute(ShieldCapacity), Attribute(ArmorHitPoints, silo ? 1 : 0), Attribute(HullPoints, silo ? 1 : 0), [.. Resonances.Select(id => Math.Max(0, Attribute(id, 1)))],
                 silo ? 0 : Attribute(ShieldRechargeRate), [Attribute(ShieldDamageLimit), Attribute(ArmorDamageLimit), Attribute(HullDamageLimit)], [0, 0, 0]),
             status, planetId), cancellationToken);
+        if (requirePlacement && !placed)
+            throw new InvalidOperationException($"orbital {itemId} placement failed");
     }
 
     /// <summary>Takes a destroyed orbital out of space with its item, and leaves its wreck.</summary>

@@ -36,6 +36,7 @@ public sealed class SpaceStructures
     private readonly PgItemStore? _items;
     private readonly MoonExtractionStore? _moonExtractions;
     private readonly Action<string>? _log;
+    private readonly SystemRestoreRetry _restoreRetry;
     private readonly StructureDamagePersistence _damage = new();
     private volatile Task _previousLinkWrites = Task.CompletedTask;
 
@@ -51,6 +52,9 @@ public sealed class SpaceStructures
         _items = items;
         _moonExtractions = moonExtractions;
         _log = log;
+        _restoreRetry = new SystemRestoreRetry(space.HasPilotsIn, RestoreOnceAsync,
+            (system, error) => _log?.Invoke($"the structures of system {system} were not put back: {error.Message}"),
+            space.RestorationStopping);
         _sim.Received += OnReceived;
         _sim.Lost += () => _previousLinkWrites = _damage.DrainAsync();
         _space.SystemEntered += SystemEntered;
@@ -75,35 +79,41 @@ public sealed class SpaceStructures
     /// </summary>
     public async Task RestoreAsync(int solarSystemId, CancellationToken cancellationToken = default)
     {
-        try
-        {
-            await _previousLinkWrites.WaitAsync(cancellationToken);
-            await using var connection = await _source.OpenConnectionAsync(cancellationToken);
-            var inSpace = (await _store.ListAsync(connection, null, includeGone: false, cancellationToken))
-                .Where(record => record.SolarSystemId == solarSystemId && record.Snapshot.State != StructureState.Unanchored)
-                .ToList();
-            if (inSpace.Count == 0)
-            {
-                return;
-            }
-            await _statics.EnsureTypesAsync(inSpace.Select(record => record.TypeId), cancellationToken);
-            foreach (var record in inSpace)
-            {
-                if (_statics.Type(record.TypeId) is { } type)
-                {
-                    if (!await _sim.PlaceStructureAsync(await PlacementAsync(connection, record, type, cancellationToken), cancellationToken))
-                        return;
-                }
-                else
-                {
-                    _log?.Invoke($"structure {record.Snapshot.StructureId} of type {record.TypeId} is not in the static data and is not put in space");
-                }
-            }
-        }
+        try { await RestoreOnceAsync(solarSystemId, cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error)
         {
             _log?.Invoke($"the structures of system {solarSystemId} were not put back: {error.Message}");
+            _restoreRetry.Request(solarSystemId);
         }
+    }
+
+    private async Task RestoreOnceAsync(int solarSystemId, CancellationToken cancellationToken)
+    {
+        await _previousLinkWrites.WaitAsync(cancellationToken);
+        await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        var inSpace = (await _store.ListAsync(connection, null, includeGone: false, cancellationToken))
+            .Where(record => record.SolarSystemId == solarSystemId && record.Snapshot.State != StructureState.Unanchored)
+            .ToList();
+        if (inSpace.Count == 0) return;
+        await _statics.EnsureTypesAsync(inSpace.Select(record => record.TypeId), cancellationToken);
+        Exception? failure = null;
+        foreach (var record in inSpace)
+        {
+            if (_statics.Type(record.TypeId) is not { } type)
+            {
+                _log?.Invoke($"structure {record.Snapshot.StructureId} of type {record.TypeId} is not in the static data and is not put in space");
+                continue;
+            }
+            try
+            {
+                if (!await _sim.PlaceStructureAsync(await PlacementAsync(connection, record, type, cancellationToken), cancellationToken))
+                    throw new InvalidOperationException($"structure {record.Snapshot.StructureId} placement failed");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error) { failure ??= error; }
+        }
+        if (failure is not null) throw failure;
     }
 
     /// <summary>

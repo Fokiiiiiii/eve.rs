@@ -906,6 +906,28 @@ fn enter(session: SessionId, station_id: i64, system: i32) -> Message {
 }
 
 #[test]
+fn departed_session_drone_orders_receive_correlated_results() {
+    let mut sim = sim();
+    for command in 1..=10 {
+        let message = Message::DroneCommand {
+            session_id: SESSION,
+            command,
+            target_id: 0,
+            drone_ids: vec![101, 102],
+            control_range: 0.0,
+        };
+        assert_eq!(
+            sim.handle(message, NOON).unwrap(),
+            [Message::DroneResults {
+                session_id: SESSION,
+                command,
+                results: vec![(101, "NOT_CONTROLLED".to_string()), (102, "NOT_CONTROLLED".to_string())],
+            }]
+        );
+    }
+}
+
+#[test]
 fn aggression_settings_update_the_current_controller_and_acknowledge_without_drone_ids() {
     let mut sim = sim();
     sim.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
@@ -5277,6 +5299,93 @@ fn new_numbers_for_a_ship_are_sent_on() {
         )
         .unwrap();
     assert_eq!(names(&out), ["DoDestinyUpdate"]);
+}
+
+#[test]
+fn retired_structure_leases_survive_scene_eviction_and_replacement() {
+    let mut simulation = sim();
+    for offset in 0..2 {
+        let mut world = (*system()).clone();
+        world.id = SYSTEM + offset;
+        let mut scene = Scene::new(Arc::new(world));
+        let placement = crate::scene::tests::structure_placement(&scene, NOON);
+        let structure_id = placement.structure_id;
+        scene.place_structure(placement, NOON);
+        scene.control_structure(SESSION, SYSTEM + offset, structure_id, spec().character_id, true, 4, NOON);
+        scene.remove_structure(structure_id, NOON + SECOND);
+        simulation.scenes.insert(SceneKey::solar_system(SYSTEM + offset), scene);
+    }
+    simulation.poll(NOON + 2 * SECOND);
+    assert!(simulation.scenes.is_empty());
+    for offset in 0..2 {
+        let mut world = (*system()).clone();
+        world.id = SYSTEM + offset;
+        let mut scene = Scene::new(Arc::new(world));
+        let placement = crate::scene::tests::structure_placement(&scene, NOON);
+        let structure_id = placement.structure_id;
+        scene.place_structure(placement, NOON + 2 * SECOND);
+        simulation.scenes.insert(SceneKey::solar_system(SYSTEM + offset), scene);
+        let order = |generation| Message::ControlStructure {
+            session_id: SESSION + offset as u64,
+            solar_system_id: SYSTEM + offset,
+            structure_id,
+            character_id: spec().character_id,
+            active: true,
+            control_lease_generation: generation,
+        };
+        let stale = simulation.handle(order(4), NOON + 2 * SECOND).unwrap();
+        assert!(stale.iter().any(|message| matches!(message, Message::Refused { reason, .. } if reason == "CONTROL_STRUCTURE_GENERATION_STALE")), "{stale:?}");
+        let fresh = simulation.handle(order(5), NOON + 2 * SECOND).unwrap();
+        assert!(fresh.iter().any(|message| matches!(message, Message::Accepted { command, .. } if *command == crate::link::COMMAND_STRUCTURE_CONTROL)), "{fresh:?}");
+    }
+}
+
+#[test]
+fn stale_heat_updates_leave_other_sessions_usable() {
+    let mut simulation = sim();
+    simulation.handle(enter(SESSION, STATION, SYSTEM), NOON).unwrap();
+    let mut second = enter(SESSION + 1, STATION, SYSTEM);
+    if let Message::Enter(entry) = &mut second {
+        entry.ship.ship_id += 1;
+        entry.ship.character_id += 1;
+        entry.ship.owner_id += 1;
+        entry.ship.modules[0].item_id += 1;
+    }
+    simulation.handle(second, NOON).unwrap();
+    simulation
+        .handle(Message::Destroy { ship_id: spec().ship_id, credit: Default::default() }, NOON + SECOND)
+        .unwrap();
+    let stale = crate::scene::HeatProfile {
+        generation_multiplier: 1.0,
+        damage_multiplier: 1.0,
+        thermodynamics_level: 1,
+        capacity: [100.0; 3],
+        initial_rack_heat: [0.0; 3],
+        dissipation_rate: [0.01; 3],
+        attenuation: [0.7; 3],
+        modules: Vec::new(),
+    };
+    let messages = [
+        Message::HeatProfile { session_id: SESSION, profile: stale.clone() },
+        Message::ModuleOverheat { session_id: SESSION, module_id: 1, active: true },
+        Message::ModuleOffline { session_id: SESSION, module_id: 1 },
+        Message::RackOverheat { session_id: SESSION, rack: crate::scene::HeatRack::High, active: true },
+        Message::HeatProfile { session_id: SESSION + 1, profile: stale },
+        Message::ModuleOverheat { session_id: SESSION + 1, module_id: 1, active: true },
+        Message::RackOverheat { session_id: SESSION + 1, rack: crate::scene::HeatRack::High, active: true },
+    ];
+    for message in messages {
+        assert!(simulation.handle(message, NOON + SECOND).unwrap().is_empty());
+    }
+    let out = simulation
+        .handle(Message::Command { session_id: SESSION + 1, command: 19, args: vec![] }, NOON + SECOND)
+        .unwrap();
+    assert!(
+        out.iter().any(
+            |message| matches!(message, Message::Condition { session_id, .. } if *session_id == SESSION + 1)
+        ),
+        "{out:?}"
+    );
 }
 
 #[test]

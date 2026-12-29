@@ -996,6 +996,15 @@ impl Sim {
         let Some(scene) = self.scenes.get_mut(&scene_key) else {
             return refused("NO_SCENE");
         };
+        if active
+            && let Some(generation) = self.retired_control_leases.remove(&(solar_system_id, structure_id))
+        {
+            scene
+                .control_lease_generations
+                .entry(structure_id)
+                .and_modify(|current| *current = (*current).max(generation))
+                .or_insert(generation);
+        }
         let was_controlled = scene.controlled_structure_id(session_id).is_some();
         let previous_controller = active.then(|| scene.controller_of_structure(structure_id)).flatten();
         let outs = scene.control_structure(
@@ -1431,45 +1440,27 @@ impl Sim {
     /// The ship's fittings: heat, modules, charges and the answers to their work cycles.
     fn handle_fitting(&mut self, message: Message, now: i64) -> Result<Vec<Message>, ProtocolError> {
         let outs = match message {
-            Message::HeatProfile { session_id, profile } => {
-                let Some(scene) = self.scene_of(session_id) else {
-                    return Err(ProtocolError("a heat profile names a session not in space".to_string()));
-                };
-                scene
-                    .set_heat_profile(session_id, profile, now)
-                    .map_err(|error| ProtocolError(format!("invalid heat profile: {error:?}")))?
-            }
-            Message::ModuleOverheat { session_id, module_id, active } => {
-                let Some(scene) = self.scene_of(session_id) else {
-                    return Err(ProtocolError(
-                        "a module overheat request names a session not in space".to_string(),
-                    ));
-                };
-                scene
-                    .set_module_overheat(session_id, module_id, active, now)
-                    .map_err(|error| ProtocolError(format!("module overheat request failed: {error:?}")))?
-            }
-            Message::ModuleOffline { session_id, module_id } => {
-                let Some(scene) = self.scene_of(session_id) else {
-                    return Err(ProtocolError(
-                        "a module offline request names a session not in space".to_string(),
-                    ));
-                };
-                let mut out = scene.offline_overheat(session_id, module_id, now);
-                out.extend(scene.offline_module(session_id, module_id, now));
-                out
-            }
-            Message::RackOverheat { session_id, rack, active } => {
-                let Some(scene) = self.scene_of(session_id) else {
-                    return Err(ProtocolError(
-                        "a rack overheat request names a session not in space".to_string(),
-                    ));
-                };
-                let (_, out) = scene
-                    .set_rack_overheat(session_id, rack, active, now)
-                    .map_err(|error| ProtocolError(format!("rack overheat request failed: {error:?}")))?;
-                out
-            }
+            Message::HeatProfile { session_id, profile } => self
+                .scene_of(session_id)
+                .and_then(|scene| scene.set_heat_profile(session_id, profile, now).ok())
+                .unwrap_or_default(),
+            Message::ModuleOverheat { session_id, module_id, active } => self
+                .scene_of(session_id)
+                .and_then(|scene| scene.set_module_overheat(session_id, module_id, active, now).ok())
+                .unwrap_or_default(),
+            Message::ModuleOffline { session_id, module_id } => self
+                .scene_of(session_id)
+                .map(|scene| {
+                    let mut out = scene.offline_overheat(session_id, module_id, now);
+                    out.extend(scene.offline_module(session_id, module_id, now));
+                    out
+                })
+                .unwrap_or_default(),
+            Message::RackOverheat { session_id, rack, active } => self
+                .scene_of(session_id)
+                .and_then(|scene| scene.set_rack_overheat(session_id, rack, active, now).ok())
+                .map(|(_, out)| out)
+                .unwrap_or_default(),
             Message::Activate { session_id, effect } => match self.ability_scene(session_id) {
                 Some(scene) => scene.activate(session_id, *effect, now),
                 None => vec![Out::Refused { session: session_id, command: 17, reason: "NO_SHIP_IN_SPACE" }],
@@ -1981,6 +1972,7 @@ impl Sim {
                 vec![Out::DroneResults { session: session_id, command: 12, results: Vec::new() }]
             }
             Message::DroneCommand { session_id, command, target_id, drone_ids, control_range } => {
+                let command_id = command;
                 let command = match command {
                     1 => DroneCommand::Engage { target: target_id },
                     2 => DroneCommand::ReturnHome,
@@ -2000,7 +1992,11 @@ impl Sim {
                     Some(scene) => {
                         scene.drone_command_with_range(session_id, &drone_ids, command, control_range, now)
                     }
-                    None => Vec::new(),
+                    None => vec![Out::DroneResults {
+                        session: session_id,
+                        command: command_id,
+                        results: drone_ids.into_iter().map(|id| (id, Some("NOT_CONTROLLED"))).collect(),
+                    }],
                 }
             }
             Message::DroneWorkResult {

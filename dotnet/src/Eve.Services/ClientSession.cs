@@ -209,12 +209,14 @@ public sealed class ClientSession
 
     public IReadOnlyList<SessionChange> RestoreAttributes(IReadOnlyDictionary<string, PyValue> previous)
     {
+        List<string> changed;
+        IReadOnlyList<SessionChange> announced;
         lock (_gate)
         {
             var names = _attributes.Keys.Union(previous.Keys, StringComparer.Ordinal).ToArray();
             try
             {
-                return Change([.. names.Select(name => (name, previous.GetValueOrDefault(name) ?? PyNone.Instance))]);
+                announced = ChangeLocked(true, [.. names.Select(name => (name, previous.GetValueOrDefault(name) ?? PyNone.Instance))], out changed);
             }
             finally
             {
@@ -223,6 +225,9 @@ public sealed class ClientSession
                         _attributes.Remove(name);
             }
         }
+        if (changed.Count > 0)
+            AttributesChanged?.Invoke(this, changed);
+        return announced;
     }
 
     public long? GetInt(string name) => Integer(Get(name));
@@ -487,27 +492,33 @@ private Action<string>? _disconnectClient;
 
     private IReadOnlyList<SessionChange> Change(bool notifyClient, (string Name, PyValue Value)[] values)
     {
-        List<SessionChange> announced = [];
-        List<string> changed = [];
+        List<string> changed;
+        IReadOnlyList<SessionChange> announced;
         lock (_gate)
-        {
-            foreach (var (name, value) in values)
-            {
-                var old = _attributes.GetValueOrDefault(name) ?? PyNone.Instance;
-                SetAttribute(name, value);
-                if (!Equals(old, value))
-                {
-                    changed.Add(name);
-                    if (notifyClient && SessionAttributes.ClientVisible.Contains(name))
-                        announced.Add(new SessionChange(name, old, value));
-                }
-            }
-            // Keep the announced order identical to the committed attribute order.
-            if (announced.Count > 0)
-                SendNotificationPacket(SessionChangeNotification.Build(SessionId, ClientId, UserId ?? 0, NodeId, announced));
-        }
+            announced = ChangeLocked(notifyClient, values, out changed);
         if (changed.Count > 0)
             AttributesChanged?.Invoke(this, changed);
+        return announced;
+    }
+
+    private IReadOnlyList<SessionChange> ChangeLocked(bool notifyClient, (string Name, PyValue Value)[] values, out List<string> changed)
+    {
+        List<SessionChange> announced = [];
+        changed = [];
+        foreach (var (name, value) in values)
+        {
+            var old = _attributes.GetValueOrDefault(name) ?? PyNone.Instance;
+            SetAttribute(name, value);
+            if (!Equals(old, value))
+            {
+                changed.Add(name);
+                if (notifyClient && SessionAttributes.ClientVisible.Contains(name))
+                    announced.Add(new SessionChange(name, old, value));
+            }
+        }
+        // Keep the announced order identical to the committed attribute order.
+        if (announced.Count > 0)
+            SendNotificationPacket(SessionChangeNotification.Build(SessionId, ClientId, UserId ?? 0, NodeId, announced));
         return announced;
     }
 }

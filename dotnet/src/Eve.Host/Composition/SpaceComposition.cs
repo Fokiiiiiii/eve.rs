@@ -596,10 +596,14 @@ internal sealed partial class CharacterServicesComposition
             {
                 if (!sim.IsConnected)
                     return false;
-                var revisions = new Dictionary<long, long>();
-                foreach (var session in siteSessions.SessionsInSystem(system))
-                    if (siteSessions.ShipIdOf(session) is > 0 and var shipId)
-                        revisions[shipId] = await modules.ShipConditionRevisionAsync(shipId, token);
+                var revisions = await siteContainers.GhostRevisionsAsync(checked((long)site), job.NowMs, async cancellation =>
+                {
+                    var captured = new Dictionary<long, long>();
+                    foreach (var session in siteSessions.SessionsInSystem(system))
+                        if (siteSessions.ShipIdOf(session) is > 0 and var shipId)
+                            captured[shipId] = await modules.ShipConditionRevisionAsync(shipId, cancellation);
+                    return captured;
+                }, token);
 
                 var reply = await sim.DetonateGhostSiteAsync(site, system, positions, token);
                 foreach (var survivor in reply.Survivors.OrderBy(ship => ship.ShipId))

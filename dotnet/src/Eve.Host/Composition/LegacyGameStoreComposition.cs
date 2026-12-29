@@ -57,9 +57,12 @@ internal sealed class LegacyGameStore(PersistenceStore store, OwnerSession owner
 
     private async Task DisposeCoreAsync()
     {
-        await Cache.DisposeAsync();
-        await Owner.DisposeAsync();
-        await Store.DisposeAsync();
+        try { await Cache.DisposeAsync(); }
+        finally
+        {
+            try { await Owner.DisposeAsync(); }
+            finally { await Store.DisposeAsync(); }
+        }
     }
 }
 

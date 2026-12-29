@@ -232,6 +232,31 @@ public sealed class PgCrimewatchStore
                   activation_id bigint REFERENCES kill_right_activations(activation_id)
               );
           """),
+          new Migration("0009z_preserve_legacy_security_penalties", """
+              CREATE TABLE IF NOT EXISTS legacy_security_status_penalty_memory (
+                  attacker_character_id bigint NOT NULL,
+                  target_character_id bigint NOT NULL,
+                  offense_level smallint NOT NULL,
+                  expires_at_ms bigint NOT NULL,
+                  PRIMARY KEY (attacker_character_id, target_character_id, offense_level)
+              );
+              DO $migration$
+              BEGIN
+                  IF EXISTS (
+                      SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = current_schema()
+                        AND table_name = 'security_status_penalty_memory'
+                        AND column_name = 'target_character_id'
+                  ) THEN
+                      EXECUTE 'INSERT INTO legacy_security_status_penalty_memory
+                          SELECT attacker_character_id, target_character_id, offense_level, expires_at_ms
+                          FROM security_status_penalty_memory
+                          ON CONFLICT (attacker_character_id, target_character_id, offense_level)
+                          DO UPDATE SET expires_at_ms = GREATEST(legacy_security_status_penalty_memory.expires_at_ms, EXCLUDED.expires_at_ms)';
+                  END IF;
+              END;
+              $migration$;
+          """),
           new Migration("0010_security_status_penalty_target_items", """
               DELETE FROM security_status_penalty_memory;
               ALTER TABLE security_status_penalty_memory
@@ -372,6 +397,7 @@ public sealed class PgCrimewatchStore
       /// <summary>Reserves one attacker/target-item/ship-or-capsule penalty for the one-minute duplicate window.</summary>
       public async Task<bool> TryRememberSecurityStatusPenaltyAsync(
           long attackerCharacterId,
+          long targetCharacterId,
           long targetItemId,
           bool targetIsCapsule,
           long expiresAtUnixMs,
@@ -389,6 +415,21 @@ public sealed class PgCrimewatchStore
           await Sql.ExecuteAsync(connection, transaction,
               Q("DELETE FROM {schema}.security_status_penalty_memory WHERE attacker_character_id = $1 AND expires_at_ms <= $2"),
               cancellationToken, attackerCharacterId, nowUnixMs);
+          await Sql.ExecuteAsync(connection, transaction,
+              Q("DELETE FROM {schema}.legacy_security_status_penalty_memory WHERE attacker_character_id = $1 AND expires_at_ms <= $2"),
+              cancellationToken, attackerCharacterId, nowUnixMs);
+          var legacy = await Sql.ScalarAsync(connection, transaction,
+              Q("""
+                  SELECT 1 FROM {schema}.legacy_security_status_penalty_memory
+                  WHERE attacker_character_id = $1 AND target_character_id = $2
+                    AND offense_level = $3 AND expires_at_ms > $4
+                  """),
+              cancellationToken, attackerCharacterId, targetCharacterId, (short)(targetIsCapsule ? 1 : 0), nowUnixMs);
+          if (legacy is not null)
+          {
+              await transaction.CommitAsync(cancellationToken);
+              return false;
+          }
           await using var command = Sql.Command(connection, transaction,
               Q("""
                   INSERT INTO {schema}.security_status_penalty_memory

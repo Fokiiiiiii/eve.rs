@@ -20,12 +20,15 @@ public abstract record RoundsChange
 /// (<see cref="GunRounds"/>): in the order the simulation hears of it, after every count of rounds it spent that it told before and before every one it told after.
 /// </summary>
 /// <summary>A gun of a ship the session flies has spent the rounds its next cycle needs and reloads from its hold: the host loads it (FP-C8).</summary>
-public sealed record SpentGun(ClientSession Session, long CharacterId, long ShipId, long ModuleId, int ChargeTypeId);
+public sealed record SpentGun(ClientSession Session, long CharacterId, long ShipId, long ModuleId, int ChargeTypeId, Guid Generation = default);
 
 public interface ISpaceRounds
 {
     /// <summary>Raised when a reloading gun runs out of the rounds its next cycle needs (the simulation holds the gun until a load answers it).</summary>
     event Action<SpentGun>? GunRanDry;
+
+    /// <summary>Whether the same automatic-reload activation remains current.</summary>
+    bool IsCurrent(SpentGun gun);
 
     /// <summary>
     /// Changes the rounds of a module of the ship the session flies and, when the simulation has answered what they come to, runs <paramref name="afterwards"/> with it (the inventory

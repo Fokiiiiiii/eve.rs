@@ -1042,13 +1042,14 @@ public sealed class CrimewatchRuntime(PgCrimewatchStore store, CharacterSessions
 
       internal Task<bool> TryRememberSecurityStatusPenaltyAsync(
           long attackerCharacterId,
+          long targetCharacterId,
           long targetItemId,
           bool targetIsCapsule,
           long expiresAtUnixMs,
           long nowUnixMs,
             Func<NpgsqlConnection, NpgsqlTransaction, CancellationToken, Task> applyPenalty,
           CancellationToken cancellationToken = default) =>
-            store.TryRememberSecurityStatusPenaltyAsync(attackerCharacterId, targetItemId, targetIsCapsule, expiresAtUnixMs, nowUnixMs, applyPenalty, cancellationToken);
+            store.TryRememberSecurityStatusPenaltyAsync(attackerCharacterId, targetCharacterId, targetItemId, targetIsCapsule, expiresAtUnixMs, nowUnixMs, applyPenalty, cancellationToken);
 
     /// <summary>Tells the pilot's client the timers that are not what it was told, tells the system the flags that changed, and waits for the next end.</summary>
     public async Task SyncAsync(long characterId, CancellationToken cancellationToken = default)

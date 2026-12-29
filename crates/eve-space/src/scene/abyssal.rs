@@ -632,6 +632,8 @@ impl Scene {
         pilot.sees_abyssal_traces.clear();
         pilot.sees_asteroids.clear();
         self.pilots.insert(new_session, pilot);
+        self.rekey_ship_in_views(old_session, new_session);
+        self.ship_points.remove(&old_session);
 
         for sessions in self.boxes.values_mut() {
             for session in sessions.iter_mut() {

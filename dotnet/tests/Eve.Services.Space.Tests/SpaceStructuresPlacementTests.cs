@@ -20,6 +20,36 @@ public sealed class SpaceStructuresPlacementTests
     }
 
     [PgFact]
+    public async Task Failed_placement_is_retried_while_the_pilot_stays_in_system()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var character = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(character);
+        var system = (int)session.GetInt("solarsystemid2")!.Value;
+        await StructureStore.MigrateAsync(rig.Source, rig.StructureSchema);
+        var store = new StructureStore(rig.Source, rig.StructureSchema);
+        var timers = new StructureTimers(store, rig.Scheduler, rig.Events, new Rules(), () => 0.5);
+        _ = new SpaceStructures(rig.Sim, rig.Space, rig.Source, store, timers, rig.Statics);
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            foreach (var id in new[] { StructureId, StructureId + 1 })
+                await timers.AnchorAsync(connection, transaction,
+                    new NewStructure(id, Astrahus, system, id, 2_000, 3_000, 0, Corporation, 0, "Anchored", ""));
+            await transaction.CommitAsync();
+        }
+        var failed = 0;
+        rig.Sim.StructurePlacementAnswer = placement =>
+            placement.StructureId != StructureId || Interlocked.Increment(ref failed) > 1;
+
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new PyLong(session.GetInt("shipid")!.Value), PyBool.False);
+        await Rig.UntilAsync(() => rig.Sim.Heard.OfType<SimPlaceStructure>().Any(p => p.StructureId == StructureId)
+            && rig.Sim.Heard.OfType<SimPlaceStructure>().Any(p => p.StructureId == StructureId + 1));
+        Assert.True(failed >= 2);
+    }
+
+    [PgFact]
     public async Task An_anchored_structure_is_put_in_space_once_a_pilot_is_in_its_system()
     {
         await using var rig = await Rig.CreateAsync();

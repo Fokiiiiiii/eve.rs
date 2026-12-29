@@ -68,6 +68,7 @@ public sealed class SecurityStatusPenalties(
             var statusChanged = false;
             var remembered = await runtime.TryRememberSecurityStatusPenaltyAsync(
                 request.Attacker,
+                request.Target,
                 request.TargetShipId,
                 request.TargetIsCapsule,
                 checked(now + DuplicateWindowMs),

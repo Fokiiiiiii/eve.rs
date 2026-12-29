@@ -118,13 +118,24 @@ impl Sde {
         let path = self.table_path(table);
         let file = std::fs::File::open(&path).map_err(|e| SdeError::Read(JsonlError::Io(e)))?;
         use std::io::{BufRead, BufReader};
-        for (index, line) in BufReader::new(file).lines().enumerate() {
-            let line_number = index as u64 + 1;
-            let line = line.map_err(|e| SdeError::Read(JsonlError::Io(e)))?;
-            if line.trim().is_empty() || !matches(&line) {
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = String::new();
+        let mut line_number = 0;
+        loop {
+            if line.capacity() > 64 * 1024 {
+                line = String::new();
+            } else {
+                line.clear();
+            }
+            if reader.read_line(&mut line).map_err(|e| SdeError::Read(JsonlError::Io(e)))? == 0 {
+                break;
+            }
+            line_number += 1;
+            let text = line.strip_suffix('\n').map_or(line.as_str(), |line| line.strip_suffix('\r').unwrap_or(line));
+            if text.trim().is_empty() || !matches(text) {
                 continue;
             }
-            let record: Value = serde_json::from_str(&line)
+            let record: Value = serde_json::from_str(text)
                 .map_err(|source| SdeError::Read(JsonlError::Json { line: line_number, source }))?;
             let Some(key) = record.get("_key").and_then(Value::as_i64) else {
                 return Err(SdeError::Read(JsonlError::MissingKey { line: line_number }));
@@ -182,5 +193,34 @@ mod tests {
         let sde = Sde::open("/data/sde/build-1");
         assert_eq!(sde.dir(), Path::new("/data/sde/build-1"));
         assert_eq!(sde.clone().dir(), Path::new("/data/sde/build-1"));
+    }
+
+    #[test]
+    fn scan_preserves_filter_order_line_endings_and_errors() {
+        let dir = std::env::temp_dir().join(format!("eve-space-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("records.jsonl");
+        let big = "界".repeat(32_000);
+        std::fs::write(&path, format!(
+            " \r\nnot json\n{{\"_key\":9,\"name\":\"match{big}\"}}\r\n{{\"_key\":2,\"name\":\"match\"}}\n{{\"_key\":8,\"name\":\"match\"}}\r"
+        )).unwrap();
+        let sde = Sde::open(&dir);
+        let mut seen = Vec::new();
+        sde.scan_matching(
+            "records",
+            |line| line.contains("match") && (line.ends_with('\r') == line.contains("\"_key\":8")),
+            |key, record| seen.push((key, record["name"].as_str().unwrap().len())),
+        ).unwrap();
+        assert_eq!(seen, [(9, big.len() + 5), (2, 5), (8, 5)]);
+        assert!(matches!(sde.scan("records", None, |_, _| {}),
+            Err(SdeError::Read(JsonlError::Json { line: 2, .. }))));
+        std::fs::write(&path, " \r\nignored\n{\"_key\":\"match\"}\n").unwrap();
+        assert!(matches!(sde.scan("records", Some("match"), |_, _| {}),
+            Err(SdeError::Read(JsonlError::MissingKey { line: 3 }))));
+        std::fs::write(&path, b"ignored\n\xff\n").unwrap();
+        assert!(matches!(sde.scan("records", Some("match"), |_, _| {}),
+            Err(SdeError::Read(JsonlError::Io(error))) if error.kind() == std::io::ErrorKind::InvalidData));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

@@ -2467,6 +2467,42 @@ fn abyssal_npc_spawn_retry_uses_content_scene_and_ship_identity_without_duplicat
 }
 
 #[test]
+fn abyssal_room_creation_preserves_location_without_retaining_static_body_storage() {
+    let mut origin = (*system()).clone();
+    origin.security = -0.125;
+    origin.faction_id = Some(500_001);
+    let template = origin.bodies[0].clone();
+    for count in [32, 128, 512, 2048] {
+        origin.bodies = (0..count)
+            .map(|i| {
+                let mut body = template.clone();
+                body.id += i64::from(i);
+                body.name = format!("Synthetic station {i}");
+                body
+            })
+            .collect();
+        let universe = Universe::with_systems([origin.clone()]);
+        let original = universe.system(origin.id).unwrap();
+        let rooms: Vec<_> = (0..64).map(|_| universe.abyssal_scene_of(Arc::clone(&original))).collect();
+        for room in &rooms {
+            let location = room.system();
+            assert_eq!(location.id, origin.id);
+            assert_eq!(location.name, origin.name);
+            assert_eq!(location.constellation_id, origin.constellation_id);
+            assert_eq!(location.region_id, origin.region_id);
+            assert_eq!(location.faction_id, origin.faction_id);
+            assert_eq!(location.security, origin.security);
+            assert!(location.bodies.is_empty());
+        }
+        assert_eq!(original.bodies, origin.bodies);
+        let retained: usize =
+            rooms.iter().map(|room| room.system().bodies.capacity() * std::mem::size_of::<Body>()).sum();
+        eprintln!("source_bodies={count} rooms={} retained_body_bytes={retained}", rooms.len());
+        assert_eq!(retained, 0, "a private room should only allocate storage for its own bodies");
+    }
+}
+
+#[test]
 fn abyssal_instances_and_rooms_have_private_static_free_scenes() {
     let mut sim = sim();
     let first = SceneKey { location_id: SYSTEM, instance_id: 101, room_index: 1 };

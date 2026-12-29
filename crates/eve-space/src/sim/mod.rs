@@ -65,8 +65,16 @@ impl Universe {
 
     /// An Abyssal room is keyed by a host-known location but starts without that location's static bodies.
     fn abyssal_scene_of(&self, system: Arc<SolarSystem>) -> Scene {
-        let mut location = (*system).clone();
-        location.bodies.clear();
+        // Do not clone the static bodies: clearing their clone retains its allocation for the room's lifetime.
+        let location = SolarSystem {
+            id: system.id,
+            name: system.name.clone(),
+            constellation_id: system.constellation_id,
+            region_id: system.region_id,
+            faction_id: system.faction_id,
+            security: system.security,
+            bodies: Vec::new(),
+        };
         self.scene_of(Arc::new(location))
     }
 

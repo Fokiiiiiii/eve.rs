@@ -313,7 +313,7 @@ public sealed class PgDeployedStore
     public async Task<IReadOnlyList<(int TypeId, long DeployableId, int SolarSystemId)>> CorporationControlTowersAsync(
         long corporationId, CancellationToken cancellationToken = default)
     {
-        if (corporationId <= 0) return [];
+        if (corporationId is <= 0 or > int.MaxValue) return [];
         var result = new List<(int, long, int)>();
         await using var command = _source.CreateCommand($"""
             SELECT type_id, deployable_id, solar_system_id
@@ -322,7 +322,7 @@ public sealed class PgDeployedStore
                 AND type_id > 0 AND deployable_id > 0 AND solar_system_id > 0 AND activate_at_ms <> $2
             ORDER BY deployable_id
             """);
-        command.Parameters.AddWithValue(corporationId);
+        command.Parameters.AddWithValue((int)corporationId);
         command.Parameters.AddWithValue(long.MaxValue);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

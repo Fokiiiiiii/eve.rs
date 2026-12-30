@@ -233,6 +233,50 @@ public class MutationHarnessTests
         Assert.All(restoredModules, item => Assert.Equal(Eve.Dogma.ItemState.Online, restoredSnapshot.World.Item(item.Id)!.State));
     }
 
+
+    [PgFact]
+    public async Task Refill_docked_registered_command_restores_only_reserves_and_capacitor() =>
+        await RefillRegisteredAsync(false);
+
+    [PgFact]
+    public async Task Refill_in_space_registered_command_restores_reserves_and_sim_capacitor() =>
+        await RefillRegisteredAsync(true);
+
+    private static async Task RefillRegisteredAsync(bool inSpace)
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync(shipTypeId: 601);
+        var session = await rig.SessionAsync(c);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        var before = new Eve.Fitting.ShipCondition(0.25, 0.2, 0.6, 0.3, false);
+        await rig.Modules.SetShipConditionAsync(c.ShipId, before);
+        const int chargeType = 215;
+        await rig.Statics.EnsureTypesAsync([chargeType]);
+        Assert.NotNull(await rig.Ships.CreateInShipCargoAsync(c.CharacterId, c.ShipId, chargeType, 1, checkCapacity: true));
+        rig.Registry.Register(new SlashWireService(new SlashService(new ShipHealthCommands(rig.Ships, rig.Statics, () => ClockMs, rig.Space))));
+        if (inSpace)
+        {
+            var oid = await rig.BindShipAsync(session);
+            await rig.ShipCallAsync(session, "Undock", oid, new PyLong(c.ShipId), PyBool.False);
+            await rig.BindBeyonceAsync(session);
+            await rig.BindShipInSpaceAsync(session);
+            rig.Sim.ConditionAnswer = new SimCondition(before.Damage, before.ArmorDamage, before.ShieldCharge, before.Charge);
+        }
+        Events.Of(session);
+        rig.Sim.Heard.Clear();
+        var answer = await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr("/refill"));
+        Assert.StartsWith("Refilled active ship reserves:", JsSemantics.StringValue(answer));
+        Assert.Equal(before with { Charge = 1 }, await rig.Modules.ShipConditionAsync(c.ShipId));
+        var items = await rig.Items.InLocationAsync(c.ShipId, c.CharacterId);
+        Assert.True(items.Where(i => i.TypeId == chargeType && i.Flag is 5 or 143).Sum(i => i.Quantity) > 1);
+        Assert.Contains(Events.Of(session), e => e.Name == "OnItemChange");
+        if (inSpace)
+        {
+            var updates = rig.Sim.Heard.OfType<SimShipChanged>().Where(e => e.ChargeGJ is > 0).ToArray();
+            Assert.NotEmpty(updates);
+        }
+    }
+
     private sealed class SlashWireService(SlashService inner) : IService
     {
         public string Name => "slash";

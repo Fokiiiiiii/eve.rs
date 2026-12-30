@@ -128,6 +128,51 @@ public sealed class ShipHealthCommands(CharacterShips ships, DogmaStatic statics
         return "Restored capacitor charge.";
     }
 
+    public async Task<string> RefillAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(argument)) return "Usage: /refill";
+        if (session.CharacterId is not { } characterId ||
+            await ships.LoadAsync(characterId, cancellationToken) is not { } snapshot || snapshot.Ship.OwnerId != characterId)
+            return "An active ship you own is required.";
+
+        var inSpace = session.DockedLocationId is null;
+        var location = inSpace ? session.GetInt("solarsystemid") : session.DockedLocationId;
+        if (location is not { } locationId || locationId != snapshot.Ship.LocationId ||
+            snapshot.Ship.Flag != (inSpace ? ItemFlags.InSpace : ItemFlags.Hangar))
+            return "The active ship must be here.";
+        ShipCondition? observed = null;
+        long? revision = null;
+        ISpaceModules? spaceModules = null;
+        if (inSpace)
+        {
+            if (space is not ISpaceModules runtime || session.GetInt("shipid") != snapshot.Ship.Id)
+                return "The active ship cannot be refreshed in space.";
+            spaceModules = runtime;
+            revision = await ships.ShipConditionRevisionAsync(snapshot.Ship.Id, cancellationToken);
+            if (await space.ConditionAsync(session, cancellationToken) is not { } condition)
+                return "The active ship condition is unavailable.";
+            observed = new ShipCondition(condition.Damage, condition.Charge, condition.ShieldCharge, condition.ArmorDamage, false);
+        }
+        var result = await ships.RefillReservesAsync(characterId, snapshot.Ship.Id, locationId, inSpace, observed, revision, cancellationToken);
+        if (result is null) return "The active ship or its inventory changed before refill.";
+
+        if (spaceModules is not null && result.Before.Charge != result.After.Charge)
+            await spaceModules.RefreshShipAsync(session, CancellationToken.None, result.CapacitorCapacity * result.After.Charge);
+        if (result.Before.Charge != result.After.Charge)
+            session.SendNotification("OnModuleAttributeChanges", "clientID", new PyList([
+                ShipNotifications.AttributeChange(characterId, result.Ship.Id, CharacterShips.CapacitorChargeAttribute,
+                    Py.FileTimeFromUnixMs(nowUnixMs()), result.CapacitorCapacity * result.Before.Charge, result.CapacitorCapacity * result.After.Charge)]));
+        ItemRow RefillRow(Item item)
+        {
+            var type = statics.Type(item.TypeId);
+            return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag,
+                item.Quantity, type?.GroupId ?? 0, type?.CategoryId ?? 0);
+        }
+        foreach (var change in result.Changes)
+            ShipNotifications.SendItemChange(session, change, RefillRow);
+        return $"Refilled active ship reserves: added {result.AmmoUnits} charges, {result.FuelUnits} jump fuel; capacitor {(result.CapacitorCapacity > 0 ? "full" : "unavailable")}. Loaded charges are unchanged.";
+    }
+
     public async Task<string> RepairModulesAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
         long? expected = null;

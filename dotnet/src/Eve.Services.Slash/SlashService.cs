@@ -33,6 +33,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         Add("/heal", Gml | HealSelf | HealOthers | WorldMod | Tournament | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
         Add("/repair", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.HealAsync(call.Session, argument, call.Cancellation));
         Add("/repairmodules", Gml | HealSelf | HealOthers | Admin, (call, argument) => health.RepairModulesAsync(call.Session, argument, call.Cancellation));
+        Add("/refill", Gmh | Admin | Qa, (call, argument) => health.RefillAsync(call.Session, argument, call.Cancellation));
         if (death is not null) Add("/deathtest", Gml | Qa | Admin, (call, argument) => death.RunAsync(call.Session, argument, call.Cancellation));
         if (suicide is not null) Add("/suicide", Gml | Qa | Admin, (call, _) => suicide.RunAsync(call.Session, call.Cancellation));
         if (npcs is not null) Add("/npc", Qa | WorldMod | Gmh | Admin, (call, argument) => npcs.RunAsync(call.Session, argument, call.Cancellation));

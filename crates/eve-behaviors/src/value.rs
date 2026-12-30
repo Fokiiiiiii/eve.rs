@@ -215,6 +215,10 @@ impl Value {
             let existing = match &key {
                 Value::Int(id) => Self::int_key_position(entries.iter().map(|(key, _)| key), *id)
                     .map(|at| &mut entries[at].1),
+                Value::Str(text) => entries
+                    .iter_mut()
+                    .find(|(k, _)| k.as_str() == Some(text.as_str()))
+                    .map(|(_, value)| value),
                 _ => entries.iter_mut().find(|(k, _)| k.py_eq(&key)).map(|(_, value)| value),
             };
             match existing {
@@ -528,6 +532,35 @@ mod tests {
                 }
                 assert_eq!(format!("{dict:?}"), format!("{:?}", Value::Dict(result)));
             }
+        }
+    }
+
+    #[test]
+    fn string_key_updates_replace_only_the_first_exact_string_and_keep_order() {
+        let first = Value::from("1");
+        let unicode = Value::from("文字");
+        let embedded = Value::from("a\0b");
+        let keys = [
+            Value::Int(1),
+            Value::Bool(true),
+            first.clone(),
+            Value::Tuple(vec![first.clone()]),
+            unicode.clone(),
+            first.clone(),
+            embedded.clone(),
+        ];
+        let entries: Vec<_> =
+            keys.iter().cloned().enumerate().map(|(i, key)| (key, Value::Int(i as i64))).collect();
+        for key in [first, unicode, embedded, Value::from("a"), Value::from("文字列"), Value::from("")] {
+            let mut actual = Value::Dict(entries.clone());
+            let mut expected = entries.clone();
+            if let Some((_, value)) = expected.iter_mut().find(|(k, _)| k.py_eq(&key)) {
+                *value = Value::Int(77);
+            } else {
+                expected.push((key.clone(), Value::Int(77)));
+            }
+            actual.dict_insert(key, Value::Int(77));
+            assert_eq!(actual, Value::Dict(expected));
         }
     }
 

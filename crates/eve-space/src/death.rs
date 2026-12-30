@@ -96,10 +96,10 @@ impl Scene {
                 session,
                 Widow {
                     bound: pilot.bound,
-                    sees: pilot.sees.clone(),
-                    sees_wrecks: pilot.sees_wrecks.clone(),
-                    sees_abyssal_traces: pilot.sees_abyssal_traces.clone(),
-                    sees_asteroids: pilot.sees_asteroids.clone(),
+                    sees: pilot.sees,
+                    sees_wrecks: pilot.sees_wrecks,
+                    sees_abyssal_traces: pilot.sees_abyssal_traces,
+                    sees_asteroids: pilot.sees_asteroids,
                 },
             );
         }

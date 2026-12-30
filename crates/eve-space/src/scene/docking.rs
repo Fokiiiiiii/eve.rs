@@ -179,9 +179,9 @@ impl Scene {
                     Widow {
                         bound: pilot.bound,
                         sees,
-                        sees_wrecks: pilot.sees_wrecks.clone(),
-                        sees_abyssal_traces: pilot.sees_abyssal_traces.clone(),
-                        sees_asteroids: pilot.sees_asteroids.clone(),
+                        sees_wrecks: std::mem::take(&mut pilot.sees_wrecks),
+                        sees_abyssal_traces: std::mem::take(&mut pilot.sees_abyssal_traces),
+                        sees_asteroids: std::mem::take(&mut pilot.sees_asteroids),
                     },
                 );
             }

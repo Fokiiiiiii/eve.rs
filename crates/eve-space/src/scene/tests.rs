@@ -6850,3 +6850,54 @@ fn a_long_tick_soak_does_not_retain_per_tick_scene_state() {
     assert_eq!(baseline, retained_state(&scene));
     assert!(scene.pilots[&SESSION].ship.position.x.is_finite());
 }
+
+#[test]
+fn ship_transitions_preserve_the_clients_object_views() {
+    let expected = [
+        BTreeSet::from([11_i64, 31, 41]),
+        BTreeSet::from([12_i64, 32, 42]),
+        BTreeSet::from([13_i64, 33, 43]),
+    ];
+    for bound in [false, true] {
+        for departure in [Some(Departure::Ejected), Some(Departure::Boarded), Some(Departure::CombatLogoff), None] {
+            let mut scene = Scene::new(system());
+            let hull = spec();
+            let position = [10_000.0, 0.0, 0.0];
+            let direction = [1.0, 0.0, 0.0];
+            scene.enter_in_space(SESSION, hull.clone(), position, direction, NOON).unwrap();
+            if bound {
+                scene.bind(SESSION, NOON);
+            }
+            let pilot = scene.pilots.get_mut(&SESSION).unwrap();
+            pilot.sees_wrecks = expected[0].clone();
+            pilot.sees_abyssal_traces = expected[1].clone();
+            pilot.sees_asteroids = expected[2].clone();
+            if let Some(why) = departure {
+                scene.leave(SESSION, why, NOON).unwrap();
+                let abandoned = &scene.pilots[&scene.unpiloted[&hull.ship_id]];
+                assert!(!abandoned.bound);
+                assert!(abandoned.sees_wrecks.is_empty());
+                assert!(abandoned.sees_abyssal_traces.is_empty());
+                assert!(abandoned.sees_asteroids.is_empty());
+                if !bound || why == Departure::CombatLogoff {
+                    assert!(!scene.widowed.contains_key(&SESSION));
+                    continue;
+                }
+            } else {
+                scene.destroy(SESSION, None, NOON);
+            }
+            let widow = &scene.widowed[&SESSION];
+            assert_eq!(widow.bound, bound);
+            assert_eq!(&widow.sees_wrecks, &expected[0]);
+            assert_eq!(&widow.sees_abyssal_traces, &expected[1]);
+            assert_eq!(&widow.sees_asteroids, &expected[2]);
+            let replacement = ShipSpec { ship_id: hull.ship_id + 200, ..hull };
+            scene.respawn(SESSION, replacement, Vec3::new(10_000.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), NOON).unwrap();
+            let pilot = &scene.pilots[&SESSION];
+            assert_eq!(pilot.bound, bound);
+            assert_eq!(&pilot.sees_wrecks, &expected[0]);
+            assert_eq!(&pilot.sees_abyssal_traces, &expected[1]);
+            assert_eq!(&pilot.sees_asteroids, &expected[2]);
+        }
+    }
+}

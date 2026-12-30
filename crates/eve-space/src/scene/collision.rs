@@ -545,7 +545,7 @@ fn resolve_swept_collisions(
         let start = starts.get(session).map_or(ship.position, |entry| entry.1);
         Bounds::path(start, ship.position, ship.spec.radius)
     };
-    let paths = CollisionIndex::new(ships.iter().map(path));
+    let paths = StaticCollisionIndex::new(ships.iter().map(path));
     let mut hits = Vec::new();
     let mut swept = BTreeSet::new();
     for left_index in 0..ships.len() {

@@ -50,10 +50,11 @@ public sealed partial class SdeReader
             Lazy<Task<IReadOnlyList<SdeRow>>> lazy;
             lock (_gate)
             {
-                if (!_tables.TryGetValue(key, out lazy!))
+                if (!_tables.TryGetValue(key, out lazy!) ||
+                    (lazy.IsValueCreated && (lazy.Value.IsFaulted || lazy.Value.IsCanceled)))
                 {
                     lazy = new Lazy<Task<IReadOnlyList<SdeRow>>>(load, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
-                    _tables.Add(key, lazy);
+                    _tables[key] = lazy;
                 }
             }
 
@@ -89,10 +90,11 @@ public sealed partial class SdeReader
             Lazy<Task<IReadOnlyList<SdeTypeSummary>>> lazy;
             lock (_gate)
             {
-                if (!_summaries.TryGetValue(key, out lazy!))
+                if (!_summaries.TryGetValue(key, out lazy!) ||
+                    (lazy.IsValueCreated && (lazy.Value.IsFaulted || lazy.Value.IsCanceled)))
                 {
                     lazy = new Lazy<Task<IReadOnlyList<SdeTypeSummary>>>(load, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
-                    _summaries.Add(key, lazy);
+                    _summaries[key] = lazy;
                 }
             }
 

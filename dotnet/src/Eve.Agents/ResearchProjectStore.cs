@@ -157,12 +157,16 @@ public sealed class ResearchProjectStore
     public async Task<bool> CancelAsync(long characterId, long agentId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockAsync(connection, transaction, characterId, cancellationToken);
         await using var command = new NpgsqlCommand(
-            $"DELETE FROM {_schema}.research_projects WHERE character_id = $1 AND agent_id = $2", connection)
+            $"DELETE FROM {_schema}.research_projects WHERE character_id = $1 AND agent_id = $2", connection, transaction)
         {
             Parameters = { new() { Value = characterId }, new() { Value = agentId } },
         };
-        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+        var removed = await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+        await transaction.CommitAsync(cancellationToken);
+        return removed;
     }
 
     private static ResearchProject Read(NpgsqlDataReader reader) => new(

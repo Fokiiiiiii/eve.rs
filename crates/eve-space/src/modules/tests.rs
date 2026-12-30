@@ -4645,10 +4645,7 @@ fn offlining_a_fuel_waiting_module_cancels_only_its_start() {
     assert_eq!(scene.pilots[&A].modules.pending_starts.len(), 2);
 
     let out = scene.offline_module(A, module, t);
-    assert!(matches!(
-        out.as_slice(),
-        [Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }]
-    ));
+    assert!(matches!(out.as_slice(), [Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }]));
     assert_eq!(scene.pilots[&A].modules.pending_starts.len(), 1);
     assert_eq!(scene.pilots[&A].modules.pending_starts[0].cycle_id, other_cycle);
     assert!(scene.offline_module(A, module, t).is_empty());
@@ -4688,10 +4685,10 @@ fn stopping_all_modules_cancels_every_fuel_waiting_start_without_resending() {
     let second = fuel_asks(&scene.activate(A, other, t))[0];
     let out = scene.stop_all_modules(A, t);
     assert_eq!(out.len(), 2);
-    assert!(out.iter().all(|item| matches!(
-        item,
-        Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }
-    )));
+    assert!(
+        out.iter()
+            .all(|item| matches!(item, Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }))
+    );
     assert!(scene.pilots[&A].modules.pending_starts.is_empty());
     assert!(scene.stop_all_modules(A, t).is_empty());
 

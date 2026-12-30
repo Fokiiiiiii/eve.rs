@@ -4637,6 +4637,89 @@ fn a_deactivation_while_the_fuel_of_the_first_cycle_is_asked_cancels_the_start()
 }
 
 #[test]
+fn offlining_a_fuel_waiting_module_cancels_only_its_start() {
+    let (mut scene, t) = reaching(0.0);
+    let (cycle, module, target) = fuel_asks(&scene.activate(A, burning(3), t))[0];
+    let other = Effect { module_id: MODULE + 1, ..burning(3) };
+    let (other_cycle, _, _) = fuel_asks(&scene.activate(A, other, t))[0];
+    assert_eq!(scene.pilots[&A].modules.pending_starts.len(), 2);
+
+    let out = scene.offline_module(A, module, t);
+    assert!(matches!(
+        out.as_slice(),
+        [Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }]
+    ));
+    assert_eq!(scene.pilots[&A].modules.pending_starts.len(), 1);
+    assert_eq!(scene.pilots[&A].modules.pending_starts[0].cycle_id, other_cycle);
+    assert!(scene.offline_module(A, module, t).is_empty());
+
+    let (replacement, _, _) = fuel_asks(&scene.activate(A, burning(3), t))[0];
+    assert_ne!(replacement, cycle);
+    for accepted in [true, false] {
+        assert!(
+            scene
+                .module_work_result(
+                    A,
+                    module,
+                    ModuleWorkAnswer {
+                        target_id: target,
+                        cycle_id: cycle,
+                        accepted,
+                        reason: "",
+                        depleted: false,
+                    },
+                    t + SECOND,
+                )
+                .is_empty()
+        );
+    }
+    assert!(scene.pilots[&A].modules.running.is_empty());
+    assert_eq!(
+        scene.pilots[&A].modules.pending_starts.iter().map(|start| start.cycle_id).collect::<Vec<_>>(),
+        [other_cycle, replacement]
+    );
+}
+
+#[test]
+fn stopping_all_modules_cancels_every_fuel_waiting_start_without_resending() {
+    let (mut scene, t) = reaching(0.0);
+    let first = fuel_asks(&scene.activate(A, burning(3), t))[0];
+    let other = Effect { module_id: MODULE + 1, ..burning(3) };
+    let second = fuel_asks(&scene.activate(A, other, t))[0];
+    let out = scene.stop_all_modules(A, t);
+    assert_eq!(out.len(), 2);
+    assert!(out.iter().all(|item| matches!(
+        item,
+        Out::Refused { session: A, command: 17, reason: "DEACTIVATED" }
+    )));
+    assert!(scene.pilots[&A].modules.pending_starts.is_empty());
+    assert!(scene.stop_all_modules(A, t).is_empty());
+
+    let (later, at) = poll_until(&mut scene, t, 2.5);
+    assert!(fuel_asks(&later).is_empty());
+    for (cycle, module, target) in [first, second] {
+        assert!(
+            scene
+                .module_work_result(
+                    A,
+                    module,
+                    ModuleWorkAnswer {
+                        target_id: target,
+                        cycle_id: cycle,
+                        accepted: true,
+                        reason: "",
+                        depleted: false,
+                    },
+                    at,
+                )
+                .is_empty()
+        );
+    }
+    assert!(scene.pilots[&A].modules.running.is_empty());
+    assert!(scene.pilots[&A].modules.pending_starts.is_empty());
+}
+
+#[test]
 fn a_settle_takes_a_bounded_number_of_moments_and_the_next_one_takes_the_rest() {
     // bounded: a millisecond cycle left for a thousand seconds is a million cycle ends, which held the sim thread in one settle (M-1)
     finishes_within(20, || {

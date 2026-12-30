@@ -1171,6 +1171,12 @@ impl Scene {
             });
         }
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
+        if let Some(index) =
+            pilot.modules.pending_starts.iter().position(|start| start.effect.module_id == module_id)
+        {
+            pilot.modules.pending_starts.remove(index);
+            return vec![Out::Refused { session, command: 17, reason: "DEACTIVATED" }];
+        }
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
         let Some(index) = pilot.modules.running.iter().position(|run| run.effect.module_id == module_id)
         else {
@@ -1200,8 +1206,12 @@ impl Scene {
     pub(crate) fn stop_all_modules(&mut self, session: SessionId, now: i64) -> Vec<Out> {
         let Some(pilot) = self.pilots.get_mut(&session) else { return Vec::new() };
         let (owner, ship_id) = (pilot.ship.spec.character_id, pilot.ship.spec.ship_id);
+        let pending = std::mem::take(&mut pilot.modules.pending_starts);
         let stopped = std::mem::take(&mut pilot.modules.running);
-        let mut out = Vec::new();
+        let mut out: Vec<Out> = pending
+            .into_iter()
+            .map(|_| Out::Refused { session, command: 17, reason: "DEACTIVATED" })
+            .collect();
         for run in stopped {
             out.extend(self.effect_ended(session, run, owner, ship_id, now, Ending::Forced));
         }

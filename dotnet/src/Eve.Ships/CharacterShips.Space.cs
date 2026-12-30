@@ -203,8 +203,8 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
     public Func<NpgsqlConnection, NpgsqlTransaction, long, CancellationToken, Task>? SettleRemovedDockAsync { get; set; }
 
     internal Task<SpaceTransition> DockAtStructureAsync(long characterId, long structureId, ShipCondition? condition,
-        CancellationToken cancellationToken) =>
-        DockCoreAsync(characterId, structureId, condition, null, cancellationToken, inStructure: true);
+        CancellationToken cancellationToken, (int SolarSystemId, int ConstellationId, int RegionId)? destination = null) =>
+        DockCoreAsync(characterId, structureId, condition, destination, cancellationToken, inStructure: true);
 
     internal Task<SpaceTransition> DockAtStationAsync(long characterId, long stationId, ShipCondition? condition,
         (int SolarSystemId, int ConstellationId, int RegionId) destination, CancellationToken cancellationToken) =>

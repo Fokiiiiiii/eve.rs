@@ -820,7 +820,7 @@ public sealed partial class SpaceSessions
             var previousStationId = session.GetInt("stationid") ?? 0;
             var previousStructureId = session.GetInt("structureid") ?? 0;
             // an Upwell structure takes the ship the same way a station does (its id is the place the ship and the character are in)
-            var inStructure = destination is null && _stations.Get(stationId) is null;
+            var inStructure = _stations.Get(stationId) is null;
             var transition = await _transitions.ExecuteAsync(
                 async cancellationToken =>
                 {
@@ -829,10 +829,10 @@ public sealed partial class SpaceSessions
                     var shipCondition = condition is null
                         ? null
                         : new ShipCondition(condition.Damage, condition.Charge, condition.ShieldCharge, condition.ArmorDamage, false);
-                    var docked = destination is { } place
-                        ? await _ships.DockAtStationAsync(pilot.CharacterId, stationId, shipCondition, place, cancellationToken)
-                        : inStructure
-                            ? await _ships.DockAtStructureAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken)
+                    var docked = inStructure
+                        ? await _ships.DockAtStructureAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken, destination)
+                        : destination is { } place
+                            ? await _ships.DockAtStationAsync(pilot.CharacterId, stationId, shipCondition, place, cancellationToken)
                             : await _ships.DockAsync(pilot.CharacterId, stationId, shipCondition, cancellationToken);
                     if (docked.Moved is not null)
                     {
@@ -854,7 +854,8 @@ public sealed partial class SpaceSessions
                     session.SendNotification("OnInvulnCancelled", "shipid", InventoryWire.Id(pilot.ShipId));
                     pilot.End();
                     await CompleteBoundObjectReleasesAsync(
-                        DetachLocationBindings(session, pilot.ShipId, inStructure ? pilot.SolarSystemId : null), CancellationToken.None);
+                        DetachLocationBindings(session, pilot.ShipId, inStructure && (destination?.SolarSystemId ?? pilot.SolarSystemId) == pilot.SolarSystemId
+                            ? pilot.SolarSystemId : null), CancellationToken.None);
                     var moved = result.Moved!;
                     var type = _statics.Type(moved.Ship.TypeId);
                     session.SendNotification(
@@ -866,7 +867,7 @@ public sealed partial class SpaceSessions
                             : Py.Tuple(new PyStr("Station"), InventoryWire.Id(stationId), new PyStr("StationHangar")));
 
                     if (destination is { } place)
-                        CharacterSessionRelocation.Docked(session, stationId, place.SolarSystemId, place.ConstellationId, place.RegionId, pilot.ShipId);
+                        CharacterSessionRelocation.Docked(session, stationId, place.SolarSystemId, place.ConstellationId, place.RegionId, pilot.ShipId, inStructure);
                     else if (inStructure)
                         session.Change(("stationid", None), ("structureid", InventoryWire.Id(stationId)),
                             ("locationid", new PyInt(pilot.SolarSystemId)), ("solarsystemid", new PyInt(pilot.SolarSystemId)),

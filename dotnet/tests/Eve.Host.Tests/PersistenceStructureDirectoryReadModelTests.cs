@@ -261,6 +261,8 @@ public sealed class PersistenceStructureDirectoryReadModelTests
         Assert.True(await directory.IsDeployedAsync(structureId, CancellationToken.None));
         Assert.False(await directory.IsDeployedAsync(structureId + 1, CancellationToken.None));
         Assert.Equal(new[] { structureId, structureId + 1 }, requested);
+        Assert.Equal(30000142, await directory.DeployedSystemAsync(structureId, CancellationToken.None));
+        Assert.Null(await directory.DeployedSystemAsync(structureId + 1, CancellationToken.None));
     }
 
     [Fact]

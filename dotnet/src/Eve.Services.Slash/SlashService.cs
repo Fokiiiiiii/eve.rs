@@ -187,13 +187,20 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
                 : new PyStr(NotGameMaster);
         if (!MayRun(call.Session, command, legacy))
             return new PyStr(NotGameMaster);
-        if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
+        try
         {
-            var target = argument.Length == 0
-                ? FormattableString.Invariant($"character:{call.Session.CharacterId} ship:{call.Session.GetInt("shipid")} system:{call.Session.GetInt("solarsystemid")}")
-                : argument;
-            return await audit(call, name, target, () => command.Run(call, argument));
+            if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
+            {
+                var target = argument.Length == 0
+                    ? FormattableString.Invariant($"character:{call.Session.CharacterId} ship:{call.Session.GetInt("shipid")} system:{call.Session.GetInt("solarsystemid")}")
+                    : argument;
+                return await audit(call, name, target, () => command.Run(call, argument));
+            }
+            return await command.Run(call, argument);
         }
-        return await command.Run(call, argument);
+        catch (Exception error) when (error is not OperationCanceledException and not MachoWrappedException and not RpcArgumentException)
+        {
+            throw new RpcFailureWithReplyException("Command failed. Check its result before retrying.", error);
+        }
     }
 }

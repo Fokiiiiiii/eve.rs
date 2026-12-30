@@ -192,13 +192,16 @@ public sealed class SimClient : ISimulation, IAsyncDisposable
             if (FailPendingAfterLinkLoss())
             {
                 reconnecting = true;
-                try
+                foreach (var listener in Lost?.GetInvocationList() ?? [])
                 {
-                    Lost?.Invoke();
-                }
-                catch (Exception error)
-                {
-                    _log?.Invoke($"the simulation link: a listener failed when the link was lost: {error}");
+                    try
+                    {
+                        ((Action)listener)();
+                    }
+                    catch (Exception error)
+                    {
+                        _log?.Invoke($"the simulation link: a listener failed when the link was lost: {error}");
+                    }
                 }
             }
             try

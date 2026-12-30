@@ -877,6 +877,46 @@ public class SimClientTests
     }
 
     [Fact]
+    public async Task A_failing_loss_listener_does_not_skip_other_recovery_listeners_or_the_reconnect()
+    {
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var first = new GatedWriteStream(failOutbound: true);
+        var second = new GatedWriteStream();
+        second.ReleaseWrites();
+        var attempts = 0;
+        await using var client = new SimClient(_ => Task.FromResult<Stream>(
+            Interlocked.Increment(ref attempts) == 1 ? first : second), logs.Enqueue);
+        client.RetryAfter = TimeSpan.FromMilliseconds(20);
+        var observed = new System.Collections.Concurrent.ConcurrentQueue<(string Name, bool Connected)>();
+        client.Lost += () => observed.Enqueue(("first", client.IsConnected));
+        client.Lost += () =>
+        {
+            observed.Enqueue(("failing", client.IsConnected));
+            throw new InvalidOperationException("synthetic recovery listener failure");
+        };
+        client.Lost += () => observed.Enqueue(("last", client.IsConnected));
+        client.Start();
+        await Until(() => client.IsConnected);
+
+        var pending = client.EnterAsync(Enter());
+        await first.OutboundWriteStarted.Task.WaitAsync(Patience);
+        first.ReleaseWrites();
+
+        await Assert.ThrowsAsync<SimUnavailableException>(() => Within(pending));
+        await Until(() => client.IsConnected && Volatile.Read(ref attempts) == 2);
+        Assert.Equal(new[] { ("first", false), ("failing", false), ("last", false) }, observed.ToArray());
+        Assert.Single(logs, line => line.Contains("a listener failed when the link was lost") &&
+            line.Contains("synthetic recovery listener failure"));
+        var fresh = client.EnterAsync(Enter(8));
+        await Until(() => second.CompletedWrites == 2);
+        second.Reply(new SimEnterReply(8, null));
+        Assert.Null(await Within(fresh));
+        Assert.Equal(1, first.CompletedWrites);
+        Assert.Equal(2, second.CompletedWrites); // hello and only the new request
+        Assert.Equal(3, observed.Count);
+    }
+
+    [Fact]
     public async Task A_simulation_that_speaks_another_version_is_not_connected_to()
     {
         var sim = new FakeSimulation { AckVersion = SimCodec.ProtocolVersion + 1 };

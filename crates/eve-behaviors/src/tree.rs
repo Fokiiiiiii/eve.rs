@@ -335,6 +335,19 @@ impl Shared {
         }
     }
 
+    /// Drop work addressed to a permanently removed tree, without disturbing other trees' delivery order.
+    pub fn discard_tree_deliveries(&mut self, tree: TreeId) {
+        self.calls.retain(|call| call.observer.tree != tree);
+        if self.calls.is_empty() {
+            self.earliest_possible_call_due = i64::MAX;
+        }
+        self.pending.retain(|delivery| match delivery {
+            Delivery::Blackboard { observer, .. }
+            | Delivery::Event { observer, .. }
+            | Delivery::Call { observer, .. } => observer.tree != tree,
+        });
+    }
+
     /// The calls that are due at `now`, in the order they were due (then the order they were asked for), are queued for delivery.
     pub fn fire_due_calls(&mut self) {
         let now = self.now;

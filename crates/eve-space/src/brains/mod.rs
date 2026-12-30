@@ -318,6 +318,7 @@ impl Brains {
             let tree = brain.tree.core.id;
             self.trees.remove(&tree);
             self.shared.events.forget_tree(tree);
+            self.shared.discard_tree_deliveries(tree);
             self.state.notifications.retain(|n| n.observer.tree != tree);
             self.state.sensors.remove(&brain.ship_id);
             self.state.locks_seen.remove(&brain.ship_id);
@@ -767,6 +768,70 @@ mod tests {
         assert_eq!(scene.brains().unwrap().waiting_notifications(), 1);
         scene.remove_npc(npc, NOON + SECOND).unwrap();
         assert_eq!(scene.brains().unwrap().waiting_notifications(), 0);
+    }
+
+    #[test]
+    fn forgetting_a_brain_discards_only_its_queued_and_scheduled_deliveries() {
+        let mut brains = Brains::default();
+        let count = Arc::new(AtomicU32::new(0));
+        let first = 1;
+        let second = 2;
+        brains.insert(first, tree_of(Counter(Arc::clone(&count))), context_of(NPC_SHIP));
+        brains.insert(second, tree_of(Counter(Arc::clone(&count))), context_of(NPC_SHIP + 1));
+        let removed = Observer { tree: brains.brains[&first].tree.core.id, task: 0, handler: 0 };
+        let kept = Observer { tree: brains.brains[&second].tree.core.id, task: 0, handler: 0 };
+
+        let shared = &mut brains.shared;
+        shared.schedule_call(1.0, removed, vec![Value::Int(1)]);
+        shared.schedule_call(3.0, kept, vec![Value::Int(2)]);
+        let tasklet = shared.new_tasklet();
+        shared.schedule_tasklet_call(tasklet, 100.0, removed, vec![Value::Int(3)]);
+        shared.schedule_call(3.0, kept, vec![Value::Int(4)]);
+        let kept_event = Delivery::Event { observer: kept, args: vec![Value::Int(5)] };
+        let kept_call = Delivery::Call { observer: kept, args: vec![Value::Int(6)] };
+        shared.pending.extend([
+            Delivery::Blackboard { observer: removed, channel: "old".into(), message: None },
+            kept_event.clone(),
+            Delivery::Event { observer: removed, args: vec![Value::Int(7)] },
+            kept_call.clone(),
+            Delivery::Call { observer: removed, args: vec![Value::Int(8)] },
+        ]);
+        assert_eq!(shared.scheduled_call_count(), 4);
+        assert_eq!(shared.pending.len(), 5);
+
+        brains.forget(first);
+        brains.forget(first);
+        assert!(!brains.trees.contains_key(&removed.tree));
+        assert_eq!(brains.trees.get(&kept.tree), Some(&second));
+        assert_eq!(brains.shared.scheduled_call_count(), 2);
+        assert_eq!(brains.shared.next_call_due(), Some(3 * SECOND));
+        assert_eq!(brains.shared.pending, [kept_event.clone(), kept_call.clone()]);
+
+        brains.shared.now = SECOND;
+        brains.shared.fire_due_calls();
+        assert_eq!(brains.shared.pending.len(), 2);
+        brains.shared.now = 3 * SECOND;
+        brains.shared.fire_due_calls();
+        assert_eq!(
+            brains.shared.pending,
+            [
+                kept_event,
+                kept_call,
+                Delivery::Call { observer: kept, args: vec![Value::Int(2)] },
+                Delivery::Call { observer: kept, args: vec![Value::Int(4)] },
+            ]
+        );
+        brains.shared.now = 100 * SECOND;
+        brains.shared.fire_due_calls();
+        assert_eq!(brains.shared.pending.len(), 4);
+        assert_eq!(brains.shared.scheduled_call_count(), 0);
+
+        brains.forget(second);
+        assert!(brains.shared.pending.is_empty());
+        assert!(brains.shared.next_call_due().is_none());
+
+        brains.insert(first, tree_of(Counter(count)), context_of(NPC_SHIP));
+        assert_ne!(brains.brains[&first].tree.core.id, removed.tree);
     }
 
     #[test]

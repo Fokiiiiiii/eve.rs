@@ -272,8 +272,8 @@ public partial class HostServerTests
         var oid = Encoding.UTF8.GetString(Assert.IsType<PyBytes>(boundTuple.Items[0]).Value.Span);
 
         await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
-            open, 2, oid, "TakeModuleOffline",
-            new PyTuple([new PyLong(9988400002220), new PyLong(9988400002220)]), MachoVersion()))));
+            open, 2, oid, "Deactivate",
+            new PyTuple([new PyLong(9988400002220), new PyStr("online")]), MachoVersion()))));
         var refused = Assert.IsType<Send>(await front.ReceiveAsync());
         Assert.Equal(MachoMessage.ErrorResponse, Envelope(refused).Type);
         Assert.Equal([9988400002220L], modules.OfflineRequests);

@@ -158,6 +158,27 @@ fn rle_round_trips_including_trailing_zeros() {
 }
 
 #[test]
+fn rle_literal_and_zero_run_boundaries_preserve_exact_bytes() {
+    let cases: &[(&[u8], &[u8])] = &[
+        (&[], &[]),
+        (&[1], &[7, 1]),
+        (&[1, 2], &[6, 1, 2]),
+        (&[1, 2, 3, 4, 5, 6, 7, 8], &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        (&[1, 2, 3, 4, 5, 6, 7, 8, 9], &[112, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        (&[1, 0, 2], &[135, 1, 7, 2]),
+        (&[1, 0], &[135, 1]),
+        (&[0, 1], &[120, 1]),
+        (&[0, 0, 0, 0, 0, 0, 0, 0, 0, 1], &[143, 7, 1]),
+        (&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[247, 1]),
+        (&[1, 2, 0, 3, 4, 5, 0, 0, 6], &[134, 1, 2, 149, 3, 4, 5, 7, 6]),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(compress_rle(input), *expected);
+        assert_eq!(decompress_rle(expected, input.len()), *input);
+    }
+}
+
+#[test]
 fn size_fields_switch_to_the_five_byte_form_at_255() {
     let body = |count: usize| encode(&Value::Tuple(vec![Value::Int(0); count])).unwrap()[5..].to_vec();
     assert_eq!(&body(254)[..2], &[0x14, 254]);

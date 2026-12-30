@@ -630,12 +630,14 @@ fn compress_rle_into(input: &[u8], out: &mut Vec<u8>) {
         let end = (position + 8).min(input.len());
         let count = if input[position] != 0 {
             zero_chains = 0;
-            loop {
-                out.push(input[position]);
+            position += 1;
+            while position < end && input[position] != 0 {
                 position += 1;
-                if !(position < end && input[position] != 0) {
-                    break;
-                }
+            }
+            if position == start + 1 {
+                out.push(input[start]);
+            } else {
+                out.extend_from_slice(&input[start..position]);
             }
             (8 - (position - start)) as u8
         } else {

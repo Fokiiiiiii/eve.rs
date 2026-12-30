@@ -2663,7 +2663,8 @@ fn kill_marks_reach_an_existing_observer_before_the_subject_binds() {
     let direction = [1.0, 0.0, 0.0];
     scene.enter_in_space(observer_session, observer, [9_500.0, 0.0, 0.0], direction, NOON).unwrap();
     scene.bind(observer_session, NOON);
-    let arrival = scene.enter_in_space(SESSION, subject.clone(), [10_000.0, 0.0, 0.0], direction, NOON).unwrap();
+    let arrival =
+        scene.enter_in_space(SESSION, subject.clone(), [10_000.0, 0.0, 0.0], direction, NOON).unwrap();
     assert!(arrival.iter().any(|out| out.session() == observer_session));
     assert!(scene.pilots[&observer_session].sees.contains(&SESSION));
     assert!(!scene.pilots[&SESSION].bound);

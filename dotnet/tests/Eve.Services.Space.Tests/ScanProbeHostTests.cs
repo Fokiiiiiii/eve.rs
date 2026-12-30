@@ -1271,7 +1271,12 @@ public class ScanProbeHostTests
 
         await Scan(owner, ownerCharacter.ShipId, ownerLaunchers[0]);
         var (results, _) = ResultsTold(Events.Of(owner));
-        Assert.Equal(siteId, Events.Number(Field(Assert.Single(results), "itemID")));
+        var result = Assert.Single(results);
+        Assert.Equal(new PyStr(code), Field(result, "id"));
+        Assert.Equal(PyNone.Instance, Field(result, "itemID"));
+        Assert.Equal(new PyReal(ProbeScanMath.ResultPerfect), Field(result, "certainty"));
+        Assert.Equal(origin, Vector(Field(result, "pos")));
+        Assert.Equal(origin, Vector(Field(result, "data")));
         Assert.Equal(PyNone.Instance, await rig.BeyonceCallWithAsync(owner, "CmdWarpToStuff", ownerBound, [new PyStr("scan"), new PyStr(code)]));
         var warp = Assert.Single(rig.Sim.Heard.OfType<SimCommand>(), command => command.Code == SimCommands.WarpToPoint);
         Assert.Equal([.. origin, 0d], warp.Args);

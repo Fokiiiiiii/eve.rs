@@ -4762,7 +4762,10 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
         structure_field(&scene, "component_skyhookReagentSilo_skyhookID"),
         Some(crate::wire::id(parent))
     );
-    assert!(structure_field(&scene, "component_linkWithShip").is_some());
+    assert_eq!(
+        structure_field(&scene, "component_linkWithShip"),
+        Some(crate::wire::tuple([Value::None, crate::wire::int(1), Value::None, Value::None]))
+    );
     let hit = |scene: &mut Scene| scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
     assert!(hit(&mut scene).is_empty());
     let open = crate::world::StructureStatus { state: 210, ..Default::default() };

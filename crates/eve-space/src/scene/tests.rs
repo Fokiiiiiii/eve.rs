@@ -7058,9 +7058,9 @@ fn every_new_resident_wakes_a_dormant_drone_scene_once() {
                 ).is_err());
                 assert_eq!(destination.dormant_since, Some(NOON));
                 assert_eq!(destination.pilots[&drone_session].settled_at, NOON);
-                source.move_public_participant_to(
-                    &mut destination, SESSION, hull, pose, direction, now,
-                ).unwrap();
+                source
+                    .move_public_participant_to(&mut destination, SESSION, hull, pose, direction, now)
+                    .unwrap();
             }
             "gate" | "field" => {
                 let mut source = scene_by_a_gate();

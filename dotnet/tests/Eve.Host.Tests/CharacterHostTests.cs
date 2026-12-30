@@ -3627,7 +3627,14 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
     }
 
     [PgFact]
-    public async Task A_late_MCT_expiry_pauses_the_lowest_SP_queue_at_the_slot_boundary()
+    public Task A_late_MCT_expiry_pauses_the_lowest_SP_queue_at_the_slot_boundary() =>
+        AssertMctExpiryAtBoundaryAsync(readAtBoundary: true);
+
+    [PgFact]
+    public Task A_late_MCT_job_without_a_boundary_read_pauses_the_lowest_SP_queue_at_the_saved_boundary() =>
+        AssertMctExpiryAtBoundaryAsync(readAtBoundary: false);
+
+    private static async Task AssertMctExpiryAtBoundaryAsync(bool readAtBoundary)
     {
         const long startUnixMs = 1_800_000_000_000;
         const long expiryUnixMs = startUnixMs + 60_000;
@@ -3671,6 +3678,32 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
         lowerSink.Sent.Clear();
         higherSink.Sent.Clear();
 
+        // Drive the durable handler explicitly. A completed job row does not imply its post-commit
+        // notifications have been sent, and a background run can race the boundary read.
+        await rig.Scheduler.StopAsync();
+
+        // Both fresh characters have no implants or boosters, and the fresh account is Omega.
+        // Compute the lower queue's boundary SP before advancing time, so the job-only case has
+        // no GetSkillPoints call at the expiry that could pause the queue in place of the job.
+        var skills = new PgSkillStore(rig.Source, rig.SkillsSchema);
+        var trainingStore = new PgTrainingStore(rig.Source, rig.SkillsSchema);
+        var previousSkills = await skills.ForCharacterAsync(lowerSp);
+        var previousPoints = previousSkills.Sum(skill => skill.SkillPoints);
+        var trainingPoints = Assert.Single(previousSkills, skill => skill.TypeId == trainingSkill.TypeId).SkillPoints;
+        var state = await trainingStore.LoadAsync(lowerSp);
+        Assert.True(state.Running);
+        var startFileTime = DateTimeOffset.FromUnixTimeMilliseconds(startUnixMs).ToFileTime();
+        var expiryFileTime = DateTimeOffset.FromUnixTimeMilliseconds(expiryUnixMs).ToFileTime();
+        Assert.Equal(startFileTime, state.ActiveStart);
+        var remap = await skills.NeuralRemapAsync(lowerSp);
+        var speed = double.Parse(Environment.GetEnvironmentVariable("EVE_SKILL_TRAINING_SPEED") ?? "1",
+            System.Globalization.CultureInfo.InvariantCulture);
+        var rate = Training.PointsPerMinute(trainingSkill, remap.Attribute, speed > 0 ? speed : 1);
+        var firstLevelPoints = SkillPoints.ForTraining(trainingSkill.Rank, 1);
+        var expectedTrainingPoints = Training.PointsAt(trainingPoints, firstLevelPoints, startFileTime, expiryFileTime, rate);
+        Assert.InRange(expectedTrainingPoints, trainingPoints + 1, firstLevelPoints - 1);
+        var boundaryPoints = previousPoints - trainingPoints + expectedTrainingPoints;
+
         var jobKind = Eve.Services.Skills.MultipleTrainingSlotExpiry.JobKind;
         var jobKey = $"1:{expiryUnixMs}";
         await rig.Scheduler.ScheduleAsync(new Eve.Scheduler.JobSpec(jobKind, expiryUnixMs)
@@ -3680,18 +3713,29 @@ public async Task Notification_manager_mutations_persist_and_notify_after_the_co
                 1, DateTimeOffset.FromUnixTimeMilliseconds(expiryUnixMs).ToFileTime()),
         });
 
-        rig.AdvanceTo(expiryUnixMs);
-        var boundaryPoints = Integer(await BoundAsync(skillHandler, lowerSession, "GetSkillPoints"));
+        if (readAtBoundary)
+        {
+            rig.AdvanceTo(expiryUnixMs);
+            Assert.Equal(boundaryPoints, Integer(await BoundAsync(skillHandler, lowerSession, "GetSkillPoints")));
+            Assert.Equal(["OnServerSkillsChanged"], Notifications(lowerSink).Select(notification => notification.Name));
+            Assert.Empty(Notifications(higherSink));
+            Assert.NotNull(await rig.Scheduler.FindAsync(jobKind, jobKey));
+        }
         rig.AdvanceTo(lateUnixMs);
-
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (await rig.Scheduler.FindAsync(jobKind, jobKey) is not null && DateTime.UtcNow < deadline)
-            await Task.Delay(50);
+        if (!readAtBoundary)
+        {
+            Assert.True((await trainingStore.LoadAsync(lowerSp)).Running);
+            Assert.Empty(Notifications(lowerSink));
+            Assert.Empty(Notifications(higherSink));
+        }
+        Assert.True(await rig.Scheduler.RunNowAsync(jobKind, jobKey));
         Assert.Null(await rig.Scheduler.FindAsync(jobKind, jobKey));
 
+        // Inspect the committed rows first, before another RPC could reconcile a missed expiry.
+        Assert.False((await trainingStore.LoadAsync(lowerSp)).Running);
+        Assert.True((await trainingStore.LoadAsync(higherSp)).Running);
+        Assert.Equal(boundaryPoints, (await skills.ForCharacterAsync(lowerSp)).Sum(skill => skill.SkillPoints));
         Assert.Equal(boundaryPoints, Integer(await BoundAsync(skillHandler, lowerSession, "GetSkillPoints")));
-        Assert.False((await new PgTrainingStore(rig.Source, rig.SkillsSchema).LoadAsync(lowerSp)).Running);
-        Assert.True((await new PgTrainingStore(rig.Source, rig.SkillsSchema).LoadAsync(higherSp)).Running);
         var lowerNotices = Notifications(lowerSink);
         Assert.Equal(["OnServerSkillsChanged", "OnMultipleCharactersTrainingUpdated"], lowerNotices.Select(notification => notification.Name));
         Assert.Equal("OnSkillQueuePausedServer", Eve.Macho.JsSemantics.StringValue(lowerNotices[0].Args[1]));

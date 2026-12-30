@@ -119,7 +119,25 @@ pub(crate) fn body_object(system: &SolarSystem, body: &Body) -> Value {
 
 /// The entries of a body's slim item, in the order the reference gives them.
 pub fn body_entries(system: &SolarSystem, body: &Body) -> Entries {
-    let mut entries = Vec::from(identity(body));
+    // Station and gate slims have a fixed field count plus known optional fields.
+    // Allocate their final entry vector once instead of growing from six identity fields.
+    let extra = match (body.kind, &body.detail) {
+        (BodyKind::Station, detail) => {
+            Some(7 + usize::from(station_rotation(body.id).is_some())
+                + if matches!(detail, Detail::AirObject { .. }) { 3 } else { 0 })
+        }
+        (BodyKind::Stargate, Detail::Stargate { facing, .. }) => {
+            Some(14 + usize::from(body.graphic_id.is_some()) + usize::from(facing.is_some()))
+        }
+        _ => None,
+    };
+    let mut entries = if let Some(extra) = extra {
+        let mut entries = Vec::with_capacity(6 + extra);
+        entries.extend(identity(body));
+        entries
+    } else {
+        Vec::from(identity(body))
+    };
     if let Detail::AirObject { object_id, rotation: angles, targetable, .. } = &body.detail {
         entries.push(("dunObjectID", int(i64::from(*object_id))));
         entries.push(("dunRotation", rotation(*angles)));
@@ -730,6 +748,133 @@ mod tests {
                 assert_eq!(eve_marshal::encode(&actual).unwrap(), eve_marshal::encode(&expected).unwrap());
             }
         }
+    }
+
+    #[test]
+    fn station_and_gate_entries_reserve_exactly_and_preserve_optional_values() {
+        let system = crate::scene::tests::system();
+        let mut body = system.bodies[0].clone();
+        body.name = "Testing — 月".into();
+        let base = |body: &Body| {
+            vec![
+                ("itemID", id(body.id)),
+                ("typeID", int(i64::from(body.type_id))),
+                ("ownerID", id(body.owner_id)),
+                ("name", crate::wire::slim_name(body.name.clone())),
+                ("groupID", int(i64::from(body.group_id))),
+                ("categoryID", int(i64::from(body.category_id))),
+            ]
+        };
+        let verify = |body: &Body, expected: Entries, exact: bool| {
+            let actual = body_entries(&system, body);
+            if exact {
+                assert_eq!(actual.capacity(), expected.len());
+            }
+            assert_eq!(actual, expected);
+            assert_eq!(
+                eve_marshal::encode(&body_object(&system, body)).unwrap(),
+                eve_marshal::encode(&crate::wire::slim_object(expected)).unwrap()
+            );
+        };
+        let air = Detail::AirObject {
+            object_id: 7,
+            rotation: [10.0, 1.5, 0.0],
+            direction: Vec3::ZERO,
+            targetable: true,
+        };
+        let air_entries = || {
+            [
+                ("dunObjectID", int(7)),
+                ("dunRotation", tuple([int(10), real(1.5), int(0)])),
+                ("isTargetable", Value::Bool(true)),
+            ]
+        };
+        for (station_id, rotation) in [(60_000_001, false), (60_003_760, true)] {
+            body.id = station_id;
+            body.kind = BodyKind::Station;
+            for detail in [Detail::Station { corporation_id: 123 }, Detail::None, air.clone()] {
+                let is_air = matches!(detail, Detail::AirObject { .. });
+                let corporation = match &detail {
+                    Detail::Station { corporation_id } => *corporation_id,
+                    _ => body.owner_id,
+                };
+                body.detail = detail;
+                let mut expected = base(&body);
+                if is_air {
+                    expected.extend(air_entries());
+                }
+                expected.extend([
+                    ("corpID", id(corporation)),
+                    ("allianceID", Value::None),
+                    ("warFactionID", Value::None),
+                    ("online", int(1)),
+                    ("incapacitated", int(0)),
+                    ("activityLevel", Value::None),
+                    ("skinMaterialSetID", Value::None),
+                ]);
+                if rotation {
+                    expected.push(("dunRotation", tuple([real(206.8031), int(0), int(0)])));
+                }
+                verify(&body, expected, true);
+            }
+        }
+
+        body.id = 50_000_001;
+        body.kind = BodyKind::Stargate;
+        for graphic_id in [None, Some(17)] {
+            for facing in [false, true] {
+                for hazardous in [false, true] {
+                    body.graphic_id = graphic_id;
+                    body.detail = Detail::Stargate {
+                        destination_system: 30_000_017,
+                        destination_gate: 50_001_000,
+                        destination_name: "Testing II".into(),
+                        destination_security: 0.5,
+                        destination_faction: Some(123),
+                        hazardous,
+                        facing: facing.then(|| Box::new([10.0, 1.5, 0.0])),
+                        heading: None,
+                    };
+                    let mut expected = base(&body);
+                    if let Some(graphic) = graphic_id {
+                        expected.push(("graphicID", id(graphic)));
+                    }
+                    let stage = || list([int(0), int(1)]);
+                    let warning = if hazardous { text("stargate_travelwarning3.dds") } else { Value::None };
+                    expected.extend([
+                        ("nameID", Value::None),
+                        ("activationState", int(2)),
+                        ("poseID", int(0)),
+                        ("localCorruptionStageAndMaximum", stage()),
+                        ("destinationCorruptionStageAndMaximum", stage()),
+                        ("localSuppressionStageAndMaximum", stage()),
+                        ("destinationSuppressionStageAndMaximum", stage()),
+                        ("hasVolumetricDrifterCloud", int(0)),
+                        ("originSystemOwnerID", Value::None),
+                        ("destinationSystemOwnerID", id(123)),
+                        ("destinationSystemStatusIcons", list([text("SEC_0_5")])),
+                        ("destinationSystemWarning", warning.clone()),
+                        ("destinationSystemWarningIcon", warning),
+                    ]);
+                    if facing {
+                        expected.push(("dunRotation", tuple([int(10), real(1.5), int(0)])));
+                    }
+                    expected.push((
+                        "jumps",
+                        rowset(&["toCelestialID", "locationID"], [tuple([id(50_001_000), id(30_000_017)])]),
+                    ));
+                    verify(&body, expected, true);
+                }
+            }
+        }
+
+        // Missing/mismatched gate detail must retain the existing fallback fields.
+        body.detail = Detail::None;
+        verify(&body, base(&body), false);
+        body.detail = air;
+        let mut expected = base(&body);
+        expected.extend(air_entries());
+        verify(&body, expected, false);
     }
 
     #[test]

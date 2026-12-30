@@ -149,8 +149,12 @@ impl Reader {
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        if self.data.len() - self.at < N {
+            return Err(DecodeError::Truncated);
+        }
         let mut out = [0u8; N];
-        out.copy_from_slice(&self.take(N)?);
+        out.copy_from_slice(&self.data[self.at..self.at + N]);
+        self.at += N;
         Ok(out)
     }
 
@@ -348,5 +352,44 @@ impl Message {
         }
         let length = (out.len() - start - 4) as u32;
         out[start..start + 4].copy_from_slice(&length.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_reads_preserve_cursor_and_truncation() {
+        let mut reader = Reader { data: Bytes::from_static(&[1, 2, 3, 4, 5, 6, 7, 8]), at: 0 };
+        assert_eq!(reader.u8(), Ok(1));
+        assert_eq!(reader.u16(), Ok(0x0302));
+        assert_eq!(reader.u32(), Ok(0x07060504));
+        assert_eq!(reader.u16(), Err(DecodeError::Truncated));
+        assert_eq!(reader.finish(), Err(DecodeError::Trailing));
+        assert_eq!(reader.u8(), Ok(8));
+        assert_eq!(reader.finish(), Ok(()));
+    }
+
+    #[test]
+    fn packet_and_send_scalar_session_id_preserve_framed_payloads() {
+        for size in [0, 1, 16, 4096, 65_536, 1_048_576] {
+            let payload = Bytes::from(vec![42; size]);
+            for message in [
+                Message::Packet { session_id: 0x0123_4567_89ab_cdef, payload: payload.clone() },
+                Message::Send { session_id: 0x0123_4567_89ab_cdef, payload: payload.clone() },
+            ] {
+                let mut frame = BytesMut::new();
+                message.encode(&mut frame);
+                assert_eq!(frame.len(), size + 13);
+                assert_eq!(&frame[..4], &((size + 9) as u32).to_le_bytes());
+                assert_eq!(&frame[5..13], &0x0123_4567_89ab_cdefu64.to_le_bytes());
+                let body = frame.split_off(4).freeze();
+                for end in 1..9 {
+                    assert_eq!(Message::decode(body.slice(..end)), Err(DecodeError::Truncated));
+                }
+                assert_eq!(Message::decode(body), Ok(message));
+            }
+        }
     }
 }

@@ -235,6 +235,35 @@ public sealed class ImporterTests : IDisposable
     }
 
     [PgFact]
+    public async Task Imported_data_keys_keep_ordinal_case_and_unicode_spelling()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["A"] = "1",
+            ["a"] = "2",
+            ["\u00e9"] = "3",
+            ["e\u0301"] = "4",
+        };
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (Key TEXT PRIMARY KEY, JSON TEXT NOT NULL)");
+            foreach (var (key, json) in expected)
+                Exec(c, "INSERT INTO characters VALUES ($key, $json)", ("$key", key), ("$json", json));
+        });
+        var report = await Importer.RunAsync(pg.Store, new ImportOptions(source));
+        var imported = Assert.Single(report.Tables);
+        Assert.Equal("characters", imported.Table);
+        Assert.Equal(4, imported.Rows);
+        Assert.True(imported.Verified);
+        var actual = (await pg.Store.LoadRowsAsync("characters"))
+            .ToDictionary(row => row.Key, row => row.Json, StringComparer.Ordinal);
+        Assert.Equal(expected.Count, actual.Count);
+        foreach (var (key, json) in expected)
+            Assert.Equal(json, actual[key]);
+    }
+
+    [PgFact]
     public async Task A_bad_row_fails_that_table_without_touching_it()
     {
         await using var pg = await PgScope.CreateAsync();

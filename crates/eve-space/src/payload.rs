@@ -504,10 +504,14 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     damage.extend(wrecks.iter().map(|wreck| (id(wreck.id), wreck_damage_state(now))));
     damage.extend(asteroids.iter().map(|asteroid| (id(asteroid.id), wreck_damage_state(now))));
 
-    let mut slims: Vec<Value> = system.bodies.iter().map(|b| slim::body_object(system, b)).collect();
-    slims.extend(ships.iter().map(|ship| slim::ship_object(ship)));
-    slims.extend(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())));
-    slims.extend(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())));
+    let slims = system
+        .bodies
+        .iter()
+        .map(|body| slim::body_object(system, body))
+        .chain(ships.iter().map(|ship| slim::ship_object(ship)))
+        .chain(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())))
+        .chain(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())))
+        .collect();
 
     let state = key_val([
         ("stamp", id(i64::from(stamp))),
@@ -519,7 +523,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
         ("dbuffState", dbuff_state(dbuffs, now)),
         ("aggressors", Value::Dict(Vec::new())),
         ("droneState", drone_state(drones)),
-        ("slims", list(slims)),
+        ("slims", Value::List(slims)),
         ("solItem", slim::system_row(system)),
         ("effectStates", list([])),
         ("allianceBridges", list([])),

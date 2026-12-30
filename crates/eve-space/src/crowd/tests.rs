@@ -563,8 +563,8 @@ pub(crate) fn added_ships(out: &Out) -> Vec<i64> {
         .collect()
 }
 
-/// The ship slims in a `SetState`, in the same order as the view was built.
-fn state_ship_ids(out: &Out) -> Vec<i64> {
+/// The slim items in a `SetState`, in the same order as the view was built.
+fn state_slims(out: &Out) -> &[Value] {
     let Out::Notify { args, .. } = out else { panic!("{out:?}") };
     let Some(Value::List(actions)) = args.first() else { panic!("{out:?}") };
     let state = actions
@@ -586,6 +586,11 @@ fn state_ship_ids(out: &Out) -> Vec<i64> {
         panic!()
     };
     slims
+}
+
+/// The ship slims in a `SetState`, in the same order as the view was built.
+fn state_ship_ids(out: &Out) -> Vec<i64> {
+    state_slims(out)
         .iter()
         .filter_map(|slim| {
             let Value::Object { args, .. } = slim else { return None };
@@ -662,6 +667,73 @@ fn binding_gives_the_ships_in_view_in_the_order_they_came_with_full_ball_state()
     let (first, second) =
         (text.find(&spec().ship_id.to_string()), text.rfind(&other_spec().ship_id.to_string()));
     assert!(first.is_some() && second.is_some() && first < second, "{text:.200}");
+}
+
+#[test]
+fn set_state_preserves_slim_group_order_and_omits_objects_outside_the_view() {
+    let mut scene = both();
+    let at = NOON + SECOND;
+    let here = scene.pilots[&A].ship.position;
+    let far = Vec3::new(here.x + 4.0 * crate::visibility::GRID_BOX, here.y, here.z);
+    let mut third = other_spec();
+    third.ship_id += 4;
+    third.character_id += 1;
+    third.owner_id += 1;
+    let third_id = third.ship_id;
+    scene.enter_in_space(C, third, [far.x, far.y, far.z], [1.0, 0.0, 0.0], at).unwrap();
+    scene.bind(C, at);
+
+    let (can1, can2, distant_can) = (9_988_400_002_951, 9_988_400_002_952, 9_988_400_002_953);
+    // Insert in reverse ID order to verify the actual view order, not insertion order.
+    scene.place_container(A, can_for(A, can2, 350.0), at);
+    scene.place_container(A, can_for(A, can1, 275.0), at);
+    let mut distant = can_for(C, distant_can, 275.0);
+    distant.launcher_id = third_id;
+    scene.place_container(C, distant, at);
+
+    let (rock1, rock2, distant_rock) = (9_988_400_002_961, 9_988_400_002_962, 9_988_400_002_963);
+    let asteroid = |id, position| crate::wreck::Asteroid {
+        id,
+        type_id: 1230,
+        group_id: 450,
+        category_id: 25,
+        name: "Veldspar".into(),
+        graphic_id: None,
+        position,
+        direction: Vec3::new(0.0, 0.0, 1.0),
+        radius: 50.0,
+        units_remaining: 100,
+    };
+    scene.place_asteroid(asteroid(rock2, here), at);
+    scene.place_asteroid(asteroid(rock1, here), at);
+    scene.place_asteroid(asteroid(distant_rock, far), at);
+    assert!(scene.pilots.contains_key(&C));
+    assert!(scene.wreck(distant_can).is_some());
+    assert!(scene.asteroids.contains_key(&distant_rock));
+    assert!(!scene.sees_ship(A, C));
+    assert!(!scene.sees_wreck(A, distant_can));
+    assert!(!scene.sees_asteroid(A, distant_rock));
+
+    let update = scene.update_state(A, at);
+    let state = update.iter().find(|out| names(out).contains(&"SetState".to_string())).unwrap();
+    let system = scene.system();
+    assert_eq!(system.bodies.iter().map(|body| body.id).collect::<Vec<_>>(), [STATION, PLANET]);
+    let expected = vec![
+        crate::slim::body_object(system, &system.bodies[0]),
+        crate::slim::body_object(system, &system.bodies[1]),
+        crate::slim::ship_object(&scene.pilots[&A].ship),
+        crate::slim::ship_object(&scene.pilots[&B].ship),
+        crate::wire::slim_object(scene.wreck(can1).unwrap().slim_entries()),
+        crate::wire::slim_object(scene.wreck(can2).unwrap().slim_entries()),
+        crate::wire::slim_object(scene.asteroids[&rock1].slim_entries()),
+        crate::wire::slim_object(scene.asteroids[&rock2].slim_entries()),
+    ];
+    let actual = state_slims(state);
+    assert_eq!(actual, expected.as_slice());
+    assert_eq!(
+        eve_marshal::encode(&Value::List(actual.to_vec())).unwrap(),
+        eve_marshal::encode(&Value::List(expected)).unwrap()
+    );
 }
 
 #[test]

@@ -68,6 +68,8 @@ public sealed class AdjustedPriceStore(NpgsqlDataSource source, string schema = 
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var gate = new NpgsqlCommand($"LOCK TABLE {schema}.adjusted_prices IN SHARE ROW EXCLUSIVE MODE", connection, transaction))
+            await gate.ExecuteNonQueryAsync(cancellationToken);
         await using (var clear = new NpgsqlCommand($"DELETE FROM {schema}.adjusted_prices", connection, transaction))
             await clear.ExecuteNonQueryAsync(cancellationToken);
         foreach (var row in rows)

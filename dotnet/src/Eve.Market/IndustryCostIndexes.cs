@@ -106,6 +106,8 @@ public sealed class IndustryCostIndexStore(NpgsqlDataSource source, string schem
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var gate = new NpgsqlCommand($"LOCK TABLE {schema}.industry_cost_indices IN SHARE ROW EXCLUSIVE MODE", connection, transaction))
+            await gate.ExecuteNonQueryAsync(cancellationToken);
         await using (var clear = new NpgsqlCommand($"DELETE FROM {schema}.industry_cost_indices", connection, transaction))
             await clear.ExecuteNonQueryAsync(cancellationToken);
         if (rows.Count > 0)

@@ -213,6 +213,10 @@ internal sealed class PublicGatewayServer : IAsyncDisposable
         {
             await body();
         }
+        catch (IOException error) when (error.Message == "The request stream was aborted.")
+        {
+            return;
+        }
         catch (Exception error) when (error is not OperationCanceledException)
         {
             // Only a transport failure's message is safe to write: others may quote request data.

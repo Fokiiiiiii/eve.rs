@@ -42,8 +42,21 @@ internal sealed class DefinitionGateway
     private static GatewayHandler Checkpoint(string prefix, GatewayCdnAsset? asset)
     {
         var response = prefix + "GetLatestResponse";
-        return asset is null
-            ? (_, _) => Task.FromResult(new GatewayAnswer(503, "definition asset unavailable", response, []))
-            : asset.Checkpoint(response, prereleaseTag: "catalog-" + Convert.ToHexString(SHA256.HashData(asset.Content.Span)));
+        if (asset is not null)
+            return asset.Checkpoint(response, prereleaseTag: "catalog-" + Convert.ToHexString(SHA256.HashData(asset.Content.Span)));
+
+        return (request, _) =>
+        {
+            var currentVersion = ProtoReader.Fields(request.Payload)
+                .LastOrDefault(field => field is { Number: 1, WireType: 2 });
+            if (currentVersion.Number != 1)
+                return Task.FromResult(new GatewayAnswer(503, "definition asset unavailable", response, []));
+
+            var checkpoint = new ProtoWriter();
+            checkpoint.Message(2, currentVersion.Bytes.ToArray());
+            var payload = new ProtoWriter();
+            payload.Message(1, checkpoint.ToArray());
+            return Task.FromResult(new GatewayAnswer(200, "", response, payload.ToArray()));
+        };
     }
 }

@@ -38,6 +38,9 @@ public static class ItemFlags
     public const int CorpSAG5 = 119;
     public const int CorpSAG6 = 120;
     public const int CorpSAG7 = 121;
+
+    /// <summary>The drone bay of a ship (the client's flagDroneBay).</summary>
+    public const int DroneBay = 87;
     public const int HiddenModifiers = 156;
     public const int RaffleEscrow = 178;
     public const int StructureFuel = 172;

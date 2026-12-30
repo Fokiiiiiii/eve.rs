@@ -47,6 +47,15 @@ public static class ShipNotifications
     public static void SendItemChange(ClientSession session, ItemChanged change, Func<Eve.Inventory.Item, ItemRow> row) =>
         session.SendNotification("OnItemChange", "clientID", InventoryWire.PackedRow(row(change.After)), Differences(change), PyNone.Instance);
 
+    /// <summary>The weapon-bank map the client applies to its live dogma location after fitted item IDs are replaced.</summary>
+    public static void SendWeaponBanksChanged(
+        ClientSession session,
+        long shipId,
+        IReadOnlyDictionary<long, IReadOnlyList<long>> banks) =>
+        session.SendNotification("OnWeaponBanksChanged", "clientID", InventoryWire.Id(shipId),
+            new PyDict(banks.OrderBy(bank => bank.Key).Select(bank =>
+                new KeyValuePair<PyValue, PyValue>(InventoryWire.Id(bank.Key), new PyList([.. bank.Value.Select(InventoryWire.Id)]))).ToArray()));
+
     /// <summary>What an item was before it changed, as the reference tells it: the place it left (3), the flag it left (4) and the size of the stack it was (9), each only if it differs.</summary>
     private static PyDict Differences(ItemChanged change)
     {

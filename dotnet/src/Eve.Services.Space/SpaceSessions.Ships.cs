@@ -470,7 +470,7 @@ public sealed partial class SpaceSessions
                 token => _ships.BoardDockedAsync(characterId, dockLocationId, currentShipId, shipId, token),
                 result => result.Changed,
                 applySimulation: null,
-                applySession: async (_, _) =>
+                applySession: async (result, _) =>
                 {
                     if (await _ships.LoadAsync(characterId, CancellationToken.None) is not { } fitting || fitting.Ship.Id != shipId)
                     {
@@ -482,6 +482,7 @@ public sealed partial class SpaceSessions
                     ShipNotifications.SendItemChange(session, new ItemChanged(next, next.LocationId, next.Flag, next.Quantity),
                         item => ShipRow(item, _statics.Type(item.TypeId)));
                     session.Change(("shipid", new PyLong(shipId)));
+                    SendConsumedCapsuleRemoval(session, result.ConsumedCapsule);
                     return true;
                 },
                 notify: null,
@@ -546,13 +547,21 @@ public sealed partial class SpaceSessions
                         throw new InvalidOperationException("The committed boarded ship could not be loaded.");
 
                     var spec = await PilotShipSpecAsync(fitting, token);
-                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, LeaveWhy.Boarded), token))
+                    var leaveWhy = boarding.ConsumedCapsule is null ? LeaveWhy.Boarded : LeaveWhy.Docked;
+                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, leaveWhy), token))
                         throw new SimUnavailableException("The simulation did not accept the boarding departure.");
 
-                    _ejectedShips[currentShipId] = new EjectedShip(
-                        characterId, boarding.BoarderCorporationId, currentPilot.TypeId, currentPilot.SolarSystemId,
-                        OwnerAllianceId: currentPilot.Session.GetInt("allianceid") ?? currentPilot.Session.GetInt("allianceID") ?? 0,
-                        OwnerWarFactionId: currentPilot.Session.GetInt("warfactionid") ?? currentPilot.Session.GetInt("warFactionID") ?? 0);
+                    if (boarding.ConsumedCapsule is null)
+                    {
+                        _ejectedShips[currentShipId] = new EjectedShip(
+                            characterId, boarding.BoarderCorporationId, currentPilot.TypeId, currentPilot.SolarSystemId,
+                            OwnerAllianceId: currentPilot.Session.GetInt("allianceid") ?? currentPilot.Session.GetInt("allianceID") ?? 0,
+                            OwnerWarFactionId: currentPilot.Session.GetInt("warfactionid") ?? currentPilot.Session.GetInt("warFactionID") ?? 0);
+                    }
+                    else
+                    {
+                        _ejectedShips.TryRemove(currentShipId, out _);
+                    }
 
                     var refusal = await _sim.RespawnAsync(new SimRespawn(id, spec, [to.X, to.Y, to.Z], [1.0, 0.0, 0.0]), token);
                     if (refusal is not null)
@@ -588,6 +597,7 @@ public sealed partial class SpaceSessions
                     return false;
                 }
                 session.Change(("shipid", new PyLong(shipId)));
+                SendConsumedCapsuleRemoval(session, result?.ConsumedCapsule);
                 Background(() => RefreshShipLogosAsync(session));
                 await ReplayProbesAsync(session);
                 Background(() => RefreshTetherPolicyAsync(session));
@@ -623,6 +633,21 @@ public sealed partial class SpaceSessions
         hullClaim.Dispose();
         await NotifyPilotEnteredSystemAsync(characterId, id, currentPilot.SolarSystemId);
         return activationState;
+    }
+
+    private void SendConsumedCapsuleRemoval(ClientSession session, Item? capsule)
+    {
+        if (capsule is null)
+            return;
+        var removed = capsule with { OwnerId = 0, LocationId = 0, Flag = 0, Quantity = 0 };
+        ShipNotifications.SendItemChange(session,
+            new ItemChanged(removed, capsule.LocationId, capsule.Flag, 0, capsule.OwnerId),
+            item =>
+            {
+                var type = _statics.Type(item.TypeId);
+                return new ItemRow(item.Id, item.TypeId, item.OwnerId, item.LocationId, item.Flag, 0,
+                    type?.GroupId ?? 0, type?.CategoryId ?? 0);
+            });
     }
 
     /// <summary>Selects the docked capsule and primes its inventory before announcing the active ship.</summary>

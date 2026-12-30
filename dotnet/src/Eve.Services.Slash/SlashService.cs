@@ -7,7 +7,7 @@ namespace Eve.Services.Slash;
 
 /// <summary>
 /// The game master's commands the client sends over RPC (<c>slash</c>): <c>SlashCmd("/name arguments")</c> runs one and answers with what it says. Only the
-/// commands the modules that exist can carry out are here: <c>/dmg</c> and <c>/heal</c> (<see cref="ShipHealthCommands"/>) <c>/deathtest</c> (<see cref="DeathTestCommands"/>), <c>/suicide</c> (<see cref="SuicideCommands"/>), <c>/npc</c> (<see cref="NpcCommands"/>) and the item commands <c>/giveitem</c>, <c>/fit</c> and <c>/unfit</c> (<see cref="ItemCommands"/>), <c>/ess</c> (<see cref="EssCommands"/>), <c>/giveskill</c> (<see cref="SkillCommands"/>) and the V24 structure GM menu actions (<see cref="StructureGmCommands"/>); any other is answered as unknown.
+/// commands the modules that exist can carry out are here: <c>/dmg</c> and <c>/heal</c> (<see cref="ShipHealthCommands"/>) <c>/deathtest</c> (<see cref="DeathTestCommands"/>), <c>/suicide</c> (<see cref="SuicideCommands"/>), <c>/npc</c> (<see cref="NpcCommands"/>) and the item commands <c>/giveitem</c>, <c>/fit</c>, <c>/unfit</c> and <c>/mutatemax</c> (<see cref="ItemCommands"/>), <c>/ess</c> (<see cref="EssCommands"/>), <c>/giveskill</c> (<see cref="SkillCommands"/>) and the V24 structure GM menu actions (<see cref="StructureGmCommands"/>); any other is answered as unknown.
 /// </summary>
 [Service("slash")]
 public sealed partial class SlashService(ShipHealthCommands health, DeathTestCommands? death = null, SuicideCommands? suicide = null, NpcCommands? npcs = null, ItemCommands? items = null, SkillCommands? skills = null, IskCommands? isk = null, LoyaltyCommands? loyalty = null, StandingCommands? standings = null, TeleportCommands? teleport = null, AgentCommands? agent = null, FwCommands? fw = null, PiCommands? pi = null, IndustryCommands? industry = null, SpawnCommands? spawn = null, SkillBulkCommands? skillBulk = null, DogmaUpdateCommands? dogmaUpdate = null, KillRightCommands? killRight = null, AsteroidCommands? asteroids = null, SkyhookCommands? skyhook = null, EntityCommands? entity = null, EssCommands? ess = null, StructureGmCommands? structureGm = null, Func<ClientSession, bool>? hasLegacyAccess = null, StaffActionAudit? audit = null)
@@ -38,6 +38,7 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
         if (npcs is not null) Add("/npc", Qa | WorldMod | Gmh | Admin, (call, argument) => npcs.RunAsync(call.Session, argument, call.Cancellation));
         if (items is not null)
         {
+            Add("/mutatemax", Gmh | Admin | Qa, (call, argument) => items.MutateMaxAsync(call.Session, argument, call.Cancellation));
             Add("/giveitem", Gmh | Admin | Qa, (call, argument) => argument.Contains('|')
                 ? items.GrantMultifitAsync(call.Session, argument, call.Cancellation)
                 : MayChangeOthers(call.Session) ? items.GiveAsync(call.Session, argument, call.Cancellation)
@@ -187,13 +188,20 @@ public sealed partial class SlashService(ShipHealthCommands health, DeathTestCom
                 : new PyStr(NotGameMaster);
         if (!MayRun(call.Session, command, legacy))
             return new PyStr(NotGameMaster);
-        if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
+        try
         {
-            var target = argument.Length == 0
-                ? FormattableString.Invariant($"character:{call.Session.CharacterId} ship:{call.Session.GetInt("shipid")} system:{call.Session.GetInt("solarsystemid")}")
-                : argument;
-            return await audit(call, name, target, () => command.Run(call, argument));
+            if (audit is not null && (command.Audit || (name == "/bp" && IsBlueprintGrant(argument))))
+            {
+                var target = argument.Length == 0
+                    ? FormattableString.Invariant($"character:{call.Session.CharacterId} ship:{call.Session.GetInt("shipid")} system:{call.Session.GetInt("solarsystemid")}")
+                    : argument;
+                return await audit(call, name, target, () => command.Run(call, argument));
+            }
+            return await command.Run(call, argument);
         }
-        return await command.Run(call, argument);
+        catch (Exception error) when (error is not OperationCanceledException and not MachoWrappedException and not RpcArgumentException)
+        {
+            throw new RpcFailureWithReplyException("Command failed. Check its result before retrying.", error);
+        }
     }
 }

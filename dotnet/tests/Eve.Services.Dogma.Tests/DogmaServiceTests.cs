@@ -394,6 +394,7 @@ public class ShipEventTests
                     await transaction.CommitAsync();
                 }
                 var session = Rig.Session(character.CharacterId);
+                session.Set("shipid", new PyLong(character.ShipId));
                 var dogma = await rig.BindAsync(session);
                 var moduleId = character.ShipId + 1; // the fitted 1MN Afterburner I in the character's starter hull
                 var world = (await rig.Ships.LoadAsync(character.CharacterId))!.World;
@@ -402,7 +403,7 @@ public class ShipEventTests
                 var remaining = total - world.Get(character.ShipId, loadAttribute);
 
                 var error = await Assert.ThrowsAsync<MachoWrappedException>(() => rig.CallAsync(
-                    session, "SetModuleOnline", dogma, new PyLong(character.ShipId), new PyLong(moduleId)));
+                    session, "Activate", dogma, new PyLong(moduleId), new PyStr("online"), PyNone.Instance, new PyInt(0)));
 
                 Assert.Equal(userError, error.Error.UserErrorMessage);
                 var values = ErrorArguments(error);
@@ -641,6 +642,45 @@ public class ShipEventTests
         Assert.Equal(PyNone.Instance, await rig.CallAsync(session, "SetModuleOnline", oid, new PyLong(ship), new PyLong(afterburner)));
         var on = Assert.Single(Events.Of(session));
         Assert.Equal(new PyInt(1), Events.Items(((PyTuple)((PyList)on.Args[0]).Items[^1]).Items[0])[4]); // the effect starts
+    }
+
+
+    [PgFact]
+    public async Task Hud_online_effect_switches_the_persisted_and_simulated_module_state()
+    {
+        var rig = await Rig.CreateAsync();
+        await using var owned = rig;
+        var character = await rig.NewCharacterAsync();
+        var session = Rig.Session(character.CharacterId);
+        session.Set("shipid", new PyLong(character.ShipId));
+        var dogma = await rig.BindAsync(session);
+        var moduleId = character.ShipId + 1;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            await rig.Modules.SetAsync(connection, transaction, moduleId, Eve.Dogma.ItemState.Offline);
+            await transaction.CommitAsync();
+        }
+        Events.Of(session);
+
+        Assert.Equal(PyNone.Instance, await rig.CallAsync(
+            session, "Activate", dogma, new PyLong(moduleId), new PyStr("online"), PyNone.Instance, new PyInt(0)));
+        Assert.Equal(Eve.Dogma.ItemState.Online, (await rig.Ships.LoadAsync(character.CharacterId))!.World.Item(moduleId)!.State);
+        Assert.Contains("refresh ship", rig.SpaceModules.Asked);
+        var onBatch = Assert.Single(Events.Of(session));
+        Assert.Equal("OnMultiEvent", onBatch.Name);
+        var onRows = ((PyList)onBatch.Args[0]).Items.Cast<PyTuple>().ToArray();
+        Assert.Contains(onRows, row => Events.Items(row.Items[0])[0] is PyStr { Value: "OnGodmaShipEffect" });
+        rig.SpaceModules.Asked.Clear();
+
+        Assert.Equal(PyNone.Instance, await rig.CallAsync(
+            session, "Deactivate", dogma, new PyLong(moduleId), new PyStr("online")));
+        Assert.Equal(Eve.Dogma.ItemState.Offline, (await rig.Ships.LoadAsync(character.CharacterId))!.World.Item(moduleId)!.State);
+        Assert.Contains("refresh ship", rig.SpaceModules.Asked);
+        var offBatch = Assert.Single(Events.Of(session));
+        Assert.Equal("OnMultiEvent", offBatch.Name);
+        var offRows = ((PyList)offBatch.Args[0]).Items.Cast<PyTuple>().ToArray();
+        Assert.Contains(offRows, row => Events.Items(row.Items[0])[0] is PyStr { Value: "OnGodmaShipEffect" });
     }
 
     [PgFact]

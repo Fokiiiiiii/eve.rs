@@ -57,6 +57,40 @@ public class MutatorCatalogTests
     }
 
     [PgFact]
+public async Task Static_data_covers_all_published_module_and_drone_inputs_without_rigs_or_subsystems()
+{
+    var (reader, catalog) = await LoadAsync();
+    var ids = (await reader.ReadAsync("dynamicItemAttributes"))
+        .SelectMany(row => row.Doc.GetProperty("inputOutputMapping").EnumerateArray()
+            .SelectMany(mapping => mapping.GetProperty("applicableTypes").EnumerateArray()).Select(input => input.GetInt32()))
+        .Distinct().ToArray();
+    var published = (await reader.ReadTypeSummariesAsync()).Where(type => type.Published).ToArray();
+    var publishedSet = published.Select(type => type.TypeId).ToHashSet();
+    var publishedIds = ids.Where(publishedSet.Contains).ToArray();
+    var statics = await Eve.Dogma.DogmaStatic.LoadAsync(reader);
+    await statics.EnsureTypesAsync(publishedIds);
+    var moduleCategory = statics.CategoryId("Module");
+    var droneCategory = statics.CategoryId("Drone");
+    var subsystemCategory = statics.CategoryId("Subsystem");
+    var rigSizeAttribute = statics.AttributeId("rigSize");
+
+    Assert.NotNull(moduleCategory);
+    Assert.NotNull(droneCategory);
+    Assert.NotNull(subsystemCategory);
+    Assert.NotNull(rigSizeAttribute);
+    var moduleIds = publishedIds.Where(id => statics.Type(id)?.CategoryId == moduleCategory).ToArray();
+    var droneIds = publishedIds.Where(id => statics.Type(id)?.CategoryId == droneCategory).ToArray();
+    var rigIds = moduleIds.Where(id => statics.Type(id)?.Attributes.ContainsKey(rigSizeAttribute.Value) == true).ToArray();
+    var subsystemIds = publishedIds.Where(id => statics.Type(id)?.CategoryId == subsystemCategory).ToArray();
+
+    Assert.Equal(catalog.InputTypeCount, publishedIds.Length);
+    Assert.Equal(947, moduleIds.Length);
+    Assert.Equal(82, droneIds.Length);
+    Assert.Empty(rigIds);
+    Assert.Empty(subsystemIds);
+}
+
+    [PgFact]
     public async Task The_worked_example_plan_is_the_spec_plan()
     {
         var (_, catalog) = await LoadAsync();
@@ -136,6 +170,58 @@ public class MutatorCatalogTests
 
         Assert.Equal(new[] { 182, 183, 184, 277, 278, 279, 1285, 1286, 1287, 1288, 1289, 1290 }.OrderBy(x => x), catalog.SkillAttributeIds.OrderBy(x => x));
     }
+
+    [PgFact]
+public async Task Every_published_mutation_input_uses_the_best_static_mapping_and_client_endpoint_values()
+{
+    var (reader, catalog) = await LoadAsync();
+    var rows = await reader.ReadAsync("dynamicItemAttributes");
+    var inputIds = rows.SelectMany(row => row.Doc.GetProperty("inputOutputMapping").EnumerateArray()
+        .SelectMany(mapping => mapping.GetProperty("applicableTypes").EnumerateArray())
+        .Select(input => input.GetInt32())).Distinct().ToArray();
+    var published = (await reader.ReadTypeSummariesAsync()).Where(type => type.Published).Select(type => type.TypeId).ToHashSet();
+    var inputs = inputIds.Where(published.Contains).ToArray();
+    var dogma = (await reader.ReadAsync("typeDogma", inputs.Select(id => (long)id).ToArray()))
+        .ToDictionary(row => (int)row.Key);
+
+    Assert.Equal(catalog.InputTypeCount, inputs.Length);
+    foreach (var sourceTypeId in inputs)
+    {
+        var source = Attributes(dogma[sourceTypeId]);
+        var scored = rows.Select(row => catalog.Plan((int)row.Key, sourceTypeId))
+            .OfType<Accepted<MutationPlan>>()
+            .Select(candidate =>
+            {
+                var score = candidate.Value.Ranges.Sum(range =>
+                {
+                    var baseValue = source[range.AttributeId];
+                    var atMin = baseValue * range.Min;
+                    var atMax = baseValue * range.Max;
+                    var bestValue = range.HighIsGood ? Math.Max(atMin, atMax) : Math.Min(atMin, atMax);
+                    return baseValue == 0 ? 0 : (range.HighIsGood ? bestValue - baseValue : baseValue - bestValue) / Math.Abs(baseValue);
+                });
+                return (candidate.Value, Score: score);
+            })
+            .OrderByDescending(candidate => candidate.Score)
+            .ThenBy(candidate => candidate.Value.MutatorTypeId)
+            .First();
+
+        var plan = Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(sourceTypeId, source)).Value;
+        Assert.Equal(scored.Value, plan);
+        Assert.True(plan.OutputTypeId > 0);
+        Assert.NotEmpty(plan.Ranges);
+        foreach (var range in plan.Ranges)
+        {
+            var baseValue = source[range.AttributeId];
+            var multiplier = MutationMath.BestMultiplier(range, baseValue);
+            Assert.InRange(multiplier, range.Low, range.High);
+            var actualValue = baseValue * multiplier;
+            var atMin = baseValue * range.Min;
+            var atMax = baseValue * range.Max;
+            Assert.Equal(range.HighIsGood ? Math.Max(atMin, atMax) : Math.Min(atMin, atMax), actualValue);
+        }
+    }
+}
 
     [PgFact]
     public async Task The_worked_example_from_the_real_static_data_gives_the_spec_numbers()

@@ -49,6 +49,10 @@ public class IskCommandTests
         Assert.All(journal, e => Assert.Equal(IskCommands.GmCashTransferRefType, e.RefTypeId));
         Assert.Equal(3, IskCommands.GmCashTransferRefType);
         Assert.Equal([start + 500m, start + 249.50m], journal.Select(e => e.Balance));
+
+        Assert.Equal("Wallet change failed: ISK balance would exceed the maximum.",
+            await rig.SlashAsync(Rig.Session(pilot.CharacterId), "/addisk 9223372036854775807"));
+        Assert.Equal(start + 249.50m, (await rig.Wallets.GetAsync(pilot.CharacterId))!.Isk);
     }
 
     [PgFact]
@@ -83,6 +87,8 @@ public class IskCommandTests
         Assert.Equal(250000m, (await rig.Wallets.GetAsync(pilot.CharacterId))!.Isk);
         Assert.Equal("Wallet balance set to 250,000.00 ISK.", await rig.SlashAsync(session, "/setisk 250000"));
         Assert.Equal("Wallet change failed: balance cannot be negative.", await rig.SlashAsync(session, "/setisk -5"));
+        Assert.Equal("Wallet change failed: ISK balance would exceed the maximum.",
+            await rig.SlashAsync(session, "/setisk 9223372036854775807"));
         Assert.Equal(250000m, (await rig.Wallets.GetAsync(pilot.CharacterId))!.Isk);
         var sets = (await rig.Transactions.JournalAsync(pilot.CharacterId)).Where(e => e.Reason == "gm setisk").ToList();
         Assert.Equal(250000m - balance.Isk, Assert.Single(sets).Amount);

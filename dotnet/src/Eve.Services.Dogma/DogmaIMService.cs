@@ -287,14 +287,15 @@ public sealed partial class DogmaIMService(
     [Method("TakeModuleOffline")]
     public ValueTask<PyValue> TakeModuleOffline(ServiceCall call) => SwitchAsync(call, online: false);
 
-    private async ValueTask<PyValue> SwitchAsync(ServiceCall call, bool online)
+    private async ValueTask<PyValue> SwitchAsync(
+        ServiceCall call, bool online, long? shipIdOverride = null, long? moduleIdOverride = null)
     {
         if (BoundContextOf(call) is not { } bound || call.Session.CharacterId is not { } character)
         {
             return None;
         }
-        var shipId = IdOf(call.Arg(0)) ?? 0;
-        var moduleId = IdOf(call.Arg(1)) ?? 0;
+        var shipId = shipIdOverride ?? IdOf(call.Arg(0)) ?? 0;
+        var moduleId = moduleIdOverride ?? IdOf(call.Arg(1)) ?? 0;
         if (structureServiceModuleToggle is not null
             && await structureServiceModuleToggle(call.Session, bound.LocationId, shipId, moduleId, online, call.Cancellation) is { } structure)
         {
@@ -340,7 +341,6 @@ public sealed partial class DogmaIMService(
             character, shipId, moduleId, online, call.Cancellation, inSpaceCondition, inSpaceConditionRevision))
         {
             case ShipChanged changed:
-                // what the module changed (its resonances, its numbers) reaches the simulation of a ship in space; nothing is sent when there is none
                 ShipNotifications.Send(call.Session, character, changed, item => DogmaInfo.RowOf(item, statics.Type(item.TypeId)), Py.FileTimeFromUnixMs(nowUnixMs()));
                 if (modules is not null)
                 {

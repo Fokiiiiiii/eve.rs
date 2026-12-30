@@ -249,6 +249,167 @@ public class ItemMutationServiceTests
     }
 
     [PgFact]
+public async Task Maximum_mutation_replaces_the_same_module_from_static_source_and_is_idempotent_after_reload()
+{
+    await using var m = await Mutations.CreateAsync();
+    var moduleId = await m.AddAsync(Microwarpdrive, Character, Station, ItemFlags.Hangar, singleton: true);
+    await m.Statics.EnsureTypesAsync([Microwarpdrive]);
+    var source = m.Statics.Type(Microwarpdrive)!.Attributes;
+    var plan = Assert.IsType<Accepted<MutationPlan>>(m.Catalog.BestPlan(Microwarpdrive, source)).Value;
+    var expectedMultipliers = plan.Ranges.ToDictionary(range => range.AttributeId,
+        range => MutationMath.BestMultiplier(range, source[range.AttributeId]));
+    var expectedValues = plan.Ranges.ToDictionary(range => range.AttributeId,
+        range => source[range.AttributeId] * expectedMultipliers[range.AttributeId]);
+
+    var result = await m.Service().MaximizeAsync(Character, [new ItemMutationMaximumTarget(moduleId, Station, ItemFlags.Hangar)]);
+
+    Assert.Equal(1, result.Changed);
+    Assert.Equal(0, result.Skipped);
+    var newItem = Assert.Single(result.Changes, change => change.After.TypeId == plan.OutputTypeId).After;
+    Assert.NotEqual(moduleId, newItem.Id);
+    Assert.Null(await m.Items.GetAsync(moduleId));
+    Assert.Equal(plan.OutputTypeId, (await m.Items.GetAsync(newItem.Id))!.TypeId);
+    var record = await new ItemMutationStore(m.Source, m.Schema).GetAsync(newItem.Id);
+    Assert.NotNull(record);
+    Assert.Equal(Microwarpdrive, record.SourceTypeId);
+    Assert.Equal(newItem.Id, record.MutatorItemId);
+    AssertValues(expectedMultipliers, record.Multipliers);
+    AssertValues(expectedValues, record.MutatedValues);
+
+    var restarted = await new ItemMutationStore(m.Source, m.Schema).GetAsync(newItem.Id);
+    Assert.NotNull(restarted);
+    AssertSameBits(expectedMultipliers, restarted.Multipliers);
+    var again = await m.Service().MaximizeAsync(Character, [new ItemMutationMaximumTarget(newItem.Id, Station, ItemFlags.Hangar)]);
+    Assert.Equal(0, again.Changed);
+    Assert.Equal(1, again.Skipped);
+    Assert.Contains("already maximum", again.SkippedReasons.Keys);
+}
+
+    [PgFact]
+    public async Task A_previously_mutated_item_is_replaced_to_refresh_its_item_id_keyed_attributes()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutatorId, sourceId) = await StandardAsync(m);
+        var previous = Assert.IsType<ItemMutationAccepted>(
+            await m.Service().MutateAsync(new ItemMutationRequest(Character, Station, mutatorId, sourceId))).Receipt;
+
+        var maximum = await m.Service().MaximizeAsync(Character,
+            [new ItemMutationMaximumTarget(previous.ItemId, Station, ItemFlags.Hangar)]);
+
+        Assert.Equal(1, maximum.Changed);
+        var refreshed = Assert.Single(maximum.Changes, change => change.After.Quantity == 1 && change.After.Id != previous.ItemId).After;
+        Assert.NotEqual(previous.ItemId, refreshed.Id);
+        Assert.Null(await m.Items.GetAsync(previous.ItemId));
+        Assert.NotNull(await new ItemMutationStore(m.Source, m.Schema).GetAsync(refreshed.Id));
+
+        var second = await m.Service().MaximizeAsync(Character,
+            [new ItemMutationMaximumTarget(refreshed.Id, Station, ItemFlags.Hangar)]);
+        Assert.Equal(0, second.Changed);
+        Assert.Contains("already maximum", second.SkippedReasons.Keys);
+    }
+
+    [PgFact]
+    public async Task Drone_stack_splits_into_singletons_and_a_mixed_bay_keeps_unmutable_drones()
+    {
+        await using var m = await Mutations.CreateAsync();
+        const int hobgoblin = 2454;
+        var sde = new SdeReader(m.Source);
+        var droneCategory = m.Statics.CategoryId("Drone");
+        Assert.NotNull(droneCategory);
+        var groups = await sde.ReadAsync("groups");
+        var droneGroups = groups.Where(group => group.Doc.GetProperty("categoryID").GetInt32() == droneCategory)
+            .Select(group => (int)group.Key).ToHashSet();
+        var inputRows = await sde.ReadAsync("dynamicItemAttributes");
+        var mutatable = inputRows.SelectMany(row => row.Doc.GetProperty("inputOutputMapping").EnumerateArray()
+            .SelectMany(mapping => mapping.GetProperty("applicableTypes").EnumerateArray()).Select(input => input.GetInt32())).ToHashSet();
+        var unmutableDrone = (await sde.ReadTypeSummariesAsync())
+            .First(type => type.Published && droneGroups.Contains(type.GroupId) && !mutatable.Contains(type.TypeId)).TypeId;
+
+        var stackId = await m.AddAsync(hobgoblin, Character, Station, ItemFlags.DroneBay, quantity: 3);
+        var unmutableId = await m.AddAsync(unmutableDrone, Character, Station, ItemFlags.DroneBay, quantity: 2);
+        await m.Statics.EnsureTypesAsync([hobgoblin]);
+        var source = m.Statics.Type(hobgoblin)!.Attributes;
+        var plan = Assert.IsType<Accepted<MutationPlan>>(m.Catalog.BestPlan(hobgoblin, source)).Value;
+        var volumes = (await sde.ReadAsync("types", [(long)hobgoblin, plan.OutputTypeId]))
+            .ToDictionary(row => (int)row.Key, row => row.Doc.GetProperty("volume").GetDouble());
+        Assert.Equal(volumes[hobgoblin], volumes[plan.OutputTypeId]);
+
+        var result = await m.Service().MaximizeAsync(Character,
+        [
+            new ItemMutationMaximumTarget(stackId, Station, ItemFlags.DroneBay),
+            new ItemMutationMaximumTarget(unmutableId, Station, ItemFlags.DroneBay),
+        ]);
+
+        Assert.Equal(3, result.Changed);
+        Assert.Equal(2, result.Skipped);
+        Assert.Contains("no applicable mutaplasmid", result.SkippedReasons.Keys);
+        var bay = await m.Items.InLocationAsync(Station, Character);
+        var made = bay.Where(item => item.Flag == ItemFlags.DroneBay && item.TypeId == plan.OutputTypeId).ToArray();
+        Assert.Equal(3, made.Length);
+        Assert.All(made, item => Assert.True(item.Singleton && item.Quantity == 1));
+        Assert.Equal(2, bay.Single(item => item.Id == unmutableId).Quantity);
+
+        var repeated = await m.Service().MaximizeAsync(Character, made
+            .Select(item => new ItemMutationMaximumTarget(item.Id, Station, ItemFlags.DroneBay)).ToArray());
+        Assert.Equal(0, repeated.Changed);
+        Assert.Equal(3, repeated.Skipped);
+    }
+
+    [PgFact]
+    public async Task A_thousand_drone_stack_splits_without_loss_or_duplication_in_one_maximum_mutation()
+    {
+        await using var m = await Mutations.CreateAsync();
+        const int hobgoblin = 2454;
+        const int count = 1_000;
+        var stackId = await m.AddAsync(hobgoblin, Character, Station, ItemFlags.DroneBay, quantity: count);
+        await m.Statics.EnsureTypesAsync([hobgoblin]);
+        var source = m.Statics.Type(hobgoblin)!.Attributes;
+        var plan = Assert.IsType<Accepted<MutationPlan>>(m.Catalog.BestPlan(hobgoblin, source)).Value;
+
+        var result = await m.Service().MaximizeAsync(Character, [new ItemMutationMaximumTarget(stackId, Station, ItemFlags.DroneBay)]);
+
+        Assert.Equal(count, result.Changed);
+        Assert.Equal(0, result.Skipped);
+        Assert.Null(await m.Items.GetAsync(stackId));
+        var drones = (await m.Items.InLocationAsync(Station, Character))
+            .Where(item => item.Flag == ItemFlags.DroneBay && item.TypeId == plan.OutputTypeId).ToArray();
+        Assert.Equal(count, drones.Length);
+        Assert.All(drones, item => Assert.True(item.Singleton && item.Quantity == 1));
+    }
+
+
+    [PgFact]
+    public async Task Maximum_mutation_refuses_a_target_owned_by_someone_else_inside_the_transaction()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var itemId = await m.AddAsync(Microwarpdrive, Stranger, Station, ItemFlags.Hangar, singleton: true);
+
+        var result = await m.Service().MaximizeAsync(Character, [new ItemMutationMaximumTarget(itemId, Station, ItemFlags.Hangar)]);
+
+        Assert.Equal(0, result.Changed);
+        Assert.Equal(1, result.Skipped);
+        Assert.Contains("wrong owner", result.SkippedReasons.Keys);
+        Assert.Equal(Microwarpdrive, (await m.Items.GetAsync(itemId))!.TypeId);
+        Assert.Null(await m.Items.Mutations.GetAsync(itemId));
+    }
+
+    [PgFact]
+    public async Task Drones_in_flight_are_skipped_without_changing_their_type_or_quantity()
+    {
+        await using var m = await Mutations.CreateAsync();
+        const int hobgoblin = 2454;
+        var droneId = await m.AddAsync(hobgoblin, Character, 30000142, ItemFlags.InSpace, quantity: 2);
+
+        var result = await m.Service().MaximizeAsync(Character, [new ItemMutationMaximumTarget(droneId, 30000142, ItemFlags.InSpace)]);
+
+        Assert.Equal(0, result.Changed);
+        Assert.Equal(2, result.Skipped);
+        Assert.Contains("drone in flight", result.SkippedReasons.Keys);
+        Assert.Equal((hobgoblin, 2L), ((await m.Items.GetAsync(droneId))!.TypeId, (await m.Items.GetAsync(droneId))!.Quantity));
+        Assert.Null(await m.Items.Mutations.GetAsync(droneId));
+    }
+
+    [PgFact]
     public async Task The_changes_are_the_mutaplasmid_then_the_source_then_the_item_made_each_with_the_place_and_stack_it_had()
     {
         await using var m = await Mutations.CreateAsync();

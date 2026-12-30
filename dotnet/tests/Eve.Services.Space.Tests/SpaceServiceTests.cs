@@ -778,8 +778,7 @@ public class SpaceServiceTests
         Assert.Equal(shipId, session.GetInt("shipid"));
         Assert.Equal((systemId, 0),
             ((await rig.Items.GetAsync(shipId))!.LocationId, (await rig.Items.GetAsync(shipId))!.Flag));
-        Assert.Equal((systemId, 0),
-            ((await rig.Items.GetAsync(capsuleId))!.LocationId, (await rig.Items.GetAsync(capsuleId))!.Flag));
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
     }
 
     [PgFact]
@@ -1308,6 +1307,7 @@ public class SpaceServiceTests
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         var hull = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag));
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
     }
 
     internal static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)

@@ -5,6 +5,8 @@ using System.Data;
 using Eve.Marshal;
 using Eve.Macho;
 using Eve.Identity;
+using Eve.Characters;
+using Eve.Wallet;
 using Eve.Services;
 using Eve.Services.Core;
 using Npgsql;
@@ -268,6 +270,267 @@ public sealed class RpcFuzzTests
                 var activeSessions = await ScratchSchemaActivityAsync(source, schemas);
                 Assert.True(activeSessions.Length == 0,
                     $"RPC fuzz teardown found sessions using its scratch schemas: {string.Join("; ", activeSessions)}");
+                foreach (var schema in schemas)
+                    await DropScratchSchemaAsync(source, schema);
+            }
+        }
+    }
+
+    [PgFact]
+    public async Task Every_registered_slash_command_handles_hostile_arguments_in_station_structure_ship_and_capsule_contexts()
+    {
+        var saved = new Dictionary<string, string?>();
+        var schemas = new List<string>();
+        HostRuntime? runtime = null;
+        NpgsqlDataSource? snapshotSource = null;
+        try
+        {
+            var pgUrl = Environment.GetEnvironmentVariable("EVE_PG_URL");
+            Assert.False(string.IsNullOrWhiteSpace(pgUrl), "The slash sweep needs the isolated Host test database.");
+            saved["EVE_PG_URL"] = pgUrl;
+            Environment.SetEnvironmentVariable("EVE_PG_URL",
+                new NpgsqlConnectionStringBuilder(Eve.Data.PgConnection.ToConnectionString(pgUrl!))
+                {
+                    ApplicationName = $"SlashSweep/{Environment.ProcessId}",
+                }.ConnectionString);
+            foreach (var variable in SchemaVariables)
+            {
+                saved[variable] = Environment.GetEnvironmentVariable(variable);
+                var schema = "ss" + Guid.NewGuid().ToString("N")[..10] + variable[4..^7].ToLowerInvariant();
+                schemas.Add(schema);
+                Environment.SetEnvironmentVariable(variable, schema);
+            }
+            foreach (var (name, value) in new[]
+            {
+                ("EVE_SIM", "off"), ("EVE_MARKET_SEED", "skip"), ("EVE_WORMHOLES", "off"), ("EVE_XMPP_ENABLED", "0"),
+            })
+            {
+                saved[name] = Environment.GetEnvironmentVariable(name);
+                Environment.SetEnvironmentVariable(name, value);
+            }
+
+            runtime = await HostComposition.BuildAsync(new HostSettings("",
+                "disabled",
+                new ClusterOptions { NewCharacterExperienceEnabled = false, NewCharacterExperienceMode = "disabled" },
+                new AccountOptions { AutoCreate = true },
+                StrictRpc: true));
+            snapshotSource = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(
+                Environment.GetEnvironmentVariable("EVE_PG_URL")!));
+            var accountDirectory = new PgAccountDirectory(snapshotSource, new AccountOptions { AutoCreate = true },
+                Environment.GetEnvironmentVariable("EVE_IDENTITY_SCHEMA")!);
+            var login = Assert.IsType<LoggedIn>(await accountDirectory.LoginAsync(
+                new LoginAttempt("slash-sweep-" + Guid.NewGuid().ToString("N"), new byte[] { 9, 9, 9 }, "en", "127.0.0.1"),
+                CancellationToken.None));
+            var accountId = login.AccountId;
+            var characterStore = new PgCharacterStore(snapshotSource,
+                Environment.GetEnvironmentVariable("EVE_CHARACTERS_SCHEMA")!);
+            var walletTransactions = new WalletTransactions(snapshotSource,
+                Environment.GetEnvironmentVariable("EVE_WALLET_SCHEMA")!);
+            long characterId;
+            await using (var connection = await snapshotSource.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                var character = new NewCharacter(
+                    AccountId: checked((int)accountId),
+                    Name: "SlashSweep" + Guid.NewGuid().ToString("N")[..8],
+                    Gender: 0,
+                    RaceId: 1,
+                    BloodlineId: 1,
+                    AncestryId: 1,
+                    SchoolId: 35,
+                    TypeId: 1373,
+                    CorporationId: 1_000_169,
+                    FactionId: null,
+                    StationId: 60_003_760,
+                    SolarSystemId: 30_000_142,
+                    ConstellationId: 20_000_020,
+                    RegionId: 10_000_002,
+                    DollInfo: null,
+                    PortraitInfo: null);
+                characterId = await characterStore.InsertAsync(connection, transaction, character);
+                await walletTransactions.EnsureAsync(connection, transaction, characterId);
+                await transaction.CommitAsync();
+            }
+            var slash = Assert.IsAssignableFrom<IService>(runtime.Registry.Lookup("slash"));
+            var catalogSession = new ClientSession
+            {
+                SessionId = 9_876_543,
+                ClientId = 9_876_544,
+                UserId = accountId,
+            };
+            catalogSession.Set("accountRole", new PyLong(long.MaxValue));
+            var catalogValue = await slash.CallAsync(new ServiceCall
+            {
+                Method = "SlashCmd",
+                Args = [new PyStr("/help")],
+                Session = catalogSession,
+            });
+            var catalog = Assert.IsType<PyStr>(catalogValue).Value;
+            Assert.StartsWith("Commands: [", catalog, StringComparison.Ordinal);
+            var commands = catalog["Commands: [".Length..^1]
+                .Split(", ", StringSplitOptions.RemoveEmptyEntries)
+                .Select(name => name.Trim('\'', ' '))
+                .ToArray();
+            Assert.NotEmpty(commands);
+
+            var spaceSchema = Environment.GetEnvironmentVariable("EVE_SPACE_SCHEMA")!;
+            await using (var createIncursions = snapshotSource.CreateCommand())
+            {
+                createIncursions.CommandText = $"""
+                    CREATE TABLE IF NOT EXISTS {spaceSchema}.incursions (
+                        id bigserial PRIMARY KEY,
+                        band text NOT NULL,
+                        constellation_id integer NOT NULL,
+                        staging_system_id integer NOT NULL,
+                        systems integer[] NOT NULL,
+                        phase text NOT NULL,
+                        phase_since_ms bigint NOT NULL,
+                        phase_due_ms bigint NOT NULL,
+                        influence double precision NOT NULL,
+                        reward_group_id bigint NOT NULL,
+                        pending_lp bigint NOT NULL DEFAULT 0,
+                        started_ms bigint NOT NULL,
+                        ended_ms bigint,
+                        end_reason text
+                    )
+                    """;
+                await createIncursions.ExecuteNonQueryAsync();
+            }
+            var databaseBefore = await SnapshotAsync(snapshotSource, schemas);
+            var dispatcherProblems = new List<(string Message, Exception? Error)>();
+            var dispatcher = new PacketDispatcher(runtime.Registry, () => 1_800_000_000_000)
+            {
+                StrictRpc = true,
+                OnProblem = (message, error) => dispatcherProblems.Add((message, error)),
+                MapDomainException = HostRpcErrors.Map,
+            };
+            var arguments = new[]
+            {
+                "",
+                " garbage",
+                " -1",
+                " 0",
+                " 9223372036854775807",
+                " " + new string('9', 1_024),
+                " 山田 花子",
+                " \"Quoted Pilot Name\"",
+            };
+            var contexts = new (string Name, long? Docked, long Ship)[]
+            {
+                ("station", 60_003_760, 9_000_001),
+                ("structure", 1_000_000_000_301, 9_000_002),
+                ("space-ship", null, 9_000_003),
+                ("capsule", null, 9_000_004),
+            };
+            var checkedCalls = 0;
+            foreach (var command in commands)
+            {
+                foreach (var (contextName, docked, ship) in contexts)
+                {
+                    foreach (var tail in arguments)
+                    {
+                        dispatcherProblems.Clear();
+                        var capture = new PacketCapture();
+                        var session = new ClientSession(capture)
+                        {
+                            SessionId = 9_876_543,
+                            ClientId = 9_876_544,
+                            UserId = accountId,
+                            CharacterId = characterId,
+                        };
+                        session.Set("accountRole", new PyLong(long.MaxValue));
+                        if (docked is { } dockedId)
+                            session.Set(contextName == "structure" ? "structureid" : "stationid", new PyLong(dockedId));
+                        session.Set("solarsystemid", new PyLong(30_000_142));
+                        session.Set("shipid", new PyLong(ship));
+                        var text = $"/{command}{tail}";
+                        Assert.True(await dispatcher.DispatchAsync(CallPacket("slash", "SlashCmd", [new PyStr(text)]), session)
+                                .WaitAsync(DispatchTimeout),
+                            $"{command} did not dispatch in {contextName} with '{tail}'.");
+                        Assert.Empty(dispatcherProblems);
+                        var packets = capture.Packets.Select(MachoPacket.Decode).ToArray();
+                        Assert.All(packets, packet => Assert.NotNull(packet));
+                        Assert.Single(packets, packet =>
+                            packet!.Type is MachoMessage.CallRsp or MachoMessage.ErrorResponse);
+                        Assert.All(packets.Where(packet =>
+                                packet!.Type is not (MachoMessage.CallRsp or MachoMessage.ErrorResponse)),
+                            packet => Assert.True(packet!.Type is MachoMessage.Notification or MachoMessage.SessionChangeNotification,
+                                $"{command} produced unexpected {packet.TypeName} in {contextName}."));
+                        checkedCalls++;
+                    }
+                }
+            }
+
+            foreach (var (contextName, docked, ship) in contexts)
+            {
+                dispatcherProblems.Clear();
+                var capture = new PacketCapture();
+                var session = new ClientSession(capture)
+                {
+                    SessionId = 9_876_543,
+                    ClientId = 9_876_544,
+                    UserId = accountId,
+                    CharacterId = characterId,
+                };
+                session.Set("accountRole", new PyLong(long.MaxValue));
+                if (docked is { } dockedId)
+                    session.Set(contextName == "structure" ? "structureid" : "stationid", new PyLong(dockedId));
+                session.Set("solarsystemid", new PyLong(30_000_142));
+                session.Set("shipid", new PyLong(ship));
+                Assert.True(await dispatcher.DispatchAsync(
+                    CallPacket("slash", "SlashCmd", [new PyStr("/__slash_sweep_unknown__")]), session));
+                Assert.Empty(dispatcherProblems);
+                Assert.Single(capture.Packets);
+            }
+            _output.WriteLine($"registered slash commands={commands.Length}; checked command inputs={checkedCalls}; location states={contexts.Length}; unknown command states={contexts.Length}");
+
+            var databaseAfter = await SnapshotAsync(snapshotSource, schemas);
+            var acceptedChanges = ChangedTables(databaseBefore, databaseAfter);
+            _output.WriteLine($"rows changed by returned command results: {string.Join(", ", acceptedChanges)}");
+
+            var databaseBeforeRefusals = databaseAfter;
+            foreach (var command in commands)
+            {
+                foreach (var (contextName, docked, ship) in contexts)
+                {
+                    dispatcherProblems.Clear();
+                    var capture = new PacketCapture();
+                    var session = new ClientSession(capture)
+                    {
+                        SessionId = 9_876_543,
+                        ClientId = 9_876_544,
+                        UserId = accountId,
+                    };
+                    session.Set("accountRole", new PyLong(long.MaxValue));
+                    if (docked is { } dockedId)
+                        session.Set(contextName == "structure" ? "structureid" : "stationid", new PyLong(dockedId));
+                    session.Set("solarsystemid", new PyLong(30_000_142));
+                    session.Set("shipid", new PyLong(ship));
+                    Assert.True(await dispatcher.DispatchAsync(
+                        CallPacket("slash", "SlashCmd", [new PyStr($"/{command} __slash_sweep_unknown_9f2a")]), session)
+                        .WaitAsync(DispatchTimeout),
+                        $"{command} did not dispatch with garbage input in {contextName}.");
+                    Assert.Empty(dispatcherProblems);
+                }
+            }
+            var refusedChanges = ChangedTables(databaseBeforeRefusals, await SnapshotAsync(snapshotSource, schemas));
+            var refusedGameplayChanges = refusedChanges.Where(table =>
+                table[(table.LastIndexOf('.') + 1)..] is not ("staff_action_audit" or "_persistence_owners" or "jobs")).ToArray();
+            Assert.True(refusedGameplayChanges.Length == 0,
+                $"Garbage slash calls changed persistent game data: {string.Join(", ", refusedGameplayChanges)}");
+        }
+        finally
+        {
+            if (snapshotSource is not null)
+                await snapshotSource.DisposeAsync();
+            if (runtime is not null)
+                await runtime.ShutdownAsync();
+            foreach (var (name, value) in saved)
+                Environment.SetEnvironmentVariable(name, value);
+            if (schemas.Count > 0 && Environment.GetEnvironmentVariable("EVE_PG_URL") is { } url)
+            {
+                await using var source = NpgsqlDataSource.Create(Eve.Data.PgConnection.ForTest(url));
+                Assert.Empty(await ScratchSchemaActivityAsync(source, schemas));
                 foreach (var schema in schemas)
                     await DropScratchSchemaAsync(source, schema);
             }

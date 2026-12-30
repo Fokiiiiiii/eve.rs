@@ -119,6 +119,15 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
     {
         await using var connection = await source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using (var lockOwned = new NpgsqlCommand(
+            $"SELECT 1 FROM {schema}.character_titles WHERE character_id = $1 AND title_id = $2 FOR UPDATE",
+            connection, transaction))
+        {
+            lockOwned.Parameters.Add(new NpgsqlParameter { Value = characterId });
+            lockOwned.Parameters.Add(new NpgsqlParameter { Value = titleId });
+            if (await lockOwned.ExecuteScalarAsync(cancellationToken) is null)
+                return (false, false);
+        }
         await using var removeOwned = new NpgsqlCommand(
             $"""
             DELETE FROM {schema}.character_titles t WHERE t.character_id = $1 AND t.title_id = $2
@@ -139,7 +148,7 @@ public sealed class CharacterTitleStore(NpgsqlDataSource source, string schema)
     {
         await using var command = source.CreateCommand($"""
             INSERT INTO {schema}.character_equipped_titles (character_id, title_id)
-            SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM {schema}.character_titles WHERE character_id = $1 AND title_id = $2)
+            SELECT $1, $2 FROM {schema}.character_titles WHERE character_id = $1 AND title_id = $2 FOR KEY SHARE
             ON CONFLICT (character_id) DO UPDATE SET title_id = EXCLUDED.title_id
             """);
         command.Parameters.Add(new NpgsqlParameter { Value = characterId });

@@ -57,11 +57,34 @@ public static class JsonCanonical
                 builder.Append(']');
                 break;
             case JsonValue value:
-                var element = value.GetValue<JsonElement>();
-                builder.Append(element.ValueKind == JsonValueKind.Number
-                    ? element.GetDouble().ToString("R", CultureInfo.InvariantCulture)
-                    : element.GetRawText());
+                if (!value.TryGetValue<JsonElement>(out var element))
+                {
+                    Write(builder, JsonNode.Parse(value.ToJsonString()));
+                    break;
+                }
+
+                builder.Append(element.ValueKind switch
+                {
+                    JsonValueKind.Number => element.GetDouble().ToString("R", CultureInfo.InvariantCulture),
+                    JsonValueKind.String => CanonicalString(element),
+                    _ => element.GetRawText(),
+                });
                 break;
         }
+    }
+
+    private static string CanonicalString(JsonElement element)
+    {
+        string? value;
+        try
+        {
+            value = element.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // Preserve the legacy spelling of an undecodable string token.
+            return element.GetRawText();
+        }
+        return JsonSerializer.Serialize(value);
     }
 }

@@ -30,7 +30,13 @@ public sealed class FighterLaunchBombTests
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>
         new() { Method = method, Args = args, Session = session };
 
-    private static string UserMessage(PyValue payload) => new MachoError(MachoErrorType.WrappedException, payload).UserErrorMessage;
+    /// <summary>The sentence of a refusal, which goes to the client as its small notice (a sentence as the key would be a full-screen error).</summary>
+    private static string UserMessage(PyValue payload)
+    {
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(payload).Header).Items[1]).Items;
+        Assert.Equal("CustomNotify", Assert.IsType<PyStr>(arguments[0]).Value);
+        return Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries).Value).Value;
+    }
 
     /// <summary>The host with the system's security (a level), as a pilot in that system sees it.</summary>
     private static SpaceFighters Host(FakeSim sim, Rig rig, double security) =>

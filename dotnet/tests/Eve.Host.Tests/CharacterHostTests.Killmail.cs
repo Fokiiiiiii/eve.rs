@@ -318,12 +318,15 @@ public sealed partial class CharacterHostTests
         const long victimShipId = 2_800_000_005L;
         const long attackerShipId = 2_800_000_006L;
         var occurredAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var kill = new ShipKillmailEvent(null, 0, 0, 0, victimShipId, 587,
+        // a player corporation's structure is a kill report; an NPC, which died first, is none
+        var kill = new ShipKillmailEvent(null, 98_000_001, 0, 0, victimShipId, 587,
             attacker.SolarSystemId, occurredAt, 44.5, attackerShipId,
             [new ShipKillmailAttacker(attackerId, 0, 0, 0, attackerShipId, 587, 216, 44.5, null, 1)], []);
         await using (var connection = await rig.Source.OpenConnectionAsync())
         await using (var tx = await connection.BeginTransactionAsync())
         {
+            await rig.Events.PublishOnceInTransactionAsync(connection, tx, ShipKillmailEvent.Topic,
+                kill with { CorporationId = 1_000_016, ShipId = victimShipId + 10, ShipTypeId = 588 }, $"ship:{victimShipId + 10}");
             await rig.Events.PublishOnceInTransactionAsync(connection, tx, ShipKillmailEvent.Topic, kill, $"ship:{victimShipId}");
             await tx.CommitAsync();
         }
@@ -341,6 +344,7 @@ public sealed partial class CharacterHostTests
         Assert.True(data.ContainsKey("victimID"));
         Assert.Null(data["victimID"]);
         Assert.Equal(587, (int?)data["victimShipTypeID"]);
+        Assert.Single(await NoticesAsync(rig, attackerId), value => (int?)value["typeID"] == 141);
         var killId = data["killMailID"]!.GetValue<long>();
         var persisted = await ReadGameStoreTableAsync(rig, "killmails");
         var record = Assert.IsType<JsonObject>(persisted["records"]?[killId.ToString()]);

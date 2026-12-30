@@ -225,7 +225,9 @@ internal sealed class PersistenceShipKillmailRecorder(
 
         }
         var finalBlowCharacterId = finalCharacter?.Id ?? 0;
-        if (finalBlowCharacterId > 0 && finalBlowCharacterId != occurred.CharacterId)
+        // an NPC's death is kept for the map alone: only a pilot's or a player corporation's loss is a kill report (the rule of the killmail history)
+        var playerLoss = occurred.CharacterId is > 0 || occurred.CorporationId >= 2_000_000;
+        if (playerLoss && finalBlowCharacterId > 0 && finalBlowCharacterId != occurred.CharacterId)
         {
             var finalBlowData = (JsonObject)notificationData.DeepClone();
             finalBlowData["victimID"] = Positive(occurred.CharacterId ?? 0);

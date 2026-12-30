@@ -29,7 +29,13 @@ public sealed class SpaceFightersRemainderTests
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>
         new() { Method = method, Args = args, Session = session };
 
-    private static string UserMessage(PyValue payload) => new MachoError(MachoErrorType.WrappedException, payload).UserErrorMessage;
+    /// <summary>The sentence of a refusal, which goes to the client as its small notice (a sentence as the key would be a full-screen error).</summary>
+    private static string UserMessage(PyValue payload)
+    {
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(payload).Header).Items[1]).Items;
+        Assert.Equal("CustomNotify", Assert.IsType<PyStr>(arguments[0]).Value);
+        return Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries).Value).Value;
+    }
 
     private static SpaceFighters Host(FakeSim sim, Rig rig, TimeProvider? timeProvider = null) =>
         new(sim, rig.Ships, rig.Statics, _ => SolarSystem, timeProvider: timeProvider);
@@ -404,7 +410,7 @@ public sealed class SpaceFightersRemainderTests
                 };
             };
             var refused = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(cancelAfterMove).AsTask());
-            Assert.Equal("That fighter is too far away to be scooped back into your ship.", refused.Error.UserErrorMessage);
+            Assert.Equal("That fighter is too far away to be scooped back into your ship.", UserMessage(refused.Error.Payload));
             var released = Assert.IsType<Item>(await rig.Items.GetAsync(fighterId));
             Assert.Equal((owner.CharacterId, (long)SolarSystem, CharacterShips.InSpaceFlag),
                 (released.OwnerId, released.LocationId, released.Flag));
@@ -699,12 +705,25 @@ public sealed class SpaceFightersRemainderTests
         var stopped = await fighters.CmdDeactivateAbilitySlotsAsync(Call("CmdDeactivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2)));
         Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(stopped).Entries).Value);
         session.RunAfterResponse();
-        var deactivated = Assert.Single(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
+        // the cycle runs to its end: a start asked for until then is no refusal, and the stop is told when the simulation tells it
+        var again = await fighters.CmdActivateAbilitySlotsAsync(Call("CmdActivateAbilitySlots", session, new PyList([new PyInt(squadron)]), new PyInt(2), new PyInt(Target)));
+        Assert.IsType<PyNone>(Assert.Single(Assert.IsType<PyDict>(again).Entries).Value);
+        Assert.DoesNotContain(Events.Of(session), e => e.Name == "OnFighterAbilitySlotDeactivated");
+        sim.Say(new SimModuleEnded(1UL << 62, squadron * 8 + 2, SimModuleEndReasons.Done));
+        var told = new List<Events.Event>();
+        await WaitAsync(() =>
+        {
+            told.AddRange(Events.Of(session));
+            return Task.FromResult(told.Any(e => e.Name == "OnFighterAbilitySlotDeactivated"));
+        });
+        var deactivated = Assert.Single(told, e => e.Name == "OnFighterAbilitySlotDeactivated");
         Assert.Equal(3, deactivated.Args.Length);
         Assert.Equal((squadron, 2L), (Events.Number(deactivated.Args[0]), Events.Number(deactivated.Args[1])));
         Assert.IsType<PyNone>(deactivated.Args[2]);
         var missiles = sim.Heard.OfType<SimActivate>().Select(activate => activate.Effect.Action).ToList();
         Assert.Equal(2, missiles.Count);
+        // the gun (slot 0) fires until it is stopped, the missiles (slot 2, with charges) once
+        Assert.Equal([1000, 1], sim.Heard.OfType<SimActivate>().Select(activate => activate.Effect.Repeat));
         foreach (var action in missiles)
         {
             var missile = Assert.IsType<SimAction.FighterMissile>(action);

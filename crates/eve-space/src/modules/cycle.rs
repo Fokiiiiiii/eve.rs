@@ -233,7 +233,10 @@ impl Scene {
         };
         if goes_on {
             // a launcher is not told again each cycle: the recording of the reference's launcher has the effect told on at its start and off at its end, with the rounds between
-            if next.effect.turret.as_ref().is_none_or(|turret| turret.missile.is_none()) {
+            // a shot that destroyed its target has already ended the effect: told on again after that, the client's module would never stop
+            if next.effect.turret.as_ref().is_none_or(|turret| turret.missile.is_none())
+                && self.running_mut(session, next.effect.module_id).is_some()
+            {
                 out.push(Self::effect_told(session, owner, ship_id, &next, at, true, at, None));
             }
         } else if !self.park_for_reload(session, next.effect.module_id)
@@ -345,6 +348,8 @@ impl Scene {
         {
             // a work target (a rock, a wreck) is there while the pilot holds its lock
             self.work_target_ok(session, effect)
+        } else if matches!(effect.action, Some(Action::Missile { .. } | Action::Kamikaze { .. })) {
+            self.target_in_scene(effect.target_id)
         } else {
             true
         }

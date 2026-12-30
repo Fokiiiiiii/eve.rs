@@ -65,6 +65,11 @@ public static class MachoErrors
     /// <summary>A <c>UserError</c> the client shows as the message <paramref name="message"/>, with substitution values.</summary>
     public static PyValue UserErrorPayload(string message, IReadOnlyList<KeyValuePair<PyValue, PyValue>>? values = null)
     {
+        // the client shows a key it has no text for as a full-screen error: a sentence goes as its small notice
+        if (message.Contains(' '))
+        {
+            return UserErrorPayload("CustomNotify", [Entry("notify", new PyStr(message))]);
+        }
         var entries = values ?? [];
         return new PyObjectEx(
             ObjectExKind.Ex1,

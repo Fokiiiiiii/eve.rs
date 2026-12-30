@@ -380,6 +380,12 @@ impl Scene {
     }
 
     pub(crate) fn locked_by(&self, session: SessionId) -> Vec<i64> {
+        // a squadron locks nothing itself: its abilities act on what its controller has locked
+        if self.is_fighter(session)
+            && let Some(controller) = self.controller_of_drone(session).filter(|&id| id != 0)
+        {
+            return self.locked_by(controller);
+        }
         self.pilots
             .get(&session)
             .map(|pilot| pilot.targeting.targets())

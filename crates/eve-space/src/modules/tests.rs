@@ -1041,7 +1041,7 @@ fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
         duration_ms: 5_000.0,
         capacitor_need: 0.0,
         fallback_capacitor_need: 0.0,
-        repeat: 2,
+        repeat: 3,
         target_id: ship_id,
         turret: None,
         action: Some(Action::Charged {
@@ -1077,8 +1077,13 @@ fn a_power_booster_transfers_to_its_own_ship_and_spends_one_charge_per_cycle() {
         "{:?}",
         labels(&second)
     );
-    assert!(!scene.pilots[&A].modules.running.iter().any(|run| run.effect.module_id == MODULE));
     assert!(scene.pilots[&A].modules.capacitor.as_ref().unwrap().charge_at(later) > 0.0);
+    // the last charge has its whole cycle too, and the module stops as that ends
+    assert!(scene.pilots[&A].modules.running.iter().any(|run| run.effect.module_id == MODULE));
+    let (last, _) = poll_until(&mut scene, later, 5.1);
+    assert!(last.iter().any(|event| matches!(event, Out::ModuleEnded { module_id: MODULE, reason: 4, .. })));
+    assert!(!last.iter().any(|event| matches!(event, Out::ChargeSpent { .. })));
+    assert!(!scene.pilots[&A].modules.running.iter().any(|run| run.effect.module_id == MODULE));
 }
 
 #[test]

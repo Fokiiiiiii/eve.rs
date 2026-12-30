@@ -127,7 +127,7 @@ public sealed class HackingCompositionTests : IAsyncLifetime
         denied.Set("role", new PyLong(0));
         denied.Set("accountRole", new PyLong(GameMasterRoles.Qa));
         var error = await Assert.ThrowsAsync<MachoWrappedException>(async () => await hacking.CallAsync(PracticeCall(denied)));
-        Assert.Equal("Activate an analyzer to hack a container. Standalone practice boards require the QA role.", error.Error.UserErrorMessage);
+        Assert.Equal("CustomNotify", error.Error.UserErrorMessage);
         Assert.Empty(deniedSink.Packets);
 
         var sink = new Sink();

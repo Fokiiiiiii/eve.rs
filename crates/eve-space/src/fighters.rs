@@ -6,6 +6,7 @@
 //! `CmdAbandonFighter`). A squadron that lands is reported as [`Out::FighterLanded`] and one that is let go as [`Out::FighterReleased`]; the host moves the
 //! item in each case. Abilities and damage are not in this module: a squadron is refused what it cannot do, with its reason.
 use crate::drones::{DEPARTING, DroneFlight, DroneWorkProfile, FIGHTER_RECOVERY_DISTANCE, Task};
+use crate::modules::Action;
 use crate::payload;
 use crate::scene::{Out, Scene, SessionId};
 use crate::ship::{CompanionKind, Course, ShipSpec, Squadron};
@@ -190,7 +191,18 @@ impl Scene {
         if size == squadron.told_size || size == 0 {
             return Vec::new();
         }
+        let share = f64::from(size) / f64::from(squadron.told_size);
         squadron.told_size = size;
+        // an attack that runs on is dealt by the members that are left
+        for run in &mut pilot.modules.running {
+            if let Some(Action::Missile { damage, .. } | Action::Kamikaze { damage, .. }) =
+                run.effect.action.as_mut()
+            {
+                for amount in damage {
+                    *amount *= share;
+                }
+            }
+        }
         let stamp = self.next_stamp(now);
         let change = crate::payload::ship_slim_item_change(stamp, &self.pilots[&session].ship);
         let mut out = self.tell_all(session, vec![change]);
@@ -266,12 +278,12 @@ impl Scene {
                         ai.task = Task::Bay;
                         ai.follow = None;
                     }
+                    // an ability that ran on would chase its target again
+                    out.extend(self.stop_all_modules(session, now));
                     out.extend(self.go_home(session, DEPARTING, now));
                 }
                 FighterOrder::Abandon => {
-                    if self.controlled_structure_id(controller).is_some() {
-                        out.extend(self.stop_all_modules(session, now));
-                    }
+                    out.extend(self.stop_all_modules(session, now));
                     out.extend(self.abandon(session, now));
                 }
 

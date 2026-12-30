@@ -1528,6 +1528,30 @@ fn a_weapon_stops_at_the_end_of_the_cycle_when_its_target_is_gone() {
     assert!(scene.locked_by(npc).is_empty());
 }
 
+#[test]
+fn a_gun_whose_later_shot_destroys_its_target_is_told_off_last() {
+    let (mut scene, npc, now) = duel();
+    scene.activate(npc, charged_gun(10), now);
+    let vitals = crate::health::Vitals { structure_hp: 1.0, ..Default::default() };
+    scene.pilots.get_mut(&PLAYER).unwrap().ship.health =
+        crate::health::Health::new(vitals, 0.0, crate::health::Condition::FULL, now);
+    let mut told = Vec::new();
+    for step in 1..=12 {
+        told.extend(scene.poll(now + step * SECOND / 4));
+    }
+    assert!(told.iter().any(|out| matches!(out, Out::Destroyed { .. })), "{told:?}");
+    let started: Vec<_> = told
+        .iter()
+        .filter_map(|out| match out {
+            Out::Notify { session, name: "OnGodmaShipEffect", args, .. } if *session == npc => {
+                Some(args[3].clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, [int(0)], "{told:?}");
+}
+
 // ---- launchers in a scene ----
 
 /// A launcher of rockets: what a pilot fits to fire scourge rockets, with the speed, the flight time and the explosion radius of the missile that suit the test.

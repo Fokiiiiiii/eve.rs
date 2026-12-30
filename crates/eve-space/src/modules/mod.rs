@@ -346,7 +346,7 @@ impl Action {
     fn ends_its_cycle(&self) -> bool {
         match self {
             Self::Charged { action, .. } => action.ends_its_cycle(),
-            Self::Repair { when, .. } | Self::Remote { when, .. } => *when == Applies::CycleEnd,
+            Self::Repair { .. } | Self::Remote { .. } => true,
             _ => self.is_work(),
         }
     }

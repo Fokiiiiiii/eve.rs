@@ -804,6 +804,74 @@ fn a_missile_within_reach_hits_its_target_scaled_by_the_application_factor() {
 }
 
 #[test]
+fn a_repeating_attack_hits_each_cycle_with_the_members_left_until_the_recall_or_the_targets_end() {
+    let blast = Blast {
+        explosion_radius: 1.0,
+        explosion_velocity: 1.0,
+        reduction_factor: 1.0,
+        reduction_sensitivity: 5.5,
+    };
+    let attack = |damage| Effect { repeat: 1_000, ..missiles(RAT_SHIP, 5_000.0, blast, damage) };
+    let (mut scene, squadron, _) = launched();
+    rat_at(&mut scene, 3_000.0);
+    scene.activate(squadron, attack(6.0), LATER + SECOND);
+    let told = poll_all(&mut scene, LATER + SECOND, 20);
+    let hits = told
+        .iter()
+        .filter(|out| matches!(out, Out::Notify { session: PLAYER, name: "OnDamageMessage", .. }))
+        .count();
+    assert!(hits >= 3, "one hit in each cycle of six seconds: {hits}");
+
+    // half of a raw hit lands on the hull: two members' points take one member
+    let (_, whole) = scene.pilots[&squadron].ship.health.points_left(LATER + 22 * SECOND);
+    let (told, _) = scene.damage(SQUADRON_SHIP, [whole / 2.0, 0.0, 0.0, 0.0], LATER + 22 * SECOND);
+    let size = told
+        .iter()
+        .find_map(|out| match out {
+            Out::FighterSize { size, .. } => Some(*size),
+            _ => None,
+        })
+        .expect("a member is lost");
+    let Some(Action::Missile { damage, .. }) = &scene.pilots[&squadron].modules.running[0].effect.action
+    else {
+        panic!("the attack runs on");
+    };
+    assert!((damage[0] - f64::from(size)).abs() < 1e-9, "{damage:?} of {size} members");
+
+    let order = scene.fighter_order(PLAYER, &[SQUADRON_SHIP], FighterOrder::Recall, LATER + 23 * SECOND);
+    assert!(order.iter().any(|out| matches!(out, Out::ModuleEnded { .. })), "{order:?}");
+    assert!(scene.pilots[&squadron].modules.running.is_empty());
+
+    let (mut scene, squadron, _) = launched();
+    rat_at(&mut scene, 3_000.0);
+    scene.activate(squadron, attack(1.0e9), LATER + SECOND);
+    poll_all(&mut scene, LATER + SECOND, 8);
+    assert!(scene.session_of(RAT_SHIP).is_none());
+    assert!(scene.pilots[&squadron].modules.running.is_empty(), "nothing is left to attack");
+}
+
+#[test]
+fn a_projected_ability_acts_on_what_the_controller_has_locked() {
+    use crate::modules::{Applies, Reach, Remote};
+    let (mut scene, squadron, _) = launched();
+    rat_at(&mut scene, 1_000.0);
+    let mut effect = kamikaze(RAT_SHIP, 0.0, 0.0);
+    effect.action = Some(Action::Remote {
+        what: Remote::Web { percent: -50.0 },
+        reach: Reach { optimal: 10_000.0, falloff: 0.0 },
+        when: Applies::CycleStart,
+        jam: "webify".to_string(),
+    });
+    let refused = scene.activate(squadron, effect.clone(), LATER);
+    assert!(refused.iter().any(|out| matches!(out, Out::Refused { reason: "TARGET_NOT_LOCKED", .. })));
+    scene.target_order(PLAYER, crate::targeting::Order::Lock(RAT_SHIP), LATER);
+    let at = LATER + 15 * SECOND;
+    scene.poll(at);
+    let told = scene.activate(squadron, effect, at);
+    assert!(told.iter().any(|out| matches!(out, Out::Accepted { command: 17, .. })), "{told:?}");
+}
+
+#[test]
 fn a_missile_is_not_fired_beyond_its_reach_and_the_squadron_closes_in_first() {
     let (mut scene, squadron, _) = launched();
     rat_at(&mut scene, 30_000.0);

@@ -412,7 +412,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         var now = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         if (state.Begin(now, entry.Charges) is { } refused)
         {
-            return Describe(refused);
+            if (refused != "ALREADY_ACTIVE")
+                return Describe(refused);
+            // it does what was asked already: the client, which waits for the notice, is told so again
+            session.AfterResponse(() => NotifyAbilityStarted(squadron, slot, state));
+            return null;
         }
         var members = _sizes.GetValueOrDefault(fighterId, 1);
         var (effect, reason) = FighterAbilityEffects.Build(FighterAbilityEffects.EffectNameOf(ability.EffectFamily), type, _statics,
@@ -422,6 +426,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             state.Cancel();
             return Describe(reason ?? UnsupportedEffectCode);
         }
+        // the client's count (GetEffectRepeatCountForAbility): an ability with charges or a cooldown runs once, any other until it is stopped
+        effect = effect with { Repeat = entry.Charges is null && entry.CooldownSeconds is null ? 1000 : 1 };
         CommandReply reply;
         try
         {
@@ -444,10 +450,7 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         if (!await _ships.SetSquadronSlotAsync(squadron.OwnerId, squadron.FighterId, slot,
             new FighterSlotState(saved.Charges, saved.CooldownUntilMs, saved.NextChargeMs)).ConfigureAwait(false))
             throw new InvalidOperationException();
-        var pilot = squadron.Pilot;
-        session.AfterResponse(() => pilot.SendNotification("OnFighterAbilitySlotActivated", "clientID",
-            InventoryWire.Id(fighterId), new PyInt(slot), state.ChargesLeftValue is { } left ? new PyInt(left) : PyNone.Instance,
-            FileTimeOf(now), new PyInt((int)Math.Max(1, effect.DurationMs)), state.CooldownNotice(FileTimeOf)));
+        session.AfterResponse(() => NotifyAbilityStarted(squadron, slot, state));
         return null;
     }
 
@@ -482,7 +485,8 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         }
         if (!_slots.TryGetValue((fighterId, slot), out var state) || !state.IsActive)
         {
-            return "That ability is not running.";
+            session.AfterResponse(() => NotifyAbilityStopped(squadron, slot));
+            return null;
         }
         CommandReply reply;
         try
@@ -494,13 +498,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
             _log?.Invoke($"fighters: {error.Message}");
             return NoSimulationText;
         }
+        // an accepted stop ends with the cycle, and the pilot is told then (OnAbilityEnded); one the simulation does not run is over already
         if (!reply.Accepted)
-        {
-            return Describe(reply.Reason ?? UnsupportedEffectCode);
-        }
-        // the ability ends at the end of its cycle in the simulation: the pilot is told it stopped (the notice of the reference, queued after the answer)
-        session.AfterResponse(() => NotifyAbilityStopped(squadron, slot));
-        state.Stop();
+            OnAbilityEnded(fighterId, slot);
         return null;
     }
 
@@ -515,6 +515,11 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         Later(() => NotifyAbilityStopped(squadron, slot));
     }
 
+    private static void NotifyAbilityStarted(Launched squadron, int slot, AbilitySlot state) =>
+        squadron.Pilot.SendNotification("OnFighterAbilitySlotActivated", "clientID", InventoryWire.Id(squadron.FighterId), new PyInt(slot),
+            state.ChargesLeftValue is { } left ? new PyInt(left) : PyNone.Instance, FileTimeOf(state.Run.Since),
+            new PyInt((int)Math.Max(1, state.Run.DurationMs)), state.CooldownNotice(FileTimeOf));
+
     private static void NotifyAbilityStopped(Launched squadron, int slot) =>
         squadron.Pilot.SendNotification("OnFighterAbilitySlotDeactivated", "clientID", InventoryWire.Id(squadron.FighterId), new PyInt(slot), PyNone.Instance);
 
@@ -525,15 +530,15 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         FighterAbilityEffects.NoBomb => "That fighter has no bomb to launch.",
         ModuleRestrictions.CantInHighSecSpace => "That ability cannot be used in high security space.",
         ModuleRestrictions.CantInEmpireSpace => "That ability cannot be used in low security space.",
-        "ALREADY_ACTIVE" => "That ability is already running.",
         "NO_COOLDOWN" => "That ability has no cooldown to jump on.",
         "TARGET_REQUIRED" => "That ability needs a target.",
         "MJD_COOLDOWN" => "That ability is still cooling down.",
         "NO_CHARGES" => "That ability has no charges left.",
         "COOLING_DOWN" => "That ability is still cooling down.",
-        "NOT_ACTIVE" => "That ability is not running.",
-        "UNSUPPORTED_EFFECT" => "That ability is not in the simulation yet (ADR 0015).",
-        _ => reason,
+        "TARGET_NOT_FOUND" => "That target is no longer there.",
+        "TARGET_NOT_LOCKED" => "That ability needs a locked target.",
+        "TARGET_OUT_OF_RANGE" => "That target is out of the fighters' range.",
+        _ => "The fighters cannot use that ability now.",
     };
 
     private const string UnsupportedEffectCode = "UNSUPPORTED_EFFECT";
@@ -573,6 +578,9 @@ public sealed class SpaceFighters : ISpaceFighters, IDisposable
         private long _scheduledMs;
 
         public bool IsActive { get { lock (_lock) { return _active; } } }
+
+        /// <summary>When the slot last started (Unix milliseconds) and how long a cycle of it takes.</summary>
+        public (long Since, double DurationMs) Run { get { lock (_lock) { return (_activeSince, _duration); } } }
 
         /// <summary>The charges left, or null for a slot without charges.</summary>
         public int? ChargesLeftValue { get { lock (_lock) { return _charges; } } }

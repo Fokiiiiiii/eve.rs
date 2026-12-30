@@ -16,7 +16,13 @@ public sealed class SpaceFightersTests
     private static ServiceCall Call(string method, ClientSession session, params PyValue[] args) =>
         new() { Method = method, Args = args, Session = session };
 
-    private static string UserMessage(PyValue payload) => new MachoError(MachoErrorType.WrappedException, payload).UserErrorMessage;
+    /// <summary>The sentence of a refusal, which goes to the client as its small notice (a sentence as the key would be a full-screen error).</summary>
+    private static string UserMessage(PyValue payload)
+    {
+        var arguments = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(Assert.IsType<PyObjectEx>(payload).Header).Items[1]).Items;
+        Assert.Equal("CustomNotify", Assert.IsType<PyStr>(arguments[0]).Value);
+        return Assert.IsType<PyStr>(Assert.Single(Assert.IsType<PyDict>(arguments[1]).Entries).Value).Value;
+    }
 
     [PgFact]
     public async Task A_ship_with_no_squadrons_answers_empty_tubes_space_and_states()
@@ -44,7 +50,7 @@ public sealed class SpaceFightersTests
 
         var load = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             fighters.LoadFightersToTubeAsync(Call("LoadFightersToTube", session, new PyInt(NoSquadron), new PyInt(159))).AsTask());
-        Assert.Equal("That squadron is not in your ship's fighter bay.", load.Error.UserErrorMessage);
+        Assert.Equal("That squadron is not in your ship's fighter bay.", UserMessage(load.Error.Payload));
 
         var launch = Assert.IsType<PyDict>(await fighters.LaunchFightersFromTubesAsync(Call("LaunchFightersFromTubes", session, new PyList([new PyInt(159)]))));
         Assert.Equal("That launch tube is empty.", UserMessage(Assert.Single(launch.Entries).Value));
@@ -73,11 +79,11 @@ public sealed class SpaceFightersTests
 
         var abandon = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             fighters.CmdAbandonFighterAsync(Call("CmdAbandonFighter", session, new PyInt(NoSquadron))).AsTask());
-        Assert.Equal("That fighter is not in space.", abandon.Error.UserErrorMessage);
+        Assert.Equal("That fighter is not in space.", UserMessage(abandon.Error.Payload));
 
         var movement = await Assert.ThrowsAsync<MachoWrappedException>(() =>
             fighters.ExecuteMovementCommandOnFightersAsync(Call("ExecuteMovementCommandOnFighters", session, ids, new PyStr("STOP"))).AsTask());
-        Assert.Equal("None of the selected fighters is in space.", movement.Error.UserErrorMessage);
+        Assert.Equal("None of the selected fighters is in space.", UserMessage(movement.Error.Payload));
     }
 
     [Fact]
@@ -93,7 +99,7 @@ public sealed class SpaceFightersTests
         {
             var result = await Assert.ThrowsAsync<MachoWrappedException>(() => service.CallAsync(Call(
                 "CmdScoopAbandonedFighterFromSpace", session, new PyInt(NoSquadron), new PyInt(flag))).AsTask());
-            Assert.Equal("That fighter is not in space.", result.Error.UserErrorMessage);
+            Assert.Equal("That fighter is not in space.", UserMessage(result.Error.Payload));
         }
 
         var answer = await service.CallAsync(Call("CmdScoopAbandonedFighterFromSpace", session,

@@ -495,25 +495,33 @@ impl Scene {
         for observer in viewers {
             let mut gone = Vec::new();
             let point = points[&observer];
-            let moved = look_at_all
-                || previous.get(&observer).is_none_or(|old| point.changed_for_ships(*old));
-            let candidates =
-                if filter_moving && moved && !point.warping() && previous.contains_key(&observer) && !look_at_all {
-                    let warping_subjects = warping_subjects.get_or_insert_with(|| {
-                        if warping {
-                            order.iter().copied().filter(|subject| points[subject].warping()).collect()
-                        } else {
-                            Vec::new()
-                        }
-                    });
-                    self.moving_subjects(observer, point, warping_subjects, order.len())
-                } else {
-                    None
-                };
-            let seen = self.pilots.get(&observer).map(|pilot| &pilot.sees).or_else(|| {
-                self.controlled_structures.get(&observer).map(|view| &view.sees)
-            });
-            for subject in if moved { candidates.as_deref().unwrap_or(order) } else { &changes[&point.grid()] } {
+            let moved =
+                look_at_all || previous.get(&observer).is_none_or(|old| point.changed_for_ships(*old));
+            let candidates = if filter_moving
+                && moved
+                && !point.warping()
+                && previous.contains_key(&observer)
+                && !look_at_all
+            {
+                let warping_subjects = warping_subjects.get_or_insert_with(|| {
+                    if warping {
+                        order.iter().copied().filter(|subject| points[subject].warping()).collect()
+                    } else {
+                        Vec::new()
+                    }
+                });
+                self.moving_subjects(observer, point, warping_subjects, order.len())
+            } else {
+                None
+            };
+            let seen = self
+                .pilots
+                .get(&observer)
+                .map(|pilot| &pilot.sees)
+                .or_else(|| self.controlled_structures.get(&observer).map(|view| &view.sees));
+            for subject in
+                if moved { candidates.as_deref().unwrap_or(order) } else { &changes[&point.grid()] }
+            {
                 if *subject == observer {
                     continue;
                 }

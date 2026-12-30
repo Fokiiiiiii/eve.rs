@@ -689,10 +689,18 @@ mod tests {
             bodies: Vec::new(),
         };
         for kind in [
-            BodyKind::Planet, BodyKind::Moon, BodyKind::Belt, BodyKind::Star,
-            BodyKind::Station, BodyKind::Stargate, BodyKind::Structure,
-            BodyKind::Wormhole, BodyKind::MoonChunk, BodyKind::TournamentBeacon,
-            BodyKind::AbyssalConduit, BodyKind::AbyssalEnvironment,
+            BodyKind::Planet,
+            BodyKind::Moon,
+            BodyKind::Belt,
+            BodyKind::Star,
+            BodyKind::Station,
+            BodyKind::Stargate,
+            BodyKind::Structure,
+            BodyKind::Wormhole,
+            BodyKind::MoonChunk,
+            BodyKind::TournamentBeacon,
+            BodyKind::AbyssalConduit,
+            BodyKind::AbyssalEnvironment,
         ] {
             for detail in [
                 Detail::None,
@@ -752,8 +760,10 @@ mod tests {
                 Descriptor::new(row.descriptor.header.clone(), row.descriptor.columns.clone()),
                 row.values.clone(),
             )));
-            assert_eq!(eve_marshal::encode(&Value::PackedRow(row.clone())).unwrap(),
-                       eve_marshal::encode(&independent).unwrap());
+            assert_eq!(
+                eve_marshal::encode(&Value::PackedRow(row.clone())).unwrap(),
+                eve_marshal::encode(&independent).unwrap()
+            );
         }
     }
 

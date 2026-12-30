@@ -785,9 +785,28 @@ mod tests {
     #[test]
     fn substreams_share_one_element_and_allocation_budget() {
         let input = Bytes::from_static(&[
-            MARSHAL_HEADER, 0, 0, 0, 0, op::TWO_TUPLE,
-            op::SUB_STREAM, 6, MARSHAL_HEADER, 0, 0, 0, 0, op::NONE,
-            op::SUB_STREAM, 6, MARSHAL_HEADER, 0, 0, 0, 0, op::NONE,
+            MARSHAL_HEADER,
+            0,
+            0,
+            0,
+            0,
+            op::TWO_TUPLE,
+            op::SUB_STREAM,
+            6,
+            MARSHAL_HEADER,
+            0,
+            0,
+            0,
+            0,
+            op::NONE,
+            op::SUB_STREAM,
+            6,
+            MARSHAL_HEADER,
+            0,
+            0,
+            0,
+            0,
+            op::NONE,
         ]);
         assert!(decode_exact_bytes(&input).is_ok());
 

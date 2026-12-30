@@ -103,7 +103,8 @@ pub fn station(
     let operation = operation.filter(|operation| !operation.is_empty());
     let moon_len = moon_index.map_or(0, |index| " - Moon ".len() + decimal_len(index));
     let operation_len = operation.map_or(0, |operation| 1 + operation.len());
-    let mut text = planet_prefix(system, celestial_index, moon_len + " - ".len() + owner.len() + operation_len);
+    let mut text =
+        planet_prefix(system, celestial_index, moon_len + " - ".len() + owner.len() + operation_len);
     if let Some(index) = moon_index {
         write!(&mut text, " - Moon {index}").expect("writing to String cannot fail");
     }

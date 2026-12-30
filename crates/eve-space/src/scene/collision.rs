@@ -115,7 +115,8 @@ impl Scene {
             let mut collided = BTreeSet::new();
             for left_index in 0..ships.len() {
                 // Each successful bump refits its affected leaves before the next row.
-                let bounds = if REUSE_BOUNDS { index.leaf_bounds(left_index) } else { sphere(ships[left_index].2) };
+                let bounds =
+                    if REUSE_BOUNDS { index.leaf_bounds(left_index) } else { sphere(ships[left_index].2) };
                 index.candidates(bounds, left_index + 1, &mut hits);
                 let mut pairs = Candidates::new(&hits);
                 while let Some(right_index) = pairs.next() {
@@ -657,7 +658,9 @@ mod tests {
             let mut hull = spec();
             hull.ship_id += i as i64;
             hull.character_id += i as i64;
-            scene.enter_in_space(i as u64 + 1, hull, [5_000.0 * i as f64, 0.0, 0.0], [1.0, 0.0, 0.0], NOON).unwrap();
+            scene
+                .enter_in_space(i as u64 + 1, hull, [5_000.0 * i as f64, 0.0, 0.0], [1.0, 0.0, 0.0], NOON)
+                .unwrap();
             if bound {
                 scene.bind(i as u64 + 1, NOON);
             }
@@ -697,8 +700,16 @@ mod tests {
                 assert_ne!(ship.position.x, 1_000_500.0);
                 let ship_id = id(ship.spec.ship_id);
                 let actions = vec![
-                    payload::action(stamp, "SetBallPosition", with_id(&ship_id, vector(ship.position.x, ship.position.y, ship.position.z))),
-                    payload::action(stamp, "SetBallVelocity", with_id(&ship_id, vector(ship.velocity.x, ship.velocity.y, ship.velocity.z))),
+                    payload::action(
+                        stamp,
+                        "SetBallPosition",
+                        with_id(&ship_id, vector(ship.position.x, ship.position.y, ship.position.z)),
+                    ),
+                    payload::action(
+                        stamp,
+                        "SetBallVelocity",
+                        with_id(&ship_id, vector(ship.velocity.x, ship.velocity.y, ship.velocity.z)),
+                    ),
                     payload::action(stamp, "SetSpeedFraction", [ship_id.clone(), real(0.0)]),
                     payload::action(stamp, "Stop", [ship_id]),
                 ];
@@ -706,15 +717,19 @@ mod tests {
                 let expected = scene.tell_split(1, own, actions);
                 assert_eq!(scene.backlog, expected);
                 let recipients: Vec<_> = scene.backlog.iter().map(Out::session).collect();
-                assert_eq!(recipients, match (bound, watched) {
-                    (true, true) => vec![1, 2, 4],
-                    (true, false) => vec![1],
-                    (false, true) => vec![2, 4],
-                    (false, false) => vec![],
-                });
+                assert_eq!(
+                    recipients,
+                    match (bound, watched) {
+                        (true, true) => vec![1, 2, 4],
+                        (true, false) => vec![1],
+                        (false, true) => vec![2, 4],
+                        (false, false) => vec![],
+                    }
+                );
                 assert_eq!(scene.next_stamp, if recipients.is_empty() { prior_stamp } else { stamp });
                 for (actual, expected) in scene.backlog.iter().zip(expected.iter()) {
-                    let (Out::Notify { args: a, .. }, Out::Notify { args: b, .. }) = (actual, expected) else {
+                    let (Out::Notify { args: a, .. }, Out::Notify { args: b, .. }) = (actual, expected)
+                    else {
                         panic!("expected only collision notifications");
                     };
                     assert_eq!(a.clone().into_bytes(), b.clone().into_bytes());
@@ -790,8 +805,11 @@ mod tests {
                             scene.resolve_collisions_with_active::<true>(NOON, explicit, None);
                         }
                     }
-                    if compact { candidate_times.push(start.elapsed()); }
-                    else { baseline_times.push(start.elapsed()); }
+                    if compact {
+                        candidate_times.push(start.elapsed());
+                    } else {
+                        baseline_times.push(start.elapsed());
+                    }
                 };
                 if round % 2 == 0 {
                     measure(&mut baseline, false);
@@ -803,7 +821,11 @@ mod tests {
                 assert_same(&candidate, &baseline);
             }
             let sum = |values: Vec<Duration>| values.into_iter().sum::<Duration>();
-            eprintln!("Full collision scope {count} pilots: compact {:?}, explicit {:?}", sum(candidate_times), sum(baseline_times));
+            eprintln!(
+                "Full collision scope {count} pilots: compact {:?}, explicit {:?}",
+                sum(candidate_times),
+                sum(baseline_times)
+            );
         }
     }
 
@@ -840,24 +862,37 @@ mod tests {
         for count in [1, 16, 64, 128, 512] {
             // A stationary unbound fleet still exercises every broad-phase query;
             // avoid quadratic bind payload setup in the measurement fixture.
-            let (mut candidate, mut baseline) = (make_scene_with_binding(count, false), make_scene_with_binding(count, false));
+            let (mut candidate, mut baseline) =
+                (make_scene_with_binding(count, false), make_scene_with_binding(count, false));
             let (mut candidate_time, mut baseline_time) = (Duration::ZERO, Duration::ZERO);
             for round in 0..6 {
                 let mut measure = |scene: &mut Scene, compact: bool| {
                     let start = Instant::now();
                     for _ in 0..100 {
-                        if compact { scene.resolve_collisions(NOON, None, None); }
-                        else { scene.resolve_collisions_with_active::<false>(NOON, ActiveShips::new(None), None); }
+                        if compact {
+                            scene.resolve_collisions(NOON, None, None);
+                        } else {
+                            scene.resolve_collisions_with_active::<false>(NOON, ActiveShips::new(None), None);
+                        }
                     }
-                    if compact { candidate_time += start.elapsed(); }
-                    else { baseline_time += start.elapsed(); }
+                    if compact {
+                        candidate_time += start.elapsed();
+                    } else {
+                        baseline_time += start.elapsed();
+                    }
                 };
-                if round % 2 == 0 { measure(&mut baseline, false); measure(&mut candidate, true); }
-                else { measure(&mut candidate, true); measure(&mut baseline, false); }
+                if round % 2 == 0 {
+                    measure(&mut baseline, false);
+                    measure(&mut candidate, true);
+                } else {
+                    measure(&mut candidate, true);
+                    measure(&mut baseline, false);
+                }
                 assert_same(&candidate, &baseline);
             }
-            eprintln!("Refitted bounds {count} pilots: cached {candidate_time:?}, recomputed {baseline_time:?}");
+            eprintln!(
+                "Refitted bounds {count} pilots: cached {candidate_time:?}, recomputed {baseline_time:?}"
+            );
         }
     }
-
 }

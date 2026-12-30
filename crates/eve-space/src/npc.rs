@@ -187,9 +187,7 @@ impl Scene {
         let in_zone = crate::pochven_population::is_zone(self.system().id);
         let owners =
             crate::pochven_population::owners_for(name, i64::from(ship.spec.corporation_id), in_zone);
-        self.brains
-            .get_or_insert_with(Box::default)
-            .give(session, &ship, system_id, behavior, group, owners)
+        self.brains.get_or_insert_with(Box::default).give(session, &ship, system_id, behavior, group, owners)
     }
 
     pub(crate) fn insert_npc(

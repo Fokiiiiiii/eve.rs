@@ -261,9 +261,8 @@ impl World {
             }
         })?;
         drop(group_names);
-        let mut field_capital_size_by_type = CapitalSizes::from_type_ids(
-            types.keys().filter_map(|type_id| i32::try_from(*type_id).ok()),
-        );
+        let mut field_capital_size_by_type =
+            CapitalSizes::from_type_ids(types.keys().filter_map(|type_id| i32::try_from(*type_id).ok()));
         // Filter on the integer token's digits only; the JSON check below verifies the field and value.
         let mut profiles = SimulationProfiles::default();
         let effects = crate::npc::electronic::bindings(&sde)?;
@@ -323,9 +322,7 @@ impl World {
                                 && f(attribute, "value").is_some_and(|value| value > 0.0)
                         })
                     });
-                if is_capital_size
-                    && let Ok(type_id) = i32::try_from(key)
-                {
+                if is_capital_size && let Ok(type_id) = i32::try_from(key) {
                     field_capital_size_by_type.mark_capital(type_id);
                 }
             },
@@ -498,7 +495,8 @@ impl WorldIndex {
             sde.scan(table, None, |key, record| {
                 let Some((system_id, info)) = self.system_of(record) else { return };
                 if kind == BodyKind::Planet {
-                    let children = ["moonIDs", "asteroidBeltIDs"].iter()
+                    let children = ["moonIDs", "asteroidBeltIDs"]
+                        .iter()
                         .filter_map(|field| record.get(*field).and_then(Value::as_array))
                         .fold(0usize, |count, ids| count.saturating_add(ids.len()));
                     let hint = child_hints.entry(system_id).or_default();
@@ -718,8 +716,11 @@ mod tests {
                     let mut row = serde_json::json!({"_key": id, "solarSystemID": populated});
                     if *table == "mapPlanets" {
                         // Deliberately incomplete/inaccurate hints: actual body tables still determine every row.
-                        row["moonIDs"] = if *id == 41 { serde_json::json!([100, 101, 102, 103, 104]) }
-                            else { serde_json::json!("not a list") };
+                        row["moonIDs"] = if *id == 41 {
+                            serde_json::json!([100, 101, 102, 103, 104])
+                        } else {
+                            serde_json::json!("not a list")
+                        };
                     }
                     format!("{row}\n")
                 })

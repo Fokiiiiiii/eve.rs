@@ -358,7 +358,8 @@ impl MonitorProximitySensors {
 
     fn is_valid_target(&self, t: &mut TaskCtx<'_, '_>, item_id: i64) -> bool {
         let Some(slim) = t.world().slim_item(item_id) else { return false };
-        if int_list_membership(t, "includedCategories", Some(slim.category_id)) == IntListMembership::NotListed
+        if int_list_membership(t, "includedCategories", Some(slim.category_id))
+            == IntListMembership::NotListed
         {
             return false;
         }
@@ -762,10 +763,9 @@ mod tests {
 
         let mut rig = rig_in_bubble(3);
         rig.world.add_ball(40, [0.0; 3], 1);
-        rig.world.sensors.push((
-            ProximitySensor { item_id: 5, bubble_id: 3, ball_ids_in_range: vec![40] },
-            vec![],
-        ));
+        rig.world
+            .sensors
+            .push((ProximitySensor { item_id: 5, bubble_id: 3, ball_ids_in_range: vec![40] }, vec![]));
         let attrs = Attrs::new()
             .with("objectListAddress", item("Objects"))
             .with("includedCategories", Value::List(vec![Value::Float(1.5), Value::from("ignored")]))

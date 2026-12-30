@@ -1040,7 +1040,10 @@ fn public_entry_receipt_retains_original_box_and_exact_replay_semantics() {
     };
     assert_eq!(
         sim.handle(request(0, original.clone()), NOON).unwrap(),
-        [Message::EnterPublicParticipantReply { request_id: 0, outcome: Err("BAD_PUBLIC_ENTRY".to_string()) }]
+        [Message::EnterPublicParticipantReply {
+            request_id: 0,
+            outcome: Err("BAD_PUBLIC_ENTRY".to_string())
+        }]
     );
     assert!(sim.public_enters.is_empty());
 
@@ -2679,9 +2682,8 @@ fn abyssal_static_scene_objects_materialize_idempotently_and_update_open_state()
     assert!(bound.iter().any(
         |message| matches!(message, Message::Notify { session_id: 7, name, .. } if name == "DoDestinyUpdate")
     ));
-    let entered = simulation
-        .handle(abyssal_enter(8, room, 8_100_000_306, [100.0, 200.0, 500.0]), NOON)
-        .unwrap();
+    let entered =
+        simulation.handle(abyssal_enter(8, room, 8_100_000_306, [100.0, 200.0, 500.0]), NOON).unwrap();
     assert!(entered.iter().any(|message| matches!(message, Message::EnterReply { outcome: Ok(()), .. })));
     simulation.handle(Message::Bind { session_id: 8 }, NOON).unwrap();
     let object = crate::link::AbyssalSceneObject {

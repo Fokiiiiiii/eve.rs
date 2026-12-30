@@ -289,7 +289,10 @@ fn waiting_range_callbacks_keep_order_and_storage_until_they_are_due() {
     with_world(&mut scene, LATER, |world, _| {
         let position = world.ball_position(PLAYER_SHIP).unwrap();
         let note = |ball, target, handler| RangeNotification {
-            ball, target, range: 0.0, observer: Observer { handler, ..WATCHER },
+            ball,
+            target,
+            range: 0.0,
+            observer: Observer { handler, ..WATCHER },
         };
         let far = [position[0] + 100_000.0, position[1], position[2]];
         let waiting_first = note(PLAYER_SHIP, NotifyTarget::Place(far), 1);
@@ -540,7 +543,11 @@ fn protection_keeps_only_active_ids_and_preserves_end_order_and_completion() {
             .values()
             .filter(|pilot| matches!(pilot.ship.spec.ship_id, PLAYER_SHIP | RAT_SHIP))
             .map(|pilot| {
-                vec![Value::Int(pilot.ship.spec.ship_id), Value::Bool(pilot.protected_until != 0), Value::None]
+                vec![
+                    Value::Int(pilot.ship.spec.ship_id),
+                    Value::Bool(pilot.protected_until != 0),
+                    Value::None,
+                ]
             })
             .collect();
         world.tell_what_happened(&mut brains.shared);

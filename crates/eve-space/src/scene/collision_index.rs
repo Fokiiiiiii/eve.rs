@@ -280,14 +280,21 @@ mod tests {
     #[test]
     fn tick_perf_bvh_staging_preserves_tree_and_query_order() {
         for count in [0, 1, 3, 16, 17, 64, 512] {
-            let bodies: Vec<_> = (0..count).map(|i| {
-                let x = ((i * 137) % 37) as f64 * 16.0;
-                let y = ((i * 61) % 13) as f64 * 16.0;
-                if i == 3 { Bounds::EMPTY }
-                else if i == 7 { Bounds::sphere(Vec3::new(f64::NAN, 0.0, 0.0), 10.0) }
-                else if i == 11 { Bounds::sphere(Vec3::new(-0.0, 0.0, 0.0), 10.0) }
-                else { Bounds::sphere(Vec3::new(x, y, 0.0), 10.0) }
-            }).collect();
+            let bodies: Vec<_> = (0..count)
+                .map(|i| {
+                    let x = ((i * 137) % 37) as f64 * 16.0;
+                    let y = ((i * 61) % 13) as f64 * 16.0;
+                    if i == 3 {
+                        Bounds::EMPTY
+                    } else if i == 7 {
+                        Bounds::sphere(Vec3::new(f64::NAN, 0.0, 0.0), 10.0)
+                    } else if i == 11 {
+                        Bounds::sphere(Vec3::new(-0.0, 0.0, 0.0), 10.0)
+                    } else {
+                        Bounds::sphere(Vec3::new(x, y, 0.0), 10.0)
+                    }
+                })
+                .collect();
             let mut expected = baseline(bodies.iter().copied());
             let mut actual = CollisionIndex::new(bodies.iter().copied());
             assert_same(&actual, &expected);
@@ -309,18 +316,29 @@ mod tests {
                 let mut measure = |compact: bool| {
                     let begin = Instant::now();
                     for _ in 0..20 {
-                        let index = if compact { CollisionIndex::new(black_box(&bodies).iter().copied()) }
-                        else { baseline(black_box(&bodies).iter().copied()) };
+                        let index = if compact {
+                            CollisionIndex::new(black_box(&bodies).iter().copied())
+                        } else {
+                            baseline(black_box(&bodies).iter().copied())
+                        };
                         for (i, body) in bodies.iter().copied().enumerate() {
                             index.candidates(body, i + 1, &mut actual_hits);
                             black_box(&actual_hits);
                         }
                     }
-                    if compact { actual_time += begin.elapsed(); }
-                    else { expected_time += begin.elapsed(); }
+                    if compact {
+                        actual_time += begin.elapsed();
+                    } else {
+                        expected_time += begin.elapsed();
+                    }
                 };
-                if round % 2 == 0 { measure(false); measure(true); }
-                else { measure(true); measure(false); }
+                if round % 2 == 0 {
+                    measure(false);
+                    measure(true);
+                } else {
+                    measure(true);
+                    measure(false);
+                }
             }
             eprintln!("BVH {count} bodies: staged {actual_time:?}, standalone {expected_time:?}");
         }

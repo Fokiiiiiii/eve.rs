@@ -131,7 +131,8 @@ impl Sde {
                 break;
             }
             line_number += 1;
-            let text = line.strip_suffix('\n').map_or(line.as_str(), |line| line.strip_suffix('\r').unwrap_or(line));
+            let text =
+                line.strip_suffix('\n').map_or(line.as_str(), |line| line.strip_suffix('\r').unwrap_or(line));
             if text.trim().is_empty() || !matches(text) {
                 continue;
             }
@@ -210,13 +211,18 @@ mod tests {
             "records",
             |line| line.contains("match") && (line.ends_with('\r') == line.contains("\"_key\":8")),
             |key, record| seen.push((key, record["name"].as_str().unwrap().len())),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(seen, [(9, big.len() + 5), (2, 5), (8, 5)]);
-        assert!(matches!(sde.scan("records", None, |_, _| {}),
-            Err(SdeError::Read(JsonlError::Json { line: 2, .. }))));
+        assert!(matches!(
+            sde.scan("records", None, |_, _| {}),
+            Err(SdeError::Read(JsonlError::Json { line: 2, .. }))
+        ));
         std::fs::write(&path, " \r\nignored\n{\"_key\":\"match\"}\n").unwrap();
-        assert!(matches!(sde.scan("records", Some("match"), |_, _| {}),
-            Err(SdeError::Read(JsonlError::MissingKey { line: 3 }))));
+        assert!(matches!(
+            sde.scan("records", Some("match"), |_, _| {}),
+            Err(SdeError::Read(JsonlError::MissingKey { line: 3 }))
+        ));
         std::fs::write(&path, b"ignored\n\xff\n").unwrap();
         assert!(matches!(sde.scan("records", Some("match"), |_, _| {}),
             Err(SdeError::Read(JsonlError::Io(error))) if error.kind() == std::io::ErrorKind::InvalidData));

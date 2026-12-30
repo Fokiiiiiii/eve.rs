@@ -1075,10 +1075,8 @@ impl PollLaps {
         if took < Self::SLOW {
             return;
         }
-        let phases: Vec<String> = self
-            .slow_phases()
-            .map(|(phase, lap)| format!("{phase} {:.2} s", lap.as_secs_f64()))
-            .collect();
+        let phases: Vec<String> =
+            self.slow_phases().map(|(phase, lap)| format!("{phase} {:.2} s", lap.as_secs_f64())).collect();
         eprintln!("eve-sim: a poll of {} took {:.1} s: {}", scene(), took.as_secs_f64(), phases.join(", "));
     }
 }
@@ -1091,10 +1089,18 @@ mod tests {
     #[test]
     fn tick_perf_poll_laps_preserve_slow_phase_order_and_threshold() {
         let expected = [
-            ("settle", 49), ("populate", 50), ("docking", 51), ("drone threats", 10),
-            ("brains", 125), ("targets", 0), ("modules", 230),
-            ("decloak, missiles and dots", 75), ("deployables", 49), ("drones", 51),
-            ("reconcile", 90), ("wrecks and tethers", 900),
+            ("settle", 49),
+            ("populate", 50),
+            ("docking", 51),
+            ("drone threats", 10),
+            ("brains", 125),
+            ("targets", 0),
+            ("modules", 230),
+            ("decloak, missiles and dots", 75),
+            ("deployables", 49),
+            ("drones", 51),
+            ("reconcile", 90),
+            ("wrecks and tethers", 900),
         ];
         let mut laps = PollLaps::start();
         let mut at = laps.started;
@@ -1104,9 +1110,13 @@ mod tests {
             laps.record(phase, at);
         }
         assert_eq!(laps.last, at);
-        assert_eq!(laps.slow_phases().collect::<Vec<_>>(), expected.into_iter()
-            .filter(|(_, milliseconds)| *milliseconds >= 50)
-            .map(|(label, milliseconds)| (label, Duration::from_millis(milliseconds)))
-            .collect::<Vec<_>>());
+        assert_eq!(
+            laps.slow_phases().collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .filter(|(_, milliseconds)| *milliseconds >= 50)
+                .map(|(label, milliseconds)| (label, Duration::from_millis(milliseconds)))
+                .collect::<Vec<_>>()
+        );
     }
 }

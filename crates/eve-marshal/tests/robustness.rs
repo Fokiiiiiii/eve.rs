@@ -247,7 +247,12 @@ fn the_encoder_is_bounded_too() {
 
 #[test]
 fn packet_prefix_capacity_does_not_change_frames_or_encoder_errors() {
-    let mut values = vec![Value::None, Value::Int(42), Value::Long(i64::MAX), Value::Tuple(vec![Value::None, Value::Int(0)])];
+    let mut values = vec![
+        Value::None,
+        Value::Int(42),
+        Value::Long(i64::MAX),
+        Value::Tuple(vec![Value::None, Value::Int(0)]),
+    ];
     values.extend([0, 1, 5, 6, 7, 8, 16, 254, 255, 4096].map(|len| Value::Buffer(vec![0x6d; len].into())));
     for value in values {
         let payload = encode(&value).unwrap();

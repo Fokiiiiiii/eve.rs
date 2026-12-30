@@ -1922,11 +1922,14 @@ pub(crate) mod tests {
         assert_eq!(shared.pending, [Delivery::Call { observer, args: vec![Value::Int(2)] }]);
         shared.now += 1;
         shared.fire_due_calls();
-        assert_eq!(shared.pending, [
-            Delivery::Call { observer, args: vec![Value::Int(2)] },
-            Delivery::Call { observer, args: vec![Value::Int(1)] },
-            Delivery::Call { observer, args: vec![Value::Int(3)] },
-        ]);
+        assert_eq!(
+            shared.pending,
+            [
+                Delivery::Call { observer, args: vec![Value::Int(2)] },
+                Delivery::Call { observer, args: vec![Value::Int(1)] },
+                Delivery::Call { observer, args: vec![Value::Int(3)] },
+            ]
+        );
         assert_eq!(shared.scheduled_call_count(), 0);
         assert_eq!(shared.earliest_possible_call_due, i64::MAX);
         shared.pending.clear();
@@ -1997,8 +2000,10 @@ pub(crate) mod tests {
         assert_eq!(shared.pending, [call(1)], "a self-sustaining cycle stops at the round limit");
 
         shared.pending.clear();
-        let payload = Value::List((0..512).map(|i| Value::from(format!("nested value {i}").as_str())).collect());
-        let message = Delivery::Call { observer: Observer { tree: 1, task: 1, handler: 2 }, args: vec![payload] };
+        let payload =
+            Value::List((0..512).map(|i| Value::from(format!("nested value {i}").as_str())).collect());
+        let message =
+            Delivery::Call { observer: Observer { tree: 1, task: 1, handler: 2 }, args: vec![payload] };
         shared.pending.extend([message.clone(), call(2)]);
         let mut seen = Vec::new();
         shared.deliver_pending_rounds(1, |shared, delivery| {
@@ -2180,7 +2185,9 @@ pub(crate) mod tests {
         assert!(t.value_at("invalid").is_none());
         assert_eq!(
             t.cx.core.fault.take(),
-            Some(BehaviorError::Authoring("attribute invalid of Leaf is not a blackboard address".to_string()))
+            Some(BehaviorError::Authoring(
+                "attribute invalid of Leaf is not a blackboard address".to_string()
+            ))
         );
         assert!(t.value_at("noScope").is_none());
         assert_eq!(

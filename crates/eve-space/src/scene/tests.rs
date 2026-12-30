@@ -3229,7 +3229,13 @@ fn a_gate_arrival_is_not_sent_to_destination_observers_until_the_jump_cloak_ends
 
     assert_eq!(arrival.len(), 1);
     assert!(matches!(&arrival[0], Out::Notify { session, .. } if *session == SESSION + 1));
-    assert_eq!(full_actions_of(&arrival[0]), [("OnClientControllerEvent".to_string(), vec![id(ARRIVAL_GATE), id(spec().ship_id), text("Arrival")])]);
+    assert_eq!(
+        full_actions_of(&arrival[0]),
+        [(
+            "OnClientControllerEvent".to_string(),
+            vec![id(ARRIVAL_GATE), id(spec().ship_id), text("Arrival")]
+        )]
+    );
     assert!(!destination.pilots[&(SESSION + 1)].sees.contains(&SESSION));
 }
 
@@ -3241,14 +3247,22 @@ fn gate_departure_controller_event_reaches_nearby_bound_observers() {
     observer.ship_id += 100;
     observer.character_id += 100;
     observer.owner_id += 100;
-    scene.enter_in_space(SESSION + 1, observer, [position.x, position.y, position.z], [1.0, 0.0, 0.0], NOON).unwrap();
+    scene
+        .enter_in_space(SESSION + 1, observer, [position.x, position.y, position.z], [1.0, 0.0, 0.0], NOON)
+        .unwrap();
     scene.bind(SESSION + 1, NOON);
     scene.command(SESSION, jump(NEAR_GATE, 0), NOON);
     let (_, out) = scene.due_jumps(NOON + seconds(6));
-    let events: Vec<_> = out.iter().filter(|item| action_names(item).contains(&"OnClientControllerEvent".to_string())).collect();
+    let events: Vec<_> = out
+        .iter()
+        .filter(|item| action_names(item).contains(&"OnClientControllerEvent".to_string()))
+        .collect();
     assert_eq!(events.len(), 1);
     assert!(matches!(events[0], Out::Notify { session, .. } if *session == SESSION + 1));
-    assert_eq!(full_actions_of(events[0]), [("OnClientControllerEvent".to_string(), vec![id(NEAR_GATE), id(spec().ship_id), text("Departure")])]);
+    assert_eq!(
+        full_actions_of(events[0]),
+        [("OnClientControllerEvent".to_string(), vec![id(NEAR_GATE), id(spec().ship_id), text("Departure")])]
+    );
 }
 
 #[test]
@@ -4956,18 +4970,24 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     fitted.push(first.clone());
     assert_eq!(fitted.capacity(), fitted.len());
     let fitted_ptr = fitted.as_ptr();
-    scene.place_structure(StructurePlacement {
-        name: "Athanor".to_string(),
-        type_id: 35_835,
-        group_id: 1_406,
-        modules: fitted,
-        closest_moon_id: MOON,
-        ..structure_placement(&scene, NOON)
-    }, NOON);
+    scene.place_structure(
+        StructurePlacement {
+            name: "Athanor".to_string(),
+            type_id: 35_835,
+            group_id: 1_406,
+            modules: fitted,
+            closest_moon_id: MOON,
+            ..structure_placement(&scene, NOON)
+        },
+        NOON,
+    );
 
     let previous = Arc::clone(&scene.system);
     let Detail::Structure { modules: previous_modules, closest_moon_id: previous_moon, .. } =
-        &previous.body(STRUCTURE).unwrap().detail else { unreachable!() };
+        &previous.body(STRUCTURE).unwrap().detail
+    else {
+        unreachable!()
+    };
     let previous_ptr = previous_modules.as_ptr();
     assert_eq!(previous_ptr, fitted_ptr, "placement retains the decoder allocation");
     assert_eq!(format!("{previous_modules:?}"), format!("{:?}", vec![first.clone()]));
@@ -4975,9 +4995,7 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     incoming.extend([second.clone(), first.clone()]);
     assert_eq!(incoming.capacity(), incoming.len());
     let incoming_ptr = incoming.as_ptr();
-    let changed = scene.set_structure_moon_mining_state(
-        STRUCTURE, MOON + 1, incoming, NOON + SECOND,
-    );
+    let changed = scene.set_structure_moon_mining_state(STRUCTURE, MOON + 1, incoming, NOON + SECOND);
     assert_eq!(changed.len(), 1);
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
     assert_eq!(previous_modules.as_ref(), [first.clone()]);
@@ -4997,18 +5015,29 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     assert!(fields.contains(&(crate::wire::word("modules"), expected_modules)));
     assert!(fields.contains(&(crate::wire::word("closestMoonID"), crate::wire::id(MOON + 1))));
 
-    let Detail::Structure { modules: current_modules, .. } =
-        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    let Detail::Structure { modules: current_modules, .. } = &scene.system.body(STRUCTURE).unwrap().detail
+    else {
+        unreachable!()
+    };
     let current_ptr = current_modules.as_ptr();
     assert_ne!(current_ptr, previous_ptr, "COW must own independent module storage");
     assert_eq!(current_ptr, incoming_ptr, "an exact-capacity Vec must retain its buffer");
     drop(previous);
     assert_eq!(Arc::strong_count(&scene.system), 1);
-    assert!(scene.set_structure_moon_mining_state(
-        STRUCTURE, MOON + 1, vec![second, first.clone()], NOON + 2 * SECOND,
-    ).is_empty());
-    let Detail::Structure { modules: current_modules, .. } =
-        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    assert!(
+        scene
+            .set_structure_moon_mining_state(
+                STRUCTURE,
+                MOON + 1,
+                vec![second, first.clone()],
+                NOON + 2 * SECOND,
+            )
+            .is_empty()
+    );
+    let Detail::Structure { modules: current_modules, .. } = &scene.system.body(STRUCTURE).unwrap().detail
+    else {
+        unreachable!()
+    };
     assert_eq!(current_modules.as_ptr(), current_ptr, "no-op must not replace the module buffer");
 
     let mut incoming = Vec::with_capacity(1);
@@ -5018,15 +5047,20 @@ fn refinery_module_updates_reuse_storage_and_preserve_previous_snapshot() {
     let changed = scene.set_structure_moon_mining_state(STRUCTURE, MOON, incoming, NOON + 3 * SECOND);
     assert_eq!(changed.len(), 1);
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
-    let Detail::Structure { modules: current_modules, .. } =
-        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+    let Detail::Structure { modules: current_modules, .. } = &scene.system.body(STRUCTURE).unwrap().detail
+    else {
+        unreachable!()
+    };
     assert_eq!(current_modules.as_ptr(), incoming_ptr, "a unique update retains the incoming buffer");
 
     let changed = scene.set_structure_moon_mining_state(STRUCTURE, 0, Vec::new(), NOON + 4 * SECOND);
     assert_eq!(changed.len(), 1);
     assert_eq!(action_names(&changed[0]), ["OnSlimItemChange"]);
     let Detail::Structure { modules: current_modules, closest_moon_id, .. } =
-        &scene.system.body(STRUCTURE).unwrap().detail else { unreachable!() };
+        &scene.system.body(STRUCTURE).unwrap().detail
+    else {
+        unreachable!()
+    };
     assert!(current_modules.is_empty());
     assert_eq!(std::mem::size_of_val(current_modules.as_ref()), 0);
     assert_eq!(*closest_moon_id, 0);
@@ -6536,7 +6570,9 @@ fn wormhole_arrival_effect_reaches_nearby_observers_only_while_the_end_exists() 
     observer.ship_id += 100;
     observer.character_id += 100;
     observer.owner_id += 100;
-    destination.enter_in_space(SESSION + 1, observer, [far.x + 20_000.0, far.y, far.z], [1.0, 0.0, 0.0], NOON).unwrap();
+    destination
+        .enter_in_space(SESSION + 1, observer, [far.x + 20_000.0, far.y, far.z], [1.0, 0.0, 0.0], NOON)
+        .unwrap();
     destination.bind(SESSION + 1, NOON);
     let out = destination.arrive(traveller(), NOON + seconds(6)).unwrap();
     assert_eq!(out.len(), 1);
@@ -6865,7 +6901,9 @@ fn ship_transitions_preserve_the_clients_object_views() {
         BTreeSet::from([13_i64, 33, 43]),
     ];
     for bound in [false, true] {
-        for departure in [Some(Departure::Ejected), Some(Departure::Boarded), Some(Departure::CombatLogoff), None] {
+        for departure in
+            [Some(Departure::Ejected), Some(Departure::Boarded), Some(Departure::CombatLogoff), None]
+        {
             let mut scene = Scene::new(system());
             let hull = spec();
             let position = [10_000.0, 0.0, 0.0];
@@ -6898,7 +6936,9 @@ fn ship_transitions_preserve_the_clients_object_views() {
             assert_eq!(&widow.sees_abyssal_traces, &expected[1]);
             assert_eq!(&widow.sees_asteroids, &expected[2]);
             let replacement = ShipSpec { ship_id: hull.ship_id + 200, ..hull };
-            scene.respawn(SESSION, replacement, Vec3::new(10_000.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), NOON).unwrap();
+            scene
+                .respawn(SESSION, replacement, Vec3::new(10_000.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), NOON)
+                .unwrap();
             let pilot = &scene.pilots[&SESSION];
             assert_eq!(pilot.bound, bound);
             assert_eq!(&pilot.sees_wrecks, &expected[0]);

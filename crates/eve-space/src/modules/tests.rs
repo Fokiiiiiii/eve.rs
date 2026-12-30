@@ -1967,11 +1967,16 @@ fn projected_repair_credits_only_hp_retained_by_the_target() {
             if layer == Layer::Armor { health.armor } else { health.shield }
         };
         let credit = |out: &[Out]| {
-            out.iter().filter_map(|event| match event {
-                Out::ServiceNotify { session: B, service: "homefront", method: name, args }
-                    if *name == method => Some(args[3].clone()),
-                _ => None,
-            }).collect::<Vec<_>>()
+            out.iter()
+                .filter_map(|event| match event {
+                    Out::ServiceNotify { session: B, service: "homefront", method: name, args }
+                        if *name == method =>
+                    {
+                        Some(args[3].clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         let before = points(&scene);
         // At falloff and under disruption, 1 HP would project 0.25 HP, which

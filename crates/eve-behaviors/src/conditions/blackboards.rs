@@ -16,17 +16,26 @@ enter_task!(IsBlackboardValueNotNone, |t| {
 });
 
 enter_task!(IsBlackboardValue3dVector, |t| {
-    let Some(result) = t.inspect_value_at("valueAddress", |value| matches!(value, Value::List(v) | Value::Tuple(v) if v.len() == 3)) else { return };
+    let Some(result) = t.inspect_value_at(
+        "valueAddress",
+        |value| matches!(value, Value::List(v) | Value::Tuple(v) if v.len() == 3),
+    ) else {
+        return;
+    };
     t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueTrue, |t| {
-    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(true)) else { return };
+    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(true)) else {
+        return;
+    };
     t.set_status_to_success_if_true_else_to_failed(result);
 });
 
 enter_task!(IsBlackboardValueFalse, |t| {
-    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(false)) else { return };
+    let Some(result) = t.inspect_value_at("valueAddress", |value| value == &Value::Bool(false)) else {
+        return;
+    };
     t.set_status_to_success_if_true_else_to_failed(result);
 });
 
@@ -122,7 +131,10 @@ enter_task!(BlackboardValueEqualsBlackboardValueInDictionaryCondition, |t| {
 });
 
 enter_task!(IsBlackboardCollectionEmpty, |t| {
-    let Some(result) = t.inspect_value_at("collectionAddress", |value| value.is_none() || value.is_empty()) else { return };
+    let Some(result) = t.inspect_value_at("collectionAddress", |value| value.is_none() || value.is_empty())
+    else {
+        return;
+    };
     t.set_status_to_success_if_true_else_to_failed(result);
 });
 
@@ -198,21 +210,36 @@ mod tests {
                 (Box::new(IsBlackboardValueNotNone), !value.is_none()),
                 (Box::new(IsBlackboardValueTrue), value == Value::Bool(true)),
                 (Box::new(IsBlackboardValueFalse), value == Value::Bool(false)),
-                (Box::new(IsBlackboardValue3dVector), matches!(&value, Value::List(v) | Value::Tuple(v) if v.len() == 3)),
+                (
+                    Box::new(IsBlackboardValue3dVector),
+                    matches!(&value, Value::List(v) | Value::Tuple(v) if v.len() == 3),
+                ),
                 (Box::new(IsBlackboardCollectionEmpty), value.is_none() || value.is_empty()),
                 (Box::new(IsBlackboardValueInCollectionCondition), value.truthy() && value.contains(&value)),
             ] {
                 assert_eq!(run(condition, attrs.clone(), &[("V", value.clone())]), status(expected));
             }
-            let membership = Attrs::new().with("valueAddress", addr("K")).with("collectionAddress", addr("V"));
+            let membership =
+                Attrs::new().with("valueAddress", addr("K")).with("collectionAddress", addr("V"));
             assert_eq!(
-                run(Box::new(IsBlackboardValueInCollectionCondition), membership, &[("K", Value::Float(1.0)), ("V", value.clone())]),
+                run(
+                    Box::new(IsBlackboardValueInCollectionCondition),
+                    membership,
+                    &[("K", Value::Float(1.0)), ("V", value.clone())]
+                ),
                 status(value.truthy() && value.contains(&Value::Float(1.0))),
             );
-            let lookup = Attrs::new().with("valueAddress", addr("W")).with("keyAddress", addr("K")).with("dictionaryAddress", addr("V"));
+            let lookup = Attrs::new()
+                .with("valueAddress", addr("W"))
+                .with("keyAddress", addr("K"))
+                .with("dictionaryAddress", addr("V"));
             let expected = Value::from("text");
             assert_eq!(
-                run(Box::new(BlackboardValueEqualsBlackboardValueInDictionaryCondition), lookup, &[("W", expected.clone()), ("K", Value::Int(1)), ("V", value.clone())]),
+                run(
+                    Box::new(BlackboardValueEqualsBlackboardValueInDictionaryCondition),
+                    lookup,
+                    &[("W", expected.clone()), ("K", Value::Int(1)), ("V", value.clone())]
+                ),
                 status(value.dict_get(&Value::Int(1)).is_some_and(|found| found.py_eq(&expected))),
             );
         }
@@ -228,7 +255,10 @@ mod tests {
         let mut rig = Rig::new();
         rig.shared.blackboards.get_blackboard(item_scope(1)).unwrap();
         rig.shared.blackboards.remove_blackboard(item_scope(1));
-        rig.run(Box::new(IsBlackboardCollectionEmpty), Attrs::new().with("collectionAddress", addr("deleted")));
+        rig.run(
+            Box::new(IsBlackboardCollectionEmpty),
+            Attrs::new().with("collectionAddress", addr("deleted")),
+        );
         assert_eq!(rig.last_error, Some(BehaviorError::BlackboardDeleted));
     }
 

@@ -10,12 +10,26 @@ impl Scene {
         self.view_sessions()
             .into_iter()
             .filter(|session| *session != excluded && !crate::npc::is_npc_session(*session))
-            .filter(|session| self.presence(*session).is_some_and(|observer| crate::visibility::can_see(observer, target)))
+            .filter(|session| {
+                self.presence(*session).is_some_and(|observer| crate::visibility::can_see(observer, target))
+            })
             .collect()
     }
 
-    fn stargate_event(&mut self, gate_id: i64, ship_id: i64, excluded: SessionId, event: &str, now: i64) -> Vec<Out> {
-        let Some(position) = self.system.body(gate_id).filter(|body| body.kind == BodyKind::Stargate).map(|body| body.position) else {
+    fn stargate_event(
+        &mut self,
+        gate_id: i64,
+        ship_id: i64,
+        excluded: SessionId,
+        event: &str,
+        now: i64,
+    ) -> Vec<Out> {
+        let Some(position) = self
+            .system
+            .body(gate_id)
+            .filter(|body| body.kind == BodyKind::Stargate)
+            .map(|body| body.position)
+        else {
             return Vec::new();
         };
         let recipients = self.transition_observers(position, excluded);
@@ -23,11 +37,16 @@ impl Scene {
             return Vec::new();
         }
         let stamp = self.next_stamp(now);
-        Self::broadcast_update(recipients, vec![payload::action(stamp, "OnClientControllerEvent", [id(gate_id), id(ship_id), text(event)])])
+        Self::broadcast_update(
+            recipients,
+            vec![payload::action(stamp, "OnClientControllerEvent", [id(gate_id), id(ship_id), text(event)])],
+        )
     }
 
     fn wormhole_arrival_effect(&mut self, end_id: i64, excluded: SessionId, now: i64) -> Vec<Out> {
-        let Some(position) = self.system.body(end_id).filter(|body| body.kind == BodyKind::Wormhole).map(|body| body.position) else {
+        let Some(position) =
+            self.system.body(end_id).filter(|body| body.kind == BodyKind::Wormhole).map(|body| body.position)
+        else {
             return Vec::new();
         };
         let recipients = self.transition_observers(position, excluded);
@@ -35,11 +54,26 @@ impl Scene {
             return Vec::new();
         }
         let stamp = self.next_stamp(now);
-        let effect = payload::action(stamp, "OnSpecialFX", [
-            id(end_id), Value::None, Value::None, Value::None, Value::None,
-            text("effects.WormholeActivity"), int(0), int(1), int(0), int(-1),
-            Value::None, Value::None, int(0), Value::None,
-        ]);
+        let effect = payload::action(
+            stamp,
+            "OnSpecialFX",
+            [
+                id(end_id),
+                Value::None,
+                Value::None,
+                Value::None,
+                Value::None,
+                text("effects.WormholeActivity"),
+                int(0),
+                int(1),
+                int(0),
+                int(-1),
+                Value::None,
+                Value::None,
+                int(0),
+                Value::None,
+            ],
+        );
         Self::broadcast_update(recipients, vec![effect])
     }
 
@@ -548,7 +582,13 @@ impl Scene {
             let Some(mut pilot) = self.pilots.remove(&session) else { continue };
             let Some(jump) = pilot.jump.take() else { continue };
             if jump.far_end.is_none() && jump.field_id.is_none() {
-                told.extend(self.stargate_event(jump.gate_id, pilot.ship.spec.ship_id, session, "Departure", now));
+                told.extend(self.stargate_event(
+                    jump.gate_id,
+                    pilot.ship.spec.ship_id,
+                    session,
+                    "Departure",
+                    now,
+                ));
             }
             self.tournament_departed(pilot.ship.spec.character_id, pilot.ship.spec.ship_id, now);
             told.extend(pilot.clear_overheat(session, now));

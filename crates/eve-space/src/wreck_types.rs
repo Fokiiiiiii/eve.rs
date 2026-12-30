@@ -232,10 +232,7 @@ impl WreckTypes {
         // construction path compact, but accept arbitrary order and duplicates.
         if self.unordered.is_none() && self.ordered.last().is_some_and(|last| last.type_id > key) {
             self.unordered = Some(
-                std::mem::take(&mut self.ordered)
-                    .into_iter()
-                    .map(|item| (item.type_id, item))
-                    .collect(),
+                std::mem::take(&mut self.ordered).into_iter().map(|item| (item.type_id, item)).collect(),
             );
         }
         if let Some(unordered) = &mut self.unordered {
@@ -372,7 +369,8 @@ impl WreckCatalog {
                 }
                 // of() can replace a type but keep an earlier indexed name;
                 // the old partial scan matches the current name of the item.
-                if !self.by_type.get(&id).is_some_and(|item| normalize_item_name(&item.name).contains(query)) {
+                if !self.by_type.get(&id).is_some_and(|item| normalize_item_name(&item.name).contains(query))
+                {
                     continue;
                 }
                 if len < partial.len() {
@@ -550,11 +548,7 @@ mod tests {
         let groups = HashMap::<i64, Arc<str>>::from([(1, Arc::from("Wreck"))]);
         let mut types = WreckTypes::default();
         for id in [90, 10, 30, 10] {
-            types.record(
-                id,
-                &serde_json::json!({"name": {"en": "Shared Wreck"}, "groupID": 1}),
-                &groups,
-            );
+            types.record(id, &serde_json::json!({"name": {"en": "Shared Wreck"}, "groupID": 1}), &groups);
         }
         let catalog = types.into_catalog();
         assert_eq!(catalog.by_name["shared wreck"].as_slice(), [10, 30, 90]);
@@ -680,8 +674,14 @@ mod tests {
     fn sorted_and_unordered_catalog_builds_keep_last_rows_and_type_order() {
         let groups = HashMap::from([(1, Arc::<str>::from("Wreck"))]);
         for (rows, unordered) in [
-            (vec![(1, "First"), (1, "Replaced"), (2, "Deleted"), (2, " "), (3, "Shared"), (4, "Shared")], false),
-            (vec![(4, "Shared"), (3, "Shared"), (2, "Deleted"), (1, "First"), (2, ""), (1, "Replaced")], true),
+            (
+                vec![(1, "First"), (1, "Replaced"), (2, "Deleted"), (2, " "), (3, "Shared"), (4, "Shared")],
+                false,
+            ),
+            (
+                vec![(4, "Shared"), (3, "Shared"), (2, "Deleted"), (1, "First"), (2, ""), (1, "Replaced")],
+                true,
+            ),
         ] {
             let mut types = WreckTypes::default();
             for (id, name) in rows {
@@ -718,7 +718,9 @@ mod tests {
             (12, "Solo Wreck", "Wreck", 0, 11),
         ]);
         for query in ["alpha", "wreck", "0", "removed", "solo", "unicode", "new", "not here"] {
-            let previous: Vec<_> = catalog.by_type.values()
+            let previous: Vec<_> = catalog
+                .by_type
+                .values()
                 .filter(|item| normalize_item_name(&item.name).contains(query))
                 .take(5)
                 .map(|item| item.type_id)

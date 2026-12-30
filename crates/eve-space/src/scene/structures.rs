@@ -26,11 +26,7 @@ const CUSTOMS_VULNERABLE: i32 = 11;
 impl Scene {
     /// One unchanged body action for every member of an already selected audience.
     pub(super) fn broadcast_body_change(recipients: Vec<SessionId>, action: eve_marshal::Value) -> Vec<Out> {
-        if recipients.is_empty() {
-            Vec::new()
-        } else {
-            Self::broadcast_update(recipients, vec![action])
-        }
+        if recipients.is_empty() { Vec::new() } else { Self::broadcast_update(recipients, vec![action]) }
     }
 
     /// The index of a structure body of this system, if it is in space.
@@ -779,9 +775,8 @@ mod tests {
             payload::remove_ships(125, [item]),
         ] {
             for audience in [vec![], vec![4], vec![4, 1, 2]] {
-                let expected: Vec<_> = audience.iter().map(|&session| {
-                    Scene::update(session, vec![action.clone()])
-                }).collect();
+                let expected: Vec<_> =
+                    audience.iter().map(|&session| Scene::update(session, vec![action.clone()])).collect();
                 let actual = Scene::broadcast_body_change(audience, action.clone());
                 assert_eq!(actual, expected);
                 for (a, b) in actual.into_iter().zip(expected) {

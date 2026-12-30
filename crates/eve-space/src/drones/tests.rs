@@ -2162,12 +2162,8 @@ fn direct_structure_engage_replaces_the_drone_assignment() {
         let mut placement = crate::scene::tests::structure_placement(&scene, LATER);
         placement.structure_id = STRUCTURE_ID;
         placement.position = [here.x + placement.radius + 800.0, here.y, here.z];
-        placement.vitals = Vitals {
-            shield_capacity: 100.0,
-            armor_hp: 500.0,
-            structure_hp: 300.0,
-            ..Default::default()
-        };
+        placement.vitals =
+            Vitals { shield_capacity: 100.0, armor_hp: 500.0, structure_hp: 300.0, ..Default::default() };
         scene.place_structure(placement, LATER);
 
         let command = if assisting {
@@ -2193,8 +2189,10 @@ fn direct_structure_engage_replaces_the_drone_assignment() {
             notified(&engaged, "OnDroneActivityChange"),
             vec![&vec![Value::Long(DRONE_SHIP), Value::None, Value::None]]
         );
-        assert!(engaged.iter().any(|out| matches!(out,
-            Out::Notify { session: PLAYER, name: "OnDroneActivityChange", id_type: "charid", .. })));
+        assert!(engaged.iter().any(|out| matches!(
+            out,
+            Out::Notify { session: PLAYER, name: "OnDroneActivityChange", id_type: "charid", .. }
+        )));
 
         // A threat that would have triggered the old assignment cannot replace this explicit order.
         let (attacker_ship, target_ship) =
@@ -2467,11 +2465,15 @@ fn a_companion_launch_shares_circling_without_reordering_the_controller_notice()
         let mut ship = crate::scene::tests::spec();
         ship.ship_id += 100 + i as i64;
         ship.character_id += 100 + i as i64;
-        scene.enter_in_space(
-            observer, ship,
-            [position.x + 200.0 + i as f64 * 20.0, position.y, position.z],
-            [1.0, 0.0, 0.0], LATER,
-        ).unwrap();
+        scene
+            .enter_in_space(
+                observer,
+                ship,
+                [position.x + 200.0 + i as f64 * 20.0, position.y, position.z],
+                [1.0, 0.0, 0.0],
+                LATER,
+            )
+            .unwrap();
         scene.bind(observer, LATER);
     }
     let flight = DroneFlight {
@@ -2484,14 +2486,21 @@ fn a_companion_launch_shares_circling_without_reordering_the_controller_notice()
         effect: None,
     };
     let (companion, told) = scene.launch_drone(PLAYER, hobgoblin(), flight, LATER).unwrap();
-    let orbit: Vec<_> = told.iter().enumerate().filter_map(|(index, out)| {
-        if names_of(std::slice::from_ref(out)) != ["Orbit", "SetSpeedFraction"] {
-            return None;
-        }
-        let Out::Notify { session, args, .. } = out else { return None };
-        Some((index, *session, args))
-    }).collect();
-    assert_eq!(orbit.iter().map(|(_, session, _)| *session).collect::<Vec<_>>(), [observers[0], observers[1], PLAYER]);
+    let orbit: Vec<_> = told
+        .iter()
+        .enumerate()
+        .filter_map(|(index, out)| {
+            if names_of(std::slice::from_ref(out)) != ["Orbit", "SetSpeedFraction"] {
+                return None;
+            }
+            let Out::Notify { session, args, .. } = out else { return None };
+            Some((index, *session, args))
+        })
+        .collect();
+    assert_eq!(
+        orbit.iter().map(|(_, session, _)| *session).collect::<Vec<_>>(),
+        [observers[0], observers[1], PLAYER]
+    );
     let own_notice = &told[orbit[2].0 - 1];
     assert_eq!(own_notice.session(), PLAYER);
     assert_eq!(names_of(std::slice::from_ref(own_notice)), ["OnDroneStateChange", "AddBalls2"]);
@@ -2529,10 +2538,8 @@ fn taking_in_a_drone_shares_the_removal_without_reordering_the_controller_notice
     let watchers = scene.observers_of(drone);
     assert_eq!(watchers, [PLAYER, observers[0], observers[1]]);
     let removed = scene.take_in(drone, PLAYER, LATER + SECOND);
-    let notifications: Vec<_> = removed
-        .iter()
-        .filter(|out| matches!(out, Out::Notify { name: "DoDestinyUpdate", .. }))
-        .collect();
+    let notifications: Vec<_> =
+        removed.iter().filter(|out| matches!(out, Out::Notify { name: "DoDestinyUpdate", .. })).collect();
     assert_eq!(notifications.iter().map(|out| out.session()).collect::<Vec<_>>(), watchers);
     assert_eq!(names_of(std::slice::from_ref(notifications[0])), ["OnDroneStateChange", "RemoveBalls"]);
     for out in notifications.iter().skip(1) {

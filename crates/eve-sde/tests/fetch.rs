@@ -38,14 +38,7 @@ fn extract_preserves_deflated_and_stored_members_with_partial_buffer_tails() {
     let deflated = format!("{}final", "0123456789".repeat(40_000));
     let stored = format!("{}last", "abcdef".repeat(50_000));
     let meta = sde_meta(1);
-    make_zip(
-        &archive,
-        &[
-            ("types.jsonl", &deflated),
-            ("_sde.jsonl", &meta),
-            ("groups.jsonl", &stored),
-        ],
-    );
+    make_zip(&archive, &[("types.jsonl", &deflated), ("_sde.jsonl", &meta), ("groups.jsonl", &stored)]);
     let full = scratch.path("full");
     fetch::extract(&archive, &full).unwrap();
     assert_eq!(fs::read(full.join("types.jsonl")).unwrap(), deflated.as_bytes());

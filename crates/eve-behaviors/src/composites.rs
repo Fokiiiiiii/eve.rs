@@ -230,9 +230,15 @@ mod tests {
         rig.tree.start_root_task(root);
 
         let order = [
-            "first:enter", "first:update", "first:exit",
-            "failure:enter", "failure:update", "failure:exit",
-            "chosen:enter", "chosen:update", "chosen:exit",
+            "first:enter",
+            "first:update",
+            "first:exit",
+            "failure:enter",
+            "failure:update",
+            "failure:exit",
+            "chosen:enter",
+            "chosen:update",
+            "chosen:exit",
         ];
         rig.tick().unwrap();
         assert_eq!(rig.tree.status_of(root), Status::Success);

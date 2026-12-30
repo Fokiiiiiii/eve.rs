@@ -266,10 +266,8 @@ mod tests {
     fn immutable_electronic_profiles_preserve_multiple_emitters_in_order() {
         let row = serde_json::json!({"_key": 42, "dogmaEffects": [{"effectID": 6743}, {"effectID": 6744}]});
         let binding = serde_json::json!({"durationAttributeID": 1, "rangeAttributeID": 2});
-        let definitions = Bindings {
-            effects: [(6743, binding.clone()), (6744, binding)].into(),
-            ..Bindings::default()
-        };
+        let definitions =
+            Bindings { effects: [(6743, binding.clone()), (6744, binding)].into(), ..Bindings::default() };
         let emitters = load(&row, &definitions, |id| match id {
             1 => Some(60_000.0),
             2 => Some(15_000.0),

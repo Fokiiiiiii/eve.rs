@@ -255,8 +255,9 @@ impl Value {
     pub fn dict_get(&self, key: &Value) -> Option<&Value> {
         match self {
             Value::Dict(entries) => match key {
-                Value::Int(id) => Self::int_key_position(entries.iter().map(|(key, _)| key), *id)
-                    .map(|at| &entries[at].1),
+                Value::Int(id) => {
+                    Self::int_key_position(entries.iter().map(|(key, _)| key), *id).map(|at| &entries[at].1)
+                }
                 _ => entries.iter().find(|(k, _)| k.py_eq(key)).map(|(_, v)| v),
             },
             _ => None,
@@ -459,15 +460,35 @@ mod tests {
         mixed.extend([Value::from("a"), Value::Tuple(vec![Value::Bool(true)])]);
         let mut boundary = ints.clone();
         boundary.extend([Value::Int(i64::MAX), Value::Int(i64::MAX - 1), Value::Int(i64::MIN)]);
-        let coercions = vec![Value::Bool(false), Value::Bool(true), Value::Float(-0.0),
-            Value::Float(80.0), Value::Float((1_i64 << 53) as f64), Value::Float(i64::MAX as f64),
-            Value::Float(i64::MIN as f64), Value::Float(f64::INFINITY), Value::Float(f64::NEG_INFINITY)];
+        let coercions = vec![
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Float(-0.0),
+            Value::Float(80.0),
+            Value::Float((1_i64 << 53) as f64),
+            Value::Float(i64::MAX as f64),
+            Value::Float(i64::MIN as f64),
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NEG_INFINITY),
+        ];
         let keys = [
-            Value::Int(-1), Value::Int(0), Value::Int(1), Value::Int(80),
-            Value::Int(511), Value::Int(512), Value::Int(i64::MAX), Value::Int(i64::MAX - 1),
-            Value::Int(i64::MIN), Value::Int((1_i64 << 53) + 1), Value::Int(i64::MAX - 2),
-            Value::Float(1.0), Value::Bool(true), Value::Float(f64::NAN),
-            Value::from("a"), Value::Tuple(vec![Value::Int(1)]), Value::None,
+            Value::Int(-1),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(80),
+            Value::Int(511),
+            Value::Int(512),
+            Value::Int(i64::MAX),
+            Value::Int(i64::MAX - 1),
+            Value::Int(i64::MIN),
+            Value::Int((1_i64 << 53) + 1),
+            Value::Int(i64::MAX - 2),
+            Value::Float(1.0),
+            Value::Bool(true),
+            Value::Float(f64::NAN),
+            Value::from("a"),
+            Value::Tuple(vec![Value::Int(1)]),
+            Value::None,
         ];
         for values in [Vec::new(), ints, mixed, boundary, coercions] {
             for key in &keys {
@@ -490,7 +511,11 @@ mod tests {
                     result.remove(at);
                 }
                 assert_eq!(format!("{set:?}"), format!("{:?}", Value::Set(result)));
-                let entries: Vec<_> = values.iter().enumerate().map(|(at, value)| (value.clone(), Value::Int(at as i64))).collect();
+                let entries: Vec<_> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(at, value)| (value.clone(), Value::Int(at as i64)))
+                    .collect();
                 let mut dict = Value::Dict(entries.clone());
                 assert_eq!(dict.contains(key), expected.is_some());
                 assert_eq!(dict.dict_get(key), expected.map(|at| &entries[at].1));
@@ -534,15 +559,17 @@ mod tests {
                     mixed.push(Value::from("text"));
                     assert_eq!(Value::set(mixed.iter().cloned()), reference(&mixed));
                     // Iterators without a useful lower size hint also retain original behavior.
-                    assert_eq!(
-                        Value::set(mixed.iter().filter(|_| true).cloned()),
-                        reference(&mixed)
-                    );
+                    assert_eq!(Value::set(mixed.iter().filter(|_| true).cloned()), reference(&mixed));
                 }
             }
         }
         let mut boundary: Vec<_> = (0..512).rev().map(Value::Int).collect();
-        boundary.extend([Value::Int(i64::MAX), Value::Int(i64::MAX-1), Value::Int(i64::MIN), Value::Float(i64::MAX as f64)]);
+        boundary.extend([
+            Value::Int(i64::MAX),
+            Value::Int(i64::MAX - 1),
+            Value::Int(i64::MIN),
+            Value::Float(i64::MAX as f64),
+        ]);
         assert_eq!(Value::set(boundary.iter().cloned()), reference(&boundary));
     }
 
@@ -561,13 +588,27 @@ mod tests {
             }
         }
         let mut values = vec![
-            Value::None, Value::Bool(false), Value::Bool(true),
-            Value::Int(i64::MIN), Value::Int(i64::MAX), Value::Int(-1), Value::Int(0), Value::Int(1),
-            Value::Int(1 << 53), Value::Int((1 << 53) + 1),
-            Value::Float(f64::NAN), Value::Float(f64::INFINITY), Value::Float(f64::NEG_INFINITY),
-            Value::Float(-0.0), Value::Float(0.0), Value::Float(1.0), Value::Float(1.5),
-            Value::Float((1_i64 << 53) as f64), Value::from("1"),
-            Value::Set(vec![Value::Int(1)]), Value::Set(vec![Value::Bool(true)]),
+            Value::None,
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Int(i64::MIN),
+            Value::Int(i64::MAX),
+            Value::Int(-1),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(1 << 53),
+            Value::Int((1 << 53) + 1),
+            Value::Float(f64::NAN),
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NEG_INFINITY),
+            Value::Float(-0.0),
+            Value::Float(0.0),
+            Value::Float(1.0),
+            Value::Float(1.5),
+            Value::Float((1_i64 << 53) as f64),
+            Value::from("1"),
+            Value::Set(vec![Value::Int(1)]),
+            Value::Set(vec![Value::Bool(true)]),
             Value::Dict(vec![(Value::Int(1), Value::Bool(true))]),
             Value::Dict(vec![(Value::Bool(true), Value::Int(1))]),
         ];
@@ -663,9 +704,17 @@ mod tests {
             ],
         ];
         let pool = [
-            Value::Int(-1), Value::Int(0), Value::Int(1), Value::Int(2),
-            Value::Float(1.0), Value::Float(1.5), Value::Bool(true), Value::Bool(false),
-            Value::None, Value::from("x"), Value::List(vec![Value::Int(1)]),
+            Value::Int(-1),
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(2),
+            Value::Float(1.0),
+            Value::Float(1.5),
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::None,
+            Value::from("x"),
+            Value::List(vec![Value::Int(1)]),
         ];
         // Deterministic mixed sequences exercise the transition from the integer prefix.
         for seed in 0..32 {

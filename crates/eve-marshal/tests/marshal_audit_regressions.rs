@@ -121,7 +121,7 @@ fn late_saved_scalars_publish_their_value_and_preserve_reference_order() {
     let Value::SavedGraph(graph) = &decoded else { panic!("expected saved graph") };
     assert_eq!(graph.saved_slot_count(), cases.len());
     let Value::List(items) = graph.root() else { panic!("expected list") };
-    for (i, (item, (_, expected))) in items.chunks_exact(2).zip(cases.iter()).enumerate() {
+    for (i, (item, (_, expected))) in items.as_chunks::<2>().0.iter().zip(cases.iter()).enumerate() {
         assert_eq!(&item[0], expected);
         let Value::SavedReference(reference) = &item[1] else { panic!("expected reference") };
         assert_eq!(reference.index(), cases.len() - i);
@@ -159,8 +159,27 @@ fn repeated_saved_scalar_references_share_a_slot_without_extending_its_lifetime(
     use eve_marshal::op;
     let refs = {
         let wire = [
-            0x7e, 1, 0, 0, 0, op::LIST, 3, op::TOKEN | 0x40, 4, b'n', b'o', b'd', b'e',
-            op::SAVED_STREAM_ELEMENT, 1, op::SAVED_STREAM_ELEMENT, 1, 1, 0, 0, 0,
+            0x7e,
+            1,
+            0,
+            0,
+            0,
+            op::LIST,
+            3,
+            op::TOKEN | 0x40,
+            4,
+            b'n',
+            b'o',
+            b'd',
+            b'e',
+            op::SAVED_STREAM_ELEMENT,
+            1,
+            op::SAVED_STREAM_ELEMENT,
+            1,
+            1,
+            0,
+            0,
+            0,
         ];
         let decoded = decode_exact(&wire).unwrap();
         let Value::SavedGraph(graph) = &decoded else { panic!("expected saved graph") };

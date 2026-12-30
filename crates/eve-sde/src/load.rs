@@ -149,9 +149,30 @@ mod seen_key_tests {
     #[test]
     fn integer_key_index_preserves_exact_text_identity() {
         let keys = [
-            "0", "-0", "+0", "00", "-00", "1", "01", "+1", "-1", "-01", "1.0", "1e0",
-            "9223372036854775807", "9223372036854775808", "-9223372036854775808",
-            "-9223372036854775809", "", " 1", "1 ", "1_000", "１", "界", "0.0", "-0.0",
+            "0",
+            "-0",
+            "+0",
+            "00",
+            "-00",
+            "1",
+            "01",
+            "+1",
+            "-1",
+            "-01",
+            "1.0",
+            "1e0",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "",
+            " 1",
+            "1 ",
+            "1_000",
+            "１",
+            "界",
+            "0.0",
+            "-0.0",
         ];
         let mut reference = HashSet::new();
         let mut seen = SeenKeys::default();
@@ -179,11 +200,31 @@ mod seen_key_tests {
     #[test]
     fn appended_keys_match_the_previous_text_representation_and_duplicates() {
         let representations = [
-            "0", "-0", "1", "-1", "1.0", "1e0", "-0.0", "1.234567892345e-20",
-            "9223372036854775807", "-9223372036854775808", "9223372036854775808",
-            "18446744073709551615", "\"1\"", "\"01\"", "\"-0\"", "\"+1\"", "\"1.0\"",
-            "\"9223372036854775808\"", "\"-9223372036854775808\"", "\"\"",
-            r#""界🚀\t\r\n\\""#, "null", "true", "[]", "{}",
+            "0",
+            "-0",
+            "1",
+            "-1",
+            "1.0",
+            "1e0",
+            "-0.0",
+            "1.234567892345e-20",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9223372036854775808",
+            "18446744073709551615",
+            "\"1\"",
+            "\"01\"",
+            "\"-0\"",
+            "\"+1\"",
+            "\"1.0\"",
+            "\"9223372036854775808\"",
+            "\"-9223372036854775808\"",
+            "\"\"",
+            r#""界🚀\t\r\n\\""#,
+            "null",
+            "true",
+            "[]",
+            "{}",
         ];
         let mut previous = HashSet::new();
         let mut seen = SeenKeys::default();
@@ -284,8 +325,8 @@ fn write_copy_rows(file: &SdeFile, writer: &mut impl Write) -> Result<u64, LoadE
         }
         // Preserve the owned Value contract when serde_json features differ,
         // or when the borrowed parser cannot parse this record.
-        let record: Value = serde_json::from_str(text)
-            .map_err(|source| JsonlError::Json { line: ordinal, source })?;
+        let record: Value =
+            serde_json::from_str(text).map_err(|source| JsonlError::Json { line: ordinal, source })?;
         let key = record.get("_key").and_then(CopyKey::from_value);
         rows.write(file, ordinal, key, &record, writer)
     })
@@ -455,7 +496,6 @@ mod borrowed_copy_tests {
 
     static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
-
     // The original owned Value and text-key COPY path is an independent
     // reference, including the exact formatting of duplicate-key errors.
     fn reference_copy(file: &SdeFile, writer: &mut impl Write) -> Result<u64, LoadError> {
@@ -500,7 +540,8 @@ mod borrowed_copy_tests {
         assert!(crate::borrowed_json::compatible_with_value());
         let tree: BorrowedValue = serde_json::from_str(
             r#"{"plain":"hello","a\u0062":"\uD83D\uDE80","nested":{"same":1,"same":2}}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let BorrowedValue::Object(map) = tree else { panic!() };
         assert!(matches!(
             map.get_key_value("plain"),
@@ -518,31 +559,60 @@ mod borrowed_copy_tests {
 
     #[test]
     fn exact_nested_key_order_duplicate_and_escapes() {
-        compare_copy(r#"{"z":0,"_key":"01","a":{"z":1,"B":false,"z":2,"a":{}}}
+        compare_copy(
+            r#"{"z":0,"_key":"01","a":{"z":1,"B":false,"z":2,"a":{}}}
 {"_key":7,"_key":"other","value":[1,0.0,-0.0,1e-38,"\ud83d\ude80","\uD83D\uDE80","a\t\n\r\\\""]}
 {"_key":1,"x":{"\u0061":true,"a":false,"界":"🚀"}}
-{"_key":"7","v":18446744073709551615}"#.as_bytes());
+{"_key":"7","v":18446744073709551615}"#
+                .as_bytes(),
+        );
         compare_copy(b"\r\n{\"_key\":1,\"_key\":2}\r\n\r\n{\"_key\":\"2\"}\n");
-        compare_copy(br#"{"_key":100,"_key":"x"}
-{"_key":"\u0078"}"#);
-        compare_copy(br#"{"_key":1.0}
-{"_key":"1.0"}"#);
+        compare_copy(
+            br#"{"_key":100,"_key":"x"}
+{"_key":"\u0078"}"#,
+        );
+        compare_copy(
+            br#"{"_key":1.0}
+{"_key":"1.0"}"#,
+        );
         compare_copy(br#"{"_key":"1","_key":null}"#);
-        compare_copy(br#"{"_key":""}
+        compare_copy(
+            br#"{"_key":""}
 {"_key":"+1"}
 {"_key":1}
 {"_key":-0.0}
-{"_key":"0"}"#);
+{"_key":"0"}"#,
+        );
     }
 
     #[test]
     fn numbers_recursion_and_errors_match() {
         let nums = [
-            "0", "-0", "1", "1.0", "-0.0", "3.1415926535897932384626", "1e-500",
-            "1e308", "1e309", "-1e309", "9223372036854775807", "9223372036854775808",
-            "-9223372036854775808", "-9223372036854775809", "18446744073709551615",
-            "18446744073709551616", "-18446744073709551616", "5e-324", "1.0000000000000002",
-            "1.7976931348623157e308", "0.10000000000000001", "01", "1.", "1e", "NaN",
+            "0",
+            "-0",
+            "1",
+            "1.0",
+            "-0.0",
+            "3.1415926535897932384626",
+            "1e-500",
+            "1e308",
+            "1e309",
+            "-1e309",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-18446744073709551616",
+            "5e-324",
+            "1.0000000000000002",
+            "1.7976931348623157e308",
+            "0.10000000000000001",
+            "01",
+            "1.",
+            "1e",
+            "NaN",
         ];
         for n in nums {
             let text = format!("{{\"_key\":{n},\"nested\":[{{\"v\":{n}}}]}}");
@@ -555,11 +625,20 @@ mod borrowed_copy_tests {
             compare_copy(s.as_bytes());
         }
         for invalid in [
-            r#"{"_key":1,"x":"\uD800"}"#, r#"{"_key":1,"x":"\uDC00"}"#,
-            r#"{"_key":1,"x":"\q"}"#, r#"{"_key":1,"x":"\uZZZZ"}"#,
-            r#"{"_key":1,"x":2,}"#, r#"{"_key":1,"x":[1,]}"#,
-            r#"{"_key":1} true"#, r#"{"_key":1,"x":}"#,
-            "null", "[]", "{}", "false", "1", "\"x\"",
+            r#"{"_key":1,"x":"\uD800"}"#,
+            r#"{"_key":1,"x":"\uDC00"}"#,
+            r#"{"_key":1,"x":"\q"}"#,
+            r#"{"_key":1,"x":"\uZZZZ"}"#,
+            r#"{"_key":1,"x":2,}"#,
+            r#"{"_key":1,"x":[1,]}"#,
+            r#"{"_key":1} true"#,
+            r#"{"_key":1,"x":}"#,
+            "null",
+            "[]",
+            "{}",
+            "false",
+            "1",
+            "\"x\"",
         ] {
             compare_copy(format!("{{\"_key\":7}}\r\n\n{invalid}").as_bytes());
         }
@@ -588,11 +667,9 @@ mod borrowed_copy_tests {
                     "{text}"
                 ),
                 (Err(_), Err(_)) => {}
-                (a, b) => panic!(
-                    "acceptance mismatch for {text}: reference {} candidate {}",
-                    a.is_ok(),
-                    b.is_ok()
-                ),
+                (a, b) => {
+                    panic!("acceptance mismatch for {text}: reference {} candidate {}", a.is_ok(), b.is_ok())
+                }
             }
         }
     }

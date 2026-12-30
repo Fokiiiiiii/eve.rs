@@ -174,36 +174,36 @@ mod tests {
     fn single_id_insert_matches_original_values_history_and_errors() {
         use crate::blackboards::{Observer, item_scope};
 
-    fn reference_add(
-        t: &mut TaskCtx<'_, '_>,
-        address: &Address,
-        id: Value,
-        catch_deleted: bool,
-    ) -> SetAdd {
-        let last = if catch_deleted {
-            match t.get_last_blackboard_value_unless_deleted(address) {
-                Ok(value) => value,
-                Err(_) => return SetAdd::Deleted,
-            }
-        } else {
-            t.get_last_blackboard_value(address)
-        };
-        let stored = last.truthy();
-        let mut set = if stored { last } else { Value::set(std::iter::empty()) };
-        if set.contains(&id) {
-            return SetAdd::AlreadyThere;
-        }
-        set.set_add(id);
-        if stored {
-            t.with_channel(address, |channel| {
-                if let Some(last) = channel.last_value_mut() {
-                    *last = set.clone();
+        fn reference_add(
+            t: &mut TaskCtx<'_, '_>,
+            address: &Address,
+            id: Value,
+            catch_deleted: bool,
+        ) -> SetAdd {
+            let last = if catch_deleted {
+                match t.get_last_blackboard_value_unless_deleted(address) {
+                    Ok(value) => value,
+                    Err(_) => return SetAdd::Deleted,
                 }
-            });
+            } else {
+                t.get_last_blackboard_value(address)
+            };
+            let stored = last.truthy();
+            let mut set = if stored { last } else { Value::set(std::iter::empty()) };
+            if set.contains(&id) {
+                return SetAdd::AlreadyThere;
+            }
+            set.set_add(id);
+            if stored {
+                t.with_channel(address, |channel| {
+                    if let Some(last) = channel.last_value_mut() {
+                        *last = set.clone();
+                    }
+                });
+            }
+            t.send_blackboard_value(address, set);
+            SetAdd::Added
         }
-        t.send_blackboard_value(address, set);
-        SetAdd::Added
-    }
 
         let observer = Observer { tree: 99, task: 1, handler: 0 };
         let cases = [
@@ -253,7 +253,8 @@ mod tests {
                             }
                         },
                         move |t| {
-                            let address = if deleted { addr() } else { Address::new(ScopeType::Dungeon, "absent") };
+                            let address =
+                                if deleted { addr() } else { Address::new(ScopeType::Dungeon, "absent") };
                             let add = if reference { reference_add } else { add_to_set_on_channel };
                             add(t, &address, Value::Int(1), catch_deleted)
                         },
@@ -364,7 +365,10 @@ mod tests {
             .iter()
             .filter_map(|delivery| match delivery {
                 Delivery::Blackboard { observer: receiver, message: Some(message), .. }
-                    if *receiver == observer => Some(message.value.clone()),
+                    if *receiver == observer =>
+                {
+                    Some(message.value.clone())
+                }
                 _ => None,
             })
             .collect();

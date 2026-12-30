@@ -384,13 +384,15 @@ fn tick_perf_grid_crossing_only_checks_existing_and_potentially_visible_ships() 
             let mut ship = spec();
             ship.ship_id += offset;
             ship.character_id += offset;
-            scene.enter_in_space(
-                session,
-                ship,
-                [position.x + offset as f64 * 1000.0, position.y, position.z],
-                [1.0, 0.0, 0.0],
-                at,
-            ).unwrap();
+            scene
+                .enter_in_space(
+                    session,
+                    ship,
+                    [position.x + offset as f64 * 1000.0, position.y, position.z],
+                    [1.0, 0.0, 0.0],
+                    at,
+                )
+                .unwrap();
             scene.bind(session, at);
         }
         // An otherwise nearby subject must not be introduced when cloaked.
@@ -409,7 +411,8 @@ fn tick_perf_grid_crossing_only_checks_existing_and_potentially_visible_ships() 
             scene.enter_in_space(B + 1, traveler, [position.x, 0.0, 0.0], [1.0, 0.0, 0.0], at).unwrap();
             scene.bind(B + 1, at);
             let pilot = scene.pilots.get_mut(&(B + 1)).unwrap();
-            pilot.flight = Some(crate::flight::Flight::begin_gate(at, Vec3::new(4e9, 0.0, 0.0), &mut pilot.ship));
+            pilot.flight =
+                Some(crate::flight::Flight::begin_gate(at, Vec3::new(4e9, 0.0, 0.0), &mut pilot.ship));
         }
         scene.reconcile(at);
         scene
@@ -462,7 +465,9 @@ fn tick_perf_grid_crossing_only_checks_existing_and_potentially_visible_ships() 
         }
         assert!(!candidate.pilots[&A].sees.contains(&B));
         assert!(candidate.pilots[&A].sees.contains(&C));
-        eprintln!("Grid crossings (dense={dense}, warp={warp}): {candidate_checks} incremental vs {baseline_checks} baseline; {candidate_time:?} vs {baseline_time:?}");
+        eprintln!(
+            "Grid crossings (dense={dense}, warp={warp}): {candidate_checks} incremental vs {baseline_checks} baseline; {candidate_time:?} vs {baseline_time:?}"
+        );
         if dense {
             assert!(candidate_checks <= baseline_checks);
         } else {
@@ -1323,7 +1328,10 @@ fn tractor_start_and_release_share_the_same_notification_in_entry_order() {
         let started = scene.tractor_pull(A, id, 400.0, 100.0, at);
         assert_eq!(started.iter().map(Out::session).collect::<Vec<_>>(), expected);
         for notification in &started {
-            assert_eq!(names(notification), ["SetMaxSpeed", "SetBallFree", "SetBallMass", "SetSpeedFraction", "FollowBall"]);
+            assert_eq!(
+                names(notification),
+                ["SetMaxSpeed", "SetBallFree", "SetBallMass", "SetSpeedFraction", "FollowBall"]
+            );
         }
         assert_eq!(scene.wreck(id).unwrap().pull.unwrap().source_ship, source);
         let messages = crate::sim::Sim::messages(started);

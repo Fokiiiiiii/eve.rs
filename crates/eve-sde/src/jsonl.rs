@@ -81,11 +81,14 @@ where
         }
         if let Some(end) = memchr::memchr(b'\n', buffered) {
             let consumed = end + 1;
-            let text = std::str::from_utf8(&buffered[..consumed]).map_err(|_| {
-                E::from(JsonlError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData, "stream did not contain valid UTF-8",
-                )))
-            })?.trim();
+            let text = std::str::from_utf8(&buffered[..consumed])
+                .map_err(|_| {
+                    E::from(JsonlError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stream did not contain valid UTF-8",
+                    )))
+                })?
+                .trim();
             line_number += 1;
             if !text.is_empty() {
                 on_line(line_number, text)?;
@@ -172,8 +175,7 @@ pub(crate) fn count_valid_records(path: &Path) -> Result<u64, JsonlError> {
     for_each_line(path, |line, text| {
         if serde_json::from_str::<DiscardValue>(text).is_err() {
             // Keep the Value parser's exact error reporting for invalid input.
-            serde_json::from_str::<Value>(text)
-                .map_err(|source| JsonlError::Json { line, source })?;
+            serde_json::from_str::<Value>(text).map_err(|source| JsonlError::Json { line, source })?;
         }
         Ok(())
     })
@@ -186,13 +188,37 @@ mod validation_tests {
     #[test]
     fn count_only_parser_preserves_value_validation_and_line_errors() {
         let fixed = [
-            "null", "false", "true", "0", "-0", "1e+2", "1e309", "-1e309", "1e-500",
-            "18446744073709551615", "18446744073709551616", "-9223372036854775809",
-            "01", "1.", "1e", "NaN", "1 2", "[]", "{}", "[-1, 2.5, null]",
+            "null",
+            "false",
+            "true",
+            "0",
+            "-0",
+            "1e+2",
+            "1e309",
+            "-1e309",
+            "1e-500",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "01",
+            "1.",
+            "1e",
+            "NaN",
+            "1 2",
+            "[]",
+            "{}",
+            "[-1, 2.5, null]",
             r#"{ "界": "🚀", "x": 1, "x": ["\uD83D\uDE80", "\t\n\r"] }"#,
-            r#"{"\u0061":"\uD800"}"#, r#"{"x": "\uDC00"}"#, r#"{"\uZZZZ":1}"#,
-            r#"{1:"x"}"#, r#"{"x":1,}"#, r#"[1,]"#, r#"{"x": 1e999}"#,
-            r#"{"x": "bad\q"}"#, r#"[{"x":1},{"x":2}"#, "truefalse",
+            r#"{"\u0061":"\uD800"}"#,
+            r#"{"x": "\uDC00"}"#,
+            r#"{"\uZZZZ":1}"#,
+            r#"{1:"x"}"#,
+            r#"{"x":1,}"#,
+            r#"[1,]"#,
+            r#"{"x": 1e999}"#,
+            r#"{"x": "bad\q"}"#,
+            r#"[{"x":1},{"x":2}"#,
+            "truefalse",
         ];
         for text in fixed {
             assert_eq!(
@@ -203,8 +229,11 @@ mod validation_tests {
         }
         for depth in 120..135 {
             let text = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
-            assert_eq!(serde_json::from_str::<DiscardValue>(&text).is_ok(),
-                serde_json::from_str::<Value>(&text).is_ok(), "depth {depth}");
+            assert_eq!(
+                serde_json::from_str::<DiscardValue>(&text).is_ok(),
+                serde_json::from_str::<Value>(&text).is_ok(),
+                "depth {depth}"
+            );
         }
         let alphabet = b"{}[]0129-+e,.:\"ntfru\\";
         let mut state = 123456789u64;
@@ -214,8 +243,11 @@ mod validation_tests {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
                 text.push(alphabet[(state >> 32) as usize % alphabet.len()] as char);
             }
-            assert_eq!(serde_json::from_str::<DiscardValue>(&text).is_ok(),
-                serde_json::from_str::<Value>(&text).is_ok(), "{text:?}");
+            assert_eq!(
+                serde_json::from_str::<DiscardValue>(&text).is_ok(),
+                serde_json::from_str::<Value>(&text).is_ok(),
+                "{text:?}"
+            );
         }
         let path = std::env::temp_dir().join(format!("eve-sde-count-{}.jsonl", std::process::id()));
         std::fs::write(&path, "null\r\n\n{\"x\":1}\n[]").unwrap();
@@ -237,16 +269,19 @@ mod tests {
 
     #[test]
     fn borrowed_lines_match_read_line_at_boundaries_and_errors() {
-        fn owned_lines(path: &Path, mut visit: impl FnMut(u64, &str) -> Result<(), JsonlError>)
-            -> Result<u64, JsonlError>
-        {
+        fn owned_lines(
+            path: &Path,
+            mut visit: impl FnMut(u64, &str) -> Result<(), JsonlError>,
+        ) -> Result<u64, JsonlError> {
             let mut reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
             let mut line = String::new();
             let mut ordinal = 0;
             let mut count = 0;
             loop {
                 line.clear();
-                if reader.read_line(&mut line)? == 0 { break; }
+                if reader.read_line(&mut line)? == 0 {
+                    break;
+                }
                 ordinal += 1;
                 let text = line.trim();
                 if !text.is_empty() {
@@ -259,8 +294,12 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("eve-sde-line-parity-{}.jsonl", std::process::id()));
         let mut cases = vec![
-            vec![], b"\n\r\n \n\t\n".to_vec(), b"one\r\n\n\t two \r\nthree\r".to_vec(),
-            b"ok\n\xff\n".to_vec(), b"ok\n\xff".to_vec(), "\u{200b}\r\n".as_bytes().to_vec(),
+            vec![],
+            b"\n\r\n \n\t\n".to_vec(),
+            b"one\r\n\n\t two \r\nthree\r".to_vec(),
+            b"ok\n\xff\n".to_vec(),
+            b"ok\n\xff".to_vec(),
+            "\u{200b}\r\n".as_bytes().to_vec(),
         ];
         for offset in [65532, 65533, 65534, 65535, 65536, 65537, 131071, 131072] {
             for tail in ["界\r\n\nfinal", "\r\n\nfinal", "\nfinal", "界", "\n", "\r"] {
@@ -281,11 +320,13 @@ mod tests {
             let legacy = owned_lines(&path, |ordinal, text| {
                 expected.push((ordinal, text.to_owned()));
                 Ok(())
-            }).map_err(|error| error.to_string());
+            })
+            .map_err(|error| error.to_string());
             let borrowed = for_each_line::<JsonlError>(&path, |ordinal, text| {
                 actual.push((ordinal, text.to_owned()));
                 Ok(())
-            }).map_err(|error| error.to_string());
+            })
+            .map_err(|error| error.to_string());
             assert_eq!(borrowed, legacy, "length {}", bytes.len());
             assert_eq!(actual, expected, "length {}", bytes.len());
         }
@@ -309,7 +350,8 @@ mod tests {
                 assert_eq!(record["text"].as_str().unwrap(), large);
             }
             Ok(())
-        }).unwrap_err();
+        })
+        .unwrap_err();
         assert_eq!(rows, [(1, "1".to_owned()), (3, "2".to_owned())]);
         assert!(matches!(error, JsonlError::Json { line: 4, .. }));
         let stopped = for_each_record::<JsonlError>(&path, |line, _| Err(JsonlError::MissingKey { line }));

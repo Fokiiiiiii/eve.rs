@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use eve_marshal::{Descriptor, MarshalError, ObjectExKind, PackedRow, Value, dbtype, decode_exact, encode, op};
+use eve_marshal::{
+    Descriptor, MarshalError, ObjectExKind, PackedRow, Value, dbtype, decode_exact, encode, op,
+};
 
 fn descriptor(columns: &[(&'static [u8], i64)]) -> Arc<Descriptor> {
     let columns = columns
@@ -25,9 +27,8 @@ fn row(descriptor: &Arc<Descriptor>, values: Vec<Value>) -> Value {
 
 #[test]
 fn packed_rows_reuse_scratch_without_leaking_bitmap_or_nested_row_bytes() {
-    let wide = descriptor(&[
-        (b"a", dbtype::I8), (b"b", dbtype::I4), (b"c", dbtype::BOOL), (b"d", dbtype::BYTES),
-    ]);
+    let wide =
+        descriptor(&[(b"a", dbtype::I8), (b"b", dbtype::I4), (b"c", dbtype::BOOL), (b"d", dbtype::BYTES)]);
     let narrow = descriptor(&[(b"x", dbtype::I1), (b"y", dbtype::BOOL)]);
     let nested = row(&narrow, vec![Value::Int(-5), Value::Bool(true)]);
     let rows = vec![

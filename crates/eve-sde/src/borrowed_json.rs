@@ -146,7 +146,9 @@ pub(crate) fn compatible_with_value() -> bool {
             "18446744073709551616",
             r#"{"$serde_json::private::Number":"1"}"#,
             r#"{"$serde_json::private::RawValue":"null"}"#,
-        ].into_iter().all(|text| {
+        ]
+        .into_iter()
+        .all(|text| {
             let Ok(owned) = serde_json::from_str::<serde_json::Value>(text) else { return false };
             let Ok(borrowed) = serde_json::from_str::<BorrowedValue>(text) else { return false };
             match (serde_json::to_vec(&owned), serde_json::to_vec(&borrowed)) {

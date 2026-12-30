@@ -74,8 +74,9 @@ pub fn add_ship(stamp: u32, ship: &Ship, now: i64) -> Result<Value, BallError> {
 /// `AddBalls2` for several ships: the buffer with their balls, and their slim items with the damage state of each, in the order given.
 pub fn add_ships(stamp: u32, ships: &[&Ship], now: i64) -> Result<Value, BallError> {
     let buffer = state_buffer(ADD_BALLS, stamp, ships.iter().map(|ship| ship.ball()))?;
-    let extras =
-        ships.iter().map(|ship| tuple([slim::ship_dict(ship), damage_state(&ship.health.state_at(now), now)]));
+    let extras = ships
+        .iter()
+        .map(|ship| tuple([slim::ship_dict(ship), damage_state(&ship.health.state_at(now), now)]));
     Ok(action(stamp, "AddBalls2", [tuple([buffer, list(extras)])]))
 }
 
@@ -472,13 +473,16 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     // full copy of the scene's ball geometry. Keep each source's order.
     let mut ball_bytes = state_header(SET_STATE, stamp);
     append_state_balls(&mut ball_bytes, (0..system.bodies.len()).map(|i| rigid_ball(system, i)))?;
-    append_state_balls(&mut ball_bytes, ships.iter().map(|ship| {
-        let mut ball = ship.ball();
-        if ship.spec.ship_id == ego.ship_id {
-            ball.cloak_mode = f64::from(ego.cloak_mode);
-        }
-        ball
-    }))?;
+    append_state_balls(
+        &mut ball_bytes,
+        ships.iter().map(|ship| {
+            let mut ball = ship.ball();
+            if ship.spec.ship_id == ego.ship_id {
+                ball.cloak_mode = f64::from(ego.cloak_mode);
+            }
+            ball
+        }),
+    )?;
     append_state_balls(&mut ball_bytes, wrecks.iter().map(|wreck| wreck.ball()))?;
     append_state_balls(&mut ball_bytes, asteroids.iter().map(|asteroid| asteroid.ball()))?;
 
@@ -500,8 +504,7 @@ pub(crate) fn set_state_for_ego_with_cloak_mode(
     damage.extend(wrecks.iter().map(|wreck| (id(wreck.id), wreck_damage_state(now))));
     damage.extend(asteroids.iter().map(|asteroid| (id(asteroid.id), wreck_damage_state(now))));
 
-    let mut slims: Vec<Value> =
-        system.bodies.iter().map(|b| slim::body_object(system, b)).collect();
+    let mut slims: Vec<Value> = system.bodies.iter().map(|b| slim::body_object(system, b)).collect();
     slims.extend(ships.iter().map(|ship| slim::ship_object(ship)));
     slims.extend(wrecks.iter().map(|wreck| slim_object(wreck.slim_entries())));
     slims.extend(asteroids.iter().map(|asteroid| slim_object(asteroid.slim_entries())));
@@ -588,10 +591,7 @@ mod tests {
             }
             let expected = Value::Buffer(expected.into());
             assert_eq!(state_buffer(SET_STATE, stamp, &balls[..count]).unwrap(), expected);
-            assert_eq!(
-                state_buffer(SET_STATE, stamp, balls[..count].iter().cloned()).unwrap(),
-                expected,
-            );
+            assert_eq!(state_buffer(SET_STATE, stamp, balls[..count].iter().cloned()).unwrap(), expected,);
             let mut grouped = state_header(SET_STATE, stamp);
             let split = count.min(1);
             append_state_balls(&mut grouped, &balls[..split]).unwrap();
@@ -601,9 +601,6 @@ mod tests {
 
         let invalid = BallEntity { item_id: IdRef::Absent, kind: Kind::Ship, ..Default::default() };
         let expected = encode_entity_ball(&invalid).unwrap_err();
-        assert_eq!(
-            state_buffer(SET_STATE, stamp, balls.into_iter().chain([invalid])),
-            Err(expected),
-        );
+        assert_eq!(state_buffer(SET_STATE, stamp, balls.into_iter().chain([invalid])), Err(expected),);
     }
 }

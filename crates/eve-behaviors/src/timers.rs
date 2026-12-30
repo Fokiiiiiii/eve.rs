@@ -34,7 +34,8 @@ impl TimerManager {
         self.next_id += 1;
         let due = now + ticks;
         self.active.insert(id, Timer { id, due, scope_id, address });
-        self.earliest_possible_due = Some(self.earliest_possible_due.map_or(due, |earliest| earliest.min(due)));
+        self.earliest_possible_due =
+            Some(self.earliest_possible_due.map_or(due, |earliest| earliest.min(due)));
         id
     }
 

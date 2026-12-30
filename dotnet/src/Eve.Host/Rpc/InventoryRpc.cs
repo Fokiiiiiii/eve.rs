@@ -68,7 +68,7 @@ internal sealed partial class CharacterServicesComposition
     /// <summary>Inventory broker, crates, ship cosmetics, dynamic items, energy, dogma and planets.</summary>
     private IReadOnlyList<IService> InventoryRpc()
     {
-        industryMonitor = new IndustryMonitorRpcService(mailCache, items, itemTypes: itemTypes,
+        industryMonitor = new IndustryMonitorRpcService(new LegacyIndustryMonitorIdStore(mailCache), items, itemTypes: itemTypes,
             authorizedInputLocation: HostInventoryServiceFactory.IndustryMonitorLocationOf(
                 items, itemTypes, corporations, corporationOfficeStore));
         characterEntryHooks.Add(industryMonitor);

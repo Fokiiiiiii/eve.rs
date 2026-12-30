@@ -237,6 +237,44 @@ public sealed class CompatibilityRpcServiceTests
             (rowHeader.Items[2], rowHeader.Items[3], rowHeader.Items[4]));
     }
 
+    private sealed class MonitorIdStore(long nextId) : IIndustryMonitorIdStore
+    {
+        public long NextId { get; set; } = nextId;
+        public List<long> Writes { get; } = [];
+        public long ReadNextId() => NextId;
+        public void WriteNextId(long next)
+        {
+            Writes.Add(next);
+            NextId = next;
+        }
+    }
+
+    [Fact]
+    public async Task Industry_monitor_ids_use_the_stored_high_water_mark_across_service_recreation()
+    {
+        var ids = new MonitorIdStore(41);
+        var first = new IndustryMonitorRpcService(ids);
+        var session = Session(20);
+        var request = Py.KeyVal(("activityID", new PyInt(1)));
+
+        var firstMonitor = Assert.IsType<PyTuple>(await first.CallAsync(Call("ConnectJob", session, request)));
+        Assert.Equal(new PyInt(41), firstMonitor.Items[0]);
+        Assert.Equal(new[] { 42L }, ids.Writes);
+        await first.CallAsync(Call("DisconnectJob", session, firstMonitor.Items[0]));
+        Assert.Equal(new[] { 42L }, ids.Writes);
+
+        // A stale snapshot must not rewind the service's local sequence.
+        ids.NextId = 1;
+        var secondMonitor = Assert.IsType<PyTuple>(await first.CallAsync(Call("ConnectJob", session, request)));
+        Assert.Equal(new PyInt(42), secondMonitor.Items[0]);
+
+        var recreated = new IndustryMonitorRpcService(ids);
+        var thirdMonitor = Assert.IsType<PyTuple>(await recreated.CallAsync(Call("ConnectJob", Session(20), request)));
+        Assert.Equal(new PyInt(43), thirdMonitor.Items[0]);
+        Assert.Equal(new[] { 42L, 43L, 44L }, ids.Writes);
+        Assert.Equal(44L, ids.NextId);
+    }
+
     [PgFact]
     public async Task Game_store_backed_calls_read_and_write_the_existing_runtime_tables()
     {
@@ -374,7 +412,7 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
                 await items.CreateAsync(materialsConnection, materialsTransaction, new NewItem(35, 20, 20, 4, 3));
                 await materialsTransaction.CommitAsync();
             }
-            var industry = new IndustryMonitorRpcService(cache, items, itemTypes: itemTypes,
+            var industry = new IndustryMonitorRpcService(new LegacyIndustryMonitorIdStore(cache), items, itemTypes: itemTypes,
                 authorizedInputLocation: (caller, request, blueprint, _) => ValueTask.FromResult<IndustryMonitorLocation?>(
                     caller.CharacterId == blueprint.OwnerId && request.FacilityId == request.InputLocation?.ItemId
                         ? request.InputLocation
@@ -391,7 +429,7 @@ var energyFields = Assert.IsType<PyTuple>(Assert.IsType<PyTuple>(energy.Header).
             Assert.False(cache.Read("industryRuntime", "/monitors/1").Success);
             Assert.True(cache.Write("industryRuntime", "/monitors/1", new JsonObject { ["monitorID"] = 1 }).Success);
             await cache.FlushTableAsync("industryRuntime");
-            await IndustryMonitorRpcService.RemoveLegacyMonitorsAsync(cache);
+            await LegacyIndustryMonitorIdStore.RemoveLegacyMonitorsAsync(cache);
             var persistedIndustry = await store.LoadTableAsync("industryRuntime");
             Assert.Null(persistedIndustry["monitors"]);
             Assert.Equal(2L, persistedIndustry["_meta"]!["nextMonitorID"]!.GetValue<long>());

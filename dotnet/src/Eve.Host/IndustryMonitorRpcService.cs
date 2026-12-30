@@ -1,7 +1,4 @@
-using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json.Nodes;
-using Eve.GameStore;
 using Eve.Inventory;
 using Eve.Macho;
 using Eve.Marshal;
@@ -12,6 +9,12 @@ namespace Eve.Host;
 
 public sealed record IndustryMonitorLocation(long ItemId, int FlagId, IReadOnlyList<long>? AdditionalItemIds = null);
 public sealed record IndustryMonitorRequest(long BlueprintId, int BlueprintTypeId, int ActivityId, long FacilityId, IndustryMonitorLocation? InputLocation);
+
+public interface IIndustryMonitorIdStore
+{
+    long ReadNextId();
+    void WriteNextId(long nextId);
+}
 
 public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
 {
@@ -31,7 +34,7 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
         public long CharacterGeneration;
     }
 
-    private readonly GameStoreCache? _store;
+    private readonly IIndustryMonitorIdStore? _idStore;
     private readonly PgItemStore? _items;
     private readonly ItemTypeCatalog? _itemTypes;
     private readonly Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? _materials;
@@ -40,12 +43,12 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
     private readonly ConditionalWeakTable<ClientSession, SessionMonitors> _sessions = new();
     private long _nextMonitorId = FirstMonitorId;
 
-    public IndustryMonitorRpcService(GameStoreCache? store = null, PgItemStore? items = null,
+    public IndustryMonitorRpcService(IIndustryMonitorIdStore? idStore = null, PgItemStore? items = null,
         Func<IndustryMonitorRequest, CancellationToken, ValueTask<IReadOnlyDictionary<int, long>>>? availableMaterials = null,
         ItemTypeCatalog? itemTypes = null,
         Func<ClientSession, IndustryMonitorRequest, Item, CancellationToken, ValueTask<IndustryMonitorLocation?>>? authorizedInputLocation = null)
-        => (_store, _items, _itemTypes, _materials, _authorizedInputLocation) =
-            (store, items, itemTypes, availableMaterials, authorizedInputLocation);
+        => (_idStore, _items, _itemTypes, _materials, _authorizedInputLocation) =
+            (idStore, items, itemTypes, availableMaterials, authorizedInputLocation);
 
     public string Name => "industryMonitor";
     public bool HasMethod(string method) => method is "ConnectJob" or "DisconnectJob";
@@ -153,24 +156,14 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
         return ValueTask.CompletedTask;
     }
 
-    internal static async Task RemoveLegacyMonitorsAsync(GameStoreCache store)
-    {
-        var removed = store.Remove("industryRuntime", "/monitors");
-        if (removed.Success)
-            await store.FlushTableAndWaitAsync("industryRuntime");
-        else if (removed.ErrorMsg != "ENTRY_NOT_FOUND")
-            throw new InvalidOperationException($"Could not remove legacy industry monitors: {removed.ErrorMsg}");
-    }
-
     private long AllocateId()
     {
         lock (_gate)
         {
-            var stored = _store?.Read("industryRuntime", "/_meta/nextMonitorID").Data;
-            var id = Math.Max(FirstMonitorId, Math.Max(_nextMonitorId, Long(stored)));
+            var stored = _idStore?.ReadNextId() ?? 0;
+            var id = Math.Max(FirstMonitorId, Math.Max(_nextMonitorId, stored));
             _nextMonitorId = id + 1;
-            var write = _store?.Write("industryRuntime", "/_meta/nextMonitorID", JsonValue.Create(_nextMonitorId));
-            if (write is { Success: false }) throw new InvalidOperationException($"Could not save next industry monitor ID: {write.ErrorMsg}");
+            _idStore?.WriteNextId(_nextMonitorId);
             return id;
         }
     }
@@ -236,6 +229,5 @@ public sealed class IndustryMonitorRpcService : IService, ICharacterEntryHook
     }
 
     private static int Int(PyValue? value) => (int)Math.Clamp(Long(value), int.MinValue, int.MaxValue);
-    private static long Long(JsonNode? value) => long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : 0;
     private static long Long(PyValue? value) => value switch { PyInt i => i.Value, PyLong l => l.Value, PyReal r when double.IsFinite(r.Value) => (long)r.Value, _ => 0 };
 }

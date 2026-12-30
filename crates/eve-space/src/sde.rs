@@ -57,18 +57,24 @@ impl Sde {
     /// The static data of this checkout or the machine: `EVE_SDE_DIR`, else the newest `.cache/sde/*jsonl` found at or above the
     /// working directory. None when there is none.
     pub fn locate() -> Option<Self> {
-        if let Some(dir) = std::env::var_os("EVE_SDE_DIR") {
-            let dir = PathBuf::from(dir);
-            return dir.join("_sde.jsonl").exists().then(|| Self::open(dir));
+        Self::locate_with(std::env::var_os("EVE_SDE_DIR").map(PathBuf::from), || std::env::current_dir().ok())
+    }
+
+    fn locate_with(
+        override_dir: Option<PathBuf>,
+        current_dir: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<Self> {
+        if let Some(dir) = override_dir {
+            return dir.join("_sde.jsonl").is_file().then(|| Self::open(dir));
         }
-        let mut here = std::env::current_dir().ok()?;
+        let mut here = current_dir()?;
         loop {
             let cache = here.join(".cache").join("sde");
             if let Ok(entries) = std::fs::read_dir(&cache) {
                 let mut found: Vec<PathBuf> = entries
                     .filter_map(Result::ok)
                     .map(|e| e.path())
-                    .filter(|p| p.join("_sde.jsonl").exists())
+                    .filter(|p| p.join("_sde.jsonl").is_file())
                     .collect();
                 found.sort();
                 if let Some(dir) = found.pop() {
@@ -188,6 +194,34 @@ pub fn f(record: &Value, field: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locate_ignores_directory_markers_and_preserves_override_precedence() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "eve-space-sde-locate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        let cache = root.0.join(".cache/sde");
+        let valid = cache.join("build-1");
+        let invalid = cache.join("build-2");
+        let nested = root.0.join("nested");
+        std::fs::create_dir_all(&valid).unwrap();
+        std::fs::write(valid.join("_sde.jsonl"), b"{}\n").unwrap();
+        std::fs::create_dir_all(invalid.join("_sde.jsonl")).unwrap();
+        std::fs::create_dir_all(nested.join(".cache/sde/build-3/_sde.jsonl")).unwrap();
+
+        assert_eq!(Sde::locate_with(None, || Some(root.0.clone())).unwrap().dir(), valid);
+        assert!(Sde::locate_with(Some(invalid), || panic!("explicit override must not search")).is_none());
+        assert_eq!(Sde::locate_with(Some(valid.clone()), || None).unwrap().dir(), valid);
+        assert_eq!(Sde::locate_with(None, || Some(nested)).unwrap().dir(), valid);
+    }
 
     #[test]
     fn dir_is_the_directory_the_data_was_opened_at() {

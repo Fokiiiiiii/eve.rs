@@ -155,10 +155,10 @@ impl EventMessenger {
     }
 
     pub fn forget_tree(&mut self, tree: i64) {
-        for list in self.subscriptions.values_mut() {
+        self.subscriptions.retain(|_, list| {
             list.retain(|o| o.tree != tree);
-        }
-        self.subscriptions.retain(|_, list| !list.is_empty());
+            !list.is_empty()
+        });
     }
 
     pub fn subscription_count(&self) -> usize {
@@ -229,5 +229,28 @@ mod tests {
         messenger.subscribe_item(7, HIT, Observer { tree: 2, task: 1, handler: 0 });
         messenger.forget_tree(1);
         assert_eq!(messenger.subscribers(7, HIT), [Observer { tree: 2, task: 1, handler: 0 }]);
+    }
+
+    #[test]
+    fn forgetting_a_tree_removes_empty_keys_and_preserves_other_subscriber_order_and_duplicates() {
+        let mut messenger = EventMessenger::new();
+        let key = MessageId::Number(11);
+        let removed = Observer { tree: 1, task: 1, handler: 0 };
+        let first = Observer { tree: 2, task: 1, handler: 0 };
+        let second = Observer { tree: 3, task: 1, handler: 0 };
+        for seen in [first, removed, second, removed, first] {
+            messenger.subscribe(Subject::Item(7), key, seen);
+        }
+        messenger.subscribe(Subject::Item(8), key, removed);
+        messenger.subscribe(Subject::Group(7), key, second);
+        messenger.forget_tree(1);
+        assert_eq!(messenger.subscribers(7, key), [first, second, first]);
+        assert!(messenger.subscribers(8, key).is_empty());
+        assert!(!messenger.subscriptions.contains_key(&(Subject::Item(8), key.into())));
+        assert_eq!(messenger.subscribers_of(Subject::Group(7), key), [second]);
+        assert_eq!(messenger.subscription_count(), 4);
+        messenger.forget_tree(1);
+        assert_eq!(messenger.subscribers(7, key), [first, second, first]);
+        assert_eq!(messenger.subscription_count(), 4);
     }
 }

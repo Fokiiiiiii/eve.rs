@@ -494,9 +494,9 @@ impl Scene {
         let mut warping_subjects = None;
         for observer in viewers {
             let mut gone = Vec::new();
-            let moved = look_at_all
-                || previous.get(&observer).is_none_or(|old| points[&observer].changed_for_ships(*old));
             let point = points[&observer];
+            let moved = look_at_all
+                || previous.get(&observer).is_none_or(|old| point.changed_for_ships(*old));
             let candidates =
                 if filter_moving && moved && !point.warping() && previous.contains_key(&observer) && !look_at_all {
                     let warping_subjects = warping_subjects.get_or_insert_with(|| {
@@ -510,16 +510,20 @@ impl Scene {
                 } else {
                     None
                 };
+            let seen = self.pilots.get(&observer).map(|pilot| &pilot.sees).or_else(|| {
+                self.controlled_structures.get(&observer).map(|view| &view.sees)
+            });
             for subject in if moved { candidates.as_deref().unwrap_or(order) } else { &changes[&point.grid()] } {
                 if *subject == observer {
                     continue;
                 }
-                let sees = self.sees_ship(observer, *subject);
-                let should = points[&observer].sees(points[subject]);
+                let sees = seen.is_some_and(|seen| seen.contains(subject));
+                let subject_point = points[subject];
+                let should = point.sees(subject_point);
                 if should && !sees {
                     entering.push((observer, *subject));
                 } else if !should && sees {
-                    if warp_sample || !points[&observer].loses_by_warp_envelope(points[subject]) {
+                    if warp_sample || !point.loses_by_warp_envelope(subject_point) {
                         gone.push(*subject);
                     } else {
                         self.warp_view_deferred = true;

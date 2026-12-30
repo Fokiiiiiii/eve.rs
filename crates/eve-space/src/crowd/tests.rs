@@ -1261,3 +1261,40 @@ fn how_far_a_can_is_is_measured_between_the_ship_and_can_surfaces() {
     assert_eq!(scene.distance_to_wreck(A, 12, NOON), None);
     assert_eq!(scene.distance_to_wreck(99, id, NOON), None);
 }
+
+#[test]
+fn a_structure_observer_reconciles_a_ship_crossing_its_grid_in_the_same_order_as_full_scan() {
+    let at = NOON + 2 * SECOND;
+    let setup = || {
+        let mut scene = both();
+        let placement = crate::scene::tests::structure_placement(&scene, at);
+        let structure_id = placement.structure_id;
+        scene.place_structure(placement, at);
+        scene.control_structure(A, scene.solar_system_id(), structure_id, spec().character_id, true, 1, at);
+        scene.bind(A, at);
+        let position = scene.structure_body(structure_id).unwrap().position;
+        scene.pilots.get_mut(&B).unwrap().ship.position = position;
+        scene.reconcile(at);
+        assert!(scene.sees_ship(A, B));
+        (scene, position)
+    };
+    let ((mut incremental, position), (mut exhaustive, _)) = (setup(), setup());
+    for tick in 1..=4 {
+        let near = tick % 2 == 0;
+        let target = if near {
+            position
+        } else {
+            Vec3::new(position.x + crate::visibility::GRID_BOX * 2.0, position.y, position.z)
+        };
+        let now = at + tick * SECOND;
+        for scene in [&mut incremental, &mut exhaustive] {
+            scene.pilots.get_mut(&B).unwrap().ship.position = target;
+        }
+        let actual = incremental.reconcile_with_moving_filter(now, true);
+        let expected = exhaustive.reconcile_with_moving_filter(now, false);
+        assert_eq!(actual, expected, "notifications at crossing {tick}");
+        assert!(actual.iter().any(|out| matches!(out, Out::Notify { session: A, .. })));
+        assert_eq!(incremental.sees_ship(A, B), near);
+        assert_eq!(incremental.controlled_structures[&A].sees, exhaustive.controlled_structures[&A].sees);
+    }
+}

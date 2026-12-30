@@ -32,6 +32,9 @@ public sealed class EventBus
     private readonly DurableScheduler _scheduler;
     private readonly EventBusOptions _options;
     private readonly string _schema;
+    private readonly string _lockSubscriberSql;
+    private readonly string _nextEventSql;
+    private readonly string _advanceCursorSql;
     private readonly Action<string>? _log;
     private readonly Dictionary<string, Subscription> _subscriptions = new(StringComparer.Ordinal);
     private readonly object _gate = new();
@@ -43,6 +46,14 @@ public sealed class EventBus
         _options = options ?? new EventBusOptions();
         Validate(_options);
         _schema = Sql.CheckSchema(schema);
+        _lockSubscriberSql = Q("SELECT cursor_id, retry_at_ms FROM {schema}.subscribers WHERE name = $1 FOR UPDATE SKIP LOCKED");
+        _nextEventSql = Q("""
+                SELECT id, topic, key, payload::text, occurred_ms FROM {schema}.outbox
+                WHERE id > $1 AND id <= $2
+                  AND (topic = ANY($3) OR EXISTS (SELECT 1 FROM unnest($4::text[]) p WHERE starts_with(topic, p)))
+                ORDER BY id LIMIT 1
+                """);
+        _advanceCursorSql = Q("UPDATE {schema}.subscribers SET cursor_id = $2, updated_ms = $3 WHERE name = $1 AND cursor_id < $2");
         _log = log;
         scheduler.Register(PurgeKind, async (_, token) => await PurgeAsync(token));
     }
@@ -492,7 +503,7 @@ public sealed class EventBus
             long cursorId;
             long? retryAt;
             await using (var command = Sql.Command(connection, transaction,
-                Q("SELECT cursor_id, retry_at_ms FROM {schema}.subscribers WHERE name = $1 FOR UPDATE SKIP LOCKED"), subscription.Name))
+                _lockSubscriberSql, subscription.Name))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 if (!await reader.ReadAsync(cancellationToken))
@@ -508,12 +519,7 @@ public sealed class EventBus
             }
 
             DomainEvent? next = null;
-            await using (var command = Sql.Command(connection, transaction, Q("""
-                SELECT id, topic, key, payload::text, occurred_ms FROM {schema}.outbox
-                WHERE id > $1 AND id <= $2
-                  AND (topic = ANY($3) OR EXISTS (SELECT 1 FROM unnest($4::text[]) p WHERE starts_with(topic, p)))
-                ORDER BY id LIMIT 1
-                """), cursorId, horizon, subscription.Exact, subscription.Prefixes))
+            await using (var command = Sql.Command(connection, transaction, _nextEventSql, cursorId, horizon, subscription.Exact, subscription.Prefixes))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 if (await reader.ReadAsync(cancellationToken))
@@ -528,7 +534,7 @@ public sealed class EventBus
                 // finish before releasing the connection: canceling ExecuteNonQuery while PostgreSQL is still
                 // running it can race the rollback and leave the pooled connection idle in a transaction.
                 await Sql.ExecuteAsync(connection, transaction,
-                    Q("UPDATE {schema}.subscribers SET cursor_id = $2, updated_ms = $3 WHERE name = $1 AND cursor_id < $2"), CancellationToken.None, subscription.Name, horizon, Now);
+                    _advanceCursorSql, CancellationToken.None, subscription.Name, horizon, Now);
                 await transaction.CommitAsync(CancellationToken.None);
                 return (delivered, null);
             }

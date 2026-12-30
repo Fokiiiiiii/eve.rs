@@ -14,26 +14,31 @@ public sealed class AchievementTrackerStore(NpgsqlDataSource source, string sche
     /// <summary>The character's record, or null when it has none yet.</summary>
     public async Task<AchievementTrackerRecord?> ReadAsync(long characterId, CancellationToken cancellationToken = default)
     {
-        await using var header = source.CreateCommand($"SELECT 1 FROM {schema}.achievement_trackers WHERE character_id = $1");
-        header.Parameters.Add(new NpgsqlParameter { Value = characterId });
-        if (await header.ExecuteScalarAsync(cancellationToken) is null)
+        await using var command = source.CreateCommand($"""
+            SELECT 0 AS part, NULL::integer AS achievement_id, NULL::bigint AS completed_filetime,
+                NULL::text AS event_name, NULL::bigint AS event_count
+            FROM {schema}.achievement_trackers WHERE character_id = $1
+            UNION ALL
+            SELECT 1, achievement_id, completed_filetime, NULL::text, NULL::bigint
+            FROM {schema}.achievement_completions WHERE character_id = $1
+            UNION ALL
+            SELECT 2, NULL::integer, NULL::bigint, event_name, event_count
+            FROM {schema}.achievement_event_counts WHERE character_id = $1
+            ORDER BY part, achievement_id, event_name
+            """);
+        command.Parameters.Add(new NpgsqlParameter { Value = characterId });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
             return null;
 
         var completed = new List<(int, long)>();
-        await using (var command = source.CreateCommand($"SELECT achievement_id, completed_filetime FROM {schema}.achievement_completions WHERE character_id = $1 ORDER BY achievement_id"))
-        {
-            command.Parameters.Add(new NpgsqlParameter { Value = characterId });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                completed.Add((reader.GetInt32(0), reader.GetInt64(1)));
-        }
         var events = new List<(string, long)>();
-        await using (var command = source.CreateCommand($"SELECT event_name, event_count FROM {schema}.achievement_event_counts WHERE character_id = $1 ORDER BY event_name"))
+        while (await reader.ReadAsync(cancellationToken))
         {
-            command.Parameters.Add(new NpgsqlParameter { Value = characterId });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                events.Add((reader.GetString(0), reader.GetInt64(1)));
+            if (reader.GetInt32(0) == 1)
+                completed.Add((reader.GetInt32(1), reader.GetInt64(2)));
+            else
+                events.Add((reader.GetString(3), reader.GetInt64(4)));
         }
         return new AchievementTrackerRecord(completed, events);
     }

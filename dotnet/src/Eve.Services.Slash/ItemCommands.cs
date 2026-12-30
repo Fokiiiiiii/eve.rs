@@ -566,15 +566,23 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
 
 
     /// <summary>/mutatemax [itemID]: raises eligible active-ship modules and drone-bay drones without consuming a mutaplasmid.</summary>
-    public async Task<string> MutateMaxAsync(ClientSession session, string argument, CancellationToken cancellationToken)
+    public Task<string> MutateMaxAsync(ClientSession session, string argument, CancellationToken cancellationToken) =>
+        ChangeMutationAsync(session, argument, false, cancellationToken);
+
+    public Task<string> UnmutateAsync(ClientSession session, string argument, CancellationToken cancellationToken) =>
+        ChangeMutationAsync(session, argument, true, cancellationToken);
+
+    private async Task<string> ChangeMutationAsync(ClientSession session, string argument, bool restore, CancellationToken cancellationToken)
     {
-        if (mutations is null || inventory is null) return "Maximum mutation is unavailable.";
-        if (session.CharacterId is not { } character) return "Select a character before using /mutatemax.";
+        var operation = restore ? "Mutation restoration" : "Maximum mutation";
+        var command = restore ? "/unmutate" : "/mutatemax";
+        if (mutations is null || inventory is null) return $"{operation} is unavailable.";
+        if (session.CharacterId is not { } character) return $"Select a character before using {command}.";
         var snapshot = await ships.LoadAsync(character, cancellationToken);
         if (snapshot is null || !CanModify(session, snapshot))
             return "The active ship must be docked here or be your ship in space.";
         if (session.DockedLocationId is null && modules is null)
-            return "Maximum mutation in space is unavailable because the ship simulation cannot be refreshed.";
+            return $"{operation} in space is unavailable because the ship simulation cannot be refreshed.";
 
         var targets = new List<ItemMutationMaximumTarget>();
         if (argument.Length == 0)
@@ -594,7 +602,7 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
         else
         {
             if (!long.TryParse(argument, NumberStyles.None, CultureInfo.InvariantCulture, out var itemId) || itemId <= 0)
-                return "Usage: /mutatemax [itemID]";
+                return $"Usage: {command} [itemID]";
             var item = await inventory.GetAsync(itemId, cancellationToken);
             if (item is null)
                 return "Changed 0, skipped 1: item not found.";
@@ -616,9 +624,11 @@ public sealed partial class ItemCommands(ItemTypeNames names, CharacterShips shi
         }
 
         if (targets.Count == 0) return "Changed 0, skipped 0: no fitted modules or drones are available.";
-        var result = await mutations.MaximizeAsync(character, targets,
-            (connection, transaction, shipId, flag, oldId, newId, token) =>
-                ships.CopyMutationItemStateAsync(connection, transaction, shipId, flag, oldId, newId, token), cancellationToken);
+        ItemMutationStateCopyAsync copyState = (connection, transaction, shipId, flag, oldId, newId, token) =>
+            ships.CopyMutationItemStateAsync(connection, transaction, shipId, flag, oldId, newId, token);
+        var result = restore
+            ? await mutations.RestoreAsync(character, targets, copyState, cancellationToken)
+            : await mutations.MaximizeAsync(character, targets, copyState, cancellationToken);
         if (result.Changed > 0)
         {
             await statics.EnsureTypesAsync(result.Changes.Select(change => change.After.TypeId), cancellationToken);

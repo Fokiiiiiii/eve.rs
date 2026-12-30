@@ -708,4 +708,107 @@ public async Task Maximum_mutation_replaces_the_same_module_from_static_source_a
         await AssertRefusedAsync(m, ItemMutationRefusal.InputNotMappable, new(Character, Station, second, made.ItemId),
             roll: _ => throw new InvalidOperationException("a stored item is never re-rolled"));
     }
+
+    [PgFact]
+    public async Task Restore_replaces_only_the_owned_mutated_singleton_and_is_safe_to_retry()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutator, source) = await StandardAsync(m);
+        var made = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator, source))).Receipt;
+        var before = (await m.Items.GetAsync(made.ItemId))!;
+        var target = new ItemMutationMaximumTarget(before.Id, before.LocationId, before.Flag);
+        var stranger = await m.Service().RestoreAsync(Stranger, [target]);
+        Assert.Equal(0, stranger.Changed);
+        Assert.Equal(before, await m.Items.GetAsync(before.Id));
+
+        var results = await Task.WhenAll(m.Service().RestoreAsync(Character, [target]), m.Service().RestoreAsync(Character, [target]));
+        var restored = Assert.Single(results, r => r.Changed == 1);
+        Assert.Single(results, r => r.Changed == 0);
+        var after = Assert.Single(restored.Changes, c => c.After.Quantity == 1).After;
+        Assert.NotEqual(before.Id, after.Id);
+        Assert.Equal(Microwarpdrive, after.TypeId);
+        Assert.Equal(before.OwnerId, after.OwnerId);
+        Assert.Equal(before.LocationId, after.LocationId);
+        Assert.Equal(before.Flag, after.Flag);
+        Assert.Equal(before.Quantity, after.Quantity);
+        Assert.Equal(before.Singleton, after.Singleton);
+        Assert.Null(await m.Items.GetAsync(before.Id));
+        Assert.Null(await m.Store.GetAsync(before.Id));
+        Assert.Null(await m.Store.GetAsync(after.Id));
+        Assert.Equal(after, await new PgItemStore(m.Source, m.Schema).GetAsync(after.Id));
+        Assert.Single(await m.Items.OwnedByAsync(Character), item => item.TypeId == Microwarpdrive);
+        Assert.Equal(0, (await m.Service().RestoreAsync(Character, [new(after.Id, after.LocationId, after.Flag)])).Changed);
+    }
+
+    [PgFact]
+    public async Task Restore_rolls_back_if_the_state_transfer_fails()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutator, source) = await StandardAsync(m);
+        var made = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator, source))).Receipt;
+        var before = await m.ItemsAsync();
+        var item = (await m.Items.GetAsync(made.ItemId))!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => m.Service().RestoreAsync(Character,
+            [new(item.Id, item.LocationId, item.Flag)], (_, _, _, _, _, _, _) => throw new InvalidOperationException("copy failed")));
+        Assert.Equal(before, await m.ItemsAsync());
+        Assert.NotNull(await m.Store.GetAsync(made.ItemId));
+        Assert.Equal(1, await m.ProvenanceCountAsync());
+    }
+
+    [PgFact]
+    public async Task Restore_uses_the_original_type_after_another_mutation_and_transfers_state_once()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutator, source) = await StandardAsync(m);
+        var made = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator, source))).Receipt;
+        var item = (await m.Items.GetAsync(made.ItemId))!;
+        var max = await m.Service().MaximizeAsync(Character, [new(item.Id, item.LocationId, item.Flag)]);
+        Assert.Equal(1, max.Changed);
+        var current = Assert.Single(max.Changes, change => change.After.Quantity == 1).After;
+        Assert.Equal(Microwarpdrive, (await m.Store.GetAsync(current.Id))!.SourceTypeId);
+        var stale = await m.Service().RestoreAsync(Character, [new(current.Id, OtherStation, current.Flag)]);
+        Assert.Equal(0, stale.Changed);
+        var copies = new List<(long Old, long New)>();
+        var restored = await m.Service().RestoreAsync(Character, [new(current.Id, current.LocationId, current.Flag)],
+            (_, _, _, _, oldId, newId, _) => { copies.Add((oldId, newId)); return Task.CompletedTask; });
+        Assert.Equal(1, restored.Changed);
+        var result = Assert.Single(restored.Changes, change => change.After.Quantity == 1).After;
+        Assert.Equal(Microwarpdrive, result.TypeId);
+        Assert.Equal((current.Id, result.Id), Assert.Single(copies));
+        Assert.Null(await m.Store.GetAsync(result.Id));
+    }
+
+    [PgFact]
+    public async Task Restore_batch_rolls_back_first_replacement_if_the_second_state_transfer_fails()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutator1, source1) = await StandardAsync(m);
+        var (mutator2, source2) = await StandardAsync(m);
+        var first = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator1, source1))).Receipt;
+        var second = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator2, source2))).Receipt;
+        var before = await m.ItemsAsync();
+        var attempted = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => m.Service().RestoreAsync(Character,
+            [new(first.ItemId, first.LocationId, first.Flag), new(second.ItemId, second.LocationId, second.Flag)],
+            (_, _, _, _, _, _, _) => ++attempted == 2 ? throw new InvalidOperationException("second copy failed") : Task.CompletedTask));
+        Assert.Equal(2, attempted);
+        Assert.Equal(before, await m.ItemsAsync());
+        Assert.Equal(2, await m.ProvenanceCountAsync());
+    }
+
+    [PgFact]
+    public async Task Restore_leaves_locked_mutated_items_and_their_history_intact()
+    {
+        await using var m = await Mutations.CreateAsync();
+        var (mutator, source) = await StandardAsync(m);
+        var made = Assert.IsType<ItemMutationAccepted>(await m.Service().MutateAsync(new(Character, Station, mutator, source))).Receipt;
+        await m.SetBlueprintLockedAsync(made.ItemId);
+        var before = await m.ItemsAsync();
+        var result = await m.Service().RestoreAsync(Character, [new(made.ItemId, made.LocationId, made.Flag)]);
+        Assert.Equal(0, result.Changed);
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(before, await m.ItemsAsync());
+        Assert.NotNull(await m.Store.GetAsync(made.ItemId));
+        Assert.True((await m.Items.GetAsync(made.ItemId))!.BlueprintLocked);
+    }
 }

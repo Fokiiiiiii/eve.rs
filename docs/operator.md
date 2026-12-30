@@ -11,6 +11,7 @@ Use `dotnet eve-host.dll --ops COMMAND ARGUMENTS` from the binary directory. In 
 | ADMIN or GMH | `incursions`, `economy [DAYS]`, `players [DAYS]` |
 | QA, GMH or ADMIN | `boostsov SYSTEM_ID` (the in-game command defaults to the current system) |
 | GMH, ADMIN or QA | `mutatemax [ITEM_ID]` (maximum mutation for the active ship's fitted modules and drone bay) |
+| GMH, ADMIN or QA | `/unmutate [ITEM_ID]` (in-game only; restore an owned mutated item from its recorded source type, or restore eligible fitted modules and drone-bay drones of the active ship) |
 | ADMIN or ACCOUNTMANAGEMENT | `accounts [SEARCH]`, `account ID` |
 | ADMIN | `grant ID ROLE+ROLE`, `revoke ID ROLE+ROLE` |
 | ADMIN or BANNING | `ban ID [until UTC] REASON`, `unban ID`, `bans` |

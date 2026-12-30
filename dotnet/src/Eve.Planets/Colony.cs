@@ -182,7 +182,18 @@ public sealed partial class Colony(PlanetCatalog catalog, IResourceField field, 
     /// <summary>The cargo a pin holds (the type's capacity); processors and ECUs hold no commodity stock of their own.</summary>
     private double? Capacity(Pin p) => p.Kind is PinKind.Processor or PinKind.Ecu ? null : Catalog.Type(p.TypeId).Capacity;
 
-    private double UsedVolume(Pin p) => p.Contents.Sum(kv => Catalog.Type(kv.Key).Volume * kv.Value);
+    private double UsedVolume(Pin p)
+    {
+        var contents = p.Contents;
+        ArgumentNullException.ThrowIfNull(contents, "source");
+        double total = 0;
+        foreach (var (type, qty) in contents)
+        {
+            var volume = Catalog.Type(type).Volume * qty;
+            total += volume;
+        }
+        return total;
+    }
 
     private double FreeSpace(Pin p) => (Capacity(p) ?? 0) - UsedVolume(p);
 

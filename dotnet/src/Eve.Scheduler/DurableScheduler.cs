@@ -44,7 +44,6 @@ public sealed class DurableScheduler : IAsyncDisposable
     private readonly SchedulerOptions _options;
     private readonly string _schema;
     private readonly Action<string>? _log;
-    private readonly string _owner = Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, JobHandler> _handlers = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -363,6 +362,7 @@ public sealed class DurableScheduler : IAsyncDisposable
     public async Task<bool> RunNowAsync(string kind, string key, CancellationToken cancellationToken = default)
     {
         var now = _now();
+        var leaseOwner = Guid.NewGuid().ToString("N");
         ClaimedJob? job = null;
         await using (var connection = await _source.OpenConnectionAsync(cancellationToken))
         await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
@@ -373,12 +373,12 @@ public sealed class DurableScheduler : IAsyncDisposable
                               ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
                 RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms,
                     COALESCE(j.retry_scheduled_for_ms, j.run_at_ms), j.last_error
-                """), now, kind, _owner, now + _options.LeaseMs, key))
+                """), now, kind, leaseOwner, now + _options.LeaseMs, key))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 if (await reader.ReadAsync(cancellationToken))
                 {
-                    job = ReadClaim(reader);
+                    job = ReadClaim(reader, leaseOwner);
                 }
             }
             await transaction.CommitAsync(cancellationToken);
@@ -416,10 +416,10 @@ public sealed class DurableScheduler : IAsyncDisposable
         return total;
     }
 
-    private static ClaimedJob ReadClaim(NpgsqlDataReader reader) => new(
+    private static ClaimedJob ReadClaim(NpgsqlDataReader reader, string leaseOwner) => new(
         reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetString(3), reader.GetInt64(4),
         reader.GetInt32(5), reader.GetInt32(6), reader.IsDBNull(7) ? null : reader.GetInt64(7), reader.GetInt64(8),
-        reader.IsDBNull(9) ? null : reader.GetString(9));
+        reader.IsDBNull(9) ? null : reader.GetString(9), leaseOwner);
 
     private async Task<List<ClaimedJob>> ClaimAsync(int limit, CancellationToken cancellationToken)
     {
@@ -434,6 +434,7 @@ public sealed class DurableScheduler : IAsyncDisposable
             return claimed;
         }
         var now = _now();
+        var leaseOwner = Guid.NewGuid().ToString("N");
         await using var connection = await _source.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -466,12 +467,12 @@ public sealed class DurableScheduler : IAsyncDisposable
             FROM due WHERE j.id = due.id
             RETURNING j.id, j.kind, j.key, j.payload::text, j.run_at_ms, j.attempts, j.max_attempts, j.every_ms,
                 COALESCE(j.retry_scheduled_for_ms, j.run_at_ms), j.last_error
-            """), now, limit, _owner, now + _options.LeaseMs, kinds))
+            """), now, limit, leaseOwner, now + _options.LeaseMs, kinds))
         await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
         {
             while (await reader.ReadAsync(CancellationToken.None))
             {
-                claimed.Add(ReadClaim(reader));
+                claimed.Add(ReadClaim(reader, leaseOwner));
             }
         }
         if (cancellationToken.IsCancellationRequested)
@@ -501,7 +502,7 @@ public sealed class DurableScheduler : IAsyncDisposable
         await using var transaction = await connection.BeginTransactionAsync(CancellationToken.None);
         // the row lock keeps every other runner away while the handler runs, and tells us if the claim was taken over after a lapse
         var mine = await Sql.ScalarAsync(connection, transaction,
-            Q("SELECT 1 FROM {schema}.jobs WHERE id = $1 AND state = 'running' AND lease_owner = $2 FOR UPDATE"), CancellationToken.None, job.Id, _owner);
+            Q("SELECT 1 FROM {schema}.jobs WHERE id = $1 AND state = 'running' AND lease_owner = $2 AND attempts = $3 FOR UPDATE"), CancellationToken.None, job.Id, job.LeaseOwner, job.Attempts);
         if (mine is null)
         {
             await transaction.RollbackAsync(CancellationToken.None);
@@ -593,12 +594,12 @@ public sealed class DurableScheduler : IAsyncDisposable
             UPDATE {schema}.jobs SET state = $3, run_at_ms = $4, payload = COALESCE($5::text::jsonb, payload), attempts = $6, last_error = $7,
                                      lease_owner = NULL, lease_until_ms = NULL, updated_ms = $8,
                                      retry_scheduled_for_ms = NULLIF($9::bigint, $4)
-            WHERE id = $1 AND lease_owner = $2 AND state = 'running'
+            WHERE id = $1 AND lease_owner = $2 AND state = 'running' AND attempts = $10
               AND ($3::text = 'failed' OR key IS NULL OR NOT EXISTS (SELECT 1 FROM {schema}.jobs o WHERE o.kind = jobs.kind AND o.key = jobs.key AND o.state = 'pending'))
-            """), CancellationToken.None, job.Id, _owner, state, runAtMs, payloadJson, attempts, error, _now(), scheduledForMs);
+            """), CancellationToken.None, job.Id, job.LeaseOwner, state, runAtMs, payloadJson, attempts, error, _now(), scheduledForMs, job.Attempts);
         if (changed == 0)
         {
-            await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.jobs WHERE id = $1 AND lease_owner = $2 AND state = 'running'"), CancellationToken.None, job.Id, _owner);
+            await Sql.ExecuteAsync(connection, transaction, Q("DELETE FROM {schema}.jobs WHERE id = $1 AND lease_owner = $2 AND state = 'running' AND attempts = $3"), CancellationToken.None, job.Id, job.LeaseOwner, job.Attempts);
         }
     }
 

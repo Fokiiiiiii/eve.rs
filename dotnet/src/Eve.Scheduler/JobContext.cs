@@ -83,4 +83,4 @@ public sealed class JobContext
         _scheduler.ScheduleAsync(Connection, Transaction, spec, cancellationToken);
 }
 
-internal sealed record ClaimedJob(long Id, string Kind, string? Key, string PayloadJson, long RunAtMs, int Attempts, int MaxAttempts, long? EveryMs, long ScheduledForMs, string? LastError);
+internal sealed record ClaimedJob(long Id, string Kind, string? Key, string PayloadJson, long RunAtMs, int Attempts, int MaxAttempts, long? EveryMs, long ScheduledForMs, string? LastError, string LeaseOwner);

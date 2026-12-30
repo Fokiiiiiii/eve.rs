@@ -434,11 +434,22 @@ impl BlackboardManager {
 
     /// The blackboard of a scope, made when there is none; an error when it was removed and cannot come back.
     pub fn get_blackboard(&mut self, scope: Scope) -> Result<&mut Blackboard, BlackboardError> {
-        if !self.blackboards.contains_key(&scope) {
-            let length = self.max_history_length;
-            self.create_blackboard(scope, length)?;
+        // A vacant entry at capacity can grow the table even if it is never inserted.
+        if self.blackboards.len() == self.blackboards.capacity()
+            && !is_reusable_scope(&scope)
+            && self.removed.contains(&scope)
+        {
+            return Err(BlackboardError::Deleted);
         }
-        Ok(self.blackboards.get_mut(&scope).expect("the blackboard was made"))
+        match self.blackboards.entry(scope) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                if !is_reusable_scope(&scope) && self.removed.contains(&scope) {
+                    return Err(BlackboardError::Deleted);
+                }
+                Ok(entry.insert(Blackboard::new(scope, self.max_history_length)))
+            }
+        }
     }
 
     pub fn remove_blackboard(&mut self, scope: Scope) {
@@ -521,6 +532,34 @@ mod tests {
 
     fn observer(handler: u16) -> Observer {
         Observer { tree: 1, task: 2, handler }
+    }
+
+    #[test]
+    fn deleted_scope_lookup_does_not_grow_a_full_blackboard_table() {
+        let mut manager = BlackboardManager::new(2);
+        let removed = dungeon_scope(1);
+        manager.get_blackboard(removed).unwrap();
+        manager.remove_blackboard(removed);
+
+        let first = item_scope(100_000_001);
+        manager.get_blackboard(first).unwrap().send_message("A", 1, Value::Int(42));
+        let mut next_id = first.id + 1;
+        while manager.blackboards.len() < manager.blackboards.capacity() {
+            manager.get_blackboard(item_scope(next_id)).unwrap();
+            next_id += 1;
+        }
+        let capacity = manager.blackboards.capacity();
+        let count = manager.blackboard_count();
+        assert_eq!(manager.get_blackboard(removed).err(), Some(BlackboardError::Deleted));
+        assert_eq!(manager.blackboards.capacity(), capacity);
+        assert_eq!(manager.blackboard_count(), count);
+        assert_eq!(manager.message_channel(first, "A").unwrap().last_message_value(), Value::Int(42));
+        assert_eq!(manager.blackboards.capacity(), capacity);
+
+        manager.remove_blackboard(first);
+        assert_eq!(manager.message_channel(first, "A").unwrap().history_length(), 2);
+        assert_eq!(manager.message_channel(first, "A").unwrap().last_message_value(), Value::None);
+        assert_eq!(manager.get_blackboard(removed).err(), Some(BlackboardError::Deleted));
     }
 
     #[test]

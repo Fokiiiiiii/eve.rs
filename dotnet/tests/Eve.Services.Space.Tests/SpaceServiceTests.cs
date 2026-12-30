@@ -1241,7 +1241,11 @@ public class SpaceServiceTests
             entry => entry.Key.Equals(InventoryWire.Id(character.ShipId)));
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
-        Assert.Equal(capsuleLocation, (await rig.Items.GetAsync(capsuleId))!.LocationId);
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
+        Assert.Contains(Events.Of(session), notification => notification.Name == "OnItemChange"
+            && notification.Args[0] is PyPackedRow row
+            && Events.Number(row.Values[0]) == capsuleId
+            && Events.Number(row.Values[5]) == 0);
     }
 
     [PgFact]

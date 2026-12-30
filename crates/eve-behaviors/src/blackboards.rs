@@ -310,18 +310,28 @@ impl Blackboard {
         if self.channels.contains_key(name) {
             return false;
         }
-        self.channels.insert(name.to_string(), MessageChannel::new(name, max_history_length));
-        self.order.push(name.to_string());
+        self.insert_message_channel(name, max_history_length);
         true
+    }
+
+    // All callers have established that the name is vacant. Keep insertion order
+    // in one place and return its new storage without another hash lookup.
+    fn insert_message_channel(&mut self, name: &str, max_history_length: usize) -> &mut MessageChannel {
+        let std::collections::hash_map::Entry::Vacant(entry) = self.channels.entry(name.to_string()) else {
+            unreachable!("the channel name was absent");
+        };
+        let channel = entry.insert(MessageChannel::new(name, max_history_length));
+        self.order.push(name.to_string());
+        channel
     }
 
     /// The channel of this name, made when there is none.
     pub fn message_channel(&mut self, name: &str) -> &mut MessageChannel {
-        if !self.channels.contains_key(name) {
-            let length = self.max_history_length;
-            self.create_message_channel(name, length);
+        if self.channels.contains_key(name) {
+            self.channels.get_mut(name).expect("the channel exists")
+        } else {
+            self.insert_message_channel(name, self.max_history_length)
         }
-        self.channels.get_mut(name).expect("the channel was made")
     }
 
     pub fn has_channel(&self, name: &str) -> bool {
@@ -349,7 +359,11 @@ impl Blackboard {
 
     fn send_message_impl(&mut self, name: &str, now: i64, value: Value, return_message: bool) -> Sent {
         let return_message = return_message || !self.all_observers.is_empty();
-        let channel = self.message_channel(name);
+        let channel = if let Some(channel) = self.channels.get_mut(name) {
+            channel
+        } else {
+            self.insert_message_channel(name, self.max_history_length)
+        };
         let message = channel.push(now, value, return_message || !channel.observers.is_empty());
         let mut told = channel.observers.clone();
         told.extend(self.all_observers.iter().copied());
@@ -670,6 +684,33 @@ mod tests {
         let (message, told) = board.clear_channel("A");
         assert_eq!((message, told), (None, vec![observer(1)]));
         assert_eq!(board.message_channel("A").last_message_value(), Value::None);
+    }
+
+    #[test]
+    fn dispatch_existing_and_missing_channels_preserve_history_and_creation_order() {
+        let mut board = Blackboard::new(item_scope(5), 2);
+        assert_eq!(board.send_message_for_dispatch("new", 1, Value::Int(1)), (None, vec![]));
+        board.message_channel("new").add_observer(observer(1));
+        board.add_all_observer(observer(9));
+        let (message, told) = board.send_message_for_dispatch("new", 2, Value::Int(2));
+        assert_eq!(message.unwrap().value, Value::Int(2));
+        assert_eq!(told, [observer(1), observer(9)]);
+        assert!(!board.create_message_channel("new", 0));
+        assert_eq!(board.message_channel("new").history_length(), 2);
+        assert_eq!(
+            board.message_channel("new").messages().iter().map(|m| m.value.clone()).collect::<Vec<_>>(),
+            [Value::Int(2), Value::Int(1)]
+        );
+
+        assert!(board.create_message_channel("empty", 0));
+        let (message, told) = board.send_message_for_dispatch("empty", 3, Value::Int(3));
+        assert_eq!(message.unwrap().value, Value::Int(3));
+        assert_eq!(told, [observer(9)]);
+        assert!(board.message_channel("empty").messages().is_empty());
+        assert_eq!(
+            board.message_channel_list().iter().map(|channel| channel.name.as_str()).collect::<Vec<_>>(),
+            ["new", "empty"]
+        );
     }
 
     #[test]

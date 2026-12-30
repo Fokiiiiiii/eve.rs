@@ -35,7 +35,7 @@ pub enum EnsureError {
     Manifest(JsonlError),
     Load(LoadError),
     Postgres(postgres::Error),
-    /// The archive holds another build than the one asked for.
+    /// The requested build is out of range, or the archive holds another build than the one asked for.
     BuildMismatch {
         wanted: u64,
         found: Option<i64>,
@@ -49,6 +49,9 @@ impl std::fmt::Display for EnsureError {
             Self::Manifest(error) => write!(f, "{error}"),
             Self::Load(error) => write!(f, "{error}"),
             Self::Postgres(error) => write!(f, "postgres: {error}"),
+            Self::BuildMismatch { wanted, .. } if i64::try_from(*wanted).is_err() => {
+                write!(f, "asked for build {wanted}, which is outside the signed 64-bit build range")
+            }
             Self::BuildMismatch { wanted, found } => {
                 write!(f, "asked for build {wanted} but the archive is build {found:?}")
             }
@@ -77,6 +80,10 @@ impl From<postgres::Error> for EnsureError {
     fn from(error: postgres::Error) -> Self {
         Self::Postgres(error)
     }
+}
+
+fn wanted_build(build: u64) -> Result<i64, EnsureError> {
+    i64::try_from(build).map_err(|_| EnsureError::BuildMismatch { wanted: build, found: None })
 }
 
 /// What [`ensure_loaded`] did.
@@ -135,7 +142,8 @@ pub fn ensure_tables_into(
     schema: &str,
     tables: &[&str],
 ) -> Result<Outcome, EnsureError> {
-    if loaded_build(client, schema)? == i64::try_from(options.build).ok() {
+    let wanted = wanted_build(options.build)?;
+    if loaded_build(client, schema)? == Some(wanted) {
         let loaded = loaded_tables(client, schema)?;
         if tables.iter().all(|table| loaded.iter().any(|name| name == table)) {
             load::ensure_lookup_indexes(client, schema)?;
@@ -178,8 +186,9 @@ fn load_subset(
     dir: &std::path::Path,
     origin: Origin,
 ) -> Result<Outcome, EnsureError> {
+    let wanted = wanted_build(options.build)?;
     let manifest = SdeManifest::read(dir)?;
-    if manifest.build_number != i64::try_from(options.build).ok() {
+    if manifest.build_number != Some(wanted) {
         return Err(EnsureError::BuildMismatch { wanted: options.build, found: manifest.build_number });
     }
     let report = load::load_tables_into(client, &manifest, schema, tables)?;
@@ -206,17 +215,39 @@ pub fn ensure_loaded_into(
     options: &FetchOptions,
     schema: &str,
 ) -> Result<Outcome, EnsureError> {
-    if loaded_build(client, schema)? == i64::try_from(options.build).ok() {
+    let wanted = wanted_build(options.build)?;
+    if loaded_build(client, schema)? == Some(wanted) {
         load::ensure_lookup_indexes(client, schema)?;
         return Ok(Outcome::AlreadyLoaded);
     }
     let extracted = fetch::ensure_extracted(options)?;
     let manifest = SdeManifest::read(&extracted.dir)?;
-    if manifest.build_number != i64::try_from(options.build).ok() {
+    if manifest.build_number != Some(wanted) {
         return Err(EnsureError::BuildMismatch { wanted: options.build, found: manifest.build_number });
     }
     let report = load::load_into(client, &manifest, schema)?;
     load::ensure_lookup_indexes(client, schema)?;
     let records = report.tables.iter().map(|(_, count)| count).sum();
     Ok(Outcome::Loaded { origin: extracted.origin, tables: report.tables.len(), records })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanted_build_preserves_the_signed_range() {
+        for value in [0, 1, i64::MAX as u64] {
+            assert_eq!(wanted_build(value).unwrap(), value as i64);
+        }
+    }
+
+    #[test]
+    fn wanted_build_rejects_unrepresentable_ids_before_comparison() {
+        for value in [i64::MAX as u64 + 1, u64::MAX] {
+            let error = wanted_build(value).unwrap_err();
+            assert!(matches!(&error, EnsureError::BuildMismatch { wanted, found: None } if *wanted == value));
+            assert!(error.to_string().contains("outside the signed 64-bit build range"));
+        }
+    }
 }

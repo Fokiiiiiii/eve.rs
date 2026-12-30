@@ -23,7 +23,35 @@ impl Scene {
     }
 
     pub(crate) fn asteroids_in_view(&self, session: SessionId) -> Vec<&crate::wreck::Asteroid> {
-        self.asteroids.values().filter(|rock| self.sees_asteroid(session, rock.id)).collect()
+        if self.asteroids.len() <= 4 {
+            return self.asteroids.values().filter(|rock| self.sees_asteroid(session, rock.id)).collect();
+        }
+        let Some(seen) = self
+            .pilots
+            .get(&session)
+            .map(|pilot| &pilot.sees_asteroids)
+            .or_else(|| self.controlled_structures.get(&session).map(|view| &view.sees_asteroids))
+        else {
+            return Vec::new();
+        };
+        if seen.len() <= self.asteroids.len() / 4 {
+            // Both collections are ordered by asteroid ID; stale view entries are skipped.
+            seen.iter().filter_map(|id| self.asteroids.get(id)).collect()
+        } else if seen.len() > self.asteroids.len().saturating_mul(2) {
+            // Avoid scanning an oversized stale view when the scene has very few rocks.
+            self.asteroids.values().filter(|rock| seen.contains(&rock.id)).collect()
+        } else {
+            let mut seen = seen.iter().peekable();
+            self.asteroids
+                .iter()
+                .filter_map(|(id, rock)| {
+                    while seen.peek().is_some_and(|next| *next < id) {
+                        seen.next();
+                    }
+                    (seen.peek() == Some(&id)).then_some(rock)
+                })
+                .collect()
+        }
     }
 
     /// A host-created ore rock enters independently of wreck/loot state.

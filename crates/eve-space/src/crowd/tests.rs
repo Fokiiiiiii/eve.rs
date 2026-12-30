@@ -41,6 +41,7 @@ fn a_structure_observer_tracks_asteroid_visibility_and_seen_state_separately() {
     );
     assert!(added.iter().any(|out| matches!(out, Out::Notify { session: A, .. })));
     assert!(scene.sees_asteroid(A, asteroid_id));
+    assert_eq!(scene.asteroids_in_view(A).iter().map(|rock| rock.id).collect::<Vec<_>>(), [asteroid_id]);
     assert!(!scene.change_asteroid(asteroid_id, 99, NOON).is_empty());
 
     scene.asteroids.get_mut(&asteroid_id).unwrap().position =
@@ -48,7 +49,51 @@ fn a_structure_observer_tracks_asteroid_visibility_and_seen_state_separately() {
     let removed = scene.reconcile_asteroids(NOON);
     assert!(removed.iter().any(|out| matches!(out, Out::Notify { session: A, .. })));
     assert!(!scene.sees_asteroid(A, asteroid_id));
+    assert!(scene.asteroids_in_view(A).is_empty());
     assert!(scene.change_asteroid(asteroid_id, 98, NOON).is_empty());
+}
+
+#[test]
+fn asteroid_snapshot_reads_only_seen_rocks_in_id_order() {
+    let mut scene = watcher();
+    let first = 1_050_000_001_000_i64;
+    for id in (first..first + 16).rev() {
+        scene.asteroids.insert(
+            id,
+            crate::wreck::Asteroid {
+                id,
+                type_id: 1230,
+                group_id: 450,
+                category_id: 25,
+                name: "Veldspar".into(),
+                graphic_id: None,
+                position: Vec3::new(0.0, 0.0, 0.0),
+                direction: Vec3::new(0.0, 0.0, 1.0),
+                radius: 100.0,
+                units_remaining: 100,
+            },
+        );
+    }
+    let ids = |scene: &Scene, session| {
+        scene.asteroids_in_view(session).iter().map(|rock| rock.id).collect::<Vec<_>>()
+    };
+    assert!(ids(&scene, A).is_empty());
+    assert!(ids(&scene, B).is_empty());
+
+    // Sparse snapshot: map keys and view IDs have the same ascending order.
+    // A stale entry does not add a nonexistent rock to the view.
+    scene.pilots.get_mut(&A).unwrap().sees_asteroids =
+        [first + 8, first + 2, first - 1].into_iter().collect();
+    assert_eq!(ids(&scene, A), [first + 2, first + 8]);
+    assert!(ids(&scene, B).is_empty());
+
+    // Dense snapshot: the ordered scan has exactly the same membership and order.
+    scene.pilots.get_mut(&A).unwrap().sees_asteroids = (first - 1..first + 16).collect();
+    assert_eq!(ids(&scene, A), (first..first + 16).collect::<Vec<_>>());
+
+    // Oversized stale sets take the bounded scene scan and still return exactly the known rocks.
+    scene.pilots.get_mut(&A).unwrap().sees_asteroids = (first - 100..first + 3).collect();
+    assert_eq!(ids(&scene, A), [first, first + 1, first + 2]);
 }
 
 fn other_spec() -> crate::ship::ShipSpec {

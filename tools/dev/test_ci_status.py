@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import os
 import json
 from pathlib import Path
 import shutil
@@ -23,6 +26,42 @@ MODE_MODULE = Path(__file__).with_name("ci-mode.py")
 MODE_SPEC = importlib.util.spec_from_file_location("ci_mode", MODE_MODULE)
 ci_mode = importlib.util.module_from_spec(MODE_SPEC)
 MODE_SPEC.loader.exec_module(ci_mode)
+
+
+class AgentTestProgressTests(unittest.TestCase):
+    def run_child(self, command, heartbeat=60):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "child.log"
+            console = io.StringIO()
+            with patch.object(agent_test, "ROOT", root), patch.object(agent_test, "HEARTBEAT_SECONDS", heartbeat), redirect_stdout(console):
+                code, tail = agent_test.run("synthetic test", command, root, os.environ.copy(), log)
+            return code, tail, log.read_text(encoding="utf-8"), console.getvalue()
+
+    def test_heartbeat_keeps_output_private_and_retains_exit_code(self):
+        command = [sys.executable, "-u", "-c", "import time; print('synthetic-log-marker'); time.sleep(0.25); raise SystemExit(7)"]
+        code, tail, log, console = self.run_child(command, heartbeat=0.02)
+        self.assertEqual(code, 7)
+        self.assertIn("synthetic-log-marker", tail)
+        self.assertIn("synthetic-log-marker", log)
+        self.assertNotIn("synthetic-log-marker", console)
+        self.assertIn("Still running synthetic test;", console)
+        self.assertIn("unchanged for", console)
+        self.assertIn("Completed synthetic test; exit 7;", console)
+
+    def test_quick_success_preserves_command_output(self):
+        code, tail, log, console = self.run_child([sys.executable, "-c", "print('done')"])
+        self.assertEqual(code, 0)
+        self.assertEqual(tail, "done")
+        self.assertEqual(log, "done\n")
+        self.assertIn("Completed synthetic test; exit 0;", console)
+
+    def test_missing_executable_retains_launch_error(self):
+        code, tail, log, console = self.run_child(["./missing-synthetic-executable"])
+        self.assertEqual(code, 127)
+        self.assertIn("Could not start command:", log)
+        self.assertIn("Could not start command:", tail)
+        self.assertIn("Completed synthetic test; exit 127;", console)
 
 
 class AgentTestRefResolutionTests(unittest.TestCase):

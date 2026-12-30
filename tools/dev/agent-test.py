@@ -9,6 +9,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +20,7 @@ FAST_LIVE_FILES = [
     "test_warp.py", "test_jump.py", "test_others.py", "test_target.py", "test_module.py",
     "test_health.py", "test_market.py", "test_structures.py",
 ]
+HEARTBEAT_SECONDS = 60
 SAFE_TEST_FILE = re.compile(r"test_[A-Za-z0-9_]+\.py\Z")
 
 
@@ -144,16 +147,42 @@ def rust_results(log: str) -> tuple[int, int, int, list[tuple[str, str]]]:
     return executed, passed, skipped, failures
 
 
+def report_progress(label: str, fd: int, started: float, finished: threading.Event) -> None:
+    previous_size = 0
+    last_growth = started
+    while not finished.wait(HEARTBEAT_SECONDS):
+        now = time.monotonic()
+        try:
+            size = os.fstat(fd).st_size
+        except OSError:
+            print(f"Still running {label}; elapsed {now - started:.0f}s; log size unavailable", flush=True)
+            continue
+        if size != previous_size:
+            previous_size = size
+            last_growth = now
+        print(f"Still running {label}; elapsed {now - started:.0f}s; log {size} bytes; "
+              f"unchanged for {now - last_growth:.0f}s (observed)", flush=True)
+
+
 def run(label: str, command: list[str], cwd: Path, environment: dict[str, str], log_path: Path) -> tuple[int, str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Running {label}; full log: {log_path.relative_to(ROOT)}", flush=True)
+    started = time.monotonic()
+    finished = threading.Event()
     with log_path.open("w", encoding="utf-8") as output:
+        heartbeat = threading.Thread(target=report_progress, args=(label, output.fileno(), started, finished), daemon=True)
+        heartbeat.start()
         try:
             result = subprocess.run(command, cwd=cwd, env=environment, stdout=output, stderr=subprocess.STDOUT, check=False)
+            code = result.returncode
         except OSError as error:
             output.write(f"Could not start command: {error}\n")
-            return 127, output_path_tail(log_path)
-    return result.returncode, output_path_tail(log_path)
+            code = 127
+        finally:
+            finished.set()
+            heartbeat.join()
+    print(f"Completed {label}; exit {code}; elapsed {time.monotonic() - started:.1f}s", flush=True)
+    return code, output_path_tail(log_path)
 
 
 def output_path_tail(path: Path) -> str:
@@ -206,7 +235,7 @@ def main() -> int:
         dotnet_built = code == 0
         if not dotnet_built:
             add_failure(failures, ".NET solution build", tail)
-        for project in selected_projects:
+        for index, project in enumerate(selected_projects, start=1):
             name = project.stem
             if not dotnet_built:
                 break
@@ -219,7 +248,8 @@ def main() -> int:
             filter_value = os.environ.get("DOTNET_FILTER", "").strip()
             if filter_value:
                 command.extend(["--filter", filter_value])
-            code, tail = run(f".NET tests {name}", command, ROOT / "dotnet", env, LOGS / f"dotnet-{name}.log")
+            label = f".NET tests {name} ({index}/{len(selected_projects)})"
+            code, tail = run(label, command, ROOT / "dotnet", env, LOGS / f"dotnet-{name}.log")
             if not report.is_file():
                 add_failure(failures, f"{name} (no TRX report)", tail)
                 continue
@@ -229,6 +259,7 @@ def main() -> int:
                 add_failure(failures, f"{name} (unreadable TRX report)", f"{error}\n{tail}")
                 continue
             counts.append(f"{name}: {passed} passed, {len(found)} failed, {skipped} skipped")
+            print(counts[-1], flush=True)
             failures.extend(found)
             if executed == 0:
                 add_failure(failures, f"{name} (zero tests executed)", tail)

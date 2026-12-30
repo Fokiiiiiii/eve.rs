@@ -122,10 +122,10 @@ pub fn body_entries(system: &SolarSystem, body: &Body) -> Entries {
     // Station and gate slims have a fixed field count plus known optional fields.
     // Allocate their final entry vector once instead of growing from six identity fields.
     let extra = match (body.kind, &body.detail) {
-        (BodyKind::Station, detail) => {
-            Some(7 + usize::from(station_rotation(body.id).is_some())
-                + if matches!(detail, Detail::AirObject { .. }) { 3 } else { 0 })
-        }
+        (BodyKind::Station, detail) => Some(
+            7 + usize::from(station_rotation(body.id).is_some())
+                + if matches!(detail, Detail::AirObject { .. }) { 3 } else { 0 },
+        ),
         (BodyKind::Stargate, Detail::Stargate { facing, .. }) => {
             Some(14 + usize::from(body.graphic_id.is_some()) + usize::from(facing.is_some()))
         }

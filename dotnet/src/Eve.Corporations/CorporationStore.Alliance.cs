@@ -2100,6 +2100,9 @@ public async Task<(short CurrentHour, short NewHour, long ValidAfterFileTime)> A
             !await payable(connection, transaction, bill, token))
             return null;
 
+        if (bill.CreditorId <= 0) return null;
+        await _wallets.EnsureAsync(connection, transaction, bill.CreditorId, token);
+
         Eve.Wallet.WalletSettlement settlement;
         try
         {

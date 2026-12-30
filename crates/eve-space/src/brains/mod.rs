@@ -301,6 +301,7 @@ impl Brains {
 
     /// Gives an NPC a tree that is already built (a server-authored one, or a test's).
     pub(crate) fn insert(&mut self, session: SessionId, mut tree: BehaviorTree, ctx: BehaviorContext) {
+        self.forget(session);
         tree.core.id = self.next_tree;
         self.trees.insert(self.next_tree, session);
         self.next_tree += 1;
@@ -832,6 +833,71 @@ mod tests {
 
         brains.insert(first, tree_of(Counter(count)), context_of(NPC_SHIP));
         assert_ne!(brains.brains[&first].tree.core.id, removed.tree);
+    }
+
+    #[test]
+    fn replacing_a_brain_retires_its_old_identity_only_after_successful_load() {
+        use eve_behaviors::events::MessageId;
+
+        let mut scene = scene_with_a_player();
+        let place = place_near(&mut scene, 5_000.0);
+        let (first, _) =
+            scene.spawn_npc_with_behavior(npc_spec(), NpcIdentity::default(), place, "sleep", NOON).unwrap();
+        let mut other = npc_spec();
+        other.ship_id += 1;
+        let (second, _) =
+            scene.spawn_npc_with_behavior(other, NpcIdentity::default(), place, "sleep", NOON).unwrap();
+        let brains = scene.brains.as_deref_mut().unwrap();
+        let old = Observer { tree: brains.brains[&first].tree.core.id, task: 0, handler: 0 };
+        let kept = Observer { tree: brains.brains[&second].tree.core.id, task: 0, handler: 0 };
+        let old_group = brains.brains[&first].group_id;
+        let kept_group = brains.brains[&second].group_id;
+        let topic = MessageId::Named("replacement fixture");
+        brains.shared.events.subscribe_item(NPC_SHIP, topic, old);
+        brains.shared.events.subscribe_item(NPC_SHIP, topic, kept);
+        let now = brains.shared.now;
+        brains.shared.schedule_call(1.0, old, vec![Value::Int(1)]);
+        brains.shared.schedule_call(2.0, kept, vec![Value::Int(2)]);
+        let old_delivery = Delivery::Call { observer: old, args: vec![Value::Int(3)] };
+        let kept_delivery = Delivery::Call { observer: kept, args: vec![Value::Int(4)] };
+        brains.shared.pending.extend([old_delivery.clone(), kept_delivery.clone()]);
+
+        assert!(scene.give_behavior(first, "nonexistent replacement fixture").is_err());
+        let brains = scene.brains().unwrap();
+        assert_eq!(brains.brains[&first].tree.core.id, old.tree);
+        assert_eq!(brains.brains[&first].group_id, old_group);
+        assert_eq!(brains.trees.get(&old.tree), Some(&first));
+        assert_eq!(brains.state.groups[&old_group], [NPC_SHIP]);
+        assert_eq!(brains.shared.events.subscribers(NPC_SHIP, topic), [old, kept]);
+        assert_eq!(brains.shared.scheduled_call_count(), 2);
+        assert_eq!(brains.shared.pending, [old_delivery, kept_delivery.clone()]);
+
+        scene.give_behavior(first, "sleep").unwrap();
+        let brains = scene.brains.as_deref_mut().unwrap();
+        let replacement = &brains.brains[&first];
+        assert_ne!(replacement.tree.core.id, old.tree);
+        assert_ne!(replacement.group_id, old_group);
+        assert_eq!(brains.trees.get(&replacement.tree.core.id), Some(&first));
+        assert!(!brains.trees.contains_key(&old.tree));
+        assert_eq!(brains.trees.get(&kept.tree), Some(&second));
+        assert_eq!(brains.trees.len(), 2);
+        assert_eq!(brains.len(), 2);
+        assert!(!brains.state.groups.contains_key(&old_group));
+        assert_eq!(brains.state.groups[&replacement.group_id], [NPC_SHIP]);
+        assert_eq!(brains.state.groups[&kept_group], [NPC_SHIP + 1]);
+        assert_eq!(brains.shared.events.subscribers(NPC_SHIP, topic), [kept]);
+        assert_eq!(brains.shared.scheduled_call_count(), 1);
+        assert_eq!(brains.shared.next_call_due(), Some(now + 2 * SECOND));
+        assert_eq!(brains.shared.pending, [kept_delivery.clone()]);
+        brains.shared.now = now + SECOND;
+        brains.shared.fire_due_calls();
+        assert_eq!(brains.shared.pending, [kept_delivery.clone()]);
+        brains.shared.now = now + 2 * SECOND;
+        brains.shared.fire_due_calls();
+        assert_eq!(
+            brains.shared.pending,
+            [kept_delivery, Delivery::Call { observer: kept, args: vec![Value::Int(2)] }]
+        );
     }
 
     #[test]

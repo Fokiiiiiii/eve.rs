@@ -79,7 +79,9 @@ internal sealed class SqliteSource : IDisposable
                 continue;
             }
             var columns = Columns(name);
-            if (!columns.Contains("key") || !columns.Contains("json"))
+            bool HasColumn(string expected) => columns.Any(column =>
+                column.All(char.IsAscii) && string.Equals(column, expected, StringComparison.OrdinalIgnoreCase));
+            if (!HasColumn("key") || !HasColumn("json"))
             {
                 skipped.Add((name, "not a key/json table"));
                 continue;

@@ -177,6 +177,29 @@ public sealed class ImporterTests : IDisposable
     }
 
     [PgFact]
+    public async Task Key_json_columns_are_recognized_case_insensitively()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (Key TEXT PRIMARY KEY, JSON TEXT NOT NULL)");
+            Exec(c, "INSERT INTO characters VALUES ('1', '{\"label\":\"sample\"}')");
+            Exec(c, "CREATE TABLE odd (Key TEXT, value TEXT)");
+            Exec(c, "CREATE TABLE lookalike (key TEXT, jſon TEXT)");
+        });
+        var report = await Importer.RunAsync(pg.Store, new ImportOptions(source));
+        var imported = Assert.Single(report.Tables);
+        Assert.Equal("characters", imported.Table);
+        Assert.Equal(1, imported.Rows);
+        Assert.True(imported.Verified);
+        var row = Assert.Single(await pg.Store.LoadRowsAsync("characters"));
+        Assert.Equal("1", row.Key);
+        Assert.Equal("sample", JsonNode.Parse(row.Json)!["label"]!.GetValue<string>());
+        Assert.Equal(["lookalike", "odd"], report.Skipped.Select(s => s.Table).Order());
+        Assert.All(report.Skipped, skipped => Assert.Equal("not a key/json table", skipped.Reason));
+    }
+
+    [PgFact]
     public async Task A_bad_row_fails_that_table_without_touching_it()
     {
         await using var pg = await PgScope.CreateAsync();

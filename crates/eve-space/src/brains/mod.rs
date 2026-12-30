@@ -888,10 +888,10 @@ mod tests {
         assert_eq!(brains.shared.events.subscribers(NPC_SHIP, topic), [kept]);
         assert_eq!(brains.shared.scheduled_call_count(), 1);
         assert_eq!(brains.shared.next_call_due(), Some(now + 2 * SECOND));
-        assert_eq!(brains.shared.pending, [kept_delivery.clone()]);
+        assert_eq!(brains.shared.pending.as_slice(), std::slice::from_ref(&kept_delivery));
         brains.shared.now = now + SECOND;
         brains.shared.fire_due_calls();
-        assert_eq!(brains.shared.pending, [kept_delivery.clone()]);
+        assert_eq!(brains.shared.pending.as_slice(), std::slice::from_ref(&kept_delivery));
         brains.shared.now = now + 2 * SECOND;
         brains.shared.fire_due_calls();
         assert_eq!(

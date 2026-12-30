@@ -6987,3 +6987,124 @@ fn ship_transitions_preserve_the_clients_object_views() {
         }
     }
 }
+
+#[test]
+fn every_new_resident_wakes_a_dormant_drone_scene_once() {
+    use crate::drones::{DroneFlight, DroneWorkProfile};
+
+    // Supply both the arrival system's gates and a station, and retain an idle,
+    // unarmed drone through a real departure rather than fabricating dormancy.
+    fn dormant() -> (Scene, SessionId) {
+        let mut world = gated_systems().1;
+        world.bodies.push(system().body(STATION).unwrap().clone());
+        let mut scene = Scene::new(Arc::new(world));
+        let mut owner = spec();
+        owner.ship_id += 100;
+        owner.character_id += 100;
+        owner.owner_id = owner.character_id;
+        let owner_session = SESSION + 20;
+        scene.enter_in_space(owner_session, owner, [0.0; 3], [1.0, 0.0, 0.0], NOON).unwrap();
+
+        let mut drone = spec();
+        drone.ship_id += 200;
+        drone.character_id = 0;
+        drone.type_id = 2454;
+        drone.category_id = 18;
+        drone.modules.clear();
+        let (drone_session, _) = scene
+            .launch_drone(
+                owner_session,
+                drone,
+                DroneFlight {
+                    weapon: None,
+                    graphic_id: 1_099,
+                    orbit_distance: 700.0,
+                    attack_range: 0.0,
+                    cruise_fraction: 0.0,
+                    work: DroneWorkProfile::default(),
+                    effect: None,
+                },
+                NOON,
+            )
+            .unwrap();
+        scene.leave(owner_session, Departure::Docked, NOON).unwrap();
+        assert!(scene.kept_only_for_drones());
+        assert_eq!(scene.dormant_since, Some(NOON));
+        (scene, drone_session)
+    }
+
+    for entry in ["space", "undock", "resident", "gate", "field", "restore"] {
+        let (mut destination, drone_session) = dormant();
+        let now = NOON + seconds(60);
+        let pose = [10_000.0, 0.0, 0.0];
+        let direction = [1.0, 0.0, 0.0];
+        let original = destination.pilots[&drone_session].ship.position;
+        match entry {
+            "space" => {
+                destination.enter_in_space(SESSION, spec(), pose, direction, now).unwrap();
+            }
+            "undock" => {
+                assert!(destination.undock(SESSION, spec(), -1, now).is_err());
+                assert_eq!(destination.dormant_since, Some(NOON));
+                assert_eq!(destination.pilots[&drone_session].settled_at, NOON);
+                destination.undock(SESSION, spec(), STATION, now).unwrap();
+            }
+            "resident" => {
+                let mut source = Scene::new(system());
+                source.enter_in_space(SESSION, spec(), pose, direction, NOON).unwrap();
+                let hull = spec().ship_id;
+                assert!(source.move_public_participant_to(
+                    &mut destination, SESSION, hull + 1, pose, direction, now,
+                ).is_err());
+                assert_eq!(destination.dormant_since, Some(NOON));
+                assert_eq!(destination.pilots[&drone_session].settled_at, NOON);
+                source.move_public_participant_to(
+                    &mut destination, SESSION, hull, pose, direction, now,
+                ).unwrap();
+            }
+            "gate" | "field" => {
+                let mut source = scene_by_a_gate();
+                let traveller = jumped(&mut source);
+                let mut invalid = traveller.clone();
+                invalid.to_gate = -1;
+                assert!(destination.arrive(invalid, now).is_err());
+                assert_eq!(destination.dormant_since, Some(NOON));
+                assert_eq!(destination.pilots[&drone_session].settled_at, NOON);
+                if entry == "field" {
+                    let mut traveller = traveller;
+                    traveller.to_field = Some(CYNO_FIELD);
+                    assert!(destination.arrive(traveller.clone(), now).is_err());
+                    assert_eq!(destination.dormant_since, Some(NOON));
+                    lit_field_in(&mut destination, Vec3::new(100_000.0, 0.0, 0.0), now);
+                    destination.arrive(traveller, now).unwrap();
+                } else {
+                    destination.arrive(traveller, now).unwrap();
+                }
+            }
+            "restore" => {
+                let mut source = scene_by_a_gate();
+                destination.restore(jumped(&mut source), now);
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(destination.dormant_since, None, "{entry}");
+        assert!(destination.contains(SESSION), "{entry}");
+        assert_eq!(destination.pilots[&drone_session].settled_at, now, "{entry}");
+        assert_eq!(destination.pilots[&drone_session].ship.position, original, "{entry}");
+
+        // A later successful arrival cannot erase NPCs created after the wake.
+        let (npc, _) = destination.spawn_npc(
+            crate::brains::rat_tests::rat_spec(),
+            crate::ship::NpcIdentity::default(),
+            crate::npc::NpcPlace::at_rest(Vec3::new(500_000.0, 0.0, 0.0)),
+            now,
+        );
+        let mut later = spec();
+        later.ship_id += 300;
+        later.character_id += 300;
+        later.owner_id = later.character_id;
+        destination.enter_in_space(SESSION + 1, later, pose, direction, now + SECOND).unwrap();
+        assert!(destination.contains(npc), "second entry removed the live NPC after {entry}");
+        assert_eq!(destination.dormant_since, None, "{entry}");
+    }
+}

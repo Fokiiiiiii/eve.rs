@@ -1644,10 +1644,12 @@ impl Scene {
 
     /// A ship whose jump could not be finished goes on in the scene it left (and those who saw it go are shown it again).
     pub fn restore(&mut self, traveller: Traveller, now: i64) -> Vec<Out> {
+        let mut out = self.wake_dormant(now);
         let Traveller { session, mut pilot, .. } = traveller;
         pilot.entered = self.next_entry();
         self.pilots.insert(session, pilot);
-        self.announce_arrival(session, now)
+        out.extend(self.announce_arrival(session, now));
+        out
     }
 
     fn notify_charid(session: SessionId, name: &'static str, args: Vec<Value>) -> Out {

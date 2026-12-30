@@ -26,6 +26,7 @@ impl Scene {
             .filter(|b| is_dock_body(b))
             .ok_or(SceneError::UnknownStation(station_id))?;
         let (position, direction) = undock_place(station, spec.group_id);
+        let mut out = self.wake_dormant(now);
         let speed = spec.max_velocity;
         let modules = Modules::with_charge(
             spec.capacitor_capacity,
@@ -39,7 +40,8 @@ impl Scene {
         let mut pilot = Pilot::new(ship, modules, entered, now, now + UNDOCK_PROTECTION);
         pilot.leaving_station = Some(station_id);
         self.pilots.insert(session, pilot);
-        Ok(self.announce_arrival(session, now))
+        out.extend(self.announce_arrival(session, now));
+        Ok(out)
     }
 
     /// Restores a pilot whose ship is already in space at its saved position.
@@ -54,14 +56,7 @@ impl Scene {
         if self.pilots.contains_key(&session) {
             return Err(SceneError::AlreadyInSpace(session));
         }
-        let mut out = Vec::new();
-        if self.dormant_since.take().is_some() {
-            out.extend(self.remove_non_drone_npcs(now));
-            for pilot in self.pilots.values_mut() {
-                pilot.settled_at = now;
-            }
-            self.freeze_abandoned_drones(now);
-        }
+        let mut out = self.wake_dormant(now);
         let position = Vec3::new(position[0], position[1], position[2]);
         let direction = Vec3::new(direction[0], direction[1], direction[2]);
         let modules = Modules::with_charge(
@@ -252,6 +247,19 @@ impl Scene {
             out.extend(self.remove_non_drone_npcs(now));
         }
         Some(out)
+    }
+
+    /// Rebase retained drones before admitting a new resident to a dormant scene.
+    pub(super) fn wake_dormant(&mut self, now: i64) -> Vec<Out> {
+        if self.dormant_since.take().is_none() {
+            return Vec::new();
+        }
+        let out = self.remove_non_drone_npcs(now);
+        for pilot in self.pilots.values_mut() {
+            pilot.settled_at = now;
+        }
+        self.freeze_abandoned_drones(now);
+        out
     }
 
     pub(super) fn freeze_abandoned_drones(&mut self, now: i64) {

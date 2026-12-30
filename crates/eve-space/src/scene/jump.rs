@@ -658,6 +658,7 @@ impl Scene {
         if self.pilots.contains_key(&traveller.session) {
             return Err(Box::new(traveller));
         }
+        let mut out = self.wake_dormant(now);
         let destination_end = traveller.to_gate;
         let wormhole = traveller.to_far_end.is_some();
         let gate = traveller.to_field.is_none() && !wormhole;
@@ -684,7 +685,9 @@ impl Scene {
         self.pilots.insert(session, pilot);
         // A jump-cloaked arrival is not delivered to destination observers yet. The owner
         // binds from SetState; other pilots first get the ship after the cloak ends.
-        let mut out = if jump_cloaked_arrival { Vec::new() } else { self.announce_arrival(session, now) };
+        if !jump_cloaked_arrival {
+            out.extend(self.announce_arrival(session, now));
+        }
         if wormhole {
             out.extend(self.wormhole_arrival_effect(destination_end, session, now));
         } else if gate {

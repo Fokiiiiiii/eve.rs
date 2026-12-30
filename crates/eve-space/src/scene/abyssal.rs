@@ -414,6 +414,7 @@ impl Scene {
             brains.forget(session);
         }
         told.extend(self.announce_departure(session, ship_id, now));
+        told.extend(destination.wake_dormant(now));
 
         if kept_ballpark {
             told = self.with_backlog(told);

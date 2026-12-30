@@ -59,6 +59,40 @@ fn manifest_lists_valid_tables_and_reads_the_build() {
 }
 
 #[test]
+fn manifest_excludes_directories_named_like_tables() {
+    let dir = Scratch::new("manifest-directories");
+    dir.write("groups.jsonl", "{\"_key\":1}\n");
+    fs::create_dir(dir.0.join("items.jsonl")).unwrap();
+    fs::create_dir(dir.0.join("_sde.jsonl")).unwrap();
+    let manifest = SdeManifest::read(&dir.0).unwrap();
+    let tables: Vec<_> = manifest.files.iter().map(|file| file.table.as_str()).collect();
+    assert_eq!(tables, ["groups"]);
+    assert_eq!((manifest.build_number, manifest.release_date), (None, None));
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_preserves_linked_tables_but_excludes_linked_directories() {
+    let dir = Scratch::new("manifest-links");
+    dir.write("table.txt", "{\"_key\":1}\n");
+    fs::create_dir(dir.0.join("directory")).unwrap();
+    std::os::unix::fs::symlink("table.txt", dir.0.join("groups.jsonl")).unwrap();
+    std::os::unix::fs::symlink("directory", dir.0.join("items.jsonl")).unwrap();
+    let manifest = SdeManifest::read(&dir.0).unwrap();
+    let tables: Vec<_> = manifest.files.iter().map(|file| file.table.as_str()).collect();
+    assert_eq!(tables, ["groups"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_reports_a_broken_table_symlink() {
+    let dir = Scratch::new("manifest-broken-link");
+    std::os::unix::fs::symlink("missing.txt", dir.0.join("groups.jsonl")).unwrap();
+    let error = SdeManifest::read(&dir.0).unwrap_err();
+    assert!(matches!(error, JsonlError::Io(error) if error.kind() == std::io::ErrorKind::NotFound));
+}
+
+#[test]
 fn a_directory_without_meta_has_no_build() {
     let dir = Scratch::new("nometa");
     dir.write("groups.jsonl", "{\"_key\":1}\n");

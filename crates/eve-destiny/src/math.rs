@@ -28,7 +28,7 @@ pub fn js_round(value: f64) -> f64 {
         return value;
     }
     let floor = value.floor();
-    if value - floor >= 0.5 { floor + 1.0 } else { floor }
+    if value - floor >= 0.5 { (floor + 1.0).copysign(value) } else { floor }
 }
 
 /// `Math.max(a, b)`: NaN if either is NaN, and +0 beats -0.
@@ -163,6 +163,18 @@ mod tests {
         assert_eq!(js_round(-0.2), 0.0);
         assert_eq!(js_round(1e300), 1e300);
         assert!(js_round(f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn js_round_preserves_zero_sign_and_half_boundaries() {
+        for value in [-0.5, -0.2, -f64::MIN_POSITIVE, -f64::from_bits(1), -0.0] {
+            assert_eq!(js_round(value).to_bits(), (-0.0f64).to_bits(), "{value:?}");
+        }
+        for value in [0.0, f64::from_bits(1), 0.49999999999999994] {
+            assert_eq!(js_round(value).to_bits(), 0.0f64.to_bits(), "{value:?}");
+        }
+        assert_eq!(js_round(-0.5000000000000001), -1.0);
+        assert_eq!(js_round(0.5), 1.0);
     }
 
     #[test]

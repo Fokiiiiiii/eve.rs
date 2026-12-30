@@ -60,7 +60,7 @@ public class SlashCatalogTests
     [InlineData(" \t/ ")]
     public async Task Catalog_uses_the_clients_user_error_reason_and_bare_names(string command)
     {
-        Assert.Equal("Commands: ['dmg', 'heal', 'repair', 'repairmodules']", await CatalogAsync(Service(), command));
+        Assert.Equal("Commands: ['dmg', 'heal', 'refill', 'repair', 'repairmodules']", await CatalogAsync(Service(), command));
     }
 
     [Theory]
@@ -79,16 +79,16 @@ public class SlashCatalogTests
     public async Task Catalog_lists_only_commands_with_wired_handlers()
     {
         var service = Service(death: true, suicide: true, npcs: true, items: true, skills: true);
-        Assert.Equal("Commands: ['clipfit', 'copyship', 'create', 'createitem', 'deathtest', 'dmg', 'fit', 'getshipsetup', 'giveallskills', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'mutatemax', 'npc', 'online', 'removeskill', 'repair', 'repairmodules', 'ship', 'suicide', 'unfit', 'unload']",
+        Assert.Equal("Commands: ['clipfit', 'copyship', 'create', 'createitem', 'deathtest', 'dmg', 'fit', 'getshipsetup', 'giveallskills', 'giveitem', 'giveme', 'giveskill', 'heal', 'load', 'mutatemax', 'npc', 'online', 'refill', 'removeskill', 'repair', 'repairmodules', 'ship', 'suicide', 'unfit', 'unload', 'unmutate']",
             await CatalogAsync(service));
     }
 
     [Theory]
-    [InlineData(true, false, false, false, false, "Commands: ['deathtest', 'dmg', 'heal', 'repair', 'repairmodules']")]
-    [InlineData(false, true, false, false, false, "Commands: ['dmg', 'heal', 'repair', 'repairmodules', 'suicide']")]
-    [InlineData(false, false, true, false, false, "Commands: ['dmg', 'heal', 'npc', 'repair', 'repairmodules']")]
-    [InlineData(false, false, false, true, false, "Commands: ['clipfit', 'copyship', 'create', 'createitem', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'heal', 'load', 'mutatemax', 'online', 'repair', 'repairmodules', 'ship', 'unfit', 'unload']")]
-    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveallskills', 'giveskill', 'heal', 'removeskill', 'repair', 'repairmodules']")]
+    [InlineData(true, false, false, false, false, "Commands: ['deathtest', 'dmg', 'heal', 'refill', 'repair', 'repairmodules']")]
+    [InlineData(false, true, false, false, false, "Commands: ['dmg', 'heal', 'refill', 'repair', 'repairmodules', 'suicide']")]
+    [InlineData(false, false, true, false, false, "Commands: ['dmg', 'heal', 'npc', 'refill', 'repair', 'repairmodules']")]
+    [InlineData(false, false, false, true, false, "Commands: ['clipfit', 'copyship', 'create', 'createitem', 'dmg', 'fit', 'getshipsetup', 'giveitem', 'giveme', 'heal', 'load', 'mutatemax', 'online', 'refill', 'repair', 'repairmodules', 'ship', 'unfit', 'unload', 'unmutate']")]
+    [InlineData(false, false, false, false, true, "Commands: ['dmg', 'giveallskills', 'giveskill', 'heal', 'refill', 'removeskill', 'repair', 'repairmodules']")]
     public async Task Catalog_follows_each_optional_registration(bool death, bool suicide, bool npcs, bool items, bool skills, string expected)
     {
         Assert.Equal(expected, await CatalogAsync(Service(death, suicide, npcs, items, skills)));
@@ -116,6 +116,25 @@ public class SlashCatalogTests
     public async Task A_session_without_a_game_master_role_is_refused(string command)
     {
         Assert.Equal(SlashService.NotGameMaster, Assert.IsType<PyStr>(await CallAsync(Service(skills: true), command, new ClientSession())).Value);
+    }
+
+    [Theory]
+    [InlineData(GameMasterRoles.Gmh)]
+    [InlineData(GameMasterRoles.Admin)]
+    [InlineData(GameMasterRoles.Qa)]
+    public async Task Mutate_max_is_listed_and_server_gated_to_the_item_giving_roles(long role)
+    {
+        var denied = Assert.IsType<PyStr>(await CallAsync(Service(items: true), "/mutatemax", new ClientSession()));
+        Assert.Equal(SlashService.NotGameMaster, denied.Value);
+
+        var session = new ClientSession();
+        session.Set("accountRole", new PyLong(role));
+        var help = Assert.IsType<PyStr>(await CallAsync(Service(items: true), "/help", session));
+        Assert.Contains("'mutatemax'", help.Value);
+        Assert.Contains("'unmutate'", help.Value);
+        Assert.Contains("'refill'", help.Value);
+        var restoreDenied = Assert.IsType<PyStr>(await CallAsync(Service(items: true), "/unmutate", new ClientSession()));
+        Assert.Equal(SlashService.NotGameMaster, restoreDenied.Value);
     }
 
     [Fact]

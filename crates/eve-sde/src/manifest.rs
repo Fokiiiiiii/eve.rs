@@ -32,11 +32,15 @@ impl SdeManifest {
     pub fn read(dir: &Path) -> Result<Self, JsonlError> {
         let mut files = Vec::new();
         for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
+            let entry = entry?;
+            let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
             let Some(table) = name.strip_suffix(".jsonl") else { continue };
             if is_valid_table_name(table) {
-                files.push(SdeFile { table: table.to_owned(), path });
+                let kind = entry.file_type()?;
+                if kind.is_file() || (kind.is_symlink() && path.metadata()?.is_file()) {
+                    files.push(SdeFile { table: table.to_owned(), path });
+                }
             }
         }
         files.sort_by(|a, b| a.table.cmp(&b.table));

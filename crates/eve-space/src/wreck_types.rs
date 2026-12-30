@@ -119,6 +119,22 @@ impl ItemType {
 
 /// `normalizeItemName` / `normalizeText`: lower case, every run of anything that is not a letter or a digit one space, trimmed.
 fn normalize_item_name(value: &str) -> String {
+    if value.is_ascii() {
+        let mut out = String::with_capacity(value.len());
+        let mut gap = false;
+        for c in value.bytes() {
+            if c.is_ascii_alphanumeric() {
+                if gap && !out.is_empty() {
+                    out.push(' ');
+                }
+                gap = false;
+                out.push(char::from(c.to_ascii_lowercase()));
+            } else {
+                gap = true;
+            }
+        }
+        return out;
+    }
     let mut out = String::new();
     let mut gap = false;
     for c in value.to_lowercase().chars() {
@@ -133,6 +149,15 @@ fn normalize_item_name(value: &str) -> String {
         }
     }
     out
+}
+
+/// Compact only keys retained by the catalog; temporary lookups need no shrink.
+fn normalize_catalog_name(value: &str) -> String {
+    let mut name = normalize_item_name(value);
+    if value.is_ascii() {
+        name.shrink_to_fit();
+    }
+    name
 }
 
 /// `normalizeShipNameKey`: what precedes the first letter or digit is dropped, and the ends are trimmed.
@@ -285,7 +310,7 @@ impl WreckTypes {
         let mut by_name = NameIndexBuilder::default();
         // Ascending type ID preserves the tie-break for shared names.
         for item in by_type.values() {
-            let name = normalize_item_name(&item.name);
+            let name = normalize_catalog_name(&item.name);
             if !name.is_empty() {
                 by_name.add(name, item.type_id, false);
             }
@@ -313,7 +338,7 @@ impl WreckCatalog {
         let mut groups = HashMap::<&str, Arc<str>>::new();
         for (type_id, name, group_name, race_id, graphic_id) in items {
             let group_name = groups.entry(group_name).or_insert_with(|| Arc::from(group_name));
-            let normalized = normalize_item_name(name);
+            let normalized = normalize_catalog_name(name);
             if !normalized.is_empty() {
                 by_name.add(normalized, type_id, true);
             }
@@ -668,6 +693,41 @@ mod tests {
         assert_eq!(normalize_item_name("  Caldari-Frigate  Wreck! "), "caldari frigate wreck");
         assert_eq!(normalize_item_name("---"), "");
         assert_eq!(normalize_ship_name_key("  #Ibis "), "Ibis");
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_previous_normalization_including_unicode_fallback() {
+        fn reference(value: &str) -> String {
+            let mut out = String::new();
+            let mut gap = false;
+            for c in value.to_lowercase().chars() {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                    if gap && !out.is_empty() {
+                        out.push(' ');
+                    }
+                    gap = false;
+                    out.push(c);
+                } else {
+                    gap = true;
+                }
+            }
+            out
+        }
+        for a in 0..=127u8 {
+            for b in 0..=127u8 {
+                let bytes = [b'X', a, b, b'Y'];
+                let value = std::str::from_utf8(&bytes).unwrap();
+                let expected = reference(value);
+                assert_eq!(normalize_item_name(value), expected);
+                assert_eq!(normalize_catalog_name(value), expected);
+            }
+        }
+        let cases = ["", "---", "  AbC-9  ", "Kelvin", "İx", "AΣ B", "ΣΣ", "École", "ＡＢＣ", "文字", "a\0b"];
+        for value in cases {
+            let expected = reference(value);
+            assert_eq!(normalize_item_name(value), expected);
+            assert_eq!(normalize_catalog_name(value), expected);
+        }
     }
 
     #[test]

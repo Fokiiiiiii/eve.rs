@@ -12,6 +12,7 @@ Use `dotnet eve-host.dll --ops COMMAND ARGUMENTS` from the binary directory. In 
 | QA, GMH or ADMIN | `boostsov SYSTEM_ID` (the in-game command defaults to the current system) |
 | GMH, ADMIN or QA | `mutatemax [ITEM_ID]` (in-game only: gives the active ship's fitted modules and the drones in its bay their best abyssal mutation) |
 | GMH, ADMIN or QA | `clipfit` (in-game only: creates the ship fitting on the player's clipboard in the current ship hangar) |
+| GMH, ADMIN or QA | `/unmutate [ITEM_ID]` (in-game only; restore an owned mutated item from its recorded source type, or restore eligible fitted modules and drone-bay drones of the active ship) |
 | ADMIN or ACCOUNTMANAGEMENT | `accounts [SEARCH]`, `account ID` |
 | ADMIN | `grant ID ROLE+ROLE`, `revoke ID ROLE+ROLE` |
 | ADMIN or BANNING | `ban ID [until UTC] REASON`, `unban ID`, `bans` |

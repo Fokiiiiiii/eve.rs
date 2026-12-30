@@ -6,6 +6,8 @@ namespace Eve.Services.Ships;
 
 public enum StaffContainerAction { Fetch, ChangeOwner, Destroy }
 
+public sealed record CleanupOutcome(IReadOnlyList<CleanupRemoval> Removed, IReadOnlyList<long> PendingRuntime);
+
 public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool MaintenanceBay);
 
 /// <summary>
@@ -15,6 +17,10 @@ public sealed record SharedShipBays(Item Ship, bool FleetHangar, bool Maintenanc
 public interface ISpaceContainers
 {
     public const string EpicDeliveryMarker = "agent-mission-delivery";
+
+    Task<IReadOnlyList<CleanupTarget>?> PreviewCleanupAsync(ClientSession session, CancellationToken token) => Task.FromResult<IReadOnlyList<CleanupTarget>?>(null);
+
+    Task<CleanupOutcome?> ConfirmCleanupAsync(ClientSession session, IReadOnlyList<CleanupTarget> approved, CancellationToken token) => Task.FromResult<CleanupOutcome?>(null);
 
     Task<long> SpawnCargoContainerAsync(ClientSession session, CancellationToken token) =>
         throw new NotSupportedException("Space container creation is unavailable.");

@@ -76,6 +76,8 @@ internal sealed class Rig : IAsyncDisposable
 
     public string CharacterSchema => _schemas[0];
 
+    public string InventorySchema => _schemas[1];
+
     public string SpaceSchema => _schemas[7];
 
     public PgCharacterStore Characters { get; }

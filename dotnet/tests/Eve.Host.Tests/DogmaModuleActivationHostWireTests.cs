@@ -393,7 +393,7 @@ public partial class HostServerTests
         public Task<ModuleResult?> OverloadRackAsync(ClientSession session, long moduleId, bool active, CancellationToken cancellationToken) =>
             Task.FromResult<ModuleResult?>(ModuleResult.Done);
 
-        public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null)
+        public Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null, bool force = false)
         {
             Refreshes.Add("refresh");
             LastChargeGJ = chargeGJ;

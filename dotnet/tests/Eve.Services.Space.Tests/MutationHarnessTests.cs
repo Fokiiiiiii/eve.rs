@@ -4,6 +4,7 @@ using Eve.Inventory.Mutation;
 using Eve.Macho;
 using Eve.Marshal;
 using Eve.Services;
+using Eve.Services.Slash;
 using Eve.Ships;
 using Eve.Skills;
 using Eve.Sde;
@@ -124,6 +125,202 @@ public class MutationHarnessTests
         Assert.Equal(3, Events.Of(session).Count(e => e.Name == "OnItemChange"));
         Assert.Null(await rig.Items.GetAsync(mutator));
         Assert.Null(await rig.Items.GetAsync(source));
+    }
+
+    [PgFact]
+    public async Task Mutatemax_docked_replaces_fitted_modules_and_drone_stack_over_registered_slash_wire()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(c, 1);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        Events.Of(session);
+
+        var sde = new SdeReader(rig.Source);
+        var catalog = await MutatorCatalog.LoadAsync(sde);
+        var mutations = new ItemMutationService(rig.Source, rig.Items, rig.Items.Mutations, catalog, rig.Statics,
+            new BusItemMutationEvents(rig.Events), () => ClockMs, attribute => Rolls.GetValueOrDefault(attribute, 0.5));
+        var items = new ItemCommands(new ItemTypeNames(sde), rig.Ships, rig.Statics, () => ClockMs,
+            rig.Space, inventory: rig.Items, mutations: mutations);
+        rig.Registry.Register(await RouteAsync(rig));
+        rig.Registry.Register(new SlashWireService(new SlashService(new ShipHealthCommands(null!, null!, () => ClockMs), items: items)));
+
+        var starter = (await rig.Items.InLocationAsync(c.ShipId, c.CharacterId)).Single(i => i.Flag == ItemFlags.MedSlot0);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, starter.Id, c.ShipId, Rig.Station, ItemFlags.Hangar, null));
+        var module0 = await GiveAsync(rig, c.CharacterId, MicrowarpdriveI, c.ShipId, ItemFlags.MedSlot0, singleton: true);
+        var slot1 = ItemFlags.MedSlot0 + 1;
+        var module1 = await GiveAsync(rig, c.CharacterId, MicrowarpdriveI, c.ShipId, slot1, singleton: true);
+        var charge = await GiveAsync(rig, c.CharacterId, 215, c.ShipId, ItemFlags.MedSlot0, singleton: false);
+        long droneStack;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            droneStack = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Hobgoblin, c.CharacterId, c.ShipId, ItemFlags.DroneBay, 2, false));
+            await rig.Modules.SetAsync(connection, transaction, module0, Eve.Dogma.ItemState.Online);
+            await rig.Modules.SetAsync(connection, transaction, module1, Eve.Dogma.ItemState.Online);
+            await transaction.CommitAsync();
+        }
+        await rig.Ships.UpdateWeaponBanksAsync(c.ShipId, _ => new Dictionary<long, IReadOnlyList<long>> { [module0] = [module1] });
+
+        var answer = await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr("/mutatemax"));
+        Assert.Equal("Changed 4, skipped 2.", Assert.IsType<PyStr>(answer).Value);
+        var notices = Events.Of(session);
+        Assert.Equal(
+            ["OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnWeaponBanksChanged"],
+            notices.Select(e => e.Name));
+        var itemRows = notices.Where(e => e.Name == "OnItemChange")
+            .Select(e => (Event: e, Row: Assert.IsType<PyPackedRow>(e.Args[0]))).ToArray();
+        Assert.Equal(module0, Events.Number(itemRows[0].Row.Values[0]));
+        Assert.Equal(MicrowarpdriveI, Events.Number(itemRows[0].Row.Values[1]));
+        Assert.Equal(0, Events.Number(itemRows[0].Row.Values[5]));
+        Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.OutputTypeId,
+            Events.Number(itemRows[1].Row.Values[1]));
+        Assert.Equal(c.ShipId, Events.Number(itemRows[1].Row.Values[3]));
+        Assert.Equal(ItemFlags.MedSlot0, Events.Number(itemRows[1].Row.Values[4]));
+        Assert.Equal(1, Events.Number(itemRows[1].Row.Values[5]));
+        Assert.Equal(module1, Events.Number(itemRows[2].Row.Values[0]));
+        Assert.Equal(droneStack, Events.Number(itemRows[4].Row.Values[0]));
+        Assert.Equal(Hobgoblin, Events.Number(itemRows[4].Row.Values[1]));
+        Assert.Equal(0, Events.Number(itemRows[4].Row.Values[5]));
+        var previousStack = Assert.IsType<PyDict>(itemRows[4].Event.Args[1]);
+        Assert.Equal(2, Events.Number(previousStack.Entries.Single(entry => entry.Key == new PyInt(9)).Value));
+        Assert.Equal(LightMutatedDrone, Events.Number(itemRows[5].Row.Values[1]));
+        Assert.Equal(1, Events.Number(itemRows[5].Row.Values[5]));
+        Assert.Equal(1, Events.Number(itemRows[6].Row.Values[5]));
+        Assert.Null(await rig.Items.GetAsync(module0));
+        Assert.Null(await rig.Items.GetAsync(module1));
+        Assert.Null(await rig.Items.GetAsync(droneStack));
+
+        var shipItems = await rig.Items.InLocationAsync(c.ShipId, c.CharacterId);
+        var fitted = shipItems.Where(i => (i.Flag == ItemFlags.MedSlot0 || i.Flag == slot1)
+            && rig.Statics.Type(i.TypeId)?.CategoryId == rig.Statics.CategoryId("Module")).ToArray();
+        var drones = shipItems.Where(i => i.Flag == ItemFlags.DroneBay).ToArray();
+        Assert.Equal(2, fitted.Length);
+        Assert.All(fitted, item => Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.OutputTypeId, item.TypeId));
+        Assert.Equal(2, drones.Length);
+        Assert.All(drones, drone => Assert.Equal(LightMutatedDrone, drone.TypeId));
+        Assert.Equal(2, drones.Sum(d => d.Quantity));
+        Assert.Equal(charge, Assert.Single(shipItems, item => item.Id == charge).Id);
+        var banks = await rig.Ships.WeaponBanksAsync(c.ShipId);
+        Assert.Equal(fitted.Single(i => i.Flag == slot1).Id, Assert.Single(banks[fitted.Single(i => i.Flag == ItemFlags.MedSlot0).Id]));
+
+        var snapshot = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        Assert.All(fitted, item => Assert.Equal(Eve.Dogma.ItemState.Online, snapshot.World.Item(item.Id)!.State));
+        var login = await rig.SessionAsync(c, 2);
+        var info = await InfoAsync(rig.Registry, login, fitted[0].Id);
+        Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.MutatorTypeId,
+            Events.Number(MutatedDroneHostTests.DictWith(info, "mutatorTypeID")!.Entries.Single(e => JsSemantics.StringValue(e.Key) == "mutatorTypeID").Value));
+    }
+
+    private sealed class SlashWireService(SlashService inner) : IService
+    {
+        public string Name => "slash";
+        public ValueTask<PyValue> CallAsync(ServiceCall call) => call.Method switch
+        {
+            "SlashCmd" => inner.SlashCmd(call),
+            "ReportSlashCommandUsage" => inner.ReportSlashCommandUsage(call),
+            _ => throw new InvalidOperationException($"Unknown slash method: {call.Method}"),
+        };
+        public bool HasMethod(string method) => method is "SlashCmd" or "ReportSlashCommandUsage";
+    }
+
+[PgFact]
+    public async Task Mutatemax_in_space_refreshes_the_sim_and_keeps_online_slot_bank_and_charge_state()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var c = await rig.NewCharacterAsync();
+        var session = await rig.SessionAsync(c, 1);
+        session.Set("accountRole", new PyLong(GameMasterRoles.Gmh));
+        Events.Of(session);
+
+        var sde = new SdeReader(rig.Source);
+        var catalog = await MutatorCatalog.LoadAsync(sde);
+        var mutations = new ItemMutationService(rig.Source, rig.Items, rig.Items.Mutations, catalog, rig.Statics,
+            new BusItemMutationEvents(rig.Events), () => ClockMs, attribute => Rolls.GetValueOrDefault(attribute, 0.5));
+        var items = new ItemCommands(new ItemTypeNames(sde), rig.Ships, rig.Statics, () => ClockMs,
+            rig.Space, inventory: rig.Items, mutations: mutations);
+        rig.Registry.Register(await RouteAsync(rig));
+        rig.Registry.Register(new SlashWireService(new SlashService(new ShipHealthCommands(null!, null!, () => ClockMs), items: items)));
+
+        var starter = (await rig.Items.InLocationAsync(c.ShipId, c.CharacterId)).Single(i => i.Flag == ItemFlags.MedSlot0);
+        Assert.IsType<ShipChanged>(await rig.Ships.MoveAsync(c.CharacterId, starter.Id, c.ShipId, Rig.Station, ItemFlags.Hangar, null));
+        var slot1 = ItemFlags.MedSlot0 + 1;
+        var module0 = await GiveAsync(rig, c.CharacterId, MicrowarpdriveI, c.ShipId, ItemFlags.MedSlot0, singleton: true);
+        var module1 = await GiveAsync(rig, c.CharacterId, MicrowarpdriveI, c.ShipId, slot1, singleton: true);
+        var charge = await GiveAsync(rig, c.CharacterId, 215, c.ShipId, ItemFlags.MedSlot0, singleton: false);
+        long droneStack;
+        await using (var connection = await rig.Source.OpenConnectionAsync())
+        await using (var transaction = await connection.BeginTransactionAsync())
+        {
+            droneStack = await rig.Items.CreateAsync(connection, transaction,
+                new NewItem(Hobgoblin, c.CharacterId, c.ShipId, ItemFlags.DroneBay, 2, false));
+            await rig.Modules.SetAsync(connection, transaction, module0, Eve.Dogma.ItemState.Online);
+            await rig.Modules.SetAsync(connection, transaction, module1, Eve.Dogma.ItemState.Online);
+            await transaction.CommitAsync();
+        }
+        await rig.Ships.UpdateWeaponBanksAsync(c.ShipId, _ => new Dictionary<long, IReadOnlyList<long>> { [module0] = [module1] });
+
+        var oid = await rig.BindShipAsync(session);
+        await rig.ShipCallAsync(session, "Undock", oid, new PyLong(session.GetInt("shipid")!.Value), PyBool.False);
+        await rig.BindBeyonceAsync(session);
+        await rig.BindShipInSpaceAsync(session);
+        await rig.BindEntityAsync(session);
+        Events.Of(session);
+
+        var answer = await rig.RegisteredCallAsync(session, "slash", "SlashCmd", new PyStr("/mutatemax"));
+        Assert.Equal("Changed 4, skipped 2.", Assert.IsType<PyStr>(answer).Value);
+        var notices = Events.Of(session);
+        Assert.Equal(
+            ["OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnItemChange", "OnWeaponBanksChanged"],
+            notices.Select(e => e.Name));
+        var itemRows = notices.Where(e => e.Name == "OnItemChange")
+            .Select(e => (Event: e, Row: Assert.IsType<PyPackedRow>(e.Args[0]))).ToArray();
+        Assert.Equal(module0, Events.Number(itemRows[0].Row.Values[0]));
+        Assert.Equal(MicrowarpdriveI, Events.Number(itemRows[0].Row.Values[1]));
+        Assert.Equal(0, Events.Number(itemRows[0].Row.Values[5]));
+        Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.OutputTypeId,
+            Events.Number(itemRows[1].Row.Values[1]));
+        Assert.Equal(c.ShipId, Events.Number(itemRows[1].Row.Values[3]));
+        Assert.Equal(ItemFlags.MedSlot0, Events.Number(itemRows[1].Row.Values[4]));
+        Assert.Equal(1, Events.Number(itemRows[1].Row.Values[5]));
+        Assert.Equal(module1, Events.Number(itemRows[2].Row.Values[0]));
+        Assert.Equal(droneStack, Events.Number(itemRows[4].Row.Values[0]));
+        Assert.Equal(Hobgoblin, Events.Number(itemRows[4].Row.Values[1]));
+        Assert.Equal(0, Events.Number(itemRows[4].Row.Values[5]));
+        var previousStack = Assert.IsType<PyDict>(itemRows[4].Event.Args[1]);
+        Assert.Equal(2, Events.Number(previousStack.Entries.Single(entry => entry.Key == new PyInt(9)).Value));
+        Assert.Equal(LightMutatedDrone, Events.Number(itemRows[5].Row.Values[1]));
+        Assert.Equal(1, Events.Number(itemRows[5].Row.Values[5]));
+        Assert.Equal(1, Events.Number(itemRows[6].Row.Values[5]));
+        Assert.Null(await rig.Items.GetAsync(module0));
+        Assert.Null(await rig.Items.GetAsync(module1));
+        Assert.Null(await rig.Items.GetAsync(droneStack));
+
+        var shipItems = await rig.Items.InLocationAsync(c.ShipId, c.CharacterId);
+        var fitted = shipItems.Where(i => (i.Flag == ItemFlags.MedSlot0 || i.Flag == slot1)
+            && rig.Statics.Type(i.TypeId)?.CategoryId == rig.Statics.CategoryId("Module")).ToArray();
+        var drones = shipItems.Where(i => i.Flag == ItemFlags.DroneBay).ToArray();
+        Assert.Equal(2, fitted.Length);
+        Assert.All(fitted, item => Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.OutputTypeId, item.TypeId));
+        Assert.All(drones, drone => Assert.Equal(LightMutatedDrone, drone.TypeId));
+        Assert.Equal(2, drones.Length);
+        Assert.Equal(2, drones.Sum(d => d.Quantity));
+        Assert.Single(shipItems, item => item.Id == charge);
+        var banks = await rig.Ships.WeaponBanksAsync(c.ShipId);
+        var master = fitted.Single(i => i.Flag == ItemFlags.MedSlot0).Id;
+        var slave = fitted.Single(i => i.Flag == slot1).Id;
+        Assert.Equal(slave, Assert.Single(banks[master]));
+        var refreshed = rig.Sim.Heard.OfType<SimShipChanged>().Last();
+        Assert.Contains(refreshed.Ship.Modules, module => module.ItemId == master && module.TypeId == AbyssalMicrowarpdrive);
+        Assert.Contains(refreshed.Ship.Modules, module => module.ItemId == slave && module.TypeId == AbyssalMicrowarpdrive);
+
+        var snapshot = (await rig.Ships.LoadAsync(c.CharacterId))!;
+        Assert.All(fitted, item => Assert.Equal(Eve.Dogma.ItemState.Online, snapshot.World.Item(item.Id)!.State));
+        var login = await rig.SessionAsync(c, 2);
+        var info = await InfoAsync(rig.Registry, login, master);
+        Assert.Equal(Assert.IsType<Accepted<MutationPlan>>(catalog.BestPlan(MicrowarpdriveI, rig.Statics.Type(MicrowarpdriveI)!.Attributes)).Value.MutatorTypeId,
+            Events.Number(MutatedDroneHostTests.DictWith(info, "mutatorTypeID")!.Entries.Single(e => JsSemantics.StringValue(e.Key) == "mutatorTypeID").Value));
     }
 
     [PgFact]

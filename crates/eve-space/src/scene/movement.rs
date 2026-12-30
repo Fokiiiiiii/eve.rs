@@ -244,7 +244,7 @@ impl Scene {
     }
 
     pub(super) fn settle_all_motion(&mut self, now: i64) -> BTreeMap<SessionId, (i64, Vec3, bool)> {
-        let starts = self
+        let starts: BTreeMap<SessionId, (i64, Vec3, bool)> = self
             .pilots
             .iter()
             .filter(|(session, _)| !self.controlled_structures.contains_key(session))
@@ -255,18 +255,12 @@ impl Scene {
                 )
             })
             .collect();
-        let sessions: Vec<SessionId> = self
-            .pilots
-            .keys()
-            .copied()
-            .filter(|session| !self.controlled_structures.contains_key(session))
-            .collect();
         let pulls = if self.pilots.values().any(|pilot| pilot.settled_at < now) {
             self.pulls_by_source()
         } else {
             BTreeMap::new()
         };
-        for session in sessions {
+        for &session in starts.keys() {
             self.settle_pilot_after_with_pulls(session, now, 0, &pulls);
         }
         starts

@@ -84,12 +84,19 @@ pub fn belt(system: &str, planet_index: i32, belt_index: i32) -> String {
 
 /// The star (`Manifest - Star`).
 pub fn star(system: &str) -> String {
-    format!("{system} - Star")
+    let mut result = String::with_capacity(system.len() + " - Star".len());
+    result.push_str(system);
+    result.push_str(" - Star");
+    result
 }
 
 /// A stargate, named for where it leads (`Stargate (Yulai)`).
 pub fn stargate(destination_system: &str) -> String {
-    format!("Stargate ({destination_system})")
+    let mut result = String::with_capacity("Stargate (".len() + destination_system.len() + 1);
+    result.push_str("Stargate (");
+    result.push_str(destination_system);
+    result.push(')');
+    result
 }
 
 /// A station: where it is, whose it is, and (for most) what kind of station it is.
@@ -139,6 +146,21 @@ mod tests {
         for (actual, expected) in cases {
             assert_eq!(actual, expected);
             assert_eq!(actual.capacity(), actual.len());
+        }
+    }
+
+    #[test]
+    fn star_and_stargate_names_preserve_text() {
+        for (input, expected_star, expected_gate) in [
+            ("", " - Star", "Stargate ()"),
+            ("A", "A - Star", "Stargate (A)"),
+            ("星系🚀", "星系🚀 - Star", "Stargate (星系🚀)"),
+            ("a(b) - {c}", "a(b) - {c} - Star", "Stargate (a(b) - {c})"),
+        ] {
+            let star_name = star(input);
+            let gate_name = stargate(input);
+            assert_eq!(star_name, expected_star);
+            assert_eq!(gate_name, expected_gate);
         }
     }
 

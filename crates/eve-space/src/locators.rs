@@ -150,7 +150,9 @@ mod tests {
         assert_eq!(table().len(), 82);
         assert!(table().values().all(|points| !points.is_empty()));
         assert!(table().contains_key(&92885), "the station of the recorded undock");
-        for structure in [35825, 35826, 35827, 35832, 35833, 35834, 35835, 35836, 40340] {
+        for structure in
+            [35825, 35826, 35827, 35832, 35833, 47512, 47513, 47514, 47515, 47516, 35834, 35835, 35836, 40340]
+        {
             assert!(table().contains_key(&structure), "the Upwell structure {structure}");
         }
     }
@@ -212,6 +214,10 @@ mod tests {
         assert_eq!(can_dock(35826, 485), Some(false), "an Azbel only lets capitals out");
         assert_eq!(can_dock(35832, 485), Some(false), "an Astrahus has no door for a capital");
         assert_eq!(can_dock(35834, 30), Some(true), "a Keepstar takes a titan");
+        for fortizar in [35833, 47512, 47513, 47514, 47515, 47516] {
+            assert_eq!(can_dock(fortizar, 547), Some(true), "Fortizar {fortizar} takes a carrier");
+            assert_eq!(can_dock(fortizar, 30), Some(false), "Fortizar {fortizar} does not take a titan");
+        }
     }
 
     #[test]

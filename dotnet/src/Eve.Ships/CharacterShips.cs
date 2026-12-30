@@ -80,6 +80,17 @@ public sealed partial class CharacterShips(
         CancellationToken cancellationToken = default) =>
         modules.UpdateWeaponBanksAsync(shipId, update, cancellationToken);
 
+    /// <summary>Copies a module or drone's item-keyed state to a new item ID within the caller's mutation transaction.</summary>
+    public Task CopyMutationItemStateAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        long shipId,
+        int flag,
+        long oldItemId,
+        long newItemId,
+        CancellationToken cancellationToken) =>
+        modules.CopyMutationItemStateAsync(connection, transaction, shipId, flag, oldItemId, newItemId, cancellationToken);
+
     private async Task<ShipSnapshot?> LoadSelectedShipAsync(long characterId, long? shipId, CancellationToken cancellationToken,
         long? shipOwnerIdOverride = null, bool settleTraining = true)
     {

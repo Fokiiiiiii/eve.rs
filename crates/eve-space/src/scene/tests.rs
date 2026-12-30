@@ -4763,7 +4763,10 @@ fn silo_reports_shield_crossing_and_only_takes_damage_in_the_window() {
         structure_field(&scene, "component_skyhookReagentSilo_skyhookID"),
         Some(crate::wire::id(parent))
     );
-    assert!(structure_field(&scene, "component_linkWithShip").is_some());
+    assert_eq!(
+        structure_field(&scene, "component_linkWithShip"),
+        Some(crate::wire::tuple([Value::None, crate::wire::int(1), Value::None, Value::None]))
+    );
     let hit = |scene: &mut Scene| scene.damage_structure_from(STRUCTURE, [5_000.0, 0.0, 0.0, 0.0], NOON, 7).0;
     assert!(hit(&mut scene).is_empty());
     let open = crate::world::StructureStatus { state: 210, ..Default::default() };
@@ -5520,10 +5523,18 @@ fn a_structure_in_a_state_that_disables_docking_refuses_the_ship() {
 fn a_structure_takes_the_hulls_its_undock_points_allow() {
     // The client's undock_point categories are the authoritative docking-size limit.
     let mut cases = vec![
-        (35_832, 27, true), (35_832, 547, false), (35_832, 30, false),
-        (35_833, 547, true), (35_833, 30, false), (35_834, 30, true), (40_340, 30, true),
-        (35_827, 485, true), (35_827, 659, false),
-        (35_836, 883, true), (35_836, 547, false), (35_836, 5_120, false),
+        (35_832, 27, true),
+        (35_832, 547, false),
+        (35_832, 30, false),
+        (35_833, 547, true),
+        (35_833, 30, false),
+        (35_834, 30, true),
+        (40_340, 30, true),
+        (35_827, 485, true),
+        (35_827, 659, false),
+        (35_836, 883, true),
+        (35_836, 547, false),
+        (35_836, 5_120, false),
     ];
     for type_id in [47_512, 47_513, 47_514, 47_515, 47_516] {
         cases.extend([(type_id, 547, true), (type_id, 30, false)]);
@@ -5533,6 +5544,98 @@ fn a_structure_takes_the_hulls_its_undock_points_allow() {
         let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
         let refused = matches!(out.first(), Some(Out::Refused { reason: "SHIP_TOO_LARGE", .. }));
         assert_eq!(!refused, taken, "type {type_id}, group {group}: {out:?}");
+    }
+}
+
+#[test]
+fn a_structure_takes_the_hulls_its_docks_are_for_and_no_bigger() {
+    // V24.01 SDE type IDs and groups; CCP Upwell docking limits.
+    let ships = [
+        (23_911, 547, "Thanatos"),
+        (19_720, 485, "Revelation"),
+        (37_604, 1_538, "Apostle"),
+        (20_183, 513, "Providence"),
+        (28_352, 883, "Rorqual"),
+        (22_852, 659, "Hel"),
+        (11_567, 30, "Avatar"),
+    ];
+    let structures = [
+        35_832, 35_825, 35_826, 35_835, 35_836, 35_833, 47_512, 47_513, 47_514, 47_515, 47_516, 35_827,
+        35_834, 40_340,
+    ];
+    for structure_type in structures {
+        for (ship_type, group, name) in ships {
+            let is_capital = matches!(group, 547 | 485 | 1_538 | 883);
+            let is_supercapital = matches!(group, 659 | 30);
+            let expected = match structure_type {
+                35_836 => !is_supercapital && (!is_capital || group == 883),
+                35_833 | 47_512 | 47_513 | 47_514 | 47_515 | 47_516 | 35_827 => !is_supercapital,
+                35_834 | 40_340 => true,
+                _ => !is_capital && !is_supercapital,
+            };
+            let mut scene = near_the_structure(structure_type, group, 111);
+            let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship.spec;
+            ship.type_id = ship_type;
+            ship.name = name.to_string();
+            let out = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
+            let refused = matches!(out.first(), Some(Out::Refused { reason: "SHIP_TOO_LARGE", .. }));
+            assert_eq!(
+                !refused, expected,
+                "structure {structure_type}, {name} type {ship_type}, group {group}: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_thanatos_can_approach_and_dock_at_both_keepstars() {
+    for structure_type in [35_834, 40_340] {
+        let mut scene = near_the_structure(structure_type, 547, 111);
+        let index = scene.structure_index(STRUCTURE).unwrap();
+        Arc::make_mut(&mut scene.system).bodies[index].radius = 150_000.0;
+        let body = scene.system.body(STRUCTURE).unwrap().clone();
+        let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+        ship.spec.type_id = 23_911;
+        ship.spec.name = "Thanatos".to_string();
+        ship.spec.radius = 1_134.0;
+        ship.spec.max_velocity = 0.0;
+        ship.position = Vec3::new(
+            body.position.x + body.radius + ship.spec.radius + 10_000.0,
+            body.position.y,
+            body.position.z,
+        );
+
+        let approaching = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON);
+        assert!(
+            matches!(approaching.last(), Some(Out::Approaching { command: 4, .. })),
+            "structure {structure_type}: {approaching:?}"
+        );
+
+        let ship = &mut scene.pilots.get_mut(&SESSION).unwrap().ship;
+        ship.position = Vec3::new(
+            body.position.x + body.radius + ship.spec.radius + 500.0,
+            body.position.y,
+            body.position.z,
+        );
+        ship.course = Course::Stop;
+        ship.velocity = Vec3::ZERO;
+        let accepted = scene.command(SESSION, Command::Dock { station_id: STRUCTURE }, NOON + SECOND);
+        assert!(
+            accepted.iter().any(|out| matches!(out, Out::Notify { name: "OnDockingAccepted", .. })),
+            "structure {structure_type}: {accepted:?}"
+        );
+        assert_eq!(
+            scene.poll(NOON + SECOND + seconds(4)),
+            [Out::Accepted { session: SESSION, command: DOCKING_READY_COMMAND, at: STRUCTURE }]
+        );
+        assert_eq!(
+            scene.command(
+                SESSION,
+                Command::DockingDecision { station_id: STRUCTURE, allowed: true },
+                NOON + SECOND + seconds(4),
+            ),
+            [Out::Docked { session: SESSION, station_id: STRUCTURE, condition: Condition::FULL }]
+        );
     }
 }
 
@@ -5578,7 +5681,10 @@ fn docking_leaves_active_drones_and_fighters_with_the_normal_departure_path() {
         NOON + seconds(4),
     );
 
-    assert!(matches!(completed.iter().find(|out| matches!(out, Out::Docked { .. })), Some(Out::Docked { .. })));
+    assert!(matches!(
+        completed.iter().find(|out| matches!(out, Out::Docked { .. })),
+        Some(Out::Docked { .. })
+    ));
     assert!(!scene.contains(SESSION));
     assert!(scene.contains(drone_session));
     assert!(scene.contains(fighter_session));

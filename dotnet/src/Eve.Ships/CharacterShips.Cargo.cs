@@ -85,7 +85,7 @@ public sealed record MiningProfile(
 public sealed partial class CharacterShips
 {
     /// <summary>The drone bay of a ship: it holds drones (category 18) and nothing else, up to its drone capacity (<c>NotEnoughDroneBaySpace</c> when they do not fit).</summary>
-    public const int DroneBayFlag = 87;
+    public const int DroneBayFlag = ItemFlags.DroneBay;
     public const int FighterBayFlag = 158;
     public const int FrigateEscapeBayFlag = 179;
     public const int ShipMaintenanceBayFlag = 90;

@@ -35,6 +35,12 @@ public sealed class MachoWrappedException(MachoError error, string message = "Wr
 /// <summary>A validation failure caused by the arguments supplied by an RPC caller.</summary>
 public sealed class RpcArgumentException(string message) : ArgumentException(message);
 
+
+public sealed class RpcFailureWithReplyException(string reply, Exception error) : Exception(reply, error)
+{
+    public string Reply { get; } = reply;
+}
+
 /// <summary>The wrapped-exception payloads the client understands.</summary>
 public static class MachoErrors
 {

@@ -495,13 +495,13 @@ fn hull_size(ship_group: i32) -> u8 {
 }
 
 /// Why a ship of `ship_group` may not dock at `body`: a structure in a state that takes no ship, or one whose docks do not take the ship's hull.
-/// None when it may. A station is judged by its own rules (`locators::can_dock`), which the docking does not apply yet.
+/// None when it may. Dockability follows the client's undock-point data when known.
 pub(super) fn dock_refusal(body: &crate::world::Body, ship_group: i32) -> Option<&'static str> {
     let Detail::Structure { status, .. } = &body.detail else { return None };
     if STRUCTURE_DISABLED_STATES.contains(&status.state) {
         return Some("STRUCTURE_DISABLED");
     }
-    let can_dock = crate::locators::can_dock(body.type_id, ship_group)
-        .unwrap_or_else(|| hull_size(ship_group) <= 1);
+    let can_dock =
+        crate::locators::can_dock(body.type_id, ship_group).unwrap_or_else(|| hull_size(ship_group) <= 1);
     (!can_dock).then_some("SHIP_TOO_LARGE")
 }

@@ -82,14 +82,14 @@ public sealed class SovFwServiceTests
         var claimHeader = Assert.IsType<PyTuple>(claim.Header);
         Assert.Equal(new PyToken("sovereignty.data_types.SovClaimInfo"), claimHeader.Items[0]);
         Assert.Equal(
-            new PyList([new PyInt(1020001), new PyInt(98000001), new PyInt(99000001)]),
+            new PyTuple([new PyInt(1020001), new PyInt(98000001), new PyInt(99000001)]),
             claimHeader.Items[1]);
 
         var hub = Assert.IsType<PyObjectEx>(await sov.CallAsync(Call("GetInfrastructureHubInfo", [new PyInt(systemId)])));
         var hubHeader = Assert.IsType<PyTuple>(hub.Header);
         Assert.Equal(new PyToken("sovereignty.data_types.SovHubInfo"), hubHeader.Items[0]);
         Assert.Equal(
-            new PyList([new PyInt(1020002), new PyInt(98000002), new PyInt(99000002), new PyLong(16600000)]),
+            new PyTuple([new PyInt(1020002), new PyInt(98000002), new PyInt(99000002), new PyLong(16600000)]),
             hubHeader.Items[1]);
 
         var structures = Assert.IsType<PyList>(await sov.CallAsync(Call("GetSovStructuresInfoForLocalSolarSystem", session: session)));

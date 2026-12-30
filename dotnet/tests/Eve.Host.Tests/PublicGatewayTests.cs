@@ -204,6 +204,29 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
+    public async Task Missing_definition_assets_return_the_clients_current_version_without_content()
+    {
+        const string prefix = "eve_public.cosmetic.character.title.definition.api";
+        var version = new ProtoWriter();
+        version.Uint(1, 2);
+        version.Uint(2, 5);
+        version.Uint(3, 1);
+        version.String(5, "3396210");
+        var requestPayload = new ProtoWriter();
+        requestPayload.Message(1, version.ToArray());
+        requestPayload.String(3, "en");
+        var handler = ClientReadGateway.Handlers(SdeBuildPin.Standard)[prefix + ".GetLatestRequest"];
+
+        var answer = await handler(new GatewayRequest([], prefix + ".GetLatestRequest", requestPayload.ToArray(), null, "gateway.example"), CancellationToken.None);
+
+        Assert.Equal(200u, answer.StatusCode);
+        Assert.Equal(prefix + ".GetLatestResponse", answer.ResponseTypeName);
+        var checkpoint = Assert.Single(ProtoReader.Fields(answer.Payload), field => field.Number == 1);
+        var echoedVersion = Assert.Single(ProtoReader.Fields(checkpoint.Bytes), field => field.Number == 2);
+        Assert.Equal(version.ToArray(), echoedVersion.Bytes.ToArray());
+    }
+
+    [Fact]
     public async Task Faction_activity_uses_the_requested_system_and_encodes_the_terrain_floor()
     {
         const long warzoneSystem = 30_000_142;
@@ -715,6 +738,27 @@ public sealed class PublicGatewayTests
     }
 
     [Fact]
+    public async Task A_client_abort_is_not_reported_by_gateway_guard()
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        var guard = typeof(PublicGatewayServer).GetMethod("Guard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var task = (Task)guard.Invoke(null, [context, (Func<Task>)(() => Task.FromException(new IOException("The request stream was aborted.")))])!;
+
+        await task;
+    }
+
+    [Fact]
+    public async Task A_real_gateway_io_failure_is_still_reported_by_guard()
+    {
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        var guard = typeof(PublicGatewayServer).GetMethod("Guard", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var task = (Task)guard.Invoke(null, [context, (Func<Task>)(() => Task.FromException(new IOException("connection reset")))])!;
+
+        var error = await Assert.ThrowsAsync<IOException>(() => task);
+        Assert.Equal("connection reset", error.Message);
+    }
+
+    [Fact]
     public void A_token_the_client_made_itself_is_taken_only_when_asked_and_only_from_this_machine()
     {
         static string Part(string json) =>
@@ -1068,6 +1112,47 @@ public sealed class PublicGatewayTests
         Assert.Equal(503u, coldCache.StatusCode);
     }
 
+
+    [Fact]
+    public async Task Map_tag_update_uses_local_cache_before_selection_and_after_reconnect()
+    {
+        const string requestType = "eve_public.space.api.cdn.GetUpdateRequest";
+        const long characterId = 90_000_041;
+        var now = DateTimeOffset.UtcNow;
+        var authority = new GatewayAuthority(
+            (id, _) => Task.FromResult<long?>(id == characterId ? 1 : null),
+            () => now);
+        var routes = new PublicGatewayRoutes(ClientReadGateway.Handlers(SdeBuildPin.Standard), new NoticeHub(), authority);
+        await using var server = await PublicGatewayServer.StartAsync(IPAddress.Loopback, 0, routes);
+
+        var coldRequest = Varint(2, 1);
+        var firstLogin = await SendOneAsync(server.Port, requestType, null, coldRequest, GatewayTokens.Issue(1, null, now));
+        Assert.Equal(503u, firstLogin.Status);
+        Assert.Equal(requestType, firstLogin.TypeName);
+        Assert.Empty(firstLogin.Payload);
+
+        var version = new ProtoWriter();
+        version.Uint(1, 1);
+        version.String(5, SdeBuildPin.Standard.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var cachedRequest = Message(1, version.ToArray());
+        var accountToken = GatewayTokens.Issue(1, null, now);
+        var beforeCharacterSelection = await SendOneAsync(server.Port, requestType, null, cachedRequest, accountToken);
+        Assert.Equal(200u, beforeCharacterSelection.Status);
+        Assert.Equal(string.Empty, beforeCharacterSelection.TypeName);
+        Assert.Empty(beforeCharacterSelection.Payload);
+
+        var afterReconnect = await SendOneAsync(
+            server.Port, requestType, characterId, cachedRequest, GatewayTokens.Issue(1, characterId, now));
+        Assert.Equal(200u, afterReconnect.Status);
+        Assert.Equal(string.Empty, afterReconnect.TypeName);
+        Assert.Empty(afterReconnect.Payload);
+
+        var missingToken = await SendOneAsync(server.Port, requestType, null, coldRequest, null);
+        Assert.Equal(401u, missingToken.Status);
+        Assert.Equal(string.Empty, missingToken.TypeName);
+        Assert.Empty(missingToken.Payload);
+    }
+
     [Fact]
     public async Task Map_tag_checkpoint_keeps_the_client_build_and_empty_universe()
     {
@@ -1385,7 +1470,6 @@ public sealed class PublicGatewayTests
         Assert.Equal(401u, (await SendOneAsync(server.Port, "eve_public.test.MissingRequest", character, [], authorization: null)).Status);
         Assert.Equal(404u, (await SendOneAsync(server.Port, "eve_public.test.MissingRequest", character, [], authorization: validToken)).Status);
     }
-
 
     [Fact]
     public async Task Gateway_request_logs_never_include_a_bearer_token()

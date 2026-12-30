@@ -21,7 +21,10 @@ public sealed record ShipEjection(
     public Item PilotShip => EscapeShip ?? Capsule ?? throw new InvalidOperationException("ejection has no pilot hull");
 }
 
-public sealed record ShipBoarding(long ShipId, long PreviousOwnerId, long BoarderCharacterId, long BoarderCorporationId);
+public sealed record ShipBoarding(long ShipId, long PreviousOwnerId, long BoarderCharacterId, long BoarderCorporationId)
+{
+    public Item? ConsumedCapsule { get; init; }
+}
 
 public sealed record BoardingSkillDeficit(int ShipTypeId, (int Skill, int Level)[] Missing);
 
@@ -272,11 +275,11 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         (await BoardDockedAsync(characterId, stationId, currentShipId, shipId, requireSkills: false, cancellationToken)).Changed;
 
     /// <summary>Validates the docked ship change and checks skills for an eligible target before committing.</summary>
-    public Task<(bool Changed, BoardingSkillDeficit? MissingSkills)> BoardDockedAsync(
+    public Task<(bool Changed, BoardingSkillDeficit? MissingSkills, Item? ConsumedCapsule)> BoardDockedAsync(
         long characterId, long stationId, long currentShipId, long shipId, CancellationToken cancellationToken) =>
         BoardDockedAsync(characterId, stationId, currentShipId, shipId, requireSkills: true, cancellationToken);
 
-    private async Task<(bool Changed, BoardingSkillDeficit? MissingSkills)> BoardDockedAsync(
+    private async Task<(bool Changed, BoardingSkillDeficit? MissingSkills, Item? ConsumedCapsule)> BoardDockedAsync(
         long characterId, long stationId, long currentShipId, long shipId, bool requireSkills, CancellationToken cancellationToken)
     {
         if (currentShipId <= 0 || shipId <= 0 || currentShipId == shipId)
@@ -300,29 +303,38 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
         var current = await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken);
         var hasCurrent = current is not null && current.OwnerId == characterId
             && (current.LocationId == stationId || await items.LockAndGetAsync(connection, transaction, current.LocationId, cancellationToken) is null);
+        await statics.EnsureTypesAsync(hasCurrent ? [current!.TypeId, next.TypeId] : [next.TypeId], cancellationToken);
         if (hasCurrent && (
             // A clone jump may have left the active capsule in its former hangar.
-            (current!.LocationId != stationId && current.TypeId != CapsuleTypeId)
+            (current!.LocationId != stationId && statics.Type(current.TypeId)?.GroupId != 29)
             || current.Flag != ItemFlags.Hangar || !current.Singleton))
         {
             return default;
         }
 
-        await statics.EnsureTypesAsync(hasCurrent ? [current!.TypeId, next.TypeId] : [next.TypeId], cancellationToken);
-        if (hasCurrent && statics.Type(current!.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType)
+        var currentType = hasCurrent ? statics.Type(current!.TypeId) : null;
+        if (hasCurrent && currentType?.CategoryId != 6 || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType)
         {
             return default;
         }
         if (requireSkills && await MissingBoardingSkillsAsync(nextType,
             () => skills.ForCharacterAsync(connection, transaction, characterId, cancellationToken)) is { } missing)
-            return (false, missing);
+        {
+            return (false, missing, null);
+        }
+
+        var consumedCapsule = hasCurrent && currentType?.GroupId == 29 && nextType.GroupId != 29 ? current : null;
+        if (consumedCapsule is not null)
+        {
+            await items.DeleteAsync(connection, transaction, consumedCapsule.Id, cancellationToken);
+        }
 
         await characters.SetShipAsync(connection, transaction, characterId, shipId, cancellationToken);
         await WriteTransitionAsync(connection, transaction,
             new ShipTransitionEvent("board", characterId, shipId, currentShipId, stationId, ItemFlags.Hangar,
                 stationId, ItemFlags.Hangar), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return (true, null);
+        return (true, null, consumedCapsule);
     }
 
     /// <summary>
@@ -734,14 +746,15 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             || activeShipId != currentShipId || currentSystem != solarSystemId
             || await items.LockAndGetAsync(connection, transaction, currentShipId, cancellationToken) is not { } current
             || await items.LockAndGetAsync(connection, transaction, shipId, cancellationToken) is not { } next
-            || current.OwnerId != characterId || current.LocationId != solarSystemId || current.Flag != InSpaceFlag || current.TypeId != CapsuleTypeId
-            || next.LocationId != solarSystemId || next.Flag != InSpaceFlag || !next.Singleton || next.TypeId == CapsuleTypeId
+            || current.OwnerId != characterId || current.LocationId != solarSystemId || current.Flag != InSpaceFlag
+            || next.LocationId != solarSystemId || next.Flag != InSpaceFlag || !next.Singleton
             || next.OwnerId != expectedOwnerId
             || await characters.HasActiveShipAsync(connection, transaction, shipId, cancellationToken))
             return null;
 
         await statics.EnsureTypesAsync([current.TypeId, next.TypeId], cancellationToken);
-        if (statics.Type(current.TypeId)?.CategoryId != 6 || statics.Type(next.TypeId)?.CategoryId != 6)
+        if (statics.Type(current.TypeId) is not { CategoryId: 6, GroupId: 29 }
+            || statics.Type(next.TypeId) is not { CategoryId: 6 } nextType || nextType.GroupId == 29)
             return null;
 
         if (spaceItems is not null &&
@@ -757,6 +770,7 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             await items.MoveToOwnerAsync(connection, transaction, item.Id, characterId, item.LocationId, item.Flag, cancellationToken);
         }
         await items.MoveToOwnerAsync(connection, transaction, next.Id, characterId, solarSystemId, InSpaceFlag, cancellationToken);
+        await items.DeleteAsync(connection, transaction, current.Id, cancellationToken);
         await characters.SetShipAsync(connection, transaction, characterId, next.Id, cancellationToken);
         if (spaceItems is not null)
             await spaceItems.RemoveAsync(connection, transaction, next.Id, cancellationToken);
@@ -764,7 +778,10 @@ public Func<Npgsql.NpgsqlConnection, Npgsql.NpgsqlTransaction, ShipTransitionEve
             new ShipTransitionEvent("board-in-space", characterId, next.Id, currentShipId,
                 current.LocationId, current.Flag, next.LocationId, next.Flag), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new ShipBoarding(next.Id, previousOwnerId, characterId, character.CorporationId);
+        return new ShipBoarding(next.Id, previousOwnerId, characterId, character.CorporationId)
+        {
+            ConsumedCapsule = current,
+        };
     }
 
     /// <summary>

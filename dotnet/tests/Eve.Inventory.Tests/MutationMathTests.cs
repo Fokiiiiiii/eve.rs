@@ -205,4 +205,16 @@ public class MutationMathTests
         Assert.Equal(MutationRefusal.RollOutOfRange, Assert.IsType<Refused<IReadOnlyDictionary<int, double>>>(MutationMath.ValidateRolls(ranges, Rolls((2346, 0.94)))).Reason);
         Assert.Equal(MutationRefusal.RollOutOfRange, Assert.IsType<Refused<IReadOnlyDictionary<int, double>>>(MutationMath.ValidateRolls(ranges, Rolls((2346, 1.03)))).Reason);
     }
+
+    [Fact]
+    public void Best_multiplier_uses_the_clients_value_direction_for_positive_and_negative_bases()
+    {
+        var highIsGood = new AttributeRange(1, 0.8, 1.2, true);
+        var lowIsGood = new AttributeRange(2, 0.8, 1.2, false);
+
+        Assert.Equal(1.2, MutationMath.BestMultiplier(highIsGood, 5));
+        Assert.Equal(0.8, MutationMath.BestMultiplier(lowIsGood, 5));
+        Assert.Equal(0.8, MutationMath.BestMultiplier(highIsGood, -5));
+        Assert.Equal(1.2, MutationMath.BestMultiplier(lowIsGood, -5));
+    }
 }

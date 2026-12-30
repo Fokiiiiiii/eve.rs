@@ -301,6 +301,20 @@ public sealed class PacketDispatcher
             SendError(packet, wrapped.Error, session, service.Name);
             return true;
         }
+        catch (RpcFailureWithReplyException failure)
+        {
+            session.DropAfterResponse();
+            var error = failure.InnerException ?? failure;
+            if (trace)
+            {
+                Console.Error.WriteLine(
+                    $"[{traceLabel}] exception session={session.SessionId} service={service.Name} " +
+                    $"method={call.Method} error={error.GetType().Name}");
+            }
+            _ = ReportUnexpectedFailure(session, service.Name, call, error);
+            SendError(packet, MachoErrors.CustomNotify(failure.Reply), session, service.Name);
+            return true;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             if (trace)
@@ -325,10 +339,7 @@ public sealed class PacketDispatcher
                 return true;
             }
             // ExceptionWrapper.CallUp reports the correlation ID and keeps the exception details in server logs.
-            var errorId = StrictRpc
-                ? LogStrictFailure(session, service.Name, call, "unhandled exception", $"{ex.GetType().Name}: {ex.Message}", ex)
-                : RpcDiagnostics.CorrelationId();
-            OnProblem?.Invoke($"{service.Name}.{call.Method} [{errorId}]: {ex.GetType().Name}: {ex.Message}", ex);
+            var errorId = ReportUnexpectedFailure(session, service.Name, call, ex);
             SendError(packet, MachoErrors.UnexpectedFailure(errorId, $"{service.Name}.{call.Method}"), session, service.Name);
             return true;
         }
@@ -620,6 +631,15 @@ public sealed class PacketDispatcher
         var body = packet.Payload is PyTuple { Items.Count: 1 } tuple ? tuple.Items[0] : packet.Payload;
         var value = body is PySubStream stream ? stream.Decoded : body;
         return value is PyNone ? null : value;
+    }
+
+    private string ReportUnexpectedFailure(ClientSession session, string serviceName, CallRequest call, Exception error)
+    {
+        var errorId = StrictRpc
+            ? LogStrictFailure(session, serviceName, call, "unhandled exception", $"{error.GetType().Name}: {error.Message}", error)
+            : RpcDiagnostics.CorrelationId();
+        OnProblem?.Invoke($"{serviceName}.{call.Method} [{errorId}]: {error.GetType().Name}: {error.Message}", error);
+        return errorId;
     }
 
     private static void SendError(MachoPacket packet, MachoError error, ClientSession session, string? serviceName) =>

@@ -778,8 +778,7 @@ public class SpaceServiceTests
         Assert.Equal(shipId, session.GetInt("shipid"));
         Assert.Equal((systemId, 0),
             ((await rig.Items.GetAsync(shipId))!.LocationId, (await rig.Items.GetAsync(shipId))!.Flag));
-        Assert.Equal((systemId, 0),
-            ((await rig.Items.GetAsync(capsuleId))!.LocationId, (await rig.Items.GetAsync(capsuleId))!.Flag));
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
     }
 
     [PgFact]
@@ -1242,7 +1241,11 @@ public class SpaceServiceTests
             entry => entry.Key.Equals(InventoryWire.Id(character.ShipId)));
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         Assert.Equal(character.ShipId, (await rig.Characters.GetAsync(character.CharacterId))!.ShipId);
-        Assert.Equal(capsuleLocation, (await rig.Items.GetAsync(capsuleId))!.LocationId);
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
+        Assert.Contains(Events.Of(session), notification => notification.Name == "OnItemChange"
+            && notification.Args[0] is PyPackedRow row
+            && Events.Number(row.Values[0]) == capsuleId
+            && Events.Number(row.Values[5]) == 0);
     }
 
     [PgFact]
@@ -1308,6 +1311,7 @@ public class SpaceServiceTests
         Assert.Equal(character.ShipId, session.GetInt("shipid"));
         var hull = (await rig.Items.GetAsync(character.ShipId))!;
         Assert.Equal((Rig.Station, Eve.Inventory.ItemFlags.Hangar), (hull.LocationId, hull.Flag));
+        Assert.Null(await rig.Items.GetAsync(capsuleId));
     }
 
     internal static async Task TrainBoardingSkillsAsync(Rig rig, long characterId, int shipTypeId)

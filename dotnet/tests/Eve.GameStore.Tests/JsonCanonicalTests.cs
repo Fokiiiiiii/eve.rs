@@ -44,6 +44,16 @@ public sealed class JsonCanonicalTests
         Assert.Equal(JsonCanonical.ToText("\"a\""), JsonCanonical.ToText(JsonValue.Create("a")));
     }
 
+    [Fact]
+    public void Signed_zero_is_canonicalized_without_changing_nonzero_numbers()
+    {
+        Assert.Equal("[0,0,0,0,0,0]", JsonCanonical.ToText("[-0,-0.0,-0e5,0,-1e-400,1e-400]"));
+        Assert.Equal("0", JsonCanonical.ToText(JsonValue.Create(-0.0d)));
+        Assert.Equal("-1.25", JsonCanonical.ToText("-1.250"));
+        Assert.Equal((-double.Epsilon).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+            JsonCanonical.ToText("-5e-324"));
+    }
+
     [Theory]
     [InlineData("\"\\uD800\"")]
     [InlineData("\"\\uDC00\"")]

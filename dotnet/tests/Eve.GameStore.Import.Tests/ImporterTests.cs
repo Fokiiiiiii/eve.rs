@@ -360,6 +360,28 @@ public sealed class ImporterTests : IDisposable
     }
 
     [PgFact]
+    public async Task Signed_zero_documents_import_and_verify()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (key TEXT, json TEXT)");
+            Exec(c, "INSERT INTO characters VALUES ('zero', '[-0,-0.0,-0e5,0,-1.25]')");
+        });
+        var report = await Importer.RunAsync(pg.Store, new ImportOptions(source));
+        var imported = Assert.Single(report.Tables);
+        Assert.Equal("characters", imported.Table);
+        Assert.Equal(1, imported.Rows);
+        Assert.True(imported.Verified);
+        var row = Assert.Single(await pg.Store.LoadRowsAsync("characters"));
+        Assert.Equal("zero", row.Key);
+        var numbers = JsonNode.Parse(row.Json)!.AsArray();
+        Assert.Equal(5, numbers.Count);
+        Assert.All(numbers.Take(4), item => Assert.Equal(0d, item!.GetValue<double>()));
+        Assert.Equal(-1.25d, numbers[4]!.GetValue<double>());
+    }
+
+    [PgFact]
     public async Task A_document_with_a_nul_escape_is_reported_for_its_table()
     {
         await using var pg = await PgScope.CreateAsync();

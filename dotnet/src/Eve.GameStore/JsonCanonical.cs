@@ -65,12 +65,18 @@ public static class JsonCanonical
 
                 builder.Append(element.ValueKind switch
                 {
-                    JsonValueKind.Number => element.GetDouble().ToString("R", CultureInfo.InvariantCulture),
+                    JsonValueKind.Number => CanonicalNumber(element),
                     JsonValueKind.String => CanonicalString(element),
                     _ => element.GetRawText(),
                 });
                 break;
         }
+    }
+
+    private static string CanonicalNumber(JsonElement element)
+    {
+        var number = element.GetDouble();
+        return number == 0d ? "0" : number.ToString("R", CultureInfo.InvariantCulture);
     }
 
     private static string CanonicalString(JsonElement element)

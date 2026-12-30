@@ -35,20 +35,17 @@ internal sealed class StructureServiceModuleAuthority(
         if (dogma.CategoryId("Structure") is not { } structureCategory)
             return null;
         var requested = locationId > 0 ? await structures.GetAsync(locationId, cancellationToken) : null;
-        var bound = boundLocationId == locationId ? requested
-            : boundLocationId > 0 ? await structures.GetAsync(boundLocationId, cancellationToken) : null;
-        if (requested is not null || bound is not null)
-            await dogma.EnsureTypesAsync(new[] { requested?.TypeId, bound?.TypeId }.OfType<int>().Distinct(), cancellationToken);
-        var boundIsStructure = bound is not null && dogma.Type(bound.TypeId)?.CategoryId == structureCategory;
-        var requestedIsStructure = requested is not null && dogma.Type(requested.TypeId)?.CategoryId == structureCategory;
-        if (!boundIsStructure && !requestedIsStructure)
+        if (requested is null)
+            return null; // the pilot's own ship, also while it is docked in a structure
+        await dogma.EnsureTypesAsync([requested.TypeId], cancellationToken);
+        if (dogma.Type(requested.TypeId)?.CategoryId != structureCategory)
             return null;
 
         var controlling = session.GetInt("shipid") == locationId;
         // The client can retain its solar-system Dogma moniker when docking or taking control in that system.
-        var boundHere = boundLocationId == locationId || requested is not null
-            && boundLocationId == requested.SolarSystemId && session.GetInt("solarsystemid") == boundLocationId;
-        if (!boundHere || !requestedIsStructure || moduleId <= 0 || session.GetInt("structureid") != locationId)
+        var boundHere = boundLocationId == locationId
+            || boundLocationId == requested.SolarSystemId && session.GetInt("solarsystemid") == boundLocationId;
+        if (!boundHere || moduleId <= 0 || session.GetInt("structureid") != locationId)
             return Refused("DeniedShipChanged");
         if (session.CharacterId is not { } character)
             return Refused("CrpAccessDenied");

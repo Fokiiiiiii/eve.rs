@@ -149,6 +149,7 @@ public partial class HostServerTests
             long personalShipId;
             long moduleId;
             long wrongOwnerModuleId;
+            long shipGunId;
             long fuelToMove;
             long ammoToMove;
             long moduleToFit;
@@ -168,6 +169,9 @@ public partial class HostServerTests
                 personalShipId = await items.CreateAsync(connection, transaction,
                     new NewItem(587, characterId, ServiceToggleStructure, ItemFlags.Hangar, 1, true));
                 await characters.SetShipAsync(connection, transaction, characterId, personalShipId);
+                shipGunId = await items.CreateAsync(connection, transaction,
+                    new NewItem(3_636, characterId, personalShipId, 27, 1, true)); // Civilian Gatling Railgun
+                await skills.GrantAsync(connection, transaction, characterId, [new CharacterSkill(3_300, 1, 250)]); // Gunnery
                 Assert.True(await structures.CreateAsync(connection, transaction,
                     new NewStructure(ServiceToggleStructure, ServiceToggleAstrahus, ServiceToggleSystem, 1, 2, 3, 0,
                         ServiceToggleCorporation, 0, "Service Module Test Astrahus", "")));
@@ -263,11 +267,11 @@ public partial class HostServerTests
                 return System.Text.Encoding.UTF8.GetString(Assert.IsType<PyBytes>(boundTuple.Items[0]).Value.Span);
             }
 
-            async Task<(Send Response, IReadOnlyList<Send> Notices)> ToggleAsync(uint callId, string oid, bool online = true, long? targetModuleId = null)
+            async Task<(Send Response, IReadOnlyList<Send> Notices)> ToggleAsync(uint callId, string oid, bool online = true, long? targetModuleId = null, long shipId = ServiceToggleStructure)
             {
                 await front.SendAsync(new Packet(open.SessionId, MarshalCodec.Encode(Packets.BoundCall(
                     open, callId, oid, online ? "SetModuleOnline" : "TakeModuleOffline",
-                    new PyTuple([new PyLong(ServiceToggleStructure), new PyLong(targetModuleId ?? moduleId)]), MachoVersion()))));
+                    new PyTuple([new PyLong(shipId), new PyLong(targetModuleId ?? moduleId)]), MachoVersion()))));
                 var notices = new List<Send>();
                 for (var i = 0; i < 4; i++)
                 {
@@ -303,8 +307,13 @@ public partial class HostServerTests
             var wrongOwner = await ToggleAsync(2, oid, targetModuleId: wrongOwnerModuleId);
             Assert.Equal(MachoMessage.ErrorResponse, Envelope(wrongOwner.Response).Type);
             Assert.Empty(wrongOwner.Notices);
-            Assert.Equal("DeniedShipChanged",
-                (await authority.ToggleAsync(client!, ServiceToggleStructure, personalShipId, moduleId, true, default))?.Error);
+            // A pilot docked in the structure switches the modules of its own ship: the structure has no say in it.
+            var shipGun = await ToggleAsync(900, oid, targetModuleId: shipGunId, shipId: personalShipId);
+            Assert.Equal(MachoMessage.CallRsp, Envelope(shipGun.Response).Type);
+            Assert.Equal(ItemState.Online, (await modules.StatesAsync([shipGunId]))[shipGunId]);
+            shipGun = await ToggleAsync(901, oid, online: false, targetModuleId: shipGunId, shipId: personalShipId);
+            Assert.Equal(MachoMessage.CallRsp, Envelope(shipGun.Response).Type);
+            Assert.Equal(ItemState.Offline, (await modules.StatesAsync([shipGunId]))[shipGunId]);
             Assert.Null(await authority.ToggleAsync(client!, personalShipId, personalShipId, moduleId, true, default));
             var refused = await ToggleAsync(3, oid);
             Assert.Equal(MachoMessage.ErrorResponse, Envelope(refused.Response).Type);

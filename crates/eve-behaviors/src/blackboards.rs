@@ -595,7 +595,10 @@ mod tests {
             );
             assert_eq!(
                 board.message_channel("history").messages(),
-                [MessageData { time: 2, value: Value::Int(20) }, MessageData { time: 1, value: Value::Int(10) }]
+                [
+                    MessageData { time: 2, value: Value::Int(20) },
+                    MessageData { time: 1, value: Value::Int(10) }
+                ]
             );
             assert_eq!(board.message_channel("history").observers(), [first, second]);
             assert!(board.message_channel("empty").observers().is_empty());

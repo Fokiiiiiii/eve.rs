@@ -56,12 +56,14 @@ public sealed partial class CharacterHostTests
         var sink = new RecordingPacketSink();
         var session = ShipAppearanceSession(rig, sink, character, first);
 
+        var items = new PgItemStore(rig.Source, rig.InventorySchema);
         var previous = first;
         foreach (var next in new[] { second, first, second })
         {
             var state = await ShipAppearanceBoundAsync(rig, session, sink, "ship", "Board", new PyLong(next), new PyLong(previous));
             Assert.Equal(4, Assert.IsType<PyTuple>(state).Items.Count);
             Assert.Equal(next, session.GetInt("shipid"));
+            Assert.NotNull(await items.GetAsync(previous));
             var primed = Assert.Single(Notifications(sink), notice => notice.Name == "OnItemChange");
             Assert.Equal(next, ShipAppearanceItemId(primed.Args[0]));
             Assert.Empty(Assert.IsType<PyDict>(primed.Args[1]).Entries);
@@ -70,6 +72,41 @@ public sealed partial class CharacterHostTests
                 sink.Sent.Select(ShipAppearancePacketType));
             Assert.Equal(next, ShipAppearanceItemId(await ShipAppearanceInventoryItemAsync(rig, session, sink, next)));
             previous = next;
+        }
+    }
+
+    [PgFact]
+    public async Task Docked_boarding_consumes_capsules_and_golden_pods_but_keeps_old_ships()
+    {
+        await using var simulation = IdleSimulationLink.Start();
+        await using var rig = await CharacterHostRig.CreateAsync(simSocket: simulation.Endpoint);
+        foreach (var capsuleTypeId in new[] { 670, 33328 })
+        {
+            var character = await rig.CreateCharacterAsync();
+            await rig.SetSkillLevelAsync(character, 3327, 5);
+            await rig.SetSkillLevelAsync(character, 3330, 5);
+            var capsule = await GiveItemAsync(rig, character, capsuleTypeId, rig.Station, ItemFlags.Hangar, singleton: true);
+            var ship = await GiveItemAsync(rig, character, 603, rig.Station, ItemFlags.Hangar, singleton: true);
+            await SetShipAsync(rig, character, capsule);
+            var sink = new RecordingPacketSink();
+            var session = ShipAppearanceSession(rig, sink, character, capsule);
+
+            await ShipAppearanceBoundAsync(rig, session, sink, "ship", "Board", new PyLong(ship), new PyLong(capsule));
+
+            var items = new PgItemStore(rig.Source, rig.InventorySchema);
+            Assert.Null(await items.GetAsync(capsule));
+            Assert.NotNull(await items.GetAsync(ship));
+            var itemChanges = Notifications(sink).Where(notice => notice.Name == "OnItemChange").ToArray();
+            Assert.Equal([ship, capsule], itemChanges.Select(notice => ShipAppearanceItemId(notice.Args[0])));
+            var removal = Assert.Single(itemChanges, notice => ShipAppearanceItemId(notice.Args[0]) == capsule);
+            var removalFields = Assert.IsType<PyPackedRow>(removal.Args[0]).Fields();
+            Assert.Equal(0, JsSemantics.NumberValue(removalFields.Single(field => field.Key == "quantity").Value));
+            Assert.DoesNotContain(
+                Assert.IsType<PyDict>(removal.Args[1]).Entries,
+                entry => JsSemantics.NumberValue(entry.Key) == 9);
+            Assert.Equal(
+                [MachoMessage.Notification, MachoMessage.SessionChangeNotification, MachoMessage.Notification, MachoMessage.CallRsp],
+                sink.Sent.Select(ShipAppearancePacketType));
         }
     }
 

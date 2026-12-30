@@ -148,6 +148,41 @@ public sealed class ImporterTests : IDisposable
     }
 
     [PgFact]
+    public async Task An_empty_source_table_needs_replace_to_clear_existing_rows()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await pg.Store.AcquireOwnerAsync("world", "w");
+        await pg.Store.ApplyChangesAsync("characters", [new RowUpsert("keep", """{"label":"prior"}""")], [], fence);
+        await pg.Store.ApplyChangesAsync("items", [new RowUpsert("other", """{"label":"unrelated"}""")], [], fence);
+        await pg.Store.ReleaseOwnerAsync(fence);
+        var before = (await pg.Store.LoadRowsAsync("characters")).ToArray();
+        var unrelated = (await pg.Store.LoadRowsAsync("items")).ToArray();
+        var source = NewSource(c =>
+            Exec(c, "CREATE TABLE characters (key TEXT PRIMARY KEY, json TEXT NOT NULL)"));
+
+        var refused = await Assert.ThrowsAsync<ImportException>(() =>
+            Importer.RunAsync(pg.Store, new ImportOptions(source)));
+        Assert.Contains("already has rows", refused.Message);
+        Assert.Equal(before, (await pg.Store.LoadRowsAsync("characters")).ToArray());
+        Assert.Equal(unrelated, (await pg.Store.LoadRowsAsync("items")).ToArray());
+
+        var replaced = Assert.Single((await Importer.RunAsync(pg.Store, new ImportOptions(source, Replace: true))).Tables);
+        Assert.Equal("characters", replaced.Table);
+        Assert.Equal(0, replaced.Rows);
+        Assert.True(replaced.Verified);
+        Assert.True(await pg.Store.TableExistsAsync("characters"));
+        Assert.Empty(await pg.Store.LoadRowsAsync("characters", createIfMissing: false));
+        Assert.Equal(unrelated, (await pg.Store.LoadRowsAsync("items")).ToArray());
+
+        var repeated = Assert.Single((await Importer.RunAsync(pg.Store, new ImportOptions(source))).Tables);
+        Assert.Equal("characters", repeated.Table);
+        Assert.Equal(0, repeated.Rows);
+        Assert.True(repeated.Verified);
+        Assert.Empty(await pg.Store.LoadRowsAsync("characters", createIfMissing: false));
+        Assert.Equal(unrelated, (await pg.Store.LoadRowsAsync("items")).ToArray());
+    }
+
+    [PgFact]
     public async Task Only_the_named_tables_are_imported_and_unknown_names_are_refused()
     {
         await using var pg = await PgScope.CreateAsync();
@@ -214,6 +249,37 @@ public sealed class ImporterTests : IDisposable
         var error = await Assert.ThrowsAsync<ImportException>(() => Importer.RunAsync(pg.Store, new ImportOptions(source, Replace: true)));
         Assert.Contains("characters", error.Message);
         Assert.Equal(["keep"], (await pg.Store.LoadRowsAsync("characters")).Select(r => r.Key));
+    }
+
+    [PgFact]
+    public async Task Duplicate_source_keys_fail_the_table_without_touching_the_target()
+    {
+        await using var pg = await PgScope.CreateAsync();
+        var fence = await pg.Store.AcquireOwnerAsync("world", "w");
+        await pg.Store.ApplyChangesAsync("characters", [new RowUpsert("keep", """{"label":"prior"}""")], [], fence);
+        await pg.Store.ReleaseOwnerAsync(fence);
+        var before = (await pg.Store.LoadRowsAsync("characters")).ToArray();
+        var source = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (key TEXT, json TEXT)");
+            Exec(c, "INSERT INTO characters VALUES ('duplicate', '1'), ('duplicate', '2')");
+        });
+
+        var error = await Assert.ThrowsAsync<ImportException>(() =>
+            Importer.RunAsync(pg.Store, new ImportOptions(source, Replace: true)));
+        Assert.Contains("importing characters failed", error.Message);
+        var duplicate = Assert.IsType<Npgsql.PostgresException>(error.InnerException);
+        Assert.Equal(Npgsql.PostgresErrorCodes.UniqueViolation, duplicate.SqlState);
+        Assert.Equal(before, (await pg.Store.LoadRowsAsync("characters")).ToArray());
+
+        var valid = NewSource(c =>
+        {
+            Exec(c, "CREATE TABLE characters (key TEXT, json TEXT)");
+            Exec(c, "INSERT INTO characters VALUES ('replacement', '3')");
+        });
+        var report = await Importer.RunAsync(pg.Store, new ImportOptions(valid, Replace: true));
+        Assert.True(Assert.Single(report.Tables).Verified);
+        Assert.Equal(new StoredRow("replacement", "3"), Assert.Single(await pg.Store.LoadRowsAsync("characters")));
     }
 
     [PgFact]

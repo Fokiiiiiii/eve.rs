@@ -93,4 +93,22 @@ public class IskCommandTests
         var sets = (await rig.Transactions.JournalAsync(pilot.CharacterId)).Where(e => e.Reason == "gm setisk").ToList();
         Assert.Equal(250000m - balance.Isk, Assert.Single(sets).Amount);
     }
+
+    [PgFact]
+    public async Task Setisk_waits_for_a_payment_in_progress_and_still_makes_the_balance_the_amount()
+    {
+        await using var rig = await Rig.CreateAsync();
+        var pilot = await rig.NewCharacterAsync("Wallet Race");
+        await using var connection = await rig.Source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await rig.Transactions.AdjustAsync(connection, transaction, pilot.CharacterId, 700m, 0, 10, "payment", Rig.ClockMs, "race-payment");
+
+        var set = rig.SlashAsync(Rig.Session(pilot.CharacterId), "/setisk 1000");
+        await Task.Delay(300);
+        Assert.False(set.IsCompleted);
+        await transaction.CommitAsync();
+
+        Assert.Equal("Wallet balance set to 1,000.00 ISK.", await set);
+        Assert.Equal(1000m, (await rig.Wallets.GetAsync(pilot.CharacterId))!.Isk);
+    }
 }

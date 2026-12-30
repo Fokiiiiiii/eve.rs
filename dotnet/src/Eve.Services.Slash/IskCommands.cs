@@ -41,7 +41,7 @@ public sealed class IskCommands(WalletTransactions wallets, NpgsqlDataSource sou
     }
 
     /// <summary>
-    /// cannot be negative. The balance is read before the write, in the command's own call: a wallet change between the read and the write would be overwritten (a GM tool is run alone).
+    /// cannot be negative. The wallet is locked before its balance is read, so a payment at the same moment is either in the balance that is read or comes after the change.
     /// </summary>
     public async Task<string> SetAsync(ClientSession session, string argument, CancellationToken cancellationToken)
     {
@@ -51,12 +51,13 @@ public sealed class IskCommands(WalletTransactions wallets, NpgsqlDataSource sou
             || decimal.Round(target, 2) != target)
             return SetUsage;
         if (target < 0) return "Wallet change failed: balance cannot be negative.";
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await wallets.LockAsync(connection, transaction, [character], cancellationToken);
         var current = (await balances.GetAsync(character, cancellationToken))?.Isk ?? 0m;
         if (current != target)
         {
             var now = nowMs();
-            await using var connection = await source.OpenConnectionAsync(cancellationToken);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             decimal balance;
             try
             {

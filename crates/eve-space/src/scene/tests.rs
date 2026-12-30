@@ -91,6 +91,15 @@ fn scene() -> Scene {
     scene
 }
 
+/// Ships fly through stations; a test of a bump against a body makes a moon of the station.
+pub(crate) fn make_stations_solid(scene: &mut Scene) {
+    for body in &mut Arc::make_mut(&mut scene.system).bodies {
+        if super::docking::is_dock_body(body) {
+            body.kind = BodyKind::Moon;
+        }
+    }
+}
+
 #[test]
 fn stationary_snapshot_settlement_matches_per_pilot_order() {
     use std::time::Instant;
@@ -696,10 +705,10 @@ fn a_ship_at_full_speed_keeps_its_place_on_a_straight_line() {
 #[test]
 fn poll_bumps_an_overlapping_ship_off_a_static_body() {
     let mut scene = scene();
+    make_stations_solid(&mut scene);
     let body = scene.system.body(STATION).unwrap().clone();
     scene.bind(SESSION, NOON);
     let pilot = scene.pilots.get_mut(&SESSION).unwrap();
-    pilot.protected_until = NOON;
     let ship = &mut pilot.ship;
     ship.position = Vec3::new(body.position.x + 500.0, body.position.y, body.position.z);
     ship.velocity = Vec3::ZERO;
@@ -879,7 +888,7 @@ fn audit_movement_jump_cloak_excludes_both_overlap_and_swept_collisions() {
 }
 
 #[test]
-fn a_ship_leaving_a_structure_is_not_bumped_out_of_its_sphere() {
+fn a_ship_inside_the_sphere_of_a_structure_is_not_bumped_out_of_it() {
     let mut scene = scene();
     let mut keepstar = structure_placement(&scene, NOON);
     keepstar.type_id = 35_834;
@@ -888,7 +897,8 @@ fn a_ship_leaving_a_structure_is_not_bumped_out_of_its_sphere() {
     scene.place_structure(keepstar, NOON);
     let body = &scene.system.bodies[scene.structure_index(STRUCTURE).unwrap()];
     let (door, _) = super::docking::undock_place(body, 25);
-    for (leaving, bumped) in [(Some(STRUCTURE), false), (None, true)] {
+    // undocked from it, and ejected, boarded or brought there without an undock
+    for leaving in [Some(STRUCTURE), None] {
         let pilot = scene.pilots.get_mut(&SESSION).unwrap();
         pilot.protected_until = 0;
         pilot.leaving_station = leaving;
@@ -896,19 +906,18 @@ fn a_ship_leaving_a_structure_is_not_bumped_out_of_its_sphere() {
         pilot.ship.velocity = Vec3::ZERO;
         pilot.ship.course = Course::Stop;
         scene.settle_all(NOON);
-        assert_eq!(scene.pilots[&SESSION].ship.position != door, bumped);
+        assert_eq!(scene.pilots[&SESSION].ship.position, door);
     }
 }
 
 #[test]
-fn a_station_bump_deflects_heading_used_by_a_micro_jump() {
+fn a_bump_against_a_body_deflects_heading_used_by_a_micro_jump() {
     let mut scene = scene();
+    make_stations_solid(&mut scene);
     let station = scene.system.body(STATION).unwrap().clone();
     let radius = scene.pilots[&SESSION].ship.spec.radius;
     {
         let pilot = scene.pilots.get_mut(&SESSION).unwrap();
-        pilot.protected_until = 0;
-        pilot.leaving_station = None; // placed inside the station, not flying out of it: the station bumps it
         pilot.ship.position = Vec3::new(
             station.position.x + station.radius + radius - 10.0,
             station.position.y,
@@ -1018,8 +1027,9 @@ fn settling_at_an_older_time_does_not_rewind_or_double_advance_motion() {
 }
 
 #[test]
-fn a_ship_cannot_pass_through_a_station_in_one_settlement() {
+fn a_ship_cannot_pass_through_a_solid_body_in_one_settlement() {
     let mut scene = scene();
+    make_stations_solid(&mut scene);
     let station = scene.system.body(STATION).unwrap().clone();
     {
         let pilot = scene.pilots.get_mut(&SESSION).unwrap();
@@ -1046,8 +1056,9 @@ fn a_ship_cannot_pass_through_a_station_in_one_settlement() {
 }
 
 #[test]
-fn a_ship_just_outside_a_station_does_not_bump() {
+fn a_ship_just_outside_a_solid_body_does_not_bump() {
     let mut scene = scene();
+    make_stations_solid(&mut scene);
     let station = scene.system.body(STATION).unwrap().clone();
     let pilot = scene.pilots.get_mut(&SESSION).unwrap();
     pilot.protected_until = 0;

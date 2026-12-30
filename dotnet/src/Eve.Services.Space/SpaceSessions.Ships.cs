@@ -535,9 +535,8 @@ public sealed partial class SpaceSessions
             token => _ships.BoardInSpaceAsync(
                 characterId, currentPilot.SolarSystemId, currentShipId, shipId, abandoned.OwnerCharacterId, token, _spaceItems),
             result => result is not null,
-            async (result, callerCancellation) =>
+            async (_, _) =>
             {
-                var boarding = result!;
                 // Boarding has committed. A canceled call cannot leave the previous hull active in space.
                 var token = CancellationToken.None;
                 try
@@ -547,21 +546,9 @@ public sealed partial class SpaceSessions
                         throw new InvalidOperationException("The committed boarded ship could not be loaded.");
 
                     var spec = await PilotShipSpecAsync(fitting, token);
-                    var leaveWhy = boarding.ConsumedCapsule is null ? LeaveWhy.Boarded : LeaveWhy.Docked;
-                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, leaveWhy), token))
+                    // The capsule is used up. Stored keeps the client's view for the respawn; Docked would end it.
+                    if (!await _sim.QueueOneWayAsync(new SimLeave(id, LeaveWhy.Stored), token))
                         throw new SimUnavailableException("The simulation did not accept the boarding departure.");
-
-                    if (boarding.ConsumedCapsule is null)
-                    {
-                        _ejectedShips[currentShipId] = new EjectedShip(
-                            characterId, boarding.BoarderCorporationId, currentPilot.TypeId, currentPilot.SolarSystemId,
-                            OwnerAllianceId: currentPilot.Session.GetInt("allianceid") ?? currentPilot.Session.GetInt("allianceID") ?? 0,
-                            OwnerWarFactionId: currentPilot.Session.GetInt("warfactionid") ?? currentPilot.Session.GetInt("warFactionID") ?? 0);
-                    }
-                    else
-                    {
-                        _ejectedShips.TryRemove(currentShipId, out _);
-                    }
 
                     var refusal = await _sim.RespawnAsync(new SimRespawn(id, spec, [to.X, to.Y, to.Z], [1.0, 0.0, 0.0]), token);
                     if (refusal is not null)

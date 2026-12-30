@@ -328,6 +328,28 @@ fn ejecting_and_boarding_keeps_both_ships_in_space() {
 }
 
 #[test]
+fn boarding_from_a_capsule_that_is_used_up_leaves_only_the_boarded_hull() {
+    let (mut scene, _) = scene_with_a_mortal_rat();
+    let ship = scene.pilots[&PLAYER].ship.spec.clone();
+    let capsule = capsule_spec();
+    let place = scene.pilots[&PLAYER].ship.position;
+    let direction = Vec3::new(1.0, 0.0, 0.0);
+
+    scene.leave(PLAYER, crate::scene::Departure::Ejected, LATER).unwrap();
+    scene.respawn(PLAYER, capsule.clone(), place, direction, LATER).unwrap();
+    // The two hulls are pushed apart; the abandoned one comes to rest.
+    scene.settle_all(LATER + 60 * SECOND);
+    let hull = &scene.pilots[&scene.session_of(ship.ship_id).unwrap()].ship;
+    assert_eq!(hull.course, crate::ship::Course::Stop);
+    assert!(hull.velocity.x.hypot(hull.velocity.y).hypot(hull.velocity.z) < 1.0);
+
+    scene.leave(PLAYER, crate::scene::Departure::Stored, LATER + 61 * SECOND).unwrap();
+    scene.respawn(PLAYER, ship.clone(), place, direction, LATER + 61 * SECOND).unwrap();
+    assert_eq!(scene.session_of(ship.ship_id), Some(PLAYER));
+    assert_eq!(scene.session_of(capsule.ship_id), None);
+}
+
+#[test]
 fn ejecting_and_boarding_keeps_hulls_in_space() {
     let (mut scene, _) = scene_with_a_mortal_rat();
     let ship = scene.pilots[&PLAYER].ship.spec.clone();

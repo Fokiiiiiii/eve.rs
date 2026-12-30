@@ -1,13 +1,10 @@
 use super::collision_index::{Bounds, Candidates, CollisionIndex, StaticCollisionIndex};
 use super::*;
 
-/// Until when the protection spares a ship from every station, and the station it is still leaving (a ship that undocked: `leaving_station`).
-pub(super) type Spare = (i64, Option<i64>);
-
-/// Whether a station or structure spares the ship: a protected ship is spared by every one, a ship that is leaving one by that one alone (the
-/// reference's ships fly out of their station's sphere without being bumped; the undock point lies inside it).
-pub(super) fn spares(spare: Spare, body: &crate::world::Body, now: i64) -> bool {
-    super::docking::is_dock_body(body) && (spare.0 > now || spare.1 == Some(body.id))
+/// Whether ships fly through the body. The radius of a station or structure is that of a sphere around its whole model (150 km for a Keepstar):
+/// ships undock, eject and board inside it, and the client has no such wall.
+fn is_passable(body: &crate::world::Body) -> bool {
+    matches!(body.kind, BodyKind::Belt | BodyKind::AbyssalEnvironment) || super::docking::is_dock_body(body)
 }
 
 /// All eligible ships are already active in ordinary scene settlement. A set is
@@ -53,7 +50,7 @@ impl Scene {
         mut active: ActiveShips,
         starts: Option<&BTreeMap<SessionId, (i64, Vec3, bool)>>,
     ) {
-        // a ship that is out of the sphere of the station it undocked from is no longer spared by it
+        // a ship that is out of the sphere of the station it undocked from has left it
         let system = Arc::clone(&self.system);
         for pilot in self.pilots.values_mut() {
             if let Some(station) = pilot.leaving_station
@@ -65,7 +62,7 @@ impl Scene {
                 pilot.leaving_station = None;
             }
         }
-        let mut ships: Vec<(SessionId, Spare, &mut Ship)> = self
+        let mut ships: Vec<(SessionId, &mut Ship)> = self
             .pilots
             .iter_mut()
             .filter(|(session, pilot)| {
@@ -77,11 +74,9 @@ impl Scene {
                     && pilot.jump.is_none()
                     && !pilot.jump_cloaked
             })
-            .map(|(session, pilot)| {
-                (*session, (pilot.protected_until, pilot.leaving_station), &mut pilot.ship)
-            })
+            .map(|(session, pilot)| (*session, &mut pilot.ship))
             .collect();
-        if !ships.iter().any(|(session, _, _)| active.contains(session)) {
+        if !ships.iter().any(|(session, _)| active.contains(session)) {
             return;
         }
         // SolarSystem is copy-on-write; even an in-place Arc::make_mut dissociates weak pointers.
@@ -108,7 +103,7 @@ impl Scene {
         }
 
         let sphere = |ship: &Ship| Bounds::sphere(ship.position, ship.spec.radius);
-        let mut index = CollisionIndex::new(ships.iter().map(|(_, _, ship)| sphere(ship)));
+        let mut index = CollisionIndex::new(ships.iter().map(|(_, ship)| sphere(ship)));
         let mut hits = Vec::new();
         let ship_count = ships.len();
         for _ in 0..4 {
@@ -116,7 +111,7 @@ impl Scene {
             for left_index in 0..ships.len() {
                 // Each successful bump refits its affected leaves before the next row.
                 let bounds =
-                    if REUSE_BOUNDS { index.leaf_bounds(left_index) } else { sphere(ships[left_index].2) };
+                    if REUSE_BOUNDS { index.leaf_bounds(left_index) } else { sphere(ships[left_index].1) };
                 index.candidates(bounds, left_index + 1, &mut hits);
                 let mut pairs = Candidates::new(&hits);
                 while let Some(right_index) = pairs.next() {
@@ -126,16 +121,16 @@ impl Scene {
                         continue;
                     }
                     let (left, right) = ships.split_at_mut(right_index);
-                    if bump_ships(left[left_index].2, right[0].2) {
+                    if bump_ships(left[left_index].1, right[0].1) {
                         pairs.after_bump(right_index + 1, ship_count);
-                        index.update(left_index, sphere(left[left_index].2));
-                        index.update(right_index, sphere(right[0].2));
+                        index.update(left_index, sphere(left[left_index].1));
+                        index.update(right_index, sphere(right[0].1));
                         collided.insert(left_session);
                         collided.insert(right_session);
                     }
                 }
             }
-            for (i, (session, spare, ship)) in ships.iter_mut().enumerate() {
+            for (i, (session, ship)) in ships.iter_mut().enumerate() {
                 if !active.contains(session) {
                     continue;
                 }
@@ -144,9 +139,7 @@ impl Scene {
                 let mut candidates = Candidates::new(&hits);
                 while let Some(j) = candidates.next() {
                     let body = &system.bodies[j];
-                    if matches!(body.kind, BodyKind::Belt | BodyKind::AbyssalEnvironment)
-                        || spares(*spare, body, now)
-                    {
+                    if is_passable(body) {
                         continue;
                     }
                     if bump_ship_body(ship, body) {
@@ -163,7 +156,7 @@ impl Scene {
             bumped.extend(collided);
         }
 
-        for (session, _, ship) in ships {
+        for (session, ship) in ships {
             if bumped.contains(&session) {
                 settle_bumped_ship(ship);
             }
@@ -524,7 +517,7 @@ pub(super) fn bump_ship_body_swept(
 
 // ponytail: one swept impact per ship per settlement; iterate events further if multi-contact ticks appear in play.
 fn resolve_swept_collisions(
-    ships: &mut [(SessionId, Spare, &mut Ship)],
+    ships: &mut [(SessionId, &mut Ship)],
     (bodies, body_index): (&[crate::world::Body], &StaticCollisionIndex),
     starts: &BTreeMap<SessionId, (i64, Vec3, bool)>,
     now: i64,
@@ -532,14 +525,14 @@ fn resolve_swept_collisions(
     bumped: &mut BTreeSet<SessionId>,
 ) {
     // In a stationary scene or a second settlement at the same time, no path can hit anything.
-    if !ships.iter().any(|(session, _, ship)| {
+    if !ships.iter().any(|(session, ship)| {
         starts
             .get(session)
             .is_some_and(|&(at, start, warping)| at < now && !warping && start != ship.position)
     }) {
         return;
     }
-    let path = |(session, _, ship): &(SessionId, Spare, &mut Ship)| {
+    let path = |(session, ship): &(SessionId, &mut Ship)| {
         let start = starts.get(session).map_or(ship.position, |entry| entry.1);
         Bounds::path(start, ship.position, ship.spec.radius)
     };
@@ -572,11 +565,11 @@ fn resolve_swept_collisions(
             }
             let left_fraction = (common_at - left_at) as f64 / (now - left_at) as f64;
             let right_fraction = (common_at - right_at) as f64 / (now - right_at) as f64;
-            let left_from = collision_lerp(left_start, ships[left_index].2.position, left_fraction);
-            let right_from = collision_lerp(right_start, ships[right_index].2.position, right_fraction);
+            let left_from = collision_lerp(left_start, ships[left_index].1.position, left_fraction);
+            let right_from = collision_lerp(right_start, ships[right_index].1.position, right_fraction);
             let seconds = (now - common_at) as f64 / TICKS_PER_SECOND as f64;
             let (left, right) = ships.split_at_mut(right_index);
-            if bump_ships_swept(left[left_index].2, right[0].2, left_from, right_from, seconds) {
+            if bump_ships_swept(left[left_index].1, right[0].1, left_from, right_from, seconds) {
                 swept.insert(left_session);
                 swept.insert(right_session);
                 active.insert(left_session);
@@ -586,7 +579,7 @@ fn resolve_swept_collisions(
             }
         }
     }
-    for (session, spare, ship) in ships {
+    for (session, ship) in ships {
         if !active.contains(session) || swept.contains(session) {
             continue;
         }
@@ -599,8 +592,7 @@ fn resolve_swept_collisions(
         body_index.candidates(path, 0, &mut hits);
         for &i in &hits {
             let body = &bodies[i];
-            if matches!(body.kind, BodyKind::Belt | BodyKind::AbyssalEnvironment) || spares(*spare, body, now)
-            {
+            if is_passable(body) {
                 continue;
             }
             if bump_ship_body_swept(ship, body, start, seconds) {
@@ -626,6 +618,11 @@ pub(super) fn settle_bumped_ship(ship: &mut Ship) {
     }
     if !speed.is_finite() {
         ship.velocity = Vec3::ZERO;
+    }
+    // A ship that was stopping coasts to rest; it does not fly on for ever at the speed of the bump.
+    if matches!(ship.course, Course::Stop) {
+        ship.speed_fraction = 0.0;
+        return;
     }
     let speed = ship.velocity.x.hypot(ship.velocity.y).hypot(ship.velocity.z);
     if speed == 0.0 {
@@ -654,6 +651,7 @@ mod tests {
 
     fn make_scene_with_binding(count: usize, bound: bool) -> Scene {
         let mut scene = Scene::new(system());
+        crate::scene::tests::make_stations_solid(&mut scene);
         for i in 0..count {
             let mut hull = spec();
             hull.ship_id += i as i64;
@@ -682,10 +680,8 @@ mod tests {
                         pilot.sees.insert(1);
                     }
                 }
-                // Only the first ship overlaps the station; the others stay far away.
+                // Only the first ship overlaps the body; the others stay far away.
                 let pilot = scene.pilots.get_mut(&1).unwrap();
-                pilot.protected_until = 0;
-                pilot.leaving_station = None;
                 pilot.settled_at = NOON;
                 pilot.ship.position = Vec3::new(1_000_500.0, 0.0, 0.0);
                 pilot.ship.velocity = Vec3::ZERO;

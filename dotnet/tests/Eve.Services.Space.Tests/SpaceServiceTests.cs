@@ -779,6 +779,8 @@ public class SpaceServiceTests
         Assert.Equal((systemId, 0),
             ((await rig.Items.GetAsync(shipId))!.LocationId, (await rig.Items.GetAsync(shipId))!.Flag));
         Assert.Null(await rig.Items.GetAsync(capsuleId));
+        // Docked would end the session's view, and the simulation would refuse the boarded hull.
+        Assert.Equal(LeaveWhy.Stored, rig.Sim.Heard.OfType<SimLeave>().Last().Why);
     }
 
     [PgFact]

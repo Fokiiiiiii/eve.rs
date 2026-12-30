@@ -963,8 +963,7 @@ pub(crate) struct Pilot {
     /// Until when the ship cannot be locked (the undocking protection; it ends sooner when the ship is flown or locks something).
     pub(crate) protected_until: i64,
     pub(crate) editor_protection: Option<(i64, i64)>,
-    /// The station the ship undocked from while it is still inside its sphere: the undock point lies in it, so the station does not bump the
-    /// ship until it is out (`collision::spares`).
+    /// The station the ship undocked from while it is still inside its sphere: the undock point lies in it.
     pub(crate) leaving_station: Option<i64>,
     /// Until when the ship cannot move, warp or jump: a doomsday's immobility window (`Strike::immobile_ms`).
     pub(crate) immobile_until: i64,

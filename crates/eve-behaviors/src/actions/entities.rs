@@ -169,16 +169,7 @@ enter_task!(
     /// Puts the tale of a persisted object on the context of my entity; fails when it has none.
     UpdateTaleContextForPersistedObject,
     |t| {
-        t.set_status_to_success();
-        if t.ctx().my_tale_id.is_some() {
-            return;
-        }
-        let Some(me) = t.my_item_id() else { return };
-        let tale_id = t.world().tale_id_for_persisted_object(me);
-        if tale_id.is_none_or(|id| id == 0) {
-            t.set_status_to_failed();
-        }
-        t.ctx().my_tale_id = tale_id;
+        super::tale::update_tale_context(t);
     }
 );
 

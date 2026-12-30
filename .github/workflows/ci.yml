@@ -299,6 +299,8 @@ jobs:
         run: |
           python3 tools/dev/test_gen_project_map.py
           python3 tools/dev/gen_project_map.py --check
+      - name: Verify local asteroid display declaration shape
+        run: python3 tools/dev/test_asteroid_display_shape.py
 
   stack:
     name: Build the server stack

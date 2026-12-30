@@ -65,6 +65,36 @@ public sealed class MutatorCatalog
             : new Refused<IReadOnlyList<AttributeRange>>(MutationRefusal.UnknownMutator);
 
     /// <summary>
+    /// Chooses one published mutaplasmid mapping for a source type. Candidates are scored by the sum of their best
+    /// fractional improvement per changed attribute; ties use the lower mutaplasmid type ID.
+    /// </summary>
+    public MutationOutcome<MutationPlan> BestPlan(int sourceTypeId, IReadOnlyDictionary<int, double> sourceAttributes)
+    {
+        var candidates = new List<(MutationPlan Plan, double Score)>();
+        foreach (var (mutatorTypeId, mutator) in _mutators.OrderBy(pair => pair.Key))
+        {
+            if (!mutator.OutputOfInput.TryGetValue(sourceTypeId, out var outputTypeId)
+                || mutator.Ranges.Any(range => !sourceAttributes.ContainsKey(range.AttributeId)))
+                continue;
+
+            var score = 0.0;
+            foreach (var range in mutator.Ranges)
+            {
+                var baseValue = sourceAttributes[range.AttributeId];
+                var value = baseValue * MutationMath.BestMultiplier(range, baseValue);
+                if (baseValue != 0)
+                    score += (range.HighIsGood ? value - baseValue : baseValue - value) / Math.Abs(baseValue);
+            }
+            candidates.Add((new MutationPlan(mutatorTypeId, sourceTypeId, outputTypeId, mutator.Ranges), score));
+        }
+
+        return candidates.Count == 0
+            ? new Refused<MutationPlan>(MutationRefusal.InputNotMappable)
+            : new Accepted<MutationPlan>(candidates.OrderByDescending(candidate => candidate.Score)
+                .ThenBy(candidate => candidate.Plan.MutatorTypeId).First().Plan);
+    }
+
+    /// <summary>
     /// Reads the mutaplasmids from the static data. A mutaplasmid or input that is not published is left out (the client
     /// filters them the same way). The data must be well formed: a malformed row throws, it is never guessed at.
     /// </summary>

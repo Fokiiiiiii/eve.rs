@@ -1181,7 +1181,7 @@ public sealed partial class SpaceSessions
 
     // Serialize snapshot reads and sends so a background effect end cannot overwrite a later committed fit.
     private async Task RefreshDogmaAsync(ulong sessionId, Pilot pilot, CancellationToken cancellationToken,
-        RefreshKind kind = RefreshKind.Ship, ShipSnapshot? before = null, double? chargeGJ = null, long? endedModule = null)
+        RefreshKind kind = RefreshKind.Ship, ShipSnapshot? before = null, double? chargeGJ = null, long? endedModule = null, bool forceShip = false)
     {
         if (!_sim.IsConnected || kind == RefreshKind.Heat && pilot.RunningModules.IsEmpty) return;
         await pilot.DogmaRefresh.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1193,7 +1193,7 @@ public sealed partial class SpaceSessions
             if (kind != RefreshKind.Heat)
             {
                 var facilities = Effects.CompressionFacilities.Of(snapshot, _statics);
-                if (before is null || !SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
+                if (forceShip || before is null || !SameVitals(SimShips.VitalsOf(before), SimShips.VitalsOf(snapshot))
                     || !facilities.SequenceEqual(Effects.CompressionFacilities.Of(before, _statics)))
                 {
                     var structure = IsStructureObserver(pilot.Session);
@@ -1239,7 +1239,7 @@ public sealed partial class SpaceSessions
     }
 
     /// <inheritdoc/>
-    public async Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null)
+    public async Task RefreshShipAsync(ClientSession session, CancellationToken cancellationToken, double? chargeGJ = null, bool force = false)
     {
         var id = (ulong)session.SessionId;
         if (!_pilots.TryGetValue(id, out var pilot))
@@ -1258,7 +1258,7 @@ public sealed partial class SpaceSessions
             _sim.ShipChanged(id, SimShips.Of(structure, _statics, 0));
             return;
         }
-        await RefreshDogmaAsync(id, pilot, cancellationToken, chargeGJ: chargeGJ);
+        await RefreshDogmaAsync(id, pilot, cancellationToken, chargeGJ: chargeGJ, forceShip: force);
     }
 
     public async Task<ModuleResult?> OfflineAsync(ClientSession session, long moduleId, CancellationToken cancellationToken)
